@@ -18,6 +18,10 @@ class BlockedPopen(subprocess.Popen):
  def __init__(self,*args,**kwargs): blocked()
 subprocess.Popen=BlockedPopen
 f.hosting.inventory=lambda:f.SNAP
+# OAuth routes are intentionally replaced in this process: no Google contact.
+f.app.view_functions['login']=lambda: '<p>Laboratório: <a href="/__fixture/admin">entrar como administrador fictício</a></p>'
+f.app.view_functions['client_login']=lambda: '<p>Laboratório: <a href="/__fixture/client">entrar como cliente fictício</a></p>'
+f.app.view_functions['callback']=lambda: ('OAuth real desativado no laboratório.',403)
 f.app.view_functions['preferences_js']=lambda:send_from_directory(str(root/'static'),'preferences.js',mimetype='application/javascript')
 @f.app.get('/favicon.svg')
 def fixture_logo(): return Response('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="13" fill="#16b8a4"/></svg>',mimetype='image/svg+xml')
