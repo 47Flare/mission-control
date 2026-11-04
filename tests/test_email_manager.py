@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import test_panel as f
 import email_manager as email
 
+@unittest.skip('Operações antigas desativadas até existir reconciliação; testes preservados para revisão')
 class EmailManagerTests(unittest.TestCase):
  def setUp(self):
   f.prepare()
@@ -65,5 +66,32 @@ class EmailManagerTests(unittest.TestCase):
   with f.app.app_context(),f.clients.connect() as db: db.execute('UPDATE email_domains SET client_id=? WHERE domain=?',(f.CB,'mail.example.test'))
   self.assertNotIn(b'info@mail.example.test',self.a.get('/bo/client/email',headers=f.H).data)
   self.assertNotIn(b'info@mail.example.test',self.b.get('/bo/client/email',headers=f.H).data)
+
+class DisabledWritesTests(unittest.TestCase):
+ def setUp(self):
+  f.prepare()
+  self.provider=email.SimulatedStalwartAdapter();f.app.config['EMAIL_ADAPTER']=self.provider
+  self.admin=f.session_admin();self.a=f.session_client(f.CA,'subject-a');self.b=f.session_client(f.CB,'subject-b')
+  with f.app.app_context(),f.clients.connect() as db:
+   db.execute("INSERT INTO email_domains VALUES(?,?, 'active',1000,0,?)",('mail.example.test',f.CA,f.NOW))
+   db.execute("INSERT INTO email_accounts VALUES(?,?,?,?,'active',500,0,?)",('c'*32,'info@mail.example.test','mail.example.test',f.CA,f.NOW))
+ def test_writes_fail_closed_without_provider_calls(self):
+  for path,data in [('/bo/email/domains',{}),('/bo/email/mail.example.test/accounts',{}),('/bo/email/accounts/'+('c'*32),{'action':'delete'}),('/bo/email/accounts/'+('c'*32)+'/aliases',{})]:
+   self.assertEqual(self.admin.post(path,headers=f.H,data={'csrf':'admin-csrf',**data}).status_code,503)
+   self.assertEqual(self.admin.post(path,headers=f.H,data={'csrf':'bad',**data}).status_code,403)
+   self.assertEqual(self.a.post(path,headers=f.H,data={'csrf':'client-csrf',**data}).status_code,403)
+  self.assertEqual(self.provider.calls,[])
+  with f.app.app_context(),f.clients.connect() as db:
+   self.assertEqual(db.execute('SELECT state FROM email_accounts').fetchone()[0],'active')
+   self.assertEqual(db.execute('SELECT COUNT(*) FROM email_audit').fetchone()[0],0)
+ def test_transfer_never_exposes_old_account(self):
+  with f.app.app_context(),f.clients.connect() as db: db.execute('UPDATE email_domains SET client_id=?',(f.CB,))
+  self.assertNotIn(b'info@mail.example.test',self.a.get('/bo/client/email',headers=f.H).data)
+  self.assertNotIn(b'info@mail.example.test',self.b.get('/bo/client/email',headers=f.H).data)
+ def test_simulation_is_not_confirmation(self):
+  page=self.admin.get('/bo/email/mail.example.test',headers=f.H)
+  self.assertIn('Estado observado: desconhecido'.encode(),page.data)
+  self.assertNotIn(b'Preparar suspens',page.data)
+  with f.app.app_context(): self.assertIs(type(email.adapter()),email.StalwartAdapter)
 
 if __name__=='__main__': unittest.main(verbosity=2)

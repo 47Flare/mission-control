@@ -14,7 +14,7 @@ LOCAL = re.compile(r'[a-z0-9][a-z0-9._+-]{0,63}\Z')
 EMAIL = re.compile(r'[a-z0-9][a-z0-9._+-]{0,63}@[a-z0-9.-]+\Z')
 ID = re.compile(r'[0-9a-f]{32}\Z')
 MAX_QUOTA = 10 * 1024 ** 3
-OPERATIONS = frozenset(('create_domain', 'create_account', 'suspend_account', 'delete_account'))
+OPERATIONS = frozenset(('create_domain', 'create_account', 'suspend_account', 'reactivate_account', 'delete_account'))
 
 class EmailProviderError(Exception): pass
 
@@ -36,11 +36,12 @@ class SimulatedStalwartAdapter(StalwartAdapter):
 
 def stamp(): return datetime.now(timezone.utc).isoformat()
 def adapter():
-    provider=current_app.config.get('EMAIL_ADAPTER', StalwartAdapter())
-    # The fixture provider must never turn into a production execution path.
-    if isinstance(provider, SimulatedStalwartAdapter) and os.environ.get('FLAREBO_LAB') != '1':
-        return StalwartAdapter()
-    return provider
+    # No externally configured provider may be called by this unreconciled module.
+    # FLAREBO_LAB alone never enables execution.
+    return StalwartAdapter()
+
+def writes_disabled():
+    return render_template('email_error.html', message='Operações de email desativadas: falta confirmação e reconciliação do fornecedor.', csrf=session['csrf']), 503
 
 def initialise():
     with clients.connect() as db:
@@ -96,18 +97,7 @@ def admin_list():
 
 @bp.post('/bo/email/domains')
 def create_domain():
-    clients.admin_required();clients.csrf_required();domain=validate_domain(request.form.get('domain',''));client_id=request.form.get('client_id','');quota=validate_quota(request.form.get('quota_bytes',''))
-    if client_id and not ID.fullmatch(client_id): abort(400)
-    if client_id:
-        with clients.connect() as db:
-            if not db.execute('SELECT 1 FROM clients WHERE id=? AND active=1',(client_id,)).fetchone(): abort(404)
-    try: adapter().execute('create_domain',{'domain':domain,'quota_bytes':quota})
-    except EmailProviderError: return render_template('email_error.html',message='O adaptador de email não confirmou a operação.',csrf=session['csrf']),503
-    try:
-        with clients.connect() as db:
-            db.execute('BEGIN IMMEDIATE');db.execute('INSERT INTO email_domains(domain,client_id,state,quota_bytes,observed_at) VALUES(?,?,\'active\',?,?)',(domain,client_id or None,quota,stamp()));audit(db,'domain_create',domain)
-    except sqlite3.IntegrityError: return render_template('email_error.html',message='Este domínio de email já existe.',csrf=session['csrf']),409
-    return redirect('/bo/email',303)
+    clients.admin_required();clients.csrf_required();return writes_disabled()
 
 @bp.get('/bo/email/<domain>')
 def admin_domain(domain):
@@ -123,52 +113,15 @@ def admin_domain(domain):
 
 @bp.post('/bo/email/<domain>/accounts')
 def create_account(domain):
-    clients.admin_required();clients.csrf_required();domain=validate_domain(domain);local=request.form.get('local','').strip().lower();quota=validate_quota(request.form.get('quota_bytes',''))
-    if not LOCAL.fullmatch(local): abort(400)
-    address=local+'@'+domain
-    with clients.connect() as db: row=db.execute('SELECT client_id,state FROM email_domains WHERE domain=?',(domain,)).fetchone()
-    if not row: abort(404)
-    if row['state']!='active': return render_template('email_error.html',message='O domínio está suspenso.',csrf=session['csrf']),409
-    try: adapter().execute('create_account',{'address':address,'quota_bytes':quota})
-    except EmailProviderError: return render_template('email_error.html',message='O adaptador de email não confirmou a operação.',csrf=session['csrf']),503
-    import uuid
-    try:
-        with clients.connect() as db:
-            db.execute('BEGIN IMMEDIATE');db.execute('INSERT INTO email_accounts(id,address,domain,client_id,state,quota_bytes,observed_at) VALUES(?,?,?,?,\'active\',?,?)',(uuid.uuid4().hex,address,domain,row['client_id'],quota,stamp()));audit(db,'account_create',address)
-    except sqlite3.IntegrityError: return render_template('email_error.html',message='Esta conta de email já existe.',csrf=session['csrf']),409
-    return redirect('/bo/email/'+domain,303)
+    clients.admin_required();clients.csrf_required();return writes_disabled()
 
 @bp.post('/bo/email/accounts/<ident>')
 def account_operation(ident):
-    clients.admin_required();clients.csrf_required()
-    if not ID.fullmatch(ident): abort(404)
-    action=request.form.get('action','')
-    if action not in ('suspend','delete'): abort(400)
-    with clients.connect() as db: row=db.execute('SELECT * FROM email_accounts WHERE id=?',(ident,)).fetchone()
-    if not row: abort(404)
-    operation='suspend_account' if action=='suspend' else 'delete_account'
-    try: adapter().execute(operation,{'address':row['address']})
-    except EmailProviderError: return render_template('email_error.html',message='O adaptador de email não confirmou a operação.',csrf=session['csrf']),503
-    with clients.connect() as db:
-        db.execute('BEGIN IMMEDIATE')
-        if action=='suspend': db.execute("UPDATE email_accounts SET state='suspended' WHERE id=?",(ident,))
-        else: db.execute("UPDATE email_accounts SET state='pending_delete' WHERE id=?",(ident,))
-        audit(db,'account_'+action,row['address'])
-    return redirect('/bo/email/'+row['domain'],303)
+    clients.admin_required();clients.csrf_required();return writes_disabled()
 
 @bp.post('/bo/email/accounts/<ident>/aliases')
 def add_alias(ident):
-    clients.admin_required();clients.csrf_required()
-    if not ID.fullmatch(ident): abort(404)
-    source=request.form.get('source','').strip().lower();destination=request.form.get('destination','').strip().lower();kind=request.form.get('kind','')
-    if not EMAIL.fullmatch(source) or not EMAIL.fullmatch(destination) or kind not in ('alias','forward'): abort(400)
-    with clients.connect() as db:
-        account=db.execute('SELECT * FROM email_accounts WHERE id=?',(ident,)).fetchone()
-        if not account: abort(404)
-        if not source.endswith('@'+account['domain']) or source==account['address']: abort(400)
-        try: db.execute('INSERT INTO email_aliases(source,account_id,destination,kind) VALUES(?,?,?,?)',(source,ident,destination,kind));audit(db,'alias_create',source,destination)
-        except sqlite3.IntegrityError: return render_template('email_error.html',message='Este alias já existe.',csrf=session['csrf']),409
-    return redirect('/bo/email/'+account['domain'],303)
+    clients.admin_required();clients.csrf_required();return writes_disabled()
 
 def client_domains(client_id):
     with clients.connect() as db:
