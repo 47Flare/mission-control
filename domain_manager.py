@@ -37,7 +37,8 @@ def update(ident):
  if not ID.fullmatch(ident):abort(404)
  item,_=hosting.get_item(ident);sub=request.form.get('subdomain','').strip().lower();redirect_url=request.form.get('redirect_url','').strip();mode=request.form.get('https_mode','')
  aliases=tuple(x.strip().lower() for x in request.form.get('aliases','').split(',') if x.strip())
- if (sub and (len(sub)>253 or not DOMAIN.fullmatch(sub))) or len(aliases)>20 or len(set(aliases))!=len(aliases) or any(len(x)>253 or not DOMAIN.fullmatch(x) for x in aliases) or (redirect_url and (len(redirect_url)>2048 or not re.fullmatch(r'https?://[^\s]+',redirect_url))) or mode not in ('observe','force'):abort(400)
+ if (sub and (len(sub)>253 or not DOMAIN.fullmatch(sub))) or len(aliases)>20 or len(set(aliases))!=len(aliases) or any(len(x)>253 or not DOMAIN.fullmatch(x) for x in aliases) or (redirect_url and (len(redirect_url)>2048 or not re.fullmatch(r'https?://[^\s]+',redirect_url))) or mode not in ('observe','force'):
+  return render_template('domain_validation_error.html',csrf=session.get('csrf','')),400
  now=datetime.now(timezone.utc).isoformat()
  with clients.connect() as db:
   db.execute("DELETE FROM panel_settings_owners WHERE module='domains' AND hosting_id=?",(ident,))
