@@ -13,6 +13,9 @@ No PowerShell, a partir da raiz desta worktree:
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+New-Item -ItemType Directory -Force devdata | Out-Null
+$env:TEMP=(Resolve-Path devdata).Path
+$env:TMP=$env:TEMP
 $env:FLAREBO_LAB='1'
 $env:PYTHONPATH="$PWD;$PWD\tests"
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p 'test_*.py'
