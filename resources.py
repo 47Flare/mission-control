@@ -17,7 +17,11 @@ def view(item):
  with clients.connect() as db: row=db.execute('SELECT * FROM hosting_resource_limits WHERE hosting_id=?',(item['id'],)).fetchone()
  used=item.get('size_bytes') if isinstance(item.get('size_bytes'),int) and item['size_bytes']>=0 else None
  quota=row['disk_quota_bytes'] if row else None
- return {'used':used,'quota':quota,'inode_quota':row['inode_quota'] if row else None,'percent':None if used is None or quota is None else round(used*100/quota),'state':'Disponível' if item.get('nginx_active') and (not item.get('php_configured') or item.get('php_active')) else 'Verificar'}
+ nginx=item.get('nginx_active'); configured=item.get('php_configured'); php=item.get('php_active')
+ if nginx is False or (configured is True and php is False): state='Verificar'
+ elif nginx is True and (configured is False or (configured is True and php is True)): state='Disponível'
+ else: state='Desconhecido'
+ return {'used':used,'quota':quota,'inode_quota':row['inode_quota'] if row else None,'percent':None if used is None or quota is None else round(used*100/quota),'state':state}
 
 def owns(client,ident):
  with clients.connect() as db:return db.execute('SELECT 1 FROM hosting_assignments WHERE hosting_id=? AND client_id=?',(ident,client)).fetchone()

@@ -12,6 +12,7 @@
 })();
 (function () {
   const translations = {
+    'Espaço usado observado:':'Observed used space:','Quota pretendida no painel:':'Desired panel quota:','Limite de inodes pretendido no painel:':'Desired panel inode limit:','Sem valor no painel':'No panel value','Operações SQL desativadas.':'SQL operations disabled.',
     'Sem perfil pretendido':'No desired profile','Não há alojamentos no inventário.':'There are no hosting accounts in the inventory.','Limites e extensões observados: desconhecidos.':'Observed limits and extensions: unknown.','Valores iniciais sugeridos; ainda não existe perfil guardado.':'Suggested initial values; no profile has been saved yet.','Versão':'Version','Estado:':'Status:','Limite de inodes':'Inode limit','Subdomínio':'Subdomain','Aliases (separados por vírgula)':'Aliases (comma-separated)','Redirecionamento HTTPS':'HTTPS redirect','Forçar HTTPS (pedido de painel)':'Force HTTPS (panel request)','Apenas observar':'Observe only',
     'Perfil pretendido no painel':'Desired panel profile','Este perfil não foi confirmado no servidor.':'This profile has not been confirmed on the server.','Não existe perfil pretendido visível.':'No desired profile is visible.','Perfil pretendido pendente':'Desired profile pending','Versão observada:':'Observed version:','Versão pretendida:':'Desired version:','Desconhecido':'Unknown','PHP-FPM:':'PHP-FPM:',
     'PHP Manager':'PHP Manager','Recursos':'Resources','Domínios':'Domains','← PHP Manager':'← PHP Manager','← Área de cliente':'← Client area','← Visão geral':'← Overview',
