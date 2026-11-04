@@ -107,7 +107,7 @@ class DatabaseTests(unittest.TestCase):
   with f.app.app_context(),f.clients.connect() as db:
    db.execute('UPDATE hosting_assignments SET client_id=? WHERE hosting_id=?',(f.CB,f.ONE))
   self.assertNotIn(b'shop_a',self.a.get('/bo/client/databases',headers=f.H).data)
-  self.assertIn(b'shop_a',self.b.get('/bo/client/databases',headers=f.H).data)
+  self.assertNotIn(b'shop_a',self.b.get('/bo/client/databases',headers=f.H).data)
   self.assertEqual(self.admin.post('/bo/databases/'+self.id('shop_a')+'/operations',headers=f.H,data={'csrf':'admin-csrf'}).status_code,503)
 
 if __name__=='__main__':unittest.main(verbosity=2)

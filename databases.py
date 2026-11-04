@@ -24,6 +24,9 @@ def initialise():
   CREATE TABLE IF NOT EXISTS database_users(id TEXT PRIMARY KEY, database_id TEXT NOT NULL REFERENCES database_catalog(id) ON DELETE CASCADE, username TEXT NOT NULL, client_id TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)), created_at TEXT NOT NULL, UNIQUE(database_id,username));
   CREATE TABLE IF NOT EXISTS database_privileges(database_id TEXT NOT NULL REFERENCES database_catalog(id) ON DELETE CASCADE, user_id TEXT NOT NULL REFERENCES database_users(id) ON DELETE CASCADE, privilege TEXT NOT NULL, PRIMARY KEY(database_id,user_id,privilege));
   CREATE TABLE IF NOT EXISTS database_operations(id TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL UNIQUE, requested_at TEXT NOT NULL, completed_at TEXT, actor TEXT NOT NULL, action TEXT NOT NULL, database_id TEXT REFERENCES database_catalog(id) ON DELETE SET NULL, state TEXT NOT NULL CHECK(state IN ('pending','running','succeeded','failed','conflict','rejected')), detail TEXT NOT NULL DEFAULT '');
+  CREATE TRIGGER IF NOT EXISTS database_visibility_owner_changed AFTER UPDATE OF client_id ON hosting_assignments WHEN OLD.client_id IS NOT NEW.client_id BEGIN UPDATE database_hostings SET visible=0 WHERE hosting_id=OLD.hosting_id; END;
+  CREATE TRIGGER IF NOT EXISTS database_visibility_owner_removed AFTER DELETE ON hosting_assignments BEGIN UPDATE database_hostings SET visible=0 WHERE hosting_id=OLD.hosting_id; END;
+  CREATE TRIGGER IF NOT EXISTS database_visibility_owner_added AFTER INSERT ON hosting_assignments BEGIN UPDATE database_hostings SET visible=0 WHERE hosting_id=NEW.hosting_id; END;
   ''')
 
 def sql_quote_ident(value):

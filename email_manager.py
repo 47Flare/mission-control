@@ -58,6 +58,9 @@ def initialise():
         CREATE TABLE IF NOT EXISTS email_audit (
           id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, resource TEXT NOT NULL, detail TEXT NOT NULL DEFAULT ''
         );
+        CREATE TRIGGER IF NOT EXISTS email_owner_changed AFTER UPDATE OF client_id ON assignments WHEN OLD.client_id IS NOT NEW.client_id BEGIN UPDATE email_accounts SET client_id=NULL WHERE domain=OLD.domain; UPDATE email_domains SET client_id=NULL WHERE domain=OLD.domain; END;
+        CREATE TRIGGER IF NOT EXISTS email_owner_removed AFTER DELETE ON assignments BEGIN UPDATE email_accounts SET client_id=NULL WHERE domain=OLD.domain; UPDATE email_domains SET client_id=NULL WHERE domain=OLD.domain; END;
+        CREATE TRIGGER IF NOT EXISTS email_owner_added AFTER INSERT ON assignments BEGIN UPDATE email_accounts SET client_id=NULL WHERE domain=NEW.domain; UPDATE email_domains SET client_id=NULL WHERE domain=NEW.domain; END;
         ''')
 
 def source_state(observed):
@@ -125,8 +128,8 @@ def add_alias(ident):
 
 def client_domains(client_id):
     with clients.connect() as db:
-        rows=[dict(x) for x in db.execute('SELECT domain,quota_bytes,used_bytes,state,observed_at FROM email_domains WHERE client_id=? ORDER BY domain',(client_id,))]
-        accounts=[dict(x) for x in db.execute('''SELECT a.address,a.domain,a.state,a.quota_bytes,a.used_bytes,a.observed_at FROM email_accounts a JOIN email_domains d ON d.domain=a.domain WHERE a.client_id=? AND d.client_id=? ORDER BY a.address''',(client_id,client_id))]
+        rows=[dict(x) for x in db.execute('SELECT d.domain,d.quota_bytes,d.used_bytes,d.state,d.observed_at FROM email_domains d JOIN assignments x ON x.domain=d.domain AND x.client_id=d.client_id WHERE d.client_id=? ORDER BY d.domain',(client_id,))]
+        accounts=[dict(x) for x in db.execute('''SELECT a.address,a.domain,a.state,a.quota_bytes,a.used_bytes,a.observed_at FROM email_accounts a JOIN email_domains d ON d.domain=a.domain JOIN assignments x ON x.domain=d.domain AND x.client_id=d.client_id WHERE a.client_id=? AND d.client_id=? ORDER BY a.address''',(client_id,client_id))]
     for row in rows: row['status']=source_state(row['observed_at'])
     for row in accounts: row['status']=source_state(row['observed_at'])
     return rows,accounts
