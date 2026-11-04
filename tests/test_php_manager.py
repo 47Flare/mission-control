@@ -15,7 +15,8 @@ class PhpManagerTests(unittest.TestCase):
     def test_admin_can_store_panel_profile_only(self):
         self.assertEqual(self.admin.get('/bo/php', headers=f.H).status_code, 200)
         page = self.admin.get('/bo/php/' + f.ONE, headers=f.H)
-        self.assertIn(b'pendente de integra', page.data)
+        self.assertIn('não foi confirmado no servidor'.encode(), page.data)
+        self.assertIn(b'Valores iniciais sugeridos', page.data)
         saved = self.admin.post('/bo/php/' + f.ONE, headers=f.H, data={
             'csrf': 'admin-csrf', 'version': '8.3', 'memory_limit': '512',
             'max_execution_time': '120', 'upload_max_filesize': '128',

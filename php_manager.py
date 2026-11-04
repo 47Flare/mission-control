@@ -74,10 +74,10 @@ def admin_list():
 @bp.route('/bo/php/<ident>', methods=['GET', 'POST'])
 def admin_detail(ident):
     clients.admin_required()
+    if request.method == 'POST': clients.csrf_required()
     if not ID_RE.fullmatch(ident): abort(404)
     item, collected = hosting.get_item(ident)
     if request.method == 'POST':
-        clients.csrf_required()
         version = request.form.get('version', '')
         try:
             memory = int(request.form.get('memory_limit', ''))
