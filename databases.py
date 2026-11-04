@@ -1,5 +1,5 @@
-"""Metadata-only database catalogue; no SQL connection or production credentials."""
-import hashlib, re
+"""Database metadata catalogue; SQL administration remains unavailable."""
+import hashlib, re, secrets
 from datetime import datetime, timedelta, timezone
 from flask import Blueprint, abort, current_app, redirect, render_template, request, session
 import clients, hosting, servers
@@ -8,6 +8,9 @@ bp=Blueprint('databases',__name__)
 ID=re.compile(r'[0-9a-f]{32}\Z')
 NAME=re.compile(r'[^\x00-\x1f\x7f/\\]{1,64}\Z')
 ENGINE=re.compile(r'[A-Za-z0-9 ._+-]{1,64}\Z')
+SQL_IDENT=re.compile(r'[A-Za-z][A-Za-z0-9_]{0,63}\Z')
+PRIVILEGES={'SELECT','INSERT','UPDATE','DELETE','CREATE','ALTER','INDEX','DROP'}
+WRITE_ACTIONS={'create_database','create_user','grant','revoke','rotate_password'}
 
 def now(): return datetime.now(timezone.utc)
 def stamp(): return now().isoformat()
@@ -18,7 +21,37 @@ def initialise():
   CREATE TABLE IF NOT EXISTS database_catalog(id TEXT PRIMARY KEY, server_id TEXT NOT NULL REFERENCES servers(id), name TEXT NOT NULL, engine TEXT NOT NULL, version TEXT NOT NULL, technical_user TEXT, size_bytes INTEGER, storage_engines TEXT NOT NULL DEFAULT '', observed_at TEXT NOT NULL, UNIQUE(server_id,name));
   CREATE TABLE IF NOT EXISTS database_hostings(database_id TEXT NOT NULL REFERENCES database_catalog(id), hosting_id TEXT NOT NULL, visible INTEGER NOT NULL DEFAULT 0 CHECK(visible IN (0,1)), PRIMARY KEY(database_id,hosting_id));
   CREATE TABLE IF NOT EXISTS database_audit(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, database_id TEXT, hosting_id TEXT, detail TEXT NOT NULL DEFAULT '');
+  CREATE TABLE IF NOT EXISTS database_users(id TEXT PRIMARY KEY, database_id TEXT NOT NULL REFERENCES database_catalog(id) ON DELETE CASCADE, username TEXT NOT NULL, client_id TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)), created_at TEXT NOT NULL, UNIQUE(database_id,username));
+  CREATE TABLE IF NOT EXISTS database_privileges(database_id TEXT NOT NULL REFERENCES database_catalog(id) ON DELETE CASCADE, user_id TEXT NOT NULL REFERENCES database_users(id) ON DELETE CASCADE, privilege TEXT NOT NULL, PRIMARY KEY(database_id,user_id,privilege));
+  CREATE TABLE IF NOT EXISTS database_operations(id TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL UNIQUE, requested_at TEXT NOT NULL, completed_at TEXT, actor TEXT NOT NULL, action TEXT NOT NULL, database_id TEXT REFERENCES database_catalog(id) ON DELETE SET NULL, state TEXT NOT NULL CHECK(state IN ('pending','running','succeeded','failed','conflict','rejected')), detail TEXT NOT NULL DEFAULT '');
+  CREATE TRIGGER IF NOT EXISTS database_visibility_owner_changed AFTER UPDATE OF client_id ON hosting_assignments WHEN OLD.client_id IS NOT NEW.client_id BEGIN UPDATE database_hostings SET visible=0 WHERE hosting_id=OLD.hosting_id; END;
+  CREATE TRIGGER IF NOT EXISTS database_visibility_owner_removed AFTER DELETE ON hosting_assignments BEGIN UPDATE database_hostings SET visible=0 WHERE hosting_id=OLD.hosting_id; END;
+  CREATE TRIGGER IF NOT EXISTS database_visibility_owner_added AFTER INSERT ON hosting_assignments BEGIN UPDATE database_hostings SET visible=0 WHERE hosting_id=NEW.hosting_id; END;
   ''')
+
+def sql_quote_ident(value):
+ """Quote a validated identifier for the small fixed SQL statement set."""
+ if not isinstance(value,str) or not SQL_IDENT.fullmatch(value): raise ValueError('invalid SQL identifier')
+ return '`'+value+'`'
+
+def assigned_client(database_id):
+ """Fail closed: operations need one active, recorded owner for every link."""
+ with clients.connect() as db:
+  rows=db.execute('''SELECT c.id FROM database_hostings h JOIN hosting_assignments a ON a.hosting_id=h.hosting_id JOIN clients c ON c.id=a.client_id AND c.active=1 WHERE h.database_id=?''',(database_id,)).fetchall()
+  total=db.execute('SELECT COUNT(*) FROM database_hostings WHERE database_id=?',(database_id,)).fetchone()[0]
+ ids={r['id'] for r in rows}
+ return next(iter(ids)) if total and len(rows)==total and len(ids)==1 else None
+
+def lab_executor():
+ """Fail closed until an isolated, independently verified executor exists."""
+ raise RuntimeError('SQL laboratory executor is unavailable')
+
+def perform_operation(database_id, action, username, privileges, idempotency_key, actor='superadmin'):
+ """SQL management is unavailable until isolation and reconciliation are verified."""
+ raise RuntimeError('SQL management is unavailable')
+
+def provision_database(server_id, name, hosting_id, idempotency_key, engine='MariaDB', actor='superadmin'):
+ raise RuntimeError('SQL management is unavailable')
 
 def source_state(row):
  if row['state']!='available': return row['state'] or 'pending'
@@ -80,7 +113,19 @@ def admin_list():
  allrows=records();data=hosting.fetch_inventory();hostmap={x['id']:x['domain'] for x in data['items']} if data else {}
  rows=[r for r in allrows if (not q or q in r['name'].casefold()) and (not sid or r['server_id']==sid) and (not status or r['status']==status)]
  with clients.connect() as db: srvs=db.execute("SELECT s.id,s.name,COALESCE(src.state,'pending') AS state,src.observed_at FROM servers s LEFT JOIN database_sources src ON src.server_id=s.id ORDER BY s.name").fetchall()
- return render_template('databases.html',rows=rows,hostmap=hostmap,servers=srvs,q=q,sid=sid,status=status,inventory_configured=False,csrf=session['csrf'])
+ with clients.connect() as db: hostings=[dict(x) for x in db.execute('SELECT h.hosting_id,c.name, c.id AS client_id FROM hosting_assignments h JOIN clients c ON c.id=h.client_id AND c.active=1 ORDER BY c.name')]
+ return render_template('databases.html',rows=rows,hostmap=hostmap,servers=srvs,hostings=hostings,q=q,sid=sid,status=status,lab_enabled=False,operation_key=secrets.token_urlsafe(24),inventory_configured=False,csrf=session['csrf'])
+
+@bp.post('/bo/databases/provision')
+def provision():
+ clients.admin_required(); clients.csrf_required()
+ try:
+  op=provision_database(request.form.get('server_id',''),request.form.get('name','').strip(),request.form.get('hosting_id',''),request.form.get('idempotency_key',''),request.form.get('engine',''))
+ except FileExistsError: abort(409)
+ except LookupError: abort(404)
+ except ValueError: abort(400)
+ except RuntimeError: abort(503)
+ return redirect('/bo/databases/'+op['database_id'],303)
 
 @bp.get('/bo/databases/<ident>')
 def detail(ident):
@@ -91,7 +136,9 @@ def detail(ident):
  data=hosting.fetch_inventory()
  with clients.connect() as db:
   assigned={r['hosting_id']:dict(r) for r in db.execute('SELECT h.hosting_id,c.name FROM hosting_assignments h JOIN clients c ON c.id=h.client_id')}
- return render_template('database_detail.html',row=row,items=data['items'] if data else None,hostmap={x['id']:x['domain'] for x in data['items']} if data else {},assigned=assigned,csrf=session['csrf'])
+  users=[dict(x) for x in db.execute('SELECT u.*,GROUP_CONCAT(p.privilege) AS privileges FROM database_users u LEFT JOIN database_privileges p ON p.user_id=u.id WHERE u.database_id=? GROUP BY u.id ORDER BY u.username',(ident,))]
+  operations=[dict(x) for x in db.execute('SELECT * FROM database_operations WHERE database_id=? ORDER BY requested_at DESC LIMIT 20',(ident,))]
+ return render_template('database_detail.html',row=row,items=data['items'] if data else None,hostmap={x['id']:x['domain'] for x in data['items']} if data else {},assigned=assigned,users=users,operations=operations,lab_enabled=False,privileges=sorted(PRIVILEGES),operation_key=secrets.token_urlsafe(24),csrf=session['csrf'])
 
 @bp.post('/bo/databases/<ident>/hosting')
 def assign(ident):
@@ -111,6 +158,22 @@ def assign(ident):
   if action=='remove': db.execute('DELETE FROM database_hostings WHERE database_id=? AND hosting_id=?',(ident,hid))
   else: db.execute('INSERT INTO database_hostings VALUES(?,?,?) ON CONFLICT(database_id,hosting_id) DO UPDATE SET visible=excluded.visible',(ident,hid,1 if action=='show' else 0))
   db.execute('INSERT INTO database_audit(at,actor,action,database_id,hosting_id) VALUES(?,?,?,?,?)',(stamp(),'superadmin','hosting_'+action,ident,hid))
+ return redirect('/bo/databases/'+ident,303)
+
+@bp.post('/bo/databases/<ident>/operations')
+def operation(ident):
+ """Admin gateway for the enumerated laboratory operations only."""
+ clients.admin_required(); clients.csrf_required()
+ action=request.form.get('action',''); username=request.form.get('username','').strip()
+ privileges=tuple(request.form.getlist('privilege'))
+ key=request.form.get('idempotency_key','')
+ try:
+  perform_operation(ident,action,username,privileges,key)
+ except PermissionError: abort(409)
+ except FileExistsError: abort(409)
+ except LookupError: abort(404)
+ except ValueError: abort(400)
+ except RuntimeError: abort(503)
  return redirect('/bo/databases/'+ident,303)
 
 def client_rows(client_id):

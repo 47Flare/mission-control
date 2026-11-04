@@ -4,7 +4,11 @@ import clients
 import hosting
 import activity
 import databases
+import email_manager
 import servers
+import php_manager
+import resources
+import domain_manager
 import re
 import secrets
 import socket
@@ -25,13 +29,21 @@ app.register_blueprint(clients.bp)
 app.register_blueprint(hosting.bp)
 app.register_blueprint(activity.bp)
 app.register_blueprint(databases.bp)
+app.register_blueprint(email_manager.bp)
 app.register_blueprint(servers.bp)
+app.register_blueprint(php_manager.bp)
+app.register_blueprint(resources.bp)
+app.register_blueprint(domain_manager.bp)
 app.config['HOSTING_INVENTORY'] = hosting.inventory
 with app.app_context():
     clients.initialise()
     hosting.initialise()
     servers.initialise()
     databases.initialise()
+    php_manager.initialise()
+    resources.initialise()
+    domain_manager.initialise()
+    email_manager.initialise()
 app.config.update(
     SESSION_COOKIE_NAME='__Host-flarebo',
     SESSION_COOKIE_SECURE=True,

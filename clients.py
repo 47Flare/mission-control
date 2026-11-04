@@ -214,7 +214,11 @@ def change_domain(client_id,domain):
     with connect() as db:
         row=db.execute('SELECT 1 FROM assignments WHERE client_id=? AND domain=?',(client_id,domain)).fetchone()
         if not row: abort(404)
-        if action=='remove': db.execute('DELETE FROM assignments WHERE client_id=? AND domain=?',(client_id,domain))
+        if action=='remove':
+            # Previously authorised mailbox metadata must never reappear after transfer.
+            db.execute('UPDATE email_accounts SET client_id=NULL WHERE domain=?',(domain,))
+            db.execute('UPDATE email_domains SET client_id=NULL WHERE domain=?',(domain,))
+            db.execute('DELETE FROM assignments WHERE client_id=? AND domain=?',(client_id,domain))
         else:
             db.execute('DELETE FROM assignment_services WHERE domain=?',(domain,))
             db.executemany('INSERT INTO assignment_services(domain,service) VALUES(?,?)',[(domain,x) for x in chosen])

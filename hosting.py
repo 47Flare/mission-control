@@ -110,6 +110,9 @@ def assign(ident):
         old=previous['client_id'] if previous else None
         if client_id and client_id != old and not db.execute('SELECT 1 FROM clients WHERE id=? AND active=1',(client_id,)).fetchone(): abort(404)
         if old != (client_id or None):
+            # Invalidate visibility even if the same owner is assigned again later.
+            db.execute('DELETE FROM panel_settings_owners WHERE hosting_id=?',(ident,))
+            db.execute('UPDATE database_hostings SET visible=0 WHERE hosting_id=?',(ident,))
             if client_id:
                 db.execute('INSERT INTO hosting_assignments(hosting_id,client_id,assigned_at) VALUES(?,?,?) ON CONFLICT(hosting_id) DO UPDATE SET client_id=excluded.client_id,assigned_at=excluded.assigned_at',(ident,client_id,now))
             else:
