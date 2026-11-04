@@ -10,4 +10,10 @@ Para instalação, execução, testes e colaboração com worktrees, consultar `
 
 ## Validação inicial
 
+## Email Manager: operações bloqueadas
+
+O catálogo de email é exclusivamente experimental e de consulta. Criação, suspensão, reativação, eliminação, aliases e encaminhamentos estão desativados no backend, mesmo em modo de laboratório. Dados anteriores não constituem observações confirmadas e são apresentados como desconhecidos. A opção `FLAREBO_LAB` não ativa um fornecedor real.
+
+Antes de reativar operações é necessário implementar e testar uma máquina de estados persistente com identificador idempotente, intenção transacional, estado observado separado, confirmação independente, estado desconhecido em timeout, reconciliação antes de nova tentativa, bloqueio de operações incompatíveis, verificação de associação após revogação, auditoria transacional e recuperação após interrupção. É também necessária validação rigorosa de aliases e destinatários, migração aditiva, testes concorrentes reais e revisão de segurança. Nenhuma destas capacidades está concluída nesta versão; não integrar como gestor operacional.
+
 Foram executados 37 testes automáticos locais com fixtures e dados artificiais, incluindo autenticação simulada, migrações, isolamento, transações e bloqueio de ligações/subprocessos. A pré-visualização de administrador e cliente abriu em loopback. As dependências da validação foram disponibilizadas localmente; a instalação limpa com `requirements-dev.txt` requer acesso ao repositório de pacotes Python. Não foi feito teste Google real neste ambiente.

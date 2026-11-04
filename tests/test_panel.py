@@ -47,7 +47,7 @@ H={'X-Flarebo-Proxy':'fixture-proxy'}
 
 def prepare():
     with app.app_context(),clients.connect() as db:
-        for table in ('server_audit','server_domains','server_hostings','hosting_audit','hosting_assignments','assignment_services','assignments','clients'):
+        for table in ('email_audit','email_aliases','email_accounts','email_domains','server_audit','server_domains','server_hostings','hosting_audit','hosting_assignments','assignment_services','assignments','clients'):
             db.execute('DELETE FROM '+table)
         for ident,sub,name in ((CA,'subject-a','Cliente Exemplo'),(CB,'subject-b','Outro Exemplo')):
             db.execute('INSERT INTO clients(id,name,email,google_sub,active,session_version,created_at) VALUES(?,?,?,?,1,1,?)',(ident,name,sub+'@example.test',sub,NOW))
