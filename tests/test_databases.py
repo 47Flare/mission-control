@@ -89,16 +89,25 @@ class DatabaseTests(unittest.TestCase):
    with self.assertRaises(RuntimeError): databases.perform_operation(ident,'create_user','shopuser',(), 'operation_key_0001')
    self.assertEqual(calls,[])
    with f.clients.connect() as db:
-    self.assertEqual(db.execute("SELECT state FROM database_operations WHERE idempotency_key=?",('operation_key_0001',)).fetchone()['state'],'failed')
+    self.assertIsNone(db.execute("SELECT state FROM database_operations WHERE idempotency_key=?",('operation_key_0001',)).fetchone())
 
  def test_writes_fail_closed_without_lab_or_unassigned_database(self):
   ident=self.id('shop_a')
   with f.app.app_context():
-   with self.assertRaises(PermissionError): databases.perform_operation(ident,'create_user','shopuser',(), 'operation_key_1001')
+   with self.assertRaises(RuntimeError): databases.perform_operation(ident,'create_user','shopuser',(), 'operation_key_1001')
   self.link('shop_a',f.ONE)
   with f.app.app_context():
    with self.assertRaises(RuntimeError): databases.perform_operation(ident,'create_user','shopuser',(), 'operation_key_1002')
-   with self.assertRaises(ValueError): databases.perform_operation(ident,'grant','shopuser',('ALL',), 'operation_key_1003')
+   with self.assertRaises(RuntimeError): databases.perform_operation(ident,'grant','shopuser',('ALL',), 'operation_key_1003')
   self.assertEqual(self.admin.post('/bo/databases/'+ident+'/operations',headers=f.H,data={'csrf':'bad','action':'create_user','username':'shopuser','idempotency_key':'operation_key_1004'}).status_code,403)
+
+ def test_reassignment_revokes_catalogue_visibility(self):
+  self.link('shop_a',f.ONE)
+  self.assertIn(b'shop_a',self.a.get('/bo/client/databases',headers=f.H).data)
+  with f.app.app_context(),f.clients.connect() as db:
+   db.execute('UPDATE hosting_assignments SET client_id=? WHERE hosting_id=?',(f.CB,f.ONE))
+  self.assertNotIn(b'shop_a',self.a.get('/bo/client/databases',headers=f.H).data)
+  self.assertIn(b'shop_a',self.b.get('/bo/client/databases',headers=f.H).data)
+  self.assertEqual(self.admin.post('/bo/databases/'+self.id('shop_a')+'/operations',headers=f.H,data={'csrf':'admin-csrf'}).status_code,503)
 
 if __name__=='__main__':unittest.main(verbosity=2)

@@ -1,9 +1,5 @@
-"""Database catalogue and laboratory-only SQL operation orchestration.
-
-The BO never accepts SQL text.  Production has no executor configured: writes
-are refused unless an explicitly injected disposable-lab executor is present.
-"""
-import hashlib, os, re, secrets, uuid
+"""Database metadata catalogue; SQL administration remains unavailable."""
+import hashlib, re, secrets
 from datetime import datetime, timedelta, timezone
 from flask import Blueprint, abort, current_app, redirect, render_template, request, session
 import clients, hosting, servers
@@ -47,76 +43,12 @@ def lab_executor():
  """Fail closed until an isolated, independently verified executor exists."""
  raise RuntimeError('SQL laboratory executor is unavailable')
 
-def _operation(database_id, action, username='', privileges=(), idempotency_key='', actor='superadmin'):
- if action not in WRITE_ACTIONS or not ID.fullmatch(database_id) or not SQL_IDENT.fullmatch(username): raise ValueError('invalid operation')
- if not isinstance(idempotency_key,str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,128}',idempotency_key): raise ValueError('invalid idempotency key')
- requested=set(privileges)
- if action in ('grant','revoke') and (not requested or not requested.issubset(PRIVILEGES)): raise ValueError('invalid privileges')
- if action not in ('grant','revoke') and requested: raise ValueError('unexpected privileges')
- owner=assigned_client(database_id)
- if not owner: raise PermissionError('database is not assigned to one active client')
- with clients.connect() as db:
-  record=db.execute('SELECT * FROM database_catalog WHERE id=?',(database_id,)).fetchone()
-  if not record: raise LookupError('unknown database')
-  old=db.execute('SELECT * FROM database_operations WHERE idempotency_key=?',(idempotency_key,)).fetchone()
-  if old: return dict(old)
-  uid=uuid.uuid4().hex
-  if action=='create_user':
-   if db.execute('SELECT 1 FROM database_users WHERE database_id=? AND username=?',(database_id,username)).fetchone(): raise FileExistsError('database user already exists')
-  else:
-   user=db.execute('SELECT * FROM database_users WHERE database_id=? AND username=? AND active=1',(database_id,username)).fetchone()
-   if not user: raise LookupError('unknown database user')
-   uid=user['id']
-  opid=uuid.uuid4().hex
-  db.execute("INSERT INTO database_operations(id,idempotency_key,requested_at,actor,action,database_id,state) VALUES(?,?,?,?,?,?,'pending')",(opid,idempotency_key,stamp(),actor,action,database_id))
-  db.execute('UPDATE database_operations SET state=? WHERE id=?',('running',opid))
- # Keep the transaction short: execution is external, status remains auditable.
- try:
-  executor=lab_executor()
-  payload={'database':record['name'],'username':username,'privileges':sorted(requested),'engine':record['engine']}
-  result=executor(action,payload)
-  if result is not None and result is not True: raise RuntimeError('laboratory executor rejected operation')
-  with clients.connect() as db:
-   if action=='create_user': db.execute('INSERT INTO database_users(id,database_id,username,client_id,created_at) VALUES(?,?,?,?,?)',(uid,database_id,username,owner,stamp()))
-   elif action=='grant': db.executemany('INSERT OR IGNORE INTO database_privileges(database_id,user_id,privilege) VALUES(?,?,?)',[(database_id,uid,p) for p in requested])
-   elif action=='revoke': db.executemany('DELETE FROM database_privileges WHERE database_id=? AND user_id=? AND privilege=?',[(database_id,uid,p) for p in requested])
-   db.execute("UPDATE database_operations SET state='succeeded',completed_at=?,detail=? WHERE id=?",(stamp(),'executed in disposable laboratory',opid))
-   db.execute('INSERT INTO database_audit(at,actor,action,database_id,detail) VALUES(?,?,?,?,?)',(stamp(),actor,action,database_id,'laboratory operation'))
-   return dict(db.execute('SELECT * FROM database_operations WHERE id=?',(opid,)).fetchone())
- except Exception:
-  with clients.connect() as db: db.execute("UPDATE database_operations SET state='failed',completed_at=?,detail=? WHERE id=?",(stamp(),'laboratory operation failed',opid))
-  raise
-
 def perform_operation(database_id, action, username, privileges, idempotency_key, actor='superadmin'):
- """Public orchestrator used by routes and lab tests; no arbitrary SQL surface."""
- return _operation(database_id,action,username,privileges,idempotency_key,actor)
+ """SQL management is unavailable until isolation and reconciliation are verified."""
+ raise RuntimeError('SQL management is unavailable')
 
 def provision_database(server_id, name, hosting_id, idempotency_key, engine='MariaDB', actor='superadmin'):
- """Create a database only in the configured lab and immediately assign it."""
- if not ID.fullmatch(server_id) or not ID.fullmatch(hosting_id) or not SQL_IDENT.fullmatch(name) or engine not in ('MariaDB','MySQL'): raise ValueError('invalid provision request')
- if not isinstance(idempotency_key,str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,128}',idempotency_key): raise ValueError('invalid idempotency key')
- ident=hashlib.sha256((server_id+'\0'+name).encode()).hexdigest()[:32]
- with clients.connect() as db:
-  old=db.execute('SELECT * FROM database_operations WHERE idempotency_key=?',(idempotency_key,)).fetchone()
-  if old: return dict(old)
-  if db.execute('SELECT 1 FROM database_catalog WHERE id=?',(ident,)).fetchone(): raise FileExistsError('database already exists')
-  owner=db.execute('SELECT c.id FROM hosting_assignments h JOIN clients c ON c.id=h.client_id AND c.active=1 WHERE h.hosting_id=?',(hosting_id,)).fetchone()
-  server=db.execute('SELECT id FROM servers WHERE id=?',(server_id,)).fetchone()
-  if not owner or not server: raise LookupError('unknown assigned resource')
-  opid=uuid.uuid4().hex
-  db.execute("INSERT INTO database_operations(id,idempotency_key,requested_at,actor,action,database_id,state) VALUES(?,?,?,?,?,?,'running')",(opid,idempotency_key,stamp(),actor,'create_database',None))
- try:
-  result=lab_executor()('create_database',{'database':name,'engine':engine})
-  if result is not None and result is not True: raise RuntimeError('laboratory executor rejected operation')
-  with clients.connect() as db:
-   db.execute('INSERT INTO database_catalog(id,server_id,name,engine,version,storage_engines,observed_at) VALUES(?,?,?,?,?,?,?)',(ident,server_id,name,engine,'laboratory','',stamp()))
-   db.execute('INSERT INTO database_hostings(database_id,hosting_id,visible) VALUES(?,?,1)',(ident,hosting_id))
-   db.execute("UPDATE database_operations SET database_id=?,state='succeeded',completed_at=?,detail=? WHERE id=?",(ident,stamp(),'executed in disposable laboratory',opid))
-   db.execute('INSERT INTO database_audit(at,actor,action,database_id,hosting_id,detail) VALUES(?,?,?,?,?,?)',(stamp(),actor,'create_database',ident,hosting_id,'laboratory operation'))
-   return dict(db.execute('SELECT * FROM database_operations WHERE id=?',(opid,)).fetchone())
- except Exception:
-  with clients.connect() as db: db.execute("UPDATE database_operations SET state='failed',completed_at=?,detail=? WHERE id=?",(stamp(),'laboratory operation failed',opid))
-  raise
+ raise RuntimeError('SQL management is unavailable')
 
 def source_state(row):
  if row['state']!='available': return row['state'] or 'pending'
