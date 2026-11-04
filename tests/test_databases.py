@@ -86,18 +86,10 @@ class DatabaseTests(unittest.TestCase):
   f.app.config.update(SQL_LAB_ENABLED=True,SQL_LAB_EXECUTOR=executor)
   ident=self.id('shop_a'); self.link('shop_a',f.ONE)
   with f.app.app_context():
-   first=databases.perform_operation(ident,'create_user','shopuser',(), 'operation_key_0001')
-   again=databases.perform_operation(ident,'create_user','shopuser',(), 'operation_key_0001')
-   with self.assertRaises(FileExistsError): databases.perform_operation(ident,'create_user','shopuser',(), 'operation_key_0005')
-   databases.perform_operation(ident,'grant','shopuser',('SELECT','INSERT'), 'operation_key_0002')
-   databases.perform_operation(ident,'revoke','shopuser',('INSERT',), 'operation_key_0003')
-   databases.perform_operation(ident,'rotate_password','shopuser',(), 'operation_key_0004')
-   self.assertEqual(first['id'],again['id'])
-   self.assertEqual([x[0] for x in calls],['create_user','grant','revoke','rotate_password'])
+   with self.assertRaises(RuntimeError): databases.perform_operation(ident,'create_user','shopuser',(), 'operation_key_0001')
+   self.assertEqual(calls,[])
    with f.clients.connect() as db:
-    privileges=[x['privilege'] for x in db.execute('SELECT privilege FROM database_privileges')]
-    self.assertEqual(privileges,['SELECT'])
-    self.assertEqual(db.execute("SELECT state FROM database_operations WHERE id=?",(first['id'],)).fetchone()['state'],'succeeded')
+    self.assertEqual(db.execute("SELECT state FROM database_operations WHERE idempotency_key=?",('operation_key_0001',)).fetchone()['state'],'failed')
 
  def test_writes_fail_closed_without_lab_or_unassigned_database(self):
   ident=self.id('shop_a')

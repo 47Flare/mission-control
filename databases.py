@@ -44,12 +44,8 @@ def assigned_client(database_id):
  return next(iter(ids)) if total and len(rows)==total and len(ids)==1 else None
 
 def lab_executor():
- """Only an injected callable may reach SQL; no network settings are read here."""
- if os.environ.get('FLAREBO_LAB') != '1' or not current_app.config.get('SQL_LAB_ENABLED'):
-  raise RuntimeError('SQL laboratory is not enabled')
- executor=current_app.config.get('SQL_LAB_EXECUTOR')
- if not callable(executor): raise RuntimeError('SQL laboratory executor is unavailable')
- return executor
+ """Fail closed until an isolated, independently verified executor exists."""
+ raise RuntimeError('SQL laboratory executor is unavailable')
 
 def _operation(database_id, action, username='', privileges=(), idempotency_key='', actor='superadmin'):
  if action not in WRITE_ACTIONS or not ID.fullmatch(database_id) or not SQL_IDENT.fullmatch(username): raise ValueError('invalid operation')
@@ -183,7 +179,7 @@ def admin_list():
  rows=[r for r in allrows if (not q or q in r['name'].casefold()) and (not sid or r['server_id']==sid) and (not status or r['status']==status)]
  with clients.connect() as db: srvs=db.execute("SELECT s.id,s.name,COALESCE(src.state,'pending') AS state,src.observed_at FROM servers s LEFT JOIN database_sources src ON src.server_id=s.id ORDER BY s.name").fetchall()
  with clients.connect() as db: hostings=[dict(x) for x in db.execute('SELECT h.hosting_id,c.name, c.id AS client_id FROM hosting_assignments h JOIN clients c ON c.id=h.client_id AND c.active=1 ORDER BY c.name')]
- return render_template('databases.html',rows=rows,hostmap=hostmap,servers=srvs,hostings=hostings,q=q,sid=sid,status=status,lab_enabled=bool(current_app.config.get('SQL_LAB_ENABLED') and callable(current_app.config.get('SQL_LAB_EXECUTOR'))),operation_key=secrets.token_urlsafe(24),inventory_configured=False,csrf=session['csrf'])
+ return render_template('databases.html',rows=rows,hostmap=hostmap,servers=srvs,hostings=hostings,q=q,sid=sid,status=status,lab_enabled=False,operation_key=secrets.token_urlsafe(24),inventory_configured=False,csrf=session['csrf'])
 
 @bp.post('/bo/databases/provision')
 def provision():
@@ -207,7 +203,7 @@ def detail(ident):
   assigned={r['hosting_id']:dict(r) for r in db.execute('SELECT h.hosting_id,c.name FROM hosting_assignments h JOIN clients c ON c.id=h.client_id')}
   users=[dict(x) for x in db.execute('SELECT u.*,GROUP_CONCAT(p.privilege) AS privileges FROM database_users u LEFT JOIN database_privileges p ON p.user_id=u.id WHERE u.database_id=? GROUP BY u.id ORDER BY u.username',(ident,))]
   operations=[dict(x) for x in db.execute('SELECT * FROM database_operations WHERE database_id=? ORDER BY requested_at DESC LIMIT 20',(ident,))]
- return render_template('database_detail.html',row=row,items=data['items'] if data else None,hostmap={x['id']:x['domain'] for x in data['items']} if data else {},assigned=assigned,users=users,operations=operations,lab_enabled=bool(current_app.config.get('SQL_LAB_ENABLED') and callable(current_app.config.get('SQL_LAB_EXECUTOR'))),privileges=sorted(PRIVILEGES),operation_key=secrets.token_urlsafe(24),csrf=session['csrf'])
+ return render_template('database_detail.html',row=row,items=data['items'] if data else None,hostmap={x['id']:x['domain'] for x in data['items']} if data else {},assigned=assigned,users=users,operations=operations,lab_enabled=False,privileges=sorted(PRIVILEGES),operation_key=secrets.token_urlsafe(24),csrf=session['csrf'])
 
 @bp.post('/bo/databases/<ident>/hosting')
 def assign(ident):
