@@ -22,6 +22,8 @@ $env:PYTHONPATH="$PWD;$PWD\tests"
 .\.venv\Scripts\python.exe dev\run_local.py
 ```
 
+Se `python` não estiver disponível no PATH, neste PC pode criar a venv com `& "C:\Users\Montas\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe" -m venv .venv`.
+
 Abrir `http://127.0.0.1:18769/__fixture/admin` ou `/__fixture/client`. É um ambiente sintético sem autenticação real; não expor à rede. Os bloqueios de socket e subprocesso são guardas da aplicação de teste, não uma sandbox de segurança de sistema operativo. Nunca usar este runner para dados reais.
 
 ## Branches e colaboração
