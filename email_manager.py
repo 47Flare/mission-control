@@ -111,8 +111,9 @@ def admin_domain(domain):
         accounts=db.execute('SELECT * FROM email_accounts WHERE domain=? ORDER BY address',(domain,)).fetchall()
         aliases={x['id']:[] for x in accounts}
         for x in db.execute('SELECT * FROM email_aliases WHERE account_id IN (SELECT id FROM email_accounts WHERE domain=?) ORDER BY source',(domain,)): aliases.setdefault(x['account_id'],[]).append(x)
+        audit_rows=db.execute("SELECT at,action,resource,detail FROM email_audit WHERE resource=? OR resource LIKE ? ORDER BY id DESC LIMIT 30",(domain,'%@'+domain)).fetchall()
     if not row: abort(404)
-    return render_template('email_domain.html',row=dict(row),accounts=accounts,aliases=aliases,stale=source_state(row['observed_at'])!='available',csrf=session['csrf'])
+    return render_template('email_domain.html',row=dict(row),accounts=accounts,aliases=aliases,audit_rows=audit_rows,stale=source_state(row['observed_at'])!='available',csrf=session['csrf'])
 
 @bp.post('/bo/email/<domain>/accounts')
 def create_account(domain):
