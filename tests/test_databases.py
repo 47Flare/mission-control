@@ -6,6 +6,7 @@ import databases
 class DatabaseTests(unittest.TestCase):
  def setUp(self):
   f.prepare()
+  f.app.config.pop('SQL_LAB_EXECUTOR',None);f.app.config['SQL_LAB_ENABLED']=False
   with f.app.app_context(),f.clients.connect() as db:
    db.execute('DELETE FROM database_audit');db.execute('DELETE FROM database_hostings');db.execute('DELETE FROM database_catalog');db.execute('DELETE FROM database_sources')
   self.a=f.session_client(f.CA,'subject-a');self.b=f.session_client(f.CB,'subject-b');self.admin=f.session_admin()
@@ -78,5 +79,35 @@ class DatabaseTests(unittest.TestCase):
   with f.app.app_context(),f.clients.connect() as db:ident=db.execute('SELECT id FROM database_catalog WHERE server_id=? AND name=?',(sid,'shop_a')).fetchone()['id']
   self.assertEqual(self.admin.post('/bo/databases/'+ident+'/hosting',headers=f.H,data={'csrf':'admin-csrf','hosting_id':f.ONE,'action':'show'}).status_code,303)
   page=self.a.get('/bo/client/databases',headers=f.H);self.assertIn(b'shop_a',page.data);self.assertNotIn(b'private internal host',page.data)
+
+ def test_lab_operations_are_enumerated_idempotent_and_audited(self):
+  calls=[]
+  def executor(action,payload): calls.append((action,payload)); return True
+  f.app.config.update(SQL_LAB_ENABLED=True,SQL_LAB_EXECUTOR=executor)
+  ident=self.id('shop_a'); self.link('shop_a',f.ONE)
+  with f.app.app_context():
+   with self.assertRaises(RuntimeError): databases.perform_operation(ident,'create_user','shopuser',(), 'operation_key_0001')
+   self.assertEqual(calls,[])
+   with f.clients.connect() as db:
+    self.assertIsNone(db.execute("SELECT state FROM database_operations WHERE idempotency_key=?",('operation_key_0001',)).fetchone())
+
+ def test_writes_fail_closed_without_lab_or_unassigned_database(self):
+  ident=self.id('shop_a')
+  with f.app.app_context():
+   with self.assertRaises(RuntimeError): databases.perform_operation(ident,'create_user','shopuser',(), 'operation_key_1001')
+  self.link('shop_a',f.ONE)
+  with f.app.app_context():
+   with self.assertRaises(RuntimeError): databases.perform_operation(ident,'create_user','shopuser',(), 'operation_key_1002')
+   with self.assertRaises(RuntimeError): databases.perform_operation(ident,'grant','shopuser',('ALL',), 'operation_key_1003')
+  self.assertEqual(self.admin.post('/bo/databases/'+ident+'/operations',headers=f.H,data={'csrf':'bad','action':'create_user','username':'shopuser','idempotency_key':'operation_key_1004'}).status_code,403)
+
+ def test_reassignment_revokes_catalogue_visibility(self):
+  self.link('shop_a',f.ONE)
+  self.assertIn(b'shop_a',self.a.get('/bo/client/databases',headers=f.H).data)
+  with f.app.app_context(),f.clients.connect() as db:
+   db.execute('UPDATE hosting_assignments SET client_id=? WHERE hosting_id=?',(f.CB,f.ONE))
+  self.assertNotIn(b'shop_a',self.a.get('/bo/client/databases',headers=f.H).data)
+  self.assertIn(b'shop_a',self.b.get('/bo/client/databases',headers=f.H).data)
+  self.assertEqual(self.admin.post('/bo/databases/'+self.id('shop_a')+'/operations',headers=f.H,data={'csrf':'admin-csrf'}).status_code,503)
 
 if __name__=='__main__':unittest.main(verbosity=2)
