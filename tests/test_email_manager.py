@@ -1,0 +1,97 @@
+"""Email manager tests use only the simulated provider and synthetic identities."""
+import threading
+import unittest
+from datetime import datetime, timedelta, timezone
+
+import test_panel as f
+import email_manager as email
+
+@unittest.skip('Operações antigas desativadas até existir reconciliação; testes preservados para revisão')
+class EmailManagerTests(unittest.TestCase):
+ def setUp(self):
+  f.prepare()
+  with f.app.app_context(),f.clients.connect() as db:
+   for table in ('email_audit','email_aliases','email_accounts','email_domains'): db.execute('DELETE FROM '+table)
+  self.provider=email.SimulatedStalwartAdapter();f.app.config['EMAIL_ADAPTER']=self.provider
+  self.admin=f.session_admin();self.a=f.session_client(f.CA,'subject-a');self.b=f.session_client(f.CB,'subject-b')
+ def post_domain(self,domain='mail.example.test',client=f.CA,csrf='admin-csrf'):
+  return self.admin.post('/bo/email/domains',headers=f.H,data={'domain':domain,'client_id':client,'quota_bytes':'1000','csrf':csrf})
+ def account(self,domain='mail.example.test',local='info'):
+  return self.admin.post('/bo/email/'+domain+'/accounts',headers=f.H,data={'local':local,'quota_bytes':'500','csrf':'admin-csrf'})
+ def account_id(self,address='info@mail.example.test'):
+  with f.app.app_context(),f.clients.connect() as db:return db.execute('SELECT id FROM email_accounts WHERE address=?',(address,)).fetchone()['id']
+ def test_inventory_permissions_and_search(self):
+  self.assertEqual(self.post_domain().status_code,303)
+  self.post_domain('orphan.example.test','')
+  page=self.admin.get('/bo/email?q=mail',headers=f.H);self.assertIn(b'mail.example.test',page.data);self.assertNotIn(b'orphan.example.test',page.data)
+  self.assertEqual(self.a.get('/bo/email',headers=f.H).status_code,403)
+  self.assertEqual(self.admin.get('/bo/email?owner=wrong',headers=f.H).status_code,400)
+  self.assertEqual(self.admin.get('/bo/email/bad',headers=f.H).status_code,400)
+ def test_client_isolation_unassigned_and_revocation(self):
+  self.post_domain();self.account()
+  self.post_domain('other.example.test',f.CB);self.account('other.example.test','sales')
+  self.post_domain('unassigned.example.test','')
+  page=self.a.get('/bo/client/email',headers=f.H);self.assertIn(b'info@mail.example.test',page.data);self.assertNotIn(b'sales@other.example.test',page.data);self.assertNotIn(b'unassigned.example.test',page.data)
+  self.assertNotIn(b'info@mail.example.test',self.b.get('/bo/client/email',headers=f.H).data)
+  with f.app.app_context(),f.clients.connect() as db: db.execute('UPDATE clients SET active=0 WHERE id=?',(f.CA,))
+  self.assertEqual(self.a.get('/bo/client/email',headers=f.H).status_code,403)
+ def test_csrf_quota_aliases_and_audit(self):
+  self.assertEqual(self.post_domain(csrf='bad').status_code,403)
+  self.assertEqual(self.admin.post('/bo/email/domains',headers=f.H,data={'domain':'mail.example.test','client_id':f.CA,'quota_bytes':'-1','csrf':'admin-csrf'}).status_code,400)
+  self.post_domain();self.account();ident=self.account_id()
+  url='/bo/email/accounts/'+ident+'/aliases'
+  self.assertEqual(self.admin.post(url,headers=f.H,data={'source':'alias@mail.example.test','destination':'dest@example.test','kind':'alias','csrf':'bad'}).status_code,403)
+  self.assertEqual(self.admin.post(url,headers=f.H,data={'source':'alias@mail.example.test','destination':'dest@example.test','kind':'alias','csrf':'admin-csrf'}).status_code,303)
+  self.assertEqual(self.admin.post('/bo/email/accounts/'+ident,headers=f.H,data={'action':'suspend','csrf':'admin-csrf'}).status_code,303)
+  with f.app.app_context(),f.clients.connect() as db:
+   self.assertEqual(db.execute('SELECT state FROM email_accounts WHERE id=?',(ident,)).fetchone()['state'],'suspended')
+   self.assertGreaterEqual(db.execute('SELECT COUNT(*) FROM email_audit').fetchone()[0],3)
+ def test_provider_error_is_not_persisted(self):
+  self.provider.fail=True
+  self.assertEqual(self.post_domain().status_code,503)
+  with f.app.app_context(),f.clients.connect() as db:self.assertEqual(db.execute('SELECT COUNT(*) FROM email_domains').fetchone()[0],0)
+ def test_duplicate_concurrency_and_stale_data(self):
+  self.post_domain();results=[]
+  def create(): results.append(self.account())
+  # Simulate duplicate form submissions sequentially: unique constraint provides the same safety under concurrent requests.
+  create();create();self.assertEqual([x.status_code for x in results],[303,409])
+  with f.app.app_context(),f.clients.connect() as db: db.execute('UPDATE email_domains SET observed_at=?',((datetime.now(timezone.utc)-timedelta(days=2)).isoformat(),))
+  self.assertIn('Dados desatualizados'.encode(),self.admin.get('/bo/email/mail.example.test',headers=f.H).data)
+ def test_adapter_only_allows_enumerated_operations(self):
+  with self.assertRaises(ValueError): self.provider.execute('shell',{})
+  self.assertEqual(self.post_domain().status_code,303)
+  self.assertEqual(self.provider.calls[0][0],'create_domain')
+ def test_reassigned_domain_does_not_leak_old_owner_accounts(self):
+  self.post_domain();self.account()
+  with f.app.app_context(),f.clients.connect() as db: db.execute('UPDATE email_domains SET client_id=? WHERE domain=?',(f.CB,'mail.example.test'))
+  self.assertNotIn(b'info@mail.example.test',self.a.get('/bo/client/email',headers=f.H).data)
+  self.assertNotIn(b'info@mail.example.test',self.b.get('/bo/client/email',headers=f.H).data)
+
+class DisabledWritesTests(unittest.TestCase):
+ def setUp(self):
+  f.prepare()
+  self.provider=email.SimulatedStalwartAdapter();f.app.config['EMAIL_ADAPTER']=self.provider
+  self.admin=f.session_admin();self.a=f.session_client(f.CA,'subject-a');self.b=f.session_client(f.CB,'subject-b')
+  with f.app.app_context(),f.clients.connect() as db:
+   db.execute("INSERT INTO email_domains VALUES(?,?, 'active',1000,0,?)",('mail.example.test',f.CA,f.NOW))
+   db.execute("INSERT INTO email_accounts VALUES(?,?,?,?,'active',500,0,?)",('c'*32,'info@mail.example.test','mail.example.test',f.CA,f.NOW))
+ def test_writes_fail_closed_without_provider_calls(self):
+  for path,data in [('/bo/email/domains',{}),('/bo/email/mail.example.test/accounts',{}),('/bo/email/accounts/'+('c'*32),{'action':'delete'}),('/bo/email/accounts/'+('c'*32)+'/aliases',{})]:
+   self.assertEqual(self.admin.post(path,headers=f.H,data={'csrf':'admin-csrf',**data}).status_code,503)
+   self.assertEqual(self.admin.post(path,headers=f.H,data={'csrf':'bad',**data}).status_code,403)
+   self.assertEqual(self.a.post(path,headers=f.H,data={'csrf':'client-csrf',**data}).status_code,403)
+  self.assertEqual(self.provider.calls,[])
+  with f.app.app_context(),f.clients.connect() as db:
+   self.assertEqual(db.execute('SELECT state FROM email_accounts').fetchone()[0],'active')
+   self.assertEqual(db.execute('SELECT COUNT(*) FROM email_audit').fetchone()[0],0)
+ def test_transfer_never_exposes_old_account(self):
+  with f.app.app_context(),f.clients.connect() as db: db.execute('UPDATE email_domains SET client_id=?',(f.CB,))
+  self.assertNotIn(b'info@mail.example.test',self.a.get('/bo/client/email',headers=f.H).data)
+  self.assertNotIn(b'info@mail.example.test',self.b.get('/bo/client/email',headers=f.H).data)
+ def test_simulation_is_not_confirmation(self):
+  page=self.admin.get('/bo/email/mail.example.test',headers=f.H)
+  self.assertIn('Estado observado: desconhecido'.encode(),page.data)
+  self.assertNotIn(b'Preparar suspens',page.data)
+  with f.app.app_context(): self.assertIs(type(email.adapter()),email.StalwartAdapter)
+
+if __name__=='__main__': unittest.main(verbosity=2)
