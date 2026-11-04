@@ -40,6 +40,7 @@ def update(ident):
  if (sub and (len(sub)>253 or not DOMAIN.fullmatch(sub))) or len(aliases)>20 or len(set(aliases))!=len(aliases) or any(len(x)>253 or not DOMAIN.fullmatch(x) for x in aliases) or (redirect_url and (len(redirect_url)>2048 or not re.fullmatch(r'https?://[^\s]+',redirect_url))) or mode not in ('observe','force'):abort(400)
  now=datetime.now(timezone.utc).isoformat()
  with clients.connect() as db:
+  db.execute("INSERT INTO panel_settings_owners SELECT 'domains',?,client_id FROM hosting_assignments WHERE hosting_id=? ON CONFLICT(module,hosting_id) DO UPDATE SET client_id=excluded.client_id",(ident,ident))
   db.execute('INSERT INTO hosting_domain_settings VALUES(?,?,?,?,?,?) ON CONFLICT(hosting_id) DO UPDATE SET subdomain=excluded.subdomain,aliases=excluded.aliases,redirect_url=excluded.redirect_url,https_mode=excluded.https_mode,updated_at=excluded.updated_at',(item['id'],sub,','.join(aliases),redirect_url,mode,now));db.execute('INSERT INTO hosting_domain_audit(hosting_id,created_at,actor,action) VALUES(?,?,?,?)',(ident,now,'superadmin','settings_saved'))
  return redirect('/bo/domain-config',303)
 
@@ -48,6 +49,12 @@ def client_list():
  client=clients.current_client();data=hosting.fetch_inventory()
  if data is None:return render_template('domain_manager.html',rows=[],unavailable=True,admin=False,csrf=session['csrf']),503
  with clients.connect() as db:ids={r['hosting_id'] for r in db.execute('SELECT hosting_id FROM hosting_assignments WHERE client_id=?',(client['id'],))}
- rows=[{'item':x,'setting':setting(x)} for x in data['items'] if x['id'] in ids]
+ rows=[{'item':x,'setting':client_setting(x,client['id'])} for x in data['items'] if x['id'] in ids]
  client=clients.current_client();rows=[x for x in rows if owned(client['id'],x['item']['id'])]
  return render_template('domain_manager.html',rows=rows,unavailable=False,admin=False,csrf=session['csrf'])
+
+def client_setting(item,client_id):
+ result=setting(item)
+ with clients.connect() as db: allowed=db.execute("SELECT 1 FROM panel_settings_owners WHERE module='domains' AND hosting_id=? AND client_id=?",(item['id'],client_id)).fetchone()
+ if not allowed: result.update(subdomain='',aliases=(),redirect_url='',https_mode='observe')
+ return result

@@ -30,6 +30,7 @@ def initialise():
           id INTEGER PRIMARY KEY AUTOINCREMENT, hosting_id TEXT NOT NULL,
           created_at TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS panel_settings_owners (module TEXT NOT NULL, hosting_id TEXT NOT NULL, client_id TEXT, PRIMARY KEY(module,hosting_id));
         ''')
 
 
@@ -43,6 +44,7 @@ def profile_for(item):
         profile = {'version': item.get('php_version') if item.get('php_version') in VERSIONS else '8.2',
                    'memory_limit': 256, 'max_execution_time': 60,
                    'upload_max_filesize': 64, 'extensions': ('curl', 'mbstring', 'opcache', 'pdo_mysql')}
+    profile['saved'] = bool(row)
     profile['inventory_version'] = item.get('php_version')
     profile['fpm_available'] = bool(item.get('php_configured'))
     profile['fpm_active'] = bool(item.get('php_active'))
@@ -83,11 +85,12 @@ def admin_detail(ident):
             upload = int(request.form.get('upload_max_filesize', ''))
         except ValueError:
             abort(400)
-        selected = tuple(x for x in request.form.getlist('extensions') if x in EXTENSIONS)
-        if version not in VERSIONS or not selected or len(selected) != len(set(selected)) or not (32 <= memory <= 2048) or not (10 <= execution <= 600) or not (1 <= upload <= 1024):
+        selected = tuple(request.form.getlist('extensions'))
+        if version not in VERSIONS or any(x not in EXTENSIONS for x in selected) or len(selected) != len(set(selected)) or not (32 <= memory <= 2048) or not (10 <= execution <= 600) or not (1 <= upload <= 1024):
             abort(400)
         now = datetime.now(timezone.utc).isoformat()
         with clients.connect() as db:
+            db.execute("INSERT INTO panel_settings_owners SELECT 'php',?,client_id FROM hosting_assignments WHERE hosting_id=? ON CONFLICT(module,hosting_id) DO UPDATE SET client_id=excluded.client_id", (ident,ident))
             db.execute('INSERT INTO php_profiles(hosting_id,version,memory_limit,max_execution_time,upload_max_filesize,extensions,updated_at,updated_by) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(hosting_id) DO UPDATE SET version=excluded.version,memory_limit=excluded.memory_limit,max_execution_time=excluded.max_execution_time,upload_max_filesize=excluded.upload_max_filesize,extensions=excluded.extensions,updated_at=excluded.updated_at,updated_by=excluded.updated_by', (ident, version, memory, execution, upload, ','.join(selected), now, 'superadmin'))
             db.execute('INSERT INTO php_profile_audit(hosting_id,created_at,actor,action) VALUES(?,?,?,?)', (ident, now, 'superadmin', 'profile_saved'))
         return redirect('/bo/php/' + ident, 303)
@@ -102,7 +105,7 @@ def client_list():
         return render_template('client_php_list.html', rows=[], unavailable=True, csrf=session['csrf']), 503
     with clients.connect() as db:
         owned = {r['hosting_id'] for r in db.execute('SELECT hosting_id FROM hosting_assignments WHERE client_id=?', (client['id'],))}
-    rows = [{'id': x['id'], 'domain': x['domain'], 'profile': profile_for(x)} for x in data['items'] if x['id'] in owned]
+    rows = [{'id': x['id'], 'domain': x['domain'], 'profile': client_profile(x, client['id'])} for x in data['items'] if x['id'] in owned]
     # Fail closed if a permission changed while the inventory was being read.
     client = clients.current_client()
     rows = [x for x in rows if _owned(client['id'], x['id'])]
@@ -116,4 +119,12 @@ def client_detail(ident):
     item, collected = hosting.get_item(ident)
     client = clients.current_client()
     if not _owned(client['id'], ident): abort(404)
-    return render_template('client_php_detail.html', item={'id': item['id'], 'domain': item['domain']}, profile=profile_for(item), collected=collected, csrf=session['csrf'])
+    return render_template('client_php_detail.html', item={'id': item['id'], 'domain': item['domain']}, profile=client_profile(item, client['id']), collected=collected, csrf=session['csrf'])
+
+def client_profile(item, client_id):
+    with clients.connect() as db:
+        allowed = db.execute("SELECT 1 FROM panel_settings_owners WHERE module='php' AND hosting_id=? AND client_id=?", (item['id'],client_id)).fetchone()
+    profile = profile_for(item)
+    if not allowed:
+        profile.update(saved=False, version=None, memory_limit=None, max_execution_time=None, upload_max_filesize=None, extensions=())
+    return profile

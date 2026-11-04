@@ -17,7 +17,7 @@ def view(item):
  with clients.connect() as db: row=db.execute('SELECT * FROM hosting_resource_limits WHERE hosting_id=?',(item['id'],)).fetchone()
  used=item.get('size_bytes') if isinstance(item.get('size_bytes'),int) and item['size_bytes']>=0 else None
  quota=row['disk_quota_bytes'] if row else None
- return {'used':used,'quota':quota,'inode_quota':row['inode_quota'] if row else None,'percent':None if used is None or quota is None else min(100,round(used*100/quota)),'state':'Disponível' if item.get('nginx_active') and (not item.get('php_configured') or item.get('php_active')) else 'Verificar'}
+ return {'used':used,'quota':quota,'inode_quota':row['inode_quota'] if row else None,'percent':None if used is None or quota is None else round(used*100/quota),'state':'Disponível' if item.get('nginx_active') and (not item.get('php_configured') or item.get('php_active')) else 'Verificar'}
 
 def owns(client,ident):
  with clients.connect() as db:return db.execute('SELECT 1 FROM hosting_assignments WHERE hosting_id=? AND client_id=?',(ident,client)).fetchone()
@@ -40,6 +40,7 @@ def update(ident):
  if not 1<=disk<=10240 or not 1000<=inodes<=10000000:abort(400)
  now=datetime.now(timezone.utc).isoformat()
  with clients.connect() as db:
+  db.execute("INSERT INTO panel_settings_owners SELECT 'resources',?,client_id FROM hosting_assignments WHERE hosting_id=? ON CONFLICT(module,hosting_id) DO UPDATE SET client_id=excluded.client_id",(ident,ident))
   db.execute('INSERT INTO hosting_resource_limits VALUES(?,?,?,?) ON CONFLICT(hosting_id) DO UPDATE SET disk_quota_bytes=excluded.disk_quota_bytes,inode_quota=excluded.inode_quota,updated_at=excluded.updated_at',(ident,disk*1024**3,inodes,now));db.execute('INSERT INTO hosting_resource_audit(hosting_id,created_at,actor,action) VALUES(?,?,?,?)',(ident,now,'superadmin','limits_saved'))
  return redirect('/bo/resources',303)
 
@@ -48,6 +49,12 @@ def client_list():
  client=clients.current_client();data=hosting.fetch_inventory()
  if data is None:return render_template('resources.html',rows=[],unavailable=True,admin=False,csrf=session['csrf']),503
  with clients.connect() as db: ids={x['hosting_id'] for x in db.execute('SELECT hosting_id FROM hosting_assignments WHERE client_id=?',(client['id'],))}
- rows=[{'item':x,'resource':view(x)} for x in data['items'] if x['id'] in ids]
+ rows=[{'item':x,'resource':client_view(x,client['id'])} for x in data['items'] if x['id'] in ids]
  client=clients.current_client();rows=[x for x in rows if owns(client['id'],x['item']['id'])]
  return render_template('resources.html',rows=rows,unavailable=False,admin=False,csrf=session['csrf'])
+
+def client_view(item,client_id):
+ result=view(item)
+ with clients.connect() as db: allowed=db.execute("SELECT 1 FROM panel_settings_owners WHERE module='resources' AND hosting_id=? AND client_id=?",(item['id'],client_id)).fetchone()
+ if not allowed: result.update(quota=None,inode_quota=None,percent=None)
+ return result
