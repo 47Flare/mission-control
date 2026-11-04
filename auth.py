@@ -6,6 +6,7 @@ import activity
 import databases
 import servers
 import php_manager
+import resources
 import re
 import secrets
 import socket
@@ -28,6 +29,7 @@ app.register_blueprint(activity.bp)
 app.register_blueprint(databases.bp)
 app.register_blueprint(servers.bp)
 app.register_blueprint(php_manager.bp)
+app.register_blueprint(resources.bp)
 app.config['HOSTING_INVENTORY'] = hosting.inventory
 with app.app_context():
     clients.initialise()
@@ -35,6 +37,7 @@ with app.app_context():
     servers.initialise()
     databases.initialise()
     php_manager.initialise()
+    resources.initialise()
 app.config.update(
     SESSION_COOKIE_NAME='__Host-flarebo',
     SESSION_COOKIE_SECURE=True,
