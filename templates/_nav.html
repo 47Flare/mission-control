@@ -7,9 +7,9 @@
       <div class="pref-label">Idioma / Language</div>
       <div class="pref-row"><button type="button" data-lang-choice="pt">PT</button><button type="button" data-lang-choice="en">EN</button></div>
       {% if session.get('admin_sub') %}
-      <a href="/bo/">Visão geral</a><a href="/bo/clients">Clientes</a><a href="/bo/hosting">Alojamentos</a><a href="/bo/php">PHP Manager</a><a href="/bo/resources">Recursos</a><a href="/bo/servers">Servidores</a><a href="/bo/databases">Bases de dados</a><a href="/bo/domains">Domínios e monitorização</a><a href="/bo/activity">Atividade registada</a>
+      <a href="/bo/">Visão geral</a><a href="/bo/clients">Clientes</a><a href="/bo/hosting">Alojamentos</a><a href="/bo/php">PHP Manager</a><a href="/bo/resources">Recursos</a><a href="/bo/domain-config">Domínios</a><a href="/bo/servers">Servidores</a><a href="/bo/databases">Bases de dados</a><a href="/bo/domains">Domínios e monitorização</a><a href="/bo/activity">Atividade registada</a>
       {% else %}
-      <a href="/bo/client/">Visão geral</a><a href="/bo/client/hosting">Alojamentos</a><a href="/bo/client/php">PHP Manager</a><a href="/bo/client/resources">Recursos</a><a href="/bo/client/servers">Servidores</a><a href="/bo/client/databases">Bases de dados</a><a href="/bo/client/history">Histórico de incidentes</a>
+      <a href="/bo/client/">Visão geral</a><a href="/bo/client/hosting">Alojamentos</a><a href="/bo/client/php">PHP Manager</a><a href="/bo/client/resources">Recursos</a><a href="/bo/client/domains">Domínios</a><a href="/bo/client/servers">Servidores</a><a href="/bo/client/databases">Bases de dados</a><a href="/bo/client/history">Histórico de incidentes</a>
       {% endif %}
     </div>
   </details>
