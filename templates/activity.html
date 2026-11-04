@@ -1,0 +1,10 @@
+{% extends 'client_base.html' %}
+{% block title %}Atividade registada{% endblock %}
+{% block content %}
+<p><a href="/bo/">← Visão geral</a></p><h1>Atividade registada</h1>
+<p>Consulta as associações de alojamentos e as alterações a servidores já registadas no painel.</p>
+<p>Os restantes módulos ainda não têm um registo de auditoria completo.</p>
+<form class="group" method="get" action="/bo/activity"><label>Tipo de atividade<select name="kind"><option value="all" {% if kind == 'all' %}selected{% endif %}>Toda a atividade</option><option value="hosting" {% if kind == 'hosting' %}selected{% endif %}>Alojamentos</option><option value="server" {% if kind == 'server' %}selected{% endif %}>Servidores</option></select></label><button>Aplicar filtros</button></form>
+<div class="list">{% for row in rows %}<article class="client-row"><span><strong>{% if row.kind == 'hosting' %}<span>{{ {'assign':'Atribuição de alojamento','unassign':'Atribuição removida'}.get(row.action,'Alteração registada') }}</span>{% else %}<span>{{ {'create':'Servidor registado','edit':'Servidor atualizado','domain_assign':'Domínio associado','domain_remove':'Associação removida','domain_inventory':'Importado do inventário','hosting_inventory':'Alojamento importado'}.get(row.action,'Alteração registada') }}</span>{% endif %}</strong><small>{% if row.previous_name %}{{ row.previous_name }} → {% endif %}{{ row.new_name }}{% if row.detail %} · {{ row.detail }}{% endif %}</small>{% if row.kind == 'hosting' %}<small><span>Alojamento</span>: <a href="/bo/hosting/{{ row.object_id }}">{{ row.object_id[:8] }}…</a></small>{% endif %}<small><span>Responsável</span>: {{ row.actor }}</small></span><time datetime="{{ row.created_at }}">{{ row.created_at|local_time }}</time></article>{% else %}<p>Não existem registos para este filtro.</p>{% endfor %}</div>
+<div class="actions">{% if page > 1 %}<a href="/bo/activity?kind={{ kind }}&amp;page={{ page-1 }}">← Anterior</a>{% endif %}<span><span>Página</span> {{ page }}</span>{% if has_next %}<a href="/bo/activity?kind={{ kind }}&amp;page={{ page+1 }}">Seguinte →</a>{% endif %}</div>
+{% endblock %}

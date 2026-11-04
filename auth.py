@@ -1,0 +1,257 @@
+import json
+import os
+import clients
+import hosting
+import activity
+import databases
+import servers
+import re
+import secrets
+import socket
+import subprocess
+from datetime import datetime, timezone
+from datetime import timedelta
+from zoneinfo import ZoneInfo
+from pathlib import Path
+from flask import Flask, abort, redirect, request, session, render_template, send_from_directory
+from authlib.integrations.flask_client import OAuth
+
+ROOT = Path('/var/lib/47flare-bo')
+config = json.loads((ROOT / 'google-oauth.json').read_text())['web']
+app = Flask(__name__)
+app.secret_key = (ROOT / 'session.key').read_bytes()
+app.config['CLIENTS_DB'] = os.environ.get('FLAREBO_CLIENTS_DB', str(ROOT / 'clients.sqlite3'))
+app.register_blueprint(clients.bp)
+app.register_blueprint(hosting.bp)
+app.register_blueprint(activity.bp)
+app.register_blueprint(databases.bp)
+app.register_blueprint(servers.bp)
+app.config['HOSTING_INVENTORY'] = hosting.inventory
+with app.app_context():
+    clients.initialise()
+    hosting.initialise()
+    servers.initialise()
+    databases.initialise()
+app.config.update(
+    SESSION_COOKIE_NAME='__Host-flarebo',
+    SESSION_COOKIE_SECURE=True,
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE='Lax',
+    PERMANENT_SESSION_LIFETIME=timedelta(hours=4),
+    SESSION_REFRESH_EACH_REQUEST=False,
+    MAX_CONTENT_LENGTH=8192,
+)
+oauth = OAuth(app)
+google = oauth.register(
+    name='google',
+    client_id=config['client_id'],
+    client_secret=config['client_secret'],
+    server_metadata_url='https://accounts.google.com/.well-known/openid-configuration',
+    client_kwargs={'scope': 'openid email'},
+)
+
+@app.template_filter('local_time')
+def local_time(value):
+    if not value:
+        return '—'
+    try:
+        date=datetime.fromisoformat(value.replace('Z','+00:00'))
+        if date.tzinfo is None:
+            return value
+        return date.astimezone(ZoneInfo('Europe/Lisbon')).strftime('%d/%m/%Y %H:%M:%S %Z')
+    except (ValueError, AttributeError):
+        return value
+
+@app.before_request
+def verify_proxy():
+    expected = (ROOT / 'proxy.key').read_text().strip()
+    supplied = request.headers.get('X-Flarebo-Proxy', '')
+    if not secrets.compare_digest(expected, supplied):
+        abort(403)
+
+@app.after_request
+def security_headers(response):
+    response.headers['Cache-Control'] = 'no-store'
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    response.headers['Referrer-Policy'] = 'no-referrer'
+    response.headers['Content-Security-Policy'] = "default-src 'none'; img-src 'self'; script-src 'self'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+    return response
+
+@app.get('/bo/')
+def dashboard():
+    if not session.get('admin_sub'):
+        return redirect('/bo/login')
+    checks=[]
+    for name, host, port, detail in [
+        ('Alojamento partilhado','192.168.1.101',22,'Ligação SSH ao sharedhost'),
+        ('Base de dados','10.50.0.10',3306,'Porta MariaDB'),
+        ('Servidor de email','192.168.1.200',22,'Ligação SSH ao servidor de email'),
+    ]:
+        try:
+            with socket.create_connection((host,port),timeout=2):
+                available=True
+        except OSError:
+            available=False
+        checks.append({'name':name,'detail':detail,'available':available})
+    csrf=session.setdefault('csrf',secrets.token_urlsafe(32))
+    monitor = {'available': False, 'errors': [], 'review': [], 'pending': []}
+    try:
+        data = json.loads(monitor_command('status'))
+        age = (datetime.now(timezone.utc) - datetime.fromisoformat(data['checked_at'])).total_seconds()
+        if -60 <= age <= 180 and data['checks']:
+            monitor = {'available': True,
+                       'errors': [item['domain'] for item in data['checks'] if item['status'] == 'error'],
+                       'review': [item['domain'] for item in data['checks'] if item['status'] not in ('ok', 'error', 'pending')],
+                       'pending': [item['domain'] for item in data['checks'] if item['status'] == 'pending']}
+    except (subprocess.SubprocessError, ValueError, KeyError, TypeError, OSError):
+        pass
+    return render_template('dashboard.html', checks=checks, csrf=csrf, monitor=monitor)
+
+def monitor_command(*args):
+    command = ['/usr/bin/ssh', '-i', '/var/lib/47flare-bo/.ssh/monitor_key',
+               '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
+               '-o', 'UserKnownHostsFile=/var/lib/47flare-bo/.ssh/known_hosts',
+               '-o', 'ConnectTimeout=5', 'flaremon@206.166.251.42', *args]
+    return subprocess.run(command, capture_output=True, text=True, timeout=12, check=True).stdout
+
+app.config['MONITOR_COMMAND'] = monitor_command
+
+@app.get('/bo/domains')
+def domains():
+    if not session.get('admin_sub'):
+        return redirect('/bo/login')
+    try:
+        data = json.loads(monitor_command('status'))
+        age = (datetime.now(timezone.utc) - datetime.fromisoformat(data['checked_at'])).total_seconds()
+        if age < -60 or age > 180:
+            return render_template('domains.html', checks=[], csrf=session['csrf'], error=True), 503
+        history=json.loads(monitor_command('history'))
+        customers,assigned=clients.admin_domain_context()
+        return render_template('domains.html', checks=data['checks'], csrf=session['csrf'], error=False, history=history, customers=customers, assigned=assigned)
+    except (subprocess.SubprocessError, ValueError, KeyError, OSError):
+        return render_template('domains.html', checks=[], csrf=session['csrf'], error=True), 503
+
+@app.get('/bo/incidents/<incident_id>')
+def incident(incident_id):
+    if not re.fullmatch(r'[0-9a-f]{32}', incident_id):
+        abort(404)
+    if not session.get('admin_sub'):
+        return redirect('/bo/login?next=/bo/incidents/' + incident_id)
+    try:
+        data = json.loads(monitor_command('incident', incident_id))
+    except (subprocess.SubprocessError, ValueError, OSError):
+        abort(404)
+    return render_template('incident.html', incident=data, csrf=session.get('csrf',''))
+
+@app.post('/bo/domains/alerts')
+def domain_alerts():
+    if not session.get('admin_sub') or not secrets.compare_digest(session.get('csrf',''),request.form.get('csrf','')):
+        abort(403)
+    domain=request.form.get('domain','')
+    choice=request.form.get('choice','')
+    if choice not in ('on','off') or not domain or any(ch not in 'abcdefghijklmnopqrstuvwxyz0123456789.-' for ch in domain):
+        abort(400)
+    try:
+        monitor_command('alerts', domain, choice)
+    except (subprocess.SubprocessError, OSError):
+        abort(503)
+    return redirect('/bo/domains',code=303)
+
+@app.post('/bo/domains/recipients')
+def domain_recipients():
+    if not session.get('admin_sub') or not secrets.compare_digest(session.get('csrf',''),request.form.get('csrf','')):
+        abort(403)
+    domain=request.form.get('domain','')
+    choice=request.form.get('choice','')
+    if choice not in ('admin','admin_client') or not domain or any(ch not in 'abcdefghijklmnopqrstuvwxyz0123456789.-' for ch in domain):
+        abort(400)
+    try:
+        monitor_command('recipients', domain, choice)
+    except (subprocess.SubprocessError, OSError):
+        abort(503)
+    return redirect('/bo/domains',code=303)
+
+@app.get('/bo/preferences.js')
+def preferences_js():
+    if not session.get('admin_sub'):
+        clients.current_client()
+    return send_from_directory('/opt/47flare-bo/static', 'preferences.js', mimetype='application/javascript')
+
+@app.get('/bo/login')
+def login():
+    target=request.args.get('next','')
+    if not re.fullmatch(r'/bo/incidents/[0-9a-f]{32}',target):
+        target='/bo/'
+    session.clear()
+    session.permanent=True
+    session['login_target']=target
+    session['login_mode']='admin'
+    return google.authorize_redirect('https://47flare.com/auth/google/callback', nonce=secrets.token_urlsafe(32))
+
+@app.get('/bo/client/login')
+def client_login():
+    target=request.args.get('next','')
+    if not re.fullmatch(r'/bo/client/incidents/[0-9a-f]{32}',target):
+        target='/bo/client/'
+    session.clear()
+    session.permanent = True
+    session['client_target'] = target
+    session['login_mode'] = 'client'
+    return google.authorize_redirect('https://47flare.com/auth/google/callback', nonce=secrets.token_urlsafe(32))
+
+@app.get('/auth/google/callback')
+def callback():
+    try:
+        token = google.authorize_access_token()
+        user = token.get('userinfo')
+        if session.get('login_mode') == 'client':
+            client = clients.bind_google(user or {})
+            if not client:
+                session.clear()
+                return 'Conta não autorizada.', 403
+            target = session.get('client_target','/bo/client/')
+            if not re.fullmatch(r'/bo/client/incidents/[0-9a-f]{32}', target):
+                target = '/bo/client/'
+            session.clear()
+            session.permanent = True
+            session['client_id'] = client['id']
+            session['client_sub'] = user['sub']
+            session['client_version'] = client['session_version']
+            session['csrf'] = secrets.token_urlsafe(32)
+            return redirect(target, code=303)
+        if session.get('login_mode') != 'admin':
+            session.clear()
+            return 'Autenticação inválida.', 403
+        if not user or not os.environ.get('FLAREBO_ADMIN_EMAIL') or user.get('email') != os.environ['FLAREBO_ADMIN_EMAIL'] or user.get('email_verified') is not True or not user.get('sub'):
+            session.clear()
+            return 'Conta não autorizada.', 403
+        subject=user['sub']
+        identity=ROOT / 'admin-subject'
+        try:
+            with identity.open('x') as f:
+                f.write(subject)
+            identity.chmod(0o600)
+        except FileExistsError:
+            if not secrets.compare_digest(identity.read_text(),subject):
+                session.clear()
+                return 'Conta não autorizada.', 403
+        target=session.get('login_target','/bo/')
+        if not re.fullmatch(r'/bo/incidents/[0-9a-f]{32}',target):
+            target='/bo/'
+        session.clear()
+        session.permanent=True
+        session['admin_sub']=subject
+        session['csrf']=secrets.token_urlsafe(32)
+        return redirect(target,code=303)
+    except Exception as exc:
+        app.logger.warning('Authentication callback failed (%s)', type(exc).__name__)
+        session.clear()
+        return 'Não foi possível validar a autenticação. Tenta novamente.', 503
+
+@app.post('/bo/logout')
+def logout():
+    if not (session.get('admin_sub') or session.get('client_id')) or not session.get('csrf') or not secrets.compare_digest(session.get('csrf',''),request.form.get('csrf','')):
+        abort(403)
+    is_client = bool(session.get('client_id'))
+    session.clear()
+    return redirect('/bo/client/login' if is_client else '/bo/login',code=303)

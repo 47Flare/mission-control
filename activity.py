@@ -1,0 +1,30 @@
+"""Read-only overview of the audit records already present in the panel."""
+import re
+from flask import Blueprint, abort, render_template, request, session
+import clients
+
+bp=Blueprint('activity',__name__)
+PAGE_SIZE=25
+
+@bp.get('/bo/activity')
+def index():
+    clients.admin_required()
+    kind=request.args.get('kind','all')
+    raw_page=request.args.get('page','1')
+    if kind not in ('all','hosting','server') or not re.fullmatch(r'[0-9]{1,5}',raw_page) or int(raw_page)<1: abort(400)
+    page=int(raw_page)
+    sql='''SELECT * FROM (
+      SELECT a.id AS event_id,a.created_at,a.actor,a.action,'hosting' AS kind,a.hosting_id AS object_id,
+             COALESCE(old.name,'') AS previous_name,COALESCE(new.name,'') AS new_name,'' AS detail
+      FROM hosting_audit a LEFT JOIN clients old ON old.id=a.previous_client_id LEFT JOIN clients new ON new.id=a.client_id
+      UNION ALL
+      SELECT a.id AS event_id,a.created_at,a.actor,a.action,'server' AS kind,a.server_id AS object_id,
+             '' AS previous_name,COALESCE(s.name,'') AS new_name,a.detail AS detail
+      FROM server_audit a LEFT JOIN servers s ON s.id=a.server_id
+    )'''
+    where='' if kind=='all' else ' WHERE kind=?'
+    args=() if kind=='all' else (kind,)
+    with clients.connect() as db:
+        total=db.execute('SELECT COUNT(*) FROM ('+sql+')'+where,args).fetchone()[0]
+        rows=db.execute(sql+where+' ORDER BY created_at DESC,kind,event_id DESC LIMIT ? OFFSET ?',args+(PAGE_SIZE,(page-1)*PAGE_SIZE)).fetchall()
+    return render_template('activity.html',rows=rows,kind=kind,page=page,has_next=page*PAGE_SIZE<total,csrf=session['csrf'])

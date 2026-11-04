@@ -1,0 +1,4 @@
+{% extends 'client_base.html' %}{% block title %}Bases de dados{% endblock %}{% block content %}
+<h1>Bases de dados</h1><p>Consulta as bases atribuídas aos teus alojamentos. A gestão de credenciais ainda não está disponível.</p>
+{% if not inventory_available %}<section class="group"><p>Inventário de alojamentos indisponível.</p></section>{% endif %}
+<div class="list">{% for row in rows %}<div class="client-row"><span><strong>{{ row.name }}</strong><small>{{ row.engine }} {{ row.version }} · <span>Servidor associado</span></small><small>{{ row.hosting_names|join(' · ') }} · {{ row.size_bytes if row.size_bytes is not none else '—' }} B</small></span><span>{{ {'available':'Disponível','unavailable':'Indisponível','stale':'Desatualizado','pending':'Não integrado'}[row.status] }}</span></div>{% else %}<p>Não há bases de dados disponíveis.</p>{% endfor %}</div>{% endblock %}

@@ -1,0 +1,139 @@
+"""Metadata-only database catalogue; no SQL connection or production credentials."""
+import hashlib, re
+from datetime import datetime, timedelta, timezone
+from flask import Blueprint, abort, current_app, redirect, render_template, request, session
+import clients, hosting, servers
+
+bp=Blueprint('databases',__name__)
+ID=re.compile(r'[0-9a-f]{32}\Z')
+NAME=re.compile(r'[^\x00-\x1f\x7f/\\]{1,64}\Z')
+ENGINE=re.compile(r'[A-Za-z0-9 ._+-]{1,64}\Z')
+
+def now(): return datetime.now(timezone.utc)
+def stamp(): return now().isoformat()
+def initialise():
+ with clients.connect() as db:
+  db.executescript('''
+  CREATE TABLE IF NOT EXISTS database_sources(server_id TEXT PRIMARY KEY REFERENCES servers(id), state TEXT NOT NULL CHECK(state IN ('pending','available','unavailable')), observed_at TEXT, last_attempt TEXT);
+  CREATE TABLE IF NOT EXISTS database_catalog(id TEXT PRIMARY KEY, server_id TEXT NOT NULL REFERENCES servers(id), name TEXT NOT NULL, engine TEXT NOT NULL, version TEXT NOT NULL, technical_user TEXT, size_bytes INTEGER, storage_engines TEXT NOT NULL DEFAULT '', observed_at TEXT NOT NULL, UNIQUE(server_id,name));
+  CREATE TABLE IF NOT EXISTS database_hostings(database_id TEXT NOT NULL REFERENCES database_catalog(id), hosting_id TEXT NOT NULL, visible INTEGER NOT NULL DEFAULT 0 CHECK(visible IN (0,1)), PRIMARY KEY(database_id,hosting_id));
+  CREATE TABLE IF NOT EXISTS database_audit(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, database_id TEXT, hosting_id TEXT, detail TEXT NOT NULL DEFAULT '');
+  ''')
+
+def source_state(row):
+ if row['state']!='available': return row['state'] or 'pending'
+ try:
+  dt=datetime.fromisoformat(row['observed_at'])
+  if dt.tzinfo is None or dt>now()+timedelta(minutes=1) or now()-dt>timedelta(hours=24): return 'stale'
+ except (ValueError, TypeError): return 'stale'
+ return 'available'
+
+def valid_server(sid):
+ if not ID.fullmatch(sid): abort(404)
+ with clients.connect() as db:
+  if not db.execute('SELECT 1 FROM servers WHERE id=?',(sid,)).fetchone(): abort(404)
+
+def validate_record(raw):
+ if not isinstance(raw,dict) or set(raw)-{'name','engine','version','size_bytes','technical_user','storage_engines'}: raise ValueError('invalid fields')
+ name=raw.get('name');engine=raw.get('engine');version=raw.get('version');size=raw.get('size_bytes');user=raw.get('technical_user'); storage=raw.get('storage_engines',[])
+ if not isinstance(name,str) or not NAME.fullmatch(name) or not isinstance(engine,str) or not ENGINE.fullmatch(engine) or not isinstance(version,str) or not ENGINE.fullmatch(version): raise ValueError('invalid metadata')
+ if size is not None and (type(size) is not int or size<0 or size>2**60): raise ValueError('invalid size')
+ if user is not None and (not isinstance(user,str) or not NAME.fullmatch(user)): raise ValueError('invalid user')
+ if not isinstance(storage,list) or len(storage)>20 or any(not isinstance(x,str) or not ENGINE.fullmatch(x) for x in storage): raise ValueError('invalid engines')
+ return name,engine,version,size,user,', '.join(sorted(set(storage)))
+
+def import_metadata(sid, data):
+ if not isinstance(data,dict) or set(data)!={'observed_at','databases'} or not isinstance(data['databases'],list) or len(data['databases'])>5000: raise ValueError('invalid inventory')
+ observed=datetime.fromisoformat(data['observed_at'])
+ if observed.tzinfo is None or observed>now()+timedelta(minutes=1) or now()-observed>timedelta(hours=24): raise ValueError('invalid timestamp')
+ records=[validate_record(x) for x in data['databases']]
+ if len({x[0] for x in records})!=len(records): raise ValueError('duplicate')
+ # Import only metadata. A missing row is not deleted or assumed removed.
+ with clients.connect() as db:
+  db.execute('BEGIN IMMEDIATE')
+  old=db.execute('SELECT observed_at FROM database_sources WHERE server_id=?',(sid,)).fetchone()
+  if old and old['observed_at'] and datetime.fromisoformat(old['observed_at'])>observed: raise ValueError('older inventory')
+  for name,engine,version,size,user,storage in records:
+   ident=hashlib.sha256((sid+'\0'+name).encode()).hexdigest()[:32]
+   db.execute('''INSERT INTO database_catalog(id,server_id,name,engine,version,technical_user,size_bytes,storage_engines,observed_at) VALUES(?,?,?,?,?,?,?,?,?)
+    ON CONFLICT(server_id,name) DO UPDATE SET engine=excluded.engine,version=excluded.version,technical_user=excluded.technical_user,size_bytes=excluded.size_bytes,storage_engines=excluded.storage_engines,observed_at=excluded.observed_at''',(ident,sid,name,engine,version,user,size,storage,data['observed_at']))
+  db.execute('''INSERT INTO database_sources VALUES(?, 'available',?,?) ON CONFLICT(server_id) DO UPDATE SET state='available',observed_at=excluded.observed_at,last_attempt=excluded.last_attempt''',(sid,data['observed_at'],stamp()))
+  db.execute("INSERT INTO database_audit(at,actor,action,detail) VALUES(?, 'superadmin','inventory',?)",(stamp(),sid))
+
+def records():
+ with clients.connect() as db:
+  rows=[dict(r) for r in db.execute('''SELECT d.*,s.name AS server_name,COALESCE(src.state,'pending') AS state,src.observed_at AS source_observed_at FROM database_catalog d JOIN servers s ON s.id=d.server_id LEFT JOIN database_sources src ON src.server_id=s.id ORDER BY d.name COLLATE NOCASE''')]
+  links=[dict(r) for r in db.execute('''SELECT h.database_id,h.hosting_id,h.visible,a.client_id,c.name AS client_name,c.active AS client_active FROM database_hostings h LEFT JOIN hosting_assignments a ON a.hosting_id=h.hosting_id LEFT JOIN clients c ON c.id=a.client_id''')]
+ for row in rows:
+  row['status']=source_state({'state':row['state'],'observed_at':row['observed_at']})
+  if row['status']=='available' and row['source_observed_at']:
+   try:
+    if datetime.fromisoformat(row['observed_at']) < datetime.fromisoformat(row['source_observed_at']): row['status']='stale'
+   except (ValueError,TypeError): row['status']='stale'
+  row['links']=[link for link in links if link['database_id']==row['id']]
+ return rows
+
+@bp.get('/bo/databases')
+def admin_list():
+ clients.admin_required();q=request.args.get('q','').strip().casefold();sid=request.args.get('server','');status=request.args.get('status','')
+ if len(q)>100 or (sid and not ID.fullmatch(sid)) or status not in ('','available','unavailable','stale','pending'): abort(400)
+ allrows=records();data=hosting.fetch_inventory();hostmap={x['id']:x['domain'] for x in data['items']} if data else {}
+ rows=[r for r in allrows if (not q or q in r['name'].casefold()) and (not sid or r['server_id']==sid) and (not status or r['status']==status)]
+ with clients.connect() as db: srvs=db.execute("SELECT s.id,s.name,COALESCE(src.state,'pending') AS state,src.observed_at FROM servers s LEFT JOIN database_sources src ON src.server_id=s.id ORDER BY s.name").fetchall()
+ return render_template('databases.html',rows=rows,hostmap=hostmap,servers=srvs,q=q,sid=sid,status=status,inventory_configured=False,csrf=session['csrf'])
+
+@bp.get('/bo/databases/<ident>')
+def detail(ident):
+ clients.admin_required()
+ if not ID.fullmatch(ident): abort(404)
+ row=next((x for x in records() if x['id']==ident),None)
+ if not row: abort(404)
+ data=hosting.fetch_inventory()
+ with clients.connect() as db:
+  assigned={r['hosting_id']:dict(r) for r in db.execute('SELECT h.hosting_id,c.name FROM hosting_assignments h JOIN clients c ON c.id=h.client_id')}
+ return render_template('database_detail.html',row=row,items=data['items'] if data else None,hostmap={x['id']:x['domain'] for x in data['items']} if data else {},assigned=assigned,csrf=session['csrf'])
+
+@bp.post('/bo/databases/<ident>/hosting')
+def assign(ident):
+ clients.admin_required();clients.csrf_required()
+ if not ID.fullmatch(ident): abort(404)
+ hid=request.form.get('hosting_id',''); action=request.form.get('action','')
+ if not ID.fullmatch(hid) or action not in ('hide','show','remove'): abort(400)
+ with clients.connect() as db:
+  exists=db.execute('SELECT 1 FROM database_catalog WHERE id=?',(ident,)).fetchone()
+  old=db.execute('SELECT visible FROM database_hostings WHERE database_id=? AND hosting_id=?',(ident,hid)).fetchone()
+ if not exists: abort(404)
+ # Creating an association requires current, trusted inventory. Removing is always possible.
+ if not old and action!='remove': hosting.get_item(hid)
+ if action=='remove' and not old: abort(404)
+ with clients.connect() as db:
+  db.execute('BEGIN IMMEDIATE')
+  if action=='remove': db.execute('DELETE FROM database_hostings WHERE database_id=? AND hosting_id=?',(ident,hid))
+  else: db.execute('INSERT INTO database_hostings VALUES(?,?,?) ON CONFLICT(database_id,hosting_id) DO UPDATE SET visible=excluded.visible',(ident,hid,1 if action=='show' else 0))
+  db.execute('INSERT INTO database_audit(at,actor,action,database_id,hosting_id) VALUES(?,?,?,?,?)',(stamp(),'superadmin','hosting_'+action,ident,hid))
+ return redirect('/bo/databases/'+ident,303)
+
+def client_rows(client_id):
+ # A database is visible only if *every* associated hosting has a known owner
+ # and all belong to this client. Hidden links still participate in this check.
+ output=[]
+ for row in records():
+  links=row['links']
+  if not links or any(l['client_id']!=client_id for l in links): continue
+  visible=[l for l in links if l['visible'] and l['client_id']==client_id]
+  if not visible: continue
+  output.append({k:row[k] for k in ('id','name','engine','version','size_bytes','status')} | {'hosting_ids':[l['hosting_id'] for l in visible]})
+ return output
+
+@bp.get('/bo/client/databases')
+def client_list():
+ client=clients.current_client(); data=hosting.fetch_inventory(); client=clients.current_client()
+ rows=client_rows(client['id'])
+ # Only labelled hostings that are still present in the latest inventory are shown.
+ hostmap={x['id']:x['domain'] for x in data['items']} if data else {}
+ for row in rows: row['hosting_names']=[hostmap[x] for x in row.pop('hosting_ids') if x in hostmap]
+ rows=[row for row in rows if row['hosting_names']]
+ client=clients.current_client()
+ still_allowed={row['id'] for row in client_rows(client['id'])}
+ rows=[row for row in rows if row['id'] in still_allowed]
+ return render_template('client_databases.html',rows=rows,inventory_available=data is not None,csrf=session['csrf'])

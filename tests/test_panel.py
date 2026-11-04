@@ -1,0 +1,141 @@
+"""Isolated regression tests; synthetic data and credentials only."""
+import json,os,tempfile,unittest,socket,subprocess
+if os.environ.get('FLAREBO_LAB') != '1':
+    raise RuntimeError('Tests require FLAREBO_LAB=1')
+os.environ['FLAREBO_ADMIN_EMAIL'] = 'admin@example.test'
+def _block_external(*args, **kwargs):
+    raise OSError('External connections and subprocesses are disabled in the lab')
+socket.create_connection = _block_external
+socket.socket.connect = _block_external
+socket.socket.connect_ex = _block_external
+class _BlockedPopen(subprocess.Popen):
+    def __init__(self, *args, **kwargs):
+        _block_external()
+subprocess.Popen = _BlockedPopen
+from pathlib import Path
+from unittest.mock import patch
+from datetime import datetime,timezone
+
+tmp=tempfile.TemporaryDirectory(prefix='panel-mission4-')
+os.environ['FLAREBO_CLIENTS_DB']=tmp.name+'/clients.sqlite'
+real_text=Path.read_text;real_bytes=Path.read_bytes
+def fake_text(path,*a,**kw):
+    if path.name=='google-oauth.json':return json.dumps({'web':{'client_id':'fixture','client_secret':'fixture'}})
+    return real_text(path,*a,**kw)
+def fake_bytes(path,*a,**kw):
+    if path.name=='session.key':return b'fixture-session-key-only-for-tests'
+    return real_bytes(path,*a,**kw)
+with patch.object(Path,'read_text',fake_text),patch.object(Path,'read_bytes',fake_bytes):
+    import auth,clients,hosting,servers
+auth.ROOT=Path(tmp.name);(auth.ROOT/'proxy.key').write_text('fixture-proxy')
+app=auth.app;app.config['TESTING']=True
+NOW=datetime.now(timezone.utc).isoformat()
+ONE='1'*32;TWO='2'*32;CA='a'*32;CB='b'*32
+SNAP={'collected_at':NOW,'items':[
+ {'id':ONE,'domain':'loja.example','aliases':[],'site_type':'configured','root':'/secret/a','owner':'private-owner','database':'private-db','php_version':'8.2','size_bytes':2048,'nginx_active':True,'php_active':True,'php_configured':True},
+ {'id':TWO,'domain':'demo.example','aliases':[],'site_type':'demo','root':'/secret/b','owner':'other-owner','database':'other-db','php_version':'8.2','size_bytes':4096,'nginx_active':True,'php_active':True,'php_configured':True}]}
+CHECKS={'checked_at':NOW,'checks':[{'domain':'loja.example','scope':'local','status':'ok','checked_at':NOW,'alerts_enabled':False,'notify_scope':'admin','client_configured':False}]}
+def fake_monitor(*args):
+    if args[0]=='status':return json.dumps(CHECKS)
+    if args[0]=='history_page':return json.dumps({'total':0,'items':[]})
+    if args[0]=='history':return '[]'
+    if args[0]=='incident':return json.dumps({'id':'c'*32,'domain':'loja.example','status':'OFFLINE','client':'fixture','is_test':False,'first_failure_at':NOW,'confirmed_at':NOW,'recovered_at':None,'duration_seconds':None,'error':None})
+    raise RuntimeError('fixture command not allowed')
+app.config.update(HOSTING_INVENTORY=lambda:SNAP,MONITOR_COMMAND=fake_monitor)
+auth.monitor_command=fake_monitor
+H={'X-Flarebo-Proxy':'fixture-proxy'}
+
+def prepare():
+    with app.app_context(),clients.connect() as db:
+        for table in ('server_audit','server_domains','server_hostings','hosting_audit','hosting_assignments','assignment_services','assignments','clients'):
+            db.execute('DELETE FROM '+table)
+        for ident,sub,name in ((CA,'subject-a','Cliente Exemplo'),(CB,'subject-b','Outro Exemplo')):
+            db.execute('INSERT INTO clients(id,name,email,google_sub,active,session_version,created_at) VALUES(?,?,?,?,1,1,?)',(ident,name,sub+'@example.test',sub,NOW))
+        db.execute('INSERT INTO assignments VALUES(?,?,?)',('loja.example',CA,'local'))
+        db.execute('INSERT INTO assignment_services VALUES(?,?)',('loja.example','monitoring'))
+        db.execute('INSERT INTO hosting_assignments VALUES(?,?,?)',(ONE,CA,NOW))
+        db.execute('INSERT INTO hosting_assignments VALUES(?,?,?)',(TWO,CB,NOW))
+        db.execute('INSERT INTO server_hostings VALUES(?,?)',(ONE,servers.SHARED))
+        db.execute('INSERT INTO server_hostings VALUES(?,?)',(TWO,servers.SHARED))
+        db.execute('INSERT INTO server_audit(created_at,actor,action,server_id,detail) VALUES(?,?,?,?,?)',(NOW,'superadmin','domain_assign',servers.SHARED,'loja.example'))
+        db.execute('INSERT INTO hosting_audit(created_at,actor,action,hosting_id,client_id) VALUES(?,?,?,?,?)',(NOW,'superadmin','assign',ONE,CA))
+
+def session_client(ident,sub):
+    c=app.test_client()
+    with c.session_transaction() as s:s.update({'client_id':ident,'client_sub':sub,'client_version':1,'csrf':'client-csrf'})
+    return c
+def session_admin():
+    c=app.test_client()
+    with c.session_transaction() as s:s.update({'admin_sub':'fixture-admin','csrf':'admin-csrf'})
+    return c
+
+class Tests(unittest.TestCase):
+ def setUp(self):prepare();self.admin=session_admin();self.a=session_client(CA,'subject-a');self.b=session_client(CB,'subject-b')
+ def test_navigation_is_consistent(self):
+    paths=('/bo/','/bo/hosting','/bo/servers','/bo/domains','/bo/incidents/'+'c'*32,'/bo/activity')
+    with patch('auth.socket.create_connection',side_effect=OSError('fixture')):
+     for path in paths:
+      r=self.admin.get(path,headers=H);self.assertEqual(r.status_code,200,path)
+      for link in (b'/bo/clients',b'/bo/hosting',b'/bo/servers',b'/bo/domains',b'/bo/activity'):self.assertIn(link,r.data,path)
+ def test_hosting_filters(self):
+    r=self.admin.get('/bo/hosting?type=demo',headers=H);self.assertEqual(r.status_code,200);self.assertIn(b'demo.example',r.data);self.assertNotIn(b'loja.example',r.data)
+    r=self.admin.get('/bo/hosting?q=loja&assignment=assigned',headers=H);self.assertIn(b'loja.example',r.data);self.assertNotIn(b'demo.example',r.data)
+    self.assertEqual(self.admin.get('/bo/hosting?type=bad',headers=H).status_code,400)
+    self.assertEqual(self.admin.get('/bo/hosting?assignment=bad',headers=H).status_code,400)
+    r=self.admin.get('/bo/hosting',headers=H,query_string={'q':'<script>alert(1)</script>'})
+    self.assertNotIn(b'<script>alert(1)</script>',r.data);self.assertIn(b'&lt;script&gt;',r.data)
+ def test_hosting_server_follows_recorded_association(self):
+    other='e'*32
+    with app.app_context(),clients.connect() as db:
+     db.execute("INSERT INTO servers VALUES(?,?,'external','pending','',?)",(other,'Servidor Exemplo',NOW))
+     db.execute('UPDATE server_hostings SET server_id=? WHERE hosting_id=?',(other,ONE))
+    r=self.admin.get('/bo/hosting/'+ONE,headers=H);self.assertEqual(r.status_code,200);self.assertIn(b'Servidor Exemplo',r.data)
+    r=self.a.get('/bo/client/hosting/'+ONE,headers=H);self.assertEqual(r.status_code,200);self.assertIn(b'Servidor Exemplo',r.data)
+    self.assertEqual(self.b.get('/bo/client/hosting/'+ONE,headers=H).status_code,404)
+ def test_activity_admin_only_filter_and_pagination(self):
+    self.assertEqual(self.a.get('/bo/activity',headers=H).status_code,403)
+    self.assertEqual(app.test_client().get('/bo/activity',headers=H).status_code,403)
+    r=self.admin.get('/bo/activity?kind=server',headers=H);self.assertEqual(r.status_code,200);self.assertIn(b'loja.example',r.data);self.assertNotIn(b'Cliente Exemplo',r.data)
+    self.assertEqual(self.admin.get('/bo/activity?kind=invalid',headers=H).status_code,400)
+    self.assertEqual(self.admin.get('/bo/activity?page=0',headers=H).status_code,400)
+    with app.app_context(),clients.connect() as db:
+     db.executemany('INSERT INTO server_audit(created_at,actor,action,server_id,detail) VALUES(?,?,?,?,?)',[(NOW,'superadmin','edit',servers.SHARED,'')]*30)
+    self.assertIn(b'Seguinte',self.admin.get('/bo/activity',headers=H).data)
+    self.assertEqual(self.admin.get('/bo/activity?page=2',headers=H).status_code,200)
+ def test_customer_isolation_and_safe_data(self):
+    r=self.a.get('/bo/client/',headers=H);self.assertEqual(r.status_code,200);self.assertIn(b'loja.example',r.data);self.assertNotIn(b'demo.example',r.data)
+    r=self.a.get('/bo/client/hosting/'+ONE,headers=H);self.assertEqual(r.status_code,200);self.assertIn(b'Sharedhost',r.data)
+    for private in (b'/secret/a',b'private-owner',b'private-db',b'other-db'):self.assertNotIn(private,r.data)
+    for path in ('/bo/client/hosting/'+TWO,'/bo/client/hosting/'+TWO+'/backups','/bo/hosting/'+TWO,'/bo/activity'):
+     self.assertIn(self.a.get(path,headers=H).status_code,(403,404),path)
+    self.assertEqual(self.b.get('/bo/client/hosting/'+ONE,headers=H).status_code,404)
+    self.assertEqual(self.a.get('/bo/client/history?domain=demo.example',headers=H).status_code,404)
+ def test_logout_csrf_and_assignment_revocation(self):
+    self.assertEqual(self.a.post('/bo/logout',headers=H,data={'csrf':'wrong'}).status_code,403)
+    with app.app_context(),clients.connect() as db:db.execute('DELETE FROM hosting_assignments WHERE hosting_id=?',(ONE,))
+    self.assertEqual(self.a.get('/bo/client/hosting/'+ONE,headers=H).status_code,404)
+    r=self.a.get('/bo/client/',headers=H);self.assertEqual(r.status_code,200)
+ def test_inventory_down_is_not_claimed_as_server_down(self):
+    with patch.dict(app.config,{'HOSTING_INVENTORY':lambda:(_ for _ in ()).throw(ValueError('fixture'))}):
+     r=self.a.get('/bo/client/servers',headers=H);self.assertEqual(r.status_code,200);self.assertIn('Inventário indisponível'.encode(),r.data)
+     self.assertEqual(self.a.get('/bo/client/hosting',headers=H).status_code,503)
+ def test_incident_rechecks_client_after_monitor_response(self):
+    def revoke_during_read(*args):
+     data=fake_monitor(*args)
+     with app.app_context(),clients.connect() as db:db.execute('UPDATE clients SET active=0 WHERE id=?',(CA,))
+     return data
+    with patch.dict(app.config,{'MONITOR_COMMAND':revoke_during_read}):
+     self.assertEqual(self.a.get('/bo/client/incidents/'+'c'*32,headers=H).status_code,403)
+ def test_server_domain_removal_when_monitor_is_down(self):
+    with app.app_context(),clients.connect() as db:db.execute("INSERT INTO server_domains(domain,server_id,source) VALUES(?,?,'manual')",('outdated.example',servers.SHARED))
+    with patch.dict(app.config,{'MONITOR_COMMAND':lambda *args:(_ for _ in ()).throw(OSError('fixture'))}):
+     url='/bo/servers/'+servers.SHARED+'/domain'
+     self.assertEqual(self.admin.post(url,headers=H,data={'domain':'outdated.example','action':'remove','csrf':'wrong'}).status_code,403)
+     self.assertEqual(self.admin.post(url,headers=H,data={'domain':'outdated.example','action':'remove','csrf':'admin-csrf'}).status_code,303)
+     self.assertEqual(self.admin.post(url,headers=H,data={'domain':'unknown.example','action':'assign','csrf':'admin-csrf'}).status_code,503)
+    with app.app_context(),clients.connect() as db:self.assertIsNone(db.execute('SELECT 1 FROM server_domains WHERE domain=?',('outdated.example',)).fetchone())
+
+if __name__=='__main__':
+ try: result=unittest.main(verbosity=2,exit=False).result
+ finally: tmp.cleanup()
+ if not result.wasSuccessful():raise SystemExit(1)

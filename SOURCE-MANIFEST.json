@@ -1,0 +1,164 @@
+{
+  "capture": "published CT 47000; 30 paths checked against Mission 6 manifest; app.py additionally captured",
+  "intentional_differences": [
+    "auth.py: administrator identity replaced by environment setting",
+    "app.py: lab-mode guard added"
+  ],
+  "files": [
+    {
+      "path": "activity.py",
+      "published_sha256": "7a97ec76a125a1e5b172a3a91f5af23a97c0db4b7b31eff9b30633a3fd31d75a",
+      "repository_sha256": "7a97ec76a125a1e5b172a3a91f5af23a97c0db4b7b31eff9b30633a3fd31d75a"
+    },
+    {
+      "path": "app.py",
+      "published_sha256": "daf4e3c424f3b03d4b144427d81fd57d319b40b7f34c87e26b67520ed45f8da7",
+      "repository_sha256": "c4bd34fe57af298de89c69a8b26cab68ad37ff8f6fc9dd64f57604e901855bc9"
+    },
+    {
+      "path": "auth.py",
+      "published_sha256": "d86c591273fd1b96ab63be4a4ad22be4d6dc8df5ee0ecf56cc56f8b10a4a0b7a",
+      "repository_sha256": "01c84830e049b9b53211a034ae1f9b57d50882761b69f6a5ce5f1dbdf8c47329"
+    },
+    {
+      "path": "clients.py",
+      "published_sha256": "43c2dd31453e8587f7f5cebf07bed5dc189e7bee0648dca7e1691b3219975ad0",
+      "repository_sha256": "43c2dd31453e8587f7f5cebf07bed5dc189e7bee0648dca7e1691b3219975ad0"
+    },
+    {
+      "path": "databases.py",
+      "published_sha256": "5f42496db6a6144e5cbdc847a93078aa999a0837d938adbb958003a8315119d6",
+      "repository_sha256": "5f42496db6a6144e5cbdc847a93078aa999a0837d938adbb958003a8315119d6"
+    },
+    {
+      "path": "hosting.py",
+      "published_sha256": "2357280c314ca23b1751940cb3eea61322662352cede8e160fd41d3b4ea1a9e1",
+      "repository_sha256": "2357280c314ca23b1751940cb3eea61322662352cede8e160fd41d3b4ea1a9e1"
+    },
+    {
+      "path": "servers.py",
+      "published_sha256": "e3a881fa3aa3dc91dae29f446cf0dd6eca093ea6ead4df34442b90f441cd1277",
+      "repository_sha256": "e3a881fa3aa3dc91dae29f446cf0dd6eca093ea6ead4df34442b90f441cd1277"
+    },
+    {
+      "path": "static/preferences.js",
+      "published_sha256": "20b42fc6e4293c9d83febcae406265d3834d4023d742980c65f85ebbcad07171",
+      "repository_sha256": "20b42fc6e4293c9d83febcae406265d3834d4023d742980c65f85ebbcad07171"
+    },
+    {
+      "path": "templates/_nav.html",
+      "published_sha256": "f7121663acf2664a2529be9e4389e5fc7a56de7c187a2a9d6528d5cae4fff6f4",
+      "repository_sha256": "f7121663acf2664a2529be9e4389e5fc7a56de7c187a2a9d6528d5cae4fff6f4"
+    },
+    {
+      "path": "templates/activity.html",
+      "published_sha256": "a5fb2c3626934eb1d985544b9d5406d9a9177b34403548cba4b72181287521ec",
+      "repository_sha256": "a5fb2c3626934eb1d985544b9d5406d9a9177b34403548cba4b72181287521ec"
+    },
+    {
+      "path": "templates/client_backups.html",
+      "published_sha256": "70fc86ad7678ff23560eb9c75f3eccab9180beb54d7d21c2ed727d03305fd927",
+      "repository_sha256": "70fc86ad7678ff23560eb9c75f3eccab9180beb54d7d21c2ed727d03305fd927"
+    },
+    {
+      "path": "templates/client_base.html",
+      "published_sha256": "5a75e6b74ee803ebd3d8047556411c1a8b755acf3a354216a2c3f706f25cce0b",
+      "repository_sha256": "5a75e6b74ee803ebd3d8047556411c1a8b755acf3a354216a2c3f706f25cce0b"
+    },
+    {
+      "path": "templates/client_databases.html",
+      "published_sha256": "a542a6df13acf6c8539ba551a0d47afd4518d1e6a4cafdbc5dfebeeaed0e7602",
+      "repository_sha256": "a542a6df13acf6c8539ba551a0d47afd4518d1e6a4cafdbc5dfebeeaed0e7602"
+    },
+    {
+      "path": "templates/client_edit.html",
+      "published_sha256": "b540e6e890b74bf31d6cb44eed990d6badcb9e3974baa27f01e0449b6d76fd91",
+      "repository_sha256": "b540e6e890b74bf31d6cb44eed990d6badcb9e3974baa27f01e0449b6d76fd91"
+    },
+    {
+      "path": "templates/client_history.html",
+      "published_sha256": "00c90ace20e0ab58c44b426b2e83c3c14bff08dd70ea86bdfa414334c5411599",
+      "repository_sha256": "00c90ace20e0ab58c44b426b2e83c3c14bff08dd70ea86bdfa414334c5411599"
+    },
+    {
+      "path": "templates/client_hosting_detail.html",
+      "published_sha256": "f74f8aaa11ff0f100d203f4e52aa5f1b4629275457b091076da2e543d1fb97b6",
+      "repository_sha256": "f74f8aaa11ff0f100d203f4e52aa5f1b4629275457b091076da2e543d1fb97b6"
+    },
+    {
+      "path": "templates/client_hosting_list.html",
+      "published_sha256": "74361dd87bb56a1404cddc6ea2fed75f2788e38fa330a1768c8467f56be3b9dc",
+      "repository_sha256": "74361dd87bb56a1404cddc6ea2fed75f2788e38fa330a1768c8467f56be3b9dc"
+    },
+    {
+      "path": "templates/client_incident.html",
+      "published_sha256": "486c8bdaab0081f7a1016f056794a2f1bd20c76c84b30f60bd24dc0a16198fa1",
+      "repository_sha256": "486c8bdaab0081f7a1016f056794a2f1bd20c76c84b30f60bd24dc0a16198fa1"
+    },
+    {
+      "path": "templates/client_portal.html",
+      "published_sha256": "ad081728827afde0c8aa012a0ddb40ef040166ca102f4df5059324ecfb4faeda",
+      "repository_sha256": "ad081728827afde0c8aa012a0ddb40ef040166ca102f4df5059324ecfb4faeda"
+    },
+    {
+      "path": "templates/client_servers.html",
+      "published_sha256": "a966e73a608528ff796cc483f7d0c24fc177e32ff8c09a421813bcc26cd0d28c",
+      "repository_sha256": "a966e73a608528ff796cc483f7d0c24fc177e32ff8c09a421813bcc26cd0d28c"
+    },
+    {
+      "path": "templates/clients.html",
+      "published_sha256": "2baa09906ad1017e461e449c0626cf3e0385f54a73ee724f0b3daa0b79cd4603",
+      "repository_sha256": "2baa09906ad1017e461e449c0626cf3e0385f54a73ee724f0b3daa0b79cd4603"
+    },
+    {
+      "path": "templates/clients_error.html",
+      "published_sha256": "7b6836b69f38ece42d76e3681af903e84270d04a01b50d65a69e56c5bf7d3050",
+      "repository_sha256": "7b6836b69f38ece42d76e3681af903e84270d04a01b50d65a69e56c5bf7d3050"
+    },
+    {
+      "path": "templates/dashboard.html",
+      "published_sha256": "ba15777ac0a5e9bb4399959aa0026530aeca87b4dd126f306b4a83186021026a",
+      "repository_sha256": "ba15777ac0a5e9bb4399959aa0026530aeca87b4dd126f306b4a83186021026a"
+    },
+    {
+      "path": "templates/database_detail.html",
+      "published_sha256": "bde3ffe484c2ffafd93a3c9b5d3d7abf3e0a30c1a7c2ddc800e51543e35acd77",
+      "repository_sha256": "bde3ffe484c2ffafd93a3c9b5d3d7abf3e0a30c1a7c2ddc800e51543e35acd77"
+    },
+    {
+      "path": "templates/databases.html",
+      "published_sha256": "b1365c5d07db9dbb7de5ea07c3972725de546f4f6b8f64891c19f8b77c28dee4",
+      "repository_sha256": "b1365c5d07db9dbb7de5ea07c3972725de546f4f6b8f64891c19f8b77c28dee4"
+    },
+    {
+      "path": "templates/domains.html",
+      "published_sha256": "37a96cb3512c0a58554aa89658b7a37ae03374e6fbbb996995372ed887ee3745",
+      "repository_sha256": "37a96cb3512c0a58554aa89658b7a37ae03374e6fbbb996995372ed887ee3745"
+    },
+    {
+      "path": "templates/hosting_detail.html",
+      "published_sha256": "86bca9b22652e474f73898d4ffcf3cbbe9dadb77f405f2f84dccca5a7dea5a40",
+      "repository_sha256": "86bca9b22652e474f73898d4ffcf3cbbe9dadb77f405f2f84dccca5a7dea5a40"
+    },
+    {
+      "path": "templates/hosting_list.html",
+      "published_sha256": "e9f2c5be230dfa827595d1a100e9d1bbf2eddfcf6cbc1cd8b3641ab96ec06ee2",
+      "repository_sha256": "e9f2c5be230dfa827595d1a100e9d1bbf2eddfcf6cbc1cd8b3641ab96ec06ee2"
+    },
+    {
+      "path": "templates/incident.html",
+      "published_sha256": "0167872227a1a885755550cc92135897a27d6913894ae8c8d61b459d6be2ee47",
+      "repository_sha256": "0167872227a1a885755550cc92135897a27d6913894ae8c8d61b459d6be2ee47"
+    },
+    {
+      "path": "templates/server_detail.html",
+      "published_sha256": "76e902254bb33d23fbf42e7f2ccba4f90a0241859c01827877fe6c4d940d8981",
+      "repository_sha256": "76e902254bb33d23fbf42e7f2ccba4f90a0241859c01827877fe6c4d940d8981"
+    },
+    {
+      "path": "templates/servers.html",
+      "published_sha256": "a76f01db1ce7b8fb2da87801a5a072002a3f7247e212e90e693447ab08ba5026",
+      "repository_sha256": "a76f01db1ce7b8fb2da87801a5a072002a3f7247e212e90e693447ab08ba5026"
+    }
+  ]
+}

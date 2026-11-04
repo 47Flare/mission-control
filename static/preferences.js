@@ -1,0 +1,136 @@
+(function () {
+  // Close the open dock panel before an outside click or touch reaches other handlers.
+  function closeOutside(event) {
+    const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+    document.querySelectorAll('.dock details[open]').forEach(function (menu) {
+      const inside = path.length ? path.includes(menu) : menu.contains(event.target);
+      if (!inside) menu.open = false;
+    });
+  }
+  document.addEventListener('pointerdown', closeOutside, true);
+  document.addEventListener('click', closeOutside, true);
+})();
+(function () {
+  const translations = {
+    'Bases de dados →':'Databases →','Consultar bases de dados →':'View databases →','Gestão de ficheiros e backups em preparação.':'File and backup management is in preparation.',
+  'Origem de inventário':'Inventory source','Origens de inventário':'Inventory sources','Recolha ainda não configurada.':'Collection is not configured yet.','Atualizar inventário':'Refresh inventory','← Bases de dados':'← Databases','Informação':'Information','Alojamentos associados':'Associated hosting','Associar alojamento':'Associate hosting','Inventário indisponível.':'Inventory unavailable.','Associar sem visibilidade':'Associate as hidden','Associar e tornar visível':'Associate and make visible','Uma base partilhada por clientes diferentes ou com proprietário desconhecido não é apresentada no portal.':'A database shared between different customers or with an unknown owner is not shown in the portal.','Visível':'Visible','Oculto':'Hidden','Ocultar':'Hide','Mostrar':'Show','Remover associação':'Remove association','Servidor associado':'Associated server','Motor e versão':'Engine and version','Espaço utilizado':'Used space','Não identificados':'Unidentified','Não identificado':'Unidentified',
+  'Bases de dados':'Databases','Inventário de metadados. A gestão de bases e credenciais ainda não está disponível.':'Metadata inventory. Database and credential management is not yet available.','Pesquisar':'Search','Servidor':'Server','Estado':'Status','Disponível':'Available','Indisponível':'Unavailable','Desatualizado':'Outdated','Não integrado':'Not integrated','Alojamento por identificar':'Hosting unidentified','Proprietário desconhecido':'Owner unknown','Sem alojamento associado':'No hosting linked','Não há bases de dados para apresentar.':'No databases to display.','Não há bases de dados disponíveis.':'No databases available.','Consulta as bases atribuídas aos teus alojamentos. A gestão de credenciais ainda não está disponível.':'View databases assigned to your hosting. Credential management is not yet available.','Inventário de alojamentos indisponível.':'Hosting inventory unavailable.',
+
+    'Domínios e monitorização':'Domains and monitoring','Atividade registada':'Recorded activity','Histórico de incidentes':'Incident history',
+    '← Visão geral':'← Overview','Consulta as associações de alojamentos e as alterações a servidores já registadas no painel.':'Review hosting assignments and server changes already recorded in the panel.',
+    'Os restantes módulos ainda não têm um registo de auditoria completo.':'Other modules do not yet have a complete audit trail.','Tipo de atividade':'Activity type','Toda a atividade':'All activity',
+    'Atribuição de alojamento':'Hosting assignment','Atribuição removida':'Assignment removed','Alteração registada':'Change recorded','Responsável':'Actor','Não existem registos para este filtro.':'No activity matches this filter.',
+    'Gestão do painel':'Panel management','Acede às áreas disponíveis.':'Open the available areas.','Clientes e permissões':'Clients and permissions','Gerir contas e atribuir domínios e serviços visíveis.':'Manage accounts and assign domains and visible services.','Gerir clientes →':'Manage clients →',
+    'Alojamentos e servidores':'Hosting and servers','Consultar o inventário e as associações existentes.':'Review the inventory and existing assignments.','Alojamentos →':'Hosting →','Servidores →':'Servers →',
+    'Acompanhar o estado dos sites e os incidentes.':'Monitor website status and incidents.','Domínios e alertas →':'Domains and alerts →','Consultar as alterações de alojamentos e servidores registadas.':'Review recorded hosting and server changes.','Atividade registada →':'Recorded activity →',
+    'Em preparação':'In preparation','DNS, bases de dados, PHP, email, ficheiros e backups ainda não podem ser geridos neste painel.':'DNS, databases, PHP, email, files and backups cannot yet be managed in this panel.',
+    'Pesquisar domínio':'Search domain','Tipo':'Type','Todos':'All','Sites configurados':'Configured sites','Demonstrações':'Demos','Atribuição':'Assignment','Todas':'All','Com cliente':'Assigned','Sem cliente':'Unassigned','Limpar filtros':'Clear filters','Alojamentos encontrados':'Hosting accounts found','Não existem alojamentos para estes filtros.':'No hosting accounts match these filters.',
+    'Servidor não associado.':'No server assigned.','Identificada na configuração — por verificar':'Identified in configuration — unverified','O estado dos serviços não substitui a monitorização pública do domínio.':'Service status does not replace public domain monitoring.',
+    'Servidor:':'Server:','Limite de espaço não disponível.':'Storage limit unavailable.','Bases de dados e email':'Databases and email','Os detalhes e a gestão destes serviços ainda não estão disponíveis no painel.':'Details and management for these services are not yet available in the panel.',
+    'Ver domínios →':'View domains →','Ver servidores →':'View servers →','Os serviços indicados são os associados à tua conta; a respetiva gestão pode ainda não estar disponível no painel.':'The services shown are assigned to your account; their management may not yet be available in the panel.','Inventário disponível':'Inventory available',
+    'Inventário — por verificar':'Inventory — unverified','Associação manual':'Manual association','Importado do inventário':'Imported from inventory','Alojamento importado':'Hosting imported','Sincronizar inventário':'Synchronize inventory',
+    "Servidores":"Servers","Servidor":"Server","Local":"Local","Externo":"External","Não integrado":"Not integrated","Ligado":"Connected","Servidores registados e estado da integração com o painel.":"Registered servers and their connection to the panel.","Registar servidor":"Register server","A integração é configurada separadamente. Não introduzas credenciais neste formulário.":"Integration is configured separately. Do not enter credentials in this form.","Nome":"Name","Tipo":"Type","Serviços disponíveis":"Available services","← Servidores":"← Servers","Dados do servidor":"Server details","Guardar alterações":"Save changes","Domínios associados":"Associated domains","Remover associação":"Remove association","Sem domínios associados.":"No associated domains.","Domínio monitorizado ou atribuído":"Monitored or assigned domain","Associar domínio":"Associate domain","Servidor ainda não integrado. Os alojamentos não podem ser consultados.":"Server not integrated yet. Hosting cannot be viewed.","Servidor registado":"Server registered","Servidor atualizado":"Server updated","Domínio associado":"Domain associated","Associação removida":"Association removed","Servidores associados aos teus serviços.":"Servers associated with your services.","Não existem servidores associados à tua conta.":"No servers are associated with your account.","← Alojamento":"← Hosting","Em preparação":"In preparation","A consulta e o download de backups ainda não estão disponíveis neste painel.":"Backup browsing and downloads are not yet available in this panel.","Ver backups →":"View backups →","Backups":"Backups",
+    'Domínios e alertas':'Domains and alerts',
+    'Monitorização indisponível':'Monitoring unavailable',
+    'Não foi possível obter dados recentes.':'Recent data could not be retrieved.',
+    'Domínios com falhas':'Domains with failures','Também existem domínios a verificar.':'Some domains also need review.',
+    'Domínios a verificar':'Domains needing review','Tudo ok':'Everything is OK',
+    'Todos os domínios verificados responderam.':'All checked domains responded.',
+    'Ver domínios e alertas →':'View domains and alerts →',
+    '← Voltar ao BO':'← Back to dashboard',
+    'As verificações são feitas pela VPS mx. Os sites locais têm uma tolerância de cinco minutos. Os alertas são enviados apenas quando ativos para o domínio.':'Checks run from the mx VPS. Local sites have a five-minute grace period. Alerts are sent only when enabled for the domain.',
+    'A monitorização está indisponível ou os resultados estão desatualizados. Tenta novamente dentro de instantes.':'Monitoring is unavailable or results are out of date. Please try again shortly.',
+    'Sites alojados no servidor':'Sites hosted on the server','Sites externos':'External sites',
+    'A aguardar':'Waiting','A aguardar confirmação':'Waiting for confirmation','Online':'Online','Verificar':'Review','Falha':'Failed','Alertas ativos':'Alerts on','Alertas desligados':'Alerts off',
+    'Por atribuir':'Unassigned',
+    'Histórico de incidentes':'Incident history','Ver detalhes':'View details',
+    'Detalhes do incidente':'Incident details',
+    'Primeira falha observada:':'First observed failure:','Confirmado:':'Confirmed:',
+    'Recuperado:':'Recovered:','Duração observada:':'Observed duration:',
+    'Detalhe técnico:':'Technical detail:','Não disponível':'Unavailable','← Domínios e alertas':'← Domains and alerts',
+    'TESTE · Simulação visual. Não representa um incidente real.':'TEST · Visual simulation. This is not a real incident.',
+    'OFFLINE':'OFFLINE','RECUPERADO':'RECOVERED','TESTE':'TEST',
+    'Só admin':'Admin only','Admin e cliente':'Admin and client',"Área de cliente":"Client area","Clientes":"Clients","Cria e gere as contas dos teus clientes.":"Create and manage your client accounts.","Novo cliente":"New client","Nome ou empresa":"Name or company","Email Google":"Google email","Criar cliente":"Create client","Contas":"Accounts","Ativo":"Active","Desativado":"Disabled","domínios":"domains","Ainda não existem clientes registados.":"No clients registered yet.","← Clientes":"← Clients","Dados do cliente":"Client details","Estado":"Status","Guardar alterações":"Save changes","Desativar a conta impede o acesso nas sessões existentes.":"Disabling the account revokes access to existing sessions.","Domínios e serviços visíveis":"Visible domains and services","Seleciona apenas serviços efetivamente contratados para este domínio.":"Select only services actually contracted for this domain.","Alojado no servidor":"Hosted on the server","Externo":"External","Guardar serviços":"Save services","Desassociar domínio":"Unassign domain","Sem domínios associados.":"No domains assigned.","Associar domínio existente":"Assign existing domain","A lista de domínios está temporariamente indisponível.":"The domain list is temporarily unavailable.","Domínio":"Domain","Serviços visíveis para o cliente":"Services visible to the client","Associar domínio":"Assign domain","Não há domínios disponíveis para associar.":"No domains available to assign.","Olá":"Hello","Os teus domínios e serviços.":"Your domains and services.","Estado temporariamente indisponível.":"Status temporarily unavailable.","A aguardar confirmação":"Awaiting confirmation","A verificar":"Under review","Estado indisponível":"Status unavailable","Não tens domínios associados.":"No domains assigned to you.","Incidentes":"Incidents","← Área de cliente":"← Client area","Incidente":"Incident","Não foi possível guardar":"Could not save","Já existe um cliente com este email.":"A client with this email already exists.","Este domínio já está associado a um cliente.":"This domain is already assigned to a client.","Voltar aos clientes":"Back to clients","Início":"Home","Manutenção":"Maintenance","Alojamento":"Hosting",'Associar outro domínio existente':'Assign another existing domain',
+'Regista uma associação no BO. Esta ação não altera DNS, alojamento ou monitorização.':'Records an association in the dashboard. This does not change DNS, hosting or monitoring.',
+'Localização':'Location','Este domínio ainda não está registado na monitorização.':'This domain has not yet been added to monitoring.',"Sem cliente associado":"No client assigned","Última verificação":"Last checked","Associar a cliente":"Assign to client","Selecionar cliente":"Select client","Associar":"Assign","Incidentes recentes":"Recent incidents","Histórico temporariamente indisponível.":"Incident history is temporarily unavailable.","Sem incidentes recentes.":"No recent incidents.","Ver histórico completo →":"View full history →","Consulta as ocorrências dos teus domínios com monitorização visível.":"View incidents for your domains with monitoring enabled.","Todos os domínios":"All domains","Todos os estados":"All statuses","De":"From","Até":"To","Aplicar filtros":"Apply filters","Página":"Page","← Anterior":"← Previous","Seguinte →":"Next →","Não existem incidentes para estes filtros.":"No incidents match these filters.","Alojamentos":"Hosting","Inventário de leitura do Sharedhost. Os dados são atualizados periodicamente.":"Read-only Sharedhost inventory. Data is refreshed periodically.","Inventário indisponível":"Inventory unavailable","Não foi possível obter dados recentes do Sharedhost.":"Could not retrieve recent Sharedhost data.","Última recolha":"Last collected","Demonstração":"Demo","Site configurado":"Configured site","Associação manual":"Manual assignment","Serviço ativo":"Service active","Verificar serviço":"Check service","Não foram encontrados alojamentos.":"No hosting accounts found.","← Alojamentos":"← Hosting","Dados do alojamento":"Hosting details","Domínio:":"Domain:","Utilizador do sistema:":"System user:","Diretório web:":"Web root:","Não identificado":"Not identified","Base de dados:":"Database:","Não identificada":"Not identified","Espaço ocupado:":"Disk usage:","Indisponível":"Unavailable","Não configurado":"Not configured","Cliente associado":"Assigned client","Associação manual — por verificar":"Manual assignment — unverified","Cliente desativado":"Client disabled","Guardar associação":"Save assignment","Atividade administrativa":"Administrative activity","Associação alterada":"Assignment changed","Associação removida":"Assignment removed","Sem alterações registadas.":"No changes recorded.","Os alojamentos atribuídos à tua conta.":"Hosting assigned to your account.","O inventário está temporariamente indisponível.":"The inventory is temporarily unavailable.","Não tens alojamentos atribuídos.":"No hosting has been assigned to you.","Informação":"Information","Estado do serviço web:":"Web service status:","Serviços disponíveis":"Available services","Serviço web":"Web service","Ver alojamentos →":"View hosting →",'Cliente':'Client','Cliente desativado':'Client disabled','Administração':'Administration','O teu centro de operações':'Your operations centre',
+    'Visão geral':'Overview','Bem-vindo':'Welcome','ao teu BO.':'to your dashboard.',
+    'O lugar para acompanhar os serviços e organizar a operação dos teus projetos.':'Your place to monitor services and manage your projects.',
+    'Infraestrutura':'Infrastructure','Ligações aos serviços':'Service connections',
+    'Verificadas ao abrir esta página':'Checked when you open this page',
+    'Alojamento partilhado':'Shared hosting','Ligação SSH ao sharedhost':'SSH connection to shared host',
+    'Base de dados':'Database','Porta MariaDB':'MariaDB port',
+    'Servidor de email':'Mail server','Ligação SSH ao servidor de email':'SSH connection to mail server',
+    'Porta acessível':'Port reachable','Sem resposta':'No response',
+    'Estas verificações confirmam a ligação às portas indicadas.':'These checks confirm connectivity to the indicated ports.',
+    'Centro de ferramentas':'Tool centre','O que vamos gerir aqui.':'Manage your operations.',
+    'As ferramentas abaixo estão em desenvolvimento.':'The tools below are under development.',
+    'Clientes e alojamento':'Clients and hosting','Organizar contas e projetos dos teus clientes.':'Organise your clients and their projects.',
+    'Clientes':'Clients','Alojamentos':'Hosting','Lojas':'Stores','Em desenvolvimento':'In development',
+    'Domínios e certificados':'Domains and certificates','Preparar os domínios e acompanhar a configuração.':'Set up domains and manage their configuration.',
+    'Domínios':'Domains','Certificados':'Certificates','Redirecionamentos':'Redirects',
+    'Ficheiros e bases de dados':'Files and databases','Gerir recursos e cópias de segurança dos projetos.':'Manage project resources and backups.',
+    'Ficheiros':'Files','Bases de dados':'Databases','Email':'Email',
+    'Contas e serviços de email dos clientes.':'Client email accounts and services.','Contas':'Accounts','Encaminhamentos':'Forwarders',
+    'Monitorização':'Monitoring','Acompanhar disponibilidade, incidentes e alertas.':'Track availability, incidents and alerts.',
+    'Estado dos sites':'Website status','Alertas':'Alerts','Histórico':'History',
+    'Segurança e atividade':'Security and activity','Controlar acessos e consultar operações.':'Manage access and review operations.',
+    'Acessos':'Access','Atividade':'Activity','Proteções':'Protections','Segurança':'Security',
+    'Visitar o site':'Visit website','Terminar sessão':'Sign out','Claro':'Light','Escuro':'Dark','Automático':'Automatic'
+  };
+  const attrs = {'Início':'Home','Navegação do BO':'Dashboard navigation','Abrir categorias':'Open categories','Início do BO':'Dashboard home','Conta':'Account'};
+  const nodes = [];
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const node = walker.currentNode;
+    const original = node.nodeValue.trim();
+    if (Object.prototype.hasOwnProperty.call(translations, original)) {
+      const prefix = node.nodeValue.match(/^\s*/)[0];
+      const suffix = node.nodeValue.match(/\s*$/)[0];
+      nodes.push({node, original, prefix, suffix});
+    }
+  }
+  const attrNodes = Array.from(document.querySelectorAll('[aria-label]')).map(el => ({el, original:el.getAttribute('aria-label')}));
+  let savedTheme, savedLang;
+  try { savedTheme=localStorage.getItem('47flare_theme'); savedLang=localStorage.getItem('47flare_lang'); } catch (_) {}
+  const media=window.matchMedia('(prefers-color-scheme: dark)');
+  function theme() {
+    const value = savedTheme === 'dark' || savedTheme === 'light' ? savedTheme : (media.matches ? 'dark' : 'light');
+    document.documentElement.dataset.theme=value;
+    document.querySelectorAll('[data-theme-choice]').forEach(el => el.setAttribute('aria-pressed', String(el.dataset.themeChoice === (savedTheme || 'auto'))));
+  }
+  function language() {
+    const value = savedLang === 'en' || savedLang === 'pt' ? savedLang : (navigator.language.toLowerCase().startsWith('en') ? 'en' : 'pt');
+    document.documentElement.lang=value === 'pt' ? 'pt-PT' : 'en';
+    nodes.forEach(({node,original,prefix,suffix}) => { node.nodeValue=prefix+(value === 'en' ? translations[original] : original)+suffix; });
+    attrNodes.forEach(({el,original}) => {
+      let translated = attrs[original];
+      const alert = original.match(/^(Ativar|Desativar) alertas para (.+)$/);
+      if (alert) translated = (alert[1] === 'Ativar' ? 'Enable alerts for ' : 'Disable alerts for ') + alert[2];
+      if (translated) el.setAttribute('aria-label', value === 'en' ? translated : original);
+    });
+    document.querySelectorAll('[data-lang-choice]').forEach(el => el.setAttribute('aria-pressed',String(el.dataset.langChoice === value)));
+  }
+  const menus = Array.from(document.querySelectorAll('.dock details'));
+  document.addEventListener('click', function(event) {
+    menus.forEach(menu => {
+      if (menu.open && (!menu.contains(event.target) || event.target.closest('.popup a'))) {
+        menu.open = false;
+      }
+    });
+    const t=event.target.closest('[data-theme-choice]');
+    const l=event.target.closest('[data-lang-choice]');
+    if(t) { savedTheme=t.dataset.themeChoice === 'auto' ? null : t.dataset.themeChoice; try { if(savedTheme) localStorage.setItem('47flare_theme',savedTheme); else localStorage.removeItem('47flare_theme'); } catch (_) {} theme(); }
+    if(l) { savedLang=l.dataset.langChoice; try { localStorage.setItem('47flare_lang',savedLang); } catch (_) {} language(); }
+  });
+  menus.forEach(menu => menu.addEventListener('toggle', function() {
+    if (menu.open) menus.forEach(other => { if (other !== menu) other.open = false; });
+  }));
+  document.addEventListener('keydown', function(event) {
+    if (event.key === 'Escape') menus.forEach(menu => {
+      if (menu.open) { menu.open = false; menu.querySelector('summary').focus(); }
+    });
+  });
+  media.addEventListener('change',function(){ if(!savedTheme) theme(); });
+  theme();
+  language();
+})();

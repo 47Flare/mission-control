@@ -1,0 +1,2 @@
+{% extends 'client_base.html' %}{% block title %}Servidores{% endblock %}{% block content %}
+<h1>Servidores</h1><p>Servidores associados aos teus serviços.</p><div class="list">{% for server in servers %}<div class="client-row"><span><strong>{{ server.name }}</strong><small>{{ server.services or '—' }}</small></span><span>{{ server.status }}</span></div>{% else %}<p>Não existem servidores associados à tua conta.</p>{% endfor %}</div>{% endblock %}

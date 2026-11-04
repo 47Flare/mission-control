@@ -1,0 +1,28 @@
+import unittest
+import test_panel as f
+
+class Consolidation(unittest.TestCase):
+ def setUp(self):
+  f.prepare();self.a=f.session_client(f.CA,'subject-a');self.admin=f.session_admin()
+ def test_no_operational_file_backup_or_import_routes(self):
+  rules=list(f.app.url_map.iter_rules())
+  self.assertFalse(any('/files/' in r.rule or '/databases/sources/' in r.rule for r in rules))
+  backup=[r for r in rules if 'backup' in r.rule]
+  self.assertEqual(len(backup),1)
+  self.assertTrue(backup[0].methods.issubset({'GET','HEAD','OPTIONS'}))
+  self.assertEqual(self.a.post('/bo/client/hosting/'+f.ONE+'/backups',headers=f.H).status_code,405)
+ def test_client_title_and_links(self):
+  r=self.a.get('/bo/client/',headers=f.H)
+  self.assertIn(b'<title>\xc3\x81rea de cliente \xc2\xb7 47Flare</title>',r.data)
+  self.assertIn(b'/bo/client/databases',r.data)
+ def test_entry_routes_are_separate(self):
+  c=f.app.test_client()
+  admin=c.get('/bo/',headers=f.H);customer=c.get('/bo/client/',headers=f.H)
+  self.assertEqual(admin.status_code,302);self.assertEqual(admin.headers['Location'],'/bo/login')
+  self.assertEqual(customer.status_code,302);self.assertEqual(customer.headers['Location'],'/bo/client/login')
+ def test_no_session_access(self):
+  c=f.app.test_client()
+  for path in ('/bo/databases','/bo/client/databases','/bo/activity'):
+   self.assertEqual(c.get(path,headers=f.H).status_code,403)
+
+if __name__=='__main__':unittest.main(verbosity=2)
