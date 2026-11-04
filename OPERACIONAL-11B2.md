@@ -1,0 +1,7 @@
+# Missão 11B.2 — estado de preparação
+
+A versão publicada usa uma identidade administrativa fixa na lógica de autenticação; a candidata exige `FLAREBO_ADMIN_EMAIL`, uma identidade Google verificada e o subject já associado. Na ausência ou valor vazio da variável, falha fechada. Não guardar o valor em Git, logs, documentação ou argumentos.
+
+Proposta de pré-condição, ainda não aplicada nem autorizada: disponibilizar ao serviço, através de um `EnvironmentFile` lido pelo systemd e protegido por root com permissões restritas, o valor da identidade previamente autorizada. O caminho e o drop-in específicos têm de ser escolhidos e ensaiados na versão operacional; verificar a sintaxe e a identidade efetiva sem imprimir o valor. Preservar o ficheiro de subject atual e a política de email verificado. Exigir teste Google pelo titular antes de permitir escritas; falha implica reversão. Não substituir automaticamente a identidade fixa sem demonstrar equivalência e recuperação.
+
+O pacote de revisão anterior não é instalador. Falta implementar um instalador específico com verificação de hashes e estado, bloqueio de manutenção, registo persistente, preparação fora da árvore ativa, recuperação após interrupção, permissões e rollback ensaiados. A SQLite exige snapshot consistente e política de prevenção de escritas divergentes, separada da substituição dos ficheiros. Não declarar publicação pronta.

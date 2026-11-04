@@ -20,6 +20,15 @@ class CallbackTests(unittest.TestCase):
   c,r=self.call('admin',{'sub':'synthetic-admin-sub','email':ADMIN_EMAIL,'email_verified':True})
   self.assertEqual(r.status_code,303);self.assertEqual(r.headers['Location'],'/bo/')
   with c.session_transaction() as sess:self.assertEqual(sess.get('admin_sub'),'synthetic-admin-sub');self.assertTrue(sess.get('csrf'))
+ def test_admin_configuration_absent_fails_closed(self):
+  identity={'sub':'synthetic-admin-sub','email':ADMIN_EMAIL,'email_verified':True}
+  for value in (None,''):
+   with self.subTest(value=value),patch.dict(os.environ,{},clear=False):
+    os.environ.pop('FLAREBO_ADMIN_EMAIL',None)
+    if value is not None:os.environ['FLAREBO_ADMIN_EMAIL']=value
+    c,r=self.call('admin',identity)
+    self.assertEqual(r.status_code,403)
+    with c.session_transaction() as sess:self.assertNotIn('admin_sub',sess)
  def test_admin_denied_is_not_technical_failure(self):
   c,r=self.call('admin',{'sub':'other','email':'other@example.test','email_verified':True})
   self.assertEqual(r.status_code,403);self.assertIn('Conta não autorizada.'.encode(),r.data);self.assertNotIn(b'validar',r.data)
