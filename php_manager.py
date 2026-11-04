@@ -46,8 +46,8 @@ def profile_for(item):
                    'upload_max_filesize': 64, 'extensions': ('curl', 'mbstring', 'opcache', 'pdo_mysql')}
     profile['saved'] = bool(row)
     profile['inventory_version'] = item.get('php_version')
-    profile['fpm_available'] = bool(item.get('php_configured'))
-    profile['fpm_active'] = bool(item.get('php_active'))
+    profile['fpm_available'] = item.get('php_configured')
+    profile['fpm_active'] = item.get('php_active')
     return profile
 
 
@@ -90,6 +90,7 @@ def admin_detail(ident):
             abort(400)
         now = datetime.now(timezone.utc).isoformat()
         with clients.connect() as db:
+            db.execute("DELETE FROM panel_settings_owners WHERE module='php' AND hosting_id=?",(ident,))
             db.execute("INSERT INTO panel_settings_owners SELECT 'php',?,client_id FROM hosting_assignments WHERE hosting_id=? ON CONFLICT(module,hosting_id) DO UPDATE SET client_id=excluded.client_id", (ident,ident))
             db.execute('INSERT INTO php_profiles(hosting_id,version,memory_limit,max_execution_time,upload_max_filesize,extensions,updated_at,updated_by) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(hosting_id) DO UPDATE SET version=excluded.version,memory_limit=excluded.memory_limit,max_execution_time=excluded.max_execution_time,upload_max_filesize=excluded.upload_max_filesize,extensions=excluded.extensions,updated_at=excluded.updated_at,updated_by=excluded.updated_by', (ident, version, memory, execution, upload, ','.join(selected), now, 'superadmin'))
             db.execute('INSERT INTO php_profile_audit(hosting_id,created_at,actor,action) VALUES(?,?,?,?)', (ident, now, 'superadmin', 'profile_saved'))

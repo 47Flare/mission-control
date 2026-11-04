@@ -40,6 +40,7 @@ def update(ident):
  if (sub and (len(sub)>253 or not DOMAIN.fullmatch(sub))) or len(aliases)>20 or len(set(aliases))!=len(aliases) or any(len(x)>253 or not DOMAIN.fullmatch(x) for x in aliases) or (redirect_url and (len(redirect_url)>2048 or not re.fullmatch(r'https?://[^\s]+',redirect_url))) or mode not in ('observe','force'):abort(400)
  now=datetime.now(timezone.utc).isoformat()
  with clients.connect() as db:
+  db.execute("DELETE FROM panel_settings_owners WHERE module='domains' AND hosting_id=?",(ident,))
   db.execute("INSERT INTO panel_settings_owners SELECT 'domains',?,client_id FROM hosting_assignments WHERE hosting_id=? ON CONFLICT(module,hosting_id) DO UPDATE SET client_id=excluded.client_id",(ident,ident))
   db.execute('INSERT INTO hosting_domain_settings VALUES(?,?,?,?,?,?) ON CONFLICT(hosting_id) DO UPDATE SET subdomain=excluded.subdomain,aliases=excluded.aliases,redirect_url=excluded.redirect_url,https_mode=excluded.https_mode,updated_at=excluded.updated_at',(item['id'],sub,','.join(aliases),redirect_url,mode,now));db.execute('INSERT INTO hosting_domain_audit(hosting_id,created_at,actor,action) VALUES(?,?,?,?)',(ident,now,'superadmin','settings_saved'))
  return redirect('/bo/domain-config',303)

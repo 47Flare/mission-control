@@ -40,6 +40,7 @@ def update(ident):
  if not 1<=disk<=10240 or not 1000<=inodes<=10000000:abort(400)
  now=datetime.now(timezone.utc).isoformat()
  with clients.connect() as db:
+  db.execute("DELETE FROM panel_settings_owners WHERE module='resources' AND hosting_id=?",(ident,))
   db.execute("INSERT INTO panel_settings_owners SELECT 'resources',?,client_id FROM hosting_assignments WHERE hosting_id=? ON CONFLICT(module,hosting_id) DO UPDATE SET client_id=excluded.client_id",(ident,ident))
   db.execute('INSERT INTO hosting_resource_limits VALUES(?,?,?,?) ON CONFLICT(hosting_id) DO UPDATE SET disk_quota_bytes=excluded.disk_quota_bytes,inode_quota=excluded.inode_quota,updated_at=excluded.updated_at',(ident,disk*1024**3,inodes,now));db.execute('INSERT INTO hosting_resource_audit(hosting_id,created_at,actor,action) VALUES(?,?,?,?)',(ident,now,'superadmin','limits_saved'))
  return redirect('/bo/resources',303)
