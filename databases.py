@@ -3,7 +3,7 @@
 The BO never accepts SQL text.  Production has no executor configured: writes
 are refused unless an explicitly injected disposable-lab executor is present.
 """
-import hashlib, re, secrets, uuid
+import hashlib, os, re, secrets, uuid
 from datetime import datetime, timedelta, timezone
 from flask import Blueprint, abort, current_app, redirect, render_template, request, session
 import clients, hosting, servers
@@ -45,7 +45,7 @@ def assigned_client(database_id):
 
 def lab_executor():
  """Only an injected callable may reach SQL; no network settings are read here."""
- if not current_app.config.get('SQL_LAB_ENABLED'):
+ if os.environ.get('FLAREBO_LAB') != '1' or not current_app.config.get('SQL_LAB_ENABLED'):
   raise RuntimeError('SQL laboratory is not enabled')
  executor=current_app.config.get('SQL_LAB_EXECUTOR')
  if not callable(executor): raise RuntimeError('SQL laboratory executor is unavailable')
@@ -65,7 +65,9 @@ def _operation(database_id, action, username='', privileges=(), idempotency_key=
   old=db.execute('SELECT * FROM database_operations WHERE idempotency_key=?',(idempotency_key,)).fetchone()
   if old: return dict(old)
   uid=uuid.uuid4().hex
-  if action!='create_user':
+  if action=='create_user':
+   if db.execute('SELECT 1 FROM database_users WHERE database_id=? AND username=?',(database_id,username)).fetchone(): raise FileExistsError('database user already exists')
+  else:
    user=db.execute('SELECT * FROM database_users WHERE database_id=? AND username=? AND active=1',(database_id,username)).fetchone()
    if not user: raise LookupError('unknown database user')
    uid=user['id']
@@ -237,6 +239,7 @@ def operation(ident):
  try:
   perform_operation(ident,action,username,privileges,key)
  except PermissionError: abort(409)
+ except FileExistsError: abort(409)
  except LookupError: abort(404)
  except ValueError: abort(400)
  except RuntimeError: abort(503)

@@ -88,6 +88,7 @@ class DatabaseTests(unittest.TestCase):
   with f.app.app_context():
    first=databases.perform_operation(ident,'create_user','shopuser',(), 'operation_key_0001')
    again=databases.perform_operation(ident,'create_user','shopuser',(), 'operation_key_0001')
+   with self.assertRaises(FileExistsError): databases.perform_operation(ident,'create_user','shopuser',(), 'operation_key_0005')
    databases.perform_operation(ident,'grant','shopuser',('SELECT','INSERT'), 'operation_key_0002')
    databases.perform_operation(ident,'revoke','shopuser',('INSERT',), 'operation_key_0003')
    databases.perform_operation(ident,'rotate_password','shopuser',(), 'operation_key_0004')
