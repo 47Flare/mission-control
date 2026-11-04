@@ -6,6 +6,7 @@ import databases
 class DatabaseTests(unittest.TestCase):
  def setUp(self):
   f.prepare()
+  f.app.config.pop('SQL_LAB_EXECUTOR',None);f.app.config['SQL_LAB_ENABLED']=False
   with f.app.app_context(),f.clients.connect() as db:
    db.execute('DELETE FROM database_audit');db.execute('DELETE FROM database_hostings');db.execute('DELETE FROM database_catalog');db.execute('DELETE FROM database_sources')
   self.a=f.session_client(f.CA,'subject-a');self.b=f.session_client(f.CB,'subject-b');self.admin=f.session_admin()
@@ -78,5 +79,33 @@ class DatabaseTests(unittest.TestCase):
   with f.app.app_context(),f.clients.connect() as db:ident=db.execute('SELECT id FROM database_catalog WHERE server_id=? AND name=?',(sid,'shop_a')).fetchone()['id']
   self.assertEqual(self.admin.post('/bo/databases/'+ident+'/hosting',headers=f.H,data={'csrf':'admin-csrf','hosting_id':f.ONE,'action':'show'}).status_code,303)
   page=self.a.get('/bo/client/databases',headers=f.H);self.assertIn(b'shop_a',page.data);self.assertNotIn(b'private internal host',page.data)
+
+ def test_lab_operations_are_enumerated_idempotent_and_audited(self):
+  calls=[]
+  def executor(action,payload): calls.append((action,payload)); return True
+  f.app.config.update(SQL_LAB_ENABLED=True,SQL_LAB_EXECUTOR=executor)
+  ident=self.id('shop_a'); self.link('shop_a',f.ONE)
+  with f.app.app_context():
+   first=databases.perform_operation(ident,'create_user','shopuser',(), 'operation_key_0001')
+   again=databases.perform_operation(ident,'create_user','shopuser',(), 'operation_key_0001')
+   databases.perform_operation(ident,'grant','shopuser',('SELECT','INSERT'), 'operation_key_0002')
+   databases.perform_operation(ident,'revoke','shopuser',('INSERT',), 'operation_key_0003')
+   databases.perform_operation(ident,'rotate_password','shopuser',(), 'operation_key_0004')
+   self.assertEqual(first['id'],again['id'])
+   self.assertEqual([x[0] for x in calls],['create_user','grant','revoke','rotate_password'])
+   with f.clients.connect() as db:
+    privileges=[x['privilege'] for x in db.execute('SELECT privilege FROM database_privileges')]
+    self.assertEqual(privileges,['SELECT'])
+    self.assertEqual(db.execute("SELECT state FROM database_operations WHERE id=?",(first['id'],)).fetchone()['state'],'succeeded')
+
+ def test_writes_fail_closed_without_lab_or_unassigned_database(self):
+  ident=self.id('shop_a')
+  with f.app.app_context():
+   with self.assertRaises(PermissionError): databases.perform_operation(ident,'create_user','shopuser',(), 'operation_key_1001')
+  self.link('shop_a',f.ONE)
+  with f.app.app_context():
+   with self.assertRaises(RuntimeError): databases.perform_operation(ident,'create_user','shopuser',(), 'operation_key_1002')
+   with self.assertRaises(ValueError): databases.perform_operation(ident,'grant','shopuser',('ALL',), 'operation_key_1003')
+  self.assertEqual(self.admin.post('/bo/databases/'+ident+'/operations',headers=f.H,data={'csrf':'bad','action':'create_user','username':'shopuser','idempotency_key':'operation_key_1004'}).status_code,403)
 
 if __name__=='__main__':unittest.main(verbosity=2)
