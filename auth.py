@@ -4,6 +4,7 @@ import clients
 import hosting
 import activity
 import databases
+import email_manager
 import servers
 import re
 import secrets
@@ -25,6 +26,7 @@ app.register_blueprint(clients.bp)
 app.register_blueprint(hosting.bp)
 app.register_blueprint(activity.bp)
 app.register_blueprint(databases.bp)
+app.register_blueprint(email_manager.bp)
 app.register_blueprint(servers.bp)
 app.config['HOSTING_INVENTORY'] = hosting.inventory
 with app.app_context():
@@ -32,6 +34,7 @@ with app.app_context():
     hosting.initialise()
     servers.initialise()
     databases.initialise()
+    email_manager.initialise()
 app.config.update(
     SESSION_COOKIE_NAME='__Host-flarebo',
     SESSION_COOKIE_SECURE=True,

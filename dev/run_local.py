@@ -8,6 +8,7 @@ sys.path[:0]=[str(root/'tests'),str(root)]
 os.environ['FLAREBO_ADMIN_EMAIL']='admin@example.test'
 import test_panel as f
 import databases
+import email_manager
 from flask import redirect,session,send_from_directory,Response
 
 def blocked(*args,**kwargs): raise OSError('External connections disabled in the lab')
@@ -27,6 +28,7 @@ f.app.view_functions['preferences_js']=lambda:send_from_directory(str(root/'stat
 def fixture_logo(): return Response('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="13" fill="#16b8a4"/></svg>',mimetype='image/svg+xml')
 f.prepare()
 with f.app.app_context():
+ f.app.config['EMAIL_ADAPTER']=email_manager.SimulatedStalwartAdapter()
  databases.import_metadata(f.servers.SHARED,{'observed_at':f.NOW,'databases':[{'name':'example_store','engine':'MariaDB','version':'10.11','size_bytes':123456,'technical_user':None}]})
  with f.clients.connect() as db:
   ident=db.execute('SELECT id FROM database_catalog').fetchone()['id']
