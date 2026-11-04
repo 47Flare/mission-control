@@ -60,5 +60,10 @@ class EmailManagerTests(unittest.TestCase):
   with self.assertRaises(ValueError): self.provider.execute('shell',{})
   self.assertEqual(self.post_domain().status_code,303)
   self.assertEqual(self.provider.calls[0][0],'create_domain')
+ def test_reassigned_domain_does_not_leak_old_owner_accounts(self):
+  self.post_domain();self.account()
+  with f.app.app_context(),f.clients.connect() as db: db.execute('UPDATE email_domains SET client_id=? WHERE domain=?',(f.CB,'mail.example.test'))
+  self.assertNotIn(b'info@mail.example.test',self.a.get('/bo/client/email',headers=f.H).data)
+  self.assertNotIn(b'info@mail.example.test',self.b.get('/bo/client/email',headers=f.H).data)
 
 if __name__=='__main__': unittest.main(verbosity=2)

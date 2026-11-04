@@ -1,5 +1,6 @@
 """Laboratory email catalogue and a deliberately non-networked Stalwart adapter."""
 import re
+import os
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
@@ -34,7 +35,12 @@ class SimulatedStalwartAdapter(StalwartAdapter):
         return {'operation':operation, 'accepted':True}
 
 def stamp(): return datetime.now(timezone.utc).isoformat()
-def adapter(): return current_app.config.get('EMAIL_ADAPTER', StalwartAdapter())
+def adapter():
+    provider=current_app.config.get('EMAIL_ADAPTER', StalwartAdapter())
+    # The fixture provider must never turn into a production execution path.
+    if isinstance(provider, SimulatedStalwartAdapter) and os.environ.get('FLAREBO_LAB') != '1':
+        return StalwartAdapter()
+    return provider
 
 def initialise():
     with clients.connect() as db:
@@ -167,13 +173,13 @@ def add_alias(ident):
 def client_domains(client_id):
     with clients.connect() as db:
         rows=[dict(x) for x in db.execute('SELECT domain,quota_bytes,used_bytes,state,observed_at FROM email_domains WHERE client_id=? ORDER BY domain',(client_id,))]
-        accounts=[dict(x) for x in db.execute('SELECT address,domain,state,quota_bytes,used_bytes,observed_at FROM email_accounts WHERE client_id=? ORDER BY address',(client_id,))]
+        accounts=[dict(x) for x in db.execute('''SELECT a.address,a.domain,a.state,a.quota_bytes,a.used_bytes,a.observed_at FROM email_accounts a JOIN email_domains d ON d.domain=a.domain WHERE a.client_id=? AND d.client_id=? ORDER BY a.address''',(client_id,client_id))]
     for row in rows: row['status']=source_state(row['observed_at'])
     for row in accounts: row['status']=source_state(row['observed_at'])
     return rows,accounts
 
 @bp.get('/bo/client/email')
 def client_list():
-    client=clients.current_client(); domains,accounts=client_domains(client['id']);client=clients.current_client();now_domains,_=client_domains(client['id'])
-    if {x['domain'] for x in domains}!={x['domain'] for x in now_domains}: abort(403)
+    client=clients.current_client(); domains,accounts=client_domains(client['id']);client=clients.current_client();now_domains,now_accounts=client_domains(client['id'])
+    if {x['domain'] for x in domains}!={x['domain'] for x in now_domains} or {x['address'] for x in accounts}!={x['address'] for x in now_accounts}: abort(403)
     return render_template('client_email.html',domains=domains,accounts=accounts,csrf=session['csrf'])
