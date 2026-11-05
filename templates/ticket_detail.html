@@ -1,0 +1,22 @@
+{% extends 'client_base.html' %}
+{% block title %}Ticket{% endblock %}
+{% block content %}
+<p><a href="/dashboard/tickets">← Tickets</a></p>
+<header class="ticket-head"><div><p>{% if admin %}{{ ticket.client_name }} · {% endif %}{{ services.get(ticket.service,'Outro') }}</p><h1>{{ ticket.subject }}</h1></div><div class="ticket-state"><span>{{ labels[ticket.status] }}</span><span>{{ labels[ticket.priority] }}</span></div></header>
+<p><span>Aberto</span> · {{ ticket.created_at|local_time }} · <span>Atualizado</span> · {{ ticket.updated_at|local_time }}</p>
+
+{% if admin %}<form method="post" action="/dashboard/tickets/{{ ticket.id }}/update" class="group form-grid">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label>Estado<select name="status">{% for value in statuses %}<option value="{{ value }}" {% if ticket.status==value %}selected{% endif %}>{{ labels[value] }}</option>{% endfor %}</select></label>
+  <label>Prioridade<select name="priority">{% for value in priorities %}<option value="{{ value }}" {% if ticket.priority==value %}selected{% endif %}>{{ labels[value] }}</option>{% endfor %}</select></label>
+  <button>Guardar alterações</button>
+</form>{% endif %}
+
+<section class="group"><h2>Conversa</h2><div class="messages">{% for message in messages %}<article class="message"><div><strong>{{ 'Superadmin' if message.author_kind=='superadmin' else message.author_label }}</strong><time>{{ message.created_at|local_time }}</time></div><p>{{ message.body }}</p></article>{% endfor %}</div>
+{% if can_reply and ticket.status!='closed' %}<form method="post" action="/dashboard/tickets/{{ ticket.id }}/reply"><input type="hidden" name="csrf" value="{{ csrf }}"><label>Resposta<textarea name="body" maxlength="6000" rows="5" required></textarea></label><button>Enviar resposta</button></form>{% elif ticket.status=='closed' %}<p>Este ticket está fechado.</p>{% endif %}
+</section>
+
+{% if notifications %}<section class="group"><h2>Notificações{% if unread %} <span class="ticket-badge" aria-label="Notificações de tickets por ler">{{ unread }}</span>{% endif %}</h2><ul>{% for item in notifications %}<li><a href="/dashboard/tickets/{{ item.ticket_id }}">{{ item.subject }}</a> · {{ item.action|event_label(item.new_value,labels) }} · {{ item.created_at|local_time }}</li>{% endfor %}</ul>{% if unread %}<form method="post" action="/dashboard/tickets/notifications/read"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">Marcar como lidas</button></form>{% endif %}</section>{% endif %}
+
+<details class="group"><summary>Histórico de alterações</summary><ol>{% for event in events %}<li><strong>{{ 'Superadmin' if event.actor_kind=='superadmin' else event.actor_label }}</strong> · {{ event.action|event_label(event.new_value,labels) }}{% if event.action=='status_changed' and event.old_value %} ({{ labels[event.old_value] }} → {{ labels[event.new_value] }}){% elif event.action=='priority_changed' and event.old_value %} ({{ labels[event.old_value] }} → {{ labels[event.new_value] }}){% endif %} · {{ event.created_at|local_time }}</li>{% endfor %}</ol></details>
+{% endblock %}
