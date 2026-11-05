@@ -12,6 +12,8 @@
 })();
 (function () {
   const translations = {
+    'Ligação SSH ao sharedhost:':'SSH connection to shared host:','Porta MariaDB:':'MariaDB port:','Ligação SSH ao servidor de email:':'SSH connection to mail server:','Estado operacional':'Operational status','Monitorização indisponível':'Monitoring unavailable','Sem dados recentes dos domínios.':'No recent domain data.','Falhas confirmadas nos domínios':'Confirmed domain failures','Domínios a verificar':'Domains needing attention','Domínios verificados sem falhas':'Monitored domains have no failures','Resultado da monitorização existente.':'Result of existing monitoring.','Estado do serviço desconhecido':'Service status unknown','Estado desconhecido':'Status unknown','Sem monitorização de backups integrada.':'No integrated backup monitoring.','Sem verificação de saúde DNS integrada.':'No integrated DNS health check.',
+
     'Ver perfil →':'View profile →','Dados inválidos':'Invalid details','Não foi possível guardar a configuração. Verifica o subdomínio, os aliases e o endereço de redirecionamento.':'The settings could not be saved. Check the subdomain, aliases and redirect address.','Voltar aos domínios':'Back to domains',
     'Criar base de dados':'Create database','Inventário de email; recolha não integrada.':'Email inventory; collection is not integrated.',
     'Espaço usado observado:':'Observed used space:','Quota pretendida no painel:':'Desired panel quota:','Limite de inodes pretendido no painel:':'Desired panel inode limit:','Sem valor no painel':'No panel value','Operações SQL desativadas.':'SQL operations disabled.',
