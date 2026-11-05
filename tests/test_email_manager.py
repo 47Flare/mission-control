@@ -2,9 +2,8 @@
 import threading
 import unittest
 import json
-import threading
 from datetime import datetime, timedelta, timezone
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, patch, call
 import requests
 
 import test_panel as f
@@ -94,7 +93,7 @@ class DisabledWritesTests(unittest.TestCase):
   self.assertNotIn(b'info@mail.example.test',self.b.get('/dashboard/client/email',headers=f.H).data)
  def test_simulation_is_not_confirmation(self):
   page=self.admin.get('/dashboard/email/mail.example.test',headers=f.H)
-  self.assertIn('Estado Stalwart: Fornecedor de email indisponível'.encode(),page.data)
+  self.assertIn('Estado Stalwart:</span> <span>Fornecedor de email indisponível'.encode(),page.data)
   self.assertNotIn(b'Preparar suspens',page.data)
   with f.app.app_context(): self.assertIs(type(email.adapter()),email.StalwartAdapter)
 
@@ -209,7 +208,7 @@ class StalwartReadIsolationTests(unittest.TestCase):
 
  def delayed_request(self,mutation):
   started=threading.Event();release=threading.Event();result={}
-  def delayed_inventory():
+  def delayed_inventory(*args):
    started.set()
    if not release.wait(3):raise RuntimeError('fixture timed out')
    return self.snapshot
@@ -272,4 +271,77 @@ class StalwartReadIsolationTests(unittest.TestCase):
    second=self.a.get('/dashboard/client/email',headers=f.H)
   self.assertEqual(remote.call_count,2)
   self.assertIn(b'info@mail.example.test',first.data)
-  self.assertIn(b'Contas no Stalwart</h2><p>Sem contas observadas',second.data)
+  self.assertIn(b'Contas observadas no Stalwart</h2><p>Sem contas observadas',second.data)
+
+class StalwartDnsReadTests(unittest.TestCase):
+ def make_adapter(self,body):
+  response=Mock(status_code=200);response.iter_content.return_value=[json.dumps(body).encode()]
+  session=Mock();session.get.return_value=response
+  return email.StalwartAdapter('https://192.168.1.200','fixture-token','fixture-id',session=session),session
+
+ def test_dns_query_is_domain_scoped_and_allowlisted(self):
+  provider,session=self.make_adapter({'data':[{'type':'MX','name':'example.test','content':'10 mx.example.test'}]})
+  self.assertEqual(provider.list_dns_records('example.test'),[{'type':'MX','name':'example.test','content':'10 mx.example.test'}])
+  self.assertEqual(session.get.call_args.args[0],'https://192.168.1.200/api/dns/records/example.test')
+  self.assertEqual(session.get.call_args.kwargs['verify'],True)
+
+ def test_dns_rejects_invalid_domains_shapes_and_unexpected_fields(self):
+  for domain in ('../other.test','example.test/path','bad_domain'):
+   provider,_=self.make_adapter({'data':[]})
+   with self.subTest(domain=domain),self.assertRaises(ValueError):provider.list_dns_records(domain)
+  for body in ({'data':{}},{'data':[{'type':'TXT','name':'example.test','content':'x','secrets':['hidden']}]},{'data':[{'type':'TXT','name':'example.test'}]},{'data':[{'type':'TXT','name':'x'*254,'content':'x'}]}):
+   provider,_=self.make_adapter(body)
+   with self.subTest(body=body),self.assertRaises(email.EmailProviderError):provider.list_dns_records('example.test')
+
+ def test_client_dns_reads_only_currently_authorized_domains(self):
+  f.prepare();client=f.session_client(f.CA,'subject-a')
+  with f.app.app_context(),f.clients.connect() as db:
+   db.execute("INSERT INTO assignments VALUES(?,?,?)",('mail.example.test',f.CA,'local'))
+   db.execute("INSERT INTO assignment_services VALUES(?,?)",('mail.example.test','email'))
+  provider=Mock();provider.list_dns_records.return_value=[{'type':'MX','name':'mail.example.test','content':'mx.example.test'}]
+  inventory={'domains':[],'accounts_by_domain':{},'synced_at':f.NOW,'source':'stalwart'}
+  with patch.object(email,'adapter',return_value=provider),patch.object(email,'inventory',return_value=inventory):
+   response=client.get('/dashboard/client/email',headers=f.H)
+  self.assertEqual(response.status_code,200)
+  self.assertIn(b'mail.example.test',response.data)
+  self.assertEqual(provider.list_dns_records.call_args_list,[call('mail.example.test')])
+
+ def test_authorized_environment_probe_returns_metadata_without_dns_values(self):
+  from dev.check_stalwart_readonly import run
+  class Fixture:
+   def list_principals(self,kind):
+    return ([{'name':'47flare.com'}] if kind=='domain' else [{'id':'principal-1','type':'individual','emails':['all'+'@47flare.com','extra'+'@47flare.com'],'quota':2048,'usedQuota':1024}])
+   def list_dns_records(self,domain):
+    return [{'type':'TXT','name':'s1._domainkey.47flare.com','content':'public-dns-value'}]
+  report=run(Fixture())
+  self.assertTrue(report['target']['exists'])
+  self.assertEqual(report['target']['principal_id'],'principal-1')
+  self.assertEqual(report['target']['additional_addresses_count'],1)
+  self.assertEqual(report['dns']['dkim_record_names'],['s1._domainkey.47flare.com'])
+  self.assertNotIn('public-dns-value',json.dumps(report))
+
+ def test_revocation_while_dns_response_is_delayed_fails_closed(self):
+  f.prepare();started=threading.Event();release=threading.Event();result={}
+  with f.app.app_context(),f.clients.connect() as db:
+   db.execute("INSERT INTO assignments VALUES(?,?,?)",('mail.example.test',f.CA,'local'))
+   db.execute("INSERT INTO assignment_services VALUES(?,?)",('mail.example.test','email'))
+  provider=Mock()
+  def delayed_dns(domain):
+   started.set()
+   if not release.wait(3):raise email.EmailProviderError('fixture timeout')
+   return [{'type':'TXT','name':'mail.example.test','content':'synthetic-record'}]
+  provider.list_dns_records.side_effect=delayed_dns
+  inventory={'domains':[],'accounts_by_domain':{},'synced_at':f.NOW,'source':'stalwart'}
+  with patch.object(email,'adapter',return_value=provider),patch.object(email,'inventory',return_value=inventory):
+   worker=threading.Thread(target=lambda:result.setdefault('response',f.session_client(f.CA,'subject-a').get('/dashboard/client/email',headers=f.H)))
+   worker.start()
+   try:
+    self.assertTrue(started.wait(3),'DNS query did not start')
+    with f.app.app_context(),f.clients.connect() as db:
+     db.execute("DELETE FROM assignment_services WHERE domain='mail.example.test' AND service='email'")
+   finally:
+    release.set();worker.join(3)
+   self.assertFalse(worker.is_alive(),'DNS request did not finish')
+  response=result['response']
+  self.assertEqual(response.status_code,403)
+  self.assertNotIn(b'synthetic-record',response.data)

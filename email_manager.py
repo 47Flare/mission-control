@@ -22,6 +22,7 @@ ID = re.compile(r'[0-9a-f]{32}\Z')
 MAX_QUOTA = 10 * 1024 ** 3
 OPERATIONS = frozenset(('create_domain', 'create_account', 'suspend_account', 'reactivate_account', 'delete_account'))
 READ_FIELDS = frozenset(('id', 'type', 'name', 'emails', 'quota', 'usedQuota'))
+DNS_FIELDS = frozenset(('type', 'name', 'content'))
 API_HOSTNAME = 'mx.47flare.com'
 
 class EmailProviderError(Exception): pass
@@ -121,6 +122,25 @@ class StalwartAdapter:
             output.append(safe)
         return output
 
+    def list_dns_records(self, domain):
+        """Read only the public DNS records Stalwart exposes for a validated domain."""
+        if not isinstance(domain, str) or not DOMAIN.fullmatch(domain.lower()):
+            raise ValueError('unsupported domain')
+        data = self._get('/api/dns/records/' + domain.lower())
+        records = data.get('data')
+        if not isinstance(records, list):
+            raise EmailProviderError('Formato DNS Stalwart inválido')
+        safe = []
+        for record in records:
+            if not isinstance(record, dict) or set(record) - DNS_FIELDS:
+                raise EmailProviderError('Campos DNS inesperados na resposta Stalwart')
+            if not all(isinstance(record.get(key), str) for key in DNS_FIELDS):
+                raise EmailProviderError('Registo DNS Stalwart inválido')
+            if len(record['name']) > 253 or len(record['content']) > 4096:
+                raise EmailProviderError('Registo DNS Stalwart inválido')
+            safe.append({key: record[key] for key in ('type', 'name', 'content')})
+        return safe
+
     def execute(self, operation, payload):
         # No provider write path is implemented, including for simulated mode.
         if operation not in OPERATIONS:
@@ -170,6 +190,13 @@ def inventory(adapter_instance=None):
                 'principal_domains': principal_domains, 'principal_emails': list(principal.get('emails', [])),
             })
     return {'domains': domains, 'accounts_by_domain': observed, 'synced_at': stamp(), 'source': 'stalwart'}
+
+def safe_dns_snapshot(provider, domain):
+    """Return only allowlisted public DNS fields; errors stay generic in the UI."""
+    try:
+        return provider.list_dns_records(domain), 'available'
+    except (EmailProviderError, ValueError):
+        return [], 'unavailable'
 
 def writes_disabled():
     return render_template('email_error.html', message='Operações de email desativadas: falta confirmação e reconciliação do fornecedor.', csrf=session['csrf']), 503
@@ -262,11 +289,12 @@ def admin_domain(domain):
         audit_rows=db.execute("SELECT at,action,resource,detail FROM email_audit WHERE resource=? OR resource LIKE ? ORDER BY id DESC LIMIT 30",(domain,'%@'+domain)).fetchall()
     if not row:
         row={'domain':domain,'client_name':None,'client_id':None,'quota_bytes':None,'used_bytes':None,'state':'not_in_local_catalog','observed_at':''}
-    live_accounts=[];sync_status='unknown';synced_at=None
+    live_accounts=[];live_dns=[];dns_status='unknown';sync_status='unknown';synced_at=None
     try:
-        live=inventory();live_accounts=live['accounts_by_domain'].get(domain,[]);sync_status='available';synced_at=live['synced_at']
+        provider=adapter();live=inventory(provider);live_accounts=live['accounts_by_domain'].get(domain,[]);sync_status='available';synced_at=live['synced_at']
+        live_dns,dns_status=safe_dns_snapshot(provider,domain)
     except EmailProviderError as exc: sync_status=str(exc)
-    return render_template('email_domain.html',row=dict(row),accounts=accounts,aliases=aliases,live_accounts=live_accounts,sync_status=sync_status,synced_at=synced_at,audit_rows=audit_rows,stale=source_state(row['observed_at'])!='available',csrf=session['csrf'])
+    return render_template('email_domain.html',row=dict(row),accounts=accounts,aliases=aliases,live_accounts=live_accounts,live_dns=live_dns,dns_status=dns_status,sync_status=sync_status,synced_at=synced_at,audit_rows=audit_rows,stale=source_state(row['observed_at'])!='available',csrf=session['csrf'])
 
 @bp.post('/dashboard/email/<domain>/accounts')
 def create_account(domain):
@@ -288,23 +316,35 @@ def client_domains(client_id):
     for row in accounts: row['status']=source_state(row['observed_at'])
     return rows,accounts
 
+def require_unchanged_client_scope(client_id, initial_domains, initial_accounts):
+    """Fail closed if identity, service/domain grants or explicit mailbox links changed."""
+    current=clients.current_client()
+    if current['id'] != client_id:
+        abort(403)
+    current_domains,current_accounts=client_domains(current['id'])
+    if initial_domains != {(x['domain'],x['scope']) for x in current_domains} or initial_accounts != {(x['id'],x['address'],x['domain']) for x in current_accounts}:
+        abort(403)
+    return current_domains,current_accounts
+
 @bp.get('/dashboard/client/email')
 def client_list():
     client=clients.current_client(); domains,accounts=client_domains(client['id'])
     initial_domains={(x['domain'],x['scope']) for x in domains}
     initial_accounts={(x['id'],x['address'],x['domain']) for x in accounts}
+    dns_by_domain={};dns_status_by_domain={}
     try:
-        live=inventory(); sync_status='available'; synced_at=live['synced_at']
+        provider=adapter();live=inventory(provider); sync_status='available'; synced_at=live['synced_at']
+        for row in domains:
+            require_unchanged_client_scope(client['id'],initial_domains,initial_accounts)
+            records,status=safe_dns_snapshot(provider,row['domain'])
+            dns_by_domain[row['domain']]=records;dns_status_by_domain[row['domain']]=status
     except EmailProviderError as exc:
         live=None;sync_status=str(exc);synced_at=None
+        dns_by_domain={row['domain']:[] for row in domains}
+        dns_status_by_domain={row['domain']:'unavailable' for row in domains}
     # External calls create a window for ownership or session changes. Re-read
     # both before returning any provider or local data, and fail closed on change.
-    current=clients.current_client()
-    if current['id'] != client['id']:
-        abort(403)
-    current_domains,current_accounts=client_domains(current['id'])
-    if initial_domains != {(x['domain'],x['scope']) for x in current_domains} or initial_accounts != {(x['id'],x['address'],x['domain']) for x in current_accounts}:
-        abort(403)
+    current_domains,current_accounts=require_unchanged_client_scope(client['id'],initial_domains,initial_accounts)
     observed=[]
     if live is not None:
         allowed={row['domain'] for row in current_domains}
@@ -321,4 +361,4 @@ def client_list():
                         or not {address.casefold() for address in scoped.get('principal_emails', [entry['address']])}.issubset(explicitly_owned)):
                     scoped['quota']=None;scoped['used']=None;scoped['shared_resource']=True
                 observed.append(scoped)
-    return render_template('client_email.html',domains=current_domains,accounts=current_accounts,observed_accounts=observed,sync_status=sync_status,synced_at=synced_at,csrf=session['csrf'])
+    return render_template('client_email.html',domains=current_domains,accounts=current_accounts,observed_accounts=observed,dns_by_domain=dns_by_domain,dns_status_by_domain=dns_status_by_domain,sync_status=sync_status,synced_at=synced_at,csrf=session['csrf'])
