@@ -9,6 +9,7 @@ import servers
 import php_manager
 import resources
 import domain_manager
+import support
 import re
 import secrets
 import socket
@@ -35,6 +36,7 @@ app.register_blueprint(servers.bp)
 app.register_blueprint(php_manager.bp)
 app.register_blueprint(resources.bp)
 app.register_blueprint(domain_manager.bp)
+app.register_blueprint(support.bp)
 app.config['HOSTING_INVENTORY'] = hosting.inventory
 with app.app_context():
     clients.initialise()
@@ -47,6 +49,7 @@ with app.app_context():
     email_manager.initialise()
     clients.migrate_client_permissions()
     clients.migrate_user_accounts()
+    support.initialise()
 app.config.update(
     SESSION_COOKIE_NAME='__Host-flarebo',
     SESSION_COOKIE_SECURE=True,
@@ -77,18 +80,27 @@ def local_time(value):
     except (ValueError, AttributeError):
         return value
 
+app.add_template_filter(support.event_label, 'event_label')
+
 @app.context_processor
 def navigation_context():
     if session.get('admin_sub'):
-        return {'client_module_links': [], 'client_module_paths': set()}
+        return {'client_module_links': [], 'client_module_paths': set(),
+                'ticket_module_access': True, 'ticket_unread_count': support.unread_count(admin=True)}
     if session.get('user_id') or session.get('client_id'):
         context=clients.current_account_context(required=False)
         links = clients.client_module_links(context['client']['id']) if context else []
+        ticket_access = support.context_permission(context, 'view')
+        if ticket_access:
+            links = links + [('Tickets', '/dashboard/tickets')]
         return {'client_module_links': links,
                 'client_module_paths': {href for _, href in links},
                 'client_context': context,
-                'client_context_count': len(clients.user_contexts(session['user_id'])) if session.get('user_id') else 1}
-    return {'client_module_links': [], 'client_module_paths': set()}
+                'client_context_count': len(clients.user_contexts(session['user_id'])) if session.get('user_id') else 1,
+                'ticket_module_access': ticket_access,
+                'ticket_unread_count': support.unread_count(context=context) if ticket_access else 0}
+    return {'client_module_links': [], 'client_module_paths': set(),
+            'ticket_module_access': False, 'ticket_unread_count': 0}
 
 @app.before_request
 def verify_proxy():

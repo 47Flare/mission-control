@@ -47,6 +47,8 @@ H={'X-Flarebo-Proxy':'fixture-proxy'}
 
 def prepare():
     with app.app_context(),clients.connect() as db:
+        for table in ('ticket_notifications','ticket_messages','ticket_events','tickets','client_ticket_delegations','user_client_ticket_permissions'):
+            db.execute('DELETE FROM '+table)
         db.execute('DELETE FROM user_access_audit')
         db.execute('DELETE FROM client_delegations')
         db.execute('DELETE FROM user_client_module_permissions')

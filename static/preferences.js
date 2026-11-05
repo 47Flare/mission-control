@@ -90,7 +90,26 @@
     'Estado dos sites':'Website status','Alertas':'Alerts','Histórico':'History',
     'Segurança e atividade':'Security and activity','Controlar acessos e consultar operações.':'Manage access and review operations.',
     'Acessos':'Access','Atividade':'Activity','Proteções':'Protections','Segurança':'Security',
-    'Visitar o site':'Visit website','Terminar sessão':'Sign out','Claro':'Light','Escuro':'Dark','Automático':'Automatic'
+    'Visitar o site':'Visit website','Terminar sessão':'Sign out','Claro':'Light','Escuro':'Dark','Automático':'Automatic',
+    'Tickets de suporte':'Support tickets','Fila global de pedidos de suporte.':'Global support ticket queue.',
+    'Pedidos da conta':'Tickets for account','Abrir ticket':'Open ticket','Abrir ticket de suporte':'Open a support ticket',
+    'O pedido ficará associado à conta':'This request will belong to account','Pesquisa e filtros':'Search and filters',
+    'Pesquisar':'Search','Assunto ou cliente':'Subject or client','Estado':'Status','Todos':'All','Prioridade':'Priority','Todas':'All',
+    'Aplicar filtros':'Apply filters','Notificações':'Notifications','Marcar como lidas':'Mark as read','Pedidos':'Tickets',
+    'Não há tickets para apresentar.':'There are no tickets to show.','Serviço associado':'Related service',
+    'Descrição':'Description','Enviar pedido':'Submit request','Assunto':'Subject','Conversa':'Conversation',
+    'Aberto':'Open','Atualizado':'Updated','Resposta':'Reply','Enviar resposta':'Send reply',
+    'Este ticket está fechado.':'This ticket is closed.','Histórico de alterações':'Change history',
+    'Guardar alterações':'Save changes','Baixa':'Low','Normal':'Normal','Alta':'High','Urgente':'Urgent',
+    'Em análise':'In progress','A aguardar cliente':'Waiting for customer','Resolvido':'Resolved','Fechado':'Closed',
+    'Alojamento':'Hosting','Outro':'Other','Sem serviço associado':'No associated service','Tickets':'Tickets','Ticket criado':'Ticket created',
+    'Nova resposta':'New reply','Estado alterado':'Status changed','Prioridade alterada':'Priority changed',
+    'Estado alterado: Aberto':'Status changed: Open','Estado alterado: Em análise':'Status changed: In progress',
+    'Estado alterado: A aguardar cliente':'Status changed: Waiting for customer','Estado alterado: Resolvido':'Status changed: Resolved',
+    'Estado alterado: Fechado':'Status changed: Closed','Prioridade alterada: Baixa':'Priority changed: Low',
+    'Prioridade alterada: Normal':'Priority changed: Normal','Prioridade alterada: Alta':'Priority changed: High',
+    'Prioridade alterada: Urgente':'Priority changed: Urgent','Atualização':'Update',
+    'Notificações de tickets por ler':'Unread ticket notifications'
   };
   const attrs = {'Início':'Home','Navegação do Mission Control':'Mission Control navigation','Abrir categorias':'Open categories','Início do Mission Control':'Mission Control home','Conta':'Account'};
   const nodes = [];
@@ -98,13 +117,14 @@
   while (walker.nextNode()) {
     const node = walker.currentNode;
     const original = node.nodeValue.trim();
-    if (Object.prototype.hasOwnProperty.call(translations, original)) {
+    if (Object.prototype.hasOwnProperty.call(translations, original) || /^(Estado|Prioridade) alterado: /.test(original)) {
       const prefix = node.nodeValue.match(/^\s*/)[0];
       const suffix = node.nodeValue.match(/\s*$/)[0];
       nodes.push({node, original, prefix, suffix});
     }
   }
   const attrNodes = Array.from(document.querySelectorAll('[aria-label]')).map(el => ({el, original:el.getAttribute('aria-label')}));
+  const placeholderNodes = Array.from(document.querySelectorAll('[placeholder]')).map(el => ({el, original:el.getAttribute('placeholder')}));
   let savedTheme, savedLang;
   try { savedTheme=localStorage.getItem('47flare_theme'); savedLang=localStorage.getItem('47flare_lang'); } catch (_) {}
   const media=window.matchMedia('(prefers-color-scheme: dark)');
@@ -122,6 +142,9 @@
       const alert = original.match(/^(Ativar|Desativar) alertas para (.+)$/);
       if (alert) translated = (alert[1] === 'Ativar' ? 'Enable alerts for ' : 'Disable alerts for ') + alert[2];
       if (translated) el.setAttribute('aria-label', value === 'en' ? translated : original);
+    });
+    placeholderNodes.forEach(({el,original}) => {
+      if (Object.prototype.hasOwnProperty.call(translations, original)) el.setAttribute('placeholder', value === 'en' ? translations[original] : original);
     });
     document.querySelectorAll('[data-lang-choice]').forEach(el => el.setAttribute('aria-pressed',String(el.dataset.langChoice === value)));
   }

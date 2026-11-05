@@ -364,6 +364,18 @@ def user_contexts(user_id):
             item=dict(row); key=(item['context_client_id'],item['access_client_id'])
             if key not in seen:
                 contexts.append(item); seen.add(key)
+        ticket_delegated=db.execute('''SELECT DISTINCT owner.id AS context_client_id,
+            recipient.id AS access_client_id,owner.name,1 AS delegated,recipient.name AS access_name
+            FROM user_client_memberships m
+            JOIN clients recipient ON recipient.id=m.client_id AND recipient.active=1
+            JOIN user_client_ticket_permissions p ON p.user_id=m.user_id AND p.client_id=m.client_id AND p.can_view=1
+            JOIN client_ticket_delegations d ON d.delegate_client_id=m.client_id AND d.can_view=1
+            JOIN clients owner ON owner.id=d.owner_client_id AND owner.active=1
+            WHERE m.user_id=? AND m.active=1 ORDER BY owner.name COLLATE NOCASE''',(user_id,)).fetchall()
+        for row in ticket_delegated:
+            item=dict(row); key=(item['context_client_id'],item['access_client_id'])
+            if key not in seen:
+                contexts.append(item); seen.add(key)
     return contexts
 
 def current_account_context(required=True):
@@ -560,10 +572,14 @@ def edit_client_page(client_id):
             WHERE m.client_id=? GROUP BY m.user_id,m.active ORDER BY emails COLLATE NOCASE''',(client_id,)).fetchall()
         member_permissions={}
         for member in member_rows:
-            member_permissions[member['user_id']]={module:{'view':False,'manage':False} for module in CLIENT_MODULES}
+            member_permissions[member['user_id']]={**{module:{'view':False,'manage':False} for module in CLIENT_MODULES},
+                'tickets':{'view':False,'manage':False}}
         for grant in db.execute('SELECT user_id,module,can_view,can_manage FROM user_client_module_permissions WHERE client_id=?',(client_id,)):
             if grant['user_id'] in member_permissions:
                 member_permissions[grant['user_id']][grant['module']]={'view':bool(grant['can_view'] or grant['can_manage']),'manage':bool(grant['can_manage'])}
+        for grant in db.execute('SELECT user_id,can_view,can_manage FROM user_client_ticket_permissions WHERE client_id=?',(client_id,)):
+            if grant['user_id'] in member_permissions:
+                member_permissions[grant['user_id']]['tickets']={'view':bool(grant['can_view'] or grant['can_manage']),'manage':bool(grant['can_manage'])}
         available_users=db.execute('''SELECT u.id,GROUP_CONCAT(DISTINCT COALESCE(i.email,e.email)) AS emails
             FROM users u LEFT JOIN user_identities i ON i.user_id=u.id
             LEFT JOIN user_email_invites e ON e.user_id=u.id AND e.claimed_at IS NULL
@@ -577,13 +593,21 @@ def edit_client_page(client_id):
         for row in delegation_rows:
             item=delegations.setdefault(row['delegate_client_id'],{'name':row['name'],'permissions':{m:{'view':False,'manage':False} for m in CLIENT_MODULES}})
             item['permissions'][row['module']]={'view':bool(row['can_view'] or row['can_manage']),'manage':bool(row['can_manage'])}
+        for item in delegations.values():
+            item['permissions']['tickets']={'view':False,'manage':False}
+        for row in db.execute('''SELECT d.delegate_client_id,c.name,d.can_view,d.can_manage
+            FROM client_ticket_delegations d JOIN clients c ON c.id=d.delegate_client_id
+            WHERE d.owner_client_id=?''',(client_id,)):
+            item=delegations.setdefault(row['delegate_client_id'],{'name':row['name'],'permissions':{
+                **{m:{'view':False,'manage':False} for m in CLIENT_MODULES},'tickets':{'view':False,'manage':False}}})
+            item['permissions']['tickets']={'view':bool(row['can_view'] or row['can_manage']),'manage':bool(row['can_manage'])}
         delegate_clients=db.execute('SELECT id,name FROM clients WHERE active=1 AND id<>? ORDER BY name COLLATE NOCASE',(client_id,)).fetchall()
     selected={}
     for row in services: selected.setdefault(row['domain'],[]).append(row['service'])
     live=monitor()
     choices=[] if live is None else [v for k,v in live.items() if k not in occupied and all(k!=r['domain'] for r in rows)]
     return render_template('client_edit.html', client=client, assignments=rows, selected=selected, choices=choices,
-        monitor_unavailable=live is None, service_names=SERVICES, permission_modules=CLIENT_MODULES,
+        monitor_unavailable=live is None, service_names=SERVICES, permission_modules={**CLIENT_MODULES,'tickets':'Tickets'},
         memberships=member_rows,member_permissions=member_permissions,available_users=available_users,
         delegations=delegations,delegate_clients=delegate_clients,csrf=session['csrf'])
 
@@ -668,6 +692,19 @@ def set_user_client_permissions(client_id,user_id):
             db.execute('''INSERT INTO user_access_audit(created_at,actor,action,user_id,client_id,module,old_view,old_manage,new_view,new_manage)
                 VALUES(?,'superadmin','permission_changed',?,?,?,?,?,?,?)''',
                 (now,user_id,client_id,module,old_view,old_manage,int(view),int(manage)))
+        view='1' in request.form.getlist('tickets_view')
+        manage='1' in request.form.getlist('tickets_manage')
+        view=view or manage
+        old=db.execute('SELECT can_view,can_manage FROM user_client_ticket_permissions WHERE user_id=? AND client_id=?',(user_id,client_id)).fetchone()
+        old_view,old_manage=(int(old['can_view']),int(old['can_manage'])) if old else (0,0)
+        if (old_view,old_manage)!=(int(view),int(manage)):
+            db.execute('''INSERT INTO user_client_ticket_permissions(user_id,client_id,can_view,can_manage,updated_at,updated_by)
+                VALUES(?,?,?,?,?,'superadmin') ON CONFLICT(user_id,client_id) DO UPDATE SET can_view=excluded.can_view,
+                can_manage=excluded.can_manage,updated_at=excluded.updated_at,updated_by=excluded.updated_by''',
+                (user_id,client_id,int(view),int(manage),now))
+            db.execute('''INSERT INTO user_access_audit(created_at,actor,action,user_id,client_id,module,old_view,old_manage,new_view,new_manage)
+                VALUES(?,'superadmin','permission_changed',?,?,'tickets',?,?,?,?)''',
+                (now,user_id,client_id,old_view,old_manage,int(view),int(manage)))
     return redirect('/dashboard/clients/'+client_id+'#users',code=303)
 
 @bp.post('/dashboard/clients/<client_id>/delegations')
@@ -694,6 +731,20 @@ def update_client_delegation(client_id,delegate_id=None):
             db.execute('''INSERT INTO user_access_audit(created_at,actor,action,client_id,related_client_id,module,old_view,old_manage,new_view,new_manage)
                 VALUES(?,'superadmin','delegation_changed',?,?,?,?,?,?,?)''',
                 (now,client_id,delegate_id,module,old_view,old_manage,int(view),int(manage)))
+        view='1' in request.form.getlist('tickets_view')
+        manage='1' in request.form.getlist('tickets_manage')
+        view=view or manage
+        old=db.execute('SELECT can_view,can_manage FROM client_ticket_delegations WHERE owner_client_id=? AND delegate_client_id=?',
+                       (client_id,delegate_id)).fetchone()
+        old_view,old_manage=(int(old['can_view']),int(old['can_manage'])) if old else (0,0)
+        if (old_view,old_manage)!=(int(view),int(manage)):
+            db.execute('''INSERT INTO client_ticket_delegations(owner_client_id,delegate_client_id,can_view,can_manage,updated_at,updated_by)
+                VALUES(?,?,?,?,?,'superadmin') ON CONFLICT(owner_client_id,delegate_client_id) DO UPDATE SET can_view=excluded.can_view,
+                can_manage=excluded.can_manage,updated_at=excluded.updated_at,updated_by=excluded.updated_by''',
+                (client_id,delegate_id,int(view),int(manage),now))
+            db.execute('''INSERT INTO user_access_audit(created_at,actor,action,client_id,related_client_id,module,old_view,old_manage,new_view,new_manage)
+                VALUES(?,'superadmin','delegation_changed',?,?,'tickets',?,?,?,?)''',
+                (now,client_id,delegate_id,old_view,old_manage,int(view),int(manage)))
     return redirect('/dashboard/clients/'+client_id+'#delegations',code=303)
 
 @bp.post('/dashboard/clients/<client_id>')

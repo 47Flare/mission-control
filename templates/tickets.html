@@ -1,0 +1,22 @@
+{% extends 'client_base.html' %}
+{% block title %}Tickets{% endblock %}
+{% block content %}
+<h1>Tickets de suporte</h1>
+{% if admin %}<p>Fila global de pedidos de suporte.</p>{% else %}<p>Pedidos da conta <strong>{{ context.client.name }}</strong>.</p>{% if can_create %}<p><a class="tool" href="/dashboard/tickets/new">Abrir ticket</a></p>{% endif %}{% endif %}
+
+<section class="group"><h2>Pesquisa e filtros</h2>
+<form method="get" action="/dashboard/tickets" class="form-grid">
+  <label>Pesquisar<input name="q" value="{{ query }}" maxlength="100" placeholder="Assunto ou cliente"></label>
+  <label>Estado<select name="status"><option value="">Todos</option>{% for value in statuses %}<option value="{{ value }}" {% if status_filter==value %}selected{% endif %}>{{ labels[value] }}</option>{% endfor %}</select></label>
+  <label>Prioridade<select name="priority"><option value="">Todas</option>{% for value in priorities %}<option value="{{ value }}" {% if priority_filter==value %}selected{% endif %}>{{ labels[value] }}</option>{% endfor %}</select></label>
+  <button type="submit">Aplicar filtros</button>
+</form></section>
+
+{% if notifications %}<section class="group"><h2>Notificações{% if unread %} <span class="ticket-badge" aria-label="Notificações de tickets por ler">{{ unread }}</span>{% endif %}</h2>
+<ul>{% for item in notifications %}<li><a href="/dashboard/tickets/{{ item.ticket_id }}">{{ item.subject }}</a>{% if admin %} · {{ item.client_name }}{% endif %} · {{ item.action|event_label(item.new_value,labels) }} · {{ item.created_at|local_time }}</li>{% endfor %}</ul>
+{% if unread %}<form method="post" action="/dashboard/tickets/notifications/read"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">Marcar como lidas</button></form>{% endif %}</section>{% endif %}
+
+<section><h2>Pedidos</h2>
+{% if rows %}<div class="list">{% for ticket in rows %}<a class="client-row" href="/dashboard/tickets/{{ ticket.id }}"><span><strong>{{ ticket.subject }}</strong><small>{% if admin %}{{ ticket.client_name }} · {% endif %}{{ services.get(ticket.service,'Outro') }} · {{ ticket.updated_at|local_time }}</small></span><span>{{ labels[ticket.status] }} · {{ labels[ticket.priority] }}</span></a>{% endfor %}</div>{% else %}<p>Não há tickets para apresentar.</p>{% endif %}
+</section>
+{% endblock %}
