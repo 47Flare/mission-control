@@ -83,6 +83,13 @@ class Tests(unittest.TestCase):
      with client.session_transaction() as sess:
       self.assertNotIn('admin_sub',sess);self.assertNotIn('client_id',sess)
      self.assertEqual(client.get('/dashboard/',headers=H).status_code,302)
+ def test_shared_dashboard_entry_routes_clients_after_backend_revalidation(self):
+    response=self.a.get('/dashboard/',headers=H)
+    self.assertEqual(response.status_code,303)
+    self.assertEqual(response.headers['Location'],'/dashboard/client/')
+    with app.app_context(),clients.connect() as db:db.execute('UPDATE clients SET session_version=session_version+1 WHERE id=?',(CA,))
+    self.assertEqual(self.a.get('/dashboard/',headers=H).status_code,403)
+    with self.a.session_transaction() as sess:self.assertNotIn('client_id',sess)
  def test_navigation_is_consistent(self):
     paths=('/dashboard/','/dashboard/hosting','/dashboard/servers','/dashboard/domains','/dashboard/incidents/'+'c'*32,'/dashboard/activity')
     with patch('auth.socket.create_connection',side_effect=OSError('fixture')):
