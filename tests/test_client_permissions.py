@@ -25,6 +25,16 @@ class ClientPermissionTests(unittest.TestCase):
             self.assertEqual(baseline, tuple(db.execute('SELECT (SELECT COUNT(*) FROM clients), (SELECT COUNT(*) FROM assignments), (SELECT COUNT(*) FROM hosting_assignments)').fetchone()))
         with f.app.app_context():
             self.assertTrue(f.clients.client_has_permission(f.CA, 'php', 'manage'))
+            user_id=f.user_for_client(f.CA)
+            with f.clients.connect() as db:
+                before=tuple(db.execute('SELECT can_view,can_manage FROM user_client_module_permissions WHERE user_id=? AND client_id=? AND module=?',(user_id,f.CA,'php')).fetchone())
+                counts=tuple(db.execute('SELECT (SELECT COUNT(*) FROM users),(SELECT COUNT(*) FROM user_identities),(SELECT COUNT(*) FROM user_client_memberships)').fetchone())
+            f.clients.migrate_user_accounts()
+            f.clients.migrate_user_accounts()
+            with f.clients.connect() as db:
+                after=tuple(db.execute('SELECT can_view,can_manage FROM user_client_module_permissions WHERE user_id=? AND client_id=? AND module=?',(user_id,f.CA,'php')).fetchone())
+                self.assertEqual(counts,tuple(db.execute('SELECT (SELECT COUNT(*) FROM users),(SELECT COUNT(*) FROM user_identities),(SELECT COUNT(*) FROM user_client_memberships)').fetchone()))
+            self.assertEqual(before,after)
 
     def test_new_client_defaults_to_no_module_permissions(self):
         response = self.admin.post('/dashboard/clients', headers=f.H, data={
@@ -39,15 +49,17 @@ class ClientPermissionTests(unittest.TestCase):
     def test_superadmin_sets_permission_manage_implies_view_and_audits_change(self):
         page = self.admin.get('/dashboard/clients/' + f.CA, headers=f.H)
         self.assertEqual(page.status_code, 200)
-        self.assertIn('Permissões individuais'.encode(), page.data)
-        response = self.admin.post('/dashboard/clients/' + f.CA + '/permissions', headers=f.H,
+        self.assertIn('Utilizadores associados'.encode(), page.data)
+        user_id = f.user_for_client(f.CA)
+        response = self.admin.post('/dashboard/clients/' + f.CA + '/memberships/' + user_id + '/permissions', headers=f.H,
                                    data={'csrf': 'admin-csrf', 'php_manage': '1'})
         self.assertEqual(response.status_code, 303)
         with f.app.app_context():
-            self.assertTrue(f.clients.client_has_permission(f.CA, 'php', 'view'))
-            self.assertTrue(f.clients.client_has_permission(f.CA, 'php', 'manage'))
+            with f.clients.connect() as db:
+                grant = db.execute('SELECT can_view,can_manage FROM user_client_module_permissions WHERE user_id=? AND client_id=? AND module=?',(user_id,f.CA,'php')).fetchone()
+            self.assertEqual(tuple(grant),(1,1))
         with f.app.app_context(), f.clients.connect() as db:
-            audit = db.execute('SELECT actor,old_view,old_manage,new_view,new_manage FROM client_permission_audit WHERE client_id=? AND module=? ORDER BY id DESC LIMIT 1', (f.CA, 'php')).fetchone()
+            audit = db.execute('SELECT actor,old_view,old_manage,new_view,new_manage FROM user_access_audit WHERE client_id=? AND module=? ORDER BY id DESC LIMIT 1', (f.CA, 'php')).fetchone()
         self.assertEqual(tuple(audit), ('superadmin', 1, 0, 1, 1))
         activity = self.admin.get('/dashboard/activity?kind=permission', headers=f.H)
         self.assertEqual(activity.status_code, 200)
@@ -62,7 +74,8 @@ class ClientPermissionTests(unittest.TestCase):
                 'max_execution_time': '60', 'upload_max_filesize': '64', 'extensions': ['curl']}
         self.assertEqual(self.a.post(url, headers=f.H, data=data).status_code, 403)
 
-        self.admin.post('/dashboard/clients/' + f.CA + '/permissions', headers=f.H,
+        user_id = f.user_for_client(f.CA)
+        self.admin.post('/dashboard/clients/' + f.CA + '/memberships/' + user_id + '/permissions', headers=f.H,
                         data={'csrf': 'admin-csrf'})
         self.assertEqual(self.a.get(url, headers=f.H).status_code, 403)
         dashboard = self.a.get('/dashboard/client/', headers=f.H)
@@ -83,7 +96,7 @@ class ClientPermissionTests(unittest.TestCase):
         self.assertEqual(tuple(audit), ('client:' + f.CA, 'profile_saved'))
 
     def test_clients_cannot_escalate_or_change_superadmin_access(self):
-        url = '/dashboard/clients/' + f.CA + '/permissions'
+        url = '/dashboard/clients/' + f.CA + '/memberships/' + f.user_for_client(f.CA) + '/permissions'
         response = self.a.post(url, headers=f.H, data={'csrf': 'client-csrf', 'php_manage': '1'})
         self.assertEqual(response.status_code, 403)
         with f.app.app_context():
@@ -96,6 +109,75 @@ class ClientPermissionTests(unittest.TestCase):
         self.assertEqual(self.b.get('/dashboard/client/php/' + f.ONE, headers=f.H).status_code, 404)
         self.assertEqual(self.b.post('/dashboard/client/php/' + f.ONE, headers=f.H,
                                      data={'csrf': 'client-csrf'}).status_code, 404)
+
+    def test_user_can_select_multiple_direct_accounts_and_each_grant_is_independent(self):
+        user_id = f.user_for_client(f.CA)
+        response = self.admin.post('/dashboard/clients/' + f.CB + '/memberships', headers=f.H,
+                                   data={'csrf': 'admin-csrf', 'user_id': user_id})
+        self.assertEqual(response.status_code, 303)
+        f.set_client_permission(f.CB, 'php', can_manage=True, user_id=user_id)
+        selector = self.a.get('/dashboard/select-account', headers=f.H)
+        self.assertEqual(selector.status_code, 200)
+        self.assertIn(b'Outro Exemplo', selector.data)
+        selected = self.a.post('/dashboard/select-account', headers=f.H,
+                               data={'csrf':'client-csrf','context_client_id':f.CB,'access_client_id':f.CB})
+        self.assertEqual(selected.status_code, 303)
+        with f.app.app_context(), f.clients.connect() as db:
+            self.assertTrue(f.clients.user_module_allowed(db,user_id,f.CB,f.CB,'php','manage'), 'CB grant missing')
+        with self.a.session_transaction() as s:
+            self.assertEqual((s.get('context_client_id'),s.get('access_client_id')),(f.CB,f.CB))
+        saved=self.a.post('/dashboard/client/php/' + f.TWO, headers=f.H,
+            data={'csrf':'client-csrf','version':'8.3','memory_limit':'512','max_execution_time':'120','upload_max_filesize':'128','extensions':'curl'})
+        self.assertEqual(saved.status_code,303,saved.data[:300])
+        self.assertEqual(self.a.post('/dashboard/client/php/' + f.ONE, headers=f.H,
+            data={'csrf':'client-csrf','version':'8.3','memory_limit':'512','max_execution_time':'120','upload_max_filesize':'128'}).status_code,404)
+
+    def test_context_switch_requires_an_existing_membership(self):
+        denied=self.a.post('/dashboard/select-account',headers=f.H,
+            data={'csrf':'client-csrf','context_client_id':f.CB,'access_client_id':f.CB})
+        self.assertEqual(denied.status_code,403)
+
+    def test_membership_revocation_immediately_blocks_existing_session(self):
+        f.set_client_permission(f.CA,'php')
+        url='/dashboard/client/php/'+f.ONE
+        self.assertEqual(self.a.get(url,headers=f.H).status_code,200)
+        user_id=f.user_for_client(f.CA)
+        revoked=self.admin.post('/dashboard/clients/'+f.CA+'/memberships/'+user_id+'/revoke',headers=f.H,data={'csrf':'admin-csrf'})
+        self.assertEqual(revoked.status_code,303)
+        self.assertEqual(self.a.get(url,headers=f.H).status_code,403)
+
+    def test_delegation_is_explicit_one_hop_and_revocable(self):
+        user_id = f.user_for_client(f.CA)
+        self.admin.post('/dashboard/clients/' + f.CA + '/memberships/' + user_id + '/permissions',headers=f.H,
+                        data={'csrf':'admin-csrf','php_view':'1'})
+        granted = self.admin.post('/dashboard/clients/' + f.CB + '/delegations',headers=f.H,
+                                  data={'csrf':'admin-csrf','delegate_client_id':f.CA,'php_view':'1'})
+        self.assertEqual(granted.status_code,303)
+        selector=self.a.get('/dashboard/select-account',headers=f.H)
+        self.assertEqual(selector.status_code,200)
+        self.assertIn(b'Outro Exemplo',selector.data)
+        self.assertEqual(self.a.post('/dashboard/select-account',headers=f.H,
+            data={'csrf':'client-csrf','context_client_id':f.CB,'access_client_id':f.CA}).status_code,303)
+        self.assertEqual(self.a.get('/dashboard/client/php/' + f.TWO,headers=f.H).status_code,200)
+        # Removing the owner-to-account delegation makes the existing selected context fail immediately.
+        revoked=self.admin.post('/dashboard/clients/' + f.CB + '/delegations/' + f.CA,headers=f.H,
+                                data={'csrf':'admin-csrf'})
+        self.assertEqual(revoked.status_code,303)
+        self.assertEqual(self.a.get('/dashboard/client/php/' + f.TWO,headers=f.H).status_code,403)
+
+    def test_delegations_do_not_traverse_through_an_intermediate_account(self):
+        with f.app.app_context(),f.clients.connect() as db:
+            third='c'*32
+            db.execute('INSERT INTO clients(id,name,email,created_at) VALUES(?,?,?,?)',(third,'Terceiro Exemplo','terceiro@example.test',f.NOW))
+            db.execute('INSERT INTO client_delegations(owner_client_id,delegate_client_id,module,can_view,can_manage,granted_at,granted_by,updated_at,updated_by) VALUES(?,?,?,1,0,?,?,?,?)',
+                       (f.CB,f.CA,'php',f.NOW,'superadmin',f.NOW,'superadmin'))
+            db.execute('INSERT INTO client_delegations(owner_client_id,delegate_client_id,module,can_view,can_manage,granted_at,granted_by,updated_at,updated_by) VALUES(?,?,?,1,0,?,?,?,?)',
+                       (third,f.CB,'php',f.NOW,'superadmin',f.NOW,'superadmin'))
+            user_id=f.user_for_client(f.CA)
+            db.execute('UPDATE user_client_module_permissions SET can_view=1 WHERE user_id=? AND client_id=? AND module=?',(user_id,f.CA,'php'))
+        with f.app.app_context(): contexts=f.clients.user_contexts(user_id)
+        self.assertTrue(any(item['context_client_id']==f.CB and item['access_client_id']==f.CA for item in contexts))
+        self.assertFalse(any(item['context_client_id']=='c'*32 for item in contexts))
 
 
 if __name__ == '__main__':

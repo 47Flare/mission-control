@@ -78,7 +78,87 @@ def initialise():
           module TEXT NOT NULL, old_view INTEGER NOT NULL, old_manage INTEGER NOT NULL,
           new_view INTEGER NOT NULL, new_manage INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS users (
+          id TEXT PRIMARY KEY, active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),
+          created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS user_identities (
+          id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
+          provider TEXT NOT NULL, subject TEXT NOT NULL, email TEXT,
+          created_at TEXT NOT NULL, last_seen_at TEXT,
+          UNIQUE(provider,subject)
+        );
+        CREATE TABLE IF NOT EXISTS user_client_memberships (
+          user_id TEXT NOT NULL REFERENCES users(id),
+          client_id TEXT NOT NULL REFERENCES clients(id),
+          active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),
+          created_at TEXT NOT NULL, created_by TEXT NOT NULL,
+          revoked_at TEXT, PRIMARY KEY(user_id,client_id)
+        );
+        CREATE TABLE IF NOT EXISTS user_client_module_permissions (
+          user_id TEXT NOT NULL, client_id TEXT NOT NULL, module TEXT NOT NULL
+            CHECK(module IN ('monitoring','hosting','php','resources','domains','servers','databases','email')),
+          can_view INTEGER NOT NULL DEFAULT 0 CHECK(can_view IN (0,1)),
+          can_manage INTEGER NOT NULL DEFAULT 0 CHECK(can_manage IN (0,1)),
+          updated_at TEXT NOT NULL, updated_by TEXT NOT NULL,
+          PRIMARY KEY(user_id,client_id,module),
+          FOREIGN KEY(user_id,client_id) REFERENCES user_client_memberships(user_id,client_id) ON DELETE CASCADE,
+          CHECK(can_manage=0 OR can_view=1)
+        );
+        CREATE TABLE IF NOT EXISTS client_delegations (
+          owner_client_id TEXT NOT NULL REFERENCES clients(id),
+          delegate_client_id TEXT NOT NULL REFERENCES clients(id),
+          module TEXT NOT NULL CHECK(module IN ('monitoring','hosting','php','resources','domains','servers','databases','email')),
+          can_view INTEGER NOT NULL DEFAULT 0 CHECK(can_view IN (0,1)),
+          can_manage INTEGER NOT NULL DEFAULT 0 CHECK(can_manage IN (0,1)),
+          granted_at TEXT NOT NULL, granted_by TEXT NOT NULL,
+          updated_at TEXT NOT NULL, updated_by TEXT NOT NULL,
+          PRIMARY KEY(owner_client_id,delegate_client_id,module),
+          CHECK(owner_client_id<>delegate_client_id),
+          CHECK(can_manage=0 OR can_view=1)
+        );
+        CREATE TABLE IF NOT EXISTS user_access_audit (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL,
+          actor TEXT NOT NULL, action TEXT NOT NULL,
+          user_id TEXT, client_id TEXT, related_client_id TEXT,
+          module TEXT, old_view INTEGER, old_manage INTEGER,
+          new_view INTEGER, new_manage INTEGER
+        );
+        CREATE TABLE IF NOT EXISTS user_access_migrations (
+          version TEXT PRIMARY KEY, applied_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_user_memberships_client
+          ON user_client_memberships(client_id,active,user_id);
+        CREATE INDEX IF NOT EXISTS idx_delegations_recipient
+          ON client_delegations(delegate_client_id,owner_client_id,module);
         ''')
+
+def migrate_user_accounts():
+    """Backfill one user per legacy Google identity and copy its existing grants."""
+    version = 'multiuser-identities-v1'
+    now = datetime.now(timezone.utc).isoformat()
+    with connect() as db:
+        if db.execute('SELECT 1 FROM user_access_migrations WHERE version=?', (version,)).fetchone():
+            return
+        db.execute('BEGIN IMMEDIATE')
+        rows = db.execute('SELECT id,email,google_sub,active,created_at FROM clients WHERE google_sub IS NOT NULL').fetchall()
+        for row in rows:
+            identity = db.execute("SELECT id,user_id FROM user_identities WHERE provider='google' AND subject=?", (row['google_sub'],)).fetchone()
+            if identity:
+                user_id, identity_id = identity['user_id'], identity['id']
+            else:
+                user_id, identity_id = uuid.uuid4().hex, uuid.uuid4().hex
+                db.execute('INSERT INTO users(id,active,created_at) VALUES(?,1,?)', (user_id, now))
+                db.execute("INSERT INTO user_identities(id,user_id,provider,subject,email,created_at,last_seen_at) VALUES(?,?,'google',?,?,?,?)",
+                           (identity_id,user_id,row['google_sub'],row['email'],now,now))
+            db.execute('''INSERT OR IGNORE INTO user_client_memberships
+                (user_id,client_id,active,created_at,created_by) VALUES(?,?,?,?, 'migration')''',
+                (user_id,row['id'],int(row['active']),row['created_at'] or now))
+            db.execute('''INSERT OR IGNORE INTO user_client_module_permissions
+                (user_id,client_id,module,can_view,can_manage,updated_at,updated_by)
+                SELECT ?,client_id,module,can_view,can_manage,updated_at,'migration'
+                FROM client_module_permissions WHERE client_id=?''', (user_id,row['id']))
+        db.execute('INSERT INTO user_access_migrations(version,applied_at) VALUES(?,?)', (version,now))
 
 def migrate_client_permissions():
     """Grant existing client accounts only the view access they already had via associations."""
@@ -126,6 +206,7 @@ def client_permissions(client_id):
     return result
 
 def client_has_permission(client_id, module, operation='view'):
+    """Legacy account-wide grant lookup retained for the migration period."""
     if module not in CLIENT_MODULES or operation not in ('view', 'manage'):
         return False
     with connect() as db:
@@ -133,6 +214,41 @@ def client_has_permission(client_id, module, operation='view'):
     if not row:
         return False
     return bool(row['can_manage']) if operation == 'manage' else bool(row['can_view'] or row['can_manage'])
+
+def user_module_allowed(db, user_id, owner_client_id, access_client_id, module, operation='view'):
+    """Require membership permissions and, for delegates, one direct delegation."""
+    if module not in CLIENT_MODULES or operation not in ('view','manage'):
+        return False
+    active = db.execute('''SELECT 1 FROM user_client_memberships m
+        JOIN users u ON u.id=m.user_id AND u.active=1
+        JOIN clients c ON c.id=m.client_id AND c.active=1
+        JOIN clients owner ON owner.id=? AND owner.active=1
+        WHERE m.user_id=? AND m.client_id=? AND m.active=1''',
+        (owner_client_id,user_id,access_client_id)).fetchone()
+    if not active:
+        return False
+    grant = db.execute('''SELECT can_view,can_manage FROM user_client_module_permissions
+        WHERE user_id=? AND client_id=? AND module=?''',
+        (user_id,access_client_id,module)).fetchone()
+    if not grant:
+        return False
+    user_allowed = bool(grant['can_manage']) if operation == 'manage' else bool(grant['can_view'] or grant['can_manage'])
+    if not user_allowed:
+        return False
+    if owner_client_id == access_client_id:
+        return True
+    delegation = db.execute('''SELECT can_view,can_manage FROM client_delegations
+        WHERE owner_client_id=? AND delegate_client_id=? AND module=?''',
+        (owner_client_id,access_client_id,module)).fetchone()
+    if not delegation:
+        return False
+    return bool(delegation['can_manage']) if operation == 'manage' else bool(delegation['can_view'] or delegation['can_manage'])
+
+def current_client_has_permission(module, operation='view'):
+    context = current_account_context()
+    with connect() as db:
+        return user_module_allowed(db,context['user_id'],context['client']['id'],
+                                   context['access_client_id'],module,operation)
 
 def client_module_has_resources(client_id, module):
     with connect() as db:
@@ -154,9 +270,12 @@ def client_module_has_resources(client_id, module):
 def require_client_module(module, operation='view'):
     if session.get('admin_sub'):
         return None
-    client = current_client()
-    if not client_has_permission(client['id'], module, operation):
-        abort(403)
+    context = current_account_context()
+    client = context['client']
+    with connect() as db:
+        if not user_module_allowed(db,context['user_id'],client['id'],
+                                   context['access_client_id'],module,operation):
+            abort(403)
     if not client_module_has_resources(client['id'], module):
         abort(403)
     return client
@@ -175,7 +294,7 @@ def module_for_client_path(path):
 
 def client_module_access_for_session(path, method):
     module = module_for_client_path(path)
-    if module and session.get('client_id') and not session.get('admin_sub'):
+    if module and (session.get('user_id') or session.get('client_id')) and not session.get('admin_sub'):
         return require_client_module(module, 'manage' if method not in ('GET','HEAD','OPTIONS') else 'view')
     return None
 
@@ -189,16 +308,103 @@ def csrf_required():
     if not expected or not secrets.compare_digest(expected, supplied):
         abort(403)
 
-def current_client():
-    ident, sub, version = session.get('client_id'), session.get('client_sub'), session.get('client_version')
-    if not ident or not sub or not isinstance(version, int):
-        abort(403)
+def current_user():
+    user_id, identity_id = session.get('user_id'), session.get('identity_id')
+    if not user_id:
+        # Upgrade signed Phase 3 sessions in place after the additive backfill.
+        client_id, sub, version = session.get('client_id'), session.get('client_sub'), session.get('client_version')
+        if not client_id or not sub or not isinstance(version,int):
+            abort(403)
+        with connect() as db:
+            legacy = db.execute('''SELECT c.id,c.session_version,i.id AS identity_id,i.user_id
+                FROM clients c JOIN user_identities i ON i.provider='google' AND i.subject=c.google_sub
+                JOIN user_client_memberships m ON m.user_id=i.user_id AND m.client_id=c.id AND m.active=1
+                WHERE c.id=? AND c.active=1 AND c.google_sub=?''',(client_id,sub)).fetchone()
+        if not legacy or legacy['session_version'] != version:
+            session.clear(); abort(403)
+        user_id, identity_id = legacy['user_id'], legacy['identity_id']
+        session['user_id'], session['identity_id'] = user_id, identity_id
+        session['context_client_id'], session['access_client_id'] = client_id, client_id
     with connect() as db:
-        client = db.execute('SELECT * FROM clients WHERE id=? AND active=1 AND google_sub=? AND session_version=?', (ident, sub, version)).fetchone()
-    if not client:
+        user = db.execute('''SELECT u.id,u.active,i.id AS identity_id,i.provider
+            FROM users u JOIN user_identities i ON i.user_id=u.id
+            WHERE u.id=? AND i.id=? AND u.active=1''',(user_id,identity_id)).fetchone()
+    if not user:
+        session.clear(); abort(403)
+    return user
+
+def user_contexts(user_id):
+    """Return direct memberships and one-hop delegated contexts; never traverse delegates."""
+    contexts=[]
+    with connect() as db:
+        direct=db.execute('''SELECT c.id AS context_client_id,c.id AS access_client_id,c.name,
+            0 AS delegated,'' AS access_name FROM user_client_memberships m
+            JOIN clients c ON c.id=m.client_id AND c.active=1
+            WHERE m.user_id=? AND m.active=1 ORDER BY c.name COLLATE NOCASE''',(user_id,)).fetchall()
+        contexts.extend(dict(row) for row in direct)
+        delegated=db.execute('''SELECT DISTINCT owner.id AS context_client_id,
+            recipient.id AS access_client_id,owner.name,1 AS delegated,recipient.name AS access_name
+            FROM user_client_memberships m
+            JOIN clients recipient ON recipient.id=m.client_id AND recipient.active=1
+            JOIN user_client_module_permissions up ON up.user_id=m.user_id AND up.client_id=m.client_id AND up.can_view=1
+            JOIN client_delegations d ON d.delegate_client_id=m.client_id AND d.module=up.module AND d.can_view=1
+            JOIN clients owner ON owner.id=d.owner_client_id AND owner.active=1
+            WHERE m.user_id=? AND m.active=1 ORDER BY owner.name COLLATE NOCASE''',(user_id,)).fetchall()
+        seen={(item['context_client_id'],item['access_client_id']) for item in contexts}
+        for row in delegated:
+            item=dict(row); key=(item['context_client_id'],item['access_client_id'])
+            if key not in seen:
+                contexts.append(item); seen.add(key)
+    return contexts
+
+def current_account_context(required=True):
+    user=current_user()
+    owner_id=session.get('context_client_id') or session.get('client_id')
+    access_id=session.get('access_client_id') or owner_id
+    if not owner_id or not access_id:
+        if required: abort(403)
+        return None
+    matches=[item for item in user_contexts(user['id'])
+             if item['context_client_id']==owner_id and item['access_client_id']==access_id]
+    if not matches:
+        session.pop('context_client_id',None); session.pop('access_client_id',None); session.pop('client_id',None)
+        if required: abort(403)
+        return None
+    with connect() as db:
+        client=db.execute('SELECT * FROM clients WHERE id=? AND active=1',(owner_id,)).fetchone()
+        access=db.execute('SELECT * FROM clients WHERE id=? AND active=1',(access_id,)).fetchone()
+    version=session.get('client_version')
+    if version is not None and client and client['session_version']!=version:
+        # Preserve the previous revocation contract: account-level version
+        # changes invalidate the signed-in session, not just its selector.
         session.clear()
         abort(403)
-    return client
+    if not client or not access:
+        session.pop('context_client_id',None); session.pop('access_client_id',None); session.pop('client_id',None)
+        if required: abort(403)
+        return None
+    return {'user_id':user['id'],'client':client,'access_client_id':access_id,
+            'access_client':access,'delegated':bool(matches[0]['delegated'])}
+
+def current_client():
+    context=current_account_context()
+    return context['client']
+
+def set_user_context(user_id, context_client_id, access_client_id):
+    if session.get('user_id') != user_id:
+        abort(403)
+    match=next((item for item in user_contexts(user_id)
+                if item['context_client_id']==context_client_id and item['access_client_id']==access_client_id),None)
+    if not match:
+        abort(403)
+    with connect() as db:
+        owner=db.execute('SELECT id,session_version FROM clients WHERE id=? AND active=1',(context_client_id,)).fetchone()
+    if not owner: abort(403)
+    session['context_client_id']=context_client_id
+    session['access_client_id']=access_client_id
+    session['client_id']=context_client_id
+    session['client_version']=owner['session_version']
+    return match
 
 def bind_google(user):
     email = str(user.get('email', '')).strip().lower()
@@ -208,15 +414,34 @@ def bind_google(user):
         return None
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
-        client = db.execute('SELECT * FROM clients WHERE email=? AND active=1', (email,)).fetchone()
-        if not client or (client['google_sub'] and not secrets.compare_digest(client['google_sub'], sub)):
+        identity=db.execute("SELECT id,user_id FROM user_identities WHERE provider='google' AND subject=?",(sub,)).fetchone()
+        if identity:
+            db.execute('UPDATE user_identities SET email=?,last_seen_at=? WHERE id=?',(email,datetime.now(timezone.utc).isoformat(),identity['id']))
+            if not db.execute('SELECT 1 FROM users WHERE id=? AND active=1',(identity['user_id'],)).fetchone():
+                return None
+            return {'user_id':identity['user_id'],'identity_id':identity['id']}
+        client=db.execute('SELECT * FROM clients WHERE email=? AND active=1',(email,)).fetchone()
+        if not client or (client['google_sub'] and not secrets.compare_digest(client['google_sub'],sub)):
             return None
+        now=datetime.now(timezone.utc).isoformat()
+        user_id,identity_id=uuid.uuid4().hex,uuid.uuid4().hex
         try:
+            db.execute('INSERT INTO users(id,active,created_at) VALUES(?,1,?)',(user_id,now))
+            db.execute("INSERT INTO user_identities(id,user_id,provider,subject,email,created_at,last_seen_at) VALUES(?,?,'google',?,?,?,?)",
+                       (identity_id,user_id,sub,email,now,now))
             if not client['google_sub']:
-                db.execute('UPDATE clients SET google_sub=? WHERE id=?', (sub, client['id']))
+                db.execute('UPDATE clients SET google_sub=? WHERE id=?',(sub,client['id']))
+            db.execute('''INSERT INTO user_client_memberships(user_id,client_id,active,created_at,created_by)
+                VALUES(?,?,?,?, 'google-first-login')''',(user_id,client['id'],int(client['active']),now))
+            db.execute('''INSERT OR IGNORE INTO user_client_module_permissions
+                (user_id,client_id,module,can_view,can_manage,updated_at,updated_by)
+                SELECT ?,client_id,module,can_view,can_manage,updated_at,'legacy-migration'
+                FROM client_module_permissions WHERE client_id=?''',(user_id,client['id']))
+            db.execute('''INSERT INTO user_access_audit(created_at,actor,action,user_id,client_id)
+                VALUES(?, 'google-first-login', 'membership_created', ?, ?)''',(now,user_id,client['id']))
         except sqlite3.IntegrityError:
             return None
-        return dict(client)
+        return {'user_id':user_id,'identity_id':identity_id}
 
 def monitor():
     try:
@@ -292,36 +517,119 @@ def edit_client_page(client_id):
         rows=db.execute('SELECT domain,scope FROM assignments WHERE client_id=? ORDER BY domain',(client_id,)).fetchall()
         services=db.execute('SELECT s.domain,s.service FROM assignment_services s JOIN assignments a ON a.domain=s.domain WHERE a.client_id=?',(client_id,)).fetchall()
         occupied={r['domain'] for r in db.execute('SELECT domain FROM assignments WHERE client_id<>?',(client_id,))}
+        member_rows=db.execute('''SELECT m.user_id,m.active,GROUP_CONCAT(DISTINCT i.email) AS emails
+            FROM user_client_memberships m LEFT JOIN user_identities i ON i.user_id=m.user_id
+            WHERE m.client_id=? GROUP BY m.user_id,m.active ORDER BY emails COLLATE NOCASE''',(client_id,)).fetchall()
+        member_permissions={}
+        for member in member_rows:
+            member_permissions[member['user_id']]={module:{'view':False,'manage':False} for module in CLIENT_MODULES}
+        for grant in db.execute('SELECT user_id,module,can_view,can_manage FROM user_client_module_permissions WHERE client_id=?',(client_id,)):
+            if grant['user_id'] in member_permissions:
+                member_permissions[grant['user_id']][grant['module']]={'view':bool(grant['can_view'] or grant['can_manage']),'manage':bool(grant['can_manage'])}
+        available_users=db.execute('''SELECT u.id,GROUP_CONCAT(DISTINCT i.email) AS emails
+            FROM users u JOIN user_identities i ON i.user_id=u.id
+            LEFT JOIN user_client_memberships m ON m.user_id=u.id AND m.client_id=? AND m.active=1
+            WHERE u.active=1 AND m.user_id IS NULL GROUP BY u.id ORDER BY emails COLLATE NOCASE''',(client_id,)).fetchall()
+        delegation_rows=db.execute('''SELECT d.delegate_client_id,c.name,d.module,d.can_view,d.can_manage
+            FROM client_delegations d JOIN clients c ON c.id=d.delegate_client_id
+            WHERE d.owner_client_id=? ORDER BY c.name COLLATE NOCASE''',(client_id,)).fetchall()
+        delegations={}
+        for row in delegation_rows:
+            item=delegations.setdefault(row['delegate_client_id'],{'name':row['name'],'permissions':{m:{'view':False,'manage':False} for m in CLIENT_MODULES}})
+            item['permissions'][row['module']]={'view':bool(row['can_view'] or row['can_manage']),'manage':bool(row['can_manage'])}
+        delegate_clients=db.execute('SELECT id,name FROM clients WHERE active=1 AND id<>? ORDER BY name COLLATE NOCASE',(client_id,)).fetchall()
     selected={}
     for row in services: selected.setdefault(row['domain'],[]).append(row['service'])
     live=monitor()
     choices=[] if live is None else [v for k,v in live.items() if k not in occupied and all(k!=r['domain'] for r in rows)]
-    return render_template('client_edit.html', client=client, assignments=rows, selected=selected, choices=choices, monitor_unavailable=live is None, service_names=SERVICES, permissions=client_permissions(client_id), permission_modules=CLIENT_MODULES, csrf=session['csrf'])
+    return render_template('client_edit.html', client=client, assignments=rows, selected=selected, choices=choices,
+        monitor_unavailable=live is None, service_names=SERVICES, permission_modules=CLIENT_MODULES,
+        memberships=member_rows,member_permissions=member_permissions,available_users=available_users,
+        delegations=delegations,delegate_clients=delegate_clients,csrf=session['csrf'])
 
 @bp.post('/dashboard/clients/<client_id>/permissions')
 def update_client_permissions(client_id):
     admin_required(); csrf_required()
-    actor = 'superadmin'
-    now = datetime.now(timezone.utc).isoformat()
+    abort(410)
+
+@bp.post('/dashboard/clients/<client_id>/memberships')
+def add_client_membership(client_id):
+    admin_required(); csrf_required()
+    user_id=request.form.get('user_id','')
+    if not re.fullmatch(r'[0-9a-f]{32}',user_id): abort(400)
+    now=datetime.now(timezone.utc).isoformat()
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
-        if not db.execute('SELECT 1 FROM clients WHERE id=?', (client_id,)).fetchone():
-            abort(404)
+        if not db.execute('SELECT 1 FROM clients WHERE id=?',(client_id,)).fetchone(): abort(404)
+        if not db.execute('SELECT 1 FROM users WHERE id=? AND active=1',(user_id,)).fetchone(): abort(404)
+        old=db.execute('SELECT active FROM user_client_memberships WHERE user_id=? AND client_id=?',(user_id,client_id)).fetchone()
+        db.execute('''INSERT INTO user_client_memberships(user_id,client_id,active,created_at,created_by,revoked_at)
+            VALUES(?,?,1,?,'superadmin',NULL) ON CONFLICT(user_id,client_id) DO UPDATE SET active=1,revoked_at=NULL''',
+            (user_id,client_id,now))
+        db.execute('''INSERT INTO user_access_audit(created_at,actor,action,user_id,client_id)
+            VALUES(?,'superadmin',?,?,?)''',(now,'membership_restored' if old and not old['active'] else 'membership_added',user_id,client_id))
+    return redirect('/dashboard/clients/'+client_id+'#users',code=303)
+
+@bp.post('/dashboard/clients/<client_id>/memberships/<user_id>/revoke')
+def revoke_client_membership(client_id,user_id):
+    admin_required(); csrf_required()
+    now=datetime.now(timezone.utc).isoformat()
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        changed=db.execute('UPDATE user_client_memberships SET active=0,revoked_at=? WHERE client_id=? AND user_id=? AND active=1',(now,client_id,user_id)).rowcount
+        if not changed: abort(404)
+        db.execute('''INSERT INTO user_access_audit(created_at,actor,action,user_id,client_id)
+            VALUES(?,'superadmin','membership_revoked',?,?)''',(now,user_id,client_id))
+    return redirect('/dashboard/clients/'+client_id+'#users',code=303)
+
+@bp.post('/dashboard/clients/<client_id>/memberships/<user_id>/permissions')
+def set_user_client_permissions(client_id,user_id):
+    admin_required(); csrf_required()
+    now=datetime.now(timezone.utc).isoformat()
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        if not db.execute('SELECT 1 FROM user_client_memberships WHERE client_id=? AND user_id=? AND active=1',(client_id,user_id)).fetchone(): abort(404)
         for module in CLIENT_MODULES:
-            can_view = '1' in request.form.getlist(module + '_view')
-            can_manage = '1' in request.form.getlist(module + '_manage')
-            can_view = can_view or can_manage
-            old = db.execute('SELECT can_view,can_manage FROM client_module_permissions WHERE client_id=? AND module=?', (client_id,module)).fetchone()
-            old_view, old_manage = (int(old['can_view']), int(old['can_manage'])) if old else (0,0)
-            if (old_view,old_manage) == (int(can_view),int(can_manage)):
-                continue
-            db.execute('''INSERT INTO client_module_permissions(client_id,module,can_view,can_manage,updated_at,updated_by)
-                VALUES(?,?,?,?,?,?) ON CONFLICT(client_id,module) DO UPDATE SET can_view=excluded.can_view,
+            view='1' in request.form.getlist(module+'_view')
+            manage='1' in request.form.getlist(module+'_manage')
+            view=view or manage
+            old=db.execute('SELECT can_view,can_manage FROM user_client_module_permissions WHERE user_id=? AND client_id=? AND module=?',(user_id,client_id,module)).fetchone()
+            old_view,old_manage=(int(old['can_view']),int(old['can_manage'])) if old else (0,0)
+            if (old_view,old_manage)==(int(view),int(manage)): continue
+            db.execute('''INSERT INTO user_client_module_permissions(user_id,client_id,module,can_view,can_manage,updated_at,updated_by)
+                VALUES(?,?,?,?,?,?,?) ON CONFLICT(user_id,client_id,module) DO UPDATE SET can_view=excluded.can_view,
                 can_manage=excluded.can_manage,updated_at=excluded.updated_at,updated_by=excluded.updated_by''',
-                (client_id,module,int(can_view),int(can_manage),now,actor))
-            db.execute('''INSERT INTO client_permission_audit(created_at,actor,client_id,module,old_view,old_manage,new_view,new_manage)
-                VALUES(?,?,?,?,?,?,?,?)''', (now,actor,client_id,module,old_view,old_manage,int(can_view),int(can_manage)))
-    return redirect('/dashboard/clients/'+client_id+'#permissions', code=303)
+                (user_id,client_id,module,int(view),int(manage),now,'superadmin'))
+            db.execute('''INSERT INTO user_access_audit(created_at,actor,action,user_id,client_id,module,old_view,old_manage,new_view,new_manage)
+                VALUES(?,'superadmin','permission_changed',?,?,?,?,?,?,?)''',
+                (now,user_id,client_id,module,old_view,old_manage,int(view),int(manage)))
+    return redirect('/dashboard/clients/'+client_id+'#users',code=303)
+
+@bp.post('/dashboard/clients/<client_id>/delegations')
+@bp.post('/dashboard/clients/<client_id>/delegations/<delegate_id>')
+def update_client_delegation(client_id,delegate_id=None):
+    admin_required(); csrf_required()
+    delegate_id=delegate_id or request.form.get('delegate_client_id','')
+    if client_id==delegate_id: abort(400)
+    now=datetime.now(timezone.utc).isoformat()
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        if not db.execute('SELECT 1 FROM clients WHERE id=?',(client_id,)).fetchone() or not db.execute('SELECT 1 FROM clients WHERE id=? AND active=1',(delegate_id,)).fetchone(): abort(404)
+        for module in CLIENT_MODULES:
+            view='1' in request.form.getlist(module+'_view')
+            manage='1' in request.form.getlist(module+'_manage')
+            view=view or manage
+            old=db.execute('SELECT can_view,can_manage FROM client_delegations WHERE owner_client_id=? AND delegate_client_id=? AND module=?',(client_id,delegate_id,module)).fetchone()
+            old_view,old_manage=(int(old['can_view']),int(old['can_manage'])) if old else (0,0)
+            if (old_view,old_manage)==(int(view),int(manage)): continue
+            db.execute('''INSERT INTO client_delegations(owner_client_id,delegate_client_id,module,can_view,can_manage,granted_at,granted_by,updated_at,updated_by)
+                VALUES(?,?,?,?,? ,?,'superadmin',?,'superadmin') ON CONFLICT(owner_client_id,delegate_client_id,module) DO UPDATE SET
+                can_view=excluded.can_view,can_manage=excluded.can_manage,updated_at=excluded.updated_at,updated_by=excluded.updated_by''',
+                (client_id,delegate_id,module,int(view),int(manage),now,now))
+            db.execute('''INSERT INTO user_access_audit(created_at,actor,action,client_id,related_client_id,module,old_view,old_manage,new_view,new_manage)
+                VALUES(?,'superadmin','delegation_changed',?,?,?,?,?,?,?)''',
+                (now,client_id,delegate_id,module,old_view,old_manage,int(view),int(manage)))
+    return redirect('/dashboard/clients/'+client_id+'#delegations',code=303)
 
 @bp.post('/dashboard/clients/<client_id>')
 def update_client(client_id):
@@ -391,9 +699,12 @@ def client_resources(client):
     return rows,services
 
 def client_module_links(client_id):
-    """Expose only modules granted to this account and backed by its associations."""
+    """Expose only modules granted to this user in the selected account context."""
+    context=current_account_context(required=False)
+    if not context or (client_id and context['client']['id']!=client_id):
+        return []
     return [(CLIENT_MODULES[module], path) for module,path in CLIENT_MODULE_LINKS
-            if client_has_permission(client_id,module,'view') and client_module_has_resources(client_id,module)]
+            if current_client_has_permission(module,'view') and client_module_has_resources(context['client']['id'],module)]
 
 def client_summary(client_id):
     """Counts only explicit associations; no remote inventory or private server details."""
@@ -434,9 +745,13 @@ def client_history_page(allowed, domain='', status='all', start='', end='', page
 
 @bp.get('/dashboard/client/')
 def client_dashboard():
-    if not session.get('client_id'):
+    if not (session.get('user_id') or session.get('client_id')):
         return redirect('/dashboard/client/login')
-    client=current_client(); rows,services=client_resources(client)
+    user=current_user()
+    context=current_account_context(required=False)
+    if not context:
+        return redirect('/dashboard/select-account')
+    client=context['client']; rows,services=client_resources(client)
     service_modules={'monitoring':'monitoring','hosting':'hosting','email':'email'}
     current_links=client_module_links(client['id'])
     permitted_modules={module for module,path in CLIENT_MODULE_LINKS if (CLIENT_MODULES[module],path) in current_links}
@@ -463,6 +778,31 @@ def client_dashboard():
         if service_modules.get(service) in current_modules] for row in current_rows}
     current_visible_rows=[row for row in current_rows if current_visible_services.get(row['domain'])]
     return render_template('client_portal.html', client=client, rows=current_visible_rows, services=current_visible_services, service_names=SERVICES, live=live, history=history, history_unavailable=history_unavailable, summary=summary, csrf=session['csrf'])
+
+@bp.get('/dashboard/select-account')
+def select_account_page():
+    if session.get('admin_sub'):
+        return redirect('/dashboard/')
+    user=current_user()
+    contexts=user_contexts(user['id'])
+    if not contexts:
+        abort(403)
+    return render_template('client_select_account.html',contexts=contexts,
+                           selected=current_account_context(required=False),csrf=session['csrf'])
+
+@bp.post('/dashboard/select-account')
+def select_account():
+    if session.get('admin_sub'):
+        abort(403)
+    csrf_required()
+    user=current_user()
+    context_id=request.form.get('context_client_id','')
+    access_id=request.form.get('access_client_id','')
+    selected=set_user_context(user['id'],context_id,access_id)
+    target=session.pop('context_target','/dashboard/client/')
+    if not (target=='/dashboard/client/' or re.fullmatch(r'/dashboard/client/incidents/[0-9a-f]{32}',target)):
+        target='/dashboard/client/'
+    return redirect(target,code=303)
 
 @bp.get('/dashboard/client/history')
 def client_history():

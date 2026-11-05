@@ -1,0 +1,9 @@
+{% extends 'client_base.html' %}
+{% block title %}Selecionar conta{% endblock %}
+{% block content %}
+<h1>Selecionar conta</h1>
+<p>Escolhe a conta e o contexto de acesso para esta sessão.</p>
+<div class="list">
+{% for item in contexts %}<article class="client-row"><span><strong>{{ item.name }}</strong>{% if item.delegated %}<small>Delegada à conta {{ item.access_name }}</small>{% else %}<small>Conta associada diretamente</small>{% endif %}</span><form method="post" action="/dashboard/select-account"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="context_client_id" value="{{ item.context_client_id }}"><input type="hidden" name="access_client_id" value="{{ item.access_client_id }}"><button {% if selected and selected.client.id==item.context_client_id and selected.access_client_id==item.access_client_id %}disabled{% endif %}>Abrir conta</button></form></article>{% endfor %}
+</div>
+{% endblock %}
