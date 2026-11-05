@@ -19,3 +19,11 @@ Para acrescentar uma ferramenta, inserir metadados bilingues e caminhos existent
 ## Limitações
 
 O resumo não substitui monitorização de infraestrutura, DNS, email, bases ou backups. Configurações de PHP, recursos e domínios são valores pretendidos e não comprovam aplicação. Email e SQL não disponibilizam operações reais. As sete provas antigas de escrita de email estão ignoradas enquanto essas operações continuam bloqueadas. Qualquer nova telemetria deve definir origem, validade e autorização antes de integrar a homepage.
+
+## Ações rápidas personalizadas
+
+As ferramentas visíveis nos cartões podem ser afixadas e desafixadas na homepage; os atalhos também têm um botão de remoção. No primeiro acesso, as quatro primeiras ferramentas acessíveis do catálogo são apresentadas como predefinição. A primeira alteração materializa a preferência; uma lista vazia permanece vazia. A ação de criação de ticket continua independente e exige permissão de gestão.
+
+As tabelas SQLite `dashboard_pin_preferences` e `dashboard_pins` identificam o utilizador autenticado, a conta selecionada e a conta pela qual acede; o Superadmin usa um identificador derivado do subject. A ausência de linha de preferência significa predefinição, uma linha sem pins significa seleção vazia. `/dashboard/quick-actions` exige CSRF, valida a ferramenta contra o catálogo acessível e serializa as alterações numa transação. A apresentação filtra novamente os pins; uma revogação oculta-os sem os apagar, permitindo que reapareçam caso o acesso seja restaurado. Os pins nunca concedem permissões e as rotas de destino continuam a autorizar cada operação.
+
+Para uma nova ferramenta elegível, adiciona o caminho e metadados ao catálogo e garante que o caminho de cliente participa no cálculo de permissões existente. As preferências já personalizadas não são substituídas por novos valores predefinidos.

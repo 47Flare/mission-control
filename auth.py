@@ -50,6 +50,14 @@ with app.app_context():
     clients.migrate_client_permissions()
     clients.migrate_user_accounts()
     support.initialise()
+    with clients.connect() as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS dashboard_pins (
+            principal TEXT NOT NULL, context_id TEXT NOT NULL, access_id TEXT NOT NULL,
+            tool_path TEXT NOT NULL, position INTEGER NOT NULL,
+            PRIMARY KEY(principal,context_id,access_id,tool_path))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS dashboard_pin_preferences (
+            principal TEXT NOT NULL, context_id TEXT NOT NULL, access_id TEXT NOT NULL,
+            PRIMARY KEY(principal,context_id,access_id))""")
 app.config.update(
     SESSION_COOKIE_NAME='__Host-flarebo',
     SESSION_COOKIE_SECURE=True,
@@ -116,6 +124,50 @@ def dashboard_catalog_context():
                 'dashboard_can_create_ticket': support.context_permission(context, 'manage')}
     return {'dashboard_tools': [], 'dashboard_can_create_ticket': False}
 
+def dashboard_pin_identity():
+    """Identify the authenticated actor and selected account context."""
+    import hashlib
+    if session.get('admin_sub'):
+        return ('admin:'+hashlib.sha256(session['admin_sub'].encode()).hexdigest(), 'admin', 'admin')
+    context=clients.current_account_context()
+    user=clients.current_user()
+    return (user['id'],context['client']['id'],context['access_client']['id'])
+
+@app.post('/dashboard/quick-actions')
+def update_dashboard_pins():
+    clients.csrf_required()
+    actor,owner,access=dashboard_pin_identity()
+    path=request.form.get('tool','')
+    action=request.form.get('action','')
+    if action not in ('pin','unpin'): abort(400)
+    with clients.connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        tools=dashboard_catalog_context()['dashboard_tools']
+        allowed={tool['path'] for tool in tools}
+        if path not in allowed: abort(403)
+        exists=db.execute('SELECT 1 FROM dashboard_pin_preferences WHERE principal=? AND context_id=? AND access_id=?',(actor,owner,access)).fetchone()
+        if not exists:
+            db.execute('INSERT INTO dashboard_pin_preferences VALUES(?,?,?)',(actor,owner,access))
+            db.executemany('INSERT INTO dashboard_pins VALUES(?,?,?,?,?)',[(actor,owner,access,t['path'],i) for i,t in enumerate(tools[:4])])
+        if action=='pin':
+            db.execute('INSERT OR IGNORE INTO dashboard_pins VALUES(?,?,?,?,COALESCE((SELECT MAX(position)+1 FROM dashboard_pins WHERE principal=? AND context_id=? AND access_id=?),0))',(actor,owner,access,path,actor,owner,access))
+        else:
+            db.execute('DELETE FROM dashboard_pins WHERE principal=? AND context_id=? AND access_id=? AND tool_path=?',(actor,owner,access,path))
+    return redirect(request.referrer if request.referrer and request.referrer.startswith(request.host_url+'dashboard/') else '/dashboard/',code=303)
+
+@app.context_processor
+def dashboard_pin_context():
+    if not (session.get('admin_sub') or session.get('user_id') or session.get('client_id')):
+        return {'dashboard_pinned_paths': []}
+    if not session.get('admin_sub') and not clients.current_account_context(required=False):
+        return {'dashboard_pinned_paths': []}
+    actor,owner,access=dashboard_pin_identity()
+    tools=dashboard_catalog_context()['dashboard_tools']
+    with clients.connect() as db:
+        configured=db.execute('SELECT 1 FROM dashboard_pin_preferences WHERE principal=? AND context_id=? AND access_id=?',(actor,owner,access)).fetchone()
+        saved=[r['tool_path'] for r in db.execute('SELECT tool_path FROM dashboard_pins WHERE principal=? AND context_id=? AND access_id=? ORDER BY position,tool_path',(actor,owner,access))] if configured else [t['path'] for t in tools[:4]]
+    return {'dashboard_pinned_paths':[path for path in saved if path in {t['path'] for t in tools}]}
+
 @app.before_request
 def verify_proxy():
     expected = (ROOT / 'proxy.key').read_text().strip()
@@ -143,7 +195,7 @@ def security_headers(response):
     response.headers['Cache-Control'] = 'no-store'
     response.headers['X-Content-Type-Options'] = 'nosniff'
     response.headers['Referrer-Policy'] = 'no-referrer'
-    response.headers['Content-Security-Policy'] = "default-src 'none'; img-src 'self'; script-src 'self'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+    response.headers['Content-Security-Policy'] = "default-src 'none'; img-src 'self'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
     return response
 
 @app.after_request

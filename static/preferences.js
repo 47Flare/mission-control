@@ -191,3 +191,14 @@
  document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();input.focus();open()}else if(e.key==='Escape'&&!panel.hidden){close();input.focus()}});
  document.addEventListener('pointerdown',e=>{if(!e.target.closest('.command-search'))close()});
 })();
+
+(function () {
+ function labels(){const en=document.documentElement.lang==='en';document.querySelectorAll('.pin-form button[data-label-pt]').forEach(b=>{b.setAttribute('aria-label',en?b.dataset.labelEn:b.dataset.labelPt);b.title=en?b.dataset.labelEn:b.dataset.labelPt})}
+ new MutationObserver(labels).observe(document.documentElement,{attributes:true,attributeFilter:['lang']});labels();
+ document.addEventListener('submit',async function(event){
+  const form=event.target.closest('.pin-form');if(!form)return;event.preventDefault();
+  const hub=form.closest('.mc-hub'), buttons=Array.from(hub.querySelectorAll('.pin-form button')), feedback=hub.querySelector('.pin-feedback'), tool=form.elements.tool.value;buttons.forEach(b=>b.disabled=true);
+  try {const response=await fetch(form.getAttribute('action'),{method:'POST',body:new FormData(form),credentials:'same-origin'});if(!response.ok)throw Error('request');const body=await response.text();const next=new DOMParser().parseFromString(body,'text/html').querySelector('.mc-hub');if(!next)throw Error('response');hub.replaceWith(next);labels();const msg=next.querySelector('.pin-feedback');msg.textContent=document.documentElement.lang==='en'?'Quick actions updated.':'Ações rápidas atualizadas.';const match=Array.from(next.querySelectorAll('.pin-card .pin-form')).find(f=>f.elements.tool.value===tool);if(match)match.querySelector('button').focus();}
+  catch(error){buttons.forEach(b=>b.disabled=false);feedback.textContent=document.documentElement.lang==='en'?'Could not update quick actions.':'Não foi possível atualizar as ações rápidas.'}
+ });
+})();
