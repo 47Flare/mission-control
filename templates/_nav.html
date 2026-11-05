@@ -9,11 +9,11 @@
       {% if session.get('admin_sub') %}
       <a href="/dashboard/">Visão geral</a><a href="/dashboard/clients">Clientes</a><a href="/dashboard/hosting">Alojamentos</a><a href="/dashboard/php">PHP Manager</a><a href="/dashboard/resources">Recursos</a><a href="/dashboard/domain-config">Domínios</a><a href="/dashboard/servers">Servidores</a><a href="/dashboard/databases">Bases de dados</a><a href="/dashboard/email">Email</a><a href="/dashboard/domains">Domínios e monitorização</a><a href="/dashboard/activity">Atividade registada</a>
       {% else %}
-      <a href="/dashboard/client/">Visão geral</a><a href="/dashboard/client/hosting">Alojamentos</a><a href="/dashboard/client/php">PHP Manager</a><a href="/dashboard/client/resources">Recursos</a><a href="/dashboard/client/domains">Domínios</a><a href="/dashboard/client/servers">Servidores</a><a href="/dashboard/client/databases">Bases de dados</a><a href="/dashboard/client/email">Email</a><a href="/dashboard/client/history">Histórico de incidentes</a>
+      <a href="/dashboard/">Visão geral</a>{% for label, href in client_module_links %}<a href="{{ href }}">{{ label }}</a>{% endfor %}
       {% endif %}
     </div>
   </details>
-  <a class="mark" href="{% if session.get('admin_sub') %}/dashboard/{% else %}/dashboard/client/{% endif %}" aria-label="Início do Mission Control"><img src="/favicon.svg" alt=""></a>
+  <a class="mark" href="/dashboard/" aria-label="Início do Mission Control"><img src="/favicon.svg" alt=""></a>
   <details>
     <summary aria-label="Conta"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-5 3.6-7 8-7s8 2 8 7"/></svg></summary>
     <div class="popup account">{% if session.get('admin_sub') %}<a href="https://47flare.com/">Visitar o site</a>{% endif %}<form action="/dashboard/logout" method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">Terminar sessão</button></form></div>

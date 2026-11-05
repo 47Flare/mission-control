@@ -232,6 +232,49 @@ def client_resources(client):
     for item in items: services.setdefault(item['domain'],[]).append(item['service'])
     return rows,services
 
+def client_module_links(client_id):
+    """Build client navigation from the same explicit associations used by module routes."""
+    rows, services = client_resources({'id': client_id})
+    links = []
+    monitored = any('monitoring' in services.get(row['domain'], []) for row in rows)
+    if monitored:
+        links.append(('Histórico de incidentes', '/dashboard/client/history'))
+
+    with connect() as db:
+        hosting_ids = {row['hosting_id'] for row in db.execute(
+            'SELECT hosting_id FROM hosting_assignments WHERE client_id=?', (client_id,))}
+        has_server = bool(db.execute('''SELECT 1 FROM assignments WHERE client_id=?
+            UNION SELECT 1 FROM hosting_assignments WHERE client_id=? LIMIT 1''',
+            (client_id, client_id)).fetchone())
+
+    if hosting_ids:
+        links.extend([
+            ('Alojamentos', '/dashboard/client/hosting'),
+            ('PHP Manager', '/dashboard/client/php'),
+            ('Recursos', '/dashboard/client/resources'),
+            ('Domínios', '/dashboard/client/domains'),
+        ])
+    if has_server:
+        links.append(('Servidores', '/dashboard/client/servers'))
+
+    # Use each module's own association check so hidden or cross-client links
+    # cannot grant a menu entry.
+    import databases
+    import email_manager
+    if databases.client_rows(client_id):
+        links.append(('Bases de dados', '/dashboard/client/databases'))
+    email_domains, _ = email_manager.client_domains(client_id)
+    if email_domains:
+        links.append(('Email', '/dashboard/client/email'))
+
+    unique = []
+    seen = set()
+    for link in links:
+        if link[1] not in seen:
+            unique.append(link)
+            seen.add(link[1])
+    return unique
+
 def client_summary(client_id):
     """Counts only explicit associations; no remote inventory or private server details."""
     with connect() as db:

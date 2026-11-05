@@ -95,7 +95,21 @@ class Tests(unittest.TestCase):
     with patch('auth.socket.create_connection',side_effect=OSError('fixture')):
      for path in paths:
       r=self.admin.get(path,headers=H);self.assertEqual(r.status_code,200,path)
-      for link in (b'/dashboard/clients',b'/dashboard/hosting',b'/dashboard/servers',b'/dashboard/domains',b'/dashboard/activity'):self.assertIn(link,r.data,path)
+      for link in (b'/dashboard/clients',b'/dashboard/hosting',b'/dashboard/php',b'/dashboard/resources',b'/dashboard/domain-config',b'/dashboard/servers',b'/dashboard/databases',b'/dashboard/email',b'/dashboard/domains',b'/dashboard/activity'):self.assertIn(link,r.data,path)
+ def test_client_navigation_matches_individual_associations(self):
+    a=self.a.get('/dashboard/client/',headers=H);self.assertEqual(a.status_code,200)
+    self.assertIn(b'<a class="mark" href="/dashboard/"',a.data)
+    menu_a=a.data.split(b'<div class="popup menu">',1)[1].split(b'\n    </div>\n  </details>',1)[0]
+    for path in (b'/dashboard/client/hosting',b'/dashboard/client/php',b'/dashboard/client/resources',b'/dashboard/client/domains',b'/dashboard/client/servers',b'/dashboard/client/history'):
+     self.assertIn(path,menu_a)
+    for path in (b'/dashboard/client/email',b'/dashboard/client/databases'):
+     self.assertNotIn(path,menu_a)
+    self.assertNotIn(b'/dashboard/client/databases',a.data)
+    b=self.b.get('/dashboard/client/',headers=H);self.assertEqual(b.status_code,200)
+    menu_b=b.data.split(b'<div class="popup menu">',1)[1].split(b'\n    </div>\n  </details>',1)[0]
+    self.assertIn(b'/dashboard/client/hosting',menu_b)
+    self.assertNotIn(b'/dashboard/client/history',menu_b)
+    self.assertEqual(self.b.get('/dashboard/client/history?domain=loja.example',headers=H).status_code,404)
  def test_hosting_filters(self):
     r=self.admin.get('/dashboard/hosting?type=demo',headers=H);self.assertEqual(r.status_code,200);self.assertIn(b'demo.example',r.data);self.assertNotIn(b'loja.example',r.data)
     r=self.admin.get('/dashboard/hosting?q=loja&assignment=assigned',headers=H);self.assertIn(b'loja.example',r.data);self.assertNotIn(b'demo.example',r.data)
@@ -134,6 +148,7 @@ class Tests(unittest.TestCase):
     with app.app_context(),clients.connect() as db:db.execute('DELETE FROM hosting_assignments WHERE hosting_id=?',(ONE,))
     self.assertEqual(self.a.get('/dashboard/client/hosting/'+ONE,headers=H).status_code,404)
     r=self.a.get('/dashboard/client/',headers=H);self.assertEqual(r.status_code,200)
+    self.assertNotIn(b'href="/dashboard/client/hosting"',r.data)
  def test_inventory_down_is_not_claimed_as_server_down(self):
     with patch.dict(app.config,{'HOSTING_INVENTORY':lambda:(_ for _ in ()).throw(ValueError('fixture'))}):
      r=self.a.get('/dashboard/client/servers',headers=H);self.assertEqual(r.status_code,200);self.assertIn('Inventário indisponível'.encode(),r.data)

@@ -74,6 +74,17 @@ def local_time(value):
     except (ValueError, AttributeError):
         return value
 
+@app.context_processor
+def navigation_context():
+    if session.get('admin_sub'):
+        return {'client_module_links': [], 'client_module_paths': set()}
+    if session.get('client_id'):
+        client = clients.current_client()
+        links = clients.client_module_links(client['id'])
+        return {'client_module_links': links,
+                'client_module_paths': {href for _, href in links}}
+    return {'client_module_links': [], 'client_module_paths': set()}
+
 @app.before_request
 def verify_proxy():
     expected = (ROOT / 'proxy.key').read_text().strip()
