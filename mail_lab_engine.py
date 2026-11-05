@@ -5,7 +5,7 @@ import uuid
 from datetime import datetime, timezone
 
 import clients
-from flask import current_app
+from flask import current_app, has_request_context, session
 
 
 class LabError(Exception):
@@ -15,13 +15,18 @@ class LabError(Exception):
 class SimulatedProvider:
     def __init__(self):
         self.accounts = {}
+        self.domains = set()
+        self.aliases = {}
         self.fail = False
         self.timeout_after_write = False
+        self.password_changed = set()
+        self.password_revision = {}
+        self.password_receipts = {}
 
     def create(self, address, quota):
         if self.fail:
             raise LabError('provider_rejected')
-        if address in self.accounts:
+        if address in self.accounts or address in self.aliases:
             raise LabError('already_exists')
         self.accounts[address] = quota
         if self.timeout_after_write:
@@ -29,6 +34,41 @@ class SimulatedProvider:
 
     def read(self, address):
         return self.accounts.get(address)
+
+    def apply(self, action, resource, value=None, operation_id=None):
+        if self.fail: raise LabError('provider_rejected')
+        if action == 'domain_create':
+            if resource in self.domains: raise LabError('already_exists')
+            self.domains.add(resource)
+        elif action == 'account_delete': self.accounts.pop(resource, None)
+        elif action == 'quota':
+            if resource not in self.accounts: raise LabError('not_found')
+            self.accounts[resource]=value
+        elif action == 'password':
+            self.password_changed.add(resource)
+            self.password_revision[resource]=self.password_revision.get(resource,0)+1
+            if operation_id is not None: self.password_receipts[operation_id]=resource
+        elif action == 'alias':
+            if resource in self.aliases or resource in self.accounts: raise LabError('already_exists')
+            self.aliases[resource]=value
+        elif action == 'alias_delete':
+            if self.aliases.get(resource) != value or resource not in self.aliases: raise LabError('identity_mismatch')
+            del self.aliases[resource]
+        elif action == 'edit': self.accounts[resource]=value
+        else: raise LabError('unsupported_operation')
+        if self.timeout_after_write: raise TimeoutError()
+
+    def read_password_revision(self,address):
+        return self.password_revision.get(address,0)
+
+    def read_password_receipt(self,operation_id):
+        return self.password_receipts.get(operation_id)
+
+    def read_domain(self,domain):
+        return domain if domain in self.domains else None
+
+    def read_alias(self,source):
+        return self.aliases.get(source)
 
 
 def lab_only():
@@ -56,19 +96,36 @@ def initialise():
             id TEXT PRIMARY KEY, client_id TEXT NOT NULL REFERENCES clients(id), idem_key TEXT NOT NULL,
             address TEXT NOT NULL COLLATE NOCASE, domain TEXT NOT NULL, quota INTEGER NOT NULL CHECK(quota>=0),
             state TEXT NOT NULL CHECK(state IN ('pending','confirmed','failed','uncertain')),
-            created_at TEXT NOT NULL, UNIQUE(client_id,idem_key));
-        CREATE UNIQUE INDEX IF NOT EXISTS lab_mail_active_address ON lab_mail_operations(address)
-            WHERE state IN ('pending','uncertain','confirmed');
+            created_at TEXT NOT NULL, action TEXT NOT NULL DEFAULT 'create_account', desired TEXT NOT NULL DEFAULT '', UNIQUE(client_id,idem_key));
         CREATE TABLE IF NOT EXISTS lab_mail_operation_audit (
             id INTEGER PRIMARY KEY, operation_id TEXT NOT NULL, state TEXT NOT NULL, at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS lab_mail_aliases (
+            source TEXT PRIMARY KEY COLLATE NOCASE, destination TEXT NOT NULL, client_id TEXT NOT NULL, domain TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS lab_mail_usage (
+            account_id TEXT PRIMARY KEY REFERENCES email_accounts(id), used_bytes INTEGER NOT NULL CHECK(used_bytes>=0), observed_at TEXT NOT NULL);
         ''')
+        cols={r['name'] for r in db.execute('PRAGMA table_info(lab_mail_operations)')}
+        if 'action' not in cols: db.execute("ALTER TABLE lab_mail_operations ADD COLUMN action TEXT NOT NULL DEFAULT 'create_account'")
+        if 'desired' not in cols: db.execute("ALTER TABLE lab_mail_operations ADD COLUMN desired TEXT NOT NULL DEFAULT ''")
+        db.execute('DROP INDEX IF EXISTS lab_mail_active_address')
+        db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS lab_mail_active_account_address ON lab_mail_operations(address)
+            WHERE action='create_account' AND state IN ('pending','uncertain','confirmed')""")
+        db.execute('DROP INDEX IF EXISTS lab_mail_active_alias_source')
+        db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS lab_mail_active_alias_source ON lab_mail_operations(address)
+            WHERE action IN ('alias_create','alias_delete') AND state IN ('pending','uncertain')""")
 
 
 def authorised(db, client_id, domain):
-    return db.execute('''SELECT 1 FROM clients c JOIN assignments a ON a.client_id=c.id
+    query='''SELECT c.google_sub,c.session_version FROM clients c JOIN assignments a ON a.client_id=c.id
         JOIN assignment_services s ON s.domain=a.domain AND s.service='email'
         JOIN email_domains d ON d.domain=a.domain AND d.client_id=c.id
-        WHERE c.id=? AND c.active=1 AND a.domain=?''', (client_id,domain)).fetchone() is not None
+        WHERE c.id=? AND c.active=1 AND a.domain=?'''
+    row=db.execute(query,(client_id,domain)).fetchone()
+    if not row: return False
+    if has_request_context() and not session.get('admin_sub'):
+        return (session.get('client_id')==client_id and session.get('client_sub')==row['google_sub']
+                and isinstance(session.get('client_version'),int) and session['client_version']==row['session_version'])
+    return True
 
 
 def set_limits(client_id, max_domains, max_accounts, total_bytes):
@@ -77,6 +134,16 @@ def set_limits(client_id, max_domains, max_accounts, total_bytes):
         raise LabError('invalid_limits')
     with clients.connect() as db:
         db.execute('BEGIN IMMEDIATE')
+        allocated=db.execute('SELECT COUNT(*),COALESCE(SUM(quota_bytes),0) FROM email_accounts WHERE client_id=?',(client_id,)).fetchone()
+        pending=db.execute("SELECT COUNT(*),COALESCE(SUM(quota),0) FROM lab_mail_operations WHERE client_id=? AND action='create_account' AND state IN ('pending','uncertain')",(client_id,)).fetchone()
+        reserved=db.execute("SELECT COALESCE(SUM(quota),0) FROM lab_mail_operations WHERE client_id=? AND action='quota' AND state IN ('pending','uncertain')",(client_id,)).fetchone()[0]
+        assigned=db.execute("SELECT COUNT(*) FROM assignments a JOIN assignment_services s ON s.domain=a.domain AND s.service='email' WHERE a.client_id=?",(client_id,)).fetchone()[0]
+        unassigned=db.execute('''SELECT COUNT(*) FROM lab_mail_operations o WHERE o.client_id=? AND o.action='domain_create'
+            AND o.state IN ('pending','uncertain','confirmed') AND NOT EXISTS
+            (SELECT 1 FROM assignments a JOIN assignment_services s ON s.domain=a.domain AND s.service='email'
+             WHERE a.client_id=o.client_id AND a.domain=o.domain)''',(client_id,)).fetchone()[0]
+        if allocated[0]+pending[0]>max_accounts or allocated[1]+pending[1]+reserved>total_bytes or assigned+unassigned>max_domains:
+            raise LabError('limit_below_allocated')
         db.execute('''INSERT INTO lab_mail_limits VALUES(?,?,?,?) ON CONFLICT(client_id)
             DO UPDATE SET max_domains=excluded.max_domains,max_accounts=excluded.max_accounts,total_bytes=excluded.total_bytes''',
             (client_id,max_domains,max_accounts,total_bytes))
@@ -94,19 +161,24 @@ def create_account(provider, client_id, address, domain, quota, idem_key):
         if not authorised(db,client_id,domain): raise LabError('forbidden')
         prior=db.execute('SELECT * FROM lab_mail_operations WHERE client_id=? AND idem_key=?',(client_id,idem_key)).fetchone()
         if prior:
-            if (prior['address'],prior['domain'],prior['quota']) != (address,domain,quota): raise LabError('idempotency_conflict')
+            if (prior['action'],prior['address'],prior['domain'],prior['quota']) != ('create_account',address,domain,quota): raise LabError('idempotency_conflict')
             return dict(prior)
         limit=db.execute('SELECT * FROM lab_mail_limits WHERE client_id=?',(client_id,)).fetchone()
         if not limit: raise LabError('no_limits')
         domains=db.execute("SELECT COUNT(*) FROM assignments a JOIN assignment_services s ON s.domain=a.domain AND s.service='email' WHERE a.client_id=?",(client_id,)).fetchone()[0]
         local=db.execute('SELECT COUNT(*),COALESCE(SUM(quota_bytes),0) FROM email_accounts WHERE client_id=?',(client_id,)).fetchone()
-        pending=db.execute("SELECT COUNT(*),COALESCE(SUM(quota),0) FROM lab_mail_operations WHERE client_id=? AND state IN ('pending','uncertain')",(client_id,)).fetchone()
-        if domains>limit['max_domains'] or local[0]+pending[0]+1>limit['max_accounts'] or local[1]+pending[1]+quota>limit['total_bytes']:
+        pending=db.execute("SELECT COUNT(*),COALESCE(SUM(quota),0) FROM lab_mail_operations WHERE client_id=? AND action='create_account' AND state IN ('pending','uncertain')",(client_id,)).fetchone()
+        reserved=db.execute("SELECT COALESCE(SUM(quota),0) FROM lab_mail_operations WHERE client_id=? AND action='quota' AND state IN ('pending','uncertain')",(client_id,)).fetchone()[0]
+        if domains>limit['max_domains'] or local[0]+pending[0]+1>limit['max_accounts'] or local[1]+pending[1]+reserved+quota>limit['total_bytes']:
             raise LabError('limit_exceeded')
         if db.execute('SELECT 1 FROM email_accounts WHERE address=? COLLATE NOCASE',(address,)).fetchone(): raise LabError('already_exists')
+        if db.execute('''SELECT 1 FROM lab_mail_aliases WHERE source=? COLLATE NOCASE
+            UNION SELECT 1 FROM email_aliases WHERE source=? COLLATE NOCASE
+            UNION SELECT 1 FROM lab_mail_operations WHERE address=? COLLATE NOCASE AND action IN ('alias_create','alias_delete') AND state IN ('pending','uncertain')''',(address,address,address)).fetchone():
+            raise LabError('already_exists')
         ident=uuid.uuid4().hex
         try:
-            db.execute('INSERT INTO lab_mail_operations VALUES(?,?,?,?,?,?,?,?)',(ident,client_id,idem_key,address,domain,quota,'pending',now()))
+            db.execute('INSERT INTO lab_mail_operations(id,client_id,idem_key,address,domain,quota,state,created_at) VALUES(?,?,?,?,?,?,?,?)',(ident,client_id,idem_key,address,domain,quota,'pending',now()))
         except sqlite3.IntegrityError as exc:
             raise LabError('already_exists') from exc
         db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,'pending',now()))
@@ -134,6 +206,120 @@ def reconcile(provider, ident):
         op=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
         if not op: raise LabError('not_found')
         if op['state'] in ('confirmed','failed'): return dict(op)
+    if op['action'] == 'password':
+        try:
+            receipt=provider.read_password_receipt(ident)
+        except Exception:
+            return finish(ident,'uncertain')
+        if receipt != op['desired']:
+            return finish(ident,'uncertain')
+        with clients.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            fresh=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
+            if fresh['state'] in ('confirmed','failed'): return dict(fresh)
+            account=db.execute('SELECT 1 FROM email_accounts WHERE address=? COLLATE NOCASE AND client_id=? AND domain=?',(fresh['desired'],fresh['client_id'],fresh['domain'])).fetchone()
+            state='confirmed' if account and authorised(db,fresh['client_id'],fresh['domain']) else 'uncertain'
+            db.execute('UPDATE lab_mail_operations SET state=? WHERE id=?',(state,ident))
+            db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,state,now()))
+            return dict(db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone())
+    if op['action'] == 'domain_create':
+        try:
+            observed=provider.read_domain(op['domain'])
+        except Exception:
+            return finish(ident,'uncertain')
+        if observed != op['domain']:
+            return finish(ident,'uncertain')
+        with clients.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            fresh=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
+            if fresh['state'] in ('confirmed','failed'): return dict(fresh)
+            active=db.execute('SELECT 1 FROM clients WHERE id=? AND active=1',(fresh['client_id'],)).fetchone()
+            state='confirmed' if active else 'uncertain'
+            db.execute('UPDATE lab_mail_operations SET state=? WHERE id=?',(state,ident))
+            db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,state,now()))
+            return dict(db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone())
+    if op['action'] in ('alias_create','alias_delete'):
+        try:
+            observed=provider.read_alias(op['address'])
+        except Exception:
+            return finish(ident,'uncertain')
+        expected = op['desired'] if op['action'] == 'alias_create' else None
+        if observed != expected:
+            return finish(ident,'uncertain')
+        with clients.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            fresh=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
+            if fresh['state'] in ('confirmed','failed'): return dict(fresh)
+            if not authorised(db,fresh['client_id'],fresh['domain']):
+                state='uncertain'
+            elif fresh['action'] == 'alias_create':
+                destination=db.execute('SELECT 1 FROM email_accounts WHERE address=? COLLATE NOCASE AND client_id=? AND domain=?',
+                    (fresh['desired'],fresh['client_id'],fresh['domain'])).fetchone()
+                conflict=db.execute('''SELECT 1 FROM email_accounts WHERE address=? COLLATE NOCASE
+                    UNION SELECT 1 FROM email_aliases WHERE source=? COLLATE NOCASE''',(fresh['address'],fresh['address'])).fetchone()
+                if conflict or not destination:
+                    state='uncertain'
+                else:
+                    try:
+                        db.execute('INSERT INTO lab_mail_aliases(source,destination,client_id,domain) VALUES(?,?,?,?)',
+                            (fresh['address'],fresh['desired'],fresh['client_id'],fresh['domain']))
+                        state='confirmed'
+                    except sqlite3.IntegrityError:
+                        state='uncertain'
+            else:
+                owned=db.execute('SELECT 1 FROM lab_mail_aliases WHERE source=? COLLATE NOCASE AND client_id=? AND domain=? AND destination=? COLLATE NOCASE',
+                    (fresh['address'],fresh['client_id'],fresh['domain'],fresh['desired'])).fetchone()
+                if not owned:
+                    state='uncertain'
+                else:
+                    db.execute('DELETE FROM lab_mail_aliases WHERE source=? COLLATE NOCASE AND client_id=?',
+                        (fresh['address'],fresh['client_id']))
+                    state='confirmed'
+            db.execute('UPDATE lab_mail_operations SET state=? WHERE id=?',(state,ident))
+            db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,state,now()))
+            return dict(db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone())
+    if op['action'] == 'quota':
+        try: observed=provider.read(op['address'].split('|',1)[1])
+        except Exception: return finish(ident,'uncertain')
+        if observed != int(op['desired']): return finish(ident,'uncertain')
+        with clients.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            fresh=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
+            if fresh['state'] in ('confirmed','failed'): return dict(fresh)
+            row=db.execute('SELECT * FROM email_accounts WHERE id=? AND address=? AND client_id=? AND domain=?',(fresh['address'].split('|',1)[0],fresh['address'].split('|',1)[1],fresh['client_id'],fresh['domain'])).fetchone()
+            state='uncertain'
+            if row and authorised(db,fresh['client_id'],fresh['domain']):
+                usage_ok=True
+                if int(fresh['desired']) < row['quota_bytes']:
+                    import email_manager as email
+                    usage=db.execute('SELECT * FROM lab_mail_usage WHERE account_id=?',(row['id'],)).fetchone()
+                    usage_ok=bool(usage and email.source_state(usage['observed_at'])=='available' and usage['used_bytes'] <= int(fresh['desired']))
+                if usage_ok:
+                    db.execute('UPDATE email_accounts SET quota_bytes=? WHERE id=?',(int(fresh['desired']),row['id']))
+                    state='confirmed'
+            db.execute('UPDATE lab_mail_operations SET state=? WHERE id=?',(state,ident))
+            db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,state,now()))
+            return dict(db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone())
+    if op['action'] == 'account_delete':
+        account_id,address=op['desired'].split('|',1)
+        try: observed=provider.read(address)
+        except Exception: return finish(ident,'uncertain')
+        if observed is not None: return finish(ident,'uncertain')
+        with clients.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            fresh=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
+            if fresh['state'] in ('confirmed','failed'): return dict(fresh)
+            row=db.execute('SELECT * FROM email_accounts WHERE id=? AND client_id=? AND address=? AND domain=?',(account_id,fresh['client_id'],address,fresh['domain'])).fetchone()
+            if not row or not authorised(db,fresh['client_id'],fresh['domain']): state='uncertain'
+            elif db.execute('SELECT 1 FROM email_aliases WHERE account_id=?',(account_id,)).fetchone() or db.execute('SELECT 1 FROM lab_mail_aliases WHERE destination=?',(address,)).fetchone() or db.execute('SELECT 1 FROM lab_mail_usage WHERE account_id=? AND used_bytes>0',(account_id,)).fetchone(): state='uncertain'
+            else:
+                db.execute('DELETE FROM lab_mail_usage WHERE account_id=?',(account_id,))
+                db.execute('DELETE FROM email_accounts WHERE id=?',(account_id,));state='confirmed'
+            db.execute('UPDATE lab_mail_operations SET state=? WHERE id=?',(state,ident))
+            db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,state,now()))
+            return dict(db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone())
+    if op['action'] != 'create_account':
+        return finish(ident,'uncertain')
     try:
         observed=provider.read(op['address'])
     except Exception:
@@ -152,3 +338,217 @@ def reconcile(provider, ident):
             db.execute("UPDATE lab_mail_operations SET state='confirmed' WHERE id=?",(ident,))
             db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,'confirmed',now()))
         return dict(db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone())
+
+
+def create_domain(provider, client_id, domain, idem_key):
+    guard(provider)
+    import email_manager as email
+    domain=email.validate_domain(domain)
+    if not isinstance(idem_key,str) or not 1 <= len(idem_key) <= 100: raise LabError('invalid_input')
+    with clients.connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        if not db.execute('SELECT 1 FROM clients WHERE id=? AND active=1',(client_id,)).fetchone(): raise LabError('forbidden')
+        prior=db.execute('SELECT * FROM lab_mail_operations WHERE client_id=? AND idem_key=?',(client_id,idem_key)).fetchone()
+        if prior:
+            if (prior['action'],prior['address'],prior['domain'],prior['quota']) != ('domain_create',domain,domain,0): raise LabError('idempotency_conflict')
+            return dict(prior)
+        try:
+            if provider.read_domain(domain) is not None: raise LabError('already_exists')
+        except LabError:
+            raise
+        except Exception:
+            raise LabError('provider_unavailable')
+        limit=db.execute('SELECT * FROM lab_mail_limits WHERE client_id=?',(client_id,)).fetchone()
+        count=db.execute("SELECT COUNT(*) FROM assignments a JOIN assignment_services s ON s.domain=a.domain AND s.service='email' WHERE a.client_id=?",(client_id,)).fetchone()[0]
+        reserved=db.execute('''SELECT COUNT(*) FROM lab_mail_operations o WHERE o.client_id=? AND o.action='domain_create'
+            AND o.state IN ('pending','uncertain','confirmed') AND NOT EXISTS
+            (SELECT 1 FROM assignments a JOIN assignment_services s ON s.domain=a.domain AND s.service='email'
+             WHERE a.client_id=o.client_id AND a.domain=o.domain)''',(client_id,)).fetchone()[0]
+        if not limit or count+reserved+1>limit['max_domains']: raise LabError('limit_exceeded')
+        if db.execute('SELECT 1 FROM assignments WHERE domain=? UNION SELECT 1 FROM email_domains WHERE domain=?',(domain,domain)).fetchone(): raise LabError('already_exists')
+        ident=uuid.uuid4().hex
+        try:
+            db.execute('INSERT INTO lab_mail_operations(id,client_id,idem_key,address,domain,quota,state,created_at,action,desired) VALUES(?,?,?,?,?,?,?,?,?,?)',(ident,client_id,idem_key,domain,domain,0,'pending',now(),'domain_create',domain))
+        except sqlite3.IntegrityError as exc:
+            raise LabError('already_exists') from exc
+        db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,'pending',now()))
+    try: provider.apply('domain_create',domain)
+    except TimeoutError: return finish(ident,'uncertain')
+    except LabError: return finish(ident,'failed')
+    # Re-read the provider; creation does not assign the domain to a client.
+    return reconcile(provider,ident)
+
+
+def quota_summary(client_id):
+    lab_only()
+    import email_manager as email
+    with clients.connect() as db:
+        limit=db.execute('SELECT total_bytes FROM lab_mail_limits WHERE client_id=?',(client_id,)).fetchone()
+        if not limit: raise LabError('no_limits')
+        accounts=[dict(r) for r in db.execute('''SELECT a.id,a.address,a.quota_bytes,u.used_bytes,u.observed_at AS usage_observed_at
+            FROM email_accounts a LEFT JOIN lab_mail_usage u ON u.account_id=a.id
+            JOIN assignments x ON x.domain=a.domain AND x.client_id=a.client_id
+            JOIN assignment_services s ON s.domain=x.domain AND s.service='email'
+            JOIN email_domains d ON d.domain=x.domain AND d.client_id=x.client_id WHERE a.client_id=?''',(client_id,))]
+        allocated=sum(r['quota_bytes'] for r in accounts)
+        reserved=db.execute("SELECT COALESCE(SUM(quota),0) FROM lab_mail_operations WHERE client_id=? AND action IN ('quota','create_account') AND state IN ('pending','uncertain')",(client_id,)).fetchone()[0]
+        for row in accounts:
+            row['usage_status']='unknown' if row['used_bytes'] is None else email.source_state(row['usage_observed_at'])
+        return {'contracted':limit['total_bytes'],'allocated':allocated,'reserved':reserved,'available':max(0,limit['total_bytes']-allocated-reserved),'accounts':accounts}
+
+
+def change_account(provider, client_id, address, idem_key, action, value):
+    guard(provider)
+    if action not in ('quota','password','edit'): raise LabError('unsupported_operation')
+    if action == 'edit': raise LabError('unsupported_operation')
+    if action == 'quota':
+        import email_manager as email
+        if type(value) is not int or value <= 0 or not isinstance(idem_key,str) or not 1 <= len(idem_key) <= 100: raise LabError('invalid_input')
+        with clients.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row=db.execute('SELECT * FROM email_accounts WHERE address=? COLLATE NOCASE AND client_id=?',(address,client_id)).fetchone()
+            if not row or not authorised(db,client_id,row['domain']): raise LabError('forbidden')
+            prior=db.execute('SELECT * FROM lab_mail_operations WHERE client_id=? AND idem_key=?',(client_id,idem_key)).fetchone()
+            if prior:
+                if (prior['action'],prior['address'],prior['desired']) != ('quota',row['id']+'|'+address,str(value)): raise LabError('idempotency_conflict')
+                return dict(prior)
+            if db.execute("SELECT 1 FROM lab_mail_operations WHERE client_id=? AND action='quota' AND address=? AND state IN ('pending','uncertain')",(client_id,row['id']+'|'+address)).fetchone(): raise LabError('operation_pending')
+            if value < row['quota_bytes']:
+                usage=db.execute('SELECT * FROM lab_mail_usage WHERE account_id=?',(row['id'],)).fetchone()
+                if not usage or email.source_state(usage['observed_at'])!='available': raise LabError('usage_unknown_or_stale')
+                if value < usage['used_bytes']: raise LabError('below_usage')
+            limit=db.execute('SELECT total_bytes FROM lab_mail_limits WHERE client_id=?',(client_id,)).fetchone()
+            allocated=db.execute('SELECT COALESCE(SUM(quota_bytes),0) FROM email_accounts WHERE client_id=?',(client_id,)).fetchone()[0]
+            reserved=db.execute("SELECT COALESCE(SUM(quota),0) FROM lab_mail_operations WHERE client_id=? AND action IN ('quota','create_account') AND state IN ('pending','uncertain')",(client_id,)).fetchone()[0]
+            delta=max(0,value-row['quota_bytes'])
+            if not limit or allocated+reserved+delta>limit['total_bytes']: raise LabError('limit_exceeded')
+            ident=uuid.uuid4().hex
+            db.execute("INSERT INTO lab_mail_operations(id,client_id,idem_key,address,domain,quota,state,created_at,action,desired) VALUES(?,?,?,?,?,?,'pending',?,'quota',?)",(ident,client_id,idem_key,row['id']+'|'+address,row['domain'],delta,now(),str(value)))
+            db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,'pending',now()))
+        try: provider.apply('quota',address,value)
+        except LabError: return finish(ident,'failed')
+        except Exception: return finish(ident,'uncertain')
+        return reconcile(provider,ident)
+    if action == 'password':
+        if not isinstance(value,str) or not value or not isinstance(idem_key,str) or not 1 <= len(idem_key) <= 100 or value in idem_key:
+            raise LabError('invalid_input')
+        with clients.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row=db.execute('SELECT * FROM email_accounts WHERE address=? COLLATE NOCASE AND client_id=?',(address,client_id)).fetchone()
+            if not row or not authorised(db,client_id,row['domain']): raise LabError('forbidden')
+            prior=db.execute('SELECT * FROM lab_mail_operations WHERE client_id=? AND idem_key=?',(client_id,idem_key)).fetchone()
+            if prior:
+                if prior['action'] != 'password' or prior['desired'] != address: raise LabError('idempotency_conflict')
+                # No password-derived value is stored, so a repeated password cannot
+                # be compared safely. Refuse replay and expose status separately.
+                raise LabError('idempotency_key_used')
+            ident=uuid.uuid4().hex
+            db.execute('''INSERT INTO lab_mail_operations(id,client_id,idem_key,address,domain,quota,state,created_at,action,desired)
+                VALUES(?,?,?,?,?,0,'pending',?,'password',?)''',(ident,client_id,idem_key,'password-operation-'+ident,row['domain'],now(),address))
+            db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,'pending',now()))
+        try:
+            provider.apply('password',address,value,operation_id=ident)
+        except LabError:
+            return finish(ident,'failed')
+        except Exception:
+            return finish(ident,'uncertain')
+        return reconcile(provider,ident)
+    with clients.connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        row=db.execute('''SELECT a.* FROM email_accounts a JOIN assignments x ON x.domain=a.domain AND x.client_id=a.client_id
+          JOIN assignment_services s ON s.domain=x.domain AND s.service='email' WHERE a.address=? COLLATE NOCASE AND a.client_id=?''',(address,client_id)).fetchone()
+        if not row: raise LabError('forbidden')
+        if action=='quota':
+            if type(value) is not int or value<row['used_bytes']: raise LabError('invalid_quota')
+            limit=db.execute('SELECT total_bytes FROM lab_mail_limits WHERE client_id=?',(client_id,)).fetchone()
+            others=db.execute('SELECT COALESCE(SUM(quota_bytes),0) FROM email_accounts WHERE client_id=? AND address<>?',(client_id,address)).fetchone()[0]
+            if not limit or others+value>limit['total_bytes']: raise LabError('limit_exceeded')
+        digest=str(value)
+        prior=db.execute('SELECT * FROM lab_mail_operations WHERE client_id=? AND idem_key=?',(client_id,idem_key)).fetchone()
+        if prior:
+            if (prior['address'],prior['quota'],prior['domain'])!=(address,0 if action=='password' else int(value) if action=='quota' else 0,digest): raise LabError('idempotency_conflict')
+            return dict(prior)
+        ident=uuid.uuid4().hex
+        db.execute('INSERT INTO lab_mail_operations VALUES(?,?,?,?,?,?,?,?)',(ident,client_id,idem_key,address,digest,0 if action=='password' else int(value) if action=='quota' else 0,'pending',now()))
+        db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,'pending',now()))
+    try: provider.apply(action,address,value)
+    except TimeoutError: return finish(ident,'uncertain')
+    except LabError: return finish(ident,'failed')
+    with clients.connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        if not authorised(db,client_id,row['domain']): return finish(ident,'uncertain')
+        if action=='quota': db.execute('UPDATE email_accounts SET quota_bytes=?,observed_at=? WHERE id=?',(value,now(),row['id']))
+        return finish(ident,'confirmed')
+
+
+def manage_alias(provider, client_id, source, destination, idem_key, delete=False):
+    guard(provider)
+    import email_manager as email
+    if not isinstance(idem_key,str) or not 1 <= len(idem_key) <= 100: raise LabError('invalid_input')
+    source=source.casefold() if isinstance(source,str) else source
+    destination=destination.casefold() if isinstance(destination,str) else destination
+    if not isinstance(source,str) or not isinstance(destination,str) or not email.EMAIL.fullmatch(source) or not email.EMAIL.fullmatch(destination): raise LabError('invalid_input')
+    domain=source.rsplit('@',1)[1]
+    action='alias_delete' if delete else 'alias_create'
+    desired=destination
+    with clients.connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        if not authorised(db,client_id,domain): raise LabError('forbidden')
+        prior=db.execute('SELECT * FROM lab_mail_operations WHERE client_id=? AND idem_key=?',(client_id,idem_key)).fetchone()
+        if prior:
+            if (prior['action'],prior['address'],prior['domain'],prior['desired']) != (action,source,domain,desired):
+                raise LabError('idempotency_conflict')
+            return dict(prior)
+        if delete:
+            if not db.execute('SELECT 1 FROM lab_mail_aliases WHERE source=? COLLATE NOCASE AND client_id=? AND domain=? AND destination=? COLLATE NOCASE',
+                (source,client_id,domain,destination)).fetchone(): raise LabError('forbidden')
+        else:
+            destination_row=db.execute('SELECT * FROM email_accounts WHERE address=? COLLATE NOCASE AND client_id=?',(destination,client_id)).fetchone()
+            if not destination_row or destination_row['domain'] != domain: raise LabError('forbidden')
+            conflict=db.execute('''SELECT 1 FROM email_accounts WHERE address=? COLLATE NOCASE
+                UNION SELECT 1 FROM email_aliases WHERE source=? COLLATE NOCASE
+                UNION SELECT 1 FROM lab_mail_aliases WHERE source=? COLLATE NOCASE
+                UNION SELECT 1 FROM lab_mail_operations WHERE address=? COLLATE NOCASE AND action='create_account' AND state IN ('pending','uncertain')''',(source,source,source,source)).fetchone()
+            if conflict: raise LabError('already_exists')
+        ident=uuid.uuid4().hex
+        try:
+            db.execute('''INSERT INTO lab_mail_operations(id,client_id,idem_key,address,domain,quota,state,created_at,action,desired)
+                VALUES(?,?,?,?,?,0,'pending',?,?,?)''',(ident,client_id,idem_key,source,domain,now(),action,desired))
+        except sqlite3.IntegrityError as exc:
+            raise LabError('already_exists') from exc
+        db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,'pending',now()))
+    try:
+        provider.apply('alias_delete' if delete else 'alias',source,destination)
+    except TimeoutError:
+        return finish(ident,'uncertain')
+    except LabError:
+        return finish(ident,'failed')
+    return reconcile(provider,ident)
+
+
+def delete_account(provider, client_id, address, idem_key, confirm=False):
+    guard(provider)
+    if confirm is not True: raise LabError('confirmation_required')
+    if not isinstance(idem_key,str) or not 1 <= len(idem_key) <= 100: raise LabError('invalid_input')
+    with clients.connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        prior=db.execute('SELECT * FROM lab_mail_operations WHERE client_id=? AND idem_key=?',(client_id,idem_key)).fetchone()
+        if prior:
+            if prior['action']!='account_delete' or prior['desired'].split('|',1)[-1]!=address: raise LabError('idempotency_conflict')
+            return dict(prior)
+        row=db.execute('SELECT * FROM email_accounts WHERE address=? AND client_id=?',(address,client_id)).fetchone()
+        if not row or not authorised(db,client_id,row['domain']): raise LabError('forbidden')
+        if row['used_bytes']>0: raise LabError('resource_not_empty')
+        if db.execute('SELECT 1 FROM lab_mail_usage WHERE account_id=? AND used_bytes>0',(row['id'],)).fetchone(): raise LabError('resource_not_empty')
+        if db.execute('SELECT 1 FROM email_aliases WHERE account_id=?',(row['id'],)).fetchone(): raise LabError('resource_has_aliases')
+        if db.execute('SELECT 1 FROM lab_mail_aliases WHERE destination=?',(address,)).fetchone(): raise LabError('resource_has_aliases')
+        if db.execute("SELECT 1 FROM lab_mail_operations WHERE action='account_delete' AND desired=? AND state IN ('pending','uncertain')",(row['id']+'|'+address,)).fetchone(): raise LabError('operation_pending')
+        if provider.read(address) != row['quota_bytes']: raise LabError('identity_unconfirmed')
+        ident=uuid.uuid4().hex
+        db.execute("INSERT INTO lab_mail_operations(id,client_id,idem_key,address,domain,quota,state,created_at,action,desired) VALUES(?,?,?,?,?,0,'pending',?,'account_delete',?)",(ident,client_id,idem_key,'delete-operation-'+ident,row['domain'],now(),row['id']+'|'+address))
+        db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,'pending',now()))
+    try: provider.apply('account_delete',address)
+    except TimeoutError: return finish(ident,'uncertain')
+    except LabError: return finish(ident,'failed')
+    except Exception: return finish(ident,'uncertain')
+    return reconcile(provider,ident)
