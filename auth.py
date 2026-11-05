@@ -102,6 +102,20 @@ def navigation_context():
     return {'client_module_links': [], 'client_module_paths': set(),
             'ticket_module_access': False, 'ticket_unread_count': 0}
 
+@app.context_processor
+def dashboard_catalog_context():
+    from tool_catalog import visible_tools
+    if session.get('admin_sub'):
+        return {'dashboard_tools': visible_tools(True), 'dashboard_can_create_ticket': True}
+    if session.get('user_id') or session.get('client_id'):
+        context = clients.current_account_context(required=False)
+        links = clients.client_module_links(context['client']['id']) if context else []
+        if support.context_permission(context, 'view'):
+            links.append(('Tickets', '/dashboard/tickets'))
+        return {'dashboard_tools': visible_tools(False, {path for _, path in links}),
+                'dashboard_can_create_ticket': support.context_permission(context, 'manage')}
+    return {'dashboard_tools': [], 'dashboard_can_create_ticket': False}
+
 @app.before_request
 def verify_proxy():
     expected = (ROOT / 'proxy.key').read_text().strip()

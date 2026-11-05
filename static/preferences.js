@@ -17,7 +17,7 @@
     'Espaço usado observado:':'Observed used space:','Quota pretendida no painel:':'Desired panel quota:','Limite de inodes pretendido no painel:':'Desired panel inode limit:','Sem valor no painel':'No panel value','Operações SQL desativadas.':'SQL operations disabled.',
     'Sem perfil pretendido':'No desired profile','Não há alojamentos no inventário.':'There are no hosting accounts in the inventory.','Limites e extensões observados: desconhecidos.':'Observed limits and extensions: unknown.','Valores iniciais sugeridos; ainda não existe perfil guardado.':'Suggested initial values; no profile has been saved yet.','Versão':'Version','Estado:':'Status:','Limite de inodes':'Inode limit','Subdomínio':'Subdomain','Aliases (separados por vírgula)':'Aliases (comma-separated)','Redirecionamento HTTPS':'HTTPS redirect','Forçar HTTPS (pedido de painel)':'Force HTTPS (panel request)','Apenas observar':'Observe only',
     'Perfil pretendido no painel':'Desired panel profile','Este perfil não foi confirmado no servidor.':'This profile has not been confirmed on the server.','Não existe perfil pretendido visível.':'No desired profile is visible.','Perfil pretendido pendente':'Desired profile pending','Versão observada:':'Observed version:','Versão pretendida:':'Desired version:','Desconhecido':'Unknown','PHP-FPM:':'PHP-FPM:',
-    'PHP Manager':'PHP Manager','Recursos':'Resources','Domínios':'Domains','← PHP Manager':'← PHP Manager','← Área de cliente':'← Client area','← Visão geral':'← Overview',
+    'Explorar ferramentas →':'Explore tools →','PHP Manager':'PHP Manager','Recursos':'Resources','Domínios':'Domains','← PHP Manager':'← PHP Manager','← Área de cliente':'← Client area','← Visão geral':'← Overview',
     'Perfis PHP-FPM configurados no painel. A aplicação ao servidor ainda não está integrada.':'PHP-FPM profiles configured in the panel. Applying them to the server is not integrated yet.','Perfil de painel pendente de integração com o servidor. Última recolha:':'Panel profile pending server integration. Last collected:','Estado observado':'Observed status','Versão no inventário:':'Inventory version:','Perfil PHP-FPM no painel':'Panel PHP-FPM profile','Limite de memória (MiB)':'Memory limit (MiB)','Tempo máximo (s)':'Maximum time (s)','Upload máximo (MiB)':'Maximum upload (MiB)','Extensões':'Extensions','Guardar perfil de painel':'Save panel profile','Consulta os perfis PHP dos teus alojamentos. A gestão permanece com a equipa 47Flare.':'View PHP profiles for your hosting. Management remains with the 47Flare team.','Perfil informado pelo painel. Não é uma confirmação de aplicação no servidor.':'Profile reported by the panel. It does not confirm server application.','Versão configurada:':'Configured version:','Estado observado:':'Observed status:','Limites':'Limits','Memória:':'Memory:','Tempo máximo:':'Maximum time:','Upload máximo:':'Maximum upload:',
     'Utilização lida do inventário e limites registados no painel. Os limites não são aplicados ao servidor.':'Usage read from inventory and limits recorded in the panel. Limits are not applied to the server.','Espaço usado:':'Used space:','Quota:':'Quota:','Não configurada':'Not configured','Limite de inodes:':'Inode limit:','Quota de disco (GiB)':'Disk quota (GiB)','Guardar limites de painel':'Save panel limits','Configurações de painel pendentes de integração; não alteram DNS, Nginx nem certificados.':'Panel settings pending integration; they do not change DNS, Nginx or certificates.','Configurações informativas dos teus alojamentos; alterações são geridas pela equipa 47Flare.':'Informational settings for your hosting; changes are managed by the 47Flare team.','Aliases observados:':'Observed aliases:','Redirecionamento pedido:':'Requested redirect:','Subdomínio pedido:':'Requested subdomain:','Aliases pedidos:':'Requested aliases:','Guardar configuração de painel':'Save panel configuration','Observar certificado':'Observe certificate','Pedir forçar HTTPS':'Request HTTPS enforcement',
     'Inventário de laboratório; dados sintéticos.':'Laboratory inventory; synthetic data.','Operações desativadas até existir confirmação e reconciliação do fornecedor.':'Operations are disabled until provider confirmation and reconciliation are available.','Os estados existentes não foram confirmados pelo fornecedor.':'Existing states have not been confirmed by the provider.','Estado observado: desconhecido':'Observed state: unknown','Estado observado: desconhecido →':'Observed state: unknown →','Última confirmação: não disponível':'Last confirmation: unavailable','Auditoria administrativa':'Administrative audit','Sem operações registadas.':'No operations recorded.','Não há contas neste domínio.':'There are no accounts in this domain.',
@@ -171,4 +171,26 @@
   media.addEventListener('change',function(){ if(!savedTheme) theme(); });
   theme();
   language();
+})();
+
+(function () {
+  const input = document.getElementById('mc-search');
+  if (!input) return;
+  const categories = document.querySelectorAll('.mc-category');
+  const empty = document.getElementById('mc-empty');
+  function normalize(value) { return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim(); }
+  input.addEventListener('input', function () {
+    const term = normalize(input.value);
+    let count = 0;
+    categories.forEach(function (group) {
+      let visible = 0;
+      group.querySelectorAll('.mc-card').forEach(function (card) {
+        const match = normalize(card.dataset.search).includes(term);
+        card.hidden = !match;
+        if (match) { visible++; count++; }
+      });
+      group.hidden = !visible;
+    });
+    empty.hidden = !!count;
+  });
 })();
