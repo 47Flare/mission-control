@@ -15,11 +15,16 @@ class ClientPermissionTests(unittest.TestCase):
             permissions = f.clients.client_permissions(f.CA)
         self.assertTrue(permissions['hosting']['view'])
         self.assertFalse(permissions['hosting']['manage'])
-        before = permissions
+        f.set_client_permission(f.CA, 'php', can_manage=True)
+        with f.app.app_context(), f.clients.connect() as db:
+            baseline = tuple(db.execute('SELECT (SELECT COUNT(*) FROM clients), (SELECT COUNT(*) FROM assignments), (SELECT COUNT(*) FROM hosting_assignments)').fetchone())
+            db.execute('DELETE FROM client_permission_migrations WHERE version=?', ('individual-client-permissions-v1',))
         with f.app.app_context():
             f.clients.migrate_client_permissions()
+        with f.app.app_context(), f.clients.connect() as db:
+            self.assertEqual(baseline, tuple(db.execute('SELECT (SELECT COUNT(*) FROM clients), (SELECT COUNT(*) FROM assignments), (SELECT COUNT(*) FROM hosting_assignments)').fetchone()))
         with f.app.app_context():
-            self.assertEqual(before, f.clients.client_permissions(f.CA))
+            self.assertTrue(f.clients.client_has_permission(f.CA, 'php', 'manage'))
 
     def test_new_client_defaults_to_no_module_permissions(self):
         response = self.admin.post('/dashboard/clients', headers=f.H, data={
