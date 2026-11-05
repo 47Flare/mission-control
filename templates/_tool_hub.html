@@ -13,12 +13,12 @@
     {% if not dashboard_tools %}<span class="mc-muted"><span class="pt">Não existem ferramentas disponíveis nesta conta.</span><span class="en">No tools are available for this account.</span></span>{% endif %}
   </div>
   <div class="mc-head"><div><div class="mc-kicker"><span class="pt">Explorar</span><span class="en">Explore</span></div><h2 class="mc-title" id="mc-tools"><span class="pt">Central de ferramentas</span><span class="en">Tool centre</span></h2><div class="mc-muted"><span class="pt">As ferramentas disponíveis para a conta selecionada.</span><span class="en">Tools available to the selected account.</span></div></div>
-  <div class="mc-search"><label for="mc-search"><span class="pt">Pesquisar ferramentas</span><span class="en">Search tools</span></label><input id="mc-search" type="search" autocomplete="off" aria-controls="mc-results"></div></div>
+  </div>
   <div id="mc-results">
   {% for category, tools in dashboard_tools|groupby('category') %}
   <section class="mc-category"><h3><span class="pt">{{ category[0] }}</span><span class="en">{{ category[1] }}</span></h3><div class="mc-grid">
     {% for tool in tools %}<a class="mc-card" href="{{ tool.path }}" data-search="{{ (tool.name + tool.description + tool.category)|join(' ')|lower }}"><div class="mc-card-top"><span class="mc-icon" aria-hidden="true">{{ tool.icon }}</span><span class="mc-state">{% if tool.state == 'operational' %}<span class="pt">Disponível</span><span class="en">Available</span>{% elif tool.state == 'inventory' %}<span class="pt">Inventário</span><span class="en">Inventory</span>{% else %}<span class="pt">Integração parcial</span><span class="en">Partially integrated</span>{% endif %}</span></div><span class="mc-name"><span class="pt">{{ tool.name[0] }}</span><span class="en">{{ tool.name[1] }}</span></span><span class="mc-description"><span class="pt">{{ tool.description[0] }}</span><span class="en">{{ tool.description[1] }}</span></span><span class="mc-arrow"><span class="pt">Abrir</span><span class="en">Open</span> →</span></a>{% endfor %}
   </div></section>{% endfor %}
-  <p class="mc-empty" id="mc-empty" {% if dashboard_tools %}hidden{% endif %} role="status"><span class="pt">Não foram encontradas ferramentas.</span><span class="en">No tools found.</span></p></div>
+  </div>
   <p class="mc-muted"><span class="pt">Gestão de ficheiros e backups a pedido indisponíveis.</span><span class="en">File management and on-demand backups are unavailable.</span></p>
 </section>

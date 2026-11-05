@@ -10,7 +10,7 @@ O cliente recebe de `clients.client_dashboard` apenas domínios e serviços vis�
 
 ## Ferramentas e acesso
 
-`tool_catalog.py` define metadados, categorias, destinos e estados de capacidade; `templates/_tool_hub.html` apresenta ações e pesquisa, com comportamento em `static/preferences.js`. Categorias incluem alojamento, domínios e monitorização, dados e comunicação, suporte, infraestrutura e administração. Os estados distinguem operação disponível, inventário e integração parcial. Ficheiros e backups a pedido não estão disponíveis.
+`tool_catalog.py` define metadados, categorias, destinos e estados de capacidade; `templates/_tool_hub.html` apresenta as ferramentas e ações; `templates/_nav.html` apresenta a pesquisa flutuante em todas as páginas que usam o dock, com comportamento em `static/preferences.js`. A pesquisa procura nome, descrição e categoria; Ctrl+K abre, setas selecionam, Enter abre o destino e Escape fecha. Os resultados usam exclusivamente `dashboard_tools`, filtrados pela conta e permissões efetivas no backend; alterações de acesso são reavaliadas em cada carregamento. Categorias incluem alojamento, domínios e monitorização, dados e comunicação, suporte, infraestrutura e administração. Os estados distinguem operação disponível, inventário e integração parcial. Ficheiros e backups a pedido não estão disponíveis.
 
 `auth.navigation_context` e `dashboard_catalog_context` reutilizam `clients.client_module_links`, permissões de tickets e o contexto selecionado. Permissões individuais, recursos associados, delegações e revogações continuam verificados no backend; o catálogo não concede acesso. A ação de criação de ticket exige permissão de gestão. Não existem novas APIs.
 
