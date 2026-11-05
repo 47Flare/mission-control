@@ -88,6 +88,13 @@ def initialise():
           created_at TEXT NOT NULL, last_seen_at TEXT,
           UNIQUE(provider,subject)
         );
+        CREATE TABLE IF NOT EXISTS user_email_invites (
+          user_id TEXT NOT NULL REFERENCES users(id),
+          email TEXT NOT NULL COLLATE NOCASE UNIQUE,
+          created_at TEXT NOT NULL, created_by TEXT NOT NULL,
+          claimed_at TEXT,
+          PRIMARY KEY(user_id,email)
+        );
         CREATE TABLE IF NOT EXISTS user_client_memberships (
           user_id TEXT NOT NULL REFERENCES users(id),
           client_id TEXT NOT NULL REFERENCES clients(id),
@@ -129,6 +136,8 @@ def initialise():
         );
         CREATE INDEX IF NOT EXISTS idx_user_memberships_client
           ON user_client_memberships(client_id,active,user_id);
+        CREATE INDEX IF NOT EXISTS idx_user_email_invites_user
+          ON user_email_invites(user_id,claimed_at);
         CREATE INDEX IF NOT EXISTS idx_delegations_recipient
           ON client_delegations(delegate_client_id,owner_client_id,module);
         ''')
@@ -420,6 +429,33 @@ def bind_google(user):
             if not db.execute('SELECT 1 FROM users WHERE id=? AND active=1',(identity['user_id'],)).fetchone():
                 return None
             return {'user_id':identity['user_id'],'identity_id':identity['id']}
+        invite=db.execute('''SELECT e.user_id,u.active FROM user_email_invites e
+            JOIN users u ON u.id=e.user_id WHERE e.email=? AND e.claimed_at IS NULL''',(email,)).fetchone()
+        if invite:
+            if not invite['active']:
+                return None
+            primary=db.execute('SELECT id,google_sub FROM clients WHERE email=? AND active=1',(email,)).fetchone()
+            if primary and primary['google_sub'] and not secrets.compare_digest(primary['google_sub'],sub):
+                return None
+            now=datetime.now(timezone.utc).isoformat()
+            identity_id=uuid.uuid4().hex
+            try:
+                db.execute("INSERT INTO user_identities(id,user_id,provider,subject,email,created_at,last_seen_at) VALUES(?,?,'google',?,?,?,?)",
+                           (identity_id,invite['user_id'],sub,email,now,now))
+            except sqlite3.IntegrityError:
+                return None
+            db.execute('UPDATE user_email_invites SET claimed_at=? WHERE user_id=? AND email=? AND claimed_at IS NULL',
+                       (now,invite['user_id'],email))
+            primary_id=primary['id'] if primary else None
+            if primary and not primary['google_sub']:
+                db.execute('UPDATE clients SET google_sub=? WHERE id=?',(sub,primary['id']))
+                db.execute('''INSERT OR IGNORE INTO user_client_module_permissions
+                    (user_id,client_id,module,can_view,can_manage,updated_at,updated_by)
+                    SELECT ?,client_id,module,can_view,can_manage,updated_at,'legacy-migration'
+                    FROM client_module_permissions WHERE client_id=?''',(invite['user_id'],primary['id']))
+            db.execute('''INSERT INTO user_access_audit(created_at,actor,action,user_id,client_id)
+                VALUES(?,'google-login','identity_claimed',?,?)''',(now,invite['user_id'],primary_id))
+            return {'user_id':invite['user_id'],'identity_id':identity_id}
         client=db.execute('SELECT * FROM clients WHERE email=? AND active=1',(email,)).fetchone()
         if not client or (client['google_sub'] and not secrets.compare_digest(client['google_sub'],sub)):
             return None
@@ -517,8 +553,10 @@ def edit_client_page(client_id):
         rows=db.execute('SELECT domain,scope FROM assignments WHERE client_id=? ORDER BY domain',(client_id,)).fetchall()
         services=db.execute('SELECT s.domain,s.service FROM assignment_services s JOIN assignments a ON a.domain=s.domain WHERE a.client_id=?',(client_id,)).fetchall()
         occupied={r['domain'] for r in db.execute('SELECT domain FROM assignments WHERE client_id<>?',(client_id,))}
-        member_rows=db.execute('''SELECT m.user_id,m.active,GROUP_CONCAT(DISTINCT i.email) AS emails
+        member_rows=db.execute('''SELECT m.user_id,m.active,GROUP_CONCAT(DISTINCT COALESCE(i.email,e.email)) AS emails,
+            COUNT(DISTINCT i.id) AS identity_count
             FROM user_client_memberships m LEFT JOIN user_identities i ON i.user_id=m.user_id
+            LEFT JOIN user_email_invites e ON e.user_id=m.user_id AND e.claimed_at IS NULL
             WHERE m.client_id=? GROUP BY m.user_id,m.active ORDER BY emails COLLATE NOCASE''',(client_id,)).fetchall()
         member_permissions={}
         for member in member_rows:
@@ -526,10 +564,12 @@ def edit_client_page(client_id):
         for grant in db.execute('SELECT user_id,module,can_view,can_manage FROM user_client_module_permissions WHERE client_id=?',(client_id,)):
             if grant['user_id'] in member_permissions:
                 member_permissions[grant['user_id']][grant['module']]={'view':bool(grant['can_view'] or grant['can_manage']),'manage':bool(grant['can_manage'])}
-        available_users=db.execute('''SELECT u.id,GROUP_CONCAT(DISTINCT i.email) AS emails
-            FROM users u JOIN user_identities i ON i.user_id=u.id
+        available_users=db.execute('''SELECT u.id,GROUP_CONCAT(DISTINCT COALESCE(i.email,e.email)) AS emails
+            FROM users u LEFT JOIN user_identities i ON i.user_id=u.id
+            LEFT JOIN user_email_invites e ON e.user_id=u.id AND e.claimed_at IS NULL
             LEFT JOIN user_client_memberships m ON m.user_id=u.id AND m.client_id=? AND m.active=1
-            WHERE u.active=1 AND m.user_id IS NULL GROUP BY u.id ORDER BY emails COLLATE NOCASE''',(client_id,)).fetchall()
+            WHERE u.active=1 AND m.user_id IS NULL AND (i.email IS NOT NULL OR e.email IS NOT NULL)
+            GROUP BY u.id ORDER BY emails COLLATE NOCASE''',(client_id,)).fetchall()
         delegation_rows=db.execute('''SELECT d.delegate_client_id,c.name,d.module,d.can_view,d.can_manage
             FROM client_delegations d JOIN clients c ON c.id=d.delegate_client_id
             WHERE d.owner_client_id=? ORDER BY c.name COLLATE NOCASE''',(client_id,)).fetchall()
@@ -555,19 +595,44 @@ def update_client_permissions(client_id):
 @bp.post('/dashboard/clients/<client_id>/memberships')
 def add_client_membership(client_id):
     admin_required(); csrf_required()
-    user_id=request.form.get('user_id','')
-    if not re.fullmatch(r'[0-9a-f]{32}',user_id): abort(400)
+    user_id=request.form.get('user_id','').strip()
+    email=request.form.get('email','').strip().lower()
+    if user_id and not re.fullmatch(r'[0-9a-f]{32}',user_id): abort(400)
+    if not user_id and (not email or len(email)>254 or not EMAIL_RE.fullmatch(email)): abort(400)
+    if user_id and email: abort(400)
     now=datetime.now(timezone.utc).isoformat()
     with connect() as db:
         db.execute('BEGIN IMMEDIATE')
         if not db.execute('SELECT 1 FROM clients WHERE id=?',(client_id,)).fetchone(): abort(404)
+        invite_created=False
+        if not user_id:
+            registered=db.execute('''SELECT DISTINCT u.id FROM users u JOIN user_identities i ON i.user_id=u.id
+                WHERE u.active=1 AND lower(i.email)=? ORDER BY u.id''',(email,)).fetchall()
+            invite=db.execute('''SELECT DISTINCT u.id FROM users u JOIN user_email_invites e ON e.user_id=u.id
+                WHERE u.active=1 AND e.email=? ORDER BY u.id''',(email,)).fetchall()
+            if len(registered)>1 or len(invite)>1 or (registered and invite and registered[0]['id']!=invite[0]['id']):
+                abort(409)
+            existing=registered[0] if registered else (invite[0] if invite else None)
+            if existing:
+                user_id=existing['id']
+            else:
+                user_id=uuid.uuid4().hex
+                db.execute('INSERT INTO users(id,active,created_at) VALUES(?,1,?)',(user_id,now))
+                db.execute('INSERT INTO user_email_invites(user_id,email,created_at,created_by) VALUES(?,?,?,\'superadmin\')',
+                           (user_id,email,now))
+                invite_created=True
         if not db.execute('SELECT 1 FROM users WHERE id=? AND active=1',(user_id,)).fetchone(): abort(404)
         old=db.execute('SELECT active FROM user_client_memberships WHERE user_id=? AND client_id=?',(user_id,client_id)).fetchone()
+        if old and old['active'] and not invite_created:
+            return redirect('/dashboard/clients/'+client_id+'#users',code=303)
         db.execute('''INSERT INTO user_client_memberships(user_id,client_id,active,created_at,created_by,revoked_at)
             VALUES(?,?,1,?,'superadmin',NULL) ON CONFLICT(user_id,client_id) DO UPDATE SET active=1,revoked_at=NULL''',
             (user_id,client_id,now))
         db.execute('''INSERT INTO user_access_audit(created_at,actor,action,user_id,client_id)
             VALUES(?,'superadmin',?,?,?)''',(now,'membership_restored' if old and not old['active'] else 'membership_added',user_id,client_id))
+        if invite_created:
+            db.execute('''INSERT INTO user_access_audit(created_at,actor,action,user_id,client_id)
+                VALUES(?,'superadmin','invitation_created',?,?)''',(now,user_id,client_id))
     return redirect('/dashboard/clients/'+client_id+'#users',code=303)
 
 @bp.post('/dashboard/clients/<client_id>/memberships/<user_id>/revoke')

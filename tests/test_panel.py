@@ -51,6 +51,7 @@ def prepare():
         db.execute('DELETE FROM client_delegations')
         db.execute('DELETE FROM user_client_module_permissions')
         db.execute('DELETE FROM user_client_memberships')
+        db.execute('DELETE FROM user_email_invites')
         db.execute('DELETE FROM user_identities')
         db.execute('DELETE FROM users')
         db.execute('DELETE FROM user_access_migrations')

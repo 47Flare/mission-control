@@ -30,11 +30,12 @@ def index():
       SELECT a.id AS event_id,a.created_at,a.actor,a.action,'permission' AS kind,a.client_id AS object_id,
              '' AS previous_name,COALESCE(c.name,'') AS new_name,
              CASE WHEN a.action='delegation_changed' THEN 'Delegação para ' || COALESCE(related.name,'') || ' · ' || COALESCE(a.module,'') || ': ' || COALESCE(a.old_view,0) || '/' || COALESCE(a.old_manage,0) || ' → ' || COALESCE(a.new_view,0) || '/' || COALESCE(a.new_manage,0)
-                  WHEN a.action='permission_changed' THEN COALESCE(identity.email,'') || ' · ' || COALESCE(a.module,'') || ': ' || COALESCE(a.old_view,0) || '/' || COALESCE(a.old_manage,0) || ' → ' || COALESCE(a.new_view,0) || '/' || COALESCE(a.new_manage,0)
-                  ELSE COALESCE(identity.email,'') END AS detail
+                  WHEN a.action='permission_changed' THEN COALESCE(identity.email,invite.email,'') || ' · ' || COALESCE(a.module,'') || ': ' || COALESCE(a.old_view,0) || '/' || COALESCE(a.old_manage,0) || ' → ' || COALESCE(a.new_view,0) || '/' || COALESCE(a.new_manage,0)
+                  ELSE COALESCE(identity.email,invite.email,'') END AS detail
       FROM user_access_audit a LEFT JOIN clients c ON c.id=a.client_id
       LEFT JOIN clients related ON related.id=a.related_client_id
       LEFT JOIN user_identities identity ON identity.user_id=a.user_id
+      LEFT JOIN user_email_invites invite ON invite.user_id=a.user_id
     )'''
     where='' if kind=='all' else ' WHERE kind=?'
     args=() if kind=='all' else (kind,)
