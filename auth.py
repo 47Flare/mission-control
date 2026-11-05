@@ -99,6 +99,12 @@ def security_headers(response):
 
 @app.get('/dashboard/')
 def dashboard():
+    # Keep one stable entry point while the client workspace is unified gradually.
+    # Revalidate the client session against current account state before
+    # routing; never let a stale cookie reach the client portal.
+    if session.get('client_id') and not session.get('admin_sub'):
+        clients.current_client()
+        return redirect('/dashboard/client/', code=303)
     if not session.get('admin_sub'):
         return redirect('/dashboard/login')
     checks=[]
