@@ -7,6 +7,7 @@
       <div class="pref-label">Idioma / Language</div>
       <div class="pref-row"><button type="button" data-lang-choice="pt">PT</button><button type="button" data-lang-choice="en">EN</button></div>
       {% if session.get('admin_sub') %}
+      <a href="/dashboard/settings">Settings</a>
       <a href="/dashboard/">Visão geral</a><a href="/dashboard/clients">Clientes</a><a href="/dashboard/hosting">Alojamentos</a><a href="/dashboard/php">PHP Manager</a><a href="/dashboard/resources">Recursos</a><a href="/dashboard/domain-config">Domínios</a><a href="/dashboard/servers">Servidores</a><a href="/dashboard/databases">Bases de dados</a><a href="/dashboard/email">Email</a><a href="/dashboard/domains">Domínios e monitorização</a><a href="/dashboard/activity">Atividade registada</a>
       {% else %}
       <a href="/dashboard/client/">Visão geral</a><a href="/dashboard/client/hosting">Alojamentos</a><a href="/dashboard/client/php">PHP Manager</a><a href="/dashboard/client/resources">Recursos</a><a href="/dashboard/client/domains">Domínios</a><a href="/dashboard/client/servers">Servidores</a><a href="/dashboard/client/databases">Bases de dados</a><a href="/dashboard/client/email">Email</a><a href="/dashboard/client/history">Histórico de incidentes</a>
