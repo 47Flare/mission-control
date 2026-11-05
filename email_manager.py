@@ -167,7 +167,7 @@ def inventory(adapter_instance=None):
                 'principal_id': principal.get('id'), 'address': address,
                 'quota': principal.get('quota'), 'used': principal.get('usedQuota'),
                 'state': None, 'alias_candidate': len(principal.get('emails', [])) > 1,
-                'principal_domains': principal_domains,
+                'principal_domains': principal_domains, 'principal_emails': list(principal.get('emails', [])),
             })
     return {'domains': domains, 'accounts_by_domain': observed, 'synced_at': stamp(), 'source': 'stalwart'}
 
@@ -282,8 +282,8 @@ def add_alias(ident):
 
 def client_domains(client_id):
     with clients.connect() as db:
-        rows=[dict(x) for x in db.execute("SELECT a.domain AS domain,d.quota_bytes,d.used_bytes,d.state,d.observed_at FROM assignments a JOIN assignment_services s ON s.domain=a.domain AND s.service='email' LEFT JOIN email_domains d ON d.domain=a.domain AND d.client_id=a.client_id WHERE a.client_id=? ORDER BY a.domain",(client_id,))]
-        accounts=[dict(x) for x in db.execute('''SELECT a.address,a.domain,a.state,a.quota_bytes,a.used_bytes,a.observed_at FROM email_accounts a JOIN email_domains d ON d.domain=a.domain JOIN assignments x ON x.domain=d.domain AND x.client_id=d.client_id JOIN assignment_services s ON s.domain=x.domain AND s.service='email' WHERE a.client_id=? AND d.client_id=? ORDER BY a.address''',(client_id,client_id))]
+        rows=[dict(x) for x in db.execute("SELECT a.domain AS domain,a.scope,d.quota_bytes,d.used_bytes,d.state,d.observed_at FROM assignments a JOIN assignment_services s ON s.domain=a.domain AND s.service='email' LEFT JOIN email_domains d ON d.domain=a.domain AND d.client_id=a.client_id WHERE a.client_id=? ORDER BY a.domain",(client_id,))]
+        accounts=[dict(x) for x in db.execute('''SELECT a.id,a.address,a.domain,a.state,a.quota_bytes,a.used_bytes,a.observed_at FROM email_accounts a JOIN email_domains d ON d.domain=a.domain JOIN assignments x ON x.domain=d.domain AND x.client_id=d.client_id JOIN assignment_services s ON s.domain=x.domain AND s.service='email' WHERE a.client_id=? AND d.client_id=? ORDER BY a.address''',(client_id,client_id))]
     for row in rows: row['status']=source_state(row['observed_at'])
     for row in accounts: row['status']=source_state(row['observed_at'])
     return rows,accounts
@@ -291,7 +291,8 @@ def client_domains(client_id):
 @bp.get('/dashboard/client/email')
 def client_list():
     client=clients.current_client(); domains,accounts=client_domains(client['id'])
-    initial_domains={x['domain'] for x in domains};initial_accounts={x['address'] for x in accounts}
+    initial_domains={(x['domain'],x['scope']) for x in domains}
+    initial_accounts={(x['id'],x['address'],x['domain']) for x in accounts}
     try:
         live=inventory(); sync_status='available'; synced_at=live['synced_at']
     except EmailProviderError as exc:
@@ -302,17 +303,22 @@ def client_list():
     if current['id'] != client['id']:
         abort(403)
     current_domains,current_accounts=client_domains(current['id'])
-    if initial_domains != {x['domain'] for x in current_domains} or initial_accounts != {x['address'] for x in current_accounts}:
+    if initial_domains != {(x['domain'],x['scope']) for x in current_domains} or initial_accounts != {(x['id'],x['address'],x['domain']) for x in current_accounts}:
         abort(403)
     observed=[]
     if live is not None:
         allowed={row['domain'] for row in current_domains}
+        explicitly_owned={account['address'].casefold() for account in current_accounts}
         for row in current_domains:
             row['observed_accounts']=live['accounts_by_domain'].get(row['domain'],[])
         for domain in allowed:
             for entry in live['accounts_by_domain'].get(domain,[]):
+                # A domain entitlement does not assign ownership of every remote mailbox.
+                if entry['address'].casefold() not in explicitly_owned:
+                    continue
                 scoped=dict(entry)
-                if not set(scoped.get('principal_domains', [domain])).issubset(allowed):
+                if (not set(scoped.get('principal_domains', [domain])).issubset(allowed)
+                        or not {address.casefold() for address in scoped.get('principal_emails', [entry['address']])}.issubset(explicitly_owned)):
                     scoped['quota']=None;scoped['used']=None;scoped['shared_resource']=True
                 observed.append(scoped)
     return render_template('client_email.html',domains=current_domains,accounts=current_accounts,observed_accounts=observed,sync_status=sync_status,synced_at=synced_at,csrf=session['csrf'])

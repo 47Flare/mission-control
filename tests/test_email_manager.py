@@ -2,6 +2,7 @@
 import threading
 import unittest
 import json
+import threading
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 import requests
@@ -182,9 +183,13 @@ class StalwartReadIsolationTests(unittest.TestCase):
    db.execute("INSERT INTO assignment_services VALUES(?,?)",('other.example.test','email'))
    db.execute("INSERT INTO email_domains VALUES(?,?, 'active',1000,0,?)",('mail.example.test',f.CA,f.NOW))
    db.execute("INSERT INTO email_domains VALUES(?,?, 'active',1000,0,?)",('other.example.test',f.CB,f.NOW))
+   db.execute("INSERT INTO email_accounts VALUES(?,?,?,?,'active',100,0,?)",('m'*32,'info@mail.example.test','mail.example.test',f.CA,f.NOW))
+   db.execute("INSERT INTO email_accounts VALUES(?,?,?,?,'active',100,0,?)",('o'*32,'sales@other.example.test','other.example.test',f.CB,f.NOW))
   self.snapshot={'domains':[{'name':'mail.example.test'},{'name':'other.example.test'}], 'accounts_by_domain':{
-   'mail.example.test':[{'principal_id':'p1','address':'info@mail.example.test','quota':100,'used':5,'alias_candidate':False,'principal_domains':['mail.example.test','other.example.test']}],
-   'other.example.test':[{'principal_id':'p2','address':'sales@other.example.test','quota':200,'used':8,'alias_candidate':False}]},'synced_at':f.NOW,'source':'stalwart'}
+   'mail.example.test':[{'principal_id':'p1','address':'info@mail.example.test','quota':100,'used':5,'alias_candidate':True,'principal_domains':['mail.example.test','other.example.test'],'principal_emails':['info@mail.example.test','shared@other.example.test']},
+                        {'principal_id':'p3','address':'unmapped@mail.example.test','quota':300,'used':9,'alias_candidate':False,'principal_domains':['mail.example.test'],'principal_emails':['unmapped@mail.example.test']}],
+   'other.example.test':[{'principal_id':'p1','address':'shared@other.example.test','quota':100,'used':5,'alias_candidate':True,'principal_domains':['mail.example.test','other.example.test'],'principal_emails':['info@mail.example.test','shared@other.example.test']},
+                         {'principal_id':'p2','address':'sales@other.example.test','quota':200,'used':8,'alias_candidate':False,'principal_domains':['other.example.test'],'principal_emails':['sales@other.example.test']}]},'synced_at':f.NOW,'source':'stalwart'}
 
  def test_admin_sees_inventory_but_client_only_sees_explicit_email_assignment(self):
   with patch.object(email,'inventory',return_value=self.snapshot):
@@ -192,7 +197,7 @@ class StalwartReadIsolationTests(unittest.TestCase):
    client_a=self.a.get('/dashboard/client/email',headers=f.H)
    client_b=self.b.get('/dashboard/client/email',headers=f.H)
   self.assertIn(b'other.example.test',admin.data)
-  self.assertIn(b'info@mail.example.test',client_a.data);self.assertNotIn(b'sales@other.example.test',client_a.data)
+  self.assertIn(b'info@mail.example.test',client_a.data);self.assertNotIn(b'sales@other.example.test',client_a.data);self.assertNotIn(b'unmapped@mail.example.test',client_a.data)
   self.assertIn('métricas ocultas porque o principal abrange domínios de vários clientes'.encode(),client_a.data)
   self.assertNotIn(b'quota: 100',client_a.data)
   self.assertIn(b'sales@other.example.test',client_b.data);self.assertNotIn(b'info@mail.example.test',client_b.data)
@@ -202,23 +207,69 @@ class StalwartReadIsolationTests(unittest.TestCase):
   with patch.object(email,'inventory',return_value=self.snapshot): response=self.a.get('/dashboard/client/email',headers=f.H)
   self.assertNotIn(b'info@mail.example.test',response.data)
 
- def test_revocation_during_remote_query_discards_entire_response(self):
-  def revoke():
-   with f.app.app_context(),f.clients.connect() as db:db.execute("DELETE FROM assignment_services WHERE domain='mail.example.test' AND service='email'")
+ def delayed_request(self,mutation):
+  started=threading.Event();release=threading.Event();result={}
+  def delayed_inventory():
+   started.set()
+   if not release.wait(3):raise RuntimeError('fixture timed out')
    return self.snapshot
-  with patch.object(email,'inventory',side_effect=revoke):response=self.a.get('/dashboard/client/email',headers=f.H)
+  def request():result['response']=f.session_client(f.CA,'subject-a').get('/dashboard/client/email',headers=f.H)
+  with patch.object(email,'inventory',side_effect=delayed_inventory):
+   worker=threading.Thread(target=request);worker.start()
+   try:
+    self.assertTrue(started.wait(3),'inventory call did not start')
+    mutation()
+   finally:
+    release.set();worker.join(3)
+   self.assertFalse(worker.is_alive(),'request did not finish')
+  return result['response']
+
+ def test_delayed_query_revocation_transfer_and_scope_change_fail_closed(self):
+  changes=(
+   lambda db:db.execute("DELETE FROM assignment_services WHERE domain='mail.example.test' AND service='email'"),
+   lambda db:db.execute("UPDATE assignments SET client_id=? WHERE domain='mail.example.test'",(f.CB,)),
+   lambda db:db.execute("UPDATE assignments SET scope='external' WHERE domain='mail.example.test'"),
+   lambda db:db.execute('UPDATE clients SET active=0 WHERE id=?',(f.CA,)),
+  )
+  for change in changes:
+   with self.subTest(change=change):
+    f.prepare()
+    # Restore the Mailservice fixture after prepare resets the tables.
+    with f.app.app_context(),f.clients.connect() as db:
+     db.execute("INSERT INTO assignments VALUES(?,?,?)",('mail.example.test',f.CA,'local'))
+     db.execute("INSERT INTO assignment_services VALUES(?,?)",('mail.example.test','email'))
+     db.execute("INSERT INTO email_domains VALUES(?,?, 'active',1000,0,?)",('mail.example.test',f.CA,f.NOW))
+     db.execute("INSERT INTO email_accounts VALUES(?,?,?,?,'active',100,0,?)",('m'*32,'info@mail.example.test','mail.example.test',f.CA,f.NOW))
+    response=self.delayed_request(lambda:self._apply_change(change))
+    self.assertEqual(response.status_code,403)
+    self.assertNotIn(b'info@mail.example.test',response.data)
+    self.assertNotIn(b'quota: 100',response.data)
+
+ def _apply_change(self,change):
+  with f.app.app_context(),f.clients.connect() as db:change(db)
+
+ def test_new_domain_grant_during_query_does_not_expand_response_scope(self):
+  def grant(db):
+   db.execute("UPDATE assignments SET client_id=? WHERE domain='other.example.test'",(f.CA,))
+  response=self.delayed_request(lambda:self._apply_change(grant))
+  self.assertEqual(response.status_code,403)
+  self.assertNotIn(b'sales@other.example.test',response.data)
+
+ def test_account_transfer_during_query_fails_closed_and_shared_metrics_stay_hidden(self):
+  response=self.delayed_request(lambda:self._apply_change(lambda db:db.execute("UPDATE email_accounts SET client_id=? WHERE address='info@mail.example.test'",(f.CB,))))
   self.assertEqual(response.status_code,403);self.assertNotIn(b'info@mail.example.test',response.data)
 
- def test_transfer_during_remote_query_discards_entire_response(self):
-  def transfer():
-   with f.app.app_context(),f.clients.connect() as db:db.execute("UPDATE assignments SET client_id=? WHERE domain='mail.example.test'",(f.CB,))
-   return self.snapshot
-  with patch.object(email,'inventory',side_effect=transfer):response=self.a.get('/dashboard/client/email',headers=f.H)
-  self.assertEqual(response.status_code,403);self.assertNotIn(b'info@mail.example.test',response.data)
+ def test_principal_shared_with_another_client_never_exposes_aggregate_metrics(self):
+  with patch.object(email,'inventory',return_value=self.snapshot):response=self.a.get('/dashboard/client/email',headers=f.H)
+  self.assertIn(b'info@mail.example.test',response.data)
+  self.assertNotIn(b'quota: 100',response.data)
+  self.assertNotIn(b'shared@other.example.test',response.data)
 
- def test_session_deactivation_during_remote_query_discards_entire_response(self):
-  def deactivate():
-   with f.app.app_context(),f.clients.connect() as db:db.execute('UPDATE clients SET active=0 WHERE id=?',(f.CA,))
-   return self.snapshot
-  with patch.object(email,'inventory',side_effect=deactivate):response=self.a.get('/dashboard/client/email',headers=f.H)
-  self.assertEqual(response.status_code,403);self.assertNotIn(b'info@mail.example.test',response.data)
+ def test_each_request_fetches_fresh_inventory_without_reusing_a_cache(self):
+  changed={**self.snapshot,'accounts_by_domain':{'mail.example.test':[],'other.example.test':[]}}
+  with patch.object(email,'inventory',side_effect=[self.snapshot,changed]) as remote:
+   first=self.a.get('/dashboard/client/email',headers=f.H)
+   second=self.a.get('/dashboard/client/email',headers=f.H)
+  self.assertEqual(remote.call_count,2)
+  self.assertIn(b'info@mail.example.test',first.data)
+  self.assertIn(b'Contas no Stalwart</h2><p>Sem contas observadas',second.data)
