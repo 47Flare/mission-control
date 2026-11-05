@@ -75,6 +75,14 @@ class Tests(unittest.TestCase):
     for old,new in (('/bo/','/dashboard/'),('/bo/client/','/dashboard/client/'),('/bo/client/php?x=1','/dashboard/client/php?x=1')):
      r=self.a.get(old,headers=H);self.assertEqual(r.status_code,308);self.assertEqual(r.headers['Location'],new)
     r=self.admin.post('/bo/logout',headers=H,data={'csrf':'admin-csrf'});self.assertEqual(r.status_code,307);self.assertEqual(r.headers['Location'],'/dashboard/logout')
+ def test_logout_ends_session_without_immediate_google_login(self):
+    for client in (self.admin,self.a):
+     csrf_value='admin-csrf' if client is self.admin else 'client-csrf'
+     response=client.post('/dashboard/logout',headers=H,data={'csrf':csrf_value})
+     self.assertEqual(response.status_code,303);self.assertEqual(response.headers['Location'],'/')
+     with client.session_transaction() as sess:
+      self.assertNotIn('admin_sub',sess);self.assertNotIn('client_id',sess)
+     self.assertEqual(client.get('/dashboard/',headers=H).status_code,302)
  def test_navigation_is_consistent(self):
     paths=('/dashboard/','/dashboard/hosting','/dashboard/servers','/dashboard/domains','/dashboard/incidents/'+'c'*32,'/dashboard/activity')
     with patch('auth.socket.create_connection',side_effect=OSError('fixture')):

@@ -272,6 +272,5 @@ def callback():
 def logout():
     if not (session.get('admin_sub') or session.get('client_id')) or not session.get('csrf') or not secrets.compare_digest(session.get('csrf',''),request.form.get('csrf','')):
         abort(403)
-    is_client = bool(session.get('client_id'))
     session.clear()
-    return redirect('/dashboard/client/login' if is_client else '/dashboard/login',code=303)
+    return redirect('/',code=303)
