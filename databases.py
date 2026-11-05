@@ -106,7 +106,7 @@ def records():
   row['links']=[link for link in links if link['database_id']==row['id']]
  return rows
 
-@bp.get('/bo/databases')
+@bp.get('/dashboard/databases')
 def admin_list():
  clients.admin_required();q=request.args.get('q','').strip().casefold();sid=request.args.get('server','');status=request.args.get('status','')
  if len(q)>100 or (sid and not ID.fullmatch(sid)) or status not in ('','available','unavailable','stale','pending'): abort(400)
@@ -116,7 +116,7 @@ def admin_list():
  with clients.connect() as db: hostings=[dict(x) for x in db.execute('SELECT h.hosting_id,c.name, c.id AS client_id FROM hosting_assignments h JOIN clients c ON c.id=h.client_id AND c.active=1 ORDER BY c.name')]
  return render_template('databases.html',rows=rows,hostmap=hostmap,servers=srvs,hostings=hostings,q=q,sid=sid,status=status,lab_enabled=False,operation_key=secrets.token_urlsafe(24),inventory_configured=False,csrf=session['csrf'])
 
-@bp.post('/bo/databases/provision')
+@bp.post('/dashboard/databases/provision')
 def provision():
  clients.admin_required(); clients.csrf_required()
  try:
@@ -125,9 +125,9 @@ def provision():
  except LookupError: abort(404)
  except ValueError: abort(400)
  except RuntimeError: abort(503)
- return redirect('/bo/databases/'+op['database_id'],303)
+ return redirect('/dashboard/databases/'+op['database_id'],303)
 
-@bp.get('/bo/databases/<ident>')
+@bp.get('/dashboard/databases/<ident>')
 def detail(ident):
  clients.admin_required()
  if not ID.fullmatch(ident): abort(404)
@@ -140,7 +140,7 @@ def detail(ident):
   operations=[dict(x) for x in db.execute('SELECT * FROM database_operations WHERE database_id=? ORDER BY requested_at DESC LIMIT 20',(ident,))]
  return render_template('database_detail.html',row=row,items=data['items'] if data else None,hostmap={x['id']:x['domain'] for x in data['items']} if data else {},assigned=assigned,users=users,operations=operations,lab_enabled=False,privileges=sorted(PRIVILEGES),operation_key=secrets.token_urlsafe(24),csrf=session['csrf'])
 
-@bp.post('/bo/databases/<ident>/hosting')
+@bp.post('/dashboard/databases/<ident>/hosting')
 def assign(ident):
  clients.admin_required();clients.csrf_required()
  if not ID.fullmatch(ident): abort(404)
@@ -158,9 +158,9 @@ def assign(ident):
   if action=='remove': db.execute('DELETE FROM database_hostings WHERE database_id=? AND hosting_id=?',(ident,hid))
   else: db.execute('INSERT INTO database_hostings VALUES(?,?,?) ON CONFLICT(database_id,hosting_id) DO UPDATE SET visible=excluded.visible',(ident,hid,1 if action=='show' else 0))
   db.execute('INSERT INTO database_audit(at,actor,action,database_id,hosting_id) VALUES(?,?,?,?,?)',(stamp(),'superadmin','hosting_'+action,ident,hid))
- return redirect('/bo/databases/'+ident,303)
+ return redirect('/dashboard/databases/'+ident,303)
 
-@bp.post('/bo/databases/<ident>/operations')
+@bp.post('/dashboard/databases/<ident>/operations')
 def operation(ident):
  """Admin gateway for the enumerated laboratory operations only."""
  clients.admin_required(); clients.csrf_required()
@@ -174,7 +174,7 @@ def operation(ident):
  except LookupError: abort(404)
  except ValueError: abort(400)
  except RuntimeError: abort(503)
- return redirect('/bo/databases/'+ident,303)
+ return redirect('/dashboard/databases/'+ident,303)
 
 def client_rows(client_id):
  # A database is visible only if *every* associated hosting has a known owner
@@ -188,7 +188,7 @@ def client_rows(client_id):
   output.append({k:row[k] for k in ('id','name','engine','version','size_bytes','status')} | {'hosting_ids':[l['hosting_id'] for l in visible]})
  return output
 
-@bp.get('/bo/client/databases')
+@bp.get('/dashboard/client/databases')
 def client_list():
  client=clients.current_client(); data=hosting.fetch_inventory(); client=clients.current_client()
  rows=client_rows(client['id'])

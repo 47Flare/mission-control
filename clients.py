@@ -103,7 +103,7 @@ def admin_domain_context():
             'SELECT a.domain,c.id AS client_id,c.name,c.active FROM assignments a JOIN clients c ON c.id=a.client_id')}
     return customers, assigned
 
-@bp.post('/bo/domains/assign')
+@bp.post('/dashboard/domains/assign')
 def quick_assign_domain():
     admin_required()
     csrf_required()
@@ -126,16 +126,16 @@ def quick_assign_domain():
         if not existing:
             db.execute('INSERT INTO assignments(domain,client_id,scope) VALUES(?,?,?)',(domain,client_id,live[domain]['scope']))
             db.execute("INSERT INTO assignment_services(domain,service) VALUES(?,'monitoring')",(domain,))
-    return redirect('/bo/domains#domain-'+domain,code=303)
+    return redirect('/dashboard/domains#domain-'+domain,code=303)
 
-@bp.get('/bo/clients')
+@bp.get('/dashboard/clients')
 def admin_clients():
     admin_required()
     with connect() as db:
         rows = db.execute('SELECT c.*, COUNT(a.domain) AS domains FROM clients c LEFT JOIN assignments a ON c.id=a.client_id GROUP BY c.id ORDER BY c.name COLLATE NOCASE').fetchall()
     return render_template('clients.html', clients=rows, csrf=session['csrf'])
 
-@bp.post('/bo/clients')
+@bp.post('/dashboard/clients')
 def create_client():
     admin_required(); csrf_required()
     name = request.form.get('name','').strip()
@@ -148,9 +148,9 @@ def create_client():
             db.execute('INSERT INTO clients(id,name,email,created_at) VALUES(?,?,?,?)', (ident,name,email,datetime.now(timezone.utc).isoformat()))
     except sqlite3.IntegrityError:
         return render_template('clients_error.html', message='Já existe um cliente com este email.', csrf=session['csrf']),409
-    return redirect('/bo/clients/'+ident,code=303)
+    return redirect('/dashboard/clients/'+ident,code=303)
 
-@bp.get('/bo/clients/<client_id>')
+@bp.get('/dashboard/clients/<client_id>')
 def edit_client_page(client_id):
     admin_required()
     with connect() as db:
@@ -165,7 +165,7 @@ def edit_client_page(client_id):
     choices=[] if live is None else [v for k,v in live.items() if k not in occupied and all(k!=r['domain'] for r in rows)]
     return render_template('client_edit.html', client=client, assignments=rows, selected=selected, choices=choices, monitor_unavailable=live is None, service_names=SERVICES, csrf=session['csrf'])
 
-@bp.post('/bo/clients/<client_id>')
+@bp.post('/dashboard/clients/<client_id>')
 def update_client(client_id):
     admin_required(); csrf_required()
     name=request.form.get('name','').strip(); email=request.form.get('email','').strip().lower()
@@ -180,9 +180,9 @@ def update_client(client_id):
             db.execute('UPDATE clients SET name=?,email=?,active=?,google_sub=CASE WHEN ? THEN NULL ELSE google_sub END,session_version=session_version+? WHERE id=?', (name,email,int(active),int(changed),int(invalidate),client_id))
     except sqlite3.IntegrityError:
         return render_template('clients_error.html', message='Já existe um cliente com este email.',csrf=session['csrf']),409
-    return redirect('/bo/clients/'+client_id,code=303)
+    return redirect('/dashboard/clients/'+client_id,code=303)
 
-@bp.post('/bo/clients/<client_id>/assign')
+@bp.post('/dashboard/clients/<client_id>/assign')
 def assign_domain(client_id):
     admin_required(); csrf_required()
     domain=request.form.get('domain','').strip().lower()
@@ -204,9 +204,9 @@ def assign_domain(client_id):
             db.executemany('INSERT INTO assignment_services(domain,service) VALUES(?,?)',[(domain,x) for x in chosen])
     except sqlite3.IntegrityError:
         return render_template('clients_error.html', message='Este domínio já está associado a um cliente.',csrf=session['csrf']),409
-    return redirect('/bo/clients/'+client_id,code=303)
+    return redirect('/dashboard/clients/'+client_id,code=303)
 
-@bp.post('/bo/clients/<client_id>/domains/<domain>')
+@bp.post('/dashboard/clients/<client_id>/domains/<domain>')
 def change_domain(client_id,domain):
     admin_required(); csrf_required()
     chosen=set(request.form.getlist('service')); action=request.form.get('action')
@@ -222,7 +222,7 @@ def change_domain(client_id,domain):
         else:
             db.execute('DELETE FROM assignment_services WHERE domain=?',(domain,))
             db.executemany('INSERT INTO assignment_services(domain,service) VALUES(?,?)',[(domain,x) for x in chosen])
-    return redirect('/bo/clients/'+client_id,code=303)
+    return redirect('/dashboard/clients/'+client_id,code=303)
 
 def client_resources(client):
     with connect() as db:
@@ -269,10 +269,10 @@ def client_history_page(allowed, domain='', status='all', start='', end='', page
         raise ValueError('Unauthorised history response')
     return result
 
-@bp.get('/bo/client/')
+@bp.get('/dashboard/client/')
 def client_dashboard():
     if not session.get('client_id'):
-        return redirect('/bo/client/login')
+        return redirect('/dashboard/client/login')
     client=current_client(); rows,services=client_resources(client)
     live=monitor() if any('monitoring' in services.get(row['domain'],[]) for row in rows) else {}
     allowed={row['domain'] for row in rows if 'monitoring' in services.get(row['domain'],[])}
@@ -288,7 +288,7 @@ def client_dashboard():
     summary=client_summary(client['id'])
     return render_template('client_portal.html', client=client, rows=current_rows, services=current_services, service_names=SERVICES, live=live, history=history, history_unavailable=history_unavailable, summary=summary, csrf=session['csrf'])
 
-@bp.get('/bo/client/history')
+@bp.get('/dashboard/client/history')
 def client_history():
     client=current_client()
     rows,services=client_resources(client)
@@ -311,11 +311,11 @@ def client_history():
         result={'total':0,'items':[]}; error=True
     return render_template('client_history.html',client=client,allowed=sorted(allowed),data=result,page=page,domain=domain,status=status,start=start,end=end,error=error,csrf=session['csrf']), (503 if error else 200)
 
-@bp.get('/bo/client/incidents/<incident_id>')
+@bp.get('/dashboard/client/incidents/<incident_id>')
 def client_incident(incident_id):
     if not re.fullmatch(r'[0-9a-f]{32}',incident_id): abort(404)
     if not session.get('client_id'):
-        return redirect('/bo/client/login?next=/bo/client/incidents/'+incident_id)
+        return redirect('/dashboard/client/login?next=/dashboard/client/incidents/'+incident_id)
     client=current_client()
     try: incident=json.loads(current_app.config['MONITOR_COMMAND']('incident',incident_id))
     except Exception: abort(404)

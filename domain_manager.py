@@ -24,14 +24,14 @@ def setting(item):
 def owned(client,ident):
  with clients.connect() as db:return db.execute('SELECT 1 FROM hosting_assignments WHERE hosting_id=? AND client_id=?',(ident,client)).fetchone()
 
-@bp.get('/bo/domain-config')
+@bp.get('/dashboard/domain-config')
 def admin_list():
  clients.admin_required();data=hosting.fetch_inventory()
  if data is None:return render_template('domain_manager.html',rows=[],unavailable=True,admin=True,csrf=session['csrf']),503
  with clients.connect() as db:names={r['hosting_id']:r['name'] for r in db.execute('SELECT h.hosting_id,c.name FROM hosting_assignments h JOIN clients c ON c.id=h.client_id')}
  return render_template('domain_manager.html',rows=[{'item':x,'setting':setting(x),'owner':names.get(x['id'])} for x in data['items']],unavailable=False,admin=True,csrf=session['csrf'])
 
-@bp.post('/bo/domain-config/<ident>')
+@bp.post('/dashboard/domain-config/<ident>')
 def update(ident):
  clients.admin_required();clients.csrf_required()
  if not ID.fullmatch(ident):abort(404)
@@ -44,9 +44,9 @@ def update(ident):
   db.execute("DELETE FROM panel_settings_owners WHERE module='domains' AND hosting_id=?",(ident,))
   db.execute("INSERT INTO panel_settings_owners SELECT 'domains',?,client_id FROM hosting_assignments WHERE hosting_id=? ON CONFLICT(module,hosting_id) DO UPDATE SET client_id=excluded.client_id",(ident,ident))
   db.execute('INSERT INTO hosting_domain_settings VALUES(?,?,?,?,?,?) ON CONFLICT(hosting_id) DO UPDATE SET subdomain=excluded.subdomain,aliases=excluded.aliases,redirect_url=excluded.redirect_url,https_mode=excluded.https_mode,updated_at=excluded.updated_at',(item['id'],sub,','.join(aliases),redirect_url,mode,now));db.execute('INSERT INTO hosting_domain_audit(hosting_id,created_at,actor,action) VALUES(?,?,?,?)',(ident,now,'superadmin','settings_saved'))
- return redirect('/bo/domain-config',303)
+ return redirect('/dashboard/domain-config',303)
 
-@bp.get('/bo/client/domains')
+@bp.get('/dashboard/client/domains')
 def client_list():
  client=clients.current_client();data=hosting.fetch_inventory()
  if data is None:return render_template('domain_manager.html',rows=[],unavailable=True,admin=False,csrf=session['csrf']),503

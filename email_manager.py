@@ -91,18 +91,18 @@ def all_domains(q='', owner=''):
     for row in rows: row['accounts']=counts.get(row['domain'],0);row['status']=source_state(row['observed_at'])
     return [x for x in rows if (not q or q in x['domain']) and (not owner or (owner=='assigned')==bool(x['client_id']))]
 
-@bp.get('/bo/email')
+@bp.get('/dashboard/email')
 def admin_list():
     clients.admin_required();q=request.args.get('q','').strip().lower();owner=request.args.get('owner','')
     if len(q)>100 or owner not in ('','assigned','unassigned'): abort(400)
     with clients.connect() as db: customer_rows=db.execute('SELECT id,name FROM clients WHERE active=1 ORDER BY name').fetchall()
     return render_template('email.html',domains=all_domains(q,owner),customers=customer_rows,q=q,owner=owner,csrf=session['csrf'],configured=not isinstance(adapter(),StalwartAdapter) or isinstance(adapter(),SimulatedStalwartAdapter))
 
-@bp.post('/bo/email/domains')
+@bp.post('/dashboard/email/domains')
 def create_domain():
     clients.admin_required();clients.csrf_required();return writes_disabled()
 
-@bp.get('/bo/email/<domain>')
+@bp.get('/dashboard/email/<domain>')
 def admin_domain(domain):
     clients.admin_required();domain=validate_domain(domain)
     with clients.connect() as db:
@@ -114,15 +114,15 @@ def admin_domain(domain):
     if not row: abort(404)
     return render_template('email_domain.html',row=dict(row),accounts=accounts,aliases=aliases,audit_rows=audit_rows,stale=source_state(row['observed_at'])!='available',csrf=session['csrf'])
 
-@bp.post('/bo/email/<domain>/accounts')
+@bp.post('/dashboard/email/<domain>/accounts')
 def create_account(domain):
     clients.admin_required();clients.csrf_required();return writes_disabled()
 
-@bp.post('/bo/email/accounts/<ident>')
+@bp.post('/dashboard/email/accounts/<ident>')
 def account_operation(ident):
     clients.admin_required();clients.csrf_required();return writes_disabled()
 
-@bp.post('/bo/email/accounts/<ident>/aliases')
+@bp.post('/dashboard/email/accounts/<ident>/aliases')
 def add_alias(ident):
     clients.admin_required();clients.csrf_required();return writes_disabled()
 
@@ -134,7 +134,7 @@ def client_domains(client_id):
     for row in accounts: row['status']=source_state(row['observed_at'])
     return rows,accounts
 
-@bp.get('/bo/client/email')
+@bp.get('/dashboard/client/email')
 def client_list():
     client=clients.current_client(); domains,accounts=client_domains(client['id']);client=clients.current_client();now_domains,now_accounts=client_domains(client['id'])
     if {x['domain'] for x in domains}!={x['domain'] for x in now_domains} or {x['address'] for x in accounts}!={x['address'] for x in now_accounts}: abort(403)

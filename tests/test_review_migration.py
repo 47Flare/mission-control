@@ -27,7 +27,7 @@ class ReviewMigration(unittest.TestCase):
    db.execute("CREATE TRIGGER fail_resource_audit BEFORE INSERT ON hosting_resource_audit BEGIN SELECT RAISE(ABORT,'fixture'); END")
   try:
    with self.assertRaises(sqlite3.IntegrityError):
-    f.session_admin().post('/bo/resources/'+f.ONE,headers=f.H,data={'csrf':'admin-csrf','disk_quota_gib':'12','inode_quota':'123456'})
+    f.session_admin().post('/dashboard/resources/'+f.ONE,headers=f.H,data={'csrf':'admin-csrf','disk_quota_gib':'12','inode_quota':'123456'})
    with f.app.app_context(),f.clients.connect() as db:self.assertIsNone(db.execute('SELECT 1 FROM hosting_resource_limits WHERE hosting_id=?',(f.ONE,)).fetchone())
   finally:
    with f.app.app_context(),f.clients.connect() as db:db.execute('DROP TRIGGER fail_resource_audit')

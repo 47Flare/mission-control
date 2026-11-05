@@ -12,7 +12,7 @@ class ResourceStateTests(unittest.TestCase):
    self.assertEqual(resources.view(base|{'nginx_active':True,'php_configured':False})['state'],'Disponível')
    self.assertEqual(resources.view(base|{'nginx_active':True,'php_configured':True,'php_active':False})['state'],'Verificar')
  def test_labels_distinguish_observed_and_desired(self):
-  f.prepare();response=f.session_client(f.CA,'subject-a').get('/bo/client/resources',headers=f.H)
+  f.prepare();response=f.session_client(f.CA,'subject-a').get('/dashboard/client/resources',headers=f.H)
   self.assertEqual(response.status_code,200)
   self.assertIn('Estado observado:'.encode(),response.data)
   self.assertIn('Quota pretendida no painel:'.encode(),response.data)

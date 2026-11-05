@@ -49,15 +49,15 @@ def import_sharedhost(include_domains=True):
                 audit(db,SHARED,'domain_inventory',name); count+=1
     return count
 
-@bp.post('/bo/servers/<ident>/sync')
+@bp.post('/dashboard/servers/<ident>/sync')
 def sync(ident):
     clients.admin_required(); clients.csrf_required()
     if ident != SHARED: abort(404)
     try: import_sharedhost(include_domains=False)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError): abort(503)
-    return redirect('/bo/servers/'+ident,303)
+    return redirect('/dashboard/servers/'+ident,303)
 
-@bp.get('/bo/servers')
+@bp.get('/dashboard/servers')
 def index():
     clients.admin_required()
     available=hosting.fetch_inventory() is not None
@@ -68,7 +68,7 @@ def index():
             server['domains']=db.execute('SELECT count(*) FROM server_domains WHERE server_id=?',(server['id'],)).fetchone()[0]
     return render_template('servers.html',servers=servers,csrf=session['csrf'])
 
-@bp.post('/bo/servers')
+@bp.post('/dashboard/servers')
 def create():
     clients.admin_required(); clients.csrf_required()
     name=request.form.get('name','').strip(); kind=request.form.get('kind',''); services=request.form.get('services','').strip()
@@ -77,9 +77,9 @@ def create():
     with clients.connect() as db:
         db.execute('INSERT INTO servers VALUES(?,?,?,?,?,?)',(ident,name,kind,'pending',services,now()))
         audit(db,ident,'create')
-    return redirect('/bo/servers/'+ident,303)
+    return redirect('/dashboard/servers/'+ident,303)
 
-@bp.get('/bo/servers/<ident>')
+@bp.get('/dashboard/servers/<ident>')
 def detail(ident):
     clients.admin_required()
     if not ID.fullmatch(ident): abort(404)
@@ -92,7 +92,7 @@ def detail(ident):
     items=data['items'] if data else []
     return render_template('server_detail.html',server=server,status=status(server,data is not None),domains=domains,items=items,history=history,csrf=session['csrf'])
 
-@bp.post('/bo/servers/<ident>/edit')
+@bp.post('/dashboard/servers/<ident>/edit')
 def edit(ident):
     clients.admin_required(); clients.csrf_required()
     if not ID.fullmatch(ident): abort(404)
@@ -103,9 +103,9 @@ def edit(ident):
         if not old: abort(404)
         if (name,services)!=(old['name'],old['services']):
             db.execute('UPDATE servers SET name=?,services=? WHERE id=?',(name,services,ident)); audit(db,ident,'edit')
-    return redirect('/bo/servers/'+ident,303)
+    return redirect('/dashboard/servers/'+ident,303)
 
-@bp.post('/bo/servers/<ident>/domain')
+@bp.post('/dashboard/servers/<ident>/domain')
 def domain(ident):
     clients.admin_required(); clients.csrf_required()
     if not ID.fullmatch(ident): abort(404)
@@ -133,9 +133,9 @@ def domain(ident):
         elif not old or old['server_id']!=ident or old['source']!='manual':
             if old and old['server_id']!=ident: audit(db,old['server_id'],'domain_remove',domain)
             db.execute("INSERT INTO server_domains(domain,server_id,source) VALUES(?,?,'manual') ON CONFLICT(domain) DO UPDATE SET server_id=excluded.server_id,source='manual'",(domain,ident)); audit(db,ident,'domain_assign',domain)
-    return redirect('/bo/servers/'+ident,303)
+    return redirect('/dashboard/servers/'+ident,303)
 
-@bp.get('/bo/client/servers')
+@bp.get('/dashboard/client/servers')
 def client_servers():
     client=clients.current_client()
     available=hosting.fetch_inventory() is not None
@@ -145,7 +145,7 @@ def client_servers():
     safe=[{'name':r['name'],'services':r['services'],'status':status(r,available)} for r in rows]
     return render_template('client_servers.html',servers=safe,csrf=session['csrf'])
 
-@bp.get('/bo/client/hosting/<ident>/backups')
+@bp.get('/dashboard/client/hosting/<ident>/backups')
 def client_backups(ident):
     client=clients.current_client()
     if not ID.fullmatch(ident): abort(404)

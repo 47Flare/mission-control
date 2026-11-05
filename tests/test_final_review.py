@@ -11,7 +11,7 @@ class FinalReview(unittest.TestCase):
   def write(disk, inode):
    client=f.session_admin();barrier.wait()
    try:
-    response=client.post('/bo/resources/'+f.ONE,headers=f.H,data={'csrf':'admin-csrf','disk_quota_gib':str(disk),'inode_quota':str(inode)})
+    response=client.post('/dashboard/resources/'+f.ONE,headers=f.H,data={'csrf':'admin-csrf','disk_quota_gib':str(disk),'inode_quota':str(inode)})
     results.append(response.status_code)
    except Exception as exc: results.append(type(exc).__name__)
   threads=[threading.Thread(target=write,args=pair) for pair in ((11,111111),(22,222222))]
@@ -27,16 +27,16 @@ class FinalReview(unittest.TestCase):
   def revoke():
    with f.app.app_context(),f.clients.connect() as db:db.execute('DELETE FROM hosting_assignments WHERE hosting_id=?',(f.ONE,))
    return f.SNAP
-  for route in ('/bo/client/php','/bo/client/resources','/bo/client/domains'):
+  for route in ('/dashboard/client/php','/dashboard/client/resources','/dashboard/client/domains'):
    f.prepare()
    with patch.dict(f.app.config,{'HOSTING_INVENTORY':revoke}):
     response=self.a.get(route,headers=f.H)
    self.assertEqual(response.status_code,200);self.assertNotIn(b'loja.example',response.data)
 
  def test_session_and_csrf_for_each_module(self):
-  for route in ('/bo/php/'+f.ONE,'/bo/resources/'+f.ONE,'/bo/domain-config/'+f.ONE):
+  for route in ('/dashboard/php/'+f.ONE,'/dashboard/resources/'+f.ONE,'/dashboard/domain-config/'+f.ONE):
    self.assertEqual(self.a.post(route,headers=f.H,data={'csrf':'client-csrf'}).status_code,403)
    self.assertEqual(self.admin.post(route,headers=f.H,data={'csrf':'bad'}).status_code,403)
   with f.app.app_context(),f.clients.connect() as db:db.execute('UPDATE clients SET session_version=session_version+1 WHERE id=?',(f.CA,))
-  for route in ('/bo/client/php','/bo/client/resources','/bo/client/domains'):
+  for route in ('/dashboard/client/php','/dashboard/client/resources','/dashboard/client/domains'):
    self.assertEqual(self.a.get(route,headers=f.H).status_code,403)

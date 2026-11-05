@@ -18,7 +18,7 @@ class CallbackTests(unittest.TestCase):
   return c,r
  def test_admin_valid(self):
   c,r=self.call('admin',{'sub':'synthetic-admin-sub','email':ADMIN_EMAIL,'email_verified':True})
-  self.assertEqual(r.status_code,303);self.assertEqual(r.headers['Location'],'/bo/')
+  self.assertEqual(r.status_code,303);self.assertEqual(r.headers['Location'],'/dashboard/')
   with c.session_transaction() as sess:self.assertEqual(sess.get('admin_sub'),'synthetic-admin-sub');self.assertTrue(sess.get('csrf'))
  def test_admin_denied_is_not_technical_failure(self):
   c,r=self.call('admin',{'sub':'other','email':'other@example.test','email_verified':True})
@@ -30,9 +30,9 @@ class CallbackTests(unittest.TestCase):
   with c.session_transaction() as sess:self.assertNotIn('client_id',sess)
  def test_client_valid(self):
   c,r=self.call('client',{'sub':'subject-a','email':'subject-a@example.test','email_verified':True,'hd':'example.test'})
-  self.assertEqual(r.status_code,303);self.assertEqual(r.headers['Location'],'/bo/client/')
+  self.assertEqual(r.status_code,303);self.assertEqual(r.headers['Location'],'/dashboard/client/')
   with c.session_transaction() as sess:self.assertEqual(sess.get('client_id'),f.CA);self.assertTrue(sess.get('csrf'))
-  self.assertEqual(c.get('/bo/client/',headers=f.H).status_code,200)
+  self.assertEqual(c.get('/dashboard/client/',headers=f.H).status_code,200)
  def test_technical_error_does_not_leak(self):
   secret='fixture' + '-token-should-not-appear'
   with self.assertLogs(f.app.logger,level=logging.WARNING) as captured:

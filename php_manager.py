@@ -56,7 +56,7 @@ def _owned(client_id, ident):
         return db.execute('SELECT 1 FROM hosting_assignments WHERE hosting_id=? AND client_id=?', (ident, client_id)).fetchone()
 
 
-@bp.get('/bo/php')
+@bp.get('/dashboard/php')
 def admin_list():
     clients.admin_required()
     data = hosting.fetch_inventory()
@@ -71,7 +71,7 @@ def admin_list():
     return render_template('php_list.html', rows=rows, unavailable=False, csrf=session['csrf'])
 
 
-@bp.route('/bo/php/<ident>', methods=['GET', 'POST'])
+@bp.route('/dashboard/php/<ident>', methods=['GET', 'POST'])
 def admin_detail(ident):
     clients.admin_required()
     if request.method == 'POST': clients.csrf_required()
@@ -94,11 +94,11 @@ def admin_detail(ident):
             db.execute("INSERT INTO panel_settings_owners SELECT 'php',?,client_id FROM hosting_assignments WHERE hosting_id=? ON CONFLICT(module,hosting_id) DO UPDATE SET client_id=excluded.client_id", (ident,ident))
             db.execute('INSERT INTO php_profiles(hosting_id,version,memory_limit,max_execution_time,upload_max_filesize,extensions,updated_at,updated_by) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(hosting_id) DO UPDATE SET version=excluded.version,memory_limit=excluded.memory_limit,max_execution_time=excluded.max_execution_time,upload_max_filesize=excluded.upload_max_filesize,extensions=excluded.extensions,updated_at=excluded.updated_at,updated_by=excluded.updated_by', (ident, version, memory, execution, upload, ','.join(selected), now, 'superadmin'))
             db.execute('INSERT INTO php_profile_audit(hosting_id,created_at,actor,action) VALUES(?,?,?,?)', (ident, now, 'superadmin', 'profile_saved'))
-        return redirect('/bo/php/' + ident, 303)
+        return redirect('/dashboard/php/' + ident, 303)
     return render_template('php_detail.html', item=item, profile=profile_for(item), versions=VERSIONS, extensions=EXTENSIONS, collected=collected, csrf=session['csrf'])
 
 
-@bp.get('/bo/client/php')
+@bp.get('/dashboard/client/php')
 def client_list():
     client = clients.current_client()
     data = hosting.fetch_inventory()
@@ -113,7 +113,7 @@ def client_list():
     return render_template('client_php_list.html', rows=rows, unavailable=False, csrf=session['csrf'])
 
 
-@bp.get('/bo/client/php/<ident>')
+@bp.get('/dashboard/client/php/<ident>')
 def client_detail(ident):
     client = clients.current_client()
     if not ID_RE.fullmatch(ident) or not _owned(client['id'], ident): abort(404)

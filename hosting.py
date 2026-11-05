@@ -64,7 +64,7 @@ def size_display(value):
         if value>=scale: return f'{value/scale:.1f} {unit}'
     return f'{value} B'
 
-@bp.get('/bo/hosting')
+@bp.get('/dashboard/hosting')
 def admin_list():
     clients.admin_required()
     query=request.args.get('q','').strip().lower()
@@ -82,7 +82,7 @@ def admin_list():
         data={**data,'items':items}
     return render_template('hosting_list.html',data=data,assigned=assigned,total=total,query=query,site_type=site_type,assignment=assignment,csrf=session['csrf']), (503 if data is None else 200)
 
-@bp.get('/bo/hosting/<ident>')
+@bp.get('/dashboard/hosting/<ident>')
 def admin_detail(ident):
     clients.admin_required()
     item,collected=get_item(ident)
@@ -96,7 +96,7 @@ def admin_detail(ident):
             WHERE a.hosting_id=? ORDER BY a.id DESC LIMIT 20''',(ident,)).fetchall()
     return render_template('hosting_detail.html',item=item,collected=collected,assigned=assigned,candidates=candidates,server=server,audit=audit,size=size_display(item.get('size_bytes')),csrf=session['csrf'])
 
-@bp.post('/bo/hosting/<ident>/assign')
+@bp.post('/dashboard/hosting/<ident>/assign')
 def assign(ident):
     clients.admin_required()
     clients.csrf_required()
@@ -119,9 +119,9 @@ def assign(ident):
                 db.execute('DELETE FROM hosting_assignments WHERE hosting_id=?',(ident,))
             db.execute('INSERT INTO hosting_audit(created_at,actor,action,hosting_id,client_id,previous_client_id) VALUES(?,?,?,?,?,?)',
                        (now,'superadmin','assign' if client_id else 'unassign',ident,client_id or None,old))
-    return redirect('/bo/hosting/'+ident,code=303)
+    return redirect('/dashboard/hosting/'+ident,code=303)
 
-@bp.get('/bo/client/hosting')
+@bp.get('/dashboard/client/hosting')
 def client_list():
     client=clients.current_client()
     with clients.connect() as db:
@@ -137,7 +137,7 @@ def client_list():
         item['size_display']=size_display(item.get('size_bytes'))
     return render_template('client_hosting_list.html',items=items,error=data is None,csrf=session['csrf']), (503 if data is None else 200)
 
-@bp.get('/bo/client/hosting/<ident>')
+@bp.get('/dashboard/client/hosting/<ident>')
 def client_detail(ident):
     client=clients.current_client()
     if not ID_RE.fullmatch(ident): abort(404)

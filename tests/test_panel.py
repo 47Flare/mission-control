@@ -71,65 +71,69 @@ def session_admin():
 
 class Tests(unittest.TestCase):
  def setUp(self):prepare();self.admin=session_admin();self.a=session_client(CA,'subject-a');self.b=session_client(CB,'subject-b')
+ def test_legacy_routes_redirect_without_losing_query(self):
+    for old,new in (('/bo/','/dashboard/'),('/bo/client/','/dashboard/client/'),('/bo/client/php?x=1','/dashboard/client/php?x=1')):
+     r=self.a.get(old,headers=H);self.assertEqual(r.status_code,308);self.assertEqual(r.headers['Location'],new)
+    r=self.admin.post('/bo/logout',headers=H,data={'csrf':'admin-csrf'});self.assertEqual(r.status_code,307);self.assertEqual(r.headers['Location'],'/dashboard/logout')
  def test_navigation_is_consistent(self):
-    paths=('/bo/','/bo/hosting','/bo/servers','/bo/domains','/bo/incidents/'+'c'*32,'/bo/activity')
+    paths=('/dashboard/','/dashboard/hosting','/dashboard/servers','/dashboard/domains','/dashboard/incidents/'+'c'*32,'/dashboard/activity')
     with patch('auth.socket.create_connection',side_effect=OSError('fixture')):
      for path in paths:
       r=self.admin.get(path,headers=H);self.assertEqual(r.status_code,200,path)
-      for link in (b'/bo/clients',b'/bo/hosting',b'/bo/servers',b'/bo/domains',b'/bo/activity'):self.assertIn(link,r.data,path)
+      for link in (b'/dashboard/clients',b'/dashboard/hosting',b'/dashboard/servers',b'/dashboard/domains',b'/dashboard/activity'):self.assertIn(link,r.data,path)
  def test_hosting_filters(self):
-    r=self.admin.get('/bo/hosting?type=demo',headers=H);self.assertEqual(r.status_code,200);self.assertIn(b'demo.example',r.data);self.assertNotIn(b'loja.example',r.data)
-    r=self.admin.get('/bo/hosting?q=loja&assignment=assigned',headers=H);self.assertIn(b'loja.example',r.data);self.assertNotIn(b'demo.example',r.data)
-    self.assertEqual(self.admin.get('/bo/hosting?type=bad',headers=H).status_code,400)
-    self.assertEqual(self.admin.get('/bo/hosting?assignment=bad',headers=H).status_code,400)
-    r=self.admin.get('/bo/hosting',headers=H,query_string={'q':'<script>alert(1)</script>'})
+    r=self.admin.get('/dashboard/hosting?type=demo',headers=H);self.assertEqual(r.status_code,200);self.assertIn(b'demo.example',r.data);self.assertNotIn(b'loja.example',r.data)
+    r=self.admin.get('/dashboard/hosting?q=loja&assignment=assigned',headers=H);self.assertIn(b'loja.example',r.data);self.assertNotIn(b'demo.example',r.data)
+    self.assertEqual(self.admin.get('/dashboard/hosting?type=bad',headers=H).status_code,400)
+    self.assertEqual(self.admin.get('/dashboard/hosting?assignment=bad',headers=H).status_code,400)
+    r=self.admin.get('/dashboard/hosting',headers=H,query_string={'q':'<script>alert(1)</script>'})
     self.assertNotIn(b'<script>alert(1)</script>',r.data);self.assertIn(b'&lt;script&gt;',r.data)
  def test_hosting_server_follows_recorded_association(self):
     other='e'*32
     with app.app_context(),clients.connect() as db:
      db.execute("INSERT INTO servers VALUES(?,?,'external','pending','',?)",(other,'Servidor Exemplo',NOW))
      db.execute('UPDATE server_hostings SET server_id=? WHERE hosting_id=?',(other,ONE))
-    r=self.admin.get('/bo/hosting/'+ONE,headers=H);self.assertEqual(r.status_code,200);self.assertIn(b'Servidor Exemplo',r.data)
-    r=self.a.get('/bo/client/hosting/'+ONE,headers=H);self.assertEqual(r.status_code,200);self.assertIn(b'Servidor Exemplo',r.data)
-    self.assertEqual(self.b.get('/bo/client/hosting/'+ONE,headers=H).status_code,404)
+    r=self.admin.get('/dashboard/hosting/'+ONE,headers=H);self.assertEqual(r.status_code,200);self.assertIn(b'Servidor Exemplo',r.data)
+    r=self.a.get('/dashboard/client/hosting/'+ONE,headers=H);self.assertEqual(r.status_code,200);self.assertIn(b'Servidor Exemplo',r.data)
+    self.assertEqual(self.b.get('/dashboard/client/hosting/'+ONE,headers=H).status_code,404)
  def test_activity_admin_only_filter_and_pagination(self):
-    self.assertEqual(self.a.get('/bo/activity',headers=H).status_code,403)
-    self.assertEqual(app.test_client().get('/bo/activity',headers=H).status_code,403)
-    r=self.admin.get('/bo/activity?kind=server',headers=H);self.assertEqual(r.status_code,200);self.assertIn(b'loja.example',r.data);self.assertNotIn(b'Cliente Exemplo',r.data)
-    self.assertEqual(self.admin.get('/bo/activity?kind=invalid',headers=H).status_code,400)
-    self.assertEqual(self.admin.get('/bo/activity?page=0',headers=H).status_code,400)
+    self.assertEqual(self.a.get('/dashboard/activity',headers=H).status_code,403)
+    self.assertEqual(app.test_client().get('/dashboard/activity',headers=H).status_code,403)
+    r=self.admin.get('/dashboard/activity?kind=server',headers=H);self.assertEqual(r.status_code,200);self.assertIn(b'loja.example',r.data);self.assertNotIn(b'Cliente Exemplo',r.data)
+    self.assertEqual(self.admin.get('/dashboard/activity?kind=invalid',headers=H).status_code,400)
+    self.assertEqual(self.admin.get('/dashboard/activity?page=0',headers=H).status_code,400)
     with app.app_context(),clients.connect() as db:
      db.executemany('INSERT INTO server_audit(created_at,actor,action,server_id,detail) VALUES(?,?,?,?,?)',[(NOW,'superadmin','edit',servers.SHARED,'')]*30)
-    self.assertIn(b'Seguinte',self.admin.get('/bo/activity',headers=H).data)
-    self.assertEqual(self.admin.get('/bo/activity?page=2',headers=H).status_code,200)
+    self.assertIn(b'Seguinte',self.admin.get('/dashboard/activity',headers=H).data)
+    self.assertEqual(self.admin.get('/dashboard/activity?page=2',headers=H).status_code,200)
  def test_customer_isolation_and_safe_data(self):
-    r=self.a.get('/bo/client/',headers=H);self.assertEqual(r.status_code,200);self.assertIn(b'loja.example',r.data);self.assertNotIn(b'demo.example',r.data)
-    r=self.a.get('/bo/client/hosting/'+ONE,headers=H);self.assertEqual(r.status_code,200);self.assertIn(b'Sharedhost',r.data)
+    r=self.a.get('/dashboard/client/',headers=H);self.assertEqual(r.status_code,200);self.assertIn(b'loja.example',r.data);self.assertNotIn(b'demo.example',r.data)
+    r=self.a.get('/dashboard/client/hosting/'+ONE,headers=H);self.assertEqual(r.status_code,200);self.assertIn(b'Sharedhost',r.data)
     for private in (b'/secret/a',b'private-owner',b'private-db',b'other-db'):self.assertNotIn(private,r.data)
-    for path in ('/bo/client/hosting/'+TWO,'/bo/client/hosting/'+TWO+'/backups','/bo/hosting/'+TWO,'/bo/activity'):
+    for path in ('/dashboard/client/hosting/'+TWO,'/dashboard/client/hosting/'+TWO+'/backups','/dashboard/hosting/'+TWO,'/dashboard/activity'):
      self.assertIn(self.a.get(path,headers=H).status_code,(403,404),path)
-    self.assertEqual(self.b.get('/bo/client/hosting/'+ONE,headers=H).status_code,404)
-    self.assertEqual(self.a.get('/bo/client/history?domain=demo.example',headers=H).status_code,404)
+    self.assertEqual(self.b.get('/dashboard/client/hosting/'+ONE,headers=H).status_code,404)
+    self.assertEqual(self.a.get('/dashboard/client/history?domain=demo.example',headers=H).status_code,404)
  def test_logout_csrf_and_assignment_revocation(self):
-    self.assertEqual(self.a.post('/bo/logout',headers=H,data={'csrf':'wrong'}).status_code,403)
+    self.assertEqual(self.a.post('/dashboard/logout',headers=H,data={'csrf':'wrong'}).status_code,403)
     with app.app_context(),clients.connect() as db:db.execute('DELETE FROM hosting_assignments WHERE hosting_id=?',(ONE,))
-    self.assertEqual(self.a.get('/bo/client/hosting/'+ONE,headers=H).status_code,404)
-    r=self.a.get('/bo/client/',headers=H);self.assertEqual(r.status_code,200)
+    self.assertEqual(self.a.get('/dashboard/client/hosting/'+ONE,headers=H).status_code,404)
+    r=self.a.get('/dashboard/client/',headers=H);self.assertEqual(r.status_code,200)
  def test_inventory_down_is_not_claimed_as_server_down(self):
     with patch.dict(app.config,{'HOSTING_INVENTORY':lambda:(_ for _ in ()).throw(ValueError('fixture'))}):
-     r=self.a.get('/bo/client/servers',headers=H);self.assertEqual(r.status_code,200);self.assertIn('Inventário indisponível'.encode(),r.data)
-     self.assertEqual(self.a.get('/bo/client/hosting',headers=H).status_code,503)
+     r=self.a.get('/dashboard/client/servers',headers=H);self.assertEqual(r.status_code,200);self.assertIn('Inventário indisponível'.encode(),r.data)
+     self.assertEqual(self.a.get('/dashboard/client/hosting',headers=H).status_code,503)
  def test_incident_rechecks_client_after_monitor_response(self):
     def revoke_during_read(*args):
      data=fake_monitor(*args)
      with app.app_context(),clients.connect() as db:db.execute('UPDATE clients SET active=0 WHERE id=?',(CA,))
      return data
     with patch.dict(app.config,{'MONITOR_COMMAND':revoke_during_read}):
-     self.assertEqual(self.a.get('/bo/client/incidents/'+'c'*32,headers=H).status_code,403)
+     self.assertEqual(self.a.get('/dashboard/client/incidents/'+'c'*32,headers=H).status_code,403)
  def test_server_domain_removal_when_monitor_is_down(self):
     with app.app_context(),clients.connect() as db:db.execute("INSERT INTO server_domains(domain,server_id,source) VALUES(?,?,'manual')",('outdated.example',servers.SHARED))
     with patch.dict(app.config,{'MONITOR_COMMAND':lambda *args:(_ for _ in ()).throw(OSError('fixture'))}):
-     url='/bo/servers/'+servers.SHARED+'/domain'
+     url='/dashboard/servers/'+servers.SHARED+'/domain'
      self.assertEqual(self.admin.post(url,headers=H,data={'domain':'outdated.example','action':'remove','csrf':'wrong'}).status_code,403)
      self.assertEqual(self.admin.post(url,headers=H,data={'domain':'outdated.example','action':'remove','csrf':'admin-csrf'}).status_code,303)
      self.assertEqual(self.admin.post(url,headers=H,data={'domain':'unknown.example','action':'assign','csrf':'admin-csrf'}).status_code,503)

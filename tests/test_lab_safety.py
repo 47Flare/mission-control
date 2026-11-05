@@ -12,5 +12,5 @@ class Safety(unittest.TestCase):
   with self.assertRaises(RuntimeError):runpy.run_path(os.path.join(os.path.dirname(__file__),'..','app.py'))
  def test_sync_cannot_start_ssh(self):
   f.prepare(); c=f.session_admin()
-  self.assertEqual(c.post('/bo/servers/'+f.servers.SHARED+'/sync',headers=f.H,data={'csrf':'admin-csrf'}).status_code,503)
+  self.assertEqual(c.post('/dashboard/servers/'+f.servers.SHARED+'/sync',headers=f.H,data={'csrf':'admin-csrf'}).status_code,503)
 if __name__=='__main__':unittest.main(verbosity=2)

@@ -6,7 +6,7 @@ import clients
 bp=Blueprint('activity',__name__)
 PAGE_SIZE=25
 
-@bp.get('/bo/activity')
+@bp.get('/dashboard/activity')
 def index():
     clients.admin_required()
     kind=request.args.get('kind','all')

@@ -1,10 +1,10 @@
 {% extends 'client_base.html' %}
 {% block title %}Alojamento{% endblock %}
 {% block content %}
-<p><a href="/bo/client/hosting">← Alojamentos</a></p><h1>{{ item.domain }}</h1><p><span>{{ 'Demonstração' if item.site_type == 'demo' else 'Alojamento' }}</span> · <span>Última recolha</span>: {{ collected|local_time }}</p>
+<p><a href="/dashboard/client/hosting">← Alojamentos</a></p><h1>{{ item.domain }}</h1><p><span>{{ 'Demonstração' if item.site_type == 'demo' else 'Alojamento' }}</span> · <span>Última recolha</span>: {{ collected|local_time }}</p>
 <section class="group"><h2>Informação</h2><p><strong>Domínio:</strong> {{ item.domain }}</p><p><strong>Servidor:</strong> {{ server_name or 'Não identificado' }}</p><p><strong>Estado do serviço web:</strong> {{ 'Ativo' if item.nginx_active else 'Indisponível' }}</p><p><strong>PHP:</strong> {{ item.php_version or 'Não identificado' }}</p><p><strong>Espaço ocupado:</strong> {{ size }}</p><p>Limite de espaço não disponível.</p></section>
 <section class="group"><h2>Serviços disponíveis</h2><p><span>Serviço web</span> · <span>{{ 'Ativo' if item.nginx_active else 'Indisponível' }}</span></p>{% if item.php_configured %}<p>PHP-FPM · <span>{{ 'Ativo' if item.php_active else 'Indisponível' }}</span></p>{% endif %}</section>
 <p>O estado dos serviços não substitui a monitorização pública do domínio.</p>
 <section class="group"><h2>Bases de dados e email</h2><p>Os detalhes e a gestão destes serviços ainda não estão disponíveis no painel.</p></section>
-<section class="group"><h2>Backups</h2><p><a href="/bo/client/hosting/{{ item.id }}/backups">Ver backups →</a></p></section>
+<section class="group"><h2>Backups</h2><p><a href="/dashboard/client/hosting/{{ item.id }}/backups">Ver backups →</a></p></section>
 {% endblock %}

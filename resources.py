@@ -26,7 +26,7 @@ def view(item):
 def owns(client,ident):
  with clients.connect() as db:return db.execute('SELECT 1 FROM hosting_assignments WHERE hosting_id=? AND client_id=?',(ident,client)).fetchone()
 
-@bp.get('/bo/resources')
+@bp.get('/dashboard/resources')
 def admin_list():
  clients.admin_required();data=hosting.fetch_inventory()
  if data is None:return render_template('resources.html',rows=[],unavailable=True,admin=True,csrf=session['csrf']),503
@@ -34,7 +34,7 @@ def admin_list():
  rows=[{'item':x,'resource':view(x),'owner':names.get(x['id'])} for x in data['items']]
  return render_template('resources.html',rows=rows,unavailable=False,admin=True,csrf=session['csrf'])
 
-@bp.post('/bo/resources/<ident>')
+@bp.post('/dashboard/resources/<ident>')
 def update(ident):
  clients.admin_required();clients.csrf_required()
  if not ID.fullmatch(ident):abort(404)
@@ -47,9 +47,9 @@ def update(ident):
   db.execute("DELETE FROM panel_settings_owners WHERE module='resources' AND hosting_id=?",(ident,))
   db.execute("INSERT INTO panel_settings_owners SELECT 'resources',?,client_id FROM hosting_assignments WHERE hosting_id=? ON CONFLICT(module,hosting_id) DO UPDATE SET client_id=excluded.client_id",(ident,ident))
   db.execute('INSERT INTO hosting_resource_limits VALUES(?,?,?,?) ON CONFLICT(hosting_id) DO UPDATE SET disk_quota_bytes=excluded.disk_quota_bytes,inode_quota=excluded.inode_quota,updated_at=excluded.updated_at',(ident,disk*1024**3,inodes,now));db.execute('INSERT INTO hosting_resource_audit(hosting_id,created_at,actor,action) VALUES(?,?,?,?)',(ident,now,'superadmin','limits_saved'))
- return redirect('/bo/resources',303)
+ return redirect('/dashboard/resources',303)
 
-@bp.get('/bo/client/resources')
+@bp.get('/dashboard/client/resources')
 def client_list():
  client=clients.current_client();data=hosting.fetch_inventory()
  if data is None:return render_template('resources.html',rows=[],unavailable=True,admin=False,csrf=session['csrf']),503

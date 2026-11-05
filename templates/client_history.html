@@ -1,12 +1,12 @@
 {% extends 'client_base.html' %}
 {% block title %}Histórico de incidentes{% endblock %}
 {% block content %}
-<p><a href="/bo/client/">← Área de cliente</a></p><h1>Histórico de incidentes</h1><p>Consulta as ocorrências dos teus domínios com monitorização visível.</p>
-<section class="group"><form method="get" action="/bo/client/history" class="form-grid">
+<p><a href="/dashboard/client/">← Área de cliente</a></p><h1>Histórico de incidentes</h1><p>Consulta as ocorrências dos teus domínios com monitorização visível.</p>
+<section class="group"><form method="get" action="/dashboard/client/history" class="form-grid">
 <label>Domínio<select name="domain"><option value="">Todos os domínios</option>{% for item in allowed %}<option value="{{ item }}" {% if item == domain %}selected{% endif %}>{{ item }}</option>{% endfor %}</select></label>
 <label>Estado<select name="status"><option value="all" {% if status == 'all' %}selected{% endif %}>Todos os estados</option><option value="OFFLINE" {% if status == 'OFFLINE' %}selected{% endif %}>OFFLINE</option><option value="RECUPERADO" {% if status == 'RECUPERADO' %}selected{% endif %}>RECUPERADO</option></select></label>
 <label>De<input type="date" name="start" value="{{ start }}"></label><label>Até<input type="date" name="end" value="{{ end }}"></label><button type="submit">Aplicar filtros</button></form></section>
-{% if error %}<p>Histórico temporariamente indisponível.</p>{% elif data['items'] %}<div class="list">{% for item in data['items'] %}<a class="client-row" href="/bo/client/incidents/{{ item.id }}"><span><strong>{{ item.domain }}</strong><small>{{ item.confirmed_at|local_time }}</small></span><span>{{ item.status }} →</span></a>{% endfor %}</div>
+{% if error %}<p>Histórico temporariamente indisponível.</p>{% elif data['items'] %}<div class="list">{% for item in data['items'] %}<a class="client-row" href="/dashboard/client/incidents/{{ item.id }}"><span><strong>{{ item.domain }}</strong><small>{{ item.confirmed_at|local_time }}</small></span><span>{{ item.status }} →</span></a>{% endfor %}</div>
 <div class="actions">{% if page > 1 %}<a href="{{ url_for('clients.client_history', page=page-1,domain=domain,status=status,start=start,end=end) }}">← Anterior</a>{% endif %}<span><span>Página</span> {{ page }}</span>{% if page*10 < data.total %}<a href="{{ url_for('clients.client_history', page=page+1,domain=domain,status=status,start=start,end=end) }}">Seguinte →</a>{% endif %}</div>
 {% else %}<p>Não existem incidentes para estes filtros.</p>{% if page > 1 %}<p><a href="{{ url_for('clients.client_history', page=page-1,domain=domain,status=status,start=start,end=end) }}">← Anterior</a></p>{% endif %}{% endif %}
 {% endblock %}

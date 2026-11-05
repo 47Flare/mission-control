@@ -81,6 +81,14 @@ def verify_proxy():
     if not secrets.compare_digest(expected, supplied):
         abort(403)
 
+@app.before_request
+def legacy_dashboard_redirect():
+    if request.path == '/bo' or request.path.startswith('/bo/'):
+        target = '/dashboard' + request.path[3:]
+        if request.query_string:
+            target += '?' + request.query_string.decode('latin-1')
+        return redirect(target, code=308 if request.method in ('GET', 'HEAD') else 307)
+
 @app.after_request
 def security_headers(response):
     response.headers['Cache-Control'] = 'no-store'
@@ -89,10 +97,10 @@ def security_headers(response):
     response.headers['Content-Security-Policy'] = "default-src 'none'; img-src 'self'; script-src 'self'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
     return response
 
-@app.get('/bo/')
+@app.get('/dashboard/')
 def dashboard():
     if not session.get('admin_sub'):
-        return redirect('/bo/login')
+        return redirect('/dashboard/login')
     checks=[]
     for name, host, port, detail in [
         ('Alojamento partilhado','192.168.1.101',22,'Ligação SSH ao sharedhost'),
@@ -128,10 +136,10 @@ def monitor_command(*args):
 
 app.config['MONITOR_COMMAND'] = monitor_command
 
-@app.get('/bo/domains')
+@app.get('/dashboard/domains')
 def domains():
     if not session.get('admin_sub'):
-        return redirect('/bo/login')
+        return redirect('/dashboard/login')
     try:
         data = json.loads(monitor_command('status'))
         age = (datetime.now(timezone.utc) - datetime.fromisoformat(data['checked_at'])).total_seconds()
@@ -143,19 +151,19 @@ def domains():
     except (subprocess.SubprocessError, ValueError, KeyError, OSError):
         return render_template('domains.html', checks=[], csrf=session['csrf'], error=True), 503
 
-@app.get('/bo/incidents/<incident_id>')
+@app.get('/dashboard/incidents/<incident_id>')
 def incident(incident_id):
     if not re.fullmatch(r'[0-9a-f]{32}', incident_id):
         abort(404)
     if not session.get('admin_sub'):
-        return redirect('/bo/login?next=/bo/incidents/' + incident_id)
+        return redirect('/dashboard/login?next=/dashboard/incidents/' + incident_id)
     try:
         data = json.loads(monitor_command('incident', incident_id))
     except (subprocess.SubprocessError, ValueError, OSError):
         abort(404)
     return render_template('incident.html', incident=data, csrf=session.get('csrf',''))
 
-@app.post('/bo/domains/alerts')
+@app.post('/dashboard/domains/alerts')
 def domain_alerts():
     if not session.get('admin_sub') or not secrets.compare_digest(session.get('csrf',''),request.form.get('csrf','')):
         abort(403)
@@ -167,9 +175,9 @@ def domain_alerts():
         monitor_command('alerts', domain, choice)
     except (subprocess.SubprocessError, OSError):
         abort(503)
-    return redirect('/bo/domains',code=303)
+    return redirect('/dashboard/domains',code=303)
 
-@app.post('/bo/domains/recipients')
+@app.post('/dashboard/domains/recipients')
 def domain_recipients():
     if not session.get('admin_sub') or not secrets.compare_digest(session.get('csrf',''),request.form.get('csrf','')):
         abort(403)
@@ -181,30 +189,30 @@ def domain_recipients():
         monitor_command('recipients', domain, choice)
     except (subprocess.SubprocessError, OSError):
         abort(503)
-    return redirect('/bo/domains',code=303)
+    return redirect('/dashboard/domains',code=303)
 
-@app.get('/bo/preferences.js')
+@app.get('/dashboard/preferences.js')
 def preferences_js():
     if not session.get('admin_sub'):
         clients.current_client()
     return send_from_directory('/opt/47flare-bo/static', 'preferences.js', mimetype='application/javascript')
 
-@app.get('/bo/login')
+@app.get('/dashboard/login')
 def login():
     target=request.args.get('next','')
-    if not re.fullmatch(r'/bo/incidents/[0-9a-f]{32}',target):
-        target='/bo/'
+    if not re.fullmatch(r'/dashboard/incidents/[0-9a-f]{32}',target):
+        target='/dashboard/'
     session.clear()
     session.permanent=True
     session['login_target']=target
     session['login_mode']='admin'
     return google.authorize_redirect('https://47flare.com/auth/google/callback', nonce=secrets.token_urlsafe(32))
 
-@app.get('/bo/client/login')
+@app.get('/dashboard/client/login')
 def client_login():
     target=request.args.get('next','')
-    if not re.fullmatch(r'/bo/client/incidents/[0-9a-f]{32}',target):
-        target='/bo/client/'
+    if not re.fullmatch(r'/dashboard/client/incidents/[0-9a-f]{32}',target):
+        target='/dashboard/client/'
     session.clear()
     session.permanent = True
     session['client_target'] = target
@@ -221,9 +229,9 @@ def callback():
             if not client:
                 session.clear()
                 return 'Conta não autorizada.', 403
-            target = session.get('client_target','/bo/client/')
-            if not re.fullmatch(r'/bo/client/incidents/[0-9a-f]{32}', target):
-                target = '/bo/client/'
+            target = session.get('client_target','/dashboard/client/')
+            if not re.fullmatch(r'/dashboard/client/incidents/[0-9a-f]{32}', target):
+                target = '/dashboard/client/'
             session.clear()
             session.permanent = True
             session['client_id'] = client['id']
@@ -247,9 +255,9 @@ def callback():
             if not secrets.compare_digest(identity.read_text(),subject):
                 session.clear()
                 return 'Conta não autorizada.', 403
-        target=session.get('login_target','/bo/')
-        if not re.fullmatch(r'/bo/incidents/[0-9a-f]{32}',target):
-            target='/bo/'
+        target=session.get('login_target','/dashboard/')
+        if not re.fullmatch(r'/dashboard/incidents/[0-9a-f]{32}',target):
+            target='/dashboard/'
         session.clear()
         session.permanent=True
         session['admin_sub']=subject
@@ -260,10 +268,10 @@ def callback():
         session.clear()
         return 'Não foi possível validar a autenticação. Tenta novamente.', 503
 
-@app.post('/bo/logout')
+@app.post('/dashboard/logout')
 def logout():
     if not (session.get('admin_sub') or session.get('client_id')) or not session.get('csrf') or not secrets.compare_digest(session.get('csrf',''),request.form.get('csrf','')):
         abort(403)
     is_client = bool(session.get('client_id'))
     session.clear()
-    return redirect('/bo/client/login' if is_client else '/bo/login',code=303)
+    return redirect('/dashboard/client/login' if is_client else '/dashboard/login',code=303)
