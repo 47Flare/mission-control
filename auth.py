@@ -172,6 +172,8 @@ def dashboard():
         return redirect('/dashboard/client/',code=303)
     if not session.get('admin_sub'):
         return redirect('/dashboard/login')
+    if not session.get('admin_sub'):
+        return redirect('/dashboard/login')
     checks=[]
     for name, host, port, detail in [
         ('Alojamento partilhado','192.168.1.101',22,'Ligação SSH ao sharedhost'),
