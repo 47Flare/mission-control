@@ -9,6 +9,7 @@ os.environ['FLAREBO_ADMIN_EMAIL']='admin@example.test'
 import test_panel as f
 import databases
 import email_manager
+import mail_lab_engine
 from flask import redirect,session,send_from_directory,Response
 
 def blocked(*args,**kwargs): raise OSError('External connections disabled in the lab')
@@ -29,6 +30,13 @@ def fixture_logo(): return Response('<svg xmlns="http://www.w3.org/2000/svg" vie
 f.prepare()
 with f.app.app_context():
  f.app.config['EMAIL_ADAPTER']=email_manager.SimulatedStalwartAdapter()
+ f.app.config['MAIL_LAB_UI']=True
+ f.app.config['MAIL_LAB_PROVIDER']=mail_lab_engine.SimulatedProvider()
+ mail_lab_engine.initialise()
+ with f.clients.connect() as db:
+  db.execute("INSERT OR IGNORE INTO assignment_services VALUES(?,?)",('loja.example','email'))
+  db.execute("INSERT OR IGNORE INTO email_domains VALUES(?,?, 'active',0,0,?)",('loja.example',f.CA,f.NOW))
+ mail_lab_engine.set_limits(f.CA,2,10,1073741824)
  databases.import_metadata(f.servers.SHARED,{'observed_at':f.NOW,'databases':[{'name':'example_store','engine':'MariaDB','version':'10.11','size_bytes':123456,'technical_user':None}]})
  with f.clients.connect() as db:
   ident=db.execute('SELECT id FROM database_catalog').fetchone()['id']

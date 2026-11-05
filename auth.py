@@ -6,6 +6,7 @@ import activity
 import databases
 import email_manager
 import settings
+import mail_lab_ui
 import servers
 import php_manager
 import resources
@@ -32,6 +33,7 @@ app.register_blueprint(activity.bp)
 app.register_blueprint(databases.bp)
 app.register_blueprint(email_manager.bp)
 app.register_blueprint(settings.bp)
+app.register_blueprint(mail_lab_ui.bp)
 app.register_blueprint(servers.bp)
 app.register_blueprint(php_manager.bp)
 app.register_blueprint(resources.bp)
