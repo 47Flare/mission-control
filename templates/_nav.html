@@ -16,6 +16,6 @@
   <a class="mark" href="/dashboard/" aria-label="Início do Mission Control"><img src="/favicon.svg" alt=""></a>
   <details>
     <summary aria-label="Conta"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-5 3.6-7 8-7s8 2 8 7"/></svg></summary>
-    <div class="popup account">{% if session.get('admin_sub') %}<a href="https://47flare.com/">Visitar o site</a>{% endif %}<form action="/dashboard/logout" method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">Terminar sessão</button></form></div>
+    <div class="popup account">{% if session.get('admin_sub') %}<a href="https://47flare.com/">Visitar o site</a>{% elif session.get('user_id') %}<a href="/dashboard/select-account">Mudar de conta</a>{% if client_context and client_context.delegated %}<small>Acesso através de {{ client_context.access_client.name }}</small>{% endif %}{% endif %}<form action="/dashboard/logout" method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">Terminar sessão</button></form></div>
   </details>
 </nav>

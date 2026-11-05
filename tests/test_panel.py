@@ -47,6 +47,13 @@ H={'X-Flarebo-Proxy':'fixture-proxy'}
 
 def prepare():
     with app.app_context(),clients.connect() as db:
+        db.execute('DELETE FROM user_access_audit')
+        db.execute('DELETE FROM client_delegations')
+        db.execute('DELETE FROM user_client_module_permissions')
+        db.execute('DELETE FROM user_client_memberships')
+        db.execute('DELETE FROM user_identities')
+        db.execute('DELETE FROM users')
+        db.execute('DELETE FROM user_access_migrations')
         db.execute('DELETE FROM client_permission_audit')
         db.execute('DELETE FROM client_module_permissions')
         db.execute('DELETE FROM client_permission_migrations')
@@ -62,7 +69,9 @@ def prepare():
         db.execute('INSERT INTO server_hostings VALUES(?,?)',(TWO,servers.SHARED))
         db.execute('INSERT INTO server_audit(created_at,actor,action,server_id,detail) VALUES(?,?,?,?,?)',(NOW,'superadmin','domain_assign',servers.SHARED,'loja.example'))
         db.execute('INSERT INTO hosting_audit(created_at,actor,action,hosting_id,client_id) VALUES(?,?,?,?,?)',(NOW,'superadmin','assign',ONE,CA))
-    with app.app_context():clients.migrate_client_permissions()
+    with app.app_context():
+        clients.migrate_client_permissions()
+        clients.migrate_user_accounts()
 
 def session_client(ident,sub):
     c=app.test_client()
@@ -73,12 +82,22 @@ def session_admin():
     with c.session_transaction() as s:s.update({'admin_sub':'fixture-admin','csrf':'admin-csrf'})
     return c
 
-def set_client_permission(client_id,module,can_view=True,can_manage=False):
+def set_client_permission(client_id,module,can_view=True,can_manage=False,user_id=None):
     with app.app_context(),clients.connect() as db:
+        membership=db.execute('SELECT user_id FROM user_client_memberships WHERE client_id=? AND active=1 AND (? IS NULL OR user_id=?) ORDER BY user_id LIMIT 1',(client_id,user_id,user_id)).fetchone()
+        if membership:
+            db.execute('''INSERT INTO user_client_module_permissions(user_id,client_id,module,can_view,can_manage,updated_at,updated_by)
+                VALUES(?,?,?,?,?,?,'fixture') ON CONFLICT(user_id,client_id,module) DO UPDATE SET can_view=excluded.can_view,
+                can_manage=excluded.can_manage,updated_at=excluded.updated_at,updated_by=excluded.updated_by''',
+                (membership['user_id'],client_id,module,int(can_view or can_manage),int(can_manage),NOW))
         db.execute('''INSERT INTO client_module_permissions(client_id,module,can_view,can_manage,updated_at,updated_by)
             VALUES(?,?,?,?,?,'fixture') ON CONFLICT(client_id,module) DO UPDATE SET can_view=excluded.can_view,
             can_manage=excluded.can_manage,updated_at=excluded.updated_at,updated_by=excluded.updated_by''',
             (client_id,module,int(can_view or can_manage),int(can_manage),NOW))
+
+def user_for_client(client_id):
+    with app.app_context(),clients.connect() as db:
+        return db.execute('SELECT user_id FROM user_client_memberships WHERE client_id=? ORDER BY user_id LIMIT 1',(client_id,)).fetchone()['user_id']
 
 class Tests(unittest.TestCase):
  def setUp(self):prepare();self.admin=session_admin();self.a=session_client(CA,'subject-a');self.b=session_client(CB,'subject-b')

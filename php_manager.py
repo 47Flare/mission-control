@@ -116,6 +116,7 @@ def client_list():
 @bp.route('/dashboard/client/php/<ident>', methods=['GET','POST'])
 def client_detail(ident):
     client = clients.current_client()
+    context = clients.current_account_context()
     managing = request.method == 'POST'
     if managing:
         clients.require_client_module('php','manage')
@@ -141,8 +142,7 @@ def client_detail(ident):
         actor = 'client:' + client['id']
         with clients.connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            permission = db.execute("SELECT can_manage FROM client_module_permissions WHERE client_id=? AND module='php'", (client['id'],)).fetchone()
-            if not permission or not permission['can_manage']:
+            if not clients.user_module_allowed(db,context['user_id'],client['id'],context['access_client_id'],'php','manage'):
                 abort(403)
             if not db.execute('SELECT 1 FROM hosting_assignments WHERE hosting_id=? AND client_id=?', (ident,client['id'])).fetchone():
                 abort(404)
@@ -154,7 +154,7 @@ def client_detail(ident):
                 (ident,version,memory,execution,upload,','.join(selected),now,actor))
             db.execute('INSERT INTO php_profile_audit(hosting_id,created_at,actor,action) VALUES(?,?,?,?)', (ident,now,actor,'profile_saved'))
         return redirect('/dashboard/client/php/'+ident, code=303)
-    return render_template('client_php_detail.html', item={'id': item['id'], 'domain': item['domain']}, profile=client_profile(item, client['id']), collected=collected, can_manage=clients.client_has_permission(client['id'],'php','manage'), versions=VERSIONS, extensions=EXTENSIONS, csrf=session['csrf'])
+    return render_template('client_php_detail.html', item={'id': item['id'], 'domain': item['domain']}, profile=client_profile(item, client['id']), collected=collected, can_manage=clients.current_client_has_permission('php','manage'), versions=VERSIONS, extensions=EXTENSIONS, csrf=session['csrf'])
 
 def client_profile(item, client_id):
     with clients.connect() as db:

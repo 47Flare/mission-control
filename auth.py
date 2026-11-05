@@ -46,6 +46,7 @@ with app.app_context():
     domain_manager.initialise()
     email_manager.initialise()
     clients.migrate_client_permissions()
+    clients.migrate_user_accounts()
 app.config.update(
     SESSION_COOKIE_NAME='__Host-flarebo',
     SESSION_COOKIE_SECURE=True,
@@ -80,11 +81,13 @@ def local_time(value):
 def navigation_context():
     if session.get('admin_sub'):
         return {'client_module_links': [], 'client_module_paths': set()}
-    if session.get('client_id'):
-        client = clients.current_client()
-        links = clients.client_module_links(client['id'])
+    if session.get('user_id') or session.get('client_id'):
+        context=clients.current_account_context(required=False)
+        links = clients.client_module_links(context['client']['id']) if context else []
         return {'client_module_links': links,
-                'client_module_paths': {href for _, href in links}}
+                'client_module_paths': {href for _, href in links},
+                'client_context': context,
+                'client_context_count': len(clients.user_contexts(session['user_id'])) if session.get('user_id') else 1}
     return {'client_module_links': [], 'client_module_paths': set()}
 
 @app.before_request
@@ -119,7 +122,7 @@ def security_headers(response):
 
 @app.after_request
 def revalidate_client_module_access(response):
-    if session.get('admin_sub') or not session.get('client_id'):
+    if session.get('admin_sub') or not (session.get('user_id') or session.get('client_id')):
         return response
     module = clients.module_for_client_path(request.path)
     if not module:
@@ -136,9 +139,11 @@ def dashboard():
     # Keep one stable entry point while the client workspace is unified gradually.
     # Revalidate the client session against current account state before
     # routing; never let a stale cookie reach the client portal.
-    if session.get('client_id') and not session.get('admin_sub'):
-        clients.current_client()
-        return redirect('/dashboard/client/', code=303)
+    if (session.get('user_id') or session.get('client_id')) and not session.get('admin_sub'):
+        clients.current_user()
+        if not clients.current_account_context(required=False):
+            return redirect('/dashboard/select-account',code=303)
+        return redirect('/dashboard/client/',code=303)
     if not session.get('admin_sub'):
         return redirect('/dashboard/login')
     checks=[]
@@ -234,7 +239,7 @@ def domain_recipients():
 @app.get('/dashboard/preferences.js')
 def preferences_js():
     if not session.get('admin_sub'):
-        clients.current_client()
+        clients.current_user()
     return send_from_directory('/opt/47flare-bo/static', 'preferences.js', mimetype='application/javascript')
 
 @app.get('/dashboard/login')
@@ -281,8 +286,8 @@ def callback():
         token = google.authorize_access_token()
         user = token.get('userinfo')
         if session.get('login_mode') == 'client':
-            client = clients.bind_google(user or {})
-            if not client:
+            identity = clients.bind_google(user or {})
+            if not identity:
                 session.clear()
                 return 'Conta não autorizada.', 403
             target = session.get('client_target','/dashboard/client/')
@@ -290,11 +295,18 @@ def callback():
                 target = '/dashboard/client/'
             session.clear()
             session.permanent = True
-            session['client_id'] = client['id']
-            session['client_sub'] = user['sub']
-            session['client_version'] = client['session_version']
+            session['user_id'] = identity['user_id']
+            session['identity_id'] = identity['identity_id']
             session['csrf'] = secrets.token_urlsafe(32)
-            return redirect(target, code=303)
+            contexts=clients.user_contexts(identity['user_id'])
+            if not contexts:
+                session.clear()
+                return 'Conta não autorizada.',403
+            if len(contexts)==1:
+                clients.set_user_context(identity['user_id'],contexts[0]['context_client_id'],contexts[0]['access_client_id'])
+                return redirect(target,code=303)
+            session['context_target']=target
+            return redirect('/dashboard/select-account',code=303)
         if session.get('login_mode') != 'admin':
             session.clear()
             return 'Autenticação inválida.', 403
@@ -326,7 +338,7 @@ def callback():
 
 @app.post('/dashboard/logout')
 def logout():
-    if not (session.get('admin_sub') or session.get('client_id')) or not session.get('csrf') or not secrets.compare_digest(session.get('csrf',''),request.form.get('csrf','')):
+    if not (session.get('admin_sub') or session.get('user_id') or session.get('client_id')) or not session.get('csrf') or not secrets.compare_digest(session.get('csrf',''),request.form.get('csrf','')):
         abort(403)
     session.clear()
     return redirect('/',code=303)
