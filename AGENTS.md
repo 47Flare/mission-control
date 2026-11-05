@@ -1,38 +1,30 @@
-# 47Flare Panel — instruções específicas
+# 47Flare Mission Control — instruções para agentes
 
-Este repositório é a referência local de desenvolvimento; não tem remote nem deploy automático. A base corresponde ao código observado em produção na Missão 6, com duas alterações de segurança locais documentadas no README: identidade administrativa parametrizada e bloqueio do serviço antigo em modo de laboratório. Não instalar diretamente este checkout em produção.
+- Comunica em português de Portugal. O painel Flask/SQLite tem autenticação Google, permissões por utilizador, PT/EN e temas claro/escuro. O código publicado pode não coincidir com `main` ou `develop`; verifica sempre as referências e o estado real antes de intervir.
+- O GitHub privado `47Flare/mission-control` é a referência central do código. Faz fetch, escolhe a base adequada e cria uma branch e worktree por tarefa. Não edites worktrees de outros agentes, não uses force push e não faças merge para `main` ou `develop` sem autorização.
+- Testa com SQLite e contas artificiais. O laboratório não é uma sandbox do sistema operativo: não usar credenciais ou serviços reais. Nunca colocar no Git segredos, tokens, dados pessoais, bases reais, logs ou backups.
+- Preserva autorização no backend, isolamento por cliente, CSRF, sessões e auditoria. Email e SQL operacionais, ficheiros, backups a pedido e agentes permanecem bloqueados até autorização e validação.
+- Produção exige autorização adequada, comparação com a versão instalada, recuperação e testes. A publicação de código no GitHub não é deploy. Não alterar infraestrutura ou trabalho paralelo fora do âmbito autorizado.
+- Direção futura: um único dashboard com permissões individuais e recursos associados; o portal de cliente separado ainda existe. Priorizar unificação e funções locais antes de servidores externos.
 
-O backend usa Flask e SQLite local. `auth.py` contém as rotas, `clients.py` autorização e acesso SQLite, `hosting.py`, `servers.py`, `databases.py` e `activity.py` organizam os módulos. `migrations/` contém referências do esquema atual; não é um motor de migrações versionadas nem deve ser executado em produção sem revisão.
+## Desenvolvimento local
 
-Antes de desenvolver, ler os documentos da raiz `47Flare` e confirmar o estado atual. A pré-visualização é **só local** e utiliza fixtures. Não utilizar a base, sessões ou credenciais reais nos testes. Não ativar acesso a servidores reais por mudanças no laboratório. Não modificar infraestruturas, serviços ou contas de clientes sem âmbito autorizado.
-
-## Desenvolvimento
-
-No PowerShell, a partir da raiz desta worktree:
+Depois de clonar o repositório privado, a partir do checkout principal:
 
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+git fetch origin
+git worktree add -b feature/minha-tarefa ../minha-tarefa origin/feature/mission-control
+```
+
+Escolhe outra base se o pedido o exigir. Na nova worktree, cria uma venv e instala `requirements-dev.txt`; define uma pasta temporária de laboratório e executa:
+
+```powershell
 New-Item -ItemType Directory -Force devdata | Out-Null
-$env:TEMP=(Resolve-Path devdata).Path
-$env:TMP=$env:TEMP
-$env:FLAREBO_LAB='1'
-$env:PYTHONPATH="$PWD;$PWD\tests"
-.\.venv\Scripts\python.exe -m unittest discover -s tests -p 'test_*.py'
-.\.venv\Scripts\python.exe dev\run_local.py
+$env:TEMP=(Resolve-Path devdata).Path; $env:TMP=$env:TEMP
+$env:FLAREBO_LAB='1'; $env:PYTHONPATH="$PWD;$PWD\tests"
+python -m unittest discover -s tests -p 'test_*.py'
+python dev/run_local.py
 ```
 
-Se `python` não estiver disponível no PATH, neste PC pode criar a venv com `& "C:\Users\Montas\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe" -m venv .venv`.
+O servidor de laboratório usa dados artificiais e não deve ser exposto à rede. Revê diferenças, testa, verifica segredos e dados pessoais, faz commit e publica apenas a branch da tua tarefa. O `AGENTS.md` local não commitado noutras worktrees é trabalho a preservar.
 
-Abrir `http://127.0.0.1:18769/__fixture/admin` ou `/__fixture/client`. É um ambiente sintético sem autenticação real; não expor à rede. Os bloqueios de socket e subprocesso são guardas da aplicação de teste, não uma sandbox de segurança de sistema operativo. Nunca usar este runner para dados reais.
-
-## Branches e colaboração
-
-`main` é a referência da versão publicada, com as sanitizações declaradas; `develop` é integração. Criar uma branch por tarefa a partir de `develop` e uma worktree dentro de `C:\Users\Montas\Documents\47Flare\worktrees`:
-
-```powershell
-Set-Location C:\Users\Montas\Documents\47Flare\panel
-git worktree add -b feature/nome-da-tarefa ..\worktrees\nome-da-tarefa develop
-```
-
-Abrir a worktree no Codex, ler este ficheiro e os documentos comuns, desenvolver, testar e rever diferenças. Integrar em `develop` apenas depois de testes e revisão; não fazer merges automáticos de código não testado. Atualizar `main` apenas após publicação autorizada e validada, preservando as sanitizações e documentando a correspondência com produção. Em conflito, não sobrescrever trabalho alheio: parar, ler as alterações de ambos e resolver por intenção; pedir contexto se necessário. Não apagar worktrees com alterações não guardadas.
