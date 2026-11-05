@@ -1,12 +1,12 @@
-# 47Flare Panel
+# 47Flare Mission Control
 
-Cópia de referência obtida em leitura do CT 47000: 30 ficheiros da Missão 6 publicados foram comparados com o manifesto de publicação e recolhidos do servidor; `app.py` é um componente de estado antigo recolhido em separado. A documentação de hashes de referência está em `SOURCE-MANIFEST.json`.
+O 47Flare Mission Control está em desenvolvimento, não em produção comercial. `https://47flare.com/dashboard/` é o ambiente publicado de desenvolvimento usado para testar e evoluir o produto. O estado publicado nesse endereço não representa, por si só, uma produção comercial.
 
-Duas diferenças intencionais em relação ao código publicado: a identidade administrativa foi substituída por `FLAREBO_ADMIN_EMAIL`, sem valor real no Git, e o `app.py` antigo recusa arrancar com `FLAREBO_LAB=1`. O checkout não é um pacote de deploy e não deve ser copiado para produção sem integração, revisão e autorização. A configuração real de produção não foi alterada.
+O GitHub privado `47Flare/mission-control` é a referência central do código. O código no ambiente publicado pode diferir das branches: confirmar a referência e o estado do ambiente antes de publicar. Uma publicação de desenvolvimento expressamente autorizada não é equivalente a alterar serviços partilhados do node1.
 
 A aplicação usa Flask, SQLite, Google OAuth e integrações específicas de monitorização e inventário. `dev/run_local.py` fornece pré-visualização em loopback, com SQLite temporária, dados fictícios e serviços simulados. `tests/` fornece regressão e testes de segurança da pré-visualização; `migrations/` contém o esquema de referência extraído dos inicializadores, não um sistema de migrações por versão.
 
-Para instalação, execução, testes e colaboração com worktrees, consultar `AGENTS.md`. Antes de fazer commit executar `python dev/check_secrets.py --staged`; uma análise automatizada reduz risco mas não demonstra ausência absoluta de segredos. Rever também o diff e os nomes dos ficheiros.
+Para instalação, execução, testes e colaboração com worktrees, consultar `AGENTS.md`. O estado e os limites operacionais estão em `docs/development-status.md`. Antes de fazer commit executar `python dev/check_secrets.py --staged`; uma análise automatizada reduz risco mas não demonstra ausência absoluta de segredos. Rever também o diff e os nomes dos ficheiros.
 
 ## Validação inicial
 
