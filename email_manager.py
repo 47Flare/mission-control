@@ -2,7 +2,13 @@
 import re
 import os
 import sqlite3
+import json
+from urllib.parse import urlsplit
 from datetime import datetime, timedelta, timezone
+
+import requests
+from requests.adapters import HTTPAdapter
+from urllib3 import PoolManager
 
 from flask import Blueprint, abort, current_app, redirect, render_template, request, session
 
@@ -15,15 +21,122 @@ EMAIL = re.compile(r'[a-z0-9][a-z0-9._+-]{0,63}@[a-z0-9.-]+\Z')
 ID = re.compile(r'[0-9a-f]{32}\Z')
 MAX_QUOTA = 10 * 1024 ** 3
 OPERATIONS = frozenset(('create_domain', 'create_account', 'suspend_account', 'reactivate_account', 'delete_account'))
+READ_FIELDS = frozenset(('id', 'type', 'name', 'emails', 'quota', 'usedQuota'))
+API_HOSTNAME = 'mx.47flare.com'
 
 class EmailProviderError(Exception): pass
 
 class StalwartAdapter:
-    """Future API boundary. Implementations receive only enumerated operations and metadata."""
+    """Fail-closed compatibility adapter; only explicit, fixed GET operations exist."""
+    def __init__(self, base_url=None, api_key=None, api_key_id=None, timeout=5, session=None):
+        self.base_url = (base_url if base_url is not None else os.environ.get('STALWART_API_URL', '')).rstrip('/')
+        self.api_key = api_key if api_key is not None else os.environ.get('STALWART_API_KEY', '')
+        self.api_key_id = api_key_id if api_key_id is not None else os.environ.get('STALWART_API_KEY_ID', '')
+        self.timeout = timeout
+        self.session = session or requests.Session()
+        try:
+            parsed = urlsplit(self.base_url)
+            port = parsed.port
+        except ValueError as exc:
+            raise EmailProviderError('Configuração HTTPS inválida') from exc
+        if self.base_url and (parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment):
+            raise EmailProviderError('Configuração HTTPS inválida')
+        if self.base_url and (parsed.path not in ('', '/') or port not in (None, 443) or parsed.hostname.lower() not in ('mx.47flare.com', '192.168.1.200')):
+            raise EmailProviderError('Destino Stalwart não autorizado')
+        # The BO historically targets the private IP while the certificate is for this name.
+        if self.base_url and parsed.hostname:
+            self.session.mount('https://', _SNIAdapter(API_HOSTNAME))
+
+    def _get(self, path, params=None):
+        if not self.base_url or not self.api_key:
+            raise EmailProviderError('Fornecedor de email indisponível')
+        url = self.base_url + path
+        try:
+            response = self.session.get(url, params=params, headers={
+                'Authorization': 'Bearer ' + self.api_key,
+                'Accept': 'application/json',
+            }, timeout=self.timeout, verify=True, allow_redirects=False, stream=True)
+            if 300 <= response.status_code < 400:
+                response.close()
+                raise EmailProviderError('Redirecionamento rejeitado')
+            if response.status_code in (401, 403):
+                response.close()
+                raise EmailProviderError('Autenticação ou autorização Stalwart recusada')
+            if response.status_code != 200:
+                response.close()
+                raise EmailProviderError('Stalwart indisponível')
+            chunks=[];size=0
+            for chunk in response.iter_content(65536):
+                size += len(chunk)
+                if size > 2 * 1024 * 1024:
+                    response.close()
+                    raise EmailProviderError('Resposta Stalwart excede o limite')
+                chunks.append(chunk)
+            response.close()
+            data = json.loads(b''.join(chunks))
+        except EmailProviderError:
+            raise
+        except requests.Timeout as exc:
+            raise EmailProviderError('Tempo limite ao consultar Stalwart') from exc
+        except requests.RequestException as exc:
+            raise EmailProviderError('Falha de ligação ao Stalwart') from exc
+        except (ValueError, TypeError) as exc:
+            raise EmailProviderError('Resposta Stalwart inválida') from exc
+        if not isinstance(data, dict):
+            raise EmailProviderError('Resposta Stalwart inválida')
+        return data
+
+    def list_principals(self, resource_type):
+        if resource_type not in ('domain', 'individual'):
+            raise ValueError('unsupported resource type')
+        params = {'types': resource_type, 'limit': 100}
+        if resource_type == 'domain':
+            params['fields'] = 'name'
+        else:
+            params['fields'] = 'emails,quota,usedQuota'
+        data = self._get('/api/principal', params)
+        block = data.get('data', data)
+        items = block.get('items') if isinstance(block, dict) else None
+        if not isinstance(items, list):
+            raise EmailProviderError('Formato de inventário Stalwart inválido')
+        total = block.get('total') if isinstance(block, dict) else None
+        if isinstance(total, int) and total > len(items):
+            raise EmailProviderError('Inventário incompleto: paginação necessária')
+        output = []
+        for item in items:
+            if not isinstance(item, dict) or set(item) - READ_FIELDS:
+                raise EmailProviderError('Campos inesperados na resposta Stalwart')
+            if item.get('type') not in (None, resource_type):
+                raise EmailProviderError('Tipo de recurso Stalwart inválido')
+            safe = {key: item[key] for key in READ_FIELDS if key in item}
+            if resource_type == 'domain':
+                if not isinstance(safe.get('name'), str):
+                    raise EmailProviderError('Domínio Stalwart inválido')
+            elif not isinstance(safe.get('emails'), list) or not all(isinstance(x, str) for x in safe['emails']):
+                raise EmailProviderError('Endereços Stalwart inválidos')
+            for key in ('quota', 'usedQuota'):
+                value = safe.get(key)
+                if value is not None and (not isinstance(value, int) or isinstance(value, bool) or value < 0):
+                    raise EmailProviderError('Métrica Stalwart inválida')
+            output.append(safe)
+        return output
+
     def execute(self, operation, payload):
+        # No provider write path is implemented, including for simulated mode.
         if operation not in OPERATIONS:
             raise ValueError('unsupported operation')
-        raise EmailProviderError('Email provider is not configured')
+        raise EmailProviderError('Operações de escrita Stalwart desativadas')
+
+
+class _SNIAdapter(HTTPAdapter):
+    """Keep certificate and SNI validation on the configured private-IP endpoint."""
+    def __init__(self, hostname):
+        self.hostname = hostname
+        super().__init__(max_retries=0)
+
+    def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
+        pool_kwargs.update(server_hostname=self.hostname, assert_hostname=self.hostname)
+        self.poolmanager = PoolManager(num_pools=connections, maxsize=maxsize, block=block, **pool_kwargs)
 
 class SimulatedStalwartAdapter(StalwartAdapter):
     """Fixture-only provider; never opens a connection or stores a password."""
@@ -36,9 +149,27 @@ class SimulatedStalwartAdapter(StalwartAdapter):
 
 def stamp(): return datetime.now(timezone.utc).isoformat()
 def adapter():
-    # No externally configured provider may be called by this unreconciled module.
-    # FLAREBO_LAB alone never enables execution.
     return StalwartAdapter()
+
+
+def inventory(adapter_instance=None):
+    provider = adapter_instance or adapter()
+    domains = provider.list_principals('domain')
+    principals = provider.list_principals('individual')
+    observed = {}
+    for principal in principals:
+        principal_domains = sorted({address.rsplit('@', 1)[1].lower() for address in principal.get('emails', []) if '@' in address})
+        for address in principal.get('emails', []):
+            if '@' not in address:
+                continue
+            domain = address.rsplit('@', 1)[1].lower()
+            observed.setdefault(domain, []).append({
+                'principal_id': principal.get('id'), 'address': address,
+                'quota': principal.get('quota'), 'used': principal.get('usedQuota'),
+                'state': None, 'alias_candidate': len(principal.get('emails', [])) > 1,
+                'principal_domains': principal_domains,
+            })
+    return {'domains': domains, 'accounts_by_domain': observed, 'synced_at': stamp(), 'source': 'stalwart'}
 
 def writes_disabled():
     return render_template('email_error.html', message='Operações de email desativadas: falta confirmação e reconciliação do fornecedor.', csrf=session['csrf']), 503
@@ -96,7 +227,25 @@ def admin_list():
     clients.admin_required();q=request.args.get('q','').strip().lower();owner=request.args.get('owner','')
     if len(q)>100 or owner not in ('','assigned','unassigned'): abort(400)
     with clients.connect() as db: customer_rows=db.execute('SELECT id,name FROM clients WHERE active=1 ORDER BY name').fetchall()
-    return render_template('email.html',domains=all_domains(q,owner),customers=customer_rows,q=q,owner=owner,csrf=session['csrf'],configured=not isinstance(adapter(),StalwartAdapter) or isinstance(adapter(),SimulatedStalwartAdapter))
+    all_local_rows = {row['domain']: row for row in all_domains(q, '')}
+    local_rows = {domain: row for domain,row in all_local_rows.items() if not owner or (owner=='assigned')==bool(row['client_id'])}
+    try:
+        live = inventory()
+        for remote in live['domains']:
+            domain = remote['name'].lower()
+            if q and q not in domain: continue
+            local = all_local_rows.get(domain)
+            is_assigned = bool(local and local.get('client_id'))
+            if owner == 'assigned' and not is_assigned: continue
+            if owner == 'unassigned' and is_assigned: continue
+            local_rows[domain] = {**(local or {}), 'domain': domain, 'client_name': (local or {}).get('client_name'),
+                                  'accounts': len(live['accounts_by_domain'].get(domain, [])), 'remote': True,
+                                  'observed': live['accounts_by_domain'].get(domain, []), 'synced_at': live['synced_at']}
+        status = 'available'
+    except EmailProviderError as exc:
+        live = None
+        status = str(exc)
+    return render_template('email.html',domains=list(local_rows.values()),customers=customer_rows,q=q,owner=owner,csrf=session['csrf'],configured=status=='available',sync_status=status, synced_at=live['synced_at'] if live else None)
 
 @bp.post('/dashboard/email/domains')
 def create_domain():
@@ -111,8 +260,13 @@ def admin_domain(domain):
         aliases={x['id']:[] for x in accounts}
         for x in db.execute('SELECT * FROM email_aliases WHERE account_id IN (SELECT id FROM email_accounts WHERE domain=?) ORDER BY source',(domain,)): aliases.setdefault(x['account_id'],[]).append(x)
         audit_rows=db.execute("SELECT at,action,resource,detail FROM email_audit WHERE resource=? OR resource LIKE ? ORDER BY id DESC LIMIT 30",(domain,'%@'+domain)).fetchall()
-    if not row: abort(404)
-    return render_template('email_domain.html',row=dict(row),accounts=accounts,aliases=aliases,audit_rows=audit_rows,stale=source_state(row['observed_at'])!='available',csrf=session['csrf'])
+    if not row:
+        row={'domain':domain,'client_name':None,'client_id':None,'quota_bytes':None,'used_bytes':None,'state':'not_in_local_catalog','observed_at':''}
+    live_accounts=[];sync_status='unknown';synced_at=None
+    try:
+        live=inventory();live_accounts=live['accounts_by_domain'].get(domain,[]);sync_status='available';synced_at=live['synced_at']
+    except EmailProviderError as exc: sync_status=str(exc)
+    return render_template('email_domain.html',row=dict(row),accounts=accounts,aliases=aliases,live_accounts=live_accounts,sync_status=sync_status,synced_at=synced_at,audit_rows=audit_rows,stale=source_state(row['observed_at'])!='available',csrf=session['csrf'])
 
 @bp.post('/dashboard/email/<domain>/accounts')
 def create_account(domain):
@@ -128,8 +282,8 @@ def add_alias(ident):
 
 def client_domains(client_id):
     with clients.connect() as db:
-        rows=[dict(x) for x in db.execute('SELECT d.domain,d.quota_bytes,d.used_bytes,d.state,d.observed_at FROM email_domains d JOIN assignments x ON x.domain=d.domain AND x.client_id=d.client_id WHERE d.client_id=? ORDER BY d.domain',(client_id,))]
-        accounts=[dict(x) for x in db.execute('''SELECT a.address,a.domain,a.state,a.quota_bytes,a.used_bytes,a.observed_at FROM email_accounts a JOIN email_domains d ON d.domain=a.domain JOIN assignments x ON x.domain=d.domain AND x.client_id=d.client_id WHERE a.client_id=? AND d.client_id=? ORDER BY a.address''',(client_id,client_id))]
+        rows=[dict(x) for x in db.execute("SELECT a.domain AS domain,d.quota_bytes,d.used_bytes,d.state,d.observed_at FROM assignments a JOIN assignment_services s ON s.domain=a.domain AND s.service='email' LEFT JOIN email_domains d ON d.domain=a.domain AND d.client_id=a.client_id WHERE a.client_id=? ORDER BY a.domain",(client_id,))]
+        accounts=[dict(x) for x in db.execute('''SELECT a.address,a.domain,a.state,a.quota_bytes,a.used_bytes,a.observed_at FROM email_accounts a JOIN email_domains d ON d.domain=a.domain JOIN assignments x ON x.domain=d.domain AND x.client_id=d.client_id JOIN assignment_services s ON s.domain=x.domain AND s.service='email' WHERE a.client_id=? AND d.client_id=? ORDER BY a.address''',(client_id,client_id))]
     for row in rows: row['status']=source_state(row['observed_at'])
     for row in accounts: row['status']=source_state(row['observed_at'])
     return rows,accounts
@@ -138,4 +292,18 @@ def client_domains(client_id):
 def client_list():
     client=clients.current_client(); domains,accounts=client_domains(client['id']);client=clients.current_client();now_domains,now_accounts=client_domains(client['id'])
     if {x['domain'] for x in domains}!={x['domain'] for x in now_domains} or {x['address'] for x in accounts}!={x['address'] for x in now_accounts}: abort(403)
-    return render_template('client_email.html',domains=domains,accounts=accounts,csrf=session['csrf'])
+    allowed={row['domain'] for row in domains}
+    try:
+        live=inventory(); sync_status='available'; synced_at=live['synced_at']
+        for row in domains:
+            row['observed_accounts']=live['accounts_by_domain'].get(row['domain'],[])
+        observed=[]
+        for domain in allowed:
+            for entry in live['accounts_by_domain'].get(domain,[]):
+                scoped=dict(entry)
+                if not set(scoped.get('principal_domains', [domain])).issubset(allowed):
+                    scoped['quota']=None;scoped['used']=None;scoped['shared_resource']=True
+                observed.append(scoped)
+    except EmailProviderError as exc:
+        sync_status=str(exc);synced_at=None;observed=[]
+    return render_template('client_email.html',domains=domains,accounts=accounts,observed_accounts=observed,sync_status=sync_status,synced_at=synced_at,csrf=session['csrf'])

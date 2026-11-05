@@ -1,7 +1,10 @@
 """Email manager tests use only the simulated provider and synthetic identities."""
 import threading
 import unittest
+import json
 from datetime import datetime, timedelta, timezone
+from unittest.mock import Mock, patch
+import requests
 
 import test_panel as f
 import email_manager as email
@@ -90,8 +93,111 @@ class DisabledWritesTests(unittest.TestCase):
   self.assertNotIn(b'info@mail.example.test',self.b.get('/dashboard/client/email',headers=f.H).data)
  def test_simulation_is_not_confirmation(self):
   page=self.admin.get('/dashboard/email/mail.example.test',headers=f.H)
-  self.assertIn('Estado observado: desconhecido'.encode(),page.data)
+  self.assertIn('Estado Stalwart: Fornecedor de email indisponível'.encode(),page.data)
   self.assertNotIn(b'Preparar suspens',page.data)
   with f.app.app_context(): self.assertIs(type(email.adapter()),email.StalwartAdapter)
 
 if __name__=='__main__': unittest.main(verbosity=2)
+
+
+class StalwartReadAdapterTests(unittest.TestCase):
+ def make_adapter(self, body=None, status=200, error=None):
+  response=Mock(status_code=status)
+  response.json.return_value=body
+  response.iter_content.return_value=[json.dumps(body).encode()]
+  session=Mock()
+  if error: session.get.side_effect=error
+  else: session.get.return_value=response
+  return email.StalwartAdapter('https://192.168.1.200', 'fixture-token', 'fixture-id', session=session),session,response
+
+ def test_principal_projection_is_fixed_and_sensitive_data_is_rejected(self):
+  body={'data':{'items':[{'id':'remote-1','type':'individual','emails':['all@example.test'],'quota':2048,'usedQuota':1024}]}}
+  provider,session,response=self.make_adapter(body)
+  result=provider.list_principals('individual')
+  self.assertEqual(result[0]['emails'],['all@example.test'])
+  args,kwargs=session.get.call_args
+  self.assertEqual(args[0],'https://192.168.1.200/api/principal')
+  self.assertEqual(kwargs['params'],{'types':'individual','limit':100,'fields':'emails,quota,usedQuota'})
+  self.assertTrue(kwargs['verify']);self.assertFalse(kwargs['allow_redirects']);self.assertEqual(kwargs['timeout'],5)
+  self.assertTrue(kwargs['stream'])
+  self.assertEqual(kwargs['headers']['Authorization'],'Bearer fixture-token')
+  response.iter_content.return_value=[json.dumps({'data':{'items':[{'id':'x','type':'individual','emails':['all@example.test'],'secrets':['never-return-this']}]}}).encode()]
+  with self.assertRaises(email.EmailProviderError):provider.list_principals('individual')
+
+ def test_invalid_json_shape_types_and_metrics_fail_closed(self):
+  for body in ([],{'data':{}},{'data':{'items':[None]}},{'data':{'items':[{'type':'individual','emails':[],'quota':True}]}},{'data':{'items':[{'type':'individual','emails':'not-a-list'}]}},{'data':{'total':101,'items':[{'name':'example.test'}]}}):
+   provider,_,response=self.make_adapter(body)
+   with self.subTest(body=body),self.assertRaises(email.EmailProviderError):provider.list_principals('individual')
+
+ def test_missing_metrics_are_unknown_and_zero_is_preserved(self):
+  provider,_,_=self.make_adapter({'data':{'items':[{'emails':['zero@example.test'],'quota':0},{'emails':['missing@example.test']}]}})
+  rows=provider.list_principals('individual')
+  self.assertEqual(rows[0]['quota'],0);self.assertNotIn('usedQuota',rows[0]);self.assertNotIn('quota',rows[1])
+
+ def test_domain_endpoint_and_inventory_mapping(self):
+  provider,session,_=self.make_adapter({'data':{'items':[{'name':'example.test','type':'domain'}]}})
+  self.assertEqual(provider.list_principals('domain'),[{'name':'example.test','type':'domain'}])
+  self.assertEqual(session.get.call_args.kwargs['params'],{'types':'domain','limit':100,'fields':'name'})
+  class InventoryFixture:
+   def list_principals(self,kind):
+    return ([{'name':'example.test'}] if kind=='domain' else [{'id':'remote-1','emails':['all@example.test','alias@example.test'],'quota':2048,'usedQuota':1024}])
+  result=email.inventory(InventoryFixture())
+  account=result['accounts_by_domain']['example.test'][0]
+  self.assertEqual(account['address'],'all@example.test')
+  self.assertEqual(account['quota'],2048);self.assertEqual(account['used'],1024)
+  self.assertTrue(account['alias_candidate'])
+
+ def test_tls_pool_is_bound_to_confirmed_certificate_hostname(self):
+  provider=email.StalwartAdapter('https://192.168.1.200','fixture-token','fixture-id',session=requests.Session())
+  pool=provider.session.get_adapter('https://').poolmanager.connection_pool_kw
+  self.assertEqual(pool['server_hostname'],'mx.47flare.com')
+  self.assertEqual(pool['assert_hostname'],'mx.47flare.com')
+
+ def test_auth_timeout_connection_and_http_errors_are_sanitized(self):
+  cases=[(None,401,None),(None,403,None),(None,500,None),(None,None,requests.Timeout('secret-token detail')),(None,None,requests.ConnectionError('secret-token detail'))]
+  for _,status,error in cases:
+   provider,_,_=self.make_adapter({'data':{'items':[]}},status=status or 200,error=error)
+   if error is None:
+    provider.session.get.return_value.status_code=status
+   with self.subTest(status=status,error=type(error).__name__ if error else None),self.assertRaises(email.EmailProviderError) as caught:provider.list_principals('domain')
+   self.assertNotIn('secret-token',str(caught.exception))
+
+ def test_write_methods_and_arbitrary_resource_types_are_unavailable(self):
+  provider,session,_=self.make_adapter({'data':{'items':[]}})
+  with self.assertRaises(email.EmailProviderError):provider.execute('delete_account',{})
+  with self.assertRaises(ValueError):provider.list_principals('group')
+  session.get.assert_not_called()
+
+ def test_untrusted_urls_are_rejected_before_credentials_can_be_sent(self):
+  for url in ('http://mx.example.test','https://example.test','https://user:pass@mx.example.test','https://mx.example.test/redirect'):
+   with self.subTest(url=url),self.assertRaises(email.EmailProviderError):email.StalwartAdapter(url,'fixture-token','fixture-id')
+
+class StalwartReadIsolationTests(unittest.TestCase):
+ def setUp(self):
+  f.prepare();self.admin=f.session_admin();self.a=f.session_client(f.CA,'subject-a');self.b=f.session_client(f.CB,'subject-b')
+  with f.app.app_context(),f.clients.connect() as db:
+   db.execute("INSERT INTO assignments VALUES(?,?,?)",('mail.example.test',f.CA,'local'))
+   db.execute("INSERT INTO assignment_services VALUES(?,?)",('mail.example.test','email'))
+   db.execute("INSERT INTO assignments VALUES(?,?,?)",('other.example.test',f.CB,'local'))
+   db.execute("INSERT INTO assignment_services VALUES(?,?)",('other.example.test','email'))
+   db.execute("INSERT INTO email_domains VALUES(?,?, 'active',1000,0,?)",('mail.example.test',f.CA,f.NOW))
+   db.execute("INSERT INTO email_domains VALUES(?,?, 'active',1000,0,?)",('other.example.test',f.CB,f.NOW))
+  self.snapshot={'domains':[{'name':'mail.example.test'},{'name':'other.example.test'}], 'accounts_by_domain':{
+   'mail.example.test':[{'principal_id':'p1','address':'info@mail.example.test','quota':100,'used':5,'alias_candidate':False,'principal_domains':['mail.example.test','other.example.test']}],
+   'other.example.test':[{'principal_id':'p2','address':'sales@other.example.test','quota':200,'used':8,'alias_candidate':False}]},'synced_at':f.NOW,'source':'stalwart'}
+
+ def test_admin_sees_inventory_but_client_only_sees_explicit_email_assignment(self):
+  with patch.object(email,'inventory',return_value=self.snapshot):
+   admin=self.admin.get('/dashboard/email',headers=f.H)
+   client_a=self.a.get('/dashboard/client/email',headers=f.H)
+   client_b=self.b.get('/dashboard/client/email',headers=f.H)
+  self.assertIn(b'other.example.test',admin.data)
+  self.assertIn(b'info@mail.example.test',client_a.data);self.assertNotIn(b'sales@other.example.test',client_a.data)
+  self.assertIn('métricas ocultas porque o principal abrange domínios de vários clientes'.encode(),client_a.data)
+  self.assertNotIn(b'quota: 100',client_a.data)
+  self.assertIn(b'sales@other.example.test',client_b.data);self.assertNotIn(b'info@mail.example.test',client_b.data)
+
+ def test_client_does_not_see_email_without_email_service_entitlement(self):
+  with f.app.app_context(),f.clients.connect() as db:db.execute("DELETE FROM assignment_services WHERE domain='mail.example.test' AND service='email'")
+  with patch.object(email,'inventory',return_value=self.snapshot): response=self.a.get('/dashboard/client/email',headers=f.H)
+  self.assertNotIn(b'info@mail.example.test',response.data)
