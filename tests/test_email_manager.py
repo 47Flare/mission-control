@@ -201,3 +201,24 @@ class StalwartReadIsolationTests(unittest.TestCase):
   with f.app.app_context(),f.clients.connect() as db:db.execute("DELETE FROM assignment_services WHERE domain='mail.example.test' AND service='email'")
   with patch.object(email,'inventory',return_value=self.snapshot): response=self.a.get('/dashboard/client/email',headers=f.H)
   self.assertNotIn(b'info@mail.example.test',response.data)
+
+ def test_revocation_during_remote_query_discards_entire_response(self):
+  def revoke():
+   with f.app.app_context(),f.clients.connect() as db:db.execute("DELETE FROM assignment_services WHERE domain='mail.example.test' AND service='email'")
+   return self.snapshot
+  with patch.object(email,'inventory',side_effect=revoke):response=self.a.get('/dashboard/client/email',headers=f.H)
+  self.assertEqual(response.status_code,403);self.assertNotIn(b'info@mail.example.test',response.data)
+
+ def test_transfer_during_remote_query_discards_entire_response(self):
+  def transfer():
+   with f.app.app_context(),f.clients.connect() as db:db.execute("UPDATE assignments SET client_id=? WHERE domain='mail.example.test'",(f.CB,))
+   return self.snapshot
+  with patch.object(email,'inventory',side_effect=transfer):response=self.a.get('/dashboard/client/email',headers=f.H)
+  self.assertEqual(response.status_code,403);self.assertNotIn(b'info@mail.example.test',response.data)
+
+ def test_session_deactivation_during_remote_query_discards_entire_response(self):
+  def deactivate():
+   with f.app.app_context(),f.clients.connect() as db:db.execute('UPDATE clients SET active=0 WHERE id=?',(f.CA,))
+   return self.snapshot
+  with patch.object(email,'inventory',side_effect=deactivate):response=self.a.get('/dashboard/client/email',headers=f.H)
+  self.assertEqual(response.status_code,403);self.assertNotIn(b'info@mail.example.test',response.data)

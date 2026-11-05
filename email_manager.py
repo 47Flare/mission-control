@@ -290,20 +290,29 @@ def client_domains(client_id):
 
 @bp.get('/dashboard/client/email')
 def client_list():
-    client=clients.current_client(); domains,accounts=client_domains(client['id']);client=clients.current_client();now_domains,now_accounts=client_domains(client['id'])
-    if {x['domain'] for x in domains}!={x['domain'] for x in now_domains} or {x['address'] for x in accounts}!={x['address'] for x in now_accounts}: abort(403)
-    allowed={row['domain'] for row in domains}
+    client=clients.current_client(); domains,accounts=client_domains(client['id'])
+    initial_domains={x['domain'] for x in domains};initial_accounts={x['address'] for x in accounts}
     try:
         live=inventory(); sync_status='available'; synced_at=live['synced_at']
-        for row in domains:
+    except EmailProviderError as exc:
+        live=None;sync_status=str(exc);synced_at=None
+    # External calls create a window for ownership or session changes. Re-read
+    # both before returning any provider or local data, and fail closed on change.
+    current=clients.current_client()
+    if current['id'] != client['id']:
+        abort(403)
+    current_domains,current_accounts=client_domains(current['id'])
+    if initial_domains != {x['domain'] for x in current_domains} or initial_accounts != {x['address'] for x in current_accounts}:
+        abort(403)
+    observed=[]
+    if live is not None:
+        allowed={row['domain'] for row in current_domains}
+        for row in current_domains:
             row['observed_accounts']=live['accounts_by_domain'].get(row['domain'],[])
-        observed=[]
         for domain in allowed:
             for entry in live['accounts_by_domain'].get(domain,[]):
                 scoped=dict(entry)
                 if not set(scoped.get('principal_domains', [domain])).issubset(allowed):
                     scoped['quota']=None;scoped['used']=None;scoped['shared_resource']=True
                 observed.append(scoped)
-    except EmailProviderError as exc:
-        sync_status=str(exc);synced_at=None;observed=[]
-    return render_template('client_email.html',domains=domains,accounts=accounts,observed_accounts=observed,sync_status=sync_status,synced_at=synced_at,csrf=session['csrf'])
+    return render_template('client_email.html',domains=current_domains,accounts=current_accounts,observed_accounts=observed,sync_status=sync_status,synced_at=synced_at,csrf=session['csrf'])
