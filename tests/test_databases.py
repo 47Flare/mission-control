@@ -9,6 +9,8 @@ class DatabaseTests(unittest.TestCase):
   f.app.config.pop('SQL_LAB_EXECUTOR',None);f.app.config['SQL_LAB_ENABLED']=False
   with f.app.app_context(),f.clients.connect() as db:
    db.execute('DELETE FROM database_audit');db.execute('DELETE FROM database_hostings');db.execute('DELETE FROM database_catalog');db.execute('DELETE FROM database_sources')
+  f.set_client_permission(f.CA,'databases')
+  f.set_client_permission(f.CB,'databases')
   self.a=f.session_client(f.CA,'subject-a');self.b=f.session_client(f.CB,'subject-b');self.admin=f.session_admin()
   self.sid=f.servers.SHARED
   self.snapshot={'observed_at':datetime.now(timezone.utc).isoformat(),'databases':[{'name':'shop_a','engine':'MariaDB','version':'10.11','size_bytes':1234,'technical_user':'technical_internal'},{'name':'shop_b','engine':'MariaDB','version':'10.11','size_bytes':None,'technical_user':None}]}

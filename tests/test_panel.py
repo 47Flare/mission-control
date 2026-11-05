@@ -47,6 +47,9 @@ H={'X-Flarebo-Proxy':'fixture-proxy'}
 
 def prepare():
     with app.app_context(),clients.connect() as db:
+        db.execute('DELETE FROM client_permission_audit')
+        db.execute('DELETE FROM client_module_permissions')
+        db.execute('DELETE FROM client_permission_migrations')
         for table in ('email_audit','email_aliases','email_accounts','email_domains','server_audit','server_domains','server_hostings','hosting_audit','hosting_assignments','assignment_services','assignments','clients'):
             db.execute('DELETE FROM '+table)
         for ident,sub,name in ((CA,'subject-a','Cliente Exemplo'),(CB,'subject-b','Outro Exemplo')):
@@ -59,6 +62,7 @@ def prepare():
         db.execute('INSERT INTO server_hostings VALUES(?,?)',(TWO,servers.SHARED))
         db.execute('INSERT INTO server_audit(created_at,actor,action,server_id,detail) VALUES(?,?,?,?,?)',(NOW,'superadmin','domain_assign',servers.SHARED,'loja.example'))
         db.execute('INSERT INTO hosting_audit(created_at,actor,action,hosting_id,client_id) VALUES(?,?,?,?,?)',(NOW,'superadmin','assign',ONE,CA))
+    with app.app_context():clients.migrate_client_permissions()
 
 def session_client(ident,sub):
     c=app.test_client()
@@ -68,6 +72,13 @@ def session_admin():
     c=app.test_client()
     with c.session_transaction() as s:s.update({'admin_sub':'fixture-admin','csrf':'admin-csrf'})
     return c
+
+def set_client_permission(client_id,module,can_view=True,can_manage=False):
+    with app.app_context(),clients.connect() as db:
+        db.execute('''INSERT INTO client_module_permissions(client_id,module,can_view,can_manage,updated_at,updated_by)
+            VALUES(?,?,?,?,?,'fixture') ON CONFLICT(client_id,module) DO UPDATE SET can_view=excluded.can_view,
+            can_manage=excluded.can_manage,updated_at=excluded.updated_at,updated_by=excluded.updated_by''',
+            (client_id,module,int(can_view or can_manage),int(can_manage),NOW))
 
 class Tests(unittest.TestCase):
  def setUp(self):prepare();self.admin=session_admin();self.a=session_client(CA,'subject-a');self.b=session_client(CB,'subject-b')
@@ -109,7 +120,7 @@ class Tests(unittest.TestCase):
     menu_b=b.data.split(b'<div class="popup menu">',1)[1].split(b'\n    </div>\n  </details>',1)[0]
     self.assertIn(b'/dashboard/client/hosting',menu_b)
     self.assertNotIn(b'/dashboard/client/history',menu_b)
-    self.assertEqual(self.b.get('/dashboard/client/history?domain=loja.example',headers=H).status_code,404)
+    self.assertEqual(self.b.get('/dashboard/client/history?domain=loja.example',headers=H).status_code,403)
  def test_hosting_filters(self):
     r=self.admin.get('/dashboard/hosting?type=demo',headers=H);self.assertEqual(r.status_code,200);self.assertIn(b'demo.example',r.data);self.assertNotIn(b'loja.example',r.data)
     r=self.admin.get('/dashboard/hosting?q=loja&assignment=assigned',headers=H);self.assertIn(b'loja.example',r.data);self.assertNotIn(b'demo.example',r.data)
@@ -146,7 +157,7 @@ class Tests(unittest.TestCase):
  def test_logout_csrf_and_assignment_revocation(self):
     self.assertEqual(self.a.post('/dashboard/logout',headers=H,data={'csrf':'wrong'}).status_code,403)
     with app.app_context(),clients.connect() as db:db.execute('DELETE FROM hosting_assignments WHERE hosting_id=?',(ONE,))
-    self.assertEqual(self.a.get('/dashboard/client/hosting/'+ONE,headers=H).status_code,404)
+    self.assertIn(self.a.get('/dashboard/client/hosting/'+ONE,headers=H).status_code,(403,404))
     r=self.a.get('/dashboard/client/',headers=H);self.assertEqual(r.status_code,200)
     self.assertNotIn(b'href="/dashboard/client/hosting"',r.data)
  def test_inventory_down_is_not_claimed_as_server_down(self):

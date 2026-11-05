@@ -12,6 +12,21 @@ from flask import Blueprint, abort, current_app, redirect, render_template, requ
 
 bp = Blueprint('clients', __name__)
 SERVICES = {'monitoring': 'Monitorização', 'hosting': 'Alojamento', 'email': 'Email', 'maintenance': 'Manutenção'}
+CLIENT_MODULES = {
+    'monitoring': 'Monitorização', 'hosting': 'Alojamento', 'php': 'PHP Manager',
+    'resources': 'Recursos', 'domains': 'Domínios', 'servers': 'Servidores',
+    'databases': 'Bases de dados', 'email': 'Email',
+}
+CLIENT_MODULE_LINKS = (
+    ('monitoring', '/dashboard/client/history'),
+    ('hosting', '/dashboard/client/hosting'),
+    ('php', '/dashboard/client/php'),
+    ('resources', '/dashboard/client/resources'),
+    ('domains', '/dashboard/client/domains'),
+    ('servers', '/dashboard/client/servers'),
+    ('databases', '/dashboard/client/databases'),
+    ('email', '/dashboard/client/email'),
+)
 DOMAIN_RE = re.compile(r'(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})')
 EMAIL_RE = re.compile(r'[^\s@]+@[^\s@]+\.[^\s@]+')
 
@@ -44,7 +59,125 @@ def initialise():
           service TEXT NOT NULL CHECK(service IN ('monitoring','hosting','email','maintenance')),
           PRIMARY KEY(domain,service)
         );
+        CREATE TABLE IF NOT EXISTS client_module_permissions (
+          client_id TEXT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+          module TEXT NOT NULL CHECK(module IN ('monitoring','hosting','php','resources','domains','servers','databases','email')),
+          can_view INTEGER NOT NULL DEFAULT 0 CHECK(can_view IN (0,1)),
+          can_manage INTEGER NOT NULL DEFAULT 0 CHECK(can_manage IN (0,1)),
+          updated_at TEXT NOT NULL,
+          updated_by TEXT NOT NULL,
+          PRIMARY KEY(client_id,module),
+          CHECK(can_manage=0 OR can_view=1)
+        );
+        CREATE TABLE IF NOT EXISTS client_permission_migrations (
+          version TEXT PRIMARY KEY, applied_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS client_permission_audit (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          created_at TEXT NOT NULL, actor TEXT NOT NULL, client_id TEXT NOT NULL,
+          module TEXT NOT NULL, old_view INTEGER NOT NULL, old_manage INTEGER NOT NULL,
+          new_view INTEGER NOT NULL, new_manage INTEGER NOT NULL
+        );
         ''')
+
+def migrate_client_permissions():
+    """Grant existing client accounts only the view access they already had via associations."""
+    version = 'individual-client-permissions-v1'
+    now = datetime.now(timezone.utc).isoformat()
+    with connect() as db:
+        if db.execute('SELECT 1 FROM client_permission_migrations WHERE version=?', (version,)).fetchone():
+            return
+        db.execute('BEGIN IMMEDIATE')
+        clients_rows = db.execute('SELECT id FROM clients').fetchall()
+        for client in clients_rows:
+            ident = client['id']
+            has_hosting = bool(db.execute('SELECT 1 FROM hosting_assignments WHERE client_id=? LIMIT 1', (ident,)).fetchone())
+            has_monitoring = bool(db.execute("SELECT 1 FROM assignments a JOIN assignment_services s ON s.domain=a.domain WHERE a.client_id=? AND s.service='monitoring' LIMIT 1", (ident,)).fetchone())
+            has_server = bool(db.execute('SELECT 1 FROM assignments WHERE client_id=? UNION SELECT 1 FROM hosting_assignments WHERE client_id=? LIMIT 1', (ident, ident)).fetchone())
+            has_databases = bool(db.execute('''SELECT 1 FROM database_hostings h
+                WHERE h.visible=1 AND EXISTS (SELECT 1 FROM hosting_assignments own WHERE own.hosting_id=h.hosting_id AND own.client_id=?)
+                AND NOT EXISTS (SELECT 1 FROM database_hostings other LEFT JOIN hosting_assignments owner ON owner.hosting_id=other.hosting_id
+                    WHERE other.database_id=h.database_id AND (owner.client_id IS NULL OR owner.client_id<>?)) LIMIT 1''', (ident, ident)).fetchone())
+            has_email = bool(db.execute('''SELECT 1 FROM email_domains d JOIN assignments a
+                ON a.domain=d.domain AND a.client_id=d.client_id WHERE d.client_id=? LIMIT 1''', (ident,)).fetchone())
+            visible = {
+                'monitoring': has_monitoring, 'hosting': has_hosting, 'php': has_hosting,
+                'resources': has_hosting, 'domains': has_hosting, 'servers': has_server,
+                'databases': has_databases, 'email': has_email,
+            }
+            for module, enabled in visible.items():
+                if not enabled:
+                    continue
+                inserted = db.execute('''INSERT OR IGNORE INTO client_module_permissions
+                    (client_id,module,can_view,can_manage,updated_at,updated_by) VALUES(?,?,1,0,?,'migration')''',
+                    (ident,module,now)).rowcount
+                if inserted:
+                    db.execute('''INSERT INTO client_permission_audit
+                        (created_at,actor,client_id,module,old_view,old_manage,new_view,new_manage)
+                        VALUES(?, 'migration', ?, ?, 0, 0, 1, 0)''', (now,ident,module))
+        db.execute('INSERT INTO client_permission_migrations(version,applied_at) VALUES(?,?)', (version, now))
+
+def client_permissions(client_id):
+    with connect() as db:
+        rows = db.execute('SELECT module,can_view,can_manage FROM client_module_permissions WHERE client_id=?', (client_id,)).fetchall()
+    result = {module: {'view': False, 'manage': False} for module in CLIENT_MODULES}
+    for row in rows:
+        result[row['module']] = {'view': bool(row['can_view'] or row['can_manage']), 'manage': bool(row['can_manage'])}
+    return result
+
+def client_has_permission(client_id, module, operation='view'):
+    if module not in CLIENT_MODULES or operation not in ('view', 'manage'):
+        return False
+    with connect() as db:
+        row = db.execute('SELECT can_view,can_manage FROM client_module_permissions WHERE client_id=? AND module=?', (client_id,module)).fetchone()
+    if not row:
+        return False
+    return bool(row['can_manage']) if operation == 'manage' else bool(row['can_view'] or row['can_manage'])
+
+def client_module_has_resources(client_id, module):
+    with connect() as db:
+        if module == 'monitoring':
+            return bool(db.execute("SELECT 1 FROM assignments a JOIN assignment_services s ON s.domain=a.domain WHERE a.client_id=? AND s.service='monitoring' LIMIT 1", (client_id,)).fetchone())
+        if module in ('hosting','php','resources','domains'):
+            return bool(db.execute('SELECT 1 FROM hosting_assignments WHERE client_id=? LIMIT 1', (client_id,)).fetchone())
+        if module == 'servers':
+            return bool(db.execute('SELECT 1 FROM assignments WHERE client_id=? UNION SELECT 1 FROM hosting_assignments WHERE client_id=? LIMIT 1', (client_id,client_id)).fetchone())
+    if module == 'databases':
+        import databases
+        return bool(databases.client_rows(client_id))
+    if module == 'email':
+        import email_manager
+        domains, _ = email_manager.client_domains(client_id)
+        return bool(domains)
+    return False
+
+def require_client_module(module, operation='view'):
+    if session.get('admin_sub'):
+        return None
+    client = current_client()
+    if not client_has_permission(client['id'], module, operation):
+        abort(403)
+    if not client_module_has_resources(client['id'], module):
+        abort(403)
+    return client
+
+def module_for_client_path(path):
+    for prefix, module in (
+        ('/dashboard/client/history', 'monitoring'), ('/dashboard/client/incidents/', 'monitoring'),
+        ('/dashboard/client/hosting', 'hosting'), ('/dashboard/client/php', 'php'),
+        ('/dashboard/client/resources', 'resources'), ('/dashboard/client/domains', 'domains'),
+        ('/dashboard/client/servers', 'servers'), ('/dashboard/client/databases', 'databases'),
+        ('/dashboard/client/email', 'email'),
+    ):
+        if path == prefix or path.startswith(prefix.rstrip('/') + '/'):
+            return module
+    return None
+
+def client_module_access_for_session(path, method):
+    module = module_for_client_path(path)
+    if module and session.get('client_id') and not session.get('admin_sub'):
+        return require_client_module(module, 'manage' if method not in ('GET','HEAD','OPTIONS') else 'view')
+    return None
 
 def admin_required():
     if not session.get('admin_sub'):
@@ -163,7 +296,32 @@ def edit_client_page(client_id):
     for row in services: selected.setdefault(row['domain'],[]).append(row['service'])
     live=monitor()
     choices=[] if live is None else [v for k,v in live.items() if k not in occupied and all(k!=r['domain'] for r in rows)]
-    return render_template('client_edit.html', client=client, assignments=rows, selected=selected, choices=choices, monitor_unavailable=live is None, service_names=SERVICES, csrf=session['csrf'])
+    return render_template('client_edit.html', client=client, assignments=rows, selected=selected, choices=choices, monitor_unavailable=live is None, service_names=SERVICES, permissions=client_permissions(client_id), permission_modules=CLIENT_MODULES, csrf=session['csrf'])
+
+@bp.post('/dashboard/clients/<client_id>/permissions')
+def update_client_permissions(client_id):
+    admin_required(); csrf_required()
+    actor = 'superadmin'
+    now = datetime.now(timezone.utc).isoformat()
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        if not db.execute('SELECT 1 FROM clients WHERE id=?', (client_id,)).fetchone():
+            abort(404)
+        for module in CLIENT_MODULES:
+            can_view = '1' in request.form.getlist(module + '_view')
+            can_manage = '1' in request.form.getlist(module + '_manage')
+            can_view = can_view or can_manage
+            old = db.execute('SELECT can_view,can_manage FROM client_module_permissions WHERE client_id=? AND module=?', (client_id,module)).fetchone()
+            old_view, old_manage = (int(old['can_view']), int(old['can_manage'])) if old else (0,0)
+            if (old_view,old_manage) == (int(can_view),int(can_manage)):
+                continue
+            db.execute('''INSERT INTO client_module_permissions(client_id,module,can_view,can_manage,updated_at,updated_by)
+                VALUES(?,?,?,?,?,?) ON CONFLICT(client_id,module) DO UPDATE SET can_view=excluded.can_view,
+                can_manage=excluded.can_manage,updated_at=excluded.updated_at,updated_by=excluded.updated_by''',
+                (client_id,module,int(can_view),int(can_manage),now,actor))
+            db.execute('''INSERT INTO client_permission_audit(created_at,actor,client_id,module,old_view,old_manage,new_view,new_manage)
+                VALUES(?,?,?,?,?,?,?,?)''', (now,actor,client_id,module,old_view,old_manage,int(can_view),int(can_manage)))
+    return redirect('/dashboard/clients/'+client_id+'#permissions', code=303)
 
 @bp.post('/dashboard/clients/<client_id>')
 def update_client(client_id):
@@ -233,47 +391,9 @@ def client_resources(client):
     return rows,services
 
 def client_module_links(client_id):
-    """Build client navigation from the same explicit associations used by module routes."""
-    rows, services = client_resources({'id': client_id})
-    links = []
-    monitored = any('monitoring' in services.get(row['domain'], []) for row in rows)
-    if monitored:
-        links.append(('Histórico de incidentes', '/dashboard/client/history'))
-
-    with connect() as db:
-        hosting_ids = {row['hosting_id'] for row in db.execute(
-            'SELECT hosting_id FROM hosting_assignments WHERE client_id=?', (client_id,))}
-        has_server = bool(db.execute('''SELECT 1 FROM assignments WHERE client_id=?
-            UNION SELECT 1 FROM hosting_assignments WHERE client_id=? LIMIT 1''',
-            (client_id, client_id)).fetchone())
-
-    if hosting_ids:
-        links.extend([
-            ('Alojamentos', '/dashboard/client/hosting'),
-            ('PHP Manager', '/dashboard/client/php'),
-            ('Recursos', '/dashboard/client/resources'),
-            ('Domínios', '/dashboard/client/domains'),
-        ])
-    if has_server:
-        links.append(('Servidores', '/dashboard/client/servers'))
-
-    # Use each module's own association check so hidden or cross-client links
-    # cannot grant a menu entry.
-    import databases
-    import email_manager
-    if databases.client_rows(client_id):
-        links.append(('Bases de dados', '/dashboard/client/databases'))
-    email_domains, _ = email_manager.client_domains(client_id)
-    if email_domains:
-        links.append(('Email', '/dashboard/client/email'))
-
-    unique = []
-    seen = set()
-    for link in links:
-        if link[1] not in seen:
-            unique.append(link)
-            seen.add(link[1])
-    return unique
+    """Expose only modules granted to this account and backed by its associations."""
+    return [(CLIENT_MODULES[module], path) for module,path in CLIENT_MODULE_LINKS
+            if client_has_permission(client_id,module,'view') and client_module_has_resources(client_id,module)]
 
 def client_summary(client_id):
     """Counts only explicit associations; no remote inventory or private server details."""
@@ -317,19 +437,32 @@ def client_dashboard():
     if not session.get('client_id'):
         return redirect('/dashboard/client/login')
     client=current_client(); rows,services=client_resources(client)
-    live=monitor() if any('monitoring' in services.get(row['domain'],[]) for row in rows) else {}
-    allowed={row['domain'] for row in rows if 'monitoring' in services.get(row['domain'],[])}
+    service_modules={'monitoring':'monitoring','hosting':'hosting','email':'email'}
+    current_links=client_module_links(client['id'])
+    permitted_modules={module for module,path in CLIENT_MODULE_LINKS if (CLIENT_MODULES[module],path) in current_links}
+    visible_services={row['domain']:[service for service in services.get(row['domain'],[])
+        if service_modules.get(service) in permitted_modules] for row in rows}
+    rows=[row for row in rows if visible_services.get(row['domain'])]
+    live=monitor() if 'monitoring' in permitted_modules and any('monitoring' in visible_services.get(row['domain'],[]) for row in rows) else {}
+    allowed={row['domain'] for row in rows if 'monitoring' in visible_services.get(row['domain'],[])}
     history=[]; history_unavailable=False
     try:
         history=client_history_page(allowed, page_size=5)['items']
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         history_unavailable=True
-    current_rows,current_services=client_resources(current_client())
-    current_allowed={row['domain'] for row in current_rows if 'monitoring' in current_services.get(row['domain'],[])}
+    client=current_client()
+    current_rows,current_services=client_resources(client)
+    current_modules={module for module,path in CLIENT_MODULE_LINKS if (CLIENT_MODULES[module],path) in client_module_links(client['id'])}
+    current_allowed={row['domain'] for row in current_rows if 'monitoring' in current_services.get(row['domain'],[]) and 'monitoring' in current_modules}
     if not allowed.issubset(current_allowed):
         abort(403)
     summary=client_summary(client['id'])
-    return render_template('client_portal.html', client=client, rows=current_rows, services=current_services, service_names=SERVICES, live=live, history=history, history_unavailable=history_unavailable, summary=summary, csrf=session['csrf'])
+    if 'hosting' not in current_modules: summary['hostings']=0
+    if 'servers' not in current_modules: summary['servers']=0
+    current_visible_services={row['domain']:[service for service in current_services.get(row['domain'],[])
+        if service_modules.get(service) in current_modules] for row in current_rows}
+    current_visible_rows=[row for row in current_rows if current_visible_services.get(row['domain'])]
+    return render_template('client_portal.html', client=client, rows=current_visible_rows, services=current_visible_services, service_names=SERVICES, live=live, history=history, history_unavailable=history_unavailable, summary=summary, csrf=session['csrf'])
 
 @bp.get('/dashboard/client/history')
 def client_history():

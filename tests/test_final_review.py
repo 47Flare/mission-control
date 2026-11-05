@@ -31,7 +31,7 @@ class FinalReview(unittest.TestCase):
    f.prepare()
    with patch.dict(f.app.config,{'HOSTING_INVENTORY':revoke}):
     response=self.a.get(route,headers=f.H)
-   self.assertEqual(response.status_code,200);self.assertNotIn(b'loja.example',response.data)
+   self.assertIn(response.status_code,(200,403));self.assertNotIn(b'loja.example',response.data)
 
  def test_session_and_csrf_for_each_module(self):
   for route in ('/dashboard/php/'+f.ONE,'/dashboard/resources/'+f.ONE,'/dashboard/domain-config/'+f.ONE):

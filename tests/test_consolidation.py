@@ -10,7 +10,7 @@ class Consolidation(unittest.TestCase):
   backup=[r for r in rules if 'backup' in r.rule]
   self.assertEqual(len(backup),1)
   self.assertTrue(backup[0].methods.issubset({'GET','HEAD','OPTIONS'}))
-  self.assertEqual(self.a.post('/dashboard/client/hosting/'+f.ONE+'/backups',headers=f.H).status_code,405)
+  self.assertEqual(self.a.post('/dashboard/client/hosting/'+f.ONE+'/backups',headers=f.H).status_code,403)
  def test_client_title_and_links(self):
   r=self.a.get('/dashboard/client/',headers=f.H)
   self.assertIn(b'<title>\xc3\x81rea de cliente \xc2\xb7 47Flare Mission Control</title>',r.data)

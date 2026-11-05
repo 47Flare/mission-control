@@ -113,14 +113,48 @@ def client_list():
     return render_template('client_php_list.html', rows=rows, unavailable=False, csrf=session['csrf'])
 
 
-@bp.get('/dashboard/client/php/<ident>')
+@bp.route('/dashboard/client/php/<ident>', methods=['GET','POST'])
 def client_detail(ident):
     client = clients.current_client()
+    managing = request.method == 'POST'
+    if managing:
+        clients.require_client_module('php','manage')
+        clients.csrf_required()
     if not ID_RE.fullmatch(ident) or not _owned(client['id'], ident): abort(404)
     item, collected = hosting.get_item(ident)
     client = clients.current_client()
+    if managing:
+        clients.require_client_module('php','manage')
     if not _owned(client['id'], ident): abort(404)
-    return render_template('client_php_detail.html', item={'id': item['id'], 'domain': item['domain']}, profile=client_profile(item, client['id']), collected=collected, csrf=session['csrf'])
+    if managing:
+        version = request.form.get('version', '')
+        try:
+            memory = int(request.form.get('memory_limit', ''))
+            execution = int(request.form.get('max_execution_time', ''))
+            upload = int(request.form.get('upload_max_filesize', ''))
+        except ValueError:
+            abort(400)
+        selected = tuple(request.form.getlist('extensions'))
+        if version not in VERSIONS or any(x not in EXTENSIONS for x in selected) or len(selected) != len(set(selected)) or not (32 <= memory <= 2048) or not (10 <= execution <= 600) or not (1 <= upload <= 1024):
+            abort(400)
+        now = datetime.now(timezone.utc).isoformat()
+        actor = 'client:' + client['id']
+        with clients.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            permission = db.execute("SELECT can_manage FROM client_module_permissions WHERE client_id=? AND module='php'", (client['id'],)).fetchone()
+            if not permission or not permission['can_manage']:
+                abort(403)
+            if not db.execute('SELECT 1 FROM hosting_assignments WHERE hosting_id=? AND client_id=?', (ident,client['id'])).fetchone():
+                abort(404)
+            db.execute("INSERT INTO panel_settings_owners(module,hosting_id,client_id) VALUES('php',?,?) ON CONFLICT(module,hosting_id) DO UPDATE SET client_id=excluded.client_id", (ident,client['id']))
+            db.execute('''INSERT INTO php_profiles(hosting_id,version,memory_limit,max_execution_time,upload_max_filesize,extensions,updated_at,updated_by)
+                VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(hosting_id) DO UPDATE SET version=excluded.version,memory_limit=excluded.memory_limit,
+                max_execution_time=excluded.max_execution_time,upload_max_filesize=excluded.upload_max_filesize,
+                extensions=excluded.extensions,updated_at=excluded.updated_at,updated_by=excluded.updated_by''',
+                (ident,version,memory,execution,upload,','.join(selected),now,actor))
+            db.execute('INSERT INTO php_profile_audit(hosting_id,created_at,actor,action) VALUES(?,?,?,?)', (ident,now,actor,'profile_saved'))
+        return redirect('/dashboard/client/php/'+ident, code=303)
+    return render_template('client_php_detail.html', item={'id': item['id'], 'domain': item['domain']}, profile=client_profile(item, client['id']), collected=collected, can_manage=clients.client_has_permission(client['id'],'php','manage'), versions=VERSIONS, extensions=EXTENSIONS, csrf=session['csrf'])
 
 def client_profile(item, client_id):
     with clients.connect() as db:

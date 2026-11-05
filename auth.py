@@ -18,6 +18,7 @@ from datetime import timedelta
 from zoneinfo import ZoneInfo
 from pathlib import Path
 from flask import Flask, abort, redirect, request, session, render_template, send_from_directory
+from werkzeug.exceptions import HTTPException
 from authlib.integrations.flask_client import OAuth
 
 ROOT = Path('/var/lib/47flare-bo')
@@ -44,6 +45,7 @@ with app.app_context():
     resources.initialise()
     domain_manager.initialise()
     email_manager.initialise()
+    clients.migrate_client_permissions()
 app.config.update(
     SESSION_COOKIE_NAME='__Host-flarebo',
     SESSION_COOKIE_SECURE=True,
@@ -100,12 +102,33 @@ def legacy_dashboard_redirect():
             target += '?' + request.query_string.decode('latin-1')
         return redirect(target, code=308 if request.method in ('GET', 'HEAD') else 307)
 
+@app.before_request
+def enforce_client_module_permissions():
+    if session.get('admin_sub'):
+        return None
+    clients.client_module_access_for_session(request.path, request.method)
+    return None
+
 @app.after_request
 def security_headers(response):
     response.headers['Cache-Control'] = 'no-store'
     response.headers['X-Content-Type-Options'] = 'nosniff'
     response.headers['Referrer-Policy'] = 'no-referrer'
     response.headers['Content-Security-Policy'] = "default-src 'none'; img-src 'self'; script-src 'self'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+    return response
+
+@app.after_request
+def revalidate_client_module_access(response):
+    if session.get('admin_sub') or not session.get('client_id'):
+        return response
+    module = clients.module_for_client_path(request.path)
+    if not module:
+        return response
+    operation = 'manage' if request.method not in ('GET','HEAD','OPTIONS') else 'view'
+    try:
+        clients.require_client_module(module, operation)
+    except HTTPException:
+        return app.response_class('', status=403)
     return response
 
 @app.get('/dashboard/')

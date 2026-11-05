@@ -11,7 +11,7 @@ def index():
     clients.admin_required()
     kind=request.args.get('kind','all')
     raw_page=request.args.get('page','1')
-    if kind not in ('all','hosting','server') or not re.fullmatch(r'[0-9]{1,5}',raw_page) or int(raw_page)<1: abort(400)
+    if kind not in ('all','hosting','server','permission') or not re.fullmatch(r'[0-9]{1,5}',raw_page) or int(raw_page)<1: abort(400)
     page=int(raw_page)
     sql='''SELECT * FROM (
       SELECT a.id AS event_id,a.created_at,a.actor,a.action,'hosting' AS kind,a.hosting_id AS object_id,
@@ -21,6 +21,11 @@ def index():
       SELECT a.id AS event_id,a.created_at,a.actor,a.action,'server' AS kind,a.server_id AS object_id,
              '' AS previous_name,COALESCE(s.name,'') AS new_name,a.detail AS detail
       FROM server_audit a LEFT JOIN servers s ON s.id=a.server_id
+      UNION ALL
+      SELECT a.id AS event_id,a.created_at,a.actor,'permission_change' AS action,'permission' AS kind,a.client_id AS object_id,
+             '' AS previous_name,COALESCE(c.name,'') AS new_name,
+             a.module || ': ' || a.old_view || '/' || a.old_manage || ' → ' || a.new_view || '/' || a.new_manage AS detail
+      FROM client_permission_audit a LEFT JOIN clients c ON c.id=a.client_id
     )'''
     where='' if kind=='all' else ' WHERE kind=?'
     args=() if kind=='all' else (kind,)

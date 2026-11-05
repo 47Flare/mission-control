@@ -15,6 +15,10 @@ class CrossModuleTransfer(unittest.TestCase):
    db.execute("INSERT INTO database_sources VALUES(?,'available',?,?)",(f.servers.SHARED,f.NOW,f.NOW))
    db.execute("INSERT INTO database_catalog(id,server_id,name,engine,version,observed_at) VALUES(?,?,?,'MariaDB','10.11',?)",('d'*32,f.servers.SHARED,'historic_db',f.NOW))
    db.execute('INSERT INTO database_hostings VALUES(?,?,1)',('d'*32,f.ONE))
+  f.set_client_permission(f.CA,'email')
+  f.set_client_permission(f.CA,'databases')
+  f.set_client_permission(f.CB,'email')
+  f.set_client_permission(f.CB,'databases')
  def test_domain_transfer_revokes_email_even_when_reassigned_back(self):
   self.assertIn(b'info@loja.example',self.a.get('/dashboard/client/email',headers=f.H).data)
   path='/dashboard/clients/'+f.CA+'/domains/loja.example'

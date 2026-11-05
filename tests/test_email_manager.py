@@ -75,6 +75,8 @@ class DisabledWritesTests(unittest.TestCase):
   with f.app.app_context(),f.clients.connect() as db:
    db.execute("INSERT INTO email_domains VALUES(?,?, 'active',1000,0,?)",('mail.example.test',f.CA,f.NOW))
    db.execute("INSERT INTO email_accounts VALUES(?,?,?,?,'active',500,0,?)",('c'*32,'info@mail.example.test','mail.example.test',f.CA,f.NOW))
+  f.set_client_permission(f.CA,'email')
+  f.set_client_permission(f.CB,'email')
  def test_writes_fail_closed_without_provider_calls(self):
   for path,data in [('/dashboard/email/domains',{}),('/dashboard/email/mail.example.test/accounts',{}),('/dashboard/email/accounts/'+('c'*32),{'action':'delete'}),('/dashboard/email/accounts/'+('c'*32)+'/aliases',{})]:
    self.assertEqual(self.admin.post(path,headers=f.H,data={'csrf':'admin-csrf',**data}).status_code,503)
