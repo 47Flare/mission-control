@@ -202,6 +202,14 @@ def login():
     target=request.args.get('next','')
     if not re.fullmatch(r'/dashboard/incidents/[0-9a-f]{32}',target):
         target='/dashboard/'
+    language=request.accept_languages.best_match(['pt','en']) or 'pt'
+    return render_template('login.html',role='admin',target=target,language=language)
+
+@app.get('/dashboard/login/google')
+def google_login():
+    target=request.args.get('next','')
+    if not re.fullmatch(r'/dashboard/incidents/[0-9a-f]{32}',target):
+        target='/dashboard/'
     session.clear()
     session.permanent=True
     session['login_target']=target
@@ -210,6 +218,14 @@ def login():
 
 @app.get('/dashboard/client/login')
 def client_login():
+    target=request.args.get('next','')
+    if not re.fullmatch(r'/dashboard/client/incidents/[0-9a-f]{32}',target):
+        target='/dashboard/client/'
+    language=request.accept_languages.best_match(['pt','en']) or 'pt'
+    return render_template('login.html',role='client',target=target,language=language)
+
+@app.get('/dashboard/client/login/google')
+def client_google_login():
     target=request.args.get('next','')
     if not re.fullmatch(r'/dashboard/client/incidents/[0-9a-f]{32}',target):
         target='/dashboard/client/'
