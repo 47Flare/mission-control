@@ -12,6 +12,7 @@
 })();
 (function () {
   const translations = {
+    'Pesquisar ferramentas · Ctrl+K':'Search tools · Ctrl+K',
     'Ligação SSH ao sharedhost:':'SSH connection to shared host:','Porta MariaDB:':'MariaDB port:','Ligação SSH ao servidor de email:':'SSH connection to mail server:','Estado operacional':'Operational status','Monitorização indisponível':'Monitoring unavailable','Sem dados recentes dos domínios.':'No recent domain data.','Falhas confirmadas nos domínios':'Confirmed domain failures','Domínios a verificar':'Domains needing attention','Domínios verificados sem falhas':'Monitored domains have no failures','Resultado da monitorização existente.':'Result of existing monitoring.','Estado do serviço desconhecido':'Service status unknown','Estado desconhecido':'Status unknown','Sem monitorização de backups integrada.':'No integrated backup monitoring.','Sem verificação de saúde DNS integrada.':'No integrated DNS health check.',
 
     'Ver perfil →':'View profile →','Dados inválidos':'Invalid details','Não foi possível guardar a configuração. Verifica o subdomínio, os aliases e o endereço de redirecionamento.':'The settings could not be saved. Check the subdomain, aliases and redirect address.','Voltar aos domínios':'Back to domains',
@@ -186,7 +187,7 @@
  function close(){panel.hidden=true;input.setAttribute('aria-expanded','false');active=-1;input.removeAttribute('aria-activedescendant');items.forEach(x=>{x.classList.remove('active');x.setAttribute('aria-selected','false')})}
  function filter(){let q=norm(input.value);items.forEach(x=>x.hidden=!norm(x.dataset.search).includes(q));empty.hidden=visible().length>0;active=-1;input.removeAttribute('aria-activedescendant')}
  input.addEventListener('focus',open);input.addEventListener('input',filter);
- input.addEventListener('keydown',e=>{if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();if(panel.hidden)open();select(active<0?(e.key==='ArrowDown'?0:visible().length-1):active+(e.key==='ArrowDown'?1:-1))}else if(e.key==='Enter'&&!panel.hidden){const list=visible();if(active>=0&&list[active]){e.preventDefault();location.href=list[active].href}}else if(e.key==='Escape'){close();input.blur()}});
+ input.addEventListener('keydown',e=>{if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();if(panel.hidden)open();select(active<0?(e.key==='ArrowDown'?0:visible().length-1):active+(e.key==='ArrowDown'?1:-1))}else if(e.key==='Enter'&&!panel.hidden){const list=visible();if(active>=0&&list[active]){e.preventDefault();location.href=list[active].href}}else if(e.key==='Escape'){e.preventDefault();close()}});
  document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();input.focus();open()}else if(e.key==='Escape'&&!panel.hidden){close();input.focus()}});
  document.addEventListener('pointerdown',e=>{if(!e.target.closest('.command-search'))close()});
 })();
