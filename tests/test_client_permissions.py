@@ -46,6 +46,70 @@ class ClientPermissionTests(unittest.TestCase):
             self.assertTrue(all(not value['view'] and not value['manage']
                                 for value in f.clients.client_permissions(ident).values()))
 
+    def test_superadmin_can_invite_google_email_and_first_login_claims_identity(self):
+        email='employee@example.test'
+        response=self.admin.post('/dashboard/clients/'+f.CA+'/memberships',headers=f.H,
+                                 data={'csrf':'admin-csrf','email':email})
+        self.assertEqual(response.status_code,303)
+        with f.app.app_context(),f.clients.connect() as db:
+            invite=db.execute('SELECT user_id,claimed_at FROM user_email_invites WHERE email=?',(email,)).fetchone()
+            self.assertIsNotNone(invite)
+            self.assertIsNone(invite['claimed_at'])
+            user_id=invite['user_id']
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM user_client_module_permissions WHERE user_id=?',(user_id,)).fetchone()[0],0)
+        second=self.admin.post('/dashboard/clients/'+f.CB+'/memberships',headers=f.H,
+                               data={'csrf':'admin-csrf','email':email})
+        self.assertEqual(second.status_code,303)
+        with f.app.app_context(),f.clients.connect() as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM user_email_invites WHERE email=?',(email,)).fetchone()[0],1)
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM user_client_memberships WHERE user_id=? AND active=1',(user_id,)).fetchone()[0],2)
+        page=self.admin.get('/dashboard/clients/'+f.CA,headers=f.H)
+        self.assertIn(email.encode(),page.data)
+        self.assertIn('Convite pendente'.encode(),page.data)
+        with f.app.app_context():
+            identity=f.clients.bind_google({'email':email,'sub':'employee-google-sub','email_verified':True,'hd':'example.test'})
+        self.assertEqual(identity['user_id'],user_id)
+        with f.app.app_context():
+            contexts=f.clients.user_contexts(user_id)
+        self.assertEqual({item['context_client_id'] for item in contexts},{f.CA,f.CB})
+        with f.app.app_context(),f.clients.connect() as db:
+            claimed=db.execute('SELECT claimed_at FROM user_email_invites WHERE user_id=?',(user_id,)).fetchone()['claimed_at']
+            self.assertIsNotNone(claimed)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM user_identities WHERE user_id=? AND provider='google'",(user_id,)).fetchone()[0],1)
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM user_client_module_permissions WHERE user_id=?',(user_id,)).fetchone()[0],0)
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM user_access_audit WHERE user_id=? AND action=?',(user_id,'invitation_created')).fetchone()[0],1)
+        activity=self.admin.get('/dashboard/activity?kind=permission',headers=f.H)
+        self.assertIn('Convite criado'.encode(),activity.data)
+        self.assertIn('Identidade Google ativada'.encode(),activity.data)
+        self.assertIn(email.encode(),activity.data)
+
+    def test_pending_primary_client_invite_preserves_only_existing_legacy_permissions(self):
+        email='owner-c@example.test'; third='c'*32
+        with f.app.app_context(),f.clients.connect() as db:
+            db.execute('INSERT INTO clients(id,name,email,active,session_version,created_at) VALUES(?,?,?,1,1,?)',(third,'Terceiro',email,f.NOW))
+            db.execute('''INSERT INTO client_module_permissions(client_id,module,can_view,can_manage,updated_at,updated_by)
+                VALUES(?,?,1,0,?,'legacy-fixture')''',(third,'php',f.NOW))
+        response=self.admin.post('/dashboard/clients/'+third+'/memberships',headers=f.H,
+                                 data={'csrf':'admin-csrf','email':email})
+        self.assertEqual(response.status_code,303)
+        with f.app.app_context():
+            identity=f.clients.bind_google({'email':email,'sub':'owner-c-google-sub','email_verified':True,'hd':'example.test'})
+            self.assertIsNotNone(identity)
+            with f.clients.connect() as db:
+                rows=db.execute('SELECT module,can_view,can_manage FROM user_client_module_permissions WHERE user_id=? AND client_id=?',(identity['user_id'],third)).fetchall()
+                self.assertEqual([tuple(row) for row in rows],[('php',1,0)])
+                self.assertEqual(db.execute('SELECT google_sub FROM clients WHERE id=?',(third,)).fetchone()['google_sub'],'owner-c-google-sub')
+
+    def test_pending_google_invitation_requires_verified_exact_email(self):
+        email='unverified@example.test'
+        self.admin.post('/dashboard/clients/'+f.CA+'/memberships',headers=f.H,data={'csrf':'admin-csrf','email':email})
+        with f.app.app_context():
+            result=f.clients.bind_google({'email':email,'sub':'unverified-sub','email_verified':False,'hd':'example.test'})
+        self.assertIsNone(result)
+        with f.app.app_context(),f.clients.connect() as db:
+            self.assertIsNone(db.execute('SELECT claimed_at FROM user_email_invites WHERE email=?',(email,)).fetchone()['claimed_at'])
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM user_identities WHERE subject=?',('unverified-sub',)).fetchone()[0],0)
+
     def test_superadmin_sets_permission_manage_implies_view_and_audits_change(self):
         page = self.admin.get('/dashboard/clients/' + f.CA, headers=f.H)
         self.assertEqual(page.status_code, 200)
