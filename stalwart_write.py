@@ -5,6 +5,13 @@ idempotency before this transport can ever be enabled. Its Mission Control
 route returns the locked response until OPERATIONAL_WRITES_ENABLED is approved.
 """
 import json
+import base64
+import hashlib
+import secrets
+import imaplib
+import smtplib
+import socket
+import ssl
 from urllib.parse import quote, unquote
 import requests
 from email_manager import StalwartAdapter, EmailProviderError, DOMAIN, EMAIL
@@ -33,7 +40,10 @@ class StalwartWriteAdapter(StalwartAdapter):
         elif method == 'PATCH':
             prefix='/api/principal/'
             target=unquote(path[len(prefix):]) if path.startswith(prefix) else ''
-            self._address(target)
+            if target.isdigit():
+                if not target.isascii() or str(int(target))!=target: raise ValueError('unsupported operation')
+            else:
+                self._address(target)
             if path != prefix+quote(target,safe='') or not isinstance(payload,list) or len(payload)!=1 or not isinstance(payload[0],dict):
                 raise ValueError('unsupported operation')
             operation=payload[0]
@@ -159,18 +169,88 @@ class StalwartWriteAdapter(StalwartAdapter):
         return {'id':ident,'state':'confirmed'}
 
     def add_password_hash(self,address,ident,password_hash):
-        """Add an approved SHA-512 crypt credential; login must be verified separately.
+        """Add a supported password hash; login must be verified separately.
 
         This does not remove existing credentials and therefore is not a password
         rotation. The caller is responsible for securely hashing and retaining no
         credential in the operation journal or logs.
         """
         address=self._address(address)
-        if type(ident) is not int or not isinstance(password_hash,str) or not password_hash.startswith('$6$') or len(password_hash)>200:
+        if type(ident) is not int or ident<0 or not _valid_pbkdf2_hash(password_hash):
             raise ValueError('invalid credential')
         if not OPERATIONAL_WRITES_ENABLED: raise EmailProviderError('Operações reais de escrita desativadas')
         try: matches=[x for x in self.list_principals('individual') if x.get('id')==ident and address in x.get('emails',[])]
         except EmailProviderError: raise WriteUncertain('Resultado da operação desconhecido') from None
         if len(matches)!=1: raise EmailProviderError('Identidade do recurso não confirmada')
-        self._write('PATCH','/api/principal/'+quote(address,safe=''),[{'action':'addItem','field':'secrets','value':password_hash}])
+        self._write('PATCH','/api/principal/'+str(ident),[{'action':'addItem','field':'secrets','value':password_hash}])
         return {'id':ident,'state':'accepted_unverified'}
+
+    def add_password(self,address,ident,password):
+        """Hash the temporary password in memory and add it to the exact principal."""
+        if not isinstance(password,str) or not password or len(password)>1024:
+            raise ValueError('invalid credential')
+        password_hash=hash_password_ephemeral(password)
+        try:
+            return self.add_password_hash(address,ident,password_hash)
+        finally:
+            password_hash=None
+
+    def verify_mail_auth(self,address,password):
+        """Test IMAP and SMTP AUTH only; never select/read a mailbox or send a message."""
+        address=self._address(address)
+        if not isinstance(password,str) or not password:
+            raise ValueError('invalid credential')
+        context=ssl.create_default_context()
+        result={}
+        imap=None
+        try:
+            imap=imaplib.IMAP4_SSL('mx.47flare.com',993,ssl_context=context,timeout=self.timeout)
+            status,_=imap.login(address,password)
+            result['imap']='verified' if status.upper()=='OK' else 'failed'
+        except imaplib.IMAP4.error:
+            result['imap']='failed'
+        except (OSError,ssl.SSLError,socket.timeout):
+            result['imap']='uncertain'
+        finally:
+            if imap is not None:
+                try: imap.logout()
+                except Exception: pass
+
+        smtp=None
+        try:
+            smtp=smtplib.SMTP_SSL('mx.47flare.com',465,timeout=self.timeout,context=context)
+            smtp.ehlo()
+            smtp.login(address,password)
+            result['smtp']='verified'
+        except smtplib.SMTPAuthenticationError:
+            result['smtp']='failed'
+        except (OSError,ssl.SSLError,socket.timeout,smtplib.SMTPException):
+            result['smtp']='uncertain'
+        finally:
+            if smtp is not None:
+                try: smtp.quit()
+                except Exception: pass
+        return result
+
+
+def hash_password_ephemeral(password, iterations=600_000):
+    """Return an RFC 8018 PBKDF2-SHA256 PHC string compatible with Stalwart 0.15.5."""
+    if (not isinstance(password,str) or not password or len(password)>1024
+            or type(iterations) is not int or not 1_000 <= iterations <= 2_000_000):
+        raise ValueError('invalid credential')
+    salt=secrets.token_bytes(16)
+    digest=hashlib.pbkdf2_hmac('sha256',password.encode('utf-8'),salt,iterations,dklen=32)
+    encode=lambda value: base64.b64encode(value).decode('ascii').rstrip('=')
+    return f'$pbkdf2-sha256$i={iterations}${encode(salt)}${encode(digest)}'
+
+
+def _valid_pbkdf2_hash(value):
+    if not isinstance(value,str) or len(value)>300: return False
+    parts=value.split('$')
+    if len(parts)!=5 or parts[0]!='' or parts[1]!='pbkdf2-sha256' or not parts[2].startswith('i='): return False
+    try:
+        iterations=int(parts[2][2:])
+        decode=lambda part: base64.b64decode(part+'='*((4-len(part)%4)%4),validate=True)
+        salt=decode(parts[3]);digest=decode(parts[4])
+    except (ValueError,TypeError): return False
+    return 1_000<=iterations<=2_000_000 and len(salt)>=16 and len(digest)==32

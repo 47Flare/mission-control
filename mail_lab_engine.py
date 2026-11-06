@@ -22,6 +22,12 @@ class SimulatedProvider:
         self.password_changed = set()
         self.password_revision = {}
         self.password_receipts = {}
+        self.fail_credential = False
+        self.timeout_before_credential = False
+        self.timeout_after_credential = False
+        self.auth_failure = set()
+        self.credential_configured = set()
+        self._temporary_passwords = {}
 
     def create(self, address, quota):
         if self.fail:
@@ -34,6 +40,23 @@ class SimulatedProvider:
 
     def read(self, address):
         return self.accounts.get(address)
+
+    def set_password(self,address,password,operation_id=None):
+        if self.fail_credential: raise LabError('credential_rejected')
+        if self.timeout_before_credential: raise TimeoutError()
+        self._temporary_passwords[address]=password
+        self.credential_configured.add(address)
+        if operation_id is not None:self.password_receipts[operation_id]=address
+        if self.timeout_after_credential:raise TimeoutError()
+        return {'state':'accepted'}
+
+    def verify_mail_auth(self,address,password):
+        return {protocol:('failed' if protocol in self.auth_failure else
+            'verified' if address in self.credential_configured and self._temporary_passwords.get(address)==password else 'failed')
+            for protocol in ('imap','smtp')}
+
+    def clear_temporary_credential(self,address):
+        self._temporary_passwords.pop(address,None)
 
     def apply(self, action, resource, value=None, operation_id=None):
         if self.fail: raise LabError('provider_rejected')
@@ -89,6 +112,15 @@ class StalwartOperationProvider:
     def read(self,address):
         return self.adapter.read_individual_identity(address)
 
+    def set_password(self,address,remote_id,password,operation_id=None):
+        if self.adapter.add_password(address,remote_id,password).get('state')!='accepted_unverified':
+            from stalwart_write import WriteUncertain
+            raise WriteUncertain(remote_id=remote_id)
+        return {'state':'accepted'}
+
+    def verify_mail_auth(self,address,password):
+        return self.adapter.verify_mail_auth(address,password)
+
 
 def lab_only():
     if os.environ.get('FLAREBO_LAB') != '1' or not current_app.testing:
@@ -124,9 +156,15 @@ def initialise_operations():
             address TEXT NOT NULL COLLATE NOCASE, domain TEXT NOT NULL, quota INTEGER NOT NULL CHECK(quota>=0),
             state TEXT NOT NULL CHECK(state IN ('pending','confirmed','failed','uncertain')),
             created_at TEXT NOT NULL, action TEXT NOT NULL DEFAULT 'create_account', desired TEXT NOT NULL DEFAULT '', remote_id TEXT,
+            resource_state TEXT NOT NULL DEFAULT 'unknown', credential_state TEXT NOT NULL DEFAULT 'not_started',
+            imap_state TEXT NOT NULL DEFAULT 'not_tested', smtp_state TEXT NOT NULL DEFAULT 'not_tested',
             UNIQUE(client_id,idem_key));
         CREATE TABLE IF NOT EXISTS lab_mail_operation_audit (
             id INTEGER PRIMARY KEY, operation_id TEXT NOT NULL, state TEXT NOT NULL, at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS lab_mail_credential_attempts (
+            id TEXT PRIMARY KEY, operation_id TEXT NOT NULL REFERENCES lab_mail_operations(id),
+            client_id TEXT NOT NULL REFERENCES clients(id), idem_key TEXT NOT NULL,
+            state TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(client_id,idem_key));
         CREATE TABLE IF NOT EXISTS lab_mail_aliases (
             source TEXT PRIMARY KEY COLLATE NOCASE, destination TEXT NOT NULL, client_id TEXT NOT NULL, domain TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS lab_mail_usage (
@@ -136,6 +174,8 @@ def initialise_operations():
         if 'action' not in cols: db.execute("ALTER TABLE lab_mail_operations ADD COLUMN action TEXT NOT NULL DEFAULT 'create_account'")
         if 'desired' not in cols: db.execute("ALTER TABLE lab_mail_operations ADD COLUMN desired TEXT NOT NULL DEFAULT ''")
         if 'remote_id' not in cols: db.execute('ALTER TABLE lab_mail_operations ADD COLUMN remote_id TEXT')
+        for column,default in (('resource_state','unknown'),('credential_state','not_started'),('imap_state','not_tested'),('smtp_state','not_tested')):
+            if column not in cols: db.execute(f"ALTER TABLE lab_mail_operations ADD COLUMN {column} TEXT NOT NULL DEFAULT '{default}'")
         db.execute('DROP INDEX IF EXISTS lab_mail_active_address')
         db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS lab_mail_active_account_address ON lab_mail_operations(address)
             WHERE action='create_account' AND state IN ('pending','uncertain','confirmed')""")
@@ -183,12 +223,13 @@ def set_limits(client_id, max_domains, max_accounts, total_bytes):
             (client_id,max_domains,max_accounts,total_bytes))
 
 
-def create_account(provider, client_id, address, domain, quota, idem_key):
+def create_account(provider, client_id, address, domain, quota, idem_key, password=None):
     guard(provider)
     import email_manager as email
     if (not isinstance(address,str) or not email.EMAIL.fullmatch(address) or not email.DOMAIN.fullmatch(domain)
             or address.rsplit('@',1)[1] != domain or type(quota) is not int or quota <= 0
-            or not isinstance(idem_key,str) or not 1 <= len(idem_key) <= 100):
+            or not isinstance(idem_key,str) or not 1 <= len(idem_key) <= 100
+            or (password is not None and (not isinstance(password,str) or not password or len(password)>1024))):
         raise LabError('invalid_input')
     with clients.connect() as db:
         db.execute('BEGIN IMMEDIATE')
@@ -210,6 +251,8 @@ def create_account(provider, client_id, address, domain, quota, idem_key):
             UNION SELECT 1 FROM email_aliases WHERE source=? COLLATE NOCASE
             UNION SELECT 1 FROM lab_mail_operations WHERE address=? COLLATE NOCASE AND action IN ('alias_create','alias_delete') AND state IN ('pending','uncertain')''',(address,address,address)).fetchone():
             raise LabError('already_exists')
+        if type(provider) is StalwartOperationProvider and password is None:
+            raise LabError('credential_required')
         ident=uuid.uuid4().hex
         try:
             db.execute('INSERT INTO lab_mail_operations(id,client_id,idem_key,address,domain,quota,state,created_at) VALUES(?,?,?,?,?,?,?,?)',(ident,client_id,idem_key,address,domain,quota,'pending',now()))
@@ -230,7 +273,9 @@ def create_account(provider, client_id, address, domain, quota, idem_key):
                 db.execute("UPDATE lab_mail_operations SET remote_id=? WHERE id=? AND state='pending'",(str(remote_id),ident))
     except TimeoutError:
         finish(ident,'uncertain')
-        return reconcile(provider,ident)
+        if password is None:
+            return reconcile(provider,ident)
+        return _finish_credentialed_create(provider,ident,password)
     except LabError:
         return finish(ident,'failed')
     except Exception as exc:
@@ -242,12 +287,164 @@ def create_account(provider, client_id, address, domain, quota, idem_key):
                     db.execute('BEGIN IMMEDIATE')
                     db.execute("UPDATE lab_mail_operations SET remote_id=? WHERE id=? AND state='pending'",(str(exc.remote_id),ident))
             finish(ident,'uncertain')
-            return reconcile(provider,ident)
+            if password is None:
+                return reconcile(provider,ident)
+            return _finish_credentialed_create(provider,ident,password)
         if isinstance(exc,EmailProviderError):
             return finish(ident,'failed')
         finish(ident,'uncertain')
+        if password is None:
+            return reconcile(provider,ident)
+        return _finish_credentialed_create(provider,ident,password)
+    if password is None:
         return reconcile(provider,ident)
-    return reconcile(provider,ident)
+    return _finish_credentialed_create(provider,ident,password)
+
+
+def _principal_matches(provider, op):
+    try: observed=provider.read(op['address'])
+    except Exception: return None
+    if type(provider) is StalwartOperationProvider:
+        if not op['remote_id'] or not isinstance(observed,dict): return None
+        return observed if (observed.get('id')==int(op['remote_id']) and op['address'] in observed.get('emails',[])
+                           and observed.get('quota')==op['quota']) else None
+    return observed if observed == op['quota'] else None
+
+
+def _mark_resource_confirmed(ident, observed):
+    with clients.connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        op=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
+        if not op: raise LabError('not_found')
+        remote_id=str(observed['id']) if isinstance(observed,dict) and type(observed.get('id')) is int else op['remote_id']
+        db.execute("UPDATE lab_mail_operations SET resource_state='confirmed',remote_id=COALESCE(remote_id,?) WHERE id=?",(remote_id,ident))
+        db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,'principal_confirmed',now()))
+        return dict(db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone())
+
+
+def _record_credential_attempt(ident, attempt_key, state):
+    with clients.connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        op=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
+        if not op: raise LabError('not_found')
+        prior=db.execute('SELECT * FROM lab_mail_credential_attempts WHERE client_id=? AND idem_key=?',(op['client_id'],attempt_key)).fetchone()
+        if prior: return dict(prior), False
+        db.execute('INSERT INTO lab_mail_credential_attempts(id,operation_id,client_id,idem_key,state,created_at) VALUES(?,?,?,?,?,?)',
+                   (uuid.uuid4().hex,ident,op['client_id'],attempt_key,state,now()))
+        db.execute('UPDATE lab_mail_operations SET credential_state=? WHERE id=?',(state,ident))
+        return None, True
+
+
+def _authorization_current(db, op):
+    return authorised(db,op['client_id'],op['domain'])
+
+
+def _set_credential_attempt(ident, attempt_key, state):
+    with clients.connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        db.execute('UPDATE lab_mail_credential_attempts SET state=? WHERE operation_id=? AND idem_key=?',(state,ident,attempt_key))
+        db.execute('UPDATE lab_mail_operations SET credential_state=? WHERE id=?',(state,ident))
+        db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,'credential_'+state,now()))
+
+
+def _finalize_ready_account(ident, auth_result):
+    with clients.connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        op=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
+        if not op: raise LabError('not_found')
+        imap=auth_result.get('imap','uncertain');smtp=auth_result.get('smtp','uncertain')
+        db.execute('UPDATE lab_mail_operations SET imap_state=?,smtp_state=? WHERE id=?',(imap,smtp,ident))
+        if op['resource_state']!='confirmed' or op['credential_state'] not in ('accepted','verified') or imap!='verified' or smtp!='verified' or not _authorization_current(db,op):
+            db.execute("UPDATE lab_mail_operations SET state='uncertain' WHERE id=?",(ident,))
+            db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,'uncertain',now()))
+            return dict(db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone())
+        # Catalog association and final state are committed atomically after fresh authorization.
+        try:
+            db.execute("INSERT INTO email_accounts VALUES(?,?,?,?,'active',?,0,?)",
+                       (uuid.uuid4().hex,op['address'],op['domain'],op['client_id'],op['quota'],now()))
+        except sqlite3.IntegrityError:
+            db.execute("UPDATE lab_mail_operations SET state='uncertain' WHERE id=?",(ident,))
+            return dict(db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone())
+        db.execute("UPDATE lab_mail_operations SET state='confirmed',credential_state='verified' WHERE id=?",(ident,))
+        db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,'confirmed',now()))
+        actor='superadmin' if has_request_context() and session.get('admin_sub') else 'client:'+op['client_id']
+        db.execute('INSERT INTO email_audit(at,actor,action,resource,detail) VALUES(?,?,?,?,?)',
+                   (now(),actor,'mailbox_create_confirmed',op['address'],'operation_id='+ident+'; remote_id='+str(op['remote_id'] or 'simulated')+'; auth=imap,smtp'))
+        return dict(db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone())
+
+
+def _run_credential_attempt(provider, ident, password, attempt_key):
+    with clients.connect() as db:
+        op=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
+        if not op: raise LabError('not_found')
+        if not _authorization_current(db,op):
+            return finish(ident,'uncertain')
+        if op['resource_state']!='confirmed': return finish(ident,'uncertain')
+    prior,created=_record_credential_attempt(ident,attempt_key,'pending')
+    if not created:
+        with clients.connect() as db: return dict(db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone())
+    try:
+        # Check authoritative authorization immediately before the credential mutation.
+        with clients.connect() as db:
+            op=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
+            if not _authorization_current(db,op):
+                _set_credential_attempt(ident,attempt_key,'blocked')
+                return finish(ident,'uncertain')
+        if type(provider) is StalwartOperationProvider:
+            provider.set_password(op['address'],int(op['remote_id']),password,ident)
+        else:
+            provider.set_password(op['address'],password,ident)
+        _set_credential_attempt(ident,attempt_key,'accepted')
+    except TimeoutError:
+        _set_credential_attempt(ident,attempt_key,'uncertain')
+    except Exception:
+        _set_credential_attempt(ident,attempt_key,'failed')
+    try:
+        auth=provider.verify_mail_auth(op['address'],password)
+    except Exception:
+        auth={'imap':'uncertain','smtp':'uncertain'}
+    # Never retain password in the provider's test fixture or operation state after this call.
+    clear=getattr(provider,'clear_temporary_credential',None)
+    if clear:
+        try: clear(op['address'])
+        except Exception: pass
+    if auth.get('imap')=='verified' and auth.get('smtp')=='verified':
+        _set_credential_attempt(ident,attempt_key,'verified')
+    return _finalize_ready_account(ident,auth)
+
+
+def _finish_credentialed_create(provider, ident, password):
+    with clients.connect() as db:
+        op=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
+    if not op: raise LabError('not_found')
+    observed=_principal_matches(provider,op)
+    if observed is None:
+        finish(ident,'uncertain')
+        return dict(_operation(ident))
+    op=_mark_resource_confirmed(ident,observed)
+    return _run_credential_attempt(provider,ident,password,op['idem_key'])
+
+
+def _operation(ident):
+    with clients.connect() as db:
+        row=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
+        return dict(row) if row else None
+
+
+def recover_account_credential(provider, client_id, operation_id, password, attempt_key):
+    """Explicit, new-key credential recovery. Never retries an uncertain attempt automatically."""
+    guard(provider)
+    if not isinstance(password,str) or not password or len(password)>1024 or not isinstance(attempt_key,str) or not 1<=len(attempt_key)<=100:
+        raise LabError('invalid_input')
+    op=_operation(operation_id)
+    if not op or op['client_id']!=client_id or op['action']!='create_account': raise LabError('not_found')
+    if op['state']=='confirmed': return op
+    with clients.connect() as db:
+        if not _authorization_current(db,op): raise LabError('forbidden')
+    observed=_principal_matches(provider,op)
+    if observed is None: return finish(operation_id,'uncertain')
+    _mark_resource_confirmed(operation_id,observed)
+    return _run_credential_attempt(provider,operation_id,password,attempt_key)
 
 
 def finish(ident, state):
@@ -383,6 +580,12 @@ def reconcile(provider, ident):
             db.execute('UPDATE lab_mail_operations SET state=? WHERE id=?',(state,ident))
             db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,state,now()))
             return dict(db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone())
+    if op['action']=='create_account' and op['credential_state']!='not_started':
+        # Principal reads cannot prove credentials; never promote a partial
+        # credential operation or release its reservation during reconciliation.
+        observed=_principal_matches(provider,op)
+        if observed is not None: _mark_resource_confirmed(ident,observed)
+        return finish(ident,'uncertain')
     if op['action'] != 'create_account':
         return finish(ident,'uncertain')
     try:

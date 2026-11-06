@@ -208,11 +208,14 @@ def _create_mailbox_request(client_id, domain):
     from stalwart_write import StalwartWriteAdapter
     domain=validate_domain(domain)
     address=request.form.get('address','').strip().lower()
+    password=request.form.get('password','')
     raw_quota=request.form.get('quota_bytes','')
     key=request.form.get('idempotency_key','')
     if not re.fullmatch(r'[0-9a-f]{32}',key): abort(400)
     quota=validate_quota(raw_quota)
-    if quota<=0 or not EMAIL.fullmatch(address) or address.rsplit('@',1)[1] != domain:
+    if (quota<=0 or not EMAIL.fullmatch(address) or address.rsplit('@',1)[1] != domain
+            or not isinstance(password,str) or not password or len(password)>1024
+            or password in address or password in key):
         abort(400)
     with clients.connect() as db:
         if not engine.authorised(db,client_id,domain): abort(403)
@@ -221,7 +224,7 @@ def _create_mailbox_request(client_id, domain):
     try:
         adapter_instance=current_app.config.get('STALWART_WRITE_ADAPTER') or StalwartWriteAdapter()
         provider=engine.StalwartOperationProvider(adapter_instance)
-        operation=engine.create_account(provider,client_id,address,domain,quota,key)
+        operation=engine.create_account(provider,client_id,address,domain,quota,key,password=password)
     except engine.LabError as exc:
         if str(exc)=='writes_disabled': return writes_disabled()
         return render_template('email_error.html',message='Não foi possível iniciar a operação de email.',csrf=session['csrf']),409

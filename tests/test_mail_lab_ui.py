@@ -16,7 +16,7 @@ class MailLabUiTests(unittest.TestCase):
 
     def tearDown(self):
         with f.clients.connect() as db:
-            for table in ('lab_mail_usage','lab_mail_aliases','lab_mail_operation_audit','lab_mail_operations','lab_mail_limits'):
+            for table in ('lab_mail_credential_attempts','lab_mail_usage','lab_mail_aliases','lab_mail_operation_audit','lab_mail_operations','lab_mail_limits'):
                 db.execute('DELETE FROM '+table)
         f.app.config.pop('MAIL_LAB_UI',None);f.app.config.pop('MAIL_LAB_PROVIDER',None);self.ctx.pop()
 
@@ -28,7 +28,8 @@ class MailLabUiTests(unittest.TestCase):
         self.assertIn(b'new@loja.example',page.data);self.assertNotIn(b'fixture-password',page.data)
         self.assertNotIn(b'new@loja.example',self.other.get('/dashboard/client/email/lab',headers=f.H).data)
         with f.clients.connect() as db:
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM lab_mail_operations WHERE state='confirmed'").fetchone()[0],2)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM lab_mail_operations WHERE state='confirmed'").fetchone()[0],1)
+            self.assertEqual(tuple(db.execute('SELECT credential_state,imap_state,smtp_state FROM lab_mail_operations').fetchone()),('verified','verified','verified'))
             self.assertNotIn('fixture-password',str([tuple(x) for x in db.execute('SELECT * FROM lab_mail_operations')]))
 
     def test_csrf_and_client_permissions(self):

@@ -20,7 +20,7 @@ class StalwartMailboxEngineTests(unittest.TestCase):
         email_manager.initialise()
         engine.initialise()
         with clients.connect() as db:
-            for table in ('lab_mail_operation_audit','lab_mail_operations','lab_mail_limits','lab_mail_aliases','lab_mail_usage',
+            for table in ('lab_mail_credential_attempts','lab_mail_operation_audit','lab_mail_operations','lab_mail_limits','lab_mail_aliases','lab_mail_usage',
                           'email_audit','email_aliases','email_accounts','email_domains'):
                 db.execute('DELETE FROM '+table)
             db.execute('INSERT INTO assignments VALUES(?,?,?)',(self.DOMAIN,f.CA,'local'))
@@ -31,23 +31,27 @@ class StalwartMailboxEngineTests(unittest.TestCase):
         self.adapter.create_individual=Mock(return_value={'id':77,'state':'confirmed'})
         self.adapter.read_individual_identity=Mock(return_value={
             'id':77,'emails':[self.ADDRESS],'name':self.ADDRESS,'quota':100})
+        self.adapter.add_password=Mock(return_value={'id':77,'state':'accepted_unverified'})
+        self.adapter.verify_mail_auth=Mock(return_value={'imap':'verified','smtp':'verified'})
         self.provider=engine.StalwartOperationProvider(self.adapter)
 
     def tearDown(self):
         with clients.connect() as db:
-            for table in ('lab_mail_operation_audit','lab_mail_operations','lab_mail_limits','lab_mail_aliases','lab_mail_usage'):
+            for table in ('lab_mail_credential_attempts','lab_mail_operation_audit','lab_mail_operations','lab_mail_limits','lab_mail_aliases','lab_mail_usage'):
                 db.execute('DELETE FROM '+table)
         self.ctx.pop()
 
     def create(self,key='a'*32):
         with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True):
-            return engine.create_account(self.provider,f.CA,self.ADDRESS,self.DOMAIN,100,key)
+            return engine.create_account(self.provider,f.CA,self.ADDRESS,self.DOMAIN,100,key,password='fixture-temporary-password')
 
     def test_stalwart_create_confirms_remote_identity_then_updates_catalog_and_audit(self):
         op=self.create()
         self.assertEqual((op['state'],op['remote_id']),('confirmed','77'))
         self.adapter.create_individual.assert_called_once_with(self.ADDRESS,100)
         self.adapter.read_individual_identity.assert_called_once_with(self.ADDRESS)
+        self.adapter.add_password.assert_called_once_with(self.ADDRESS,77,'fixture-temporary-password')
+        self.adapter.verify_mail_auth.assert_called_once_with(self.ADDRESS,'fixture-temporary-password')
         with clients.connect() as db:
             account=db.execute('SELECT address,client_id,quota_bytes FROM email_accounts').fetchone()
             self.assertEqual(tuple(account),(self.ADDRESS,f.CA,100))
@@ -72,7 +76,7 @@ class StalwartMailboxEngineTests(unittest.TestCase):
         self.adapter.read_individual_identity.side_effect=read
         def first():
             with f.app.app_context(),patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True):
-                result.append(engine.create_account(self.provider,f.CA,self.ADDRESS,self.DOMAIN,100,'8'*32)['state'])
+                result.append(engine.create_account(self.provider,f.CA,self.ADDRESS,self.DOMAIN,100,'8'*32,password='race-temporary-password')['state'])
         worker=threading.Thread(target=first);worker.start()
         try:
             self.assertTrue(entered.wait(2))
@@ -135,7 +139,7 @@ class StalwartMailboxEngineTests(unittest.TestCase):
         client=f.session_client(f.CA,'subject-a')
         with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True):
             response=client.post('/dashboard/client/email/'+self.DOMAIN+'/accounts',headers=f.H,
-                data={'csrf':'client-csrf','address':self.ADDRESS,'quota_bytes':'100','idempotency_key':'1'*32})
+                data={'csrf':'client-csrf','address':self.ADDRESS,'quota_bytes':'100','idempotency_key':'1'*32,'password':'route-temporary-password'})
         self.assertEqual(response.status_code,303)
         self.adapter.create_individual.assert_called_once_with(self.ADDRESS,100)
 
@@ -144,9 +148,9 @@ class StalwartMailboxEngineTests(unittest.TestCase):
         client=f.session_client(f.CB,'subject-b')
         with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True):
             forbidden=client.post('/dashboard/client/email/'+self.DOMAIN+'/accounts',headers=f.H,
-                data={'csrf':'client-csrf','address':self.ADDRESS,'quota_bytes':'100','idempotency_key':'2'*32})
+                data={'csrf':'client-csrf','address':self.ADDRESS,'quota_bytes':'100','idempotency_key':'2'*32,'password':'route-temporary-password'})
             csrf=f.session_client(f.CA,'subject-a').post('/dashboard/client/email/'+self.DOMAIN+'/accounts',headers=f.H,
-                data={'csrf':'wrong','address':self.ADDRESS,'quota_bytes':'100','idempotency_key':'3'*32})
+                data={'csrf':'wrong','address':self.ADDRESS,'quota_bytes':'100','idempotency_key':'3'*32,'password':'route-temporary-password'})
         self.assertEqual((forbidden.status_code,csrf.status_code),(403,403))
         self.adapter.create_individual.assert_not_called()
 

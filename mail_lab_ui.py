@@ -49,9 +49,11 @@ def page():
                 password=request.form.get('password','')
                 if not password or password in address or password in key:
                     raise engine.LabError('invalid_password')
-                op=engine.create_account(sim,client_id,address,domain,int(request.form['quota']),key)
-                if op['state']=='confirmed':
-                    engine.change_account(sim,client_id,address,key+'-password','password',password)
+                engine.create_account(sim,client_id,address,domain,int(request.form['quota']),key,password=password)
+            elif action=='credential_recovery':
+                password=request.form.get('password','')
+                if not password or password in key: raise engine.LabError('invalid_password')
+                engine.recover_account_credential(sim,client_id,request.form.get('operation_id',''),password,key)
             elif action=='quota':
                 engine.change_account(sim,client_id,request.form.get('address',''),key,'quota',int(request.form['quota']))
             elif action=='password':
@@ -70,7 +72,7 @@ def page():
             JOIN assignments x ON x.domain=a.domain AND x.client_id=a.client_id
             JOIN assignment_services s ON s.domain=x.domain AND s.service='email'
             JOIN email_domains d ON d.domain=x.domain AND d.client_id=x.client_id WHERE a.client_id=?''',(client_id,))]
-        operations=[dict(x) for x in db.execute('SELECT action,state,created_at FROM lab_mail_operations WHERE client_id=? ORDER BY created_at DESC LIMIT 30',(client_id,))]
+        operations=[dict(x) for x in db.execute('SELECT id,action,state,resource_state,credential_state,imap_state,smtp_state,created_at FROM lab_mail_operations WHERE client_id=? ORDER BY created_at DESC LIMIT 30',(client_id,))]
     try: summary=engine.quota_summary(client_id)
     except engine.LabError: summary=None
     return render_template('email_lab.html',admin=admin,choices=choices,client_id=client_id,domains=domains,

@@ -82,8 +82,9 @@ class WriteTransportTests(unittest.TestCase):
     def test_password_add_is_only_accepted_not_confirmed(self):
         self.response.iter_content.return_value=[b'{"data":null}']
         principal=[{'id':42,'emails':['one@example.test']}]
-        credential='$6$synthetic-salt$synthetic-hash'
+        credential=sw.hash_password_ephemeral('fixture-password',iterations=1000)
         with patch.object(sw,'OPERATIONAL_WRITES_ENABLED',True),patch.object(self.adapter,'list_principals',return_value=principal):
             result=self.adapter.add_password_hash('one@example.test',42,credential)
         self.assertEqual(result,{'id':42,'state':'accepted_unverified'})
         self.assertNotIn(credential,str(result))
+        self.assertEqual(self.session.request.call_args.args[:2],('PATCH','https://192.168.1.200/api/principal/42'))
