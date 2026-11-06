@@ -12,13 +12,15 @@
 })();
 (function () {
   const translations = {
-    'Navegação de leitura dos ficheiros aprovados deste alojamento.':'Read-only browsing of approved files for this hosting.','Consulta os ficheiros aprovados deste alojamento.':'View approved files for this hosting.','Abrir gestor de ficheiros →':'Open file manager →','Navegação de leitura no alojamento':'Read-only browsing for hosting','Só aparecem ficheiros revistos e aprovados.':'Only reviewed and approved files are shown.','Pesquisar neste diretório':'Search this folder','Raiz':'Root','Pasta':'Folder','Abrir':'Open','Pré-visualizar':'Preview','Transferir':'Download','Não foram encontrados ficheiros aprovados para esta pesquisa.':'No approved files matched this search.','Não há ficheiros aprovados neste diretório.':'No approved files in this folder.','← Voltar aos ficheiros':'← Back to files',
+    'Pesquisar ferramentas · Ctrl+K':'Search tools · Ctrl+K',
+    'Ligação SSH ao sharedhost:':'SSH connection to shared host:','Porta MariaDB:':'MariaDB port:','Ligação SSH ao servidor de email:':'SSH connection to mail server:','Estado operacional':'Operational status','Monitorização indisponível':'Monitoring unavailable','Sem dados recentes dos domínios.':'No recent domain data.','Falhas confirmadas nos domínios':'Confirmed domain failures','Domínios a verificar':'Domains needing attention','Domínios verificados sem falhas':'Monitored domains have no failures','Resultado da monitorização existente.':'Result of existing monitoring.','Estado do serviço desconhecido':'Service status unknown','Estado desconhecido':'Status unknown','Sem monitorização de backups integrada.':'No integrated backup monitoring.','Sem verificação de saúde DNS integrada.':'No integrated DNS health check.',
+
     'Ver perfil →':'View profile →','Dados inválidos':'Invalid details','Não foi possível guardar a configuração. Verifica o subdomínio, os aliases e o endereço de redirecionamento.':'The settings could not be saved. Check the subdomain, aliases and redirect address.','Voltar aos domínios':'Back to domains',
     'Criar base de dados':'Create database','Inventário de email; recolha não integrada.':'Email inventory; collection is not integrated.',
     'Espaço usado observado:':'Observed used space:','Quota pretendida no painel:':'Desired panel quota:','Limite de inodes pretendido no painel:':'Desired panel inode limit:','Sem valor no painel':'No panel value','Operações SQL desativadas.':'SQL operations disabled.',
     'Sem perfil pretendido':'No desired profile','Não há alojamentos no inventário.':'There are no hosting accounts in the inventory.','Limites e extensões observados: desconhecidos.':'Observed limits and extensions: unknown.','Valores iniciais sugeridos; ainda não existe perfil guardado.':'Suggested initial values; no profile has been saved yet.','Versão':'Version','Estado:':'Status:','Limite de inodes':'Inode limit','Subdomínio':'Subdomain','Aliases (separados por vírgula)':'Aliases (comma-separated)','Redirecionamento HTTPS':'HTTPS redirect','Forçar HTTPS (pedido de painel)':'Force HTTPS (panel request)','Apenas observar':'Observe only',
     'Perfil pretendido no painel':'Desired panel profile','Este perfil não foi confirmado no servidor.':'This profile has not been confirmed on the server.','Não existe perfil pretendido visível.':'No desired profile is visible.','Perfil pretendido pendente':'Desired profile pending','Versão observada:':'Observed version:','Versão pretendida:':'Desired version:','Desconhecido':'Unknown','PHP-FPM:':'PHP-FPM:',
-    'PHP Manager':'PHP Manager','Recursos':'Resources','Domínios':'Domains','← PHP Manager':'← PHP Manager','← Área de cliente':'← Client area','← Visão geral':'← Overview',
+    'Explorar ferramentas →':'Explore tools →','PHP Manager':'PHP Manager','Recursos':'Resources','Domínios':'Domains','← PHP Manager':'← PHP Manager','← Área de cliente':'← Client area','← Visão geral':'← Overview',
     'Perfis PHP-FPM configurados no painel. A aplicação ao servidor ainda não está integrada.':'PHP-FPM profiles configured in the panel. Applying them to the server is not integrated yet.','Perfil de painel pendente de integração com o servidor. Última recolha:':'Panel profile pending server integration. Last collected:','Estado observado':'Observed status','Versão no inventário:':'Inventory version:','Perfil PHP-FPM no painel':'Panel PHP-FPM profile','Limite de memória (MiB)':'Memory limit (MiB)','Tempo máximo (s)':'Maximum time (s)','Upload máximo (MiB)':'Maximum upload (MiB)','Extensões':'Extensions','Guardar perfil de painel':'Save panel profile','Consulta os perfis PHP dos teus alojamentos. A gestão permanece com a equipa 47Flare.':'View PHP profiles for your hosting. Management remains with the 47Flare team.','Perfil informado pelo painel. Não é uma confirmação de aplicação no servidor.':'Profile reported by the panel. It does not confirm server application.','Versão configurada:':'Configured version:','Estado observado:':'Observed status:','Limites':'Limits','Memória:':'Memory:','Tempo máximo:':'Maximum time:','Upload máximo:':'Maximum upload:',
     'Utilização lida do inventário e limites registados no painel. Os limites não são aplicados ao servidor.':'Usage read from inventory and limits recorded in the panel. Limits are not applied to the server.','Espaço usado:':'Used space:','Quota:':'Quota:','Não configurada':'Not configured','Limite de inodes:':'Inode limit:','Quota de disco (GiB)':'Disk quota (GiB)','Guardar limites de painel':'Save panel limits','Configurações de painel pendentes de integração; não alteram DNS, Nginx nem certificados.':'Panel settings pending integration; they do not change DNS, Nginx or certificates.','Configurações informativas dos teus alojamentos; alterações são geridas pela equipa 47Flare.':'Informational settings for your hosting; changes are managed by the 47Flare team.','Aliases observados:':'Observed aliases:','Redirecionamento pedido:':'Requested redirect:','Subdomínio pedido:':'Requested subdomain:','Aliases pedidos:':'Requested aliases:','Guardar configuração de painel':'Save panel configuration','Observar certificado':'Observe certificate','Pedir forçar HTTPS':'Request HTTPS enforcement',
     'Inventário de laboratório; dados sintéticos.':'Laboratory inventory; synthetic data.','Operações desativadas até existir confirmação e reconciliação do fornecedor.':'Operations are disabled until provider confirmation and reconciliation are available.','Os estados existentes não foram confirmados pelo fornecedor.':'Existing states have not been confirmed by the provider.','Estado observado: desconhecido':'Observed state: unknown','Estado observado: desconhecido →':'Observed state: unknown →','Última confirmação: não disponível':'Last confirmation: unavailable','Auditoria administrativa':'Administrative audit','Sem operações registadas.':'No operations recorded.','Não há contas neste domínio.':'There are no accounts in this domain.',
@@ -91,21 +93,41 @@
     'Estado dos sites':'Website status','Alertas':'Alerts','Histórico':'History',
     'Segurança e atividade':'Security and activity','Controlar acessos e consultar operações.':'Manage access and review operations.',
     'Acessos':'Access','Atividade':'Activity','Proteções':'Protections','Segurança':'Security',
-    'Visitar o site':'Visit website','Terminar sessão':'Sign out','Claro':'Light','Escuro':'Dark','Automático':'Automatic'
+    'Visitar o site':'Visit website','Terminar sessão':'Sign out','Claro':'Light','Escuro':'Dark','Automático':'Automatic',
+    'Tickets de suporte':'Support tickets','Fila global de pedidos de suporte.':'Global support ticket queue.',
+    'Pedidos da conta':'Tickets for account','Abrir ticket':'Open ticket','Abrir ticket de suporte':'Open a support ticket',
+    'O pedido ficará associado à conta':'This request will belong to account','Pesquisa e filtros':'Search and filters',
+    'Pesquisar':'Search','Assunto ou cliente':'Subject or client','Estado':'Status','Todos':'All','Prioridade':'Priority','Todas':'All',
+    'Aplicar filtros':'Apply filters','Notificações':'Notifications','Marcar como lidas':'Mark as read','Pedidos':'Tickets',
+    'Não há tickets para apresentar.':'There are no tickets to show.','Serviço associado':'Related service',
+    'Descrição':'Description','Enviar pedido':'Submit request','Assunto':'Subject','Conversa':'Conversation',
+    'Aberto':'Open','Atualizado':'Updated','Resposta':'Reply','Enviar resposta':'Send reply',
+    'Este ticket está fechado.':'This ticket is closed.','Histórico de alterações':'Change history',
+    'Guardar alterações':'Save changes','Baixa':'Low','Normal':'Normal','Alta':'High','Urgente':'Urgent',
+    'Em análise':'In progress','A aguardar cliente':'Waiting for customer','Resolvido':'Resolved','Fechado':'Closed',
+    'Alojamento':'Hosting','Outro':'Other','Sem serviço associado':'No associated service','Tickets':'Tickets','Ticket criado':'Ticket created',
+    'Nova resposta':'New reply','Estado alterado':'Status changed','Prioridade alterada':'Priority changed',
+    'Estado alterado: Aberto':'Status changed: Open','Estado alterado: Em análise':'Status changed: In progress',
+    'Estado alterado: A aguardar cliente':'Status changed: Waiting for customer','Estado alterado: Resolvido':'Status changed: Resolved',
+    'Estado alterado: Fechado':'Status changed: Closed','Prioridade alterada: Baixa':'Priority changed: Low',
+    'Prioridade alterada: Normal':'Priority changed: Normal','Prioridade alterada: Alta':'Priority changed: High',
+    'Prioridade alterada: Urgente':'Priority changed: Urgent','Atualização':'Update',
+    'Notificações de tickets por ler':'Unread ticket notifications'
   };
-  const attrs = {'Início':'Home','Navegação do Mission Control':'Mission Control navigation','Abrir categorias':'Open categories','Início do Mission Control':'Mission Control home','Conta':'Account','Localização':'Location'};
+  const attrs = {'Início':'Home','Navegação do Mission Control':'Mission Control navigation','Abrir categorias':'Open categories','Início do Mission Control':'Mission Control home','Conta':'Account'};
   const nodes = [];
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   while (walker.nextNode()) {
     const node = walker.currentNode;
     const original = node.nodeValue.trim();
-    if (Object.prototype.hasOwnProperty.call(translations, original)) {
+    if (Object.prototype.hasOwnProperty.call(translations, original) || /^(Estado|Prioridade) alterado: /.test(original)) {
       const prefix = node.nodeValue.match(/^\s*/)[0];
       const suffix = node.nodeValue.match(/\s*$/)[0];
       nodes.push({node, original, prefix, suffix});
     }
   }
   const attrNodes = Array.from(document.querySelectorAll('[aria-label]')).map(el => ({el, original:el.getAttribute('aria-label')}));
+  const placeholderNodes = Array.from(document.querySelectorAll('[placeholder]')).map(el => ({el, original:el.getAttribute('placeholder')}));
   let savedTheme, savedLang;
   try { savedTheme=localStorage.getItem('47flare_theme'); savedLang=localStorage.getItem('47flare_lang'); } catch (_) {}
   const media=window.matchMedia('(prefers-color-scheme: dark)');
@@ -123,6 +145,9 @@
       const alert = original.match(/^(Ativar|Desativar) alertas para (.+)$/);
       if (alert) translated = (alert[1] === 'Ativar' ? 'Enable alerts for ' : 'Disable alerts for ') + alert[2];
       if (translated) el.setAttribute('aria-label', value === 'en' ? translated : original);
+    });
+    placeholderNodes.forEach(({el,original}) => {
+      if (Object.prototype.hasOwnProperty.call(translations, original)) el.setAttribute('placeholder', value === 'en' ? translations[original] : original);
     });
     document.querySelectorAll('[data-lang-choice]').forEach(el => el.setAttribute('aria-pressed',String(el.dataset.langChoice === value)));
   }
@@ -149,4 +174,31 @@
   media.addEventListener('change',function(){ if(!savedTheme) theme(); });
   theme();
   language();
+})();
+
+(function(){
+ const input=document.getElementById('command-input'), panel=document.getElementById('command-results');
+ if(!input || !panel)return;
+ const items=Array.from(panel.querySelectorAll('.command-result')),empty=panel.querySelector('.command-empty');let active=-1;
+ const norm=s=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
+ function visible(){return items.filter(x=>!x.hidden)}
+ function select(i){const list=visible();active=list.length?(i+list.length)%list.length:-1;items.forEach(x=>{x.classList.remove('active');x.setAttribute('aria-selected','false')});if(active>=0){const el=list[active];el.classList.add('active');el.setAttribute('aria-selected','true');input.setAttribute('aria-activedescendant',el.id);el.scrollIntoView({block:'nearest'})}else input.removeAttribute('aria-activedescendant')}
+ function open(){panel.hidden=false;input.setAttribute('aria-expanded','true');filter()}
+ function close(){panel.hidden=true;input.setAttribute('aria-expanded','false');active=-1;input.removeAttribute('aria-activedescendant');items.forEach(x=>{x.classList.remove('active');x.setAttribute('aria-selected','false')})}
+ function filter(){let q=norm(input.value);items.forEach(x=>x.hidden=!norm(x.dataset.search).includes(q));empty.hidden=visible().length>0;active=-1;input.removeAttribute('aria-activedescendant')}
+ input.addEventListener('focus',open);input.addEventListener('click',()=>{if(panel.hidden)open()});input.addEventListener('input',filter);
+ input.addEventListener('keydown',e=>{if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();if(panel.hidden)open();select(active<0?(e.key==='ArrowDown'?0:visible().length-1):active+(e.key==='ArrowDown'?1:-1))}else if(e.key==='Enter'&&!panel.hidden){const list=visible();if(active>=0&&list[active]){e.preventDefault();location.href=list[active].href}}else if(e.key==='Escape'){e.preventDefault();close()}});
+ document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();input.focus();open()}else if(e.key==='Escape'&&!panel.hidden){close();input.focus()}});
+ document.addEventListener('pointerdown',e=>{if(!e.target.closest('.command-search'))close()});
+})();
+
+(function () {
+ function labels(){const en=document.documentElement.lang==='en';document.querySelectorAll('.pin-form button[data-label-pt]').forEach(b=>{b.setAttribute('aria-label',en?b.dataset.labelEn:b.dataset.labelPt);b.title=en?b.dataset.labelEn:b.dataset.labelPt})}
+ new MutationObserver(labels).observe(document.documentElement,{attributes:true,attributeFilter:['lang']});labels();
+ document.addEventListener('submit',async function(event){
+  const form=event.target.closest('.pin-form');if(!form)return;event.preventDefault();
+  const hub=form.closest('.mc-hub'), buttons=Array.from(hub.querySelectorAll('.pin-form button')), feedback=hub.querySelector('.pin-feedback'), tool=form.elements.tool.value;buttons.forEach(b=>b.disabled=true);
+  try {const response=await fetch(form.getAttribute('action'),{method:'POST',body:new FormData(form),credentials:'same-origin'});if(!response.ok)throw Error('request');const body=await response.text();const next=new DOMParser().parseFromString(body,'text/html').querySelector('.mc-hub');if(!next)throw Error('response');hub.replaceWith(next);labels();const msg=next.querySelector('.pin-feedback');msg.textContent=document.documentElement.lang==='en'?'Quick actions updated.':'Ações rápidas atualizadas.';const match=Array.from(next.querySelectorAll('.pin-card .pin-form')).find(f=>f.elements.tool.value===tool);if(match)match.querySelector('button').focus();}
+  catch(error){buttons.forEach(b=>b.disabled=false);feedback.textContent=document.documentElement.lang==='en'?'Could not update quick actions.':'Não foi possível atualizar as ações rápidas.'}
+ });
 })();
