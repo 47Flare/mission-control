@@ -76,13 +76,13 @@ class MariaDBReadAdapter:
                            'e': int(self._clock()) + 300}, separators=(',', ':'), ensure_ascii=False).encode()
         nonce = secrets.token_bytes(12)
         token = base64.urlsafe_b64encode(nonce + AESGCM(self._cursor_key).encrypt(nonce, data, b'sql-eler-cursor-v1')).rstrip(b'=').decode('ascii')
-        if len(token) > 256:
+        if len(token) > 8192:
             raise InvalidPageRequest('Pagination key exceeds cursor limit')
         return token
 
     def _decode_cursor(self, cursor, binding):
         try:
-            if not isinstance(cursor, str) or not cursor or len(cursor) > 256:
+            if not isinstance(cursor, str) or not cursor or len(cursor) > 8192:
                 raise ValueError
             raw = base64.b64decode(cursor + '=' * (-len(cursor) % 4), altchars=b'-_', validate=True)
             if base64.urlsafe_b64encode(raw).rstrip(b'=').decode('ascii') != cursor:
@@ -147,7 +147,7 @@ class MariaDBReadAdapter:
         last = None
         if cursor is not None:
             try:
-                if not isinstance(cursor, str) or len(cursor) > 256: raise ValueError
+                if not isinstance(cursor, str) or len(cursor) > 8192: raise ValueError
                 last = self._decode_cursor(cursor, binding)
                 if not isinstance(last, list) or len(last) != len(primary) or any(type(value) not in (int,str) for value in last): raise ValueError
             except Exception:

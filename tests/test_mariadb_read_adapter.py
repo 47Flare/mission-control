@@ -107,7 +107,18 @@ class AdapterTests(unittest.TestCase):
 
     def test_oversized_cursor_is_denied(self):
         with self.assertRaises(InvalidPageRequest):
-            self.adapter.read_page(self.access, 'items', ('id',), cursor='a'*257)
+            self.adapter.read_page(self.access, 'items', ('id',), cursor='a'*8193)
+
+    def test_long_textual_position_is_encrypted_and_bounded(self):
+        binding = {'synthetic': 'binding'}
+        for size in (128, 256, 3072):
+            with self.subTest(size=size):
+                token = self.adapter._encode_cursor(binding, ['x' * size])
+                self.assertLessEqual(len(token), 8192)
+                self.assertNotIn('x' * 20, token)
+                self.assertEqual(self.adapter._decode_cursor(token, binding), ['x' * size])
+        with self.assertRaises(InvalidPageRequest):
+            self.adapter._encode_cursor(binding, ['x' * 8192])
 
     def test_composite_primary_key_uses_lexicographic_parameters(self):
         original=Cursor.fetchall

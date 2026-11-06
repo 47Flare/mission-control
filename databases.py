@@ -225,7 +225,7 @@ def read_rows(ident, table):
   page_raw=request.args.get('page_size','50')
   if not page_raw.isdecimal() or not 1<=int(page_raw)<=200: abort(400)
   cursor=request.args.get('cursor')
-  if cursor is not None and (len(cursor)>256 or not re.fullmatch(r'[A-Za-z0-9_-]+',cursor)): abort(400)
+  if cursor is not None and (len(cursor)>8192 or not re.fullmatch(r'[A-Za-z0-9_-]+',cursor)): abort(400)
   service=current_app.config.get('SQL_READ_SERVICE')
   if service is None:
    config_path=current_app.config.get('SQL_READ_CONFIG_FILE')
