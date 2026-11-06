@@ -67,7 +67,6 @@ class PyMySQLConnectionFactory:
                 host=endpoint.hostname, port=endpoint.port, user=username,
                 password=password, database=database_name,
                 ssl=tls,
-                ssl_verify_cert=True, ssl_verify_identity=True,
                 connect_timeout=self._settings.connect_timeout,
                 read_timeout=self._settings.read_timeout,
                 write_timeout=self._settings.write_timeout,
