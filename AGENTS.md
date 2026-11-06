@@ -10,14 +10,11 @@ Antes de desenvolver, ler os documentos operacionais da raiz `47Flare` e confirm
 
 ## Acesso operacional aos servidores 47Flare
 
-O `AGENTS.md` define **política e procedimentos**, não fornece credenciais, privilégios, conectividade ou autorização técnica por si só. Cada agente deve comprovar que dispõe de um canal operacional autorizado (por exemplo, SSH com chave individual ou conector de execução explicitamente concedido) antes de tentar qualquer operação remota. Não tentar adivinhar aliases, destinos ou credenciais; nunca usar acessos de outro agente. Se o canal faltar, reportar precisamente o impedimento e o bootstrap administrativo mínimo necessário, sem repetir tentativas improdutivas.
+O node1 é o ponto central de gestão dos containers Proxmox da 47Flare. Para cada missão, identificar o CT correto e utilizar os procedimentos operacionais existentes, quando o ambiente disponibiliza acesso autorizado.
 
-- **Identidade e destino:** usar uma conta exclusiva por agente/função, sem privilégios administrativos por defeito. Validar o destino, identidade do host e âmbito antes de executar. Inventário de endereços e permissões é documentação, não prova de acesso.
-- **Menor privilégio:** limitar comandos, diretórios, rede, duração, bases e dados ao objetivo aprovado. SSH por chave individual; não dar `sudo`, root, acesso ao host Proxmox, às pastas do serviço ou a segredos de outros módulos sem autorização específica. Uma shell sem `sudo` não constitui isolamento integral: verificar permissões, políticas SSH e acessibilidade de dados antes de conceder acesso.
-- **Segredos:** nunca colocar passwords, chaves privadas, tokens ou ficheiros de credenciais no Git, `AGENTS.md`, prompts, logs, relatórios ou saídas partilhadas. CA pública pode ser distribuída; credenciais são provisionadas por canal protegido, com propriedade/permissões adequadas e rotação/revogação ao concluir.
-- **Aprovação por operação:** investigação de leitura e testes locais seguem o âmbito da missão. Criar contas, instalar pacotes, alterar serviços ou configurações, reiniciar, publicar, modificar rede/segurança, escrever em bases reais e eliminar dados exigem aprovação operacional explícita do utilizador para essa ação; aprovar uma missão não eleva privilégios nem autoriza implicitamente esses atos.
-- **Dados reais e publicação DEV:** os testes locais habituais usam fixtures sintéticas. Acesso remoto a dados reais só em missão expressamente autorizada, com isolamento de clientes, privilégios mínimos e consultas limitadas. A publicação em `/dashboard/` continua DEV; não fazer deploy ou merge não autorizado.
-- **Auditoria e fim do acesso:** registar destino, identidade, objetivo, comandos/ações relevantes, resultado e rollback sem expor segredos. Acesso temporário deve ter revogação prevista; remover chave e segredos, revogar utilizadores/grants específicos e verificar que nenhuma base de cliente foi alterada. Não apagar bases ou diretórios sem identificar exatamente o alvo.
+O acesso técnico não substitui aprovação: leituras e diagnósticos previstos na missão podem avançar; publicação, alterações a dados reais, reinícios, operações destrutivas e mudanças de rede ou segurança exigem autorização explícita. Não repetir pedidos de autorização já concedida e aplicável.
+
+Não colocar credenciais ou chaves privadas no repositório. Se o acesso remoto for bloqueado pelo ambiente Codex, documentar o impedimento e entregar comandos limitados para execução pelo operador, sem tentar contornar restrições de acesso.
 
 ### SQL-eler — piloto de leitura autorizado
 
