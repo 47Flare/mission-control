@@ -1,4 +1,5 @@
 import unittest
+import re
 from dataclasses import replace
 from unittest.mock import patch
 from mariadb_read_adapter import MariaDBReadAdapter
@@ -14,7 +15,19 @@ class Cursor:
         if 'information_schema.COLUMNS' in self.sql: return [('id',1,'int','int','NO',None,''),('title',2,'varchar','varchar','YES',None,'')]
         if 'information_schema.STATISTICS' in self.sql: return [('PRIMARY',1,'id',0,'A')]
         if 'information_schema.KEY_COLUMN_USAGE' in self.sql: return []
-        return [(1,'a'),(2,'b'),(3,'c')]
+        requested = re.findall(r'CASE WHEN OCTET_LENGTH\(`([^`]+)`\)', self.sql)
+        all_rows = [(1,'a'),(2,'b'),(3,'c')]
+        result=[]
+        for row in all_rows:
+            values=[]
+            for name in requested:
+                value = row[0 if name == 'id' else 1]
+                values.extend((value, 0))
+            if 'ORDER BY `id`' in self.sql and 'CASE WHEN OCTET_LENGTH(`id`)' not in self.sql:
+                values.append(row[0])
+            result.append(tuple(values))
+        return result
+    def fetchmany(self, count): return self.fetchall()[:count]
     def close(self): self.connection.closed_cursors += 1
 
 
@@ -31,7 +44,7 @@ class AdapterTests(unittest.TestCase):
         self.key=b'fixture-signing-key-' + b'x'*32
         self.store={}
         self.now=1000
-        self.adapter=MariaDBReadAdapter(self.access,lambda:self.connection,cursor_key=self.key,cursor_store=self.store,clock=lambda:self.now)
+        self.adapter=MariaDBReadAdapter(self.access,lambda _database:self.connection,cursor_key=self.key,cursor_store=self.store,clock=lambda:self.now)
 
     def test_metadata_queries_bind_schema_and_table(self):
         self.assertEqual(self.adapter.list_tables(self.access)[0].name,'items')
@@ -75,7 +88,7 @@ class AdapterTests(unittest.TestCase):
         for field in ('actor_id','user_id','owner_client_id','access_client_id','hosting_id','server_id','database_id','authorization_revision'):
             with self.subTest(field=field):
                 changed=replace(self.access,**{field:'different'})
-                adapter=MariaDBReadAdapter(changed,Connection,cursor_key=self.key,cursor_store=self.store,clock=lambda:self.now)
+                adapter=MariaDBReadAdapter(changed,lambda _database:Connection(),cursor_key=self.key,cursor_store=self.store,clock=lambda:self.now)
                 with self.assertRaises(InvalidPageRequest): adapter.read_page(changed,'items',('id',),cursor=token)
 
     def test_cursor_bound_to_table_columns_and_schema(self):
@@ -119,6 +132,40 @@ class AdapterTests(unittest.TestCase):
             self.assertEqual(description.foreign_keys[0].on_delete,'RESTRICT')
             self.assertEqual(len(description.indexes),2)
             with self.assertRaises(InvalidPageRequest): self.adapter.read_page(self.access,'items',('id',))
+
+    def test_metadata_overflow_is_bounded_and_closes_connection(self):
+        original=Cursor.fetchall
+        def rows(cursor):
+            if 'information_schema.TABLES' in cursor.sql:
+                return [('t'+str(i),'BASE TABLE',0,0,0,'InnoDB') for i in range(201)]
+            return original(cursor)
+        with patch.object(Cursor,'fetchall',new=rows):
+            with self.assertRaises(ResourceLimitExceeded): self.adapter.list_tables(self.access)
+        self.assertTrue(self.connection.closed)
+
+    def test_cell_oversize_and_binary_are_omitted_at_query_boundary(self):
+        original=Cursor.fetchall
+        def rows(cursor):
+            if 'FROM `fixture`.`items`' in cursor.sql:
+                return [(None,1,1)]
+            return original(cursor)
+        with patch.object(Cursor,'fetchall',new=rows):
+            page=self.adapter.read_page(self.access,'items',('title',),page_size=1)
+        self.assertEqual(page.rows,(('[CELL OMITTED: size or binary limit]',),))
+        self.assertTrue(page.truncated)
+        self.assertIn('OCTET_LENGTH(`title`)',self.connection.calls[-1][0])
+
+    def test_response_limit_closes_connection_and_does_not_return_partial_page(self):
+        original=Cursor.fetchall
+        huge='x'*16000
+        def rows(cursor):
+            if 'FROM `fixture`.`items`' in cursor.sql:
+                return [(huge,0,index) for index in range(1,202)]
+            return original(cursor)
+        with patch.object(Cursor,'fetchall',new=rows):
+            with self.assertRaises(ResourceLimitExceeded):
+                self.adapter.read_page(self.access,'items',('title',),page_size=200)
+        self.assertTrue(self.connection.closed)
 
 
 if __name__ == '__main__': unittest.main()
