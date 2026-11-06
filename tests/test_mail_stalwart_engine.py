@@ -1,6 +1,7 @@
 """Stalwart mailbox writes exercise the shared journal with an in-memory adapter only."""
 import unittest
 import threading
+import hashlib
 from unittest.mock import Mock, patch
 
 import test_panel as f
@@ -28,7 +29,7 @@ class StalwartMailboxEngineTests(unittest.TestCase):
             db.execute("INSERT INTO email_domains VALUES(?,?, 'active',1000,0,?)",(self.DOMAIN,f.CA,f.NOW))
         engine.set_limits(f.CA,1,3,1000)
         self.adapter=stalwart_write.StalwartWriteAdapter(session=Mock())
-        self.adapter.create_individual=Mock(return_value={'id':77,'state':'confirmed'})
+        self.adapter.create_individual=Mock(return_value={'id':77,'state':'confirmed','credential_state':'accepted'})
         self.adapter.read_individual_identity=Mock(return_value={
             'id':77,'type':'individual','emails':[self.ADDRESS],'name':self.ADDRESS,'quota':100})
         self.adapter.add_password=Mock(return_value={'id':77,'state':'accepted_unverified'})
@@ -49,15 +50,20 @@ class StalwartMailboxEngineTests(unittest.TestCase):
     def test_stalwart_create_confirms_remote_identity_then_updates_catalog_and_audit(self):
         op=self.create()
         self.assertEqual((op['state'],op['remote_id']),('confirmed','77'))
-        self.adapter.create_individual.assert_called_once_with(self.ADDRESS,100)
+        self.adapter.create_individual.assert_called_once_with(self.ADDRESS,100,password='fixture-temporary-password')
         self.adapter.read_individual_identity.assert_called_once_with(self.ADDRESS)
-        self.adapter.add_password.assert_called_once_with(self.ADDRESS,77,'fixture-temporary-password')
+        self.adapter.add_password.assert_not_called()
         self.adapter.verify_mail_auth.assert_called_once_with(self.ADDRESS,'fixture-temporary-password')
         with clients.connect() as db:
             account=db.execute('SELECT address,client_id,quota_bytes FROM email_accounts').fetchone()
             self.assertEqual(tuple(account),(self.ADDRESS,f.CA,100))
             self.assertEqual(db.execute("SELECT COUNT(*) FROM email_audit WHERE action='mailbox_create_confirmed'").fetchone()[0],1)
             self.assertEqual(db.execute("SELECT state FROM lab_mail_operations WHERE id=?",(op['id'],)).fetchone()[0],'confirmed')
+            tables=[r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+            persisted='\n'.join(str(tuple(row)) for table in tables for row in db.execute('SELECT * FROM "'+table+'"'))
+            self.assertNotIn('fixture-temporary-password',persisted)
+            self.assertNotIn(hashlib.sha256(b'fixture-temporary-password').hexdigest(),persisted)
+            self.assertNotIn('pbkdf2-sha256',persisted)
 
     def test_restart_reconciles_partial_credential_by_read_only(self):
         self.adapter.verify_mail_auth.return_value={'imap':'verified','smtp':'uncertain'}
@@ -74,6 +80,15 @@ class StalwartMailboxEngineTests(unittest.TestCase):
         self.assertEqual(duplicate['id'],op['id'])
         self.assertEqual(engine.quota_summary(f.CA)['reserved'],100)
         fresh.create_individual.assert_not_called();fresh.add_password.assert_not_called()
+
+    def test_post_credential_flow_never_falls_back_to_patch_when_auth_fails(self):
+        self.adapter.verify_mail_auth.return_value={'imap':'verified','smtp':'failed'}
+        op=self.create('b2'*16)
+        self.assertEqual((op['state'],op['resource_state'],op['credential_state'],op['imap_state'],op['smtp_state']),
+                         ('uncertain','confirmed','accepted','verified','failed'))
+        self.adapter.add_password.assert_not_called()
+        with clients.connect() as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM email_accounts').fetchone()[0],0)
 
     def test_restart_after_confirmed_operation_never_repeats_write(self):
         op=self.create('6'*32)
@@ -236,10 +251,10 @@ class StalwartMailboxEngineTests(unittest.TestCase):
     def test_concurrent_creation_cannot_spend_the_same_reserved_quota_twice(self):
         engine.set_limits(f.CA,1,3,150)
         entered=threading.Event();release=threading.Event();result=[]
-        def delayed_create(address,quota):
+        def delayed_create(address,quota,password=None):
             entered.set()
             if not release.wait(3): raise TimeoutError()
-            return {'id':88,'state':'confirmed'}
+            return {'id':88,'state':'confirmed','credential_state':'accepted'}
         def read(address):return {'id':88,'type':'individual','emails':[address],'name':address,'quota':100}
         self.adapter.create_individual.side_effect=delayed_create
         self.adapter.read_individual_identity.side_effect=read
@@ -294,7 +309,7 @@ class StalwartMailboxEngineTests(unittest.TestCase):
         self.assertEqual(engine.quota_summary(f.CA)['reserved'],100)
 
     def test_revoked_domain_during_remote_call_does_not_update_catalog(self):
-        def accept_then_revoke(*args):
+        def accept_then_revoke(*args,**kwargs):
             with clients.connect() as db:
                 db.execute("DELETE FROM assignment_services WHERE domain=? AND service='email'",(self.DOMAIN,))
             return {'id':77,'state':'confirmed'}
@@ -310,7 +325,7 @@ class StalwartMailboxEngineTests(unittest.TestCase):
             response=client.post('/dashboard/client/email/'+self.DOMAIN+'/accounts',headers=f.H,
                 data={'csrf':'client-csrf','address':self.ADDRESS,'quota_bytes':'100','idempotency_key':'1'*32,'password':'route-temporary-password'})
         self.assertEqual(response.status_code,303)
-        self.adapter.create_individual.assert_called_once_with(self.ADDRESS,100)
+        self.adapter.create_individual.assert_called_once_with(self.ADDRESS,100,password='route-temporary-password')
 
     def test_dashboard_rejects_cross_client_and_missing_csrf_before_provider_call(self):
         f.app.config['STALWART_WRITE_ADAPTER']=self.adapter

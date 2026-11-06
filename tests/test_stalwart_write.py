@@ -75,10 +75,52 @@ class WriteTransportTests(unittest.TestCase):
         self.assertEqual(self.transport.calls[-1],('POST','https://192.168.1.200/api/principal',{'type':'domain','name':'example.test'}))
 
     def test_create_individual_confirms_identity_and_quota(self):
-        result=[{'id':42,'emails':['one@example.test'],'quota':100}]
+        result=[{'id':42,'name':'one@example.test','type':'individual','emails':['one@example.test'],'quota':100}]
         with patch.object(sw,'OPERATIONAL_WRITES_ENABLED',True),patch.object(sw,'TEST_WRITE_AUTHORIZED',True),patch.object(self.adapter,'list_principals',side_effect=[[],result]):
             self.assertEqual(self.adapter.create_individual('one@example.test',100)['state'],'confirmed')
         self.assertEqual(self.transport.calls[-1][2]['secrets'],[])
+
+    def test_create_individual_posts_only_ephemeral_verifier_and_confirms_by_readback(self):
+        address='one@example.test';password='temporary-fixture-password'
+        result=[{'id':42,'name':address,'type':'individual','emails':[address],'quota':100}]
+        with patch.object(sw,'OPERATIONAL_WRITES_ENABLED',True),patch.object(sw,'TEST_WRITE_AUTHORIZED',True),patch.object(self.adapter,'list_principals',side_effect=[[],result]):
+            created=self.adapter.create_individual(address,100,password=password)
+        posted=self.transport.calls[-1][2]
+        self.assertEqual(created,{'id':42,'state':'confirmed','credential_state':'accepted'})
+        self.assertEqual(posted['type'],'individual')
+        self.assertEqual(posted['name'],address)
+        self.assertEqual(posted['emails'],[address])
+        self.assertEqual(posted['quota'],100)
+        self.assertEqual(len(posted['secrets']),1)
+        self.assertTrue(sw._valid_pbkdf2_hash(posted['secrets'][0]))
+        self.assertNotEqual(posted['secrets'][0],password)
+        self.assertNotIn(password,str(posted))
+        self.assertEqual(len(self.transport.calls),1)
+
+    def test_create_with_credential_unexpected_or_ambiguous_readback_is_uncertain(self):
+        address='one@example.test';password='temporary-fixture-password'
+        mismatched=[{'id':43,'name':address,'type':'individual','emails':[address],'quota':100}]
+        with patch.object(sw,'OPERATIONAL_WRITES_ENABLED',True),patch.object(sw,'TEST_WRITE_AUTHORIZED',True),patch.object(self.adapter,'list_principals',side_effect=[[],mismatched]):
+            with self.assertRaises(sw.WriteUncertain):self.adapter.create_individual(address,100,password=password)
+        self.assertEqual(len(self.transport.calls),1)
+
+    def test_create_with_credential_rejects_missing_type_or_name(self):
+        address='one@example.test';password='temporary-fixture-password'
+        for result in ([{'id':42,'name':address,'emails':[address],'quota':100}],
+                       [{'id':42,'type':'individual','emails':[address],'quota':100}],
+                       [{'id':42,'name':'other@example.test','type':'individual','emails':[address],'quota':100}]):
+            self.transport.calls.clear()
+            with self.subTest(result=result),patch.object(sw,'OPERATIONAL_WRITES_ENABLED',True),patch.object(sw,'TEST_WRITE_AUTHORIZED',True),patch.object(self.adapter,'list_principals',side_effect=[[],result]):
+                with self.assertRaises(sw.WriteUncertain):self.adapter.create_individual(address,100,password=password)
+            self.assertEqual(len(self.transport.calls),1)
+
+    def test_real_post_with_secret_stays_blocked_without_network(self):
+        live=sw.StalwartWriteAdapter('https://192.168.1.200','fixture-token','fixture-id',session=self.session)
+        payload={'type':'individual','name':'one@example.test','emails':['one@example.test'],'roles':['user'],
+                 'secrets':[sw.hash_password_ephemeral('temporary-fixture-password',iterations=1000)],'quota':100}
+        with patch.object(sw,'OPERATIONAL_WRITES_ENABLED',True),patch.object(sw,'TEST_WRITE_AUTHORIZED',True):
+            with self.assertRaises(sw.EmailProviderError):live._send_real('POST','/api/principal',payload)
+        self.session.request.assert_not_called()
 
     def test_existing_account_is_not_recreated(self):
         existing=[{'id':42,'emails':['one@example.test'],'quota':100}]

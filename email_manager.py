@@ -94,7 +94,9 @@ class StalwartAdapter:
         if resource_type == 'domain':
             params['fields'] = 'name'
         else:
-            params['fields'] = 'emails,quota,usedQuota'
+            # Name is part of the identity binding used by the transactional
+            # mailbox flow. Keep secrets out of this projection.
+            params['fields'] = 'name,emails,quota,usedQuota'
         data = self._get('/api/principal', params)
         block = data.get('data', data)
         items = block.get('items') if isinstance(block, dict) else None

@@ -102,8 +102,8 @@ class StalwartOperationProvider:
             raise LabError('provider_not_allowed')
         self.adapter=adapter
 
-    def create(self,address,quota):
-        result=self.adapter.create_individual(address,quota)
+    def create(self,address,quota,password=None):
+        result=self.adapter.create_individual(address,quota,password=password)
         if not isinstance(result,dict) or result.get('state')!='confirmed' or type(result.get('id')) is not int:
             from stalwart_write import WriteUncertain
             raise WriteUncertain()
@@ -269,7 +269,10 @@ def create_account(provider, client_id, address, domain, quota, idem_key, passwo
         db.execute('INSERT INTO email_audit(at,actor,action,resource,detail) VALUES(?,?,?,?,?)',
             (now(),actor,'mailbox_create_pending',address,'operation_id='+ident))
     try:
-        result=provider.create(address,quota)
+        if type(provider) is StalwartOperationProvider and password is not None:
+            result=provider.create(address,quota,password=password)
+        else:
+            result=provider.create(address,quota)
         remote_id=result.get('id') if isinstance(result,dict) else None
         if remote_id is not None:
             if type(remote_id) is not int or remote_id<0:
@@ -441,6 +444,22 @@ def _finish_credentialed_create(provider, ident, password):
         finish(ident,'uncertain')
         return dict(_operation(ident))
     op=_mark_resource_confirmed(ident,observed)
+    if type(provider) is StalwartOperationProvider:
+        # The credential was supplied in the creation POST. Never follow an
+        # uncertain POST with a credential PATCH; only test authentication.
+        with clients.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            fresh=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
+            if not fresh or not _authorization_current(db,fresh) or fresh['resource_state']!='confirmed':
+                db.execute("UPDATE lab_mail_operations SET state='uncertain' WHERE id=?",(ident,))
+                return dict(db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone())
+            db.execute("UPDATE lab_mail_operations SET credential_state='accepted' WHERE id=?",(ident,))
+            db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,'credential_accepted',now()))
+        try:
+            auth=provider.verify_mail_auth(op['address'],password)
+        except Exception:
+            auth={'imap':'uncertain','smtp':'uncertain'}
+        return _finalize_ready_account(ident,auth)
     return _run_credential_attempt(provider,ident,password,op['idem_key'])
 
 

@@ -169,7 +169,10 @@ class StalwartWriteAdapter(StalwartAdapter):
             if path!='/api/principal' or not isinstance(payload,dict) or payload.get('type')!='individual' or set(payload)!={'type','name','emails','roles','secrets','quota'}: raise EmailProviderError('Operação fora da allowlist')
             address=payload.get('name','')
             self._require_test_scope('create_individual',address,payload.get('quota'))
-            if payload.get('emails')!=[address] or payload.get('secrets')!=[] or payload.get('roles')!=['user']:
+            secrets_value=payload.get('secrets')
+            if (payload.get('emails')!=[address] or not isinstance(secrets_value,list)
+                    or len(secrets_value)>1 or (secrets_value and not _valid_pbkdf2_hash(secrets_value[0]))
+                    or payload.get('roles')!=['user']):
                 raise EmailProviderError('Operação fora da allowlist')
         elif method == 'PATCH':
             address=TEST_WRITE_SCOPE.get('address','')
@@ -241,21 +244,34 @@ class StalwartWriteAdapter(StalwartAdapter):
         if len(matches)!=1: raise WriteUncertain('Resultado da operação desconhecido')
         return {'id':ident,'state':'confirmed'}
 
-    def create_individual(self,address,quota):
+    def create_individual(self,address,quota,password=None):
         address=self._address(address)
         if type(quota) is not int or quota<=0: raise ValueError('invalid quota')
+        if password is not None and (not isinstance(password,str) or not password or len(password)>1024):
+            raise ValueError('invalid credential')
         if not OPERATIONAL_WRITES_ENABLED: raise EmailProviderError('Operações reais de escrita desativadas')
         try: existing=self.list_principals('individual')
         except EmailProviderError: raise EmailProviderError('Pré-verificação indisponível') from None
         if any(address in x.get('emails',[]) or x.get('name')==address for x in existing): raise EmailProviderError('Endereço já existe')
-        ident=self._write('POST','/api/principal',{'type':'individual','name':address,'emails':[address],
-            'roles':['user'],'secrets':[],'quota':quota})
+        # Stalwart 0.15.5 stores the supplied secret directly. Hash the
+        # temporary password here, in memory, using a verifier-supported format.
+        secret_hash=hash_password_ephemeral(password) if password is not None else None
+        payload={'type':'individual','name':address,'emails':[address],
+            'roles':['user'],'secrets':[secret_hash] if secret_hash is not None else [],'quota':quota}
+        try:
+            ident=self._write('POST','/api/principal',payload)
+        finally:
+            secret_hash=None
+            payload=None
         if type(ident) is not int: raise WriteUncertain('Resultado da operação desconhecido')
-        try: matches=[x for x in self.list_principals('individual') if x.get('id')==ident and address in x.get('emails',[]) and x.get('quota')==quota]
+        try: matches=[x for x in self.list_principals('individual')
+                      if x.get('id')==ident and x.get('type')=='individual' and x.get('name')==address
+                      and address in x.get('emails',[]) and x.get('quota')==quota]
         except EmailProviderError: raise WriteUncertain(remote_id=ident) from None
         if len(matches)!=1: raise WriteUncertain(remote_id=ident)
         self._approved_created_principals[address]=ident
-        return {'id':ident,'state':'confirmed'}
+        return {'id':ident,'state':'confirmed',
+                'credential_state':'accepted' if password is not None else 'not_configured'}
 
     def read_individual_identity(self,address):
         """Read a safe identity projection for one address; never return secrets."""

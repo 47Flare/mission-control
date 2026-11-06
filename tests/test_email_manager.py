@@ -117,7 +117,7 @@ class StalwartReadAdapterTests(unittest.TestCase):
   self.assertEqual(result[0]['emails'],['all@example.test'])
   args,kwargs=session.get.call_args
   self.assertEqual(args[0],'https://192.168.1.200/api/principal')
-  self.assertEqual(kwargs['params'],{'types':'individual','limit':100,'fields':'emails,quota,usedQuota'})
+  self.assertEqual(kwargs['params'],{'types':'individual','limit':100,'fields':'name,emails,quota,usedQuota'})
   self.assertTrue(kwargs['verify']);self.assertFalse(kwargs['allow_redirects']);self.assertEqual(kwargs['timeout'],5)
   self.assertTrue(kwargs['stream'])
   self.assertEqual(kwargs['headers']['Authorization'],'Bearer fixture-token')
