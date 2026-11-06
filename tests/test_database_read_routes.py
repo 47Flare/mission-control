@@ -6,7 +6,7 @@ import test_panel as f
 from tests.test_database_authorizer import DatabaseAuthorizerTests
 from database_authorization import MissionControlDatabaseAuthorizer
 from database_provider import SqlProviderService
-from sql_read_adapter import AccessDenied, AdapterUnavailable, TableInfo
+from sql_read_adapter import AccessDenied, AdapterUnavailable, ColumnInfo, TableDescription, TableInfo
 
 
 class FakeConfig:
@@ -22,6 +22,10 @@ class FakeAdapter:
     def list_tables(self, access):
         if access != self.access: raise AccessDenied('scope')
         return (TableInfo('synthetic','table',1,0,0,'InnoDB'),)
+    def describe_table(self, access, table):
+        if access != self.access: raise AccessDenied('scope')
+        if table != 'synthetic': raise AdapterUnavailable('missing table')
+        return TableDescription((ColumnInfo('id',1,'int','int',False,None,False),),(),())
     def close(self): pass
 
 
@@ -91,6 +95,19 @@ class DatabaseReadRouteTests(unittest.TestCase):
             response=self.get(self.database_id)
         self.assertEqual(response.status_code,503)
         self.assertNotIn(marker.encode(),response.data)
+
+    def test_columns_route_returns_structure_for_authorized_table(self):
+        with patch.dict(os.environ, {'FLAREBO_LAB':'0'}):
+            response=self.fixture.owner_client.get('/dashboard/databases/'+self.database_id+'/tables/synthetic/columns',headers=f.H)
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(response.json['columns'][0]['name'],'id')
+
+    def test_columns_route_rejects_unavailable_table_and_other_client(self):
+        with patch.dict(os.environ, {'FLAREBO_LAB':'0'}):
+            bad_table=self.fixture.owner_client.get('/dashboard/databases/'+self.database_id+'/tables/nope/columns',headers=f.H)
+            other=self.fixture.owner_client.get('/dashboard/databases/'+self.fixture.ids['authorized_b']+'/tables/synthetic/columns',headers=f.H)
+        self.assertEqual(bad_table.status_code,503)
+        self.assertEqual(other.status_code,403)
 
 
 if __name__ == '__main__': unittest.main()

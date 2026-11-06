@@ -170,6 +170,32 @@ def read_tables(ident):
  except SqlReadError: abort(503)
  except Exception: abort(503)
 
+@bp.get('/dashboard/databases/<ident>/tables/<table>/columns')
+def read_columns(ident, table):
+ if not ID.fullmatch(ident): abort(404)
+ if current_app.config.get('SQL_READ_PROVIDER') != 'mariadb': abort(404)
+ if session.get('admin_sub'):
+  principal=AuthenticatedPrincipal('superadmin:'+session['admin_sub'],superadmin=True)
+ else:
+  try:
+   user=clients.current_user()
+   principal=AuthenticatedPrincipal('user:'+user['id'],user['id'])
+  except Exception: abort(403)
+ try:
+  service=current_app.config.get('SQL_READ_SERVICE')
+  if service is None:
+   config_path=current_app.config.get('SQL_READ_CONFIG_FILE')
+   if not config_path: raise AdapterUnavailable('SQL provider unavailable')
+   service=SqlProviderService(ProtectedSqlConfig(config_path),cursor_store=current_app.config.setdefault('SQL_READ_CURSOR_STORE',{}))
+  from dataclasses import asdict
+  from flask import jsonify
+  structure=service.describe_table(principal,ident,table)
+  return jsonify(asdict(structure))
+ except DatabaseNotFound: abort(404)
+ except AccessDenied: abort(403)
+ except SqlReadError: abort(503)
+ except Exception: abort(503)
+
 @bp.post('/dashboard/databases/<ident>/hosting')
 def assign(ident):
  clients.admin_required();clients.csrf_required()
