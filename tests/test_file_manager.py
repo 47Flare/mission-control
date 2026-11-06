@@ -166,34 +166,58 @@ class FileManagerTests(unittest.TestCase):
         self.assertEqual(self.a.get('/dashboard/client/files/' + f.ONE, headers=f.H).status_code, 503)
 
 
+@unittest.skipUnless(os.name == 'posix' and __import__('sys').platform.startswith('linux'), 'Linux Engine required')
 class DynamicReaderTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='filer-dynamic-')
+        from agent import Engine
+        self.Engine = Engine
+        self.root = os.path.join(self.temp.name, 'root')
+        os.mkdir(self.root, 0o700)
+        self.engine = Engine(self.root, os.path.join(self.temp.name, 'audit'))
+
+    def tearDown(self):
+        self.engine.close()
+        self.temp.cleanup()
+
+    def put(self, path, data):
+        target = os.path.join(self.root, path)
+        with open(target, 'wb') as stream: stream.write(data)
+
     def test_allowlist_is_required_and_manifest_mode_unchanged(self):
-        engine = MemoryEngine()
-        with self.assertRaises(ValueError): DynamicReader(engine, {'../escape'})
-        with self.assertRaises(Denied): DynamicReader(engine, {'new.txt'}).read('new.txt')
-        reviewed = ReviewedReader(engine, {p: hashlib.sha256(c).hexdigest() for p,c in engine.content.items()})
-        self.assertEqual(base64.b64decode(reviewed.execute('actor','read','public.txt')['data']), b'approved text')
+        with self.assertRaises(ValueError): DynamicReader(self.engine, {'../escape'})
+        self.put('public.txt', b'approved text')
+        with self.assertRaises(Denied): DynamicReader(self.engine, {'missing.txt'}).read('missing.txt')
+        reviewed = ReviewedReader(self.engine, {'public.txt': hashlib.sha256(b'approved text').hexdigest()})
+        result = reviewed.execute('actor', 'read', 'public.txt')
+        self.assertEqual(base64.b64decode(result['data']), b'approved text')
 
     def test_dynamic_reader_returns_current_bytes_and_digest(self):
-        engine = MemoryEngine(); engine.content['changing.txt'] = b'first version'
-        reader = DynamicReader(engine, {'changing.txt'})
+        self.put('changing.txt', b'first version')
+        reader = DynamicReader(self.engine, {'changing.txt'})
         first = base64.b64decode(reader.read('changing.txt')['data'])
-        engine.content['changing.txt'] = b'second version'
+        self.put('changing.txt', b'second version')
         result = reader.read('changing.txt'); second = base64.b64decode(result['data'])
         self.assertEqual(first, b'first version'); self.assertEqual(second, b'second version')
         self.assertEqual(result['sha256'], hashlib.sha256(second).hexdigest())
 
     def test_dynamic_reader_detects_change_during_open_descriptor_read(self):
-        class RaceEngine(MemoryEngine):
-            def execute(self, actor, operation, path='', **kwargs):
-                if operation == 'read':
-                    self.content[path] = b'changed while reading'
-                return super().execute(actor, operation, path, **kwargs)
-        engine=RaceEngine(); engine.content['race.txt']=b'original'
-        reader=DynamicReader(engine, {'race.txt'})
-        # MemoryEngine models a changed result; production race checks are exercised in Linux lab.
-        result=reader.read('race.txt')
-        self.assertEqual(result['sha256'], hashlib.sha256(b'changed while reading').hexdigest())
+        import os as os_module
+        from unittest.mock import patch
+        self.put('race.txt', b'A' * 131072)
+        reader = DynamicReader(self.engine, {'race.txt'})
+        real_read = os_module.read
+        changed = [False]
+        def controlled_read(fd, size):
+            chunk = real_read(fd, size)
+            if chunk and not changed[0]:
+                changed[0] = True
+                with open(os.path.join(self.root, 'race.txt'), 'r+b') as stream:
+                    stream.seek(65536); stream.write(b'B' * 65536); stream.flush(); os.fsync(stream.fileno())
+            return chunk
+        with patch('os.read', side_effect=controlled_read):
+            with self.assertRaises(Denied): reader.read('race.txt')
+        self.assertTrue(changed[0])
 
 
 class TransportTests(unittest.TestCase):
@@ -287,3 +311,4 @@ class TransportTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
+
