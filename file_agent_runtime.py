@@ -20,7 +20,8 @@ class FileAgentRuntime:
 
 
 def build_file_agent(hosting_id, root, audit_path, key, reviewed, nonce_database,
-                     dynamic_enabled=False, dynamic_paths=None):
+                     dynamic_enabled=False, dynamic_paths=None,
+                     dynamic_exceptions=None):
     if not isinstance(hosting_id, str) or not HOSTING_ID.fullmatch(hosting_id):
         raise ValueError('invalid hosting identity')
     # Import the Linux-only engine only in the agent runtime, not the dashboard.
@@ -30,7 +31,8 @@ def build_file_agent(hosting_id, root, audit_path, key, reviewed, nonce_database
         if dynamic_enabled:
             if not isinstance(dynamic_paths, (set, frozenset)) or not dynamic_paths:
                 raise ValueError('dynamic laboratory reads require explicit path allowlist')
-            reader = DynamicReader(engine, dynamic_paths)
+            exceptions = frozenset(dynamic_exceptions or ())
+            reader = DynamicReader(engine, dynamic_paths, exceptions)
         else:
             reader = ReviewedReader(engine, reviewed)
         nonce_guard = SQLiteNonceGuard(nonce_database)

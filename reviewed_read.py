@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import re
 import os
+import re
 
 from file_paths import Denied, parts
 
@@ -45,14 +46,27 @@ class ReviewedReader:
 
 class DynamicReader:
     """Internal laboratory reader; intentionally not wired to the agent protocol."""
-    def __init__(self, engine, allowed_paths):
+    SENSITIVE = re.compile(
+        r'(^\.env(?:\.|$)|(^|[/_.-])(wp-config|config|configuration|credentials?|secrets?|private|id_rsa|id_ed25519)([/_.-]|$)|\.(?:pem|key|p12|pfx|ppk|bak|backup|old|sql|dump|zip|tar|gz)$)',
+        re.IGNORECASE)
+
+    def __init__(self, engine, allowed_paths, exceptions=frozenset()):
         if not isinstance(allowed_paths, (set, frozenset)):
             raise ValueError('dynamic reads require an explicit synthetic path allowlist')
+        if not isinstance(exceptions, (set, frozenset)):
+            raise ValueError('sensitive path exceptions must be explicit')
         self.engine = engine
         self.allowed_paths = frozenset(allowed_paths)
+        self.exceptions = frozenset(exceptions)
         for path in self.allowed_paths:
             if path and not parts(path):
                 raise ValueError('invalid dynamic path')
+        for path in self.exceptions:
+            if not parts(path):
+                raise ValueError('invalid sensitive path exception')
+
+    def _sensitive(self, path):
+        return path not in self.exceptions and bool(self.SENSITIVE.search(path))
 
     def _allowed(self, path):
         return any(path == scope or (scope and path.startswith(scope.rstrip('/') + '/'))
@@ -67,6 +81,8 @@ class DynamicReader:
         parts(path)
         if not self._allowed(path):
             raise Denied('path not permitted by laboratory policy')
+        if self._sensitive(path):
+            raise Denied('sensitive path protected')
         try:
             directory, fd, before = self.engine.file(path)
         except (OSError, ValueError) as exc:
@@ -100,5 +116,7 @@ class DynamicReader:
             return self.read(path)
         if operation == 'list' and set(kwargs) <= {'query'}:
             rows = self.engine.execute(actor, 'list', path, **kwargs)
-            return [row for row in rows if self._allowed('/'.join(filter(None, (path, row['name']))))]
+            return [row for row in rows
+                    if self._allowed('/'.join(filter(None, (path, row['name']))))
+                    and not self._sensitive('/'.join(filter(None, (path, row['name']))))]
         raise Denied('dynamic laboratory reader supports read and list only')

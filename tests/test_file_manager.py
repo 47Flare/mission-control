@@ -226,6 +226,22 @@ class DynamicReaderTests(unittest.TestCase):
         with self.assertRaises(Denied): reader.read('pipe')
         with self.assertRaises(Denied): reader.read('local.sock')
 
+    def test_dynamic_sensitive_paths_hidden_and_refused_in_subdirectories(self):
+        os.mkdir(os.path.join(self.root, 'wp-content'))
+        for name in ('.env', 'wp-content/.env', 'wp-content/wp-config.php',
+                     'wp-content/credentials.json', 'wp-content/private.key',
+                     'wp-content/archive.zip'):
+            self.put(name, b'synthetic secret')
+        self.put('wp-content/readme.txt', b'public synthetic file')
+        reader = DynamicReader(self.engine, {''})
+        with self.assertRaises(Denied): reader.read('.env')
+        for name in ('.env', 'wp-config.php', 'credentials.json', 'private.key', 'archive.zip'):
+            with self.assertRaises(Denied): reader.read('wp-content/' + name)
+        rows = reader.execute('synthetic', 'list', 'wp-content')
+        self.assertEqual([row['name'] for row in rows], ['readme.txt'])
+        with self.assertRaises(Denied):
+            DynamicReader(self.engine, {''}, {'wp-content/wp-config.php'})
+
     def test_dynamic_reader_detects_change_during_open_descriptor_read(self):
         import os as os_module
         from unittest.mock import patch
