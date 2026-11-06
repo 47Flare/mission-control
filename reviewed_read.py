@@ -3,6 +3,7 @@ import base64
 import hashlib
 import hmac
 import re
+import os
 
 from file_paths import Denied, parts
 
@@ -62,17 +63,20 @@ class DynamicReader:
         parts(path)
         if path not in self.allowed_paths:
             raise Denied('path not permitted by laboratory policy')
-        directory, fd, before = self.engine.file(path)
+        try:
+            directory, fd, before = self.engine.file(path)
+        except (OSError, ValueError) as exc:
+            raise Denied('file unavailable') from exc
         try:
             if before.st_size > MAX_BYTES:
                 raise Denied('too large')
             data = bytearray()
             while len(data) <= MAX_BYTES:
-                chunk = __import__('os').read(fd, min(65536, MAX_BYTES + 1 - len(data)))
+                chunk = os.read(fd, min(65536, MAX_BYTES + 1 - len(data)))
                 if not chunk:
                     break
                 data.extend(chunk)
-            after = __import__('os').fstat(fd)
+            after = os.fstat(fd)
             if len(data) > MAX_BYTES:
                 raise Denied('too large')
             if self._signature(before) != self._signature(after) or len(data) != after.st_size:
@@ -81,5 +85,5 @@ class DynamicReader:
             return {'data': base64.b64encode(raw).decode('ascii'),
                     'sha256': hashlib.sha256(raw).hexdigest()}
         finally:
-            __import__('os').close(fd)
-            __import__('os').close(directory)
+            os.close(fd)
+            os.close(directory)

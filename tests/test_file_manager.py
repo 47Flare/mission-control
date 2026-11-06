@@ -213,7 +213,7 @@ class DynamicReaderTests(unittest.TestCase):
             if chunk and not changed[0]:
                 changed[0] = True
                 with open(os.path.join(self.root, 'race.txt'), 'r+b') as stream:
-                    stream.seek(65536); stream.write(b'B' * 65536); stream.flush(); os.fsync(stream.fileno())
+                    stream.truncate(65536); stream.seek(0); stream.write(b'B' * 65536); stream.flush(); os.fsync(stream.fileno())
             return chunk
         with patch('os.read', side_effect=controlled_read):
             with self.assertRaises(Denied): reader.read('race.txt')
