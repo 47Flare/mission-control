@@ -113,10 +113,14 @@ class StalwartOperationProvider:
         return self.adapter.read_individual_identity(address)
 
     def set_password(self,address,remote_id,password,operation_id=None):
-        if self.adapter.add_password(address,remote_id,password).get('state')!='accepted_unverified':
-            from stalwart_write import WriteUncertain
-            raise WriteUncertain(remote_id=remote_id)
-        return {'state':'accepted'}
+        self.adapter.bind_credential_operation(operation_id)
+        try:
+            if self.adapter.add_password(address,remote_id,password).get('state')!='accepted_unverified':
+                from stalwart_write import WriteUncertain
+                raise WriteUncertain(remote_id=remote_id)
+            return {'state':'accepted'}
+        finally:
+            self.adapter._credential_operation_id=None
 
     def verify_mail_auth(self,address,password):
         return self.adapter.verify_mail_auth(address,password)
@@ -332,7 +336,11 @@ def _record_credential_attempt(ident, attempt_key, state):
         op=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
         if not op: raise LabError('not_found')
         prior=db.execute('SELECT * FROM lab_mail_credential_attempts WHERE client_id=? AND idem_key=?',(op['client_id'],attempt_key)).fetchone()
-        if prior: return dict(prior), False
+        if prior:
+            if prior['operation_id']!=ident: raise LabError('idempotency_conflict')
+            return dict(prior), False
+        if db.execute("SELECT 1 FROM lab_mail_credential_attempts WHERE operation_id=? AND state='pending'",(ident,)).fetchone():
+            raise LabError('operation_pending')
         db.execute('INSERT INTO lab_mail_credential_attempts(id,operation_id,client_id,idem_key,state,created_at) VALUES(?,?,?,?,?,?)',
                    (uuid.uuid4().hex,ident,op['client_id'],attempt_key,state,now()))
         db.execute('UPDATE lab_mail_operations SET credential_state=? WHERE id=?',(state,ident))
@@ -438,6 +446,8 @@ def _operation(ident):
 def recover_account_credential(provider, client_id, operation_id, password, attempt_key):
     """Explicit, new-key credential recovery. Never retries an uncertain attempt automatically."""
     guard(provider)
+    if type(provider) is StalwartOperationProvider and (not has_request_context() or not session.get('admin_sub')):
+        raise LabError('forbidden')
     if not isinstance(password,str) or not password or len(password)>1024 or not isinstance(attempt_key,str) or not 1<=len(attempt_key)<=100:
         raise LabError('invalid_input')
     op=_operation(operation_id)

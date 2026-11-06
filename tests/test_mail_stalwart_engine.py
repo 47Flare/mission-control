@@ -32,6 +32,7 @@ class StalwartMailboxEngineTests(unittest.TestCase):
         self.adapter.read_individual_identity=Mock(return_value={
             'id':77,'type':'individual','emails':[self.ADDRESS],'name':self.ADDRESS,'quota':100})
         self.adapter.add_password=Mock(return_value={'id':77,'state':'accepted_unverified'})
+        self.adapter.bind_credential_operation=Mock()
         self.adapter.verify_mail_auth=Mock(return_value={'imap':'verified','smtp':'verified'})
         self.provider=engine.StalwartOperationProvider(self.adapter)
 
@@ -82,6 +83,78 @@ class StalwartMailboxEngineTests(unittest.TestCase):
             result=engine.reconcile(engine.StalwartOperationProvider(fresh),op['id'])
         self.assertEqual(result['state'],'confirmed')
         fresh.create_individual.assert_not_called();fresh.add_password.assert_not_called()
+
+    def test_journal_binding_after_restart_revalidates_identity_and_admin(self):
+        from flask import session
+        self.adapter.verify_mail_auth.return_value={'imap':'uncertain','smtp':'uncertain'}
+        op=self.create('a1'*16)
+        engine._record_credential_attempt(op['id'],'explicit-recovery','pending')
+        scope={'domain':self.DOMAIN,'address':self.ADDRESS,'quota':100,'operations':frozenset({'set_credential'})}
+        fresh=stalwart_write.StalwartWriteAdapter(session=Mock())
+        identity={'id':77,'type':'individual','emails':[self.ADDRESS],'quota':100}
+        fresh.read_individual_identity=Mock(return_value=identity)
+        payload=[{'action':'addItem','field':'secrets','value':'fixture'}]
+        with f.app.test_request_context(),patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True),patch.object(stalwart_write,'TEST_WRITE_AUTHORIZED',True),patch.object(stalwart_write,'TEST_WRITE_SCOPE',scope):
+            with self.assertRaises(stalwart_write.EmailProviderError):fresh.bind_credential_operation(op['id'])
+            session['admin_sub']='fixture-admin'
+            self.assertEqual(fresh.bind_credential_operation(op['id']),77)
+            fresh._authorize_real_write('PATCH','/api/principal/77',payload)
+            with self.assertRaises(stalwart_write.EmailProviderError):fresh._authorize_real_write('PATCH','/api/principal/78',payload)
+            for wrong in ({'id':78,'type':'individual','emails':[self.ADDRESS],'quota':100},None,
+                          {'id':77,'type':'domain','emails':[self.ADDRESS],'quota':100},
+                          {'id':77,'type':'individual','emails':['other@other.test'],'quota':100}):
+                fresh.read_individual_identity.return_value=wrong
+                with self.assertRaises(stalwart_write.EmailProviderError):fresh.bind_credential_operation(op['id'])
+            fresh.read_individual_identity.return_value=identity
+            with patch.object(stalwart_write,'TEST_WRITE_SCOPE',dict(scope,address='other@mail.example.test')):
+                with self.assertRaises(stalwart_write.EmailProviderError):fresh.bind_credential_operation(op['id'])
+            with patch.object(stalwart_write,'TEST_WRITE_AUTHORIZED',False):
+                with self.assertRaises(stalwart_write.EmailProviderError):fresh.bind_credential_operation(op['id'])
+            with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',False):
+                with self.assertRaises(stalwart_write.EmailProviderError):fresh.bind_credential_operation(op['id'])
+            with clients.connect() as db:db.execute("DELETE FROM assignment_services WHERE domain=? AND service='email'",(self.DOMAIN,))
+            with self.assertRaises(stalwart_write.EmailProviderError):fresh.bind_credential_operation(op['id'])
+        fresh.session.request.assert_not_called()
+
+    def test_pending_credential_attempt_is_not_replayed_after_restart(self):
+        self.adapter.verify_mail_auth.return_value={'imap':'uncertain','smtp':'uncertain'}
+        op=self.create('a2'*16)
+        first,created=engine._record_credential_attempt(op['id'],'pending-attempt','pending')
+        self.assertTrue(created)
+        first,created=engine._record_credential_attempt(op['id'],'pending-attempt','pending')
+        self.assertFalse(created)
+        with self.assertRaisesRegex(engine.LabError,'operation_pending'):
+            engine._record_credential_attempt(op['id'],'different-attempt','pending')
+        fresh=stalwart_write.StalwartWriteAdapter(session=Mock())
+        fresh.read_individual_identity=Mock(return_value={'id':77,'type':'individual','emails':[self.ADDRESS],'quota':100})
+        fresh.create_individual=Mock();fresh.add_password=Mock()
+        with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True):
+            self.assertEqual(engine.reconcile(engine.StalwartOperationProvider(fresh),op['id'])['state'],'uncertain')
+        with self.assertRaisesRegex(engine.LabError,'operation_pending'):
+            engine._record_credential_attempt(op['id'],'another-attempt','pending')
+        fresh.create_individual.assert_not_called();fresh.add_password.assert_not_called()
+
+    def test_explicit_admin_recovery_after_restart_uses_journal_identity_once(self):
+        from flask import session
+        self.adapter.verify_mail_auth.return_value={'imap':'uncertain','smtp':'uncertain'}
+        op=self.create('a3'*16)
+        scope={'domain':self.DOMAIN,'address':self.ADDRESS,'quota':100,'operations':frozenset({'set_credential'})}
+        fresh=stalwart_write.StalwartWriteAdapter(session=Mock())
+        fresh.read_individual_identity=Mock(return_value={'id':77,'type':'individual','emails':[self.ADDRESS],'quota':100})
+        fresh.add_password=Mock(return_value={'state':'accepted_unverified'})
+        fresh.verify_mail_auth=Mock(return_value={'imap':'verified','smtp':'verified'})
+        provider=engine.StalwartOperationProvider(fresh)
+        with f.app.test_request_context(),patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True),patch.object(stalwart_write,'TEST_WRITE_AUTHORIZED',True),patch.object(stalwart_write,'TEST_WRITE_SCOPE',scope):
+            session['admin_sub']='fixture-admin'
+            result=engine.recover_account_credential(provider,f.CA,op['id'],'new-fixture-password','explicit-new-key')
+            duplicate=engine.recover_account_credential(provider,f.CA,op['id'],'new-fixture-password','explicit-new-key')
+        self.assertEqual((result['state'],duplicate['id']),('confirmed',op['id']))
+        fresh.add_password.assert_called_once_with(self.ADDRESS,77,'new-fixture-password')
+        fresh.session.request.assert_not_called()
+        with clients.connect() as db:
+            for table in ('lab_mail_operations','lab_mail_credential_attempts','lab_mail_operation_audit','email_audit'):
+                values=str([tuple(row) for row in db.execute('SELECT * FROM '+table)])
+                self.assertNotIn('new-fixture-password',values)
 
     def test_restart_between_principal_and_credential_never_marks_ready(self):
         self.adapter.verify_mail_auth.return_value={'imap':'uncertain','smtp':'uncertain'}

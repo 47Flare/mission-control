@@ -58,6 +58,46 @@ class StalwartWriteAdapter(StalwartAdapter):
         super().__init__(*args,**kwargs)
         self._simulated_write_transport=write_transport
         self._approved_created_principals={}
+        self._credential_operation_id=None
+
+    def bind_credential_operation(self,operation_id):
+        """Revalidate a journal-backed recovery; no browser-provided identity is trusted."""
+        self._credential_operation_id=None
+        from flask import has_request_context, session
+        import clients
+        import mail_lab_engine as engine
+        if not has_request_context() or not session.get('admin_sub'):
+            raise EmailProviderError('Autorização administrativa necessária')
+        if not isinstance(operation_id,str) or not operation_id:
+            raise EmailProviderError('Operação inválida')
+        with clients.connect() as db:
+            op=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(operation_id,)).fetchone()
+            if not op or op['action']!='create_account' or op['state'] not in ('pending','uncertain') or op['resource_state']!='confirmed' or op['credential_state']!='pending' or not op['remote_id']:
+                raise EmailProviderError('Operação não elegível')
+            if not db.execute("SELECT 1 FROM lab_mail_credential_attempts WHERE operation_id=? AND client_id=? AND state='pending'",(operation_id,op['client_id'])).fetchone():
+                raise EmailProviderError('Tentativa explícita necessária')
+            if not engine.authorised(db,op['client_id'],op['domain']):
+                raise EmailProviderError('Autorização revogada')
+            try: ident=int(op['remote_id'])
+            except (TypeError,ValueError): raise EmailProviderError('Identidade remota inválida') from None
+            address=op['address'];domain=op['domain'];quota=op['quota']
+            self._require_test_scope('set_credential',address,quota,ident)
+            if domain!=TEST_WRITE_SCOPE.get('domain') or address.rsplit('@',1)[-1]!=domain:
+                raise EmailProviderError('Domínio fora da allowlist')
+        observed=self.read_individual_identity(address)
+        if not isinstance(observed,dict) or observed.get('id')!=ident or observed.get('type')!='individual' or address not in observed.get('emails',[]) or observed.get('quota')!=quota:
+            raise EmailProviderError('Identidade remota não confirmada')
+        if not session.get('admin_sub'):
+            raise EmailProviderError('Autorização administrativa necessária')
+        self._require_test_scope('set_credential',address,quota,ident)
+        if domain!=TEST_WRITE_SCOPE.get('domain'):
+            raise EmailProviderError('Domínio fora da allowlist')
+        with clients.connect() as db:
+            fresh=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(operation_id,)).fetchone()
+            if not fresh or fresh['action']!='create_account' or fresh['state'] not in ('pending','uncertain') or fresh['resource_state']!='confirmed' or fresh['credential_state']!='pending' or (fresh['client_id'],fresh['domain'],fresh['address'],fresh['quota'],fresh['remote_id'])!=(op['client_id'],domain,address,quota,op['remote_id']) or not engine.authorised(db,fresh['client_id'],domain) or not db.execute("SELECT 1 FROM lab_mail_credential_attempts WHERE operation_id=? AND client_id=? AND state='pending'",(operation_id,fresh['client_id'])).fetchone():
+                raise EmailProviderError('Autorização ou operação alterada')
+        self._credential_operation_id=operation_id
+        return ident
 
     @staticmethod
     def _require_test_scope(operation,address,quota=None,ident=None):
@@ -125,7 +165,7 @@ class StalwartWriteAdapter(StalwartAdapter):
                 raise EmailProviderError('Operação fora da allowlist')
         elif method == 'PATCH':
             address=TEST_WRITE_SCOPE.get('address','')
-            ident=self._approved_created_principals.get(address)
+            ident=self.bind_credential_operation(self._credential_operation_id)
             self._require_test_scope('set_credential',address,ident=ident)
             if path != '/api/principal/'+str(ident) or not isinstance(payload,list) or len(payload)!=1 or not isinstance(payload[0],dict) or (payload[0].get('action'),payload[0].get('field'))!=('addItem','secrets'):
                 raise EmailProviderError('Operação fora da allowlist')
