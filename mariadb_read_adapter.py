@@ -3,12 +3,13 @@ import hashlib
 import hmac
 import json
 import secrets
+import socket
 import time
 from dataclasses import asdict
 
 from sql_read_adapter import (AccessDenied, AdapterUnavailable, ColumnInfo, ForeignKey,
     IndexColumn, InvalidIdentifier, InvalidPageRequest, ObjectNotFound, Page,
-    ResourceLimitExceeded, TableDescription, TableInfo)
+    QueryTimeout, ResourceLimitExceeded, TableDescription, TableInfo)
 
 
 class MariaDBReadAdapter:
@@ -53,8 +54,11 @@ class MariaDBReadAdapter:
         except ResourceLimitExceeded:
             self.close()
             raise
-        except Exception:
+        except Exception as exc:
             self.close()
+            code = exc.args[0] if getattr(exc, 'args', None) and type(exc.args[0]) is int else None
+            if isinstance(exc, (TimeoutError, socket.timeout)) or code in (1969, 3024):
+                raise QueryTimeout('Database read timed out') from None
             raise AdapterUnavailable('Database read unavailable') from None
         finally:
             if cursor is not None:

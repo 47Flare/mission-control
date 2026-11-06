@@ -3,7 +3,7 @@ import re
 from dataclasses import replace
 from unittest.mock import patch
 from mariadb_read_adapter import MariaDBReadAdapter
-from sql_read_adapter import (AuthorizedDatabase, AdapterUnavailable, InvalidPageRequest,
+from sql_read_adapter import (AuthorizedDatabase, AdapterUnavailable, InvalidPageRequest, QueryTimeout,
                               ObjectNotFound, ResourceLimitExceeded)
 
 
@@ -165,6 +165,12 @@ class AdapterTests(unittest.TestCase):
         with patch.object(Cursor,'fetchall',new=rows):
             with self.assertRaises(ResourceLimitExceeded):
                 self.adapter.read_page(self.access,'items',('title',),page_size=200)
+        self.assertTrue(self.connection.closed)
+
+    def test_timeout_is_controlled_and_connection_is_closed(self):
+        with patch.object(Cursor,'execute',side_effect=TimeoutError('secret host detail')):
+            with self.assertRaisesRegex(QueryTimeout,'^Database read timed out$'):
+                self.adapter.list_tables(self.access)
         self.assertTrue(self.connection.closed)
 
 
