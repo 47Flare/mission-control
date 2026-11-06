@@ -6,6 +6,7 @@ import activity
 import databases
 import lab_database_routes
 import email_manager
+import settings
 import servers
 import php_manager
 import resources
@@ -43,6 +44,7 @@ app.register_blueprint(activity.bp)
 app.register_blueprint(databases.bp)
 app.register_blueprint(lab_database_routes.bp)
 app.register_blueprint(email_manager.bp)
+app.register_blueprint(settings.bp)
 app.register_blueprint(servers.bp)
 app.register_blueprint(php_manager.bp)
 app.register_blueprint(resources.bp)
@@ -59,6 +61,7 @@ with app.app_context():
     resources.initialise()
     domain_manager.initialise()
     email_manager.initialise()
+    settings.initialise()
     support.initialise()
     clients.migrate_client_permissions()
     clients.migrate_user_accounts()
@@ -180,11 +183,21 @@ def dashboard_pin_context():
         saved=[r['tool_path'] for r in db.execute('SELECT tool_path FROM dashboard_pins WHERE principal=? AND context_id=? AND access_id=? ORDER BY position,tool_path',(actor,owner,access))] if configured else [t['path'] for t in tools[:4]]
     return {'dashboard_pinned_paths':[path for path in saved if path in {t['path'] for t in tools}]}
 
+def _request_correlation_id():
+    return request.environ.setdefault('flarebo.correlation_id',secrets.token_hex(12))
+
+def _log_request_rejection(stage,status=403):
+    # Restrict temporary diagnostics to this form route; never log headers, cookies or bodies.
+    if request.path!='/dashboard/email/create-account': return
+    app.logger.warning('request_rejected correlation_id=%s method=%s route=%s status=%s stage=%s',
+        _request_correlation_id(),request.method,request.endpoint or 'unmatched',status,stage)
+
 @app.before_request
 def verify_proxy():
     expected = (ROOT / 'proxy.key').read_text().strip()
     supplied = request.headers.get('X-Flarebo-Proxy', '')
     if not secrets.compare_digest(expected, supplied):
+        _log_request_rejection('proxy_header')
         abort(403)
 
 @app.before_request
@@ -199,11 +212,17 @@ def legacy_dashboard_redirect():
 def enforce_client_module_permissions():
     if session.get('admin_sub'):
         return None
-    clients.client_module_access_for_session(request.path, request.method)
+    try:
+        clients.client_module_access_for_session(request.path, request.method)
+    except HTTPException as exc:
+        if exc.code==403: _log_request_rejection('module_permission')
+        raise
     return None
 
 @app.after_request
 def security_headers(response):
+    correlation=request.environ.get('flarebo.correlation_id')
+    if correlation: response.headers['X-Flarebo-Correlation-ID']=correlation
     response.headers['Cache-Control'] = 'no-store'
     response.headers['X-Content-Type-Options'] = 'nosniff'
     response.headers['Referrer-Policy'] = 'no-referrer'
@@ -224,6 +243,7 @@ def revalidate_client_module_access(response):
     try:
         clients.require_client_module(module, operation)
     except HTTPException:
+        _log_request_rejection('module_permission_after')
         return app.response_class('', status=403)
     return response
 

@@ -60,7 +60,8 @@ class DashboardCatalogTests(unittest.TestCase):
             self.assertTrue(endpoint,path)
         expected_admin={'/dashboard/clients','/dashboard/hosting','/dashboard/php','/dashboard/resources',
                         '/dashboard/domain-config','/dashboard/servers','/dashboard/databases','/dashboard/email',
-                        '/dashboard/domains','/dashboard/activity','/dashboard/tickets'}
+                        '/dashboard/domains','/dashboard/activity','/dashboard/tickets',
+                        '/dashboard/settings/infrastructure/mail'}
         self.assertEqual(set(admin_paths),expected_admin)
 
     def test_ticket_creation_shortcut_requires_manage_permission(self):

@@ -92,7 +92,8 @@ class DisabledWritesTests(unittest.TestCase):
   self.assertNotIn(b'info@mail.example.test',self.b.get('/dashboard/client/email',headers=f.H).data)
  def test_simulation_is_not_confirmation(self):
   page=self.admin.get('/dashboard/email/mail.example.test',headers=f.H)
-  self.assertIn('Estado observado: desconhecido'.encode(),page.data)
+  self.assertIn('Estado Stalwart:'.encode(),page.data)
+  self.assertIn('Escritas reais continuam desativadas'.encode(),page.data)
   self.assertNotIn(b'Preparar suspens',page.data)
   with f.app.app_context(): self.assertIs(type(email.adapter()),email.StalwartAdapter)
 
