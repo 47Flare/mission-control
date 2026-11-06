@@ -62,6 +62,22 @@ class MailLabUiTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT COUNT(*) FROM email_accounts').fetchone()[0],0)
             self.assertEqual(db.execute('SELECT state FROM lab_mail_operations WHERE idem_key=?',('c'*32,)).fetchone()[0],'uncertain')
 
+    def test_dashboard_shows_failed_and_uncertain_operation_states(self):
+        sim=f.app.config['MAIL_LAB_PROVIDER'];sim.fail=True
+        failed={'csrf':'client-csrf','action':'create','key':'7'*32,'address':'failed@loja.example','quota':'100','password':'fixture-failure'}
+        self.assertEqual(self.client.post('/dashboard/client/email/lab',headers=f.H,data=failed).status_code,303)
+        sim.fail=False;original=sim.create
+        def accepted_then_revoke(address,quota):
+            original(address,quota)
+            with f.clients.connect() as db:db.execute("DELETE FROM assignment_services WHERE domain='loja.example' AND service='email'")
+        sim.create=accepted_then_revoke
+        uncertain={'csrf':'client-csrf','action':'create','key':'5'*32,'address':'uncertain@loja.example','quota':'100','password':'fixture-uncertain'}
+        self.assertEqual(self.client.post('/dashboard/client/email/lab',headers=f.H,data=uncertain).status_code,303)
+        page=self.client.get('/dashboard/client/email/lab',headers=f.H)
+        self.assertIn(b'create_account \xc2\xb7 uncertain',page.data)
+        self.assertIn(b'create_account \xc2\xb7 failed',page.data)
+        self.assertNotIn(b'fixture-failure',page.data);self.assertNotIn(b'fixture-uncertain',page.data)
+
     def test_admin_creates_and_client_manages_quota_and_alias(self):
         data={'csrf':'admin-csrf','client_id':f.CA,'action':'create','key':'d'*32,'address':'agent@loja.example','quota':'100','password':'fixture-password'}
         self.assertEqual(self.admin.post('/dashboard/email/lab',headers=f.H,data=data).status_code,303)

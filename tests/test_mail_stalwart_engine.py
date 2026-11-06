@@ -100,6 +100,14 @@ class StalwartMailboxEngineTests(unittest.TestCase):
         self.adapter.create_individual.assert_called_once()
         with clients.connect() as db:self.assertEqual(db.execute('SELECT COUNT(*) FROM email_accounts').fetchone()[0],0)
 
+    def test_timeout_with_no_observed_principal_stays_uncertain_and_keeps_reservation(self):
+        self.adapter.create_individual.side_effect=stalwart_write.WriteUncertain()
+        self.adapter.read_individual_identity.return_value=None
+        op=self.create('6'*32)
+        self.assertEqual(op['state'],'uncertain')
+        self.assertEqual(engine.quota_summary(f.CA)['reserved'],100)
+        self.adapter.create_individual.assert_called_once()
+
     def test_mismatched_readback_cannot_confirm_or_update_catalog(self):
         self.adapter.read_individual_identity.return_value={'id':78,'emails':[self.ADDRESS],'name':self.ADDRESS,'quota':100}
         op=self.create('d'*32)
