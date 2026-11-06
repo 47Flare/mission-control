@@ -306,7 +306,8 @@ def _principal_matches(provider, op):
     except Exception: return None
     if type(provider) is StalwartOperationProvider:
         if not op['remote_id'] or not isinstance(observed,dict): return None
-        return observed if (observed.get('id')==int(op['remote_id']) and op['address'] in observed.get('emails',[])
+        return observed if (observed.get('id')==int(op['remote_id']) and observed.get('type')=='individual'
+                           and op['address'].rsplit('@',1)[-1]==op['domain'] and op['address'] in observed.get('emails',[])
                            and observed.get('quota')==op['quota']) else None
     return observed if observed == op['quota'] else None
 
@@ -316,6 +317,9 @@ def _mark_resource_confirmed(ident, observed):
         db.execute('BEGIN IMMEDIATE')
         op=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
         if not op: raise LabError('not_found')
+        if not authorised(db,op['client_id'],op['domain']):
+            db.execute("UPDATE lab_mail_operations SET state='uncertain' WHERE id=? AND state IN ('pending','uncertain')",(ident,))
+            return dict(db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone())
         remote_id=str(observed['id']) if isinstance(observed,dict) and type(observed.get('id')) is int else op['remote_id']
         db.execute("UPDATE lab_mail_operations SET resource_state='confirmed',remote_id=COALESCE(remote_id,?) WHERE id=?",(remote_id,ident))
         db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,'principal_confirmed',now()))
@@ -580,7 +584,7 @@ def reconcile(provider, ident):
             db.execute('UPDATE lab_mail_operations SET state=? WHERE id=?',(state,ident))
             db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,state,now()))
             return dict(db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone())
-    if op['action']=='create_account' and op['credential_state']!='not_started':
+    if op['action']=='create_account' and (type(provider) is StalwartOperationProvider or op['credential_state']!='not_started'):
         # Principal reads cannot prove credentials; never promote a partial
         # credential operation or release its reservation during reconciliation.
         observed=_principal_matches(provider,op)

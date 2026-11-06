@@ -17,6 +17,8 @@ import requests
 from email_manager import StalwartAdapter, EmailProviderError, DOMAIN, EMAIL
 
 OPERATIONAL_WRITES_ENABLED = False
+TEST_WRITE_AUTHORIZED = False
+TEST_WRITE_SCOPE = {}
 
 
 class WriteUncertain(EmailProviderError):
@@ -27,7 +29,48 @@ class WriteUncertain(EmailProviderError):
         self.remote_id = remote_id
 
 
+class SimulatedWriteTransport:
+    """In-memory response fixture; it has no network-capable dependency."""
+    def __init__(self):
+        self.calls=[]
+        self.body=b'{"data":42}'
+        self.status=200
+        self.timeout=False
+
+    def send(self,method,url,payload):
+        if type(self.calls) is not list or type(self.body) is not bytes or type(self.status) is not int or type(self.timeout) is not bool:
+            raise ValueError('invalid simulated transport state')
+        self.calls.append((method,url,payload))
+        if self.timeout: raise requests.Timeout('simulated timeout')
+        if self.status in (401,403): raise EmailProviderError('Autenticação ou autorização Stalwart recusada')
+        if self.status!=200 or len(self.body)>2*1024*1024: raise WriteUncertain()
+        try: result=json.loads(self.body)
+        except (ValueError,TypeError): raise WriteUncertain() from None
+        if not isinstance(result,dict) or 'error' in result or 'data' not in result or (result['data'] is not None and type(result['data']) is not int):
+            raise WriteUncertain()
+        return result['data']
+
+
 class StalwartWriteAdapter(StalwartAdapter):
+    def __init__(self,*args,write_transport=None,**kwargs):
+        if write_transport is not None and type(write_transport) is not SimulatedWriteTransport:
+            raise ValueError('unsupported write transport')
+        super().__init__(*args,**kwargs)
+        self._simulated_write_transport=write_transport
+        self._approved_created_principals={}
+
+    @staticmethod
+    def _require_test_scope(operation,address,quota=None,ident=None):
+        scope=TEST_WRITE_SCOPE
+        if not OPERATIONAL_WRITES_ENABLED or not TEST_WRITE_AUTHORIZED:
+            raise EmailProviderError('Escritas de teste reais desativadas')
+        if (operation not in scope.get('operations', ()) or address != scope.get('address')
+                or '@' not in address or address.rsplit('@',1)[1] != scope.get('domain')
+                or (quota is not None and quota != scope.get('quota'))):
+            raise EmailProviderError('Operação fora da allowlist')
+        if operation=='set_credential' and (type(ident) is not int or ident<0):
+            raise EmailProviderError('Identidade remota não autorizada')
+
     def _write(self,method,path,payload):
         # Even a test that temporarily flips the operational flag must never
         # turn its real requests.Session into a live Stalwart transport.
@@ -37,10 +80,14 @@ class StalwartWriteAdapter(StalwartAdapter):
                 raise EmailProviderError('Transporte real desativado em testes')
         except ImportError:
             pass
-        if not OPERATIONAL_WRITES_ENABLED:
-            raise EmailProviderError('Operações reais de escrita desativadas')
+        if method=='DELETE':
+            raise ValueError('unsupported operation')
         if not self.base_url or not self.api_key:
             raise EmailProviderError('Fornecedor de email indisponível')
+        if self._simulated_write_transport is None:
+            if not OPERATIONAL_WRITES_ENABLED or not TEST_WRITE_AUTHORIZED:
+                raise EmailProviderError('Operações reais de escrita desativadas')
+            self._authorize_real_write(method,path,payload)
         if method == 'POST':
             if path!='/api/principal' or not isinstance(payload,dict) or payload.get('type') not in ('domain','individual'):
                 raise ValueError('unsupported operation')
@@ -60,6 +107,39 @@ class StalwartWriteAdapter(StalwartAdapter):
                 raise ValueError('unsupported operation')
         else:
             raise ValueError('unsupported operation')
+        if self._simulated_write_transport is not None:
+            if type(self._simulated_write_transport) is not SimulatedWriteTransport:
+                raise EmailProviderError('Transporte simulado inválido')
+            try:
+                return SimulatedWriteTransport.send(self._simulated_write_transport,method,self.base_url+path,payload)
+            except requests.RequestException:
+                raise WriteUncertain() from None
+        return self._send_real(method,path,payload)
+
+    def _authorize_real_write(self,method,path,payload):
+        if method == 'POST':
+            if path!='/api/principal' or not isinstance(payload,dict) or payload.get('type')!='individual' or set(payload)!={'type','name','emails','roles','secrets','quota'}: raise EmailProviderError('Operação fora da allowlist')
+            address=payload.get('name','')
+            self._require_test_scope('create_individual',address,payload.get('quota'))
+            if payload.get('emails')!=[address] or payload.get('secrets')!=[] or payload.get('roles')!=['user']:
+                raise EmailProviderError('Operação fora da allowlist')
+        elif method == 'PATCH':
+            address=TEST_WRITE_SCOPE.get('address','')
+            ident=self._approved_created_principals.get(address)
+            self._require_test_scope('set_credential',address,ident=ident)
+            if path != '/api/principal/'+str(ident) or not isinstance(payload,list) or len(payload)!=1 or not isinstance(payload[0],dict) or (payload[0].get('action'),payload[0].get('field'))!=('addItem','secrets'):
+                raise EmailProviderError('Operação fora da allowlist')
+        else:
+            raise EmailProviderError('Operação fora da allowlist')
+
+    def _send_real(self,method,path,payload):
+        # Recheck at the only network dispatch point, even if called directly.
+        from flask import current_app, has_app_context
+        if has_app_context() and current_app.testing:
+            raise EmailProviderError('Transporte real desativado em testes')
+        if not OPERATIONAL_WRITES_ENABLED or not TEST_WRITE_AUTHORIZED:
+            raise EmailProviderError('Operações reais de escrita desativadas')
+        self._authorize_real_write(method,path,payload)
         try:
             response=self.session.request(method,self.base_url+path,json=payload,headers={
                 'Authorization':'Bearer '+self.api_key,'Accept':'application/json',
@@ -124,6 +204,7 @@ class StalwartWriteAdapter(StalwartAdapter):
         try: matches=[x for x in self.list_principals('individual') if x.get('id')==ident and address in x.get('emails',[]) and x.get('quota')==quota]
         except EmailProviderError: raise WriteUncertain(remote_id=ident) from None
         if len(matches)!=1: raise WriteUncertain(remote_id=ident)
+        self._approved_created_principals[address]=ident
         return {'id':ident,'state':'confirmed'}
 
     def read_individual_identity(self,address):
@@ -139,7 +220,7 @@ class StalwartWriteAdapter(StalwartAdapter):
         ident=item.get('id')
         if type(ident) is not int or ident<0:
             raise EmailProviderError('Identidade do recurso inválida')
-        return {'id':ident,'emails':list(item.get('emails',[])),'name':item.get('name'),
+        return {'id':ident,'type':item.get('type'),'emails':list(item.get('emails',[])),'name':item.get('name'),
                 'quota':item.get('quota')}
 
     def set_quota(self,address,ident,quota):

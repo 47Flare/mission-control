@@ -30,7 +30,7 @@ class StalwartMailboxEngineTests(unittest.TestCase):
         self.adapter=stalwart_write.StalwartWriteAdapter(session=Mock())
         self.adapter.create_individual=Mock(return_value={'id':77,'state':'confirmed'})
         self.adapter.read_individual_identity=Mock(return_value={
-            'id':77,'emails':[self.ADDRESS],'name':self.ADDRESS,'quota':100})
+            'id':77,'type':'individual','emails':[self.ADDRESS],'name':self.ADDRESS,'quota':100})
         self.adapter.add_password=Mock(return_value={'id':77,'state':'accepted_unverified'})
         self.adapter.verify_mail_auth=Mock(return_value={'imap':'verified','smtp':'verified'})
         self.provider=engine.StalwartOperationProvider(self.adapter)
@@ -58,6 +58,85 @@ class StalwartMailboxEngineTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM email_audit WHERE action='mailbox_create_confirmed'").fetchone()[0],1)
             self.assertEqual(db.execute("SELECT state FROM lab_mail_operations WHERE id=?",(op['id'],)).fetchone()[0],'confirmed')
 
+    def test_restart_reconciles_partial_credential_by_read_only(self):
+        self.adapter.verify_mail_auth.return_value={'imap':'verified','smtp':'uncertain'}
+        op=self.create('2'*32)
+        self.assertEqual((op['state'],op['remote_id']),('uncertain','77'))
+        fresh=stalwart_write.StalwartWriteAdapter(session=Mock())
+        fresh.read_individual_identity=Mock(return_value={'id':77,'type':'individual','emails':[self.ADDRESS],'name':self.ADDRESS,'quota':100})
+        fresh.create_individual=Mock();fresh.add_password=Mock()
+        provider=engine.StalwartOperationProvider(fresh)
+        with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True):
+            result=engine.reconcile(provider,op['id'])
+            duplicate=engine.create_account(provider,f.CA,self.ADDRESS,self.DOMAIN,100,'2'*32,password='another-temporary-password')
+        self.assertEqual(result['state'],'uncertain')
+        self.assertEqual(duplicate['id'],op['id'])
+        self.assertEqual(engine.quota_summary(f.CA)['reserved'],100)
+        fresh.create_individual.assert_not_called();fresh.add_password.assert_not_called()
+
+    def test_restart_after_confirmed_operation_never_repeats_write(self):
+        op=self.create('6'*32)
+        fresh=stalwart_write.StalwartWriteAdapter(session=Mock())
+        fresh.create_individual=Mock();fresh.add_password=Mock();fresh.read_individual_identity=Mock()
+        with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True):
+            result=engine.reconcile(engine.StalwartOperationProvider(fresh),op['id'])
+        self.assertEqual(result['state'],'confirmed')
+        fresh.create_individual.assert_not_called();fresh.add_password.assert_not_called()
+
+    def test_restart_between_principal_and_credential_never_marks_ready(self):
+        self.adapter.verify_mail_auth.return_value={'imap':'uncertain','smtp':'uncertain'}
+        op=self.create('7'*32)
+        with clients.connect() as db:
+            db.execute("UPDATE lab_mail_operations SET state='pending',credential_state='not_started',resource_state='unknown' WHERE id=?",(op['id'],))
+        fresh=stalwart_write.StalwartWriteAdapter(session=Mock())
+        fresh.read_individual_identity=Mock(return_value={'id':77,'type':'individual','emails':[self.ADDRESS],'quota':100})
+        fresh.create_individual=Mock();fresh.add_password=Mock()
+        with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True):
+            result=engine.reconcile(engine.StalwartOperationProvider(fresh),op['id'])
+        self.assertEqual((result['state'],result['resource_state'],result['credential_state']),('uncertain','confirmed','not_started'))
+        fresh.create_individual.assert_not_called();fresh.add_password.assert_not_called()
+        with clients.connect() as db:self.assertEqual(db.execute('SELECT COUNT(*) FROM email_accounts').fetchone()[0],0)
+
+    def test_restart_rejects_changed_id_missing_type_and_missing_principal(self):
+        self.adapter.verify_mail_auth.return_value={'imap':'uncertain','smtp':'uncertain'}
+        op=self.create('3'*32)
+        fresh=stalwart_write.StalwartWriteAdapter(session=Mock())
+        fresh.read_individual_identity=Mock();fresh.create_individual=Mock();fresh.add_password=Mock()
+        provider=engine.StalwartOperationProvider(fresh)
+        for observed in (None,{'id':78,'type':'individual','emails':[self.ADDRESS],'quota':100},
+                         {'id':77,'emails':[self.ADDRESS],'quota':100}):
+            fresh.read_individual_identity.return_value=observed
+            with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True):
+                self.assertEqual(engine.reconcile(provider,op['id'])['state'],'uncertain')
+        fresh.create_individual.assert_not_called();fresh.add_password.assert_not_called()
+        self.assertEqual(engine.quota_summary(f.CA)['reserved'],100)
+
+    def test_restart_with_lost_post_id_never_claims_matching_address(self):
+        self.adapter.create_individual.side_effect=stalwart_write.WriteUncertain()
+        op=self.create('4'*32)
+        self.assertIsNone(op['remote_id'])
+        fresh=stalwart_write.StalwartWriteAdapter(session=Mock())
+        fresh.read_individual_identity=Mock(return_value={'id':77,'type':'individual','emails':[self.ADDRESS],'quota':100})
+        fresh.create_individual=Mock();fresh.add_password=Mock()
+        with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True):
+            self.assertEqual(engine.reconcile(engine.StalwartOperationProvider(fresh),op['id'])['state'],'uncertain')
+        fresh.create_individual.assert_not_called();fresh.add_password.assert_not_called()
+        self.assertEqual(engine.quota_summary(f.CA)['reserved'],100)
+
+    def test_restart_after_revocation_does_not_confirm_resource(self):
+        self.adapter.verify_mail_auth.return_value={'imap':'uncertain','smtp':'uncertain'}
+        op=self.create('5'*32)
+        with clients.connect() as db:
+            db.execute("UPDATE lab_mail_operations SET resource_state='unknown' WHERE id=?",(op['id'],))
+            db.execute("DELETE FROM assignment_services WHERE domain=? AND service='email'",(self.DOMAIN,))
+        fresh=stalwart_write.StalwartWriteAdapter(session=Mock())
+        fresh.read_individual_identity=Mock(return_value={'id':77,'type':'individual','emails':[self.ADDRESS],'quota':100})
+        fresh.create_individual=Mock();fresh.add_password=Mock()
+        with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True):
+            result=engine.reconcile(engine.StalwartOperationProvider(fresh),op['id'])
+        self.assertEqual((result['state'],result['resource_state']),('uncertain','unknown'))
+        fresh.create_individual.assert_not_called();fresh.add_password.assert_not_called()
+
     def test_reusing_idempotency_key_with_changed_parameters_is_rejected(self):
         self.create('9'*32)
         with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True),self.assertRaisesRegex(engine.LabError,'idempotency_conflict'):
@@ -71,7 +150,7 @@ class StalwartMailboxEngineTests(unittest.TestCase):
             entered.set()
             if not release.wait(3): raise TimeoutError()
             return {'id':88,'state':'confirmed'}
-        def read(address):return {'id':88,'emails':[address],'name':address,'quota':100}
+        def read(address):return {'id':88,'type':'individual','emails':[address],'name':address,'quota':100}
         self.adapter.create_individual.side_effect=delayed_create
         self.adapter.read_individual_identity.side_effect=read
         def first():
