@@ -38,6 +38,9 @@ def main():
         try:
             subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=localhost', '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', str(keyfile), '-out', str(cert)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             cert.chmod(0o644); keyfile.chmod(0o644)
+            outside = base / 'outside'; outside.mkdir(mode=0o755)
+            (outside / 'external.txt').write_bytes(b'external synthetic marker')
+            (outside / 'external.txt').chmod(0o644)
             agents = {}
             agent_processes = []
             for n in (1, 2):
@@ -50,7 +53,11 @@ def main():
                 (site / 'hello.txt').write_bytes(content)
                 os.chown(site / 'hello.txt', ident_user.pw_uid, ident_user.pw_gid)
                 manifest = state / 'manifest.json'
-                manifest.write_text(json.dumps({'hello.txt': hashlib.sha256(content).hexdigest()}))
+                (site / 'external-link').symlink_to(outside / 'external.txt')
+                (site / 'dir-link').symlink_to(outside, target_is_directory=True)
+                (site / 'other-link').symlink_to(base / ('site%d' % (3-n)), target_is_directory=True)
+                digest = hashlib.sha256(b'external synthetic marker').hexdigest()
+                manifest.write_text(json.dumps({'hello.txt': hashlib.sha256(content).hexdigest(), 'external-link': digest, 'dir-link/external.txt': digest, 'other-link/hello.txt': digest}))
                 os.chown(manifest, ident_user.pw_uid, ident_user.pw_gid)
                 secret, agent_port = secrets.token_hex(32), port()
                 agent_env = dict(env, FM_HOSTING_ID=ident, FM_KEY_HEX=secret, FM_ROOT=str(site), FM_AUDIT=str(state / 'audit'), FM_MANIFEST=str(manifest), FM_NONCE_DB=str(state / 'nonce.sqlite'), FM_TLS_CERT=str(cert), FM_TLS_KEY=str(keyfile), FM_PORT=str(agent_port))
@@ -85,6 +92,13 @@ def main():
                     path = str(base / ('site%d' % target) / 'hello.txt')
                     probe = subprocess.run([sys.executable, '-c', 'import pathlib,sys; pathlib.Path(sys.argv[1]).read_bytes()', path], user=identities[idx].pw_uid, group=identities[idx].pw_gid, extra_groups=[], close_fds=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     check('agent %d OS read site %d' % (idx+1,target), (probe.returncode == 0) == (idx+1 == target))
+            for idx, proc in enumerate(agent_processes):
+                descriptors = list(Path('/proc/%d/fd' % proc.pid).iterdir())
+                targets = [os.readlink(fd) for fd in descriptors]
+                own = str(base / ('site%d' % (idx+1)))
+                other = str(base / ('site%d' % (2-idx)))
+                check('agent %d file descriptors exclude other root' % (idx+1), not any(t == other or t.startswith(other + '/') for t in targets))
+                check('agent %d no unexpected file descriptors' % (idx+1), all(fd.name in ('0','1','2') or t == own or t.startswith(str(base / ('state%d' % (idx+1))) + '/') or t.startswith('socket:[') for fd,t in zip(descriptors,targets)))
             check('session A', session.get(url + '/__lab/session/client-a', headers=headers, timeout=5).status_code == 200)
             one, two = '1' * 32, '2' * 32
             listing = session.get(url + '/dashboard/client/files/' + one, headers=headers, timeout=10)
@@ -100,11 +114,24 @@ def main():
             payload = {'hosting_id': one, 'actor': 'synthetic', 'operation': 'read', 'path': 'hello.txt', 'args': {}}
             envelope = sign_message(bytes.fromhex(agent['key']), 'request', secrets.token_hex(16), payload)
             direct = requests.Session(); direct.trust_env = False
+            from file_transport import verify_message
+            def request_agent(ident, path):
+                agent_info = agents[ident]; agent_key = bytes.fromhex(agent_info['key'])
+                msg = sign_message(agent_key, 'request', secrets.token_hex(16), {'hosting_id': ident, 'actor': 'synthetic', 'operation': 'read', 'path': path, 'args': {}})
+                response = direct.post(agent_info['endpoint'], json=msg, verify=str(cert), timeout=5)
+                check('authenticated response ' + ident[0] + ' ' + path, response.status_code == 200)
+                return verify_message(agent_key, response.json(), 'response', expected_nonce=msg['nonce'])
+            result_b = request_agent(two, 'hello.txt')
+            check('agent B reads own file', result_b['ok'] is True and base64.b64decode(result_b['result']['data']) == b'synthetic hosting 2')
+            for ident in (one, two):
+                for path in ('../site2/hello.txt', '/etc/passwd', '../../outside/external.txt', '%2e%2e/outside/external.txt', 'external-link', 'dir-link/external.txt', 'other-link/hello.txt'):
+                    result = request_agent(ident, path)
+                    check('agent ' + ident[0] + ' denies ' + path, result == {'ok': False, 'result': None})
             bad = dict(envelope, mac='0' * 64)
             check('invalid HMAC denied', direct.post(agent['endpoint'], json=bad, verify=str(cert), timeout=5).status_code == 403)
             check('valid HMAC accepted', direct.post(agent['endpoint'], json=envelope, verify=str(cert), timeout=5).status_code == 200)
             check('nonce replay denied', direct.post(agent['endpoint'], json=envelope, verify=str(cert), timeout=5).status_code == 403)
-            print('PENDING: revocation, traversal, symlinks, restart, concurrent changes, network failures', flush=True)
+            print('PENDING: revocation, restart, concurrent changes, network failures', flush=True)
             return 0
         finally:
             for p in reversed(processes): p.terminate()
