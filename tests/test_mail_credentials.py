@@ -125,10 +125,10 @@ class MailCredentialTests(unittest.TestCase):
         digest_bytes=base64.b64decode(digest+'='*((4-len(digest)%4)%4))
         self.assertEqual(params,'i=1000')
         self.assertEqual(hashlib.pbkdf2_hmac('sha256',self.PASSWORD.encode(),salt_bytes,1000,dklen=32),digest_bytes)
-        adapter=stalwart_write.StalwartWriteAdapter(session=None)
+        adapter=stalwart_write.StalwartWriteAdapter(session=None,write_transport=stalwart_write.SimulatedWriteTransport())
         adapter.list_principals=lambda kind:[{'id':77,'emails':[self.ADDRESS]}]
         adapter._write=lambda method,path,payload: self.assertEqual((method,path,payload[0]['field'],payload[0]['action']),
-            ('PATCH','/api/principal/77','secrets','addItem'))
+            ('PATCH','/api/principal/one%40mail.example.test','secrets','addItem'))
         with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True):
             adapter.add_password_hash(self.ADDRESS,77,encoded)
 

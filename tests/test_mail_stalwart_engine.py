@@ -91,18 +91,22 @@ class StalwartMailboxEngineTests(unittest.TestCase):
         engine._record_credential_attempt(op['id'],'explicit-recovery','pending')
         scope={'domain':self.DOMAIN,'address':self.ADDRESS,'quota':100,'operations':frozenset({'set_credential'})}
         fresh=stalwart_write.StalwartWriteAdapter(session=Mock())
-        identity={'id':77,'type':'individual','emails':[self.ADDRESS],'quota':100}
+        identity={'id':77,'type':'individual','name':self.ADDRESS,'emails':[self.ADDRESS],'quota':100}
         fresh.read_individual_identity=Mock(return_value=identity)
         payload=[{'action':'addItem','field':'secrets','value':'fixture'}]
         with f.app.test_request_context(),patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True),patch.object(stalwart_write,'TEST_WRITE_AUTHORIZED',True),patch.object(stalwart_write,'TEST_WRITE_SCOPE',scope):
             with self.assertRaises(stalwart_write.EmailProviderError):fresh.bind_credential_operation(op['id'])
             session['admin_sub']='fixture-admin'
             self.assertEqual(fresh.bind_credential_operation(op['id']),77)
-            fresh._authorize_real_write('PATCH','/api/principal/77',payload)
+            fresh._authorize_real_write('PATCH','/api/principal/box%40mail.example.test',payload)
             with self.assertRaises(stalwart_write.EmailProviderError):fresh._authorize_real_write('PATCH','/api/principal/78',payload)
             for wrong in ({'id':78,'type':'individual','emails':[self.ADDRESS],'quota':100},None,
                           {'id':77,'type':'domain','emails':[self.ADDRESS],'quota':100},
-                          {'id':77,'type':'individual','emails':['other@other.test'],'quota':100}):
+                          {'id':77,'type':'individual','emails':['other@other.test'],'quota':100},
+                          {'id':77,'type':'individual','name':'77','emails':[self.ADDRESS],'quota':100},
+                          {'id':77,'type':'individual','name':'renamed@mail.example.test','emails':[self.ADDRESS],'quota':100},
+                          {'type':'individual','name':self.ADDRESS,'emails':[self.ADDRESS],'quota':100},
+                          {'id':77,'name':self.ADDRESS,'emails':[self.ADDRESS],'quota':100}):
                 fresh.read_individual_identity.return_value=wrong
                 with self.assertRaises(stalwart_write.EmailProviderError):fresh.bind_credential_operation(op['id'])
             fresh.read_individual_identity.return_value=identity
@@ -116,6 +120,19 @@ class StalwartMailboxEngineTests(unittest.TestCase):
             with self.assertRaises(stalwart_write.EmailProviderError):fresh.bind_credential_operation(op['id'])
         fresh.session.request.assert_not_called()
 
+    def test_restart_legacy_journal_without_canonical_name_stays_uncertain(self):
+        self.adapter.verify_mail_auth.return_value={'imap':'uncertain','smtp':'uncertain'}
+        op=self.create('b7'*16)
+        with clients.connect() as db:db.execute('UPDATE lab_mail_operations SET remote_name=NULL WHERE id=?',(op['id'],))
+        fresh=stalwart_write.StalwartWriteAdapter(session=Mock())
+        fresh.read_individual_identity=Mock(return_value={'id':77,'type':'individual','name':self.ADDRESS,'emails':[self.ADDRESS],'quota':100})
+        fresh.add_password=Mock()
+        with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True):
+            result=engine.reconcile(engine.StalwartOperationProvider(fresh),op['id'])
+        self.assertEqual(result['state'],'uncertain')
+        self.assertIsNone(result['remote_name'])
+        fresh.add_password.assert_not_called()
+
     def test_pending_credential_attempt_is_not_replayed_after_restart(self):
         self.adapter.verify_mail_auth.return_value={'imap':'uncertain','smtp':'uncertain'}
         op=self.create('a2'*16)
@@ -126,7 +143,7 @@ class StalwartMailboxEngineTests(unittest.TestCase):
         with self.assertRaisesRegex(engine.LabError,'operation_pending'):
             engine._record_credential_attempt(op['id'],'different-attempt','pending')
         fresh=stalwart_write.StalwartWriteAdapter(session=Mock())
-        fresh.read_individual_identity=Mock(return_value={'id':77,'type':'individual','emails':[self.ADDRESS],'quota':100})
+        fresh.read_individual_identity=Mock(return_value={'id':77,'type':'individual','name':self.ADDRESS,'emails':[self.ADDRESS],'quota':100})
         fresh.create_individual=Mock();fresh.add_password=Mock()
         with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True):
             self.assertEqual(engine.reconcile(engine.StalwartOperationProvider(fresh),op['id'])['state'],'uncertain')
@@ -140,7 +157,7 @@ class StalwartMailboxEngineTests(unittest.TestCase):
         op=self.create('a3'*16)
         scope={'domain':self.DOMAIN,'address':self.ADDRESS,'quota':100,'operations':frozenset({'set_credential'})}
         fresh=stalwart_write.StalwartWriteAdapter(session=Mock())
-        fresh.read_individual_identity=Mock(return_value={'id':77,'type':'individual','emails':[self.ADDRESS],'quota':100})
+        fresh.read_individual_identity=Mock(return_value={'id':77,'type':'individual','name':self.ADDRESS,'emails':[self.ADDRESS],'quota':100})
         fresh.add_password=Mock(return_value={'state':'accepted_unverified'})
         fresh.verify_mail_auth=Mock(return_value={'imap':'verified','smtp':'verified'})
         provider=engine.StalwartOperationProvider(fresh)
@@ -162,7 +179,7 @@ class StalwartMailboxEngineTests(unittest.TestCase):
         with clients.connect() as db:
             db.execute("UPDATE lab_mail_operations SET state='pending',credential_state='not_started',resource_state='unknown' WHERE id=?",(op['id'],))
         fresh=stalwart_write.StalwartWriteAdapter(session=Mock())
-        fresh.read_individual_identity=Mock(return_value={'id':77,'type':'individual','emails':[self.ADDRESS],'quota':100})
+        fresh.read_individual_identity=Mock(return_value={'id':77,'type':'individual','name':self.ADDRESS,'emails':[self.ADDRESS],'quota':100})
         fresh.create_individual=Mock();fresh.add_password=Mock()
         with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True):
             result=engine.reconcile(engine.StalwartOperationProvider(fresh),op['id'])

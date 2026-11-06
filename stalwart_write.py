@@ -19,6 +19,9 @@ from email_manager import StalwartAdapter, EmailProviderError, DOMAIN, EMAIL
 OPERATIONAL_WRITES_ENABLED = False
 TEST_WRITE_AUTHORIZED = False
 TEST_WRITE_SCOPE = {}
+# The 0.15.5 endpoint resolves a name at mutation time and does not expose a
+# verified conditional ID precondition. Keep real credential PATCHes closed.
+C4_ATOMIC_ID_PRECONDITION_VERIFIED = False
 
 
 class WriteUncertain(EmailProviderError):
@@ -59,10 +62,12 @@ class StalwartWriteAdapter(StalwartAdapter):
         self._simulated_write_transport=write_transport
         self._approved_created_principals={}
         self._credential_operation_id=None
+        self._credential_principal_name=None
 
     def bind_credential_operation(self,operation_id):
         """Revalidate a journal-backed recovery; no browser-provided identity is trusted."""
         self._credential_operation_id=None
+        self._credential_principal_name=None
         from flask import has_request_context, session
         import clients
         import mail_lab_engine as engine
@@ -72,7 +77,7 @@ class StalwartWriteAdapter(StalwartAdapter):
             raise EmailProviderError('Operação inválida')
         with clients.connect() as db:
             op=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(operation_id,)).fetchone()
-            if not op or op['action']!='create_account' or op['state'] not in ('pending','uncertain') or op['resource_state']!='confirmed' or op['credential_state']!='pending' or not op['remote_id']:
+            if not op or op['action']!='create_account' or op['state'] not in ('pending','uncertain') or op['resource_state']!='confirmed' or op['credential_state']!='pending' or not op['remote_id'] or not op['remote_name']:
                 raise EmailProviderError('Operação não elegível')
             if not db.execute("SELECT 1 FROM lab_mail_credential_attempts WHERE operation_id=? AND client_id=? AND state='pending'",(operation_id,op['client_id'])).fetchone():
                 raise EmailProviderError('Tentativa explícita necessária')
@@ -80,12 +85,14 @@ class StalwartWriteAdapter(StalwartAdapter):
                 raise EmailProviderError('Autorização revogada')
             try: ident=int(op['remote_id'])
             except (TypeError,ValueError): raise EmailProviderError('Identidade remota inválida') from None
-            address=op['address'];domain=op['domain'];quota=op['quota']
+            address=op['address'];domain=op['domain'];quota=op['quota'];principal_name=op['remote_name']
+            if not isinstance(principal_name,str) or not principal_name or principal_name!=address:
+                raise EmailProviderError('Nome canónico não confirmado')
             self._require_test_scope('set_credential',address,quota,ident)
             if domain!=TEST_WRITE_SCOPE.get('domain') or address.rsplit('@',1)[-1]!=domain:
                 raise EmailProviderError('Domínio fora da allowlist')
         observed=self.read_individual_identity(address)
-        if not isinstance(observed,dict) or observed.get('id')!=ident or observed.get('type')!='individual' or address not in observed.get('emails',[]) or observed.get('quota')!=quota:
+        if not isinstance(observed,dict) or observed.get('id')!=ident or observed.get('type')!='individual' or observed.get('name')!=principal_name or address not in observed.get('emails',[]) or observed.get('quota')!=quota:
             raise EmailProviderError('Identidade remota não confirmada')
         if not session.get('admin_sub'):
             raise EmailProviderError('Autorização administrativa necessária')
@@ -94,9 +101,10 @@ class StalwartWriteAdapter(StalwartAdapter):
             raise EmailProviderError('Domínio fora da allowlist')
         with clients.connect() as db:
             fresh=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(operation_id,)).fetchone()
-            if not fresh or fresh['action']!='create_account' or fresh['state'] not in ('pending','uncertain') or fresh['resource_state']!='confirmed' or fresh['credential_state']!='pending' or (fresh['client_id'],fresh['domain'],fresh['address'],fresh['quota'],fresh['remote_id'])!=(op['client_id'],domain,address,quota,op['remote_id']) or not engine.authorised(db,fresh['client_id'],domain) or not db.execute("SELECT 1 FROM lab_mail_credential_attempts WHERE operation_id=? AND client_id=? AND state='pending'",(operation_id,fresh['client_id'])).fetchone():
+            if not fresh or fresh['action']!='create_account' or fresh['state'] not in ('pending','uncertain') or fresh['resource_state']!='confirmed' or fresh['credential_state']!='pending' or (fresh['client_id'],fresh['domain'],fresh['address'],fresh['quota'],fresh['remote_id'],fresh['remote_name'])!=(op['client_id'],domain,address,quota,op['remote_id'],principal_name) or not engine.authorised(db,fresh['client_id'],domain) or not db.execute("SELECT 1 FROM lab_mail_credential_attempts WHERE operation_id=? AND client_id=? AND state='pending'",(operation_id,fresh['client_id'])).fetchone():
                 raise EmailProviderError('Autorização ou operação alterada')
         self._credential_operation_id=operation_id
+        self._credential_principal_name=principal_name
         return ident
 
     @staticmethod
@@ -167,7 +175,7 @@ class StalwartWriteAdapter(StalwartAdapter):
             address=TEST_WRITE_SCOPE.get('address','')
             ident=self.bind_credential_operation(self._credential_operation_id)
             self._require_test_scope('set_credential',address,ident=ident)
-            if path != '/api/principal/'+str(ident) or not isinstance(payload,list) or len(payload)!=1 or not isinstance(payload[0],dict) or (payload[0].get('action'),payload[0].get('field'))!=('addItem','secrets'):
+            if path != '/api/principal/'+quote(self._credential_principal_name,safe='') or not isinstance(payload,list) or len(payload)!=1 or not isinstance(payload[0],dict) or (payload[0].get('action'),payload[0].get('field'))!=('addItem','secrets'):
                 raise EmailProviderError('Operação fora da allowlist')
         else:
             raise EmailProviderError('Operação fora da allowlist')
@@ -180,6 +188,8 @@ class StalwartWriteAdapter(StalwartAdapter):
         if not OPERATIONAL_WRITES_ENABLED or not TEST_WRITE_AUTHORIZED:
             raise EmailProviderError('Operações reais de escrita desativadas')
         self._authorize_real_write(method,path,payload)
+        if method=='PATCH' and not C4_ATOMIC_ID_PRECONDITION_VERIFIED:
+            raise EmailProviderError('PATCH bloqueado: identidade remota sem condição atómica verificada')
         try:
             response=self.session.request(method,self.base_url+path,json=payload,headers={
                 'Authorization':'Bearer '+self.api_key,'Accept':'application/json',
@@ -311,7 +321,9 @@ class StalwartWriteAdapter(StalwartAdapter):
         try: matches=[x for x in self.list_principals('individual') if x.get('id')==ident and address in x.get('emails',[])]
         except EmailProviderError: raise WriteUncertain('Resultado da operação desconhecido') from None
         if len(matches)!=1: raise EmailProviderError('Identidade do recurso não confirmada')
-        self._write('PATCH','/api/principal/'+str(ident),[{'action':'addItem','field':'secrets','value':password_hash}])
+        name=self._credential_principal_name if self._simulated_write_transport is None else address
+        if not name: raise EmailProviderError('Nome canónico não confirmado')
+        self._write('PATCH','/api/principal/'+quote(name,safe=''),[{'action':'addItem','field':'secrets','value':password_hash}])
         return {'id':ident,'state':'accepted_unverified'}
 
     def add_password(self,address,ident,password):

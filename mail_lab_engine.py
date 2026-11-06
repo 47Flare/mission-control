@@ -121,6 +121,7 @@ class StalwartOperationProvider:
             return {'state':'accepted'}
         finally:
             self.adapter._credential_operation_id=None
+            self.adapter._credential_principal_name=None
 
     def verify_mail_auth(self,address,password):
         return self.adapter.verify_mail_auth(address,password)
@@ -159,7 +160,7 @@ def initialise_operations():
             id TEXT PRIMARY KEY, client_id TEXT NOT NULL REFERENCES clients(id), idem_key TEXT NOT NULL,
             address TEXT NOT NULL COLLATE NOCASE, domain TEXT NOT NULL, quota INTEGER NOT NULL CHECK(quota>=0),
             state TEXT NOT NULL CHECK(state IN ('pending','confirmed','failed','uncertain')),
-            created_at TEXT NOT NULL, action TEXT NOT NULL DEFAULT 'create_account', desired TEXT NOT NULL DEFAULT '', remote_id TEXT,
+            created_at TEXT NOT NULL, action TEXT NOT NULL DEFAULT 'create_account', desired TEXT NOT NULL DEFAULT '', remote_id TEXT, remote_name TEXT,
             resource_state TEXT NOT NULL DEFAULT 'unknown', credential_state TEXT NOT NULL DEFAULT 'not_started',
             imap_state TEXT NOT NULL DEFAULT 'not_tested', smtp_state TEXT NOT NULL DEFAULT 'not_tested',
             UNIQUE(client_id,idem_key));
@@ -178,6 +179,7 @@ def initialise_operations():
         if 'action' not in cols: db.execute("ALTER TABLE lab_mail_operations ADD COLUMN action TEXT NOT NULL DEFAULT 'create_account'")
         if 'desired' not in cols: db.execute("ALTER TABLE lab_mail_operations ADD COLUMN desired TEXT NOT NULL DEFAULT ''")
         if 'remote_id' not in cols: db.execute('ALTER TABLE lab_mail_operations ADD COLUMN remote_id TEXT')
+        if 'remote_name' not in cols: db.execute('ALTER TABLE lab_mail_operations ADD COLUMN remote_name TEXT')
         for column,default in (('resource_state','unknown'),('credential_state','not_started'),('imap_state','not_tested'),('smtp_state','not_tested')):
             if column not in cols: db.execute(f"ALTER TABLE lab_mail_operations ADD COLUMN {column} TEXT NOT NULL DEFAULT '{default}'")
         db.execute('DROP INDEX IF EXISTS lab_mail_active_address')
@@ -305,11 +307,13 @@ def create_account(provider, client_id, address, domain, quota, idem_key, passwo
     return _finish_credentialed_create(provider,ident,password)
 
 
-def _principal_matches(provider, op):
+def _principal_matches(provider, op, initial=False):
     try: observed=provider.read(op['address'])
     except Exception: return None
     if type(provider) is StalwartOperationProvider:
         if not op['remote_id'] or not isinstance(observed,dict): return None
+        expected_name=op['remote_name'] or (op['address'] if initial else None)
+        if not expected_name or observed.get('name')!=expected_name: return None
         return observed if (observed.get('id')==int(op['remote_id']) and observed.get('type')=='individual'
                            and op['address'].rsplit('@',1)[-1]==op['domain'] and op['address'] in observed.get('emails',[])
                            and observed.get('quota')==op['quota']) else None
@@ -325,7 +329,10 @@ def _mark_resource_confirmed(ident, observed):
             db.execute("UPDATE lab_mail_operations SET state='uncertain' WHERE id=? AND state IN ('pending','uncertain')",(ident,))
             return dict(db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone())
         remote_id=str(observed['id']) if isinstance(observed,dict) and type(observed.get('id')) is int else op['remote_id']
-        db.execute("UPDATE lab_mail_operations SET resource_state='confirmed',remote_id=COALESCE(remote_id,?) WHERE id=?",(remote_id,ident))
+        remote_name=observed.get('name') if isinstance(observed,dict) else None
+        if op['remote_name'] and remote_name and op['remote_name']!=remote_name:
+            raise LabError('identity_mismatch')
+        db.execute("UPDATE lab_mail_operations SET resource_state='confirmed',remote_id=COALESCE(remote_id,?),remote_name=COALESCE(remote_name,?) WHERE id=?",(remote_id,remote_name,ident))
         db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,'principal_confirmed',now()))
         return dict(db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone())
 
@@ -429,7 +436,7 @@ def _finish_credentialed_create(provider, ident, password):
     with clients.connect() as db:
         op=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
     if not op: raise LabError('not_found')
-    observed=_principal_matches(provider,op)
+    observed=_principal_matches(provider,op,initial=True)
     if observed is None:
         finish(ident,'uncertain')
         return dict(_operation(ident))

@@ -41,6 +41,13 @@ class WriteTransportTests(unittest.TestCase):
             with self.assertRaises(sw.EmailProviderError): live._write('POST','/api/principal',payload)
         self.session.request.assert_not_called()
 
+    def test_real_patch_remains_blocked_without_atomic_identity_condition(self):
+        live=sw.StalwartWriteAdapter('https://192.168.1.200','fixture-token','fixture-id',session=self.session)
+        with patch.object(sw,'OPERATIONAL_WRITES_ENABLED',True),patch.object(sw,'TEST_WRITE_AUTHORIZED',True),patch.object(live,'_authorize_real_write'):
+            with self.assertRaisesRegex(sw.EmailProviderError,'atómica'):
+                live._send_real('PATCH','/api/principal/one%40example.test',[{'action':'addItem','field':'secrets','value':'fixture'}])
+        self.session.request.assert_not_called()
+
     def test_test_mode_cannot_use_real_http_or_auth_transport_even_if_flag_is_flipped(self):
         app=Flask(__name__);app.testing=True
         live=sw.StalwartWriteAdapter('https://192.168.1.200','fixture-token','fixture-id',session=requests.Session())
@@ -118,4 +125,4 @@ class WriteTransportTests(unittest.TestCase):
             result=self.adapter.add_password_hash('one@example.test',42,credential)
         self.assertEqual(result,{'id':42,'state':'accepted_unverified'})
         self.assertNotIn(credential,str(result))
-        self.assertEqual(self.transport.calls[-1][:2],('PATCH','https://192.168.1.200/api/principal/42'))
+        self.assertEqual(self.transport.calls[-1][:2],('PATCH','https://192.168.1.200/api/principal/one%40example.test'))
