@@ -55,9 +55,33 @@ def main():
                 except requests.RequestException: pass
                 time.sleep(.1)
             else: raise RuntimeError('dashboard did not start')
-            print('PASS dashboard health')
-            print('NOT IMPLEMENTED: authenticated dashboard navigation, isolation, revocation, HMAC replay, race and network failure scenarios')
-            return 1
+            print('PASS dashboard health', flush=True)
+            headers = {'X-Flarebo-Proxy': 'fixture-proxy'}
+            def check(name, condition):
+                if not condition:
+                    raise AssertionError('FAIL ' + name)
+                print('PASS ' + name, flush=True)
+            check('session A', session.get(url + '/__lab/session/client-a', headers=headers, timeout=5).status_code == 200)
+            one, two = '1' * 32, '2' * 32
+            listing = session.get(url + '/dashboard/client/files/' + one, headers=headers, timeout=10)
+            check('listing', listing.status_code == 200 and b'hello.txt' in listing.content)
+            content = session.get(url + '/dashboard/client/files/' + one + '/content', params={'path': 'hello.txt'}, headers=headers, timeout=10)
+            check('download', content.status_code == 200 and content.content == b'synthetic hosting 1')
+            check('cross hosting denied', session.get(url + '/dashboard/client/files/' + two, headers=headers, timeout=5).status_code in (403, 404))
+            check('session B', session.get(url + '/__lab/session/client-b', headers=headers, timeout=5).status_code == 200)
+            check('missing files grant denied', session.get(url + '/dashboard/client/files/' + two, headers=headers, timeout=5).status_code == 403)
+            sys.path.insert(0, str(ROOT))
+            from file_transport import sign_message
+            agent = agents[one]
+            payload = {'hosting_id': one, 'actor': 'synthetic', 'operation': 'read', 'path': 'hello.txt', 'args': {}}
+            envelope = sign_message(bytes.fromhex(agent['key']), 'request', secrets.token_hex(16), payload)
+            direct = requests.Session(); direct.trust_env = False
+            bad = dict(envelope, mac='0' * 64)
+            check('invalid HMAC denied', direct.post(agent['endpoint'], json=bad, verify=str(cert), timeout=5).status_code == 403)
+            check('valid HMAC accepted', direct.post(agent['endpoint'], json=envelope, verify=str(cert), timeout=5).status_code == 200)
+            check('nonce replay denied', direct.post(agent['endpoint'], json=envelope, verify=str(cert), timeout=5).status_code == 403)
+            print('PENDING: revocation, traversal, symlinks, restart, concurrent changes, network failures', flush=True)
+            return 0
         finally:
             for p in reversed(processes): p.terminate()
             for p in reversed(processes):

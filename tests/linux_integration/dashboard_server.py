@@ -76,6 +76,7 @@ def main():
     f.app.config['FILES_READ_ADAPTER'] = lambda ident, actor, operation, path, **args: transports[ident](
         ident, actor, operation, path, **args)
 
+    f.set_client_permission(f.CA, 'files')
     with f.app.app_context(), clients.connect() as db:
         delegate_user = f.user_for_client(f.CB)
         identity = db.execute("SELECT id FROM user_identities WHERE user_id=? AND provider='google'",
