@@ -51,9 +51,52 @@ def main():
     runtime = build_file_agent(hosting_id, os.environ['FM_ROOT'], os.environ['FM_AUDIT'],
                                key, manifest, os.environ['FM_NONCE_DB'])
     app = runtime.application
+    if os.environ.get('FM_READ_BARRIER_DIR'):
+        # Test-only gate: pause after the real engine has read the first chunk.
+        gate = Path(os.environ['FM_READ_BARRIER_DIR'])
+        original_read = os.read
+        def controlled_read(fd, size):
+            data = original_read(fd, size)
+            try:
+                name = os.readlink('/proc/self/fd/%d' % fd)
+            except OSError:
+                return data
+            for filename in ('racechange.txt', 'racerename.txt'):
+                if name.endswith('/' + filename) and data and not (gate / (filename + '.ready')).exists():
+                    (gate / (filename + '.ready')).write_text('first chunk read')
+                    deadline = time.monotonic() + 15
+                    while not (gate / (filename + '.release')).exists() and time.monotonic() < deadline:
+                        time.sleep(.01)
+                    if not (gate / (filename + '.release')).exists():
+                        raise OSError('test barrier timed out')
+            return data
+        os.read = controlled_read
     if os.environ.get('FM_BARRIER_PATH'):
         app = ResponseBarrier(app, os.environ['FM_BARRIER_PATH'],
                               os.environ['FM_BARRIER_READY'], os.environ['FM_BARRIER_RELEASE'])
+    if os.environ.get('FM_FAULT_INJECTION') == '1':
+        original_app = app
+        def fault_app(environ, start_response):
+            import io
+            length = int(environ.get('CONTENT_LENGTH') or '0')
+            raw = environ['wsgi.input'].read(length)
+            environ['wsgi.input'] = io.BytesIO(raw)
+            try: path = json.loads(raw)['payload']['path']
+            except (ValueError, KeyError, TypeError): path = ''
+            if path == 'fault-timeout.txt':
+                time.sleep(7)
+            if path == 'fault-short.txt':
+                start_response('200 OK', [('Content-Type','application/json'), ('Content-Length','100')])
+                return [b'{']
+            if path == 'fault-signature.txt':
+                # Obtain an actual signed response then damage its authentication tag.
+                raw_response = b''.join(original_app(environ, lambda status, headers: None))
+                reply = json.loads(raw_response); reply['mac'] = '0' * 64
+                body = json.dumps(reply).encode()
+                start_response('200 OK', [('Content-Type','application/json'), ('Content-Length',str(len(body)))])
+                return [body]
+            return original_app(environ, start_response)
+        app = fault_app
     server = make_server('127.0.0.1', int(os.environ['FM_PORT']), app,
                          server_class=ThreadedServer, handler_class=QuietHandler)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

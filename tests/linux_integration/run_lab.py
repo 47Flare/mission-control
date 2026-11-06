@@ -58,17 +58,20 @@ def main():
                 (site / 'barrier.txt').write_bytes(content)
                 os.chown(site / 'barrier.txt', ident_user.pw_uid, ident_user.pw_gid)
                 os.chown(site / 'hello.txt', ident_user.pw_uid, ident_user.pw_gid)
+                for race in ('racechange.txt', 'racerename.txt'):
+                    (site / race).write_bytes(b'A' * 131072)
+                    os.chown(site / race, ident_user.pw_uid, ident_user.pw_gid)
                 manifest = state / 'manifest.json'
                 (site / 'external-link').symlink_to(outside / 'external.txt')
                 (site / 'dir-link').symlink_to(outside, target_is_directory=True)
                 (site / 'other-link').symlink_to(base / ('site%d' % (3-n)), target_is_directory=True)
                 digest = hashlib.sha256(b'external synthetic marker').hexdigest()
-                manifest.write_text(json.dumps({'hello.txt': hashlib.sha256(content).hexdigest(), 'barrier.txt': hashlib.sha256(content).hexdigest(), 'external-link': digest, 'dir-link/external.txt': digest, 'other-link/hello.txt': digest}))
+                manifest.write_text(json.dumps({'racechange.txt': hashlib.sha256(b'A' * 131072).hexdigest(), 'racerename.txt': hashlib.sha256(b'A' * 131072).hexdigest(), 'hello.txt': hashlib.sha256(content).hexdigest(), 'barrier.txt': hashlib.sha256(content).hexdigest(), 'external-link': digest, 'dir-link/external.txt': digest, 'other-link/hello.txt': digest}))
                 os.chown(manifest, ident_user.pw_uid, ident_user.pw_gid)
                 secret, agent_port = secrets.token_hex(32), port()
                 agent_env = dict(env, FM_HOSTING_ID=ident, FM_KEY_HEX=secret, FM_ROOT=str(site), FM_AUDIT=str(state / 'audit'), FM_MANIFEST=str(manifest), FM_NONCE_DB=str(state / 'nonce.sqlite'), FM_TLS_CERT=str(cert), FM_TLS_KEY=str(keyfile), FM_PORT=str(agent_port))
                 if n == 1:
-                    agent_env.update(FM_BARRIER_PATH='barrier.txt', FM_BARRIER_READY=str(state / 'ready'), FM_BARRIER_RELEASE=str(state / 'release'))
+                    agent_env.update(FM_FAULT_INJECTION='1', FM_READ_BARRIER_DIR=str(state), FM_BARRIER_PATH='barrier.txt', FM_BARRIER_READY=str(state / 'ready'), FM_BARRIER_RELEASE=str(state / 'release'))
                 agent_envs.append(agent_env)
                 proc = subprocess.Popen([sys.executable, str(HERE / 'agent_server.py')], env=agent_env, user=ident_user.pw_uid, group=ident_user.pw_gid, extra_groups=[], close_fds=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 processes.append(proc); agent_processes.append(proc)
@@ -122,6 +125,47 @@ def main():
             content = session.get(url + '/dashboard/client/files/' + one + '/content', params={'path': 'hello.txt'}, headers=headers, timeout=10)
             check('download', content.status_code == 200 and content.content == b'synthetic hosting 1')
             check('cross hosting denied', session.get(url + '/dashboard/client/files/' + two, headers=headers, timeout=5).status_code in (403, 404))
+            def concurrent_read(path, change):
+                result = []
+                thread = threading.Thread(target=lambda: result.append(requests.get(url + '/dashboard/client/files/' + one + '/content', params={'path':path}, headers=dict(headers, Cookie='; '.join(k+'='+v for k,v in session.cookies.items())), timeout=15)))
+                thread.start()
+                ready = base / 'state1' / (path + '.ready')
+                deadline = time.monotonic() + 8
+                while not ready.exists() and time.monotonic() < deadline: time.sleep(.01)
+                check(path + ' real read paused after first chunk', ready.exists())
+                change(base / 'site1' / path)
+                (base / 'state1' / (path + '.release')).touch()
+                thread.join(15)
+                check(path + ' request finished', not thread.is_alive() and len(result) == 1)
+                return result[0]
+            def modify(path):
+                with path.open('r+b') as out:
+                    out.seek(65536); out.write(b'B' * 65536); out.flush(); os.fsync(out.fileno())
+            modified = concurrent_read('racechange.txt', modify)
+            check('in-place mutation never returns mixed bytes', modified.status_code != 200 and b'B' * 100 not in modified.content)
+            def replace(path):
+                replacement = path.with_name('replacement.txt'); replacement.write_bytes(b'B' * 131072); os.replace(replacement, path)
+            replaced = concurrent_read('racerename.txt', replace)
+            check('rename keeps opened descriptor', replaced.status_code == 200 and replaced.content == b'A' * 131072)
+            parallel_path = base / 'site1' / 'racechange.txt'
+            parallel_path.write_bytes(b'A' * 131072)
+            for suffix in ('.ready', '.release'):
+                flag = base / 'state1' / ('racechange.txt' + suffix)
+                if flag.exists(): flag.unlink()
+            results_parallel = []
+            cookie_header = '; '.join(k+'='+v for k,v in session.cookies.items())
+            def parallel_read():
+                results_parallel.append(requests.get(url + '/dashboard/client/files/' + one + '/content', params={'path':'racechange.txt'}, headers=dict(headers, Cookie=cookie_header), timeout=15))
+            readers = [threading.Thread(target=parallel_read) for _ in range(3)]
+            for reader in readers: reader.start()
+            deadline = time.monotonic() + 8
+            while not (base / 'state1' / 'racechange.txt.ready').exists() and time.monotonic() < deadline: time.sleep(.01)
+            check('parallel read paused inside agent', (base / 'state1' / 'racechange.txt.ready').exists())
+            writer = subprocess.run([sys.executable, '-c', 'import os,sys; f=open(sys.argv[1],"r+b"); f.seek(65536); f.write(b"B"*65536); f.flush(); os.fsync(f.fileno()); f.close()', str(parallel_path)], timeout=5)
+            check('independent writer completed', writer.returncode == 0)
+            (base / 'state1' / 'racechange.txt.release').touch()
+            for reader in readers: reader.join(15)
+            check('parallel reads return approved bytes or controlled denial', all(not reader.is_alive() for reader in readers) and len(results_parallel) == 3 and all((r.status_code == 200 and r.content == b'A' * 131072) or (r.status_code == 503 and b'B' * 100 not in r.content) for r in results_parallel))
             check('revoke A', session.post(url + '/__lab/files/a/revoke', headers=headers, timeout=5).status_code == 200)
             check('revoked A denied', session.get(url + '/dashboard/client/files/' + one, headers=headers, timeout=5).status_code == 403)
             check('restore A', session.post(url + '/__lab/files/a/grant', headers=headers, timeout=5).status_code == 200)
@@ -181,6 +225,10 @@ def main():
             with sqlite3.connect(dbpath) as db:
                 check('nonce persisted in database', db.execute('SELECT count(*) FROM consumed_nonces WHERE identity=? AND nonce_sha256=?', (one, hashlib.sha256(envelope['nonce'].encode()).hexdigest())).fetchone()[0] == 1)
             agent_processes[0].terminate(); agent_processes[0].wait(timeout=5)
+            check('restore session A for communication test', session.get(url + '/__lab/session/client-a', headers=headers, timeout=5).status_code == 200)
+            start = time.monotonic()
+            unavailable_page = session.get(url + '/dashboard/client/files/' + one + '/content', params={'path': 'hello.txt'}, headers=headers, timeout=10)
+            check('stopped agent returns controlled error', unavailable_page.status_code == 503 and b'synthetic hosting 1' not in unavailable_page.content and b'Traceback' not in unavailable_page.content and time.monotonic() - start < 10)
             proc = subprocess.Popen([sys.executable, str(HERE / 'agent_server.py')], env=agent_envs[0], user=identities[0].pw_uid, group=identities[0].pw_gid, extra_groups=[], close_fds=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             processes.append(proc)
             for attempt in range(50):
@@ -190,6 +238,31 @@ def main():
             else: raise AssertionError('agent restart timed out')
             check('replay denied after restart', replay.status_code == 403)
             check('fresh request after restart', request_agent(one, 'hello.txt')['ok'] is True)
+            recovered = session.get(url + '/dashboard/client/files/' + one + '/content', params={'path':'hello.txt'}, headers=headers, timeout=10)
+            check('dashboard recovers after agent restart', recovered.status_code == 200 and recovered.content == b'synthetic hosting 1')
+            for name in ('fault-short.txt', 'fault-signature.txt', 'fault-timeout.txt'):
+                started = time.monotonic()
+                response = session.get(url + '/dashboard/client/files/' + one + '/content', params={'path':name}, headers=headers, timeout=10)
+                check(name + ' controlled failure', response.status_code == 503 and b'Traceback' not in response.content and b'synthetic hosting' not in response.content and time.monotonic() - started < 9)
+            # The response barrier pauses after the agent has read and signed the content.
+            for flag in ('ready','release'):
+                flagpath = base / 'state1' / flag
+                if flagpath.exists(): flagpath.unlink()
+            held_result = []
+            held = threading.Thread(target=lambda: held_result.append(session.get(url + '/dashboard/client/files/' + one + '/content', params={'path':'barrier.txt'}, headers=headers, timeout=10)))
+            held.start(); deadline = time.monotonic() + 5
+            while not (base / 'state1' / 'ready').exists() and time.monotonic() < deadline: time.sleep(.01)
+            check('termination test reached real agent barrier', (base / 'state1' / 'ready').exists())
+            proc.terminate(); proc.wait(timeout=5); held.join(10)
+            check('terminated during read returns controlled failure', not held.is_alive() and len(held_result) == 1 and held_result[0].status_code == 503 and b'synthetic hosting' not in held_result[0].content)
+            proc = subprocess.Popen([sys.executable, str(HERE / 'agent_server.py')], env=agent_envs[0], user=identities[0].pw_uid, group=identities[0].pw_gid, extra_groups=[], close_fds=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            processes.append(proc)
+            for attempt in range(50):
+                try:
+                    if request_agent(one, 'hello.txt')['ok'] is True: break
+                except requests.ConnectionError: time.sleep(.1)
+            else: raise AssertionError('agent recovery timeout')
+            check('dashboard operational after interrupted read', session.get(url + '/dashboard/client/files/' + one + '/content', params={'path':'hello.txt'}, headers=headers, timeout=10).content == b'synthetic hosting 1')
             dbpath.rename(dbpath.with_name('nonce.hidden'))
             unavailable = sign_message(bytes.fromhex(agent['key']), 'request', secrets.token_hex(16), payload)
             check('unavailable nonce store fails closed', direct.post(agent['endpoint'], json=unavailable, verify=agent['ca_bundle'], timeout=5).status_code == 503)
@@ -208,7 +281,7 @@ def main():
             corrupt = subprocess.Popen([sys.executable, str(HERE / 'agent_server.py')], env=agent_envs[0], user=identities[0].pw_uid, group=identities[0].pw_gid, extra_groups=[], close_fds=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             processes.append(corrupt)
             check('corrupt nonce store prevents agent startup', corrupt.wait(timeout=5) != 0)
-            print('PENDING: concurrent changes and network failures', flush=True)
+            print('All selected concurrency and communication scenarios completed', flush=True)
             return 0
         finally:
             for p in reversed(processes):
