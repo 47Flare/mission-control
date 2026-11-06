@@ -4,6 +4,7 @@ import clients
 import hosting
 import activity
 import databases
+import lab_database_routes
 import email_manager
 import servers
 import php_manager
@@ -31,6 +32,7 @@ app.register_blueprint(clients.bp)
 app.register_blueprint(hosting.bp)
 app.register_blueprint(activity.bp)
 app.register_blueprint(databases.bp)
+app.register_blueprint(lab_database_routes.bp)
 app.register_blueprint(email_manager.bp)
 app.register_blueprint(servers.bp)
 app.register_blueprint(php_manager.bp)
