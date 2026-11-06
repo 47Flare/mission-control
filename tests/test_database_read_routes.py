@@ -1,0 +1,82 @@
+import os
+import unittest
+from unittest.mock import patch
+
+import test_panel as f
+from tests.test_database_authorizer import DatabaseAuthorizerTests
+from database_authorization import MissionControlDatabaseAuthorizer
+from database_provider import SqlProviderService
+from sql_read_adapter import AccessDenied, ColumnInfo, FakeColumn, FakeTable, TableInfo
+
+
+class FakeConfig:
+    def __init__(self, access): self.access=access
+    def factory(self, server_id):
+        class Endpoint: pass
+        endpoint=Endpoint(); endpoint.server_id=server_id
+        return endpoint, lambda _name: object(), b'x'*32
+
+
+class FakeAdapter:
+    def __init__(self, access, _factory, **_kw): self.access=access
+    def list_tables(self, access):
+        if access != self.access: raise AccessDenied('scope')
+        return (TableInfo('synthetic','table',1,0,0,'InnoDB'),)
+    def close(self): pass
+
+
+class DatabaseReadRouteTests(unittest.TestCase):
+    def setUp(self):
+        self.fixture=DatabaseAuthorizerTests(); self.fixture.setUp()
+        self.database_id=self.fixture.ids['authorized_a']
+        self.principal=self.fixture.principal(self.fixture.owner_client,f.CA)
+        with self.fixture.owner_client.session_transaction() as sess: self.session=dict(sess)
+        with patch.dict(os.environ, {'FLAREBO_LAB':'0'}):
+            with f.app.test_request_context('/'):
+                from flask import session
+                session.update(self.session)
+                access=MissionControlDatabaseAuthorizer().resolve(self.principal,self.database_id)
+        self.service=SqlProviderService(FakeConfig(access),cursor_store={},adapter_type=FakeAdapter)
+        f.app.config['SQL_READ_PROVIDER']='mariadb'
+        f.app.config['SQL_READ_CONFIG_FILE']='fixture-only'
+        f.app.config['SQL_READ_SERVICE']=self.service
+
+    def tearDown(self):
+        for key in ('SQL_READ_PROVIDER','SQL_READ_CONFIG_FILE','SQL_READ_SERVICE'):
+            f.app.config.pop(key,None)
+
+    def get(self, database_id):
+        return self.fixture.owner_client.get('/dashboard/databases/'+database_id+'/tables',headers=f.H)
+
+    def test_authenticated_owner_gets_tables(self):
+        with patch.dict(os.environ, {'FLAREBO_LAB':'0'}):
+            response=self.get(self.database_id)
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(response.json['tables'][0]['name'],'synthetic')
+
+    def test_cross_client_database_is_denied(self):
+        with patch.dict(os.environ, {'FLAREBO_LAB':'0'}):
+            response=self.get(self.fixture.ids['authorized_b'])
+        self.assertEqual(response.status_code,403)
+
+    def test_revocation_after_query_discards_result(self):
+        real=MissionControlDatabaseAuthorizer.revalidate
+        calls={'n':0}
+        def revoke_on_final(auth, access):
+            calls['n']+=1
+            if calls['n']==2:
+                with f.app.app_context(), f.clients.connect() as db:
+                    db.execute("UPDATE user_client_module_permissions SET can_view=0,can_manage=0 WHERE user_id=? AND client_id=? AND module='databases'",(self.principal.user_id,f.CA))
+            return real(auth,access)
+        with patch.dict(os.environ, {'FLAREBO_LAB':'0'}), patch.object(MissionControlDatabaseAuthorizer,'revalidate',new=revoke_on_final):
+            response=self.get(self.database_id)
+        self.assertEqual(response.status_code,403)
+        self.assertNotIn(b'synthetic',response.data)
+
+    def test_provider_is_disabled_by_default(self):
+        f.app.config.pop('SQL_READ_PROVIDER',None)
+        with patch.dict(os.environ, {'FLAREBO_LAB':'0'}): response=self.get(self.database_id)
+        self.assertEqual(response.status_code,404)
+
+
+if __name__ == '__main__': unittest.main()

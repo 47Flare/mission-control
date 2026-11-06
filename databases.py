@@ -158,7 +158,9 @@ def read_tables(ident):
  try:
   config_path=current_app.config.get('SQL_READ_CONFIG_FILE')
   if not config_path: raise AdapterUnavailable('SQL provider unavailable')
-  service=SqlProviderService(ProtectedSqlConfig(config_path),cursor_store=current_app.config.setdefault('SQL_READ_CURSOR_STORE',{}))
+  service=current_app.config.get('SQL_READ_SERVICE')
+  if service is None:
+   service=SqlProviderService(ProtectedSqlConfig(config_path),cursor_store=current_app.config.setdefault('SQL_READ_CURSOR_STORE',{}))
   tables=service.list_tables(principal,ident)
   from dataclasses import asdict
   from flask import jsonify
