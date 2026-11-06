@@ -6,6 +6,8 @@ import re
 
 from file_paths import Denied, parts
 
+MAX_BYTES = 5 * 1024 * 1024
+
 
 class ReviewedReader:
     def __init__(self, engine, reviewed):
@@ -38,3 +40,46 @@ class ReviewedReader:
                 raise Denied('review expired')
             return result
         raise Denied('read only')
+
+
+class DynamicReader:
+    """Internal laboratory reader; intentionally not wired to the agent protocol."""
+    def __init__(self, engine, allowed_paths):
+        if not isinstance(allowed_paths, (set, frozenset)):
+            raise ValueError('dynamic reads require an explicit synthetic path allowlist')
+        self.engine = engine
+        self.allowed_paths = frozenset(allowed_paths)
+        for path in self.allowed_paths:
+            if not parts(path):
+                raise ValueError('invalid dynamic path')
+
+    @staticmethod
+    def _signature(info):
+        return (info.st_dev, info.st_ino, info.st_size,
+                info.st_mtime_ns, info.st_ctime_ns)
+
+    def read(self, path):
+        parts(path)
+        if path not in self.allowed_paths:
+            raise Denied('path not permitted by laboratory policy')
+        directory, fd, before = self.engine.file(path)
+        try:
+            if before.st_size > MAX_BYTES:
+                raise Denied('too large')
+            data = bytearray()
+            while len(data) <= MAX_BYTES:
+                chunk = __import__('os').read(fd, min(65536, MAX_BYTES + 1 - len(data)))
+                if not chunk:
+                    break
+                data.extend(chunk)
+            after = __import__('os').fstat(fd)
+            if len(data) > MAX_BYTES:
+                raise Denied('too large')
+            if self._signature(before) != self._signature(after) or len(data) != after.st_size:
+                raise Denied('file changed during read')
+            raw = bytes(data)
+            return {'data': base64.b64encode(raw).decode('ascii'),
+                    'sha256': hashlib.sha256(raw).hexdigest()}
+        finally:
+            __import__('os').close(fd)
+            __import__('os').close(directory)

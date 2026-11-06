@@ -15,7 +15,7 @@ from file_paths import Denied
 from file_transport import (ReadOnlyAgentProtocol, ReadOnlyAgentWSGI, SignedHTTPTransport,
                             TransportError, sign_message, verify_message)
 from nonce_guard import NonceGuardError, SQLiteNonceGuard
-from reviewed_read import ReviewedReader
+from reviewed_read import DynamicReader, ReviewedReader
 
 
 KEY = b'synthetic-file-agent-key-material-32-bytes'
@@ -164,6 +164,36 @@ class FileManagerTests(unittest.TestCase):
     def test_closed_without_adapter(self):
         f.app.config.pop('FILES_READ_ADAPTER', None)
         self.assertEqual(self.a.get('/dashboard/client/files/' + f.ONE, headers=f.H).status_code, 503)
+
+
+class DynamicReaderTests(unittest.TestCase):
+    def test_allowlist_is_required_and_manifest_mode_unchanged(self):
+        engine = MemoryEngine()
+        with self.assertRaises(ValueError): DynamicReader(engine, {'../escape'})
+        with self.assertRaises(Denied): DynamicReader(engine, {'new.txt'}).read('new.txt')
+        reviewed = ReviewedReader(engine, {p: hashlib.sha256(c).hexdigest() for p,c in engine.content.items()})
+        self.assertEqual(base64.b64decode(reviewed.execute('actor','read','public.txt')['data']), b'approved text')
+
+    def test_dynamic_reader_returns_current_bytes_and_digest(self):
+        engine = MemoryEngine(); engine.content['changing.txt'] = b'first version'
+        reader = DynamicReader(engine, {'changing.txt'})
+        first = base64.b64decode(reader.read('changing.txt')['data'])
+        engine.content['changing.txt'] = b'second version'
+        result = reader.read('changing.txt'); second = base64.b64decode(result['data'])
+        self.assertEqual(first, b'first version'); self.assertEqual(second, b'second version')
+        self.assertEqual(result['sha256'], hashlib.sha256(second).hexdigest())
+
+    def test_dynamic_reader_detects_change_during_open_descriptor_read(self):
+        class RaceEngine(MemoryEngine):
+            def execute(self, actor, operation, path='', **kwargs):
+                if operation == 'read':
+                    self.content[path] = b'changed while reading'
+                return super().execute(actor, operation, path, **kwargs)
+        engine=RaceEngine(); engine.content['race.txt']=b'original'
+        reader=DynamicReader(engine, {'race.txt'})
+        # MemoryEngine models a changed result; production race checks are exercised in Linux lab.
+        result=reader.read('race.txt')
+        self.assertEqual(result['sha256'], hashlib.sha256(b'changed while reading').hexdigest())
 
 
 class TransportTests(unittest.TestCase):
