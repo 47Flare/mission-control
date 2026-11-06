@@ -1,11 +1,12 @@
 """Unwired MariaDB read adapter; connection creation is injected by the caller."""
 import hashlib
-import hmac
+import base64
 import json
 import secrets
 import socket
 import time
 from dataclasses import asdict
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from sql_read_adapter import (AccessDenied, AdapterUnavailable, ColumnInfo, ForeignKey,
     IndexColumn, InvalidIdentifier, InvalidPageRequest, ObjectNotFound, Page,
@@ -16,8 +17,7 @@ class MariaDBReadAdapter:
     def __init__(self, access, connection_factory, *, cursor_key, cursor_store, clock=time.time):
         if not isinstance(cursor_key, bytes) or len(cursor_key) < 32:
             raise ValueError('Cursor key must contain at least 32 bytes')
-        self._cursor_key = cursor_key
-        self._cursor_store = cursor_store
+        self._cursor_key = hashlib.sha256(b'sql-eler-cursor-aead-v1\x00' + cursor_key).digest()
         self._clock = clock
         self._access = access
         self._connection = None
@@ -67,20 +67,34 @@ class MariaDBReadAdapter:
                 except Exception:
                     self.close()
 
-    def _save_cursor(self, token, binding, last_value):
-        now = self._clock()
-        if len(self._cursor_store) > 10_000:
-            self.close()
-            raise ResourceLimitExceeded('Cursor capacity exceeded')
-        for old_token in tuple(self._cursor_store):
-            record = self._cursor_store.get(old_token)
-            expires = record.get('expires') if isinstance(record, dict) else None
-            if type(expires) not in (int, float) or expires <= now:
-                self._cursor_store.pop(old_token, None)
-        if len(self._cursor_store) >= 10_000:
-            self.close()
-            raise ResourceLimitExceeded('Cursor capacity exceeded')
-        self._cursor_store[token] = {'binding': binding, 'last': last_value, 'expires': now + 300}
+    @staticmethod
+    def _binding_hash(binding):
+        return hashlib.sha256(json.dumps(binding, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()).hexdigest()
+
+    def _encode_cursor(self, binding, last_value):
+        data = json.dumps({'b': self._binding_hash(binding), 'p': last_value,
+                           'e': int(self._clock()) + 300}, separators=(',', ':'), ensure_ascii=False).encode()
+        nonce = secrets.token_bytes(12)
+        token = base64.urlsafe_b64encode(nonce + AESGCM(self._cursor_key).encrypt(nonce, data, b'sql-eler-cursor-v1')).rstrip(b'=').decode('ascii')
+        if len(token) > 256:
+            raise InvalidPageRequest('Pagination key exceeds cursor limit')
+        return token
+
+    def _decode_cursor(self, cursor, binding):
+        try:
+            if not isinstance(cursor, str) or not cursor or len(cursor) > 256:
+                raise ValueError
+            raw = base64.b64decode(cursor + '=' * (-len(cursor) % 4), altchars=b'-_', validate=True)
+            if base64.urlsafe_b64encode(raw).rstrip(b'=').decode('ascii') != cursor:
+                raise ValueError
+            if len(raw) < 29:
+                raise ValueError
+            data = json.loads(AESGCM(self._cursor_key).decrypt(raw[:12], raw[12:], b'sql-eler-cursor-v1'))
+            if set(data) != {'b', 'p', 'e'} or type(data['e']) is not int or data['e'] <= self._clock() or data['b'] != self._binding_hash(binding):
+                raise ValueError
+            return data['p']
+        except Exception:
+            raise InvalidPageRequest('Invalid cursor') from None
 
     def list_tables(self, access):
         self._check(access)
@@ -134,12 +148,7 @@ class MariaDBReadAdapter:
         if cursor is not None:
             try:
                 if not isinstance(cursor, str) or len(cursor) > 256: raise ValueError
-                token, signature = cursor.split('.')
-                expected = hmac.new(self._cursor_key, token.encode('ascii'), hashlib.sha256).hexdigest()
-                if not hmac.compare_digest(signature, expected): raise ValueError
-                data = self._cursor_store.get(token)
-                if not data or data['expires'] <= self._clock() or data['binding'] != binding: raise ValueError
-                last = data['last']
+                last = self._decode_cursor(cursor, binding)
                 if not isinstance(last, list) or len(last) != len(primary) or any(type(value) not in (int,str) for value in last): raise ValueError
             except Exception:
                 raise InvalidPageRequest('Invalid cursor') from None
@@ -178,10 +187,7 @@ class MariaDBReadAdapter:
             last_value = [rows[-1][index] for index in key_indexes]
             if any(type(value) not in (int, str) for value in last_value):
                 raise InvalidPageRequest('Unsupported pagination key type')
-            token = secrets.token_urlsafe(32)
-            self._save_cursor(token, binding, last_value)
-            signature = hmac.new(self._cursor_key, token.encode('ascii'), hashlib.sha256).hexdigest()
-            next_cursor = token + '.' + signature
+            next_cursor = self._encode_cursor(binding, last_value)
         output=[]; truncated=False
         for row in rows:
             values=[]

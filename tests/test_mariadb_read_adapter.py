@@ -103,6 +103,11 @@ class AdapterTests(unittest.TestCase):
 
     def test_cursor_key_is_required(self):
         with self.assertRaises(ValueError): MariaDBReadAdapter(self.access,Connection,cursor_key=b'short',cursor_store={})
+        with self.assertRaises(ValueError): MariaDBReadAdapter(self.access,Connection,cursor_key=None,cursor_store={})
+
+    def test_oversized_cursor_is_denied(self):
+        with self.assertRaises(InvalidPageRequest):
+            self.adapter.read_page(self.access, 'items', ('id',), cursor='a'*257)
 
     def test_composite_primary_key_uses_lexicographic_parameters(self):
         original=Cursor.fetchall
@@ -169,15 +174,17 @@ class AdapterTests(unittest.TestCase):
         self.assertNotIn('`payload` FROM',sql)
         self.assertEqual(page.rows,(('[CELL OMITTED: size or binary limit]',),))
 
-    def test_cursor_store_reaps_expired_entries_and_has_a_hard_cap(self):
-        self.store['expired']={'expires': self.now - 1}
-        self.adapter.read_page(self.access,'items',('id','title'),page_size=2)
-        self.assertNotIn('expired',self.store)
-        self.store.clear()
-        self.store.update({f'active-{i}': {'expires':self.now+300} for i in range(10_000)})
-        with self.assertRaises(ResourceLimitExceeded):
-            self.adapter.read_page(self.access,'items',('id','title'),page_size=2)
-        self.assertTrue(self.connection.closed)
+    def test_cursor_works_across_independent_instances_and_rejects_other_key(self):
+        page = self.adapter.read_page(self.access, 'items', ('id',), page_size=2)
+        other = MariaDBReadAdapter(self.access, lambda _: Connection(), cursor_key=self.key,
+                                   cursor_store={}, clock=lambda: self.now)
+        other.read_page(self.access, 'items', ('id',), cursor=page.next_cursor, page_size=2)
+        self.assertEqual(other._connection.calls[-1][1], (2, 3))
+        wrong = MariaDBReadAdapter(self.access, lambda _: Connection(), cursor_key=b'z'*32,
+                                   cursor_store={}, clock=lambda: self.now)
+        with self.assertRaises(InvalidPageRequest):
+            wrong.read_page(self.access, 'items', ('id',), cursor=page.next_cursor, page_size=2)
+        self.assertEqual(self.store, {})
 
     def test_cell_oversize_and_binary_are_omitted_at_query_boundary(self):
         original=Cursor.fetchall

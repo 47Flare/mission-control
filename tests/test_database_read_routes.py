@@ -117,7 +117,7 @@ class DatabaseReadRouteTests(unittest.TestCase):
     def test_rows_route_paginates_and_rejects_bad_cursor_or_parameters(self):
         with patch.dict(os.environ, {'FLAREBO_LAB':'0'}):
             ok=self.fixture.owner_client.get('/dashboard/databases/'+self.database_id+'/tables/synthetic/rows?column=id&page_size=10',headers=f.H)
-            bad=self.fixture.owner_client.get('/dashboard/databases/'+self.database_id+'/tables/synthetic/rows?column=id&cursor=bad',headers=f.H)
+            bad=self.fixture.owner_client.get('/dashboard/databases/'+self.database_id+'/tables/synthetic/rows?column=id&cursor=bad!',headers=f.H)
         self.assertEqual(ok.status_code,200)
         self.assertEqual(ok.json['rows'],[[1]])
         self.assertEqual(bad.status_code,400)
@@ -130,6 +130,15 @@ class DatabaseReadRouteTests(unittest.TestCase):
         self.assertEqual(denied.status_code,403)
         self.assertEqual(failed.status_code,503)
         self.assertNotIn(b'password sql private',failed.data)
+
+    def test_revocation_between_page_requests_denies_continuation(self):
+        with patch.dict(os.environ, {'FLAREBO_LAB':'0'}):
+            first = self.fixture.owner_client.get('/dashboard/databases/'+self.database_id+'/tables/synthetic/rows?column=id', headers=f.H)
+            self.assertEqual(first.status_code, 200)
+            f.set_client_permission(f.CA, 'databases', False)
+            second = self.fixture.owner_client.get('/dashboard/databases/'+self.database_id+'/tables/synthetic/rows?column=id&cursor=validtoken', headers=f.H)
+        self.assertEqual(second.status_code, 403)
+        self.assertNotIn(b'rows', second.data)
 
     def test_provider_audits_success_with_context_without_rows(self):
         events=[]

@@ -172,7 +172,7 @@ def read_tables(ident):
   if not config_path: raise AdapterUnavailable('SQL provider unavailable')
   service=current_app.config.get('SQL_READ_SERVICE')
   if service is None:
-   service=SqlProviderService(ProtectedSqlConfig(config_path),cursor_store=current_app.config.setdefault('SQL_READ_CURSOR_STORE',{}),audit_event=record_sql_audit)
+   service=SqlProviderService(ProtectedSqlConfig(config_path),cursor_store=None,audit_event=record_sql_audit)
   tables=service.list_tables(principal,ident)
   from dataclasses import asdict
   from flask import jsonify
@@ -198,7 +198,7 @@ def read_columns(ident, table):
   if service is None:
    config_path=current_app.config.get('SQL_READ_CONFIG_FILE')
    if not config_path: raise AdapterUnavailable('SQL provider unavailable')
-   service=SqlProviderService(ProtectedSqlConfig(config_path),cursor_store=current_app.config.setdefault('SQL_READ_CURSOR_STORE',{}),audit_event=record_sql_audit)
+   service=SqlProviderService(ProtectedSqlConfig(config_path),cursor_store=None,audit_event=record_sql_audit)
   from dataclasses import asdict
   from flask import jsonify
   structure=service.describe_table(principal,ident,table)
@@ -225,12 +225,12 @@ def read_rows(ident, table):
   page_raw=request.args.get('page_size','50')
   if not page_raw.isdecimal() or not 1<=int(page_raw)<=200: abort(400)
   cursor=request.args.get('cursor')
-  if cursor is not None and (len(cursor)>256 or not re.fullmatch(r'[A-Za-z0-9_-]+\.[0-9a-f]{64}',cursor)): abort(400)
+  if cursor is not None and (len(cursor)>256 or not re.fullmatch(r'[A-Za-z0-9_-]+',cursor)): abort(400)
   service=current_app.config.get('SQL_READ_SERVICE')
   if service is None:
    config_path=current_app.config.get('SQL_READ_CONFIG_FILE')
    if not config_path: raise AdapterUnavailable('SQL provider unavailable')
-   service=SqlProviderService(ProtectedSqlConfig(config_path),cursor_store=current_app.config.setdefault('SQL_READ_CURSOR_STORE',{}),audit_event=record_sql_audit)
+   service=SqlProviderService(ProtectedSqlConfig(config_path),cursor_store=None,audit_event=record_sql_audit)
   page=service.read_page(principal,ident,table,tuple(requested),cursor,int(page_raw))
   from dataclasses import asdict
   from flask import jsonify
