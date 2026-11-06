@@ -3,6 +3,9 @@ import hashlib, re, secrets
 from datetime import datetime, timedelta, timezone
 from flask import Blueprint, abort, current_app, redirect, render_template, request, session
 import clients, hosting, servers
+from database_authorization import AuthenticatedPrincipal
+from database_provider import ProtectedSqlConfig, SqlProviderService
+from sql_read_adapter import AccessDenied, AdapterUnavailable, DatabaseNotFound, SqlReadError
 
 bp=Blueprint('databases',__name__)
 ID=re.compile(r'[0-9a-f]{32}\Z')
@@ -139,6 +142,31 @@ def detail(ident):
   users=[dict(x) for x in db.execute('SELECT u.*,GROUP_CONCAT(p.privilege) AS privileges FROM database_users u LEFT JOIN database_privileges p ON p.user_id=u.id WHERE u.database_id=? GROUP BY u.id ORDER BY u.username',(ident,))]
   operations=[dict(x) for x in db.execute('SELECT * FROM database_operations WHERE database_id=? ORDER BY requested_at DESC LIMIT 20',(ident,))]
  return render_template('database_detail.html',row=row,items=data['items'] if data else None,hostmap={x['id']:x['domain'] for x in data['items']} if data else {},assigned=assigned,users=users,operations=operations,lab_enabled=False,privileges=sorted(PRIVILEGES),operation_key=secrets.token_urlsafe(24),csrf=session['csrf'])
+
+@bp.get('/dashboard/databases/<ident>/tables')
+def read_tables(ident):
+ """List SQL tables through the explicitly configured backend provider."""
+ if not ID.fullmatch(ident): abort(404)
+ if current_app.config.get('SQL_READ_PROVIDER') != 'mariadb': abort(404)
+ if session.get('admin_sub'):
+  principal=AuthenticatedPrincipal('superadmin:'+session['admin_sub'],superadmin=True)
+ else:
+  try:
+   user=clients.current_user()
+   principal=AuthenticatedPrincipal('user:'+user['id'],user['id'])
+  except Exception: abort(403)
+ try:
+  config_path=current_app.config.get('SQL_READ_CONFIG_FILE')
+  if not config_path: raise AdapterUnavailable('SQL provider unavailable')
+  service=SqlProviderService(ProtectedSqlConfig(config_path),cursor_store=current_app.config.setdefault('SQL_READ_CURSOR_STORE',{}))
+  tables=service.list_tables(principal,ident)
+  from dataclasses import asdict
+  from flask import jsonify
+  return jsonify({'tables':[asdict(table) for table in tables]})
+ except DatabaseNotFound: abort(404)
+ except AccessDenied: abort(403)
+ except SqlReadError: abort(503)
+ except Exception: abort(503)
 
 @bp.post('/dashboard/databases/<ident>/hosting')
 def assign(ident):
