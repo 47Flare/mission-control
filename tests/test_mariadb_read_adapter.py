@@ -1,0 +1,56 @@
+import unittest
+from mariadb_read_adapter import MariaDBReadAdapter
+from sql_read_adapter import (AuthorizedDatabase, AdapterUnavailable, InvalidPageRequest,
+                              ObjectNotFound, ResourceLimitExceeded)
+
+
+class Cursor:
+    def __init__(self, connection): self.connection = connection
+    def execute(self, sql, params): self.connection.calls.append((sql, params)); self.sql = sql
+    def fetchall(self):
+        if 'information_schema.TABLES' in self.sql: return [('items','BASE TABLE',3,10,5,'InnoDB')]
+        if 'information_schema.COLUMNS' in self.sql: return [('id',1,'int','int','NO',None,''),('title',2,'varchar','varchar','YES',None,'')]
+        if 'information_schema.STATISTICS' in self.sql: return [('PRIMARY',1,'id',0,'A')]
+        if 'information_schema.KEY_COLUMN_USAGE' in self.sql: return []
+        return [(1,'a'),(2,'b'),(3,'c')]
+    def close(self): self.connection.closed_cursors += 1
+
+
+class Connection:
+    def __init__(self): self.calls=[]; self.closed=False; self.closed_cursors=0
+    def cursor(self): return Cursor(self)
+    def close(self): self.closed=True
+
+
+class AdapterTests(unittest.TestCase):
+    def setUp(self):
+        self.access=AuthorizedDatabase('actor','user','owner','access','hosting','db','server','fixture','rev')
+        self.connection=Connection()
+        self.adapter=MariaDBReadAdapter(self.access,lambda:self.connection)
+
+    def test_metadata_queries_bind_schema_and_table(self):
+        self.assertEqual(self.adapter.list_tables(self.access)[0].name,'items')
+        description=self.adapter.describe_table(self.access,'items')
+        self.assertEqual(description.columns[0].name,'id')
+        self.assertEqual(description.indexes[0].column_name,'id')
+        self.assertIn(('fixture','items'),[params for _,params in self.connection.calls])
+
+    def test_paginated_query_and_invalid_identifiers(self):
+        page=self.adapter.read_page(self.access,'items',('id','title'),page_size=2)
+        self.assertEqual(page.rows,((1,'a'),(2,'b')))
+        self.assertEqual(self.connection.calls[-1][1],(3,))
+        self.assertIsNotNone(page.next_cursor)
+        with self.assertRaises(ObjectNotFound): self.adapter.read_page(self.access,'items; DROP TABLE x',('id',))
+        with self.assertRaises(ObjectNotFound): self.adapter.read_page(self.access,'items',('id` OR 1',))
+        with self.assertRaises(InvalidPageRequest): self.adapter.read_page(self.access,'items',('id',),page_size=201)
+
+    def test_failure_and_close(self):
+        with self.assertRaises(AdapterUnavailable): MariaDBReadAdapter(self.access,lambda:1/0)
+        self.adapter.list_tables(self.access)
+        self.assertEqual(self.connection.closed_cursors,1)
+        self.adapter.close()
+        self.assertTrue(self.connection.closed)
+        with self.assertRaises(AdapterUnavailable): self.adapter.list_tables(self.access)
+
+
+if __name__ == '__main__': unittest.main()
