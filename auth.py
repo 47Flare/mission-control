@@ -10,6 +10,7 @@ import servers
 import php_manager
 import resources
 import domain_manager
+import file_manager
 import support
 import re
 import secrets
@@ -38,6 +39,7 @@ app.register_blueprint(servers.bp)
 app.register_blueprint(php_manager.bp)
 app.register_blueprint(resources.bp)
 app.register_blueprint(domain_manager.bp)
+app.register_blueprint(file_manager.bp)
 app.register_blueprint(support.bp)
 app.config['HOSTING_INVENTORY'] = hosting.inventory
 with app.app_context():
@@ -49,9 +51,9 @@ with app.app_context():
     resources.initialise()
     domain_manager.initialise()
     email_manager.initialise()
+    support.initialise()
     clients.migrate_client_permissions()
     clients.migrate_user_accounts()
-    support.initialise()
     with clients.connect() as db:
         db.execute("""CREATE TABLE IF NOT EXISTS dashboard_pins (
             principal TEXT NOT NULL, context_id TEXT NOT NULL, access_id TEXT NOT NULL,
@@ -197,7 +199,10 @@ def security_headers(response):
     response.headers['Cache-Control'] = 'no-store'
     response.headers['X-Content-Type-Options'] = 'nosniff'
     response.headers['Referrer-Policy'] = 'no-referrer'
-    response.headers['Content-Security-Policy'] = "default-src 'none'; img-src 'self'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+    if request.endpoint in ('file_manager.admin_content', 'file_manager.client_content') and request.args.get('mode') == 'preview':
+        response.headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; sandbox; base-uri 'none'; frame-ancestors 'none'"
+    else:
+        response.headers['Content-Security-Policy'] = "default-src 'none'; img-src 'self'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
     return response
 
 @app.after_request
@@ -224,8 +229,6 @@ def dashboard():
         if not clients.current_account_context(required=False):
             return redirect('/dashboard/select-account',code=303)
         return redirect('/dashboard/client/',code=303)
-    if not session.get('admin_sub'):
-        return redirect('/dashboard/login')
     if not session.get('admin_sub'):
         return redirect('/dashboard/login')
     checks=[]
