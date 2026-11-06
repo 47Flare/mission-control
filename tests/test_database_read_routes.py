@@ -130,5 +130,25 @@ class DatabaseReadRouteTests(unittest.TestCase):
         self.assertEqual(failed.status_code,503)
         self.assertNotIn(b'password sql private',failed.data)
 
+    def test_provider_audits_success_with_context_without_rows(self):
+        events=[]
+        service=SqlProviderService(FakeConfig(self.service._config.access),
+                                   cursor_store={},adapter_type=FakeAdapter,
+                                   audit_event=lambda *event: events.append(event))
+        with patch.dict(os.environ, {'FLAREBO_LAB':'0'}), f.app.test_request_context('/'):
+            from flask import session
+            session.update(self.session)
+            service.list_tables(self.principal,self.database_id)
+        self.assertEqual(events[0][3],'success')
+        self.assertEqual(events[0][4].owner_client_id,f.CA)
+        self.assertEqual(len(events),1)
+
+    def test_audit_failure_does_not_turn_denial_into_success(self):
+        service=SqlProviderService(FakeConfig(None),cursor_store={},adapter_type=FakeAdapter,
+                                   audit_event=lambda *_: (_ for _ in ()).throw(RuntimeError('audit failed')))
+        with patch.object(service._authorizer,'resolve',side_effect=AccessDenied('denied')):
+            with patch.dict(os.environ, {'FLAREBO_LAB':'0'}):
+                with self.assertRaises(AccessDenied): service.list_tables(self.principal,self.database_id)
+
 
 if __name__ == '__main__': unittest.main()

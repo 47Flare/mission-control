@@ -18,6 +18,17 @@ WRITE_ACTIONS={'create_database','create_user','grant','revoke','rotate_password
 
 def now(): return datetime.now(timezone.utc)
 def stamp(): return now().isoformat()
+
+def record_sql_audit(actor, database_id, operation, outcome, access=None):
+ # Deliberately omit table/column names, SQL, credentials and returned values.
+ detail='outcome='+str(outcome)
+ if access is not None:
+  detail+=';owner='+access.owner_client_id+';access='+access.access_client_id
+ with clients.connect() as db:
+  db.execute('INSERT INTO database_audit(at,actor,action,database_id,hosting_id,detail) VALUES(?,?,?,?,?,?)',
+             (stamp(),str(actor)[:128],'sql_'+str(operation)[:32],database_id,
+              access.hosting_id if access else None,
+              detail))
 def initialise():
  with clients.connect() as db:
   db.executescript('''
@@ -161,7 +172,7 @@ def read_tables(ident):
   if not config_path: raise AdapterUnavailable('SQL provider unavailable')
   service=current_app.config.get('SQL_READ_SERVICE')
   if service is None:
-   service=SqlProviderService(ProtectedSqlConfig(config_path),cursor_store=current_app.config.setdefault('SQL_READ_CURSOR_STORE',{}))
+   service=SqlProviderService(ProtectedSqlConfig(config_path),cursor_store=current_app.config.setdefault('SQL_READ_CURSOR_STORE',{}),audit_event=record_sql_audit)
   tables=service.list_tables(principal,ident)
   from dataclasses import asdict
   from flask import jsonify
@@ -187,7 +198,7 @@ def read_columns(ident, table):
   if service is None:
    config_path=current_app.config.get('SQL_READ_CONFIG_FILE')
    if not config_path: raise AdapterUnavailable('SQL provider unavailable')
-   service=SqlProviderService(ProtectedSqlConfig(config_path),cursor_store=current_app.config.setdefault('SQL_READ_CURSOR_STORE',{}))
+   service=SqlProviderService(ProtectedSqlConfig(config_path),cursor_store=current_app.config.setdefault('SQL_READ_CURSOR_STORE',{}),audit_event=record_sql_audit)
   from dataclasses import asdict
   from flask import jsonify
   structure=service.describe_table(principal,ident,table)

@@ -11,7 +11,7 @@ from database_authorization import MissionControlDatabaseAuthorizer
 from database_read_service import DatabaseReadService
 from mariadb_connection_factory import MariaDBConnectionSettings, PyMySQLConnectionFactory
 from mariadb_read_adapter import MariaDBReadAdapter
-from sql_read_adapter import AdapterUnavailable, SqlEndpoint
+from sql_read_adapter import AccessDenied, AdapterUnavailable, SqlEndpoint
 
 
 class ProtectedSqlConfig:
@@ -82,30 +82,48 @@ class ProtectedSqlConfig:
 class SqlProviderService:
     """Production read orchestration; all scopes resolve through Mission Control ACLs."""
 
-    def __init__(self, config, *, cursor_store, adapter_type=MariaDBReadAdapter):
+    def __init__(self, config, *, cursor_store, adapter_type=MariaDBReadAdapter, audit_event=None):
         self._config = config
         self._cursor_store = cursor_store
         self._adapter_type = adapter_type
+        self._audit_event = audit_event or (lambda *_args: None)
         self._authorizer = MissionControlDatabaseAuthorizer()
+
+    def _audit(self, principal, database_id, operation, outcome, access=None):
+        try:
+            self._audit_event(getattr(principal, 'actor_id', 'unknown'), database_id, operation, outcome, access)
+        except Exception:
+            pass
 
     def _execute(self, principal, database_id, operation, *args):
         if os.environ.get('FLAREBO_LAB') == '1':
             raise AdapterUnavailable('Real SQL provider is unavailable in laboratory mode')
-        access = self._authorizer.resolve(principal, database_id)
-        endpoint, connection_factory, key = self._config.factory(access.server_id)
-        if endpoint.server_id != access.server_id:
-            raise AdapterUnavailable('SQL endpoint mismatch')
-        adapter = self._adapter_type(access, connection_factory, cursor_key=key,
-                                     cursor_store=self._cursor_store)
         try:
+            access = self._authorizer.resolve(principal, database_id)
+        except Exception:
+            self._audit(principal, database_id, operation, 'denied')
+            raise
+        adapter = None
+        try:
+            endpoint, connection_factory, key = self._config.factory(access.server_id)
+            if endpoint.server_id != access.server_id:
+                raise AdapterUnavailable('SQL endpoint mismatch')
+            adapter = self._adapter_type(access, connection_factory, cursor_key=key,
+                                         cursor_store=self._cursor_store)
             if self._authorizer.revalidate(access) != access:
                 raise AdapterUnavailable('Database authorization changed')
             result = getattr(adapter, operation)(access, *args)
             if self._authorizer.revalidate(access) != access:
                 raise AdapterUnavailable('Database authorization changed')
+            self._audit(principal, database_id, operation, 'success', access)
             return result
+        except Exception as exc:
+            self._audit(principal, database_id, operation,
+                        'denied' if isinstance(exc, AccessDenied) else 'failed', access)
+            raise
         finally:
-            adapter.close()
+            if adapter is not None:
+                adapter.close()
 
     def list_tables(self, principal, database_id):
         return self._execute(principal, database_id, 'list_tables')
