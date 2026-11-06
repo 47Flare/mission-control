@@ -29,6 +29,14 @@ class WriteUncertain(EmailProviderError):
 
 class StalwartWriteAdapter(StalwartAdapter):
     def _write(self,method,path,payload):
+        # Even a test that temporarily flips the operational flag must never
+        # turn its real requests.Session into a live Stalwart transport.
+        try:
+            from flask import current_app, has_app_context
+            if has_app_context() and current_app.testing and isinstance(self.session,requests.Session):
+                raise EmailProviderError('Transporte real desativado em testes')
+        except ImportError:
+            pass
         if not OPERATIONAL_WRITES_ENABLED:
             raise EmailProviderError('Operações reais de escrita desativadas')
         if not self.base_url or not self.api_key:
@@ -197,6 +205,12 @@ class StalwartWriteAdapter(StalwartAdapter):
 
     def verify_mail_auth(self,address,password):
         """Test IMAP and SMTP AUTH only; never select/read a mailbox or send a message."""
+        try:
+            from flask import current_app, has_app_context
+            if has_app_context() and current_app.testing:
+                raise EmailProviderError('Autenticação real desativada em testes')
+        except ImportError:
+            pass
         address=self._address(address)
         if not isinstance(password,str) or not password:
             raise ValueError('invalid credential')

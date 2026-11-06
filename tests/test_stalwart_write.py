@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import Mock, patch
 import requests
 import stalwart_write as sw
+from flask import Flask
 
 
 class WriteTransportTests(unittest.TestCase):
@@ -17,6 +18,17 @@ class WriteTransportTests(unittest.TestCase):
         with self.assertRaises(sw.EmailProviderError):self.adapter.create_domain('example.test')
         with self.assertRaises(sw.EmailProviderError):self.adapter.set_quota('one@example.test',42,100)
         self.session.request.assert_not_called();self.session.get.assert_not_called()
+
+    def test_test_mode_cannot_use_real_http_or_auth_transport_even_if_flag_is_flipped(self):
+        app=Flask(__name__);app.testing=True
+        live=sw.StalwartWriteAdapter('https://192.168.1.200','fixture-token','fixture-id',session=requests.Session())
+        live.session.request=Mock()
+        with app.app_context(),patch.object(sw,'OPERATIONAL_WRITES_ENABLED',True):
+            with self.assertRaisesRegex(sw.EmailProviderError,'desativado em testes'):
+                live._write('POST','/api/principal',{'type':'individual'})
+            with self.assertRaisesRegex(sw.EmailProviderError,'desativada em testes'):
+                live.verify_mail_auth('one@example.test','fixture-password')
+        live.session.request.assert_not_called()
 
     def test_arbitrary_or_destructive_requests_are_rejected(self):
         with patch.object(sw,'OPERATIONAL_WRITES_ENABLED',True):
