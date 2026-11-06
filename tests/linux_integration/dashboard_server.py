@@ -77,6 +77,7 @@ def main():
         ident, actor, operation, path, **args)
 
     f.set_client_permission(f.CA, 'files')
+    f.set_client_permission(f.CB, 'files')
     with f.app.app_context(), clients.connect() as db:
         delegate_user = f.user_for_client(f.CB)
         identity = db.execute("SELECT id FROM user_identities WHERE user_id=? AND provider='google'",
@@ -84,7 +85,15 @@ def main():
         db.execute('''INSERT INTO client_delegations(owner_client_id,delegate_client_id,module,can_view,can_manage,
             granted_at,granted_by,updated_at,updated_by) VALUES(?,?, 'hosting',1,0,?,?,?,?)''',
                    (f.CA, f.CB, f.NOW, 'linux-lab', f.NOW, 'linux-lab'))
+        db.execute("INSERT INTO client_delegations(owner_client_id,delegate_client_id,module,can_view,can_manage,granted_at,granted_by,updated_at,updated_by) VALUES(?,?,'files',1,0,?,?,?,?)", (f.CA,f.CB,f.NOW,'linux-lab',f.NOW,'linux-lab'))
         owner_version = db.execute('SELECT session_version FROM clients WHERE id=?', (f.CA,)).fetchone()[0]
+
+    @f.app.post('/__lab/files/<client>/<action>')
+    def set_files(client, action):
+        if client not in ('a','b') or action not in ('grant','revoke'):
+            return 'invalid', 400
+        f.set_client_permission(f.CA if client == 'a' else f.CB, 'files', action == 'grant')
+        return 'ok'
 
     @f.app.get('/__lab/health')
     def health():
@@ -112,7 +121,7 @@ def main():
     @f.app.post('/__lab/revoke-delegation')
     def revoke_delegation():
         with f.app.app_context(), clients.connect() as db:
-            db.execute("DELETE FROM client_delegations WHERE owner_client_id=? AND delegate_client_id=? AND module='hosting'",
+            db.execute("DELETE FROM client_delegations WHERE owner_client_id=? AND delegate_client_id=? AND module='files'",
                        (f.CA, f.CB))
         return 'revoked', 200
 

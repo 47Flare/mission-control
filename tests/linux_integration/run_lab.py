@@ -12,6 +12,8 @@ import sys
 import tempfile
 import time
 import requests
+import threading
+import sqlite3
 
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
@@ -40,6 +42,7 @@ def main():
             (outside / 'external.txt').chmod(0o644)
             agents = {}
             agent_processes = []
+            agent_envs = []
             for n in (1, 2):
                 ident = str(n) * 32
                 site, state = base / ('site' + str(n)), base / ('state' + str(n))
@@ -52,16 +55,21 @@ def main():
                 os.chown(site, ident_user.pw_uid, ident_user.pw_gid); os.chown(state, ident_user.pw_uid, ident_user.pw_gid)
                 content = ('synthetic hosting ' + str(n)).encode()
                 (site / 'hello.txt').write_bytes(content)
+                (site / 'barrier.txt').write_bytes(content)
+                os.chown(site / 'barrier.txt', ident_user.pw_uid, ident_user.pw_gid)
                 os.chown(site / 'hello.txt', ident_user.pw_uid, ident_user.pw_gid)
                 manifest = state / 'manifest.json'
                 (site / 'external-link').symlink_to(outside / 'external.txt')
                 (site / 'dir-link').symlink_to(outside, target_is_directory=True)
                 (site / 'other-link').symlink_to(base / ('site%d' % (3-n)), target_is_directory=True)
                 digest = hashlib.sha256(b'external synthetic marker').hexdigest()
-                manifest.write_text(json.dumps({'hello.txt': hashlib.sha256(content).hexdigest(), 'external-link': digest, 'dir-link/external.txt': digest, 'other-link/hello.txt': digest}))
+                manifest.write_text(json.dumps({'hello.txt': hashlib.sha256(content).hexdigest(), 'barrier.txt': hashlib.sha256(content).hexdigest(), 'external-link': digest, 'dir-link/external.txt': digest, 'other-link/hello.txt': digest}))
                 os.chown(manifest, ident_user.pw_uid, ident_user.pw_gid)
                 secret, agent_port = secrets.token_hex(32), port()
                 agent_env = dict(env, FM_HOSTING_ID=ident, FM_KEY_HEX=secret, FM_ROOT=str(site), FM_AUDIT=str(state / 'audit'), FM_MANIFEST=str(manifest), FM_NONCE_DB=str(state / 'nonce.sqlite'), FM_TLS_CERT=str(cert), FM_TLS_KEY=str(keyfile), FM_PORT=str(agent_port))
+                if n == 1:
+                    agent_env.update(FM_BARRIER_PATH='barrier.txt', FM_BARRIER_READY=str(state / 'ready'), FM_BARRIER_RELEASE=str(state / 'release'))
+                agent_envs.append(agent_env)
                 proc = subprocess.Popen([sys.executable, str(HERE / 'agent_server.py')], env=agent_env, user=ident_user.pw_uid, group=ident_user.pw_gid, extra_groups=[], close_fds=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 processes.append(proc); agent_processes.append(proc)
                 agents[ident] = {'endpoint': 'https://127.0.0.1:%d/v1/files' % agent_port, 'key': secret, 'ca_bundle': str(cert)}
@@ -114,8 +122,31 @@ def main():
             content = session.get(url + '/dashboard/client/files/' + one + '/content', params={'path': 'hello.txt'}, headers=headers, timeout=10)
             check('download', content.status_code == 200 and content.content == b'synthetic hosting 1')
             check('cross hosting denied', session.get(url + '/dashboard/client/files/' + two, headers=headers, timeout=5).status_code in (403, 404))
+            check('revoke A', session.post(url + '/__lab/files/a/revoke', headers=headers, timeout=5).status_code == 200)
+            check('revoked A denied', session.get(url + '/dashboard/client/files/' + one, headers=headers, timeout=5).status_code == 403)
+            check('restore A', session.post(url + '/__lab/files/a/grant', headers=headers, timeout=5).status_code == 200)
+            check('restored A works', session.get(url + '/dashboard/client/files/' + one, headers=headers, timeout=5).status_code == 200)
+            result_inflight = []
+            worker = threading.Thread(target=lambda: result_inflight.append(session.get(url + '/dashboard/client/files/' + one + '/content', params={'path':'barrier.txt'}, headers=headers, timeout=10)))
+            worker.start()
+            deadline = time.monotonic() + 5
+            while not (base / 'state1' / 'ready').exists() and time.monotonic() < deadline: time.sleep(.01)
+            check('inflight agent read held', (base / 'state1' / 'ready').exists())
+            check('revoke during read', requests.post(url + '/__lab/files/a/revoke', headers=headers, timeout=5).status_code == 200)
+            (base / 'state1' / 'release').touch()
+            worker.join(10)
+            check('inflight response denied', not worker.is_alive() and len(result_inflight) == 1 and result_inflight[0].status_code == 403 and b'synthetic hosting 1' not in result_inflight[0].content)
+            check('restore after inflight', session.post(url + '/__lab/files/a/grant', headers=headers, timeout=5).status_code == 200)
             check('session B', session.get(url + '/__lab/session/client-b', headers=headers, timeout=5).status_code == 200)
+            check('B independent access', session.get(url + '/dashboard/client/files/' + two, headers=headers, timeout=5).status_code == 200)
+            check('revoke B grant', session.post(url + '/__lab/files/b/revoke', headers=headers, timeout=5).status_code == 200)
             check('missing files grant denied', session.get(url + '/dashboard/client/files/' + two, headers=headers, timeout=5).status_code == 403)
+            check('restore B grant', session.post(url + '/__lab/files/b/grant', headers=headers, timeout=5).status_code == 200)
+            check('delegate session', session.get(url + '/__lab/session/delegate', headers=headers, timeout=5).status_code == 200)
+            check('delegated access', session.get(url + '/dashboard/client/files/' + one, headers=headers, timeout=5).status_code == 200)
+            check('revoke delegation', session.post(url + '/__lab/revoke-delegation', headers=headers, timeout=5).status_code == 200)
+            check('delegated access revoked', session.get(url + '/dashboard/client/files/' + one, headers=headers, timeout=5).status_code == 403)
+            check('own B still works', session.get(url + '/__lab/session/client-b', headers=headers, timeout=5).status_code == 200 and session.get(url + '/dashboard/client/files/' + two, headers=headers, timeout=5).status_code == 200)
             sys.path.insert(0, str(ROOT))
             from file_transport import sign_message
             agent = agents[one]
@@ -146,10 +177,42 @@ def main():
             check('invalid HMAC denied', direct.post(agent['endpoint'], json=bad, verify=agent['ca_bundle'], timeout=5).status_code == 403)
             check('valid HMAC accepted', direct.post(agent['endpoint'], json=envelope, verify=agent['ca_bundle'], timeout=5).status_code == 200)
             check('nonce replay denied', direct.post(agent['endpoint'], json=envelope, verify=agent['ca_bundle'], timeout=5).status_code == 403)
-            print('PENDING: revocation, restart, concurrent changes, network failures', flush=True)
+            dbpath = base / 'state1' / 'nonce.sqlite'
+            with sqlite3.connect(dbpath) as db:
+                check('nonce persisted in database', db.execute('SELECT count(*) FROM consumed_nonces WHERE identity=? AND nonce_sha256=?', (one, hashlib.sha256(envelope['nonce'].encode()).hexdigest())).fetchone()[0] == 1)
+            agent_processes[0].terminate(); agent_processes[0].wait(timeout=5)
+            proc = subprocess.Popen([sys.executable, str(HERE / 'agent_server.py')], env=agent_envs[0], user=identities[0].pw_uid, group=identities[0].pw_gid, extra_groups=[], close_fds=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            processes.append(proc)
+            for attempt in range(50):
+                try:
+                    replay = direct.post(agent['endpoint'], json=envelope, verify=agent['ca_bundle'], timeout=2); break
+                except requests.ConnectionError: time.sleep(.1)
+            else: raise AssertionError('agent restart timed out')
+            check('replay denied after restart', replay.status_code == 403)
+            check('fresh request after restart', request_agent(one, 'hello.txt')['ok'] is True)
+            dbpath.rename(dbpath.with_name('nonce.hidden'))
+            unavailable = sign_message(bytes.fromhex(agent['key']), 'request', secrets.token_hex(16), payload)
+            check('unavailable nonce store fails closed', direct.post(agent['endpoint'], json=unavailable, verify=agent['ca_bundle'], timeout=5).status_code == 503)
+            dbpath.with_name('nonce.hidden').rename(dbpath)
+            with sqlite3.connect(dbpath) as db:
+                db.execute("CREATE TRIGGER synthetic_fail BEFORE INSERT ON consumed_nonces BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END")
+            failure = sign_message(bytes.fromhex(agent['key']), 'request', secrets.token_hex(16), payload)
+            check('nonce write failure fails closed', direct.post(agent['endpoint'], json=failure, verify=agent['ca_bundle'], timeout=5).status_code == 503)
+            with sqlite3.connect(dbpath) as db: db.execute('DROP TRIGGER synthetic_fail')
+            check('agent recovers after write failure', request_agent(one, 'hello.txt')['ok'] is True)
+            proc.terminate(); proc.wait(timeout=5)
+            for suffix in ('-wal', '-shm'):
+                sidecar = Path(str(dbpath) + suffix)
+                if sidecar.exists(): sidecar.unlink()
+            dbpath.write_bytes(b'synthetic corrupt sqlite state')
+            corrupt = subprocess.Popen([sys.executable, str(HERE / 'agent_server.py')], env=agent_envs[0], user=identities[0].pw_uid, group=identities[0].pw_gid, extra_groups=[], close_fds=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            processes.append(corrupt)
+            check('corrupt nonce store prevents agent startup', corrupt.wait(timeout=5) != 0)
+            print('PENDING: concurrent changes and network failures', flush=True)
             return 0
         finally:
-            for p in reversed(processes): p.terminate()
+            for p in reversed(processes):
+                if p.poll() is None: p.terminate()
             for p in reversed(processes):
                 try: p.wait(timeout=5)
                 except subprocess.TimeoutExpired: p.kill(); p.wait()
