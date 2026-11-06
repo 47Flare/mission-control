@@ -46,9 +46,12 @@ def page():
                 engine.create_domain(sim,client_id,request.form.get('domain',''),key)
             elif action=='create':
                 address=request.form.get('address','').strip().lower();domain=address.rsplit('@',1)[-1]
+                password=request.form.get('password','')
+                if not password or password in address or password in key:
+                    raise engine.LabError('invalid_password')
                 op=engine.create_account(sim,client_id,address,domain,int(request.form['quota']),key)
-                if op['state']=='confirmed' and request.form.get('password'):
-                    engine.change_account(sim,client_id,address,key+'-password','password',request.form['password'])
+                if op['state']=='confirmed':
+                    engine.change_account(sim,client_id,address,key+'-password','password',password)
             elif action=='quota':
                 engine.change_account(sim,client_id,request.form.get('address',''),key,'quota',int(request.form['quota']))
             elif action=='password':

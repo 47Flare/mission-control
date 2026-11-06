@@ -40,6 +40,12 @@ class MailLabUiTests(unittest.TestCase):
         with f.clients.connect() as db:self.assertEqual(db.execute('SELECT COUNT(*) FROM email_accounts').fetchone()[0],0)
         self.assertEqual(self.client.get('/dashboard/email/lab',headers=f.H).status_code,403)
 
+    def test_creation_requires_password_before_any_operation(self):
+        data={'csrf':'client-csrf','action':'create','key':'9'*32,'address':'new@loja.example','quota':'100','password':''}
+        self.assertEqual(self.client.post('/dashboard/client/email/lab',headers=f.H,data=data).status_code,200)
+        with f.clients.connect() as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM lab_mail_operations').fetchone()[0],0)
+
     def test_ui_is_unavailable_when_lab_gate_is_off(self):
         f.app.config['MAIL_LAB_UI']=False
         self.assertEqual(self.admin.get('/dashboard/email/lab',headers=f.H).status_code,404)
