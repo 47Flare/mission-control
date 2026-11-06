@@ -67,13 +67,20 @@ class MariaDBReadAdapter:
         if len(cols) > 200:
             raise ResourceLimitExceeded('Metadata limit exceeded')
         indexes = self._query('SELECT INDEX_NAME,SEQ_IN_INDEX,COLUMN_NAME,NON_UNIQUE,COLLATION FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY INDEX_NAME,SEQ_IN_INDEX LIMIT 201', params)
-        keys = self._query('SELECT CONSTRAINT_NAME,COLUMN_NAME,REFERENCED_TABLE_SCHEMA,REFERENCED_TABLE_NAME,REFERENCED_COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s AND REFERENCED_TABLE_NAME IS NOT NULL ORDER BY CONSTRAINT_NAME,ORDINAL_POSITION LIMIT 201', params)
+        keys = self._query('SELECT k.CONSTRAINT_NAME,k.COLUMN_NAME,k.REFERENCED_TABLE_SCHEMA,k.REFERENCED_TABLE_NAME,k.REFERENCED_COLUMN_NAME,r.UPDATE_RULE,r.DELETE_RULE FROM information_schema.KEY_COLUMN_USAGE k JOIN information_schema.REFERENTIAL_CONSTRAINTS r ON r.CONSTRAINT_SCHEMA=k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME=k.CONSTRAINT_NAME AND r.TABLE_NAME=k.TABLE_NAME WHERE k.TABLE_SCHEMA=%s AND k.TABLE_NAME=%s AND k.REFERENCED_TABLE_NAME IS NOT NULL ORDER BY k.CONSTRAINT_NAME,k.ORDINAL_POSITION LIMIT 201', params)
         if len(indexes) > 200 or len(keys) > 200:
             raise ResourceLimitExceeded('Metadata limit exceeded')
         columns = tuple(ColumnInfo(r[0],r[1],r[2],r[3],r[4]=='YES',r[5], 'GENERATED' in (r[6] or '').upper()) for r in cols)
         idx = tuple(IndexColumn(r[0],r[1],r[2],not bool(r[3]),r[0]=='PRIMARY', 'DESC' if r[4]=='D' else 'ASC') for r in indexes)
-        # Restrict cross-schema relationships; unreported rules remain unknown.
-        fk = tuple(ForeignKey(r[0],(r[1],),r[2],r[3],(r[4],),'UNKNOWN','UNKNOWN') for r in keys if r[2]==access.database_name)
+        grouped = {}
+        for name, column, schema, target, target_column, update, delete in keys:
+            if schema != access.database_name:
+                continue
+            entry = grouped.setdefault((name, schema, target, update, delete), [[], []])
+            entry[0].append(column)
+            entry[1].append(target_column)
+        fk = tuple(ForeignKey(name,tuple(parts[0]),schema,target,tuple(parts[1]),update,delete)
+                   for (name,schema,target,update,delete),parts in grouped.items())
         return TableDescription(columns,idx,fk)
 
     def read_page(self, access, table, columns, cursor=None, page_size=50):
@@ -84,13 +91,12 @@ class MariaDBReadAdapter:
         allowed = {c.name for c in description.columns}
         if any(c not in allowed for c in columns):
             raise ObjectNotFound('Column not found')
-        primary = [i.column_name for i in description.indexes if i.primary]
-        if len(primary) != 1:
-            raise InvalidPageRequest('A single-column primary key is required')
-        key = primary[0]
+        primary = [i.column_name for i in sorted(description.indexes, key=lambda i:i.ordinal) if i.primary]
+        if not primary or any(key not in allowed for key in primary):
+            raise InvalidPageRequest('A stable primary key is required')
         schema = hashlib.sha256(json.dumps(asdict(description), sort_keys=True, default=str).encode()).hexdigest()
         binding = {'access': asdict(access), 'table': table, 'columns': list(columns),
-                   'order': [key, 'ASC'], 'schema': schema}
+                   'order': [[key, 'ASC'] for key in primary], 'schema': schema}
         last = None
         if cursor is not None:
             try:
@@ -101,26 +107,30 @@ class MariaDBReadAdapter:
                 data = self._cursor_store.get(token)
                 if not data or data['expires'] <= self._clock() or data['binding'] != binding: raise ValueError
                 last = data['last']
-                if type(last) not in (int, str): raise ValueError
+                if not isinstance(last, list) or len(last) != len(primary) or any(type(value) not in (int,str) for value in last): raise ValueError
             except Exception:
                 raise InvalidPageRequest('Invalid cursor') from None
         names = list(columns)
-        sql = 'SELECT ' + ','.join(self._quote(c) for c in names + ([] if key in names else [key]))
+        selected = names + [key for key in primary if key not in names]
+        sql = 'SELECT ' + ','.join(self._quote(c) for c in selected)
         sql += ' FROM ' + self._quote(access.database_name) + '.' + self._quote(table)
         params = []
         if last is not None:
-            sql += ' WHERE ' + self._quote(key) + ' > %s'
-            params.append(last)
-        sql += ' ORDER BY ' + self._quote(key) + ' ASC LIMIT %s'
+            parts = []
+            for index, key in enumerate(primary):
+                parts.append('(' + ' AND '.join([self._quote(primary[j])+' = %s' for j in range(index)] + [self._quote(key)+' > %s']) + ')')
+                params.extend(last[:index+1])
+            sql += ' WHERE ' + ' OR '.join(parts)
+        sql += ' ORDER BY ' + ','.join(self._quote(key)+' ASC' for key in primary) + ' LIMIT %s'
         params.append(page_size + 1)
         rows = self._query(sql, tuple(params))
         more = len(rows)>page_size
         rows = rows[:page_size]
-        key_index = names.index(key) if key in names else len(names)
+        key_indexes = [selected.index(key) for key in primary]
         next_cursor = None
         if more and rows:
-            last_value = rows[-1][key_index]
-            if type(last_value) not in (int, str):
+            last_value = [rows[-1][index] for index in key_indexes]
+            if any(type(value) not in (int, str) for value in last_value):
                 raise InvalidPageRequest('Unsupported pagination key type')
             token = secrets.token_urlsafe(32)
             self._cursor_store[token] = {'binding': binding, 'last': last_value, 'expires': self._clock() + 300}

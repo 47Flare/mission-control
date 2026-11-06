@@ -91,5 +91,34 @@ class AdapterTests(unittest.TestCase):
     def test_cursor_key_is_required(self):
         with self.assertRaises(ValueError): MariaDBReadAdapter(self.access,Connection,cursor_key=b'short',cursor_store={})
 
+    def test_composite_primary_key_uses_lexicographic_parameters(self):
+        original=Cursor.fetchall
+        def rows(cursor):
+            if 'information_schema.STATISTICS' in cursor.sql:
+                return [('PRIMARY',1,'id',0,'A'),('PRIMARY',2,'title',0,'A')]
+            return original(cursor)
+        with patch.object(Cursor,'fetchall',new=rows):
+            page=self.adapter.read_page(self.access,'items',('id','title'),page_size=2)
+            self.adapter.read_page(self.access,'items',('id','title'),cursor=page.next_cursor,page_size=2)
+        sql,params=self.connection.calls[-1]
+        self.assertIn('`id` > %s',sql)
+        self.assertIn('`id` = %s AND `title` > %s',sql)
+        self.assertEqual(params,(2,2,'b',3))
+
+    def test_composite_foreign_key_rules_and_no_primary(self):
+        original=Cursor.fetchall
+        def rows(cursor):
+            if 'information_schema.STATISTICS' in cursor.sql: return [('idx',1,'id',1,'A'),('idx',2,'title',1,'A')]
+            if 'information_schema.KEY_COLUMN_USAGE' in cursor.sql:
+                return [('fk','id','fixture','parent','id','CASCADE','RESTRICT'),('fk','title','fixture','parent','title','CASCADE','RESTRICT')]
+            return original(cursor)
+        with patch.object(Cursor,'fetchall',new=rows):
+            description=self.adapter.describe_table(self.access,'items')
+            self.assertEqual(description.foreign_keys[0].columns,('id','title'))
+            self.assertEqual(description.foreign_keys[0].on_update,'CASCADE')
+            self.assertEqual(description.foreign_keys[0].on_delete,'RESTRICT')
+            self.assertEqual(len(description.indexes),2)
+            with self.assertRaises(InvalidPageRequest): self.adapter.read_page(self.access,'items',('id',))
+
 
 if __name__ == '__main__': unittest.main()
