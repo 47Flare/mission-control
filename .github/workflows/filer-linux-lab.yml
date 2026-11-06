@@ -1,6 +1,8 @@
 name: FILER Linux lab (WIP)
 on:
-  workflow_dispatch:
+  push:
+    branches:
+      - lab/filer-linux
 permissions:
   contents: read
 jobs:
