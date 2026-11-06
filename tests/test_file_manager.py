@@ -1,0 +1,259 @@
+"""File manager route and transport tests; fixtures and file contents are synthetic."""
+import base64
+import hashlib
+import io
+import json as jsonlib
+import multiprocessing
+import os
+import sqlite3
+import tempfile
+import time
+import unittest
+
+import test_panel as f
+from file_paths import Denied
+from file_transport import (ReadOnlyAgentProtocol, ReadOnlyAgentWSGI, SignedHTTPTransport,
+                            TransportError, sign_message, verify_message)
+from nonce_guard import NonceGuardError, SQLiteNonceGuard
+from reviewed_read import ReviewedReader
+
+
+KEY = b'synthetic-file-agent-key-material-32-bytes'
+
+
+def _claim_nonce_worker(database, identity, nonce, issued_at, queue):
+    try:
+        queue.put(SQLiteNonceGuard(database).claim(identity, nonce, issued_at))
+    except Exception as exc:
+        queue.put('ERROR:' + type(exc).__name__)
+
+
+class MemoryEngine:
+    def __init__(self):
+        self.content = {'public.txt': b'approved text', 'folder/page.txt': b'page',
+                        'image.png': b'\x89PNG\r\n\x1a\nsynthetic'}
+
+    def execute(self, actor, operation, path='', **kwargs):
+        if operation == 'list':
+            prefix = path + '/' if path else ''
+            names = set()
+            for name in self.content:
+                if name.startswith(prefix):
+                    names.add(name[len(prefix):].split('/', 1)[0])
+            return [{'name': name, 'directory': any(item.startswith(prefix + name + '/') for item in self.content),
+                     'size': len(self.content.get(prefix + name, b'')), 'mtime': 1}
+                    for name in sorted(names)]
+        if operation == 'read' and path in self.content:
+            raw = self.content[path]
+            return {'data': base64.b64encode(raw).decode(), 'version': hashlib.sha256(raw).hexdigest()}
+        raise Denied('unavailable')
+
+
+class FakeResponse:
+    status_code = 200
+
+    def __init__(self, payload):
+        self.body = jsonlib.dumps(payload).encode()
+
+    def iter_content(self, chunk_size):
+        yield self.body
+
+
+class InProcessWSGISession:
+    def __init__(self, app):
+        self.app = app
+
+    def post(self, endpoint, json, **kwargs):
+        raw = jsonlib.dumps(json).encode()
+        env = {'PATH_INFO': '/v1/files', 'REQUEST_METHOD': 'POST',
+               'CONTENT_TYPE': 'application/json', 'CONTENT_LENGTH': str(len(raw)),
+               'wsgi.input': io.BytesIO(raw)}
+        state = {}
+
+        def start_response(status, headers):
+            state.update(status=status, headers=dict(headers))
+
+        body = b''.join(self.app(env, start_response))
+        status_code = int(state['status'].split()[0])
+        response = FakeResponse(jsonlib.loads(body))
+        response.status_code = status_code
+        return response
+
+
+class FileManagerTests(unittest.TestCase):
+    def setUp(self):
+        f.prepare()
+        self.admin = f.session_admin()
+        self.a = f.session_client(f.CA, 'subject-a')
+        self.b = f.session_client(f.CB, 'subject-b')
+        f.set_client_permission(f.CA, 'files')
+        f.set_client_permission(f.CB, 'files')
+        self.engine = MemoryEngine()
+        approved = {path: hashlib.sha256(content).hexdigest()
+                    for path, content in self.engine.content.items()}
+        self.reader = ReviewedReader(self.engine, approved)
+        self.calls = []
+
+        def adapter(ident, actor, op, path, **args):
+            self.calls.append((ident, actor, op, path, args))
+            return self.reader.execute(actor, op, path, **args)
+
+        f.app.config['FILES_READ_ADAPTER'] = adapter
+
+    def tearDown(self):
+        f.app.config.pop('FILES_READ_ADAPTER', None)
+
+    def test_client_and_superadmin_scope_to_authorised_hosting(self):
+        own = self.a.get('/dashboard/client/files/' + f.ONE, headers=f.H)
+        self.assertEqual(own.status_code, 200)
+        self.assertIn(b'public.txt', own.data)
+        self.assertEqual(self.a.get('/dashboard/client/files/' + f.TWO, headers=f.H).status_code, 404)
+        self.assertEqual(self.b.get('/dashboard/client/files/' + f.ONE, headers=f.H).status_code, 404)
+        self.assertEqual(self.admin.get('/dashboard/files/' + f.ONE, headers=f.H).status_code, 200)
+        self.assertEqual(self.admin.get('/dashboard/files/' + f.TWO, headers=f.H).status_code, 200)
+
+    def test_delegated_view_and_revocation(self):
+        with f.app.app_context(), f.clients.connect() as db:
+            delegate_user = f.user_for_client(f.CB)
+            identity = db.execute("SELECT id FROM user_identities WHERE user_id=? AND provider='google'", (delegate_user,)).fetchone()['id']
+            db.execute('''INSERT INTO client_delegations(owner_client_id,delegate_client_id,module,can_view,can_manage,
+                granted_at,granted_by,updated_at,updated_by) VALUES(?,?, 'hosting',1,0,?,?,?,?)''',
+                       (f.CA, f.CB, f.NOW, 'fixture', f.NOW, 'fixture'))
+            db.execute('''INSERT INTO client_delegations(owner_client_id,delegate_client_id,module,can_view,can_manage,
+                granted_at,granted_by,updated_at,updated_by) VALUES(?,?, 'files',1,0,?,?,?,?)''',
+                       (f.CA, f.CB, f.NOW, 'fixture', f.NOW, 'fixture'))
+        delegated = f.app.test_client()
+        with delegated.session_transaction() as sess:
+            sess.update({'user_id': delegate_user, 'identity_id': identity,
+                         'context_client_id': f.CA, 'access_client_id': f.CB,
+                         'client_version': 1, 'csrf': 'delegate-csrf'})
+        self.assertEqual(delegated.get('/dashboard/client/files/' + f.ONE, headers=f.H).status_code, 200)
+        with f.app.app_context(), f.clients.connect() as db:
+            db.execute("UPDATE client_delegations SET can_view=0 WHERE owner_client_id=? AND delegate_client_id=? AND module='files'", (f.CA, f.CB))
+        self.assertEqual(delegated.get('/dashboard/client/files/' + f.ONE, headers=f.H).status_code, 403)
+
+    def test_path_validation_search_preview_and_download(self):
+        self.assertEqual(self.a.get('/dashboard/client/files/' + f.ONE + '?q=public', headers=f.H).status_code, 200)
+        self.assertEqual(self.a.get('/dashboard/client/files/' + f.ONE + '?path=../private', headers=f.H).status_code, 404)
+        self.assertEqual(len(self.calls), 1)
+        preview = self.a.get('/dashboard/client/files/' + f.ONE + '/content?path=public.txt&mode=preview', headers=f.H)
+        self.assertEqual(preview.status_code, 200)
+        self.assertIn(b'approved text', preview.data)
+        download = self.a.get('/dashboard/client/files/' + f.ONE + '/content?path=public.txt', headers=f.H)
+        self.assertEqual(download.data, b'approved text')
+        self.assertIn('attachment;', download.headers['Content-Disposition'])
+        image = self.a.get('/dashboard/client/files/' + f.ONE + '/content?path=image.png&mode=preview', headers=f.H)
+        self.assertEqual(image.headers['Content-Type'], 'image/png')
+        self.assertIn('sandbox', image.headers['Content-Security-Policy'])
+        self.assertEqual(self.a.get('/dashboard/client/files/' + f.ONE + '/content?path=.env', headers=f.H).status_code, 404)
+
+    def test_changed_file_loses_review_approval(self):
+        self.engine.content['public.txt'] = b'changed after review'
+        result = self.a.get('/dashboard/client/files/' + f.ONE + '/content?path=public.txt', headers=f.H)
+        self.assertEqual(result.status_code, 404)
+
+    def test_rechecks_assignment_after_agent_read(self):
+        def remove_access(ident, actor, operation, path, **args):
+            with f.app.app_context(), f.clients.connect() as db:
+                db.execute('DELETE FROM hosting_assignments WHERE hosting_id=?', (ident,))
+            return self.reader.execute(actor, operation, path, **args)
+        f.app.config['FILES_READ_ADAPTER'] = remove_access
+        result = self.a.get('/dashboard/client/files/' + f.ONE, headers=f.H)
+        self.assertIn(result.status_code, (403, 404))
+
+    def test_closed_without_adapter(self):
+        f.app.config.pop('FILES_READ_ADAPTER', None)
+        self.assertEqual(self.a.get('/dashboard/client/files/' + f.ONE, headers=f.H).status_code, 503)
+
+
+class TransportTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='filer-nonce-')
+        self.nonce_path = os.path.join(self.temp.name, 'nonces.sqlite3')
+        self.guard = SQLiteNonceGuard(self.nonce_path)
+        engine = MemoryEngine()
+        approved = {path: hashlib.sha256(content).hexdigest() for path, content in engine.content.items()}
+        self.reader = ReviewedReader(engine, approved)
+        self.protocol = ReadOnlyAgentProtocol(KEY, f.ONE, self.reader, self.guard)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_signed_round_trip_and_tls_only_transport(self):
+        transport = SignedHTTPTransport('https://agent.example.test/v1/files', KEY,
+                                        session=InProcessWSGISession(ReadOnlyAgentWSGI(self.protocol)))
+        result = transport(f.ONE, 'fixture-user', 'read', 'public.txt')
+        self.assertEqual(base64.b64decode(result['data']), b'approved text')
+        with self.assertRaises(TransportError):
+            SignedHTTPTransport('http://agent.example.test/v1/files', KEY)
+
+    def test_dashboard_to_agent_wsgi_round_trip(self):
+        endpoint = ReadOnlyAgentWSGI(self.protocol)
+        transport = SignedHTTPTransport('https://agent.example.test/v1/files', KEY,
+                                        session=InProcessWSGISession(endpoint))
+        result = transport(f.ONE, 'fixture-user', 'read', 'public.txt')
+        self.assertEqual(base64.b64decode(result['data']), b'approved text')
+
+    def test_signature_timestamp_replay_and_host_binding(self):
+        request = sign_message(KEY, 'request', 'nonce-1', {
+            'hosting_id': f.ONE, 'actor': 'fixture', 'operation': 'list',
+            'path': '', 'args': {'query': ''}})
+        self.assertTrue(verify_message(KEY, request, 'request')['operation'] == 'list')
+        tampered = dict(request)
+        tampered['payload'] = dict(request['payload'], hosting_id=f.TWO)
+        with self.assertRaises(TransportError):
+            self.protocol.handle(tampered)
+        self.protocol.handle(request)
+        with self.assertRaises(TransportError):
+            self.protocol.handle(request)
+        expired = sign_message(KEY, 'request', 'old', request['payload'], timestamp=int(time.time()) - 90)
+        with self.assertRaises(TransportError):
+            self.protocol.handle(expired)
+
+    def test_nonce_guard_survives_agent_restart_and_scopes_identity(self):
+        nonce = 'persistent-lab-nonce'
+        issued = int(time.time())
+        self.assertTrue(self.guard.claim(f.ONE, nonce, issued))
+        restarted = SQLiteNonceGuard(self.nonce_path)
+        self.assertFalse(restarted.claim(f.ONE, nonce, issued))
+        self.assertTrue(restarted.claim(f.TWO, nonce, issued))
+
+    def test_nonce_guard_claim_is_atomic_across_processes(self):
+        issued = int(time.time())
+        ctx = multiprocessing.get_context('spawn')
+        results = ctx.Queue()
+        workers = [ctx.Process(target=_claim_nonce_worker,
+                               args=(self.nonce_path, f.ONE, 'parallel-nonce', issued, results))
+                   for _ in range(2)]
+        for process in workers:
+            process.start()
+        values = [results.get(timeout=20) for _ in workers]
+        for process in workers:
+            process.join(timeout=20)
+            if process.is_alive():
+                process.terminate()
+                process.join()
+                self.fail('nonce claim process timed out')
+            self.assertEqual(process.exitcode, 0)
+        self.assertEqual(sorted(values), [False, True])
+
+    def test_expired_nonces_are_pruned_and_invalid_state_fails_closed(self):
+        self.assertTrue(self.guard.claim(f.ONE, 'old', 1000, now=1000))
+        self.assertTrue(self.guard.claim(f.ONE, 'new', 1032, now=1032))
+        db = sqlite3.connect(self.nonce_path)
+        try:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM consumed_nonces').fetchone()[0], 1)
+        finally:
+            db.close()
+        with self.assertRaises(NonceGuardError):
+            SQLiteNonceGuard(os.path.join(self.temp.name, 'missing', 'nonces.sqlite3'))
+
+    def test_write_operations_cannot_cross_read_transport(self):
+        transport = SignedHTTPTransport('https://agent.example.test/v1/files', KEY,
+                                        session=InProcessWSGISession(ReadOnlyAgentWSGI(self.protocol)))
+        with self.assertRaises(TransportError):
+            transport(f.ONE, 'fixture-user', 'save', 'public.txt', data='x')
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

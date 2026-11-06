@@ -14,6 +14,7 @@ bp = Blueprint('clients', __name__)
 SERVICES = {'monitoring': 'Monitorização', 'hosting': 'Alojamento', 'email': 'Email', 'maintenance': 'Manutenção'}
 CLIENT_MODULES = {
     'monitoring': 'Monitorização', 'hosting': 'Alojamento', 'php': 'PHP Manager',
+    'files': 'Gestor de ficheiros',
     'resources': 'Recursos', 'domains': 'Domínios', 'servers': 'Servidores',
     'databases': 'Bases de dados', 'email': 'Email',
 }
@@ -61,7 +62,7 @@ def initialise():
         );
         CREATE TABLE IF NOT EXISTS client_module_permissions (
           client_id TEXT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
-          module TEXT NOT NULL CHECK(module IN ('monitoring','hosting','php','resources','domains','servers','databases','email')),
+          module TEXT NOT NULL CHECK(module IN ('monitoring','hosting','files','php','resources','domains','servers','databases','email')),
           can_view INTEGER NOT NULL DEFAULT 0 CHECK(can_view IN (0,1)),
           can_manage INTEGER NOT NULL DEFAULT 0 CHECK(can_manage IN (0,1)),
           updated_at TEXT NOT NULL,
@@ -104,7 +105,7 @@ def initialise():
         );
         CREATE TABLE IF NOT EXISTS user_client_module_permissions (
           user_id TEXT NOT NULL, client_id TEXT NOT NULL, module TEXT NOT NULL
-            CHECK(module IN ('monitoring','hosting','php','resources','domains','servers','databases','email')),
+            CHECK(module IN ('monitoring','hosting','files','php','resources','domains','servers','databases','email')),
           can_view INTEGER NOT NULL DEFAULT 0 CHECK(can_view IN (0,1)),
           can_manage INTEGER NOT NULL DEFAULT 0 CHECK(can_manage IN (0,1)),
           updated_at TEXT NOT NULL, updated_by TEXT NOT NULL,
@@ -115,7 +116,7 @@ def initialise():
         CREATE TABLE IF NOT EXISTS client_delegations (
           owner_client_id TEXT NOT NULL REFERENCES clients(id),
           delegate_client_id TEXT NOT NULL REFERENCES clients(id),
-          module TEXT NOT NULL CHECK(module IN ('monitoring','hosting','php','resources','domains','servers','databases','email')),
+          module TEXT NOT NULL CHECK(module IN ('monitoring','hosting','files','php','resources','domains','servers','databases','email')),
           can_view INTEGER NOT NULL DEFAULT 0 CHECK(can_view IN (0,1)),
           can_manage INTEGER NOT NULL DEFAULT 0 CHECK(can_manage IN (0,1)),
           granted_at TEXT NOT NULL, granted_by TEXT NOT NULL,
@@ -141,6 +142,32 @@ def initialise():
         CREATE INDEX IF NOT EXISTS idx_delegations_recipient
           ON client_delegations(delegate_client_id,owner_client_id,module);
         ''')
+    migrate_files_schema()
+
+def migrate_files_schema():
+    """Extend legacy module constraints atomically, preserving schema objects."""
+    tables = ('client_module_permissions', 'user_client_module_permissions', 'client_delegations')
+    old = "'monitoring','hosting','php','resources','domains','servers','databases','email'"
+    new = "'monitoring','hosting','files','php','resources','domains','servers','databases','email'"
+    with connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        for table in tables:
+            sql = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()['sql']
+            if new in sql:
+                continue
+            if old not in sql:
+                raise RuntimeError('unrecognised permission schema: ' + table)
+            objects = db.execute("SELECT sql FROM sqlite_master WHERE tbl_name=? AND type IN ('index','trigger') AND sql IS NOT NULL", (table,)).fetchall()
+            temp = table + '_files_upgrade'
+            ddl = sql.replace('CREATE TABLE ' + table, 'CREATE TABLE ' + temp, 1).replace(old, new)
+            if ddl == sql or temp not in ddl:
+                raise RuntimeError('unrecognised table definition: ' + table)
+            db.execute(ddl)
+            db.execute('INSERT INTO ' + temp + ' SELECT * FROM ' + table)
+            db.execute('DROP TABLE ' + table)
+            db.execute('ALTER TABLE ' + temp + ' RENAME TO ' + table)
+            for obj in objects:
+                db.execute(obj['sql'])
 
 def migrate_user_accounts():
     """Backfill one user per legacy Google identity and copy its existing grants."""
@@ -263,7 +290,7 @@ def client_module_has_resources(client_id, module):
     with connect() as db:
         if module == 'monitoring':
             return bool(db.execute("SELECT 1 FROM assignments a JOIN assignment_services s ON s.domain=a.domain WHERE a.client_id=? AND s.service='monitoring' LIMIT 1", (client_id,)).fetchone())
-        if module in ('hosting','php','resources','domains'):
+        if module in ('hosting','files','php','resources','domains'):
             return bool(db.execute('SELECT 1 FROM hosting_assignments WHERE client_id=? LIMIT 1', (client_id,)).fetchone())
         if module == 'servers':
             return bool(db.execute('SELECT 1 FROM assignments WHERE client_id=? UNION SELECT 1 FROM hosting_assignments WHERE client_id=? LIMIT 1', (client_id,client_id)).fetchone())
@@ -292,7 +319,7 @@ def require_client_module(module, operation='view'):
 def module_for_client_path(path):
     for prefix, module in (
         ('/dashboard/client/history', 'monitoring'), ('/dashboard/client/incidents/', 'monitoring'),
-        ('/dashboard/client/hosting', 'hosting'), ('/dashboard/client/php', 'php'),
+        ('/dashboard/client/hosting', 'hosting'), ('/dashboard/client/files/', 'files'), ('/dashboard/client/php', 'php'),
         ('/dashboard/client/resources', 'resources'), ('/dashboard/client/domains', 'domains'),
         ('/dashboard/client/servers', 'servers'), ('/dashboard/client/databases', 'databases'),
         ('/dashboard/client/email', 'email'),

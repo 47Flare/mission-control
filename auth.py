@@ -9,6 +9,7 @@ import servers
 import php_manager
 import resources
 import domain_manager
+import file_manager
 import re
 import secrets
 import socket
@@ -35,6 +36,7 @@ app.register_blueprint(servers.bp)
 app.register_blueprint(php_manager.bp)
 app.register_blueprint(resources.bp)
 app.register_blueprint(domain_manager.bp)
+app.register_blueprint(file_manager.bp)
 app.config['HOSTING_INVENTORY'] = hosting.inventory
 with app.app_context():
     clients.initialise()
@@ -117,7 +119,10 @@ def security_headers(response):
     response.headers['Cache-Control'] = 'no-store'
     response.headers['X-Content-Type-Options'] = 'nosniff'
     response.headers['Referrer-Policy'] = 'no-referrer'
-    response.headers['Content-Security-Policy'] = "default-src 'none'; img-src 'self'; script-src 'self'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+    if request.endpoint in ('file_manager.admin_content', 'file_manager.client_content') and request.args.get('mode') == 'preview':
+        response.headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; sandbox; base-uri 'none'; frame-ancestors 'none'"
+    else:
+        response.headers['Content-Security-Policy'] = "default-src 'none'; img-src 'self'; script-src 'self'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
     return response
 
 @app.after_request

@@ -12,6 +12,7 @@
 })();
 (function () {
   const translations = {
+    'Navegação de leitura dos ficheiros aprovados deste alojamento.':'Read-only browsing of approved files for this hosting.','Consulta os ficheiros aprovados deste alojamento.':'View approved files for this hosting.','Abrir gestor de ficheiros →':'Open file manager →','Navegação de leitura no alojamento':'Read-only browsing for hosting','Só aparecem ficheiros revistos e aprovados.':'Only reviewed and approved files are shown.','Pesquisar neste diretório':'Search this folder','Raiz':'Root','Pasta':'Folder','Abrir':'Open','Pré-visualizar':'Preview','Transferir':'Download','Não foram encontrados ficheiros aprovados para esta pesquisa.':'No approved files matched this search.','Não há ficheiros aprovados neste diretório.':'No approved files in this folder.','← Voltar aos ficheiros':'← Back to files',
     'Ver perfil →':'View profile →','Dados inválidos':'Invalid details','Não foi possível guardar a configuração. Verifica o subdomínio, os aliases e o endereço de redirecionamento.':'The settings could not be saved. Check the subdomain, aliases and redirect address.','Voltar aos domínios':'Back to domains',
     'Criar base de dados':'Create database','Inventário de email; recolha não integrada.':'Email inventory; collection is not integrated.',
     'Espaço usado observado:':'Observed used space:','Quota pretendida no painel:':'Desired panel quota:','Limite de inodes pretendido no painel:':'Desired panel inode limit:','Sem valor no painel':'No panel value','Operações SQL desativadas.':'SQL operations disabled.',
@@ -92,7 +93,7 @@
     'Acessos':'Access','Atividade':'Activity','Proteções':'Protections','Segurança':'Security',
     'Visitar o site':'Visit website','Terminar sessão':'Sign out','Claro':'Light','Escuro':'Dark','Automático':'Automatic'
   };
-  const attrs = {'Início':'Home','Navegação do Mission Control':'Mission Control navigation','Abrir categorias':'Open categories','Início do Mission Control':'Mission Control home','Conta':'Account'};
+  const attrs = {'Início':'Home','Navegação do Mission Control':'Mission Control navigation','Abrir categorias':'Open categories','Início do Mission Control':'Mission Control home','Conta':'Account','Localização':'Location'};
   const nodes = [];
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   while (walker.nextNode()) {

@@ -4,9 +4,14 @@ import test_panel as f
 class Consolidation(unittest.TestCase):
  def setUp(self):
   f.prepare();self.a=f.session_client(f.CA,'subject-a');self.admin=f.session_admin()
- def test_no_operational_file_backup_or_import_routes(self):
+ def test_file_routes_are_read_only_and_backup_import_writes_remain_blocked(self):
   rules=list(f.app.url_map.iter_rules())
-  self.assertFalse(any('/files/' in r.rule or '/databases/sources/' in r.rule for r in rules))
+  file_rules=[r for r in rules if '/files/' in r.rule]
+  self.assertEqual({r.rule for r in file_rules},{
+   '/dashboard/files/<ident>','/dashboard/client/files/<ident>',
+   '/dashboard/files/<ident>/content','/dashboard/client/files/<ident>/content'})
+  self.assertTrue(all(r.methods.issubset({'GET','HEAD','OPTIONS'}) for r in file_rules))
+  self.assertFalse(any('/databases/sources/' in r.rule for r in rules))
   backup=[r for r in rules if 'backup' in r.rule]
   self.assertEqual(len(backup),1)
   self.assertTrue(backup[0].methods.issubset({'GET','HEAD','OPTIONS'}))
