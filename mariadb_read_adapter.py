@@ -1,6 +1,10 @@
 """Unwired MariaDB read adapter; connection creation is injected by the caller."""
-import base64
+import hashlib
+import hmac
 import json
+import secrets
+import time
+from dataclasses import asdict
 
 from sql_read_adapter import (AccessDenied, AdapterUnavailable, ColumnInfo, ForeignKey,
     IndexColumn, InvalidIdentifier, InvalidPageRequest, ObjectNotFound, Page,
@@ -8,7 +12,12 @@ from sql_read_adapter import (AccessDenied, AdapterUnavailable, ColumnInfo, Fore
 
 
 class MariaDBReadAdapter:
-    def __init__(self, access, connection_factory):
+    def __init__(self, access, connection_factory, *, cursor_key, cursor_store, clock=time.time):
+        if not isinstance(cursor_key, bytes) or len(cursor_key) < 32:
+            raise ValueError('Cursor key must contain at least 32 bytes')
+        self._cursor_key = cursor_key
+        self._cursor_store = cursor_store
+        self._clock = clock
         self._access = access
         self._connection = None
         self._closed = False
@@ -79,12 +88,20 @@ class MariaDBReadAdapter:
         if len(primary) != 1:
             raise InvalidPageRequest('A single-column primary key is required')
         key = primary[0]
+        schema = hashlib.sha256(json.dumps(asdict(description), sort_keys=True, default=str).encode()).hexdigest()
+        binding = {'access': asdict(access), 'table': table, 'columns': list(columns),
+                   'order': [key, 'ASC'], 'schema': schema}
         last = None
         if cursor is not None:
             try:
-                data = json.loads(base64.urlsafe_b64decode(cursor.encode('ascii')))
-                if data[:2] != [access.database_id, table] or type(data[2]) not in (int, str): raise ValueError
-                last = data[2]
+                if not isinstance(cursor, str) or len(cursor) > 256: raise ValueError
+                token, signature = cursor.split('.')
+                expected = hmac.new(self._cursor_key, token.encode('ascii'), hashlib.sha256).hexdigest()
+                if not hmac.compare_digest(signature, expected): raise ValueError
+                data = self._cursor_store.get(token)
+                if not data or data['expires'] <= self._clock() or data['binding'] != binding: raise ValueError
+                last = data['last']
+                if type(last) not in (int, str): raise ValueError
             except Exception:
                 raise InvalidPageRequest('Invalid cursor') from None
         names = list(columns)
@@ -102,7 +119,13 @@ class MariaDBReadAdapter:
         key_index = names.index(key) if key in names else len(names)
         next_cursor = None
         if more and rows:
-            next_cursor = base64.urlsafe_b64encode(json.dumps([access.database_id,table,rows[-1][key_index]]).encode()).decode()
+            last_value = rows[-1][key_index]
+            if type(last_value) not in (int, str):
+                raise InvalidPageRequest('Unsupported pagination key type')
+            token = secrets.token_urlsafe(32)
+            self._cursor_store[token] = {'binding': binding, 'last': last_value, 'expires': self._clock() + 300}
+            signature = hmac.new(self._cursor_key, token.encode('ascii'), hashlib.sha256).hexdigest()
+            next_cursor = token + '.' + signature
         output=[]; truncated=False
         for row in rows:
             values=[]

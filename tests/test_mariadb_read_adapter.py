@@ -1,4 +1,6 @@
 import unittest
+from dataclasses import replace
+from unittest.mock import patch
 from mariadb_read_adapter import MariaDBReadAdapter
 from sql_read_adapter import (AuthorizedDatabase, AdapterUnavailable, InvalidPageRequest,
                               ObjectNotFound, ResourceLimitExceeded)
@@ -26,7 +28,10 @@ class AdapterTests(unittest.TestCase):
     def setUp(self):
         self.access=AuthorizedDatabase('actor','user','owner','access','hosting','db','server','fixture','rev')
         self.connection=Connection()
-        self.adapter=MariaDBReadAdapter(self.access,lambda:self.connection)
+        self.key=b'fixture-signing-key-' + b'x'*32
+        self.store={}
+        self.now=1000
+        self.adapter=MariaDBReadAdapter(self.access,lambda:self.connection,cursor_key=self.key,cursor_store=self.store,clock=lambda:self.now)
 
     def test_metadata_queries_bind_schema_and_table(self):
         self.assertEqual(self.adapter.list_tables(self.access)[0].name,'items')
@@ -45,12 +50,46 @@ class AdapterTests(unittest.TestCase):
         with self.assertRaises(InvalidPageRequest): self.adapter.read_page(self.access,'items',('id',),page_size=201)
 
     def test_failure_and_close(self):
-        with self.assertRaises(AdapterUnavailable): MariaDBReadAdapter(self.access,lambda:1/0)
+        with self.assertRaises(AdapterUnavailable): MariaDBReadAdapter(self.access,lambda:1/0,cursor_key=self.key,cursor_store=self.store)
         self.adapter.list_tables(self.access)
         self.assertEqual(self.connection.closed_cursors,1)
         self.adapter.close()
         self.assertTrue(self.connection.closed)
         with self.assertRaises(AdapterUnavailable): self.adapter.list_tables(self.access)
+
+    def test_authenticated_cursor_valid_and_opaque(self):
+        first=self.adapter.read_page(self.access,'items',('id','title'),page_size=2)
+        self.assertNotIn('fixture',first.next_cursor)
+        self.assertNotIn('owner',first.next_cursor)
+        self.adapter.read_page(self.access,'items',('id','title'),cursor=first.next_cursor,page_size=2)
+        self.assertEqual(self.connection.calls[-1][1],(2,3))
+
+    def test_tampered_and_expired_cursors_are_denied(self):
+        token=self.adapter.read_page(self.access,'items',('id',),page_size=2).next_cursor
+        with self.assertRaises(InvalidPageRequest): self.adapter.read_page(self.access,'items',('id',),cursor=token[:-1] + ('a' if token[-1]!='a' else 'b'))
+        self.now += 301
+        with self.assertRaises(InvalidPageRequest): self.adapter.read_page(self.access,'items',('id',),cursor=token)
+
+    def test_cursor_bound_to_context_server_database_and_authorization(self):
+        token=self.adapter.read_page(self.access,'items',('id',),page_size=2).next_cursor
+        for field in ('actor_id','user_id','owner_client_id','access_client_id','hosting_id','server_id','database_id','authorization_revision'):
+            with self.subTest(field=field):
+                changed=replace(self.access,**{field:'different'})
+                adapter=MariaDBReadAdapter(changed,Connection,cursor_key=self.key,cursor_store=self.store,clock=lambda:self.now)
+                with self.assertRaises(InvalidPageRequest): adapter.read_page(changed,'items',('id',),cursor=token)
+
+    def test_cursor_bound_to_table_columns_and_schema(self):
+        token=self.adapter.read_page(self.access,'items',('id',),page_size=2).next_cursor
+        with self.assertRaises(InvalidPageRequest): self.adapter.read_page(self.access,'items',('title',),cursor=token)
+        description=self.adapter.describe_table(self.access,'items')
+        with patch.object(self.adapter,'describe_table',return_value=description):
+            with self.assertRaises(InvalidPageRequest): self.adapter.read_page(self.access,'other',('id',),cursor=token)
+            altered=replace(description,columns=description.columns[:-1])
+            with patch.object(self.adapter,'describe_table',return_value=altered):
+                with self.assertRaises(InvalidPageRequest): self.adapter.read_page(self.access,'items',('id',),cursor=token)
+
+    def test_cursor_key_is_required(self):
+        with self.assertRaises(ValueError): MariaDBReadAdapter(self.access,Connection,cursor_key=b'short',cursor_store={})
 
 
 if __name__ == '__main__': unittest.main()
