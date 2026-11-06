@@ -70,7 +70,7 @@ def main():
     config = json.loads(Path(os.environ['FM_DASHBOARD_CONFIG']).read_text(encoding='utf-8'))
     transports = {
         ident: SignedHTTPTransport(item['endpoint'], bytes.fromhex(item['key']),
-                                   timeout=5, ca_bundle=config['ca_bundle'])
+                                   timeout=5, ca_bundle=item['ca_bundle'])
         for ident, item in config['agents'].items()
     }
     f.app.config['FILES_READ_ADAPTER'] = lambda ident, actor, operation, path, **args: transports[ident](
