@@ -244,6 +244,47 @@ class DynamicReaderTests(unittest.TestCase):
             with self.assertRaises(Denied): reader.read('race.txt')
         self.assertTrue(changed[0])
 
+    def test_dynamic_mode_requires_explicit_runtime_opt_in_and_uses_hmac_protocol(self):
+        from file_agent_runtime import build_file_agent
+        self.put('runtime.txt', b'runtime first')
+        manifest = {}
+        nonce_db = os.path.join(self.temp.name, 'runtime-nonces.sqlite')
+        runtime = build_file_agent(f.ONE, self.root, os.path.join(self.temp.name, 'runtime-audit'),
+                                   KEY, manifest, nonce_db)
+        try:
+            transport = SignedHTTPTransport('https://agent.synthetic/v1/files', KEY,
+                session=InProcessWSGISession(runtime.application))
+            with self.assertRaises(TransportError):
+                transport(f.ONE, 'synthetic', 'read', 'runtime.txt')
+        finally:
+            runtime.close()
+        dynamic = build_file_agent(f.ONE, self.root, os.path.join(self.temp.name, 'dynamic-audit'),
+                                  KEY, manifest, os.path.join(self.temp.name, 'dynamic-nonces.sqlite'),
+                                  dynamic_enabled=True, dynamic_paths={'runtime.txt'})
+        try:
+            signed = sign_message(KEY, 'request', 'dynamic-test-nonce', {
+                'hosting_id': f.ONE, 'actor': 'synthetic', 'operation': 'read',
+                'path': 'runtime.txt', 'args': {}})
+            env = {'PATH_INFO':'/v1/files','REQUEST_METHOD':'POST','CONTENT_TYPE':'application/json',
+                   'CONTENT_LENGTH':str(len(jsonlib.dumps(signed).encode())),
+                   'wsgi.input':io.BytesIO(jsonlib.dumps(signed).encode())}
+            captured = {}
+            def start(status, headers): captured['status']=status
+            body=b''.join(dynamic.application(env,start))
+            self.assertEqual(captured['status'],'200 OK')
+            envelope=jsonlib.loads(body)
+            result=verify_message(KEY,envelope,'response',expected_nonce='dynamic-test-nonce')
+            self.assertTrue(result['ok'])
+            self.assertEqual(base64.b64decode(result['result']['data']),b'runtime first')
+            self.put('runtime.txt', b'runtime second')
+            signed=sign_message(KEY,'request','dynamic-test-nonce-2',{
+                'hosting_id':f.ONE,'actor':'synthetic','operation':'read','path':'runtime.txt','args':{}})
+            raw=jsonlib.dumps(signed).encode(); env.update(CONTENT_LENGTH=str(len(raw)),**{'wsgi.input':io.BytesIO(raw)})
+            body=b''.join(dynamic.application(env,start)); result=verify_message(KEY,jsonlib.loads(body),'response',expected_nonce='dynamic-test-nonce-2')
+            self.assertEqual(base64.b64decode(result['result']['data']),b'runtime second')
+        finally:
+            dynamic.close()
+
 
 class TransportTests(unittest.TestCase):
     def setUp(self):

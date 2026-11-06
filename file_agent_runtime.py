@@ -3,7 +3,7 @@ import re
 
 from file_transport import ReadOnlyAgentProtocol, ReadOnlyAgentWSGI
 from nonce_guard import SQLiteNonceGuard
-from reviewed_read import ReviewedReader
+from reviewed_read import DynamicReader, ReviewedReader
 
 
 HOSTING_ID = re.compile(r'^[0-9a-f]{32}$')
@@ -19,14 +19,20 @@ class FileAgentRuntime:
         self.engine.close()
 
 
-def build_file_agent(hosting_id, root, audit_path, key, reviewed, nonce_database):
+def build_file_agent(hosting_id, root, audit_path, key, reviewed, nonce_database,
+                     dynamic_enabled=False, dynamic_paths=None):
     if not isinstance(hosting_id, str) or not HOSTING_ID.fullmatch(hosting_id):
         raise ValueError('invalid hosting identity')
     # Import the Linux-only engine only in the agent runtime, not the dashboard.
     from agent import Engine
     engine = Engine(root, audit_path)
     try:
-        reader = ReviewedReader(engine, reviewed)
+        if dynamic_enabled:
+            if not isinstance(dynamic_paths, (set, frozenset)) or not dynamic_paths:
+                raise ValueError('dynamic laboratory reads require explicit path allowlist')
+            reader = DynamicReader(engine, dynamic_paths)
+        else:
+            reader = ReviewedReader(engine, reviewed)
         nonce_guard = SQLiteNonceGuard(nonce_database)
         protocol = ReadOnlyAgentProtocol(key, hosting_id, reader, nonce_guard)
         return FileAgentRuntime(engine, ReadOnlyAgentWSGI(protocol))

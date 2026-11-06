@@ -87,3 +87,8 @@ class DynamicReader:
         finally:
             os.close(fd)
             os.close(directory)
+
+    def execute(self, actor, operation, path='', **kwargs):
+        if operation != 'read' or kwargs:
+            raise Denied('dynamic laboratory reader supports read only')
+        return self.read(path)

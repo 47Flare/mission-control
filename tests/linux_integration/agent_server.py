@@ -48,8 +48,11 @@ def main():
     hosting_id = os.environ['FM_HOSTING_ID']
     key = bytes.fromhex(os.environ['FM_KEY_HEX'])
     manifest = json.loads(Path(os.environ['FM_MANIFEST']).read_text(encoding='utf-8'))
+    dynamic_enabled = os.environ.get('FM_DYNAMIC_ENABLED') == '1'
+    dynamic_paths = set(json.loads(os.environ.get('FM_DYNAMIC_PATHS', '[]')))
     runtime = build_file_agent(hosting_id, os.environ['FM_ROOT'], os.environ['FM_AUDIT'],
-                               key, manifest, os.environ['FM_NONCE_DB'])
+                               key, manifest, os.environ['FM_NONCE_DB'],
+                               dynamic_enabled=dynamic_enabled, dynamic_paths=dynamic_paths)
     app = runtime.application
     if os.environ.get('FM_READ_BARRIER_DIR'):
         # Test-only gate: pause after the real engine has read the first chunk.
