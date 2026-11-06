@@ -6,7 +6,7 @@ import test_panel as f
 from tests.test_database_authorizer import DatabaseAuthorizerTests
 from database_authorization import MissionControlDatabaseAuthorizer
 from database_provider import SqlProviderService
-from sql_read_adapter import AccessDenied, ColumnInfo, FakeColumn, FakeTable, TableInfo
+from sql_read_adapter import AccessDenied, AdapterUnavailable, TableInfo
 
 
 class FakeConfig:
@@ -77,6 +77,20 @@ class DatabaseReadRouteTests(unittest.TestCase):
         f.app.config.pop('SQL_READ_PROVIDER',None)
         with patch.dict(os.environ, {'FLAREBO_LAB':'0'}): response=self.get(self.database_id)
         self.assertEqual(response.status_code,404)
+
+    def test_missing_session_is_denied(self):
+        client=f.app.test_client()
+        with patch.dict(os.environ, {'FLAREBO_LAB':'0'}):
+            response=client.get('/dashboard/databases/'+self.database_id+'/tables',headers=f.H)
+        self.assertIn(response.status_code,(403,500))
+
+    def test_provider_failure_is_redacted(self):
+        marker='private-host-password-sql-detail'
+        with patch.object(self.service,'list_tables',side_effect=AdapterUnavailable(marker)), \
+             patch.dict(os.environ, {'FLAREBO_LAB':'0'}):
+            response=self.get(self.database_id)
+        self.assertEqual(response.status_code,503)
+        self.assertNotIn(marker.encode(),response.data)
 
 
 if __name__ == '__main__': unittest.main()
