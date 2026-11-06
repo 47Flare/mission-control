@@ -75,6 +75,38 @@ class DatabaseReadServiceTests(unittest.TestCase):
                 self.invoke(self.fixture.owner_client, lambda: self.service.list_tables(self.user, self.a))
             close.assert_called_once()
 
+    def test_revocation_after_sensitive_rows_produced_discards_all_data(self):
+        marker = 'fixture-sensitive-value-not-for-response'
+        column = ColumnInfo('value', 1, 'varchar', 'varchar', False, None, False)
+        table = FakeTable('items', 'table', (FakeColumn(column, (marker,)),))
+        service = DatabaseReadService({self.a: (table,)})
+        observed = []
+        closed = []
+        original_read = FakeReadOnlySqlAdapter.read_page
+        original_close = FakeReadOnlySqlAdapter.close
+
+        def produce_then_revoke(adapter, access, *args):
+            page = original_read(adapter, access, *args)
+            observed.append(page.rows)
+            self.revoke()
+            return page
+
+        def record_close(adapter):
+            original_close(adapter)
+            closed.append(adapter._closed)
+
+        returned = []
+        with patch.object(FakeReadOnlySqlAdapter, 'read_page', new=produce_then_revoke), \
+             patch.object(FakeReadOnlySqlAdapter, 'close', new=record_close):
+            with self.assertRaises(AccessDenied) as error:
+                returned.append(self.invoke(self.fixture.owner_client,
+                    lambda: service.read_page(self.user, self.a, 'items', ('value',))))
+        self.assertEqual(observed, [((marker,),)])
+        self.assertEqual(returned, [])
+        self.assertEqual(closed, [True])
+        self.assertNotIn(marker, str(error.exception))
+        self.assertNotIn(marker, repr(error.exception.args))
+
     def test_timeout_and_success_both_close_adapter(self):
         with patch.object(FakeReadOnlySqlAdapter, 'close', autospec=True) as close:
             self.invoke(self.fixture.owner_client, lambda: self.service.list_tables(self.user, self.a))
