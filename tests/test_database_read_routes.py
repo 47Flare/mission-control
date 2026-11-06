@@ -7,7 +7,7 @@ import databases
 from tests.test_database_authorizer import DatabaseAuthorizerTests
 from database_authorization import MissionControlDatabaseAuthorizer
 from database_provider import SqlProviderService
-from sql_read_adapter import AccessDenied, AdapterUnavailable, ColumnInfo, Page, TableDescription, TableInfo
+from sql_read_adapter import AccessDenied, AdapterUnavailable, ColumnInfo, InvalidPageRequest, Page, TableDescription, TableInfo
 
 
 class FakeConfig:
@@ -121,6 +121,92 @@ class DatabaseReadRouteTests(unittest.TestCase):
         self.assertEqual(ok.status_code,200)
         self.assertEqual(ok.json['rows'],[[1]])
         self.assertEqual(bad.status_code,400)
+
+    def test_rows_post_accepts_large_tokens_and_small_get(self):
+        url='/dashboard/databases/'+self.database_id+'/tables/synthetic/rows'
+        headers={**f.H, 'X-CSRF-Token':'client-csrf'}
+        with patch.dict(os.environ, {'FLAREBO_LAB':'0'}):
+            first=self.fixture.owner_client.get(url+'?column=id',headers=f.H)
+            small=self.fixture.owner_client.get(url+'?column=id&cursor=small',headers=f.H)
+            self.assertEqual((first.status_code,small.status_code),(200,200))
+            self.assertEqual(self.fixture.owner_client.get(url+'?column=id&page_size='+('9'*1000),headers=f.H).status_code,400)
+            for length in (4254,8192):
+                with self.subTest(length=length):
+                    response=self.fixture.owner_client.post(url,headers=headers,json={'columns':['id'],'page_size':1,'cursor':'a'*length})
+                    self.assertEqual(response.status_code,200)
+
+    def test_rows_post_enforces_csrf_shape_and_body_limits(self):
+        url='/dashboard/databases/'+self.database_id+'/tables/synthetic/rows'
+        headers={**f.H, 'X-CSRF-Token':'client-csrf'}
+        payload={'columns':['id'],'page_size':1,'cursor':'a'}
+        with patch.dict(os.environ, {'FLAREBO_LAB':'0'}):
+            self.assertEqual(self.fixture.owner_client.post(url,headers=f.H,json=payload).status_code,403)
+            self.assertEqual(f.app.test_client().post(url,headers=headers,json=payload).status_code,403)
+            self.assertEqual(self.fixture.owner_client.post(url,headers=headers,json={**payload,'extra':1}).status_code,400)
+            self.assertEqual(self.fixture.owner_client.post('/dashboard/databases/'+self.database_id+'/tables/'+('z'*65)+'/rows',headers=headers,json=payload).status_code,404)
+            self.assertEqual(self.fixture.owner_client.post(url,headers=headers,json={**payload,'cursor':'a'*8193}).status_code,400)
+            self.assertEqual(self.fixture.owner_client.post(url,headers=headers,json={**payload,'columns':[1]}).status_code,400)
+            self.assertEqual(self.fixture.owner_client.post(url,headers=headers,json={**payload,'page_size':True}).status_code,400)
+            self.assertEqual(self.fixture.owner_client.post(url,headers=headers,data='{'+'x'*12288,content_type='application/json').status_code,413)
+            self.assertEqual(self.fixture.owner_client.post(url,headers=headers,data='{"cursor":',content_type='application/json').status_code,400)
+            self.assertEqual(self.fixture.owner_client.post(url,headers=headers,data='{"columns":["id"],"page_size":1,"cursor":"a","cursor":"b"}',content_type='application/json').status_code,400)
+            self.assertEqual(self.fixture.owner_client.post('/dashboard/logout',headers=f.H,data={'csrf':'client-csrf','padding':'x'*9000}).status_code,413)
+
+    def test_rows_post_rechecks_permission_after_revocation(self):
+        url='/dashboard/databases/'+self.database_id+'/tables/synthetic/rows'
+        headers={**f.H, 'X-CSRF-Token':'client-csrf'}
+        with patch.dict(os.environ, {'FLAREBO_LAB':'0'}):
+            f.set_client_permission(f.CA,'databases',False)
+            response=self.fixture.owner_client.post(url,headers=headers,json={'columns':['id'],'page_size':1,'cursor':'valid'})
+        self.assertEqual(response.status_code,403)
+
+    def test_rows_post_discards_page_when_revoked_during_read(self):
+        real=MissionControlDatabaseAuthorizer.revalidate
+        calls={'n':0}
+        def revoke(auth, access):
+            calls['n']+=1
+            if calls['n']==2: raise AccessDenied('revoked')
+            return real(auth,access)
+        url='/dashboard/databases/'+self.database_id+'/tables/synthetic/rows'
+        with patch.dict(os.environ, {'FLAREBO_LAB':'0'}), patch.object(MissionControlDatabaseAuthorizer,'revalidate',new=revoke):
+            response=self.fixture.owner_client.post(url,headers={**f.H,'X-CSRF-Token':'client-csrf'},
+                json={'columns':['id'],'page_size':1,'cursor':'valid'})
+        self.assertEqual(response.status_code,403)
+        self.assertNotIn(b'rows',response.data)
+
+    def test_rows_post_allows_authorized_delegate_and_audits_success(self):
+        self.fixture._grant_delegate(True)
+        client=self.fixture.delegate_client
+        ident=self.fixture.ids['authorized_b']
+        events=[]
+        self.service._audit_event=lambda *event: events.append(event)
+        with patch.dict(os.environ, {'FLAREBO_LAB':'0'}):
+            response=client.post('/dashboard/databases/'+ident+'/tables/synthetic/rows',
+                headers={**f.H,'X-CSRF-Token':'client-csrf'},
+                json={'columns':['id'],'page_size':1,'cursor':'valid'})
+        self.assertEqual(response.status_code,200)
+        self.assertEqual([(event[2],event[3]) for event in events],[('read_page','success')])
+        self.assertEqual(events[0][4].owner_client_id,f.CB)
+
+    def test_rows_post_invalid_authenticated_cursor_is_controlled(self):
+        url='/dashboard/databases/'+self.database_id+'/tables/synthetic/rows'
+        with patch.dict(os.environ, {'FLAREBO_LAB':'0'}), patch.object(FakeAdapter,'read_page',side_effect=InvalidPageRequest('invalid cursor')):
+            response=self.fixture.owner_client.post(url,headers={**f.H,'X-CSRF-Token':'client-csrf'},
+                json={'columns':['id'],'page_size':1,'cursor':'invalid'})
+        self.assertEqual(response.status_code,400)
+
+    def test_database_detail_shows_safe_sql_browser_only_when_enabled(self):
+        with patch.dict(os.environ, {'FLAREBO_LAB':'0'}):
+            response=self.fixture.admin_client.get('/dashboard/databases/'+self.database_id,headers=f.H)
+        self.assertEqual(response.status_code,200)
+        self.assertIn(b'/dashboard/sql-browser.js',response.data)
+        script=self.fixture.admin_client.get('/dashboard/sql-browser.js',headers=f.H)
+        self.assertEqual(script.status_code,200)
+        script.close()
+        f.app.config.pop('SQL_READ_PROVIDER',None)
+        with patch.dict(os.environ, {'FLAREBO_LAB':'0'}):
+            disabled=self.fixture.admin_client.get('/dashboard/databases/'+self.database_id,headers=f.H)
+        self.assertNotIn(b'id="sql-browser"',disabled.data)
 
     def test_rows_route_denies_other_client_and_redacts_provider_error(self):
         with patch.dict(os.environ, {'FLAREBO_LAB':'0'}):

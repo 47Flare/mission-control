@@ -1,5 +1,5 @@
 """Database metadata catalogue; SQL administration remains unavailable."""
-import hashlib, re, secrets
+import hashlib, json, re, secrets
 from datetime import datetime, timedelta, timezone
 from flask import Blueprint, abort, current_app, redirect, render_template, request, session
 from werkzeug.exceptions import HTTPException
@@ -208,9 +208,9 @@ def read_columns(ident, table):
  except SqlReadError: abort(503)
  except Exception: abort(503)
 
-@bp.get('/dashboard/databases/<ident>/tables/<table>/rows')
+@bp.route('/dashboard/databases/<ident>/tables/<table>/rows', methods=['GET','POST'])
 def read_rows(ident, table):
- if not ID.fullmatch(ident): abort(404)
+ if not ID.fullmatch(ident) or not NAME.fullmatch(table): abort(404)
  if current_app.config.get('SQL_READ_PROVIDER') != 'mariadb': abort(404)
  if session.get('admin_sub'):
   principal=AuthenticatedPrincipal('superadmin:'+session['admin_sub'],superadmin=True)
@@ -220,18 +220,34 @@ def read_rows(ident, table):
    principal=AuthenticatedPrincipal('user:'+user['id'],user['id'])
   except Exception: abort(403)
  try:
-  requested=request.args.getlist('column')
-  if not requested or len(requested)>20 or any(not re.fullmatch(r'[A-Za-z0-9_$]{1,64}',name) for name in requested): abort(400)
-  page_raw=request.args.get('page_size','50')
-  if not page_raw.isdecimal() or not 1<=int(page_raw)<=200: abort(400)
-  cursor=request.args.get('cursor')
+  if request.method == 'POST':
+   clients.csrf_required(request.headers.get('X-CSRF-Token', ''))
+   if request.query_string or request.mimetype != 'application/json': abort(400)
+   def unique_pairs(pairs):
+    result={}
+    for key,value in pairs:
+     if key in result: raise ValueError('Duplicate key')
+     result[key]=value
+    return result
+   try: payload=json.loads(request.get_data(cache=False), object_pairs_hook=unique_pairs)
+   except (ValueError, UnicodeDecodeError, RecursionError): abort(400)
+   if not isinstance(payload,dict) or set(payload)!={'columns','page_size','cursor'}: abort(400)
+   requested=payload['columns']; page_raw=payload['page_size']; cursor=payload['cursor']
+   if not isinstance(requested,list) or type(page_raw) is not int or not isinstance(cursor,str): abort(400)
+  else:
+   if set(request.args)-{'column','page_size','cursor'} or len(request.args.getlist('page_size'))>1 or len(request.args.getlist('cursor'))>1: abort(400)
+   requested=request.args.getlist('column'); page_raw=request.args.get('page_size','50'); cursor=request.args.get('cursor')
+   if not page_raw.isdecimal() or len(page_raw)>3: abort(400)
+   page_raw=int(page_raw)
+  if not requested or len(requested)>20 or any(not isinstance(name,str) or not re.fullmatch(r'[A-Za-z0-9_$]{1,64}',name) for name in requested): abort(400)
+  if len(set(requested))!=len(requested) or not 1<=page_raw<=200: abort(400)
   if cursor is not None and (len(cursor)>8192 or not re.fullmatch(r'[A-Za-z0-9_-]+',cursor)): abort(400)
   service=current_app.config.get('SQL_READ_SERVICE')
   if service is None:
    config_path=current_app.config.get('SQL_READ_CONFIG_FILE')
    if not config_path: raise AdapterUnavailable('SQL provider unavailable')
    service=SqlProviderService(ProtectedSqlConfig(config_path),cursor_store=None,audit_event=record_sql_audit)
-  page=service.read_page(principal,ident,table,tuple(requested),cursor,int(page_raw))
+  page=service.read_page(principal,ident,table,tuple(requested),cursor,page_raw)
   from dataclasses import asdict
   from flask import jsonify
   return jsonify(asdict(page))

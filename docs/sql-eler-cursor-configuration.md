@@ -12,12 +12,18 @@ entre reinícios. Alterar ou perder a chave invalida os cursores ainda ativos;
 esses cursores expiram após cinco minutos. Não gerar uma chave por pedido ou
 worker, nem guardá-la no repositório ou em respostas HTTP.
 
-O código admite tokens até 8192 caracteres. A linha HTTP também inclui método,
-caminho, restantes parâmetros e versão do protocolo; por isso, uma linha com
-um token de 8192 caracteres é maior do que 8192 bytes. Antes da ativação,
-validar os limites efetivos de cada proxy e do servidor de aplicação para
-URLs representativos, incluindo o maior token permitido. O valor `MAX_CONTENT_LENGTH`
-do Flask limita o corpo, não estabelece o limite da linha de pedido.
+O código admite tokens até 8192 caracteres. A primeira página usa GET; GET com
+cursor pequeno continua disponível para compatibilidade. A interface envia as
+continuações por POST JSON à mesma rota, com `columns`, `page_size` e `cursor`;
+o token CSRF da sessão segue no cabeçalho `X-CSRF-Token`. O cursor não é colocado
+no URL. O corpo dessa rota POST está limitado a 12 KiB; as restantes rotas
+mantêm o limite global Flask de 8192 bytes. A exceção aplica-se apenas ao
+endpoint `databases.read_rows` com método POST.
+
+Antes da ativação, validar o encaminhamento do POST através da cadeia de proxy
+real. A prova incluída usa Gunicorn e um proxy Python temporário em loopback;
+não substitui uma validação do nginx publicado. O valor `MAX_CONTENT_LENGTH`
+limita o corpo e não estabelece o limite da linha de pedido.
 
 O carregador atual da configuração verifica ficheiro regular e permissões sem
 acesso a grupo/outros. A propriedade e a ausência de ligações simbólicas do

@@ -20,13 +20,21 @@ from datetime import datetime, timezone
 from datetime import timedelta
 from zoneinfo import ZoneInfo
 from pathlib import Path
-from flask import Flask, abort, redirect, request, session, render_template, send_from_directory
+from flask import Flask, Request, abort, redirect, request, session, render_template, send_from_directory
 from werkzeug.exceptions import HTTPException
 from authlib.integrations.flask_client import OAuth
 
 ROOT = Path('/var/lib/47flare-bo')
 config = json.loads((ROOT / 'google-oauth.json').read_text())['web']
 app = Flask(__name__)
+class SqlContinuationRequest(Request):
+    @property
+    def max_content_length(self):
+        if self.method == 'POST' and self.endpoint == 'databases.read_rows':
+            return 12 * 1024
+        return super().max_content_length
+
+app.request_class = SqlContinuationRequest
 app.secret_key = (ROOT / 'session.key').read_bytes()
 app.config['CLIENTS_DB'] = os.environ.get('FLAREBO_CLIENTS_DB', str(ROOT / 'clients.sqlite3'))
 app.register_blueprint(clients.bp)
@@ -326,6 +334,12 @@ def preferences_js():
     if not session.get('admin_sub'):
         clients.current_user()
     return send_from_directory('/opt/47flare-bo/static', 'preferences.js', mimetype='application/javascript')
+
+@app.get('/dashboard/sql-browser.js')
+def sql_browser_js():
+    if not session.get('admin_sub'):
+        clients.current_user()
+    return send_from_directory(app.static_folder, 'sql_browser.js', mimetype='application/javascript')
 
 @app.get('/dashboard/login')
 def login():

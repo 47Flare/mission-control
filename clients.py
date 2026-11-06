@@ -338,9 +338,10 @@ def admin_required():
     if not session.get('admin_sub'):
         abort(403)
 
-def csrf_required():
+def csrf_required(supplied=None):
     expected = session.get('csrf')
-    supplied = request.form.get('csrf', '')
+    if supplied is None:
+        supplied = request.form.get('csrf', '')
     if not expected or not secrets.compare_digest(expected, supplied):
         abort(403)
 
