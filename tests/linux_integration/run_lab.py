@@ -47,6 +47,7 @@ def main():
                 ident = str(n) * 32
                 site, state = base / ('site' + str(n)), base / ('state' + str(n))
                 site.mkdir(mode=0o700); state.mkdir(mode=0o700)
+                (site / 'wp-content').mkdir(mode=0o700)
                 ident_user = identities[n-1]
                 cert, keyfile = base / ('cert%d.pem' % n), state / 'tls.key'
                 subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=localhost', '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', str(keyfile), '-out', str(cert)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -54,6 +55,9 @@ def main():
                 os.chown(keyfile, ident_user.pw_uid, ident_user.pw_gid)
                 os.chown(site, ident_user.pw_uid, ident_user.pw_gid); os.chown(state, ident_user.pw_uid, ident_user.pw_gid)
                 content = ('synthetic hosting ' + str(n)).encode()
+                (site / 'wp-content' / 'dynamic.txt').write_text('dynamic synthetic v1')
+                os.chown(site / 'wp-content', ident_user.pw_uid, ident_user.pw_gid)
+                os.chown(site / 'wp-content' / 'dynamic.txt', ident_user.pw_uid, ident_user.pw_gid)
                 (site / 'hello.txt').write_bytes(content)
                 (site / 'barrier.txt').write_bytes(content)
                 os.chown(site / 'barrier.txt', ident_user.pw_uid, ident_user.pw_gid)
@@ -71,6 +75,7 @@ def main():
                 secret, agent_port = secrets.token_hex(32), port()
                 agent_env = dict(env, FM_HOSTING_ID=ident, FM_KEY_HEX=secret, FM_ROOT=str(site), FM_AUDIT=str(state / 'audit'), FM_MANIFEST=str(manifest), FM_NONCE_DB=str(state / 'nonce.sqlite'), FM_TLS_CERT=str(cert), FM_TLS_KEY=str(keyfile), FM_PORT=str(agent_port))
                 if n == 1:
+                    agent_env.update(FM_DYNAMIC_ENABLED='1', FM_DYNAMIC_PATHS=json.dumps(['']))
                     agent_env.update(FM_FAULT_INJECTION='1', FM_READ_BARRIER_DIR=str(state), FM_BARRIER_PATH='barrier.txt', FM_BARRIER_READY=str(state / 'ready'), FM_BARRIER_RELEASE=str(state / 'release'))
                 agent_envs.append(agent_env)
                 proc = subprocess.Popen([sys.executable, str(HERE / 'agent_server.py')], env=agent_env, user=ident_user.pw_uid, group=ident_user.pw_gid, extra_groups=[], close_fds=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -122,6 +127,14 @@ def main():
             one, two = '1' * 32, '2' * 32
             listing = session.get(url + '/dashboard/client/files/' + one, headers=headers, timeout=10)
             check('listing', listing.status_code == 200 and b'hello.txt' in listing.content)
+            dynamic_list = session.get(url + '/dashboard/client/files/' + one, params={'path':'wp-content'}, headers=headers, timeout=10)
+            check('dynamic dashboard navigation', dynamic_list.status_code == 200 and b'dynamic.txt' in dynamic_list.content)
+            preview = session.get(url + '/dashboard/client/files/' + one + '/content', params={'path':'wp-content/dynamic.txt','mode':'preview'}, headers=headers, timeout=10)
+            check('dynamic dashboard preview', preview.status_code == 200 and b'dynamic synthetic v1' in preview.content)
+            dynamic_file = base / 'site1' / 'wp-content' / 'dynamic.txt'
+            dynamic_file.write_text('dynamic synthetic v2')
+            download = session.get(url + '/dashboard/client/files/' + one + '/content', params={'path':'wp-content/dynamic.txt'}, headers=headers, timeout=10)
+            check('dynamic dashboard download updated version', download.status_code == 200 and download.content == b'dynamic synthetic v2')
             content = session.get(url + '/dashboard/client/files/' + one + '/content', params={'path': 'hello.txt'}, headers=headers, timeout=10)
             check('download', content.status_code == 200 and content.content == b'synthetic hosting 1')
             check('cross hosting denied', session.get(url + '/dashboard/client/files/' + two, headers=headers, timeout=5).status_code in (403, 404))
@@ -292,3 +305,4 @@ def main():
 
 if __name__ == '__main__':
     sys.exit(main())
+

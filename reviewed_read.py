@@ -51,8 +51,12 @@ class DynamicReader:
         self.engine = engine
         self.allowed_paths = frozenset(allowed_paths)
         for path in self.allowed_paths:
-            if not parts(path):
+            if path and not parts(path):
                 raise ValueError('invalid dynamic path')
+
+    def _allowed(self, path):
+        return any(path == scope or (scope and path.startswith(scope.rstrip('/') + '/'))
+                   or scope == '' for scope in self.allowed_paths)
 
     @staticmethod
     def _signature(info):
@@ -61,7 +65,7 @@ class DynamicReader:
 
     def read(self, path):
         parts(path)
-        if path not in self.allowed_paths:
+        if not self._allowed(path):
             raise Denied('path not permitted by laboratory policy')
         try:
             directory, fd, before = self.engine.file(path)
@@ -89,6 +93,12 @@ class DynamicReader:
             os.close(directory)
 
     def execute(self, actor, operation, path='', **kwargs):
-        if operation != 'read' or kwargs:
-            raise Denied('dynamic laboratory reader supports read only')
-        return self.read(path)
+        parts(path)
+        if not self._allowed(path):
+            raise Denied('path not permitted by laboratory policy')
+        if operation == 'read' and not kwargs:
+            return self.read(path)
+        if operation == 'list' and set(kwargs) <= {'query'}:
+            rows = self.engine.execute(actor, 'list', path, **kwargs)
+            return [row for row in rows if self._allowed('/'.join(filter(None, (path, row['name']))))]
+        raise Denied('dynamic laboratory reader supports read and list only')
