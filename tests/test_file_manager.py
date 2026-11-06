@@ -201,6 +201,31 @@ class DynamicReaderTests(unittest.TestCase):
         self.assertEqual(first, b'first version'); self.assertEqual(second, b'second version')
         self.assertEqual(result['sha256'], hashlib.sha256(second).hexdigest())
 
+    def test_dynamic_reader_rejects_oversize_paths_and_symlinks(self):
+        import stat
+        self.put('large.bin', b'X' * (5 * 1024 * 1024 + 1))
+        os.symlink('/etc/passwd', os.path.join(self.root, 'linked.txt'))
+        reader = DynamicReader(self.engine, {'large.bin', 'linked.txt', 'escape.txt'})
+        with self.assertRaises(Denied): reader.read('large.bin')
+        for path in ('../etc/passwd', '/etc/passwd'):
+            with self.assertRaises(Denied): reader.read(path)
+        with self.assertRaises(Denied): reader.read('linked.txt')
+        # Allowlisted name must still resolve inside the root; symlink cannot redirect it.
+        os.symlink('/etc/passwd', os.path.join(self.root, 'escape.txt'))
+        with self.assertRaises(Denied): reader.read('escape.txt')
+
+    def test_dynamic_reader_rejects_fifo_and_unix_socket(self):
+        import socket
+        fifo = os.path.join(self.root, 'pipe')
+        os.mkfifo(fifo)
+        sock_path = os.path.join(self.root, 'local.sock')
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener.bind(sock_path)
+        self.addCleanup(listener.close)
+        reader = DynamicReader(self.engine, {'pipe', 'local.sock'})
+        with self.assertRaises(Denied): reader.read('pipe')
+        with self.assertRaises(Denied): reader.read('local.sock')
+
     def test_dynamic_reader_detects_change_during_open_descriptor_read(self):
         import os as os_module
         from unittest.mock import patch
