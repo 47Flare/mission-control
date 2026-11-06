@@ -67,6 +67,21 @@ class MariaDBReadAdapter:
                 except Exception:
                     self.close()
 
+    def _save_cursor(self, token, binding, last_value):
+        now = self._clock()
+        if len(self._cursor_store) > 10_000:
+            self.close()
+            raise ResourceLimitExceeded('Cursor capacity exceeded')
+        for old_token in tuple(self._cursor_store):
+            record = self._cursor_store.get(old_token)
+            expires = record.get('expires') if isinstance(record, dict) else None
+            if type(expires) not in (int, float) or expires <= now:
+                self._cursor_store.pop(old_token, None)
+        if len(self._cursor_store) >= 10_000:
+            self.close()
+            raise ResourceLimitExceeded('Cursor capacity exceeded')
+        self._cursor_store[token] = {'binding': binding, 'last': last_value, 'expires': now + 300}
+
     def list_tables(self, access):
         self._check(access)
         rows = self._query('SELECT TABLE_NAME,TABLE_TYPE,TABLE_ROWS,DATA_LENGTH,INDEX_LENGTH,ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=%s ORDER BY TABLE_NAME LIMIT 201', (access.database_name,), 200)
@@ -164,7 +179,7 @@ class MariaDBReadAdapter:
             if any(type(value) not in (int, str) for value in last_value):
                 raise InvalidPageRequest('Unsupported pagination key type')
             token = secrets.token_urlsafe(32)
-            self._cursor_store[token] = {'binding': binding, 'last': last_value, 'expires': self._clock() + 300}
+            self._save_cursor(token, binding, last_value)
             signature = hmac.new(self._cursor_key, token.encode('ascii'), hashlib.sha256).hexdigest()
             next_cursor = token + '.' + signature
         output=[]; truncated=False
@@ -189,4 +204,8 @@ class MariaDBReadAdapter:
         if not self._closed:
             self._closed = True
             if self._connection is not None:
-                self._connection.close()
+                try:
+                    self._connection.close()
+                except Exception:
+                    # Never expose driver details during cleanup.
+                    pass

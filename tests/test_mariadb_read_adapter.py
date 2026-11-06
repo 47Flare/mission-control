@@ -143,6 +143,42 @@ class AdapterTests(unittest.TestCase):
             with self.assertRaises(ResourceLimitExceeded): self.adapter.list_tables(self.access)
         self.assertTrue(self.connection.closed)
 
+    def test_description_metadata_byte_cap_is_enforced(self):
+        original=Cursor.fetchall
+        oversized='m'*20000
+        def rows(cursor):
+            if 'information_schema.COLUMNS' in cursor.sql:
+                return [(f'c{i}',i,'varchar',oversized,'YES',None,'') for i in range(1,61)]
+            return original(cursor)
+        with patch.object(Cursor,'fetchall',new=rows):
+            with self.assertRaises(ResourceLimitExceeded): self.adapter.describe_table(self.access,'items')
+        self.assertTrue(self.connection.closed)
+
+    def test_blob_columns_are_not_read_as_values(self):
+        original=Cursor.fetchall
+        def rows(cursor):
+            if 'information_schema.COLUMNS' in cursor.sql:
+                return [('id',1,'int','int','NO',None,''),('payload',2,'blob','blob','YES',None,'')]
+            if 'FROM `fixture`.`items`' in cursor.sql:
+                return [(None,1,1)]
+            return original(cursor)
+        with patch.object(Cursor,'fetchall',new=rows):
+            page=self.adapter.read_page(self.access,'items',('payload',),page_size=1)
+        sql=self.connection.calls[-1][0]
+        self.assertIn('NULL,1',sql)
+        self.assertNotIn('`payload` FROM',sql)
+        self.assertEqual(page.rows,(('[CELL OMITTED: size or binary limit]',),))
+
+    def test_cursor_store_reaps_expired_entries_and_has_a_hard_cap(self):
+        self.store['expired']={'expires': self.now - 1}
+        self.adapter.read_page(self.access,'items',('id','title'),page_size=2)
+        self.assertNotIn('expired',self.store)
+        self.store.clear()
+        self.store.update({f'active-{i}': {'expires':self.now+300} for i in range(10_000)})
+        with self.assertRaises(ResourceLimitExceeded):
+            self.adapter.read_page(self.access,'items',('id','title'),page_size=2)
+        self.assertTrue(self.connection.closed)
+
     def test_cell_oversize_and_binary_are_omitted_at_query_boundary(self):
         original=Cursor.fetchall
         def rows(cursor):
@@ -172,6 +208,27 @@ class AdapterTests(unittest.TestCase):
             with self.assertRaisesRegex(QueryTimeout,'^Database read timed out$'):
                 self.adapter.list_tables(self.access)
         self.assertTrue(self.connection.closed)
+
+    def test_reads_use_only_bounded_fetchmany(self):
+        requested=[]
+        def bounded_fetch(cursor, count):
+            requested.append(count)
+            if 'information_schema.TABLES' in cursor.sql:
+                rows=[('items','BASE TABLE',3,10,5,'InnoDB')]
+            elif 'information_schema.COLUMNS' in cursor.sql:
+                rows=[('id',1,'int','int','NO',None,''),('title',2,'varchar','varchar','YES',None,'')]
+            elif 'information_schema.STATISTICS' in cursor.sql:
+                rows=[('PRIMARY',1,'id',0,'A')]
+            elif 'information_schema.KEY_COLUMN_USAGE' in cursor.sql:
+                rows=[]
+            else:
+                rows=[(1,0,'a',0),(2,0,'b',0),(3,0,'c',0)]
+            return rows[:count]
+        with patch.object(Cursor,'fetchall',side_effect=AssertionError('unbounded fetchall forbidden')), \
+             patch.object(Cursor,'fetchmany',new=bounded_fetch):
+            page=self.adapter.read_page(self.access,'items',('id','title'),page_size=2)
+        self.assertEqual(page.rows,((1,'a'),(2,'b')))
+        self.assertEqual(requested,[201,201,201,201,4])
 
 
 if __name__ == '__main__': unittest.main()
