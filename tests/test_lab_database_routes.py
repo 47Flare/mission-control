@@ -66,3 +66,53 @@ class LabDatabaseRouteTests(unittest.TestCase):
         with patch.dict(os.environ, {'FLAREBO_LAB': '0'}), patch('lab_database_routes.DatabaseReadService') as service:
             self.assertEqual(self.get(self.fixture.owner_client, self.a).status_code, 404)
             service.assert_not_called()
+
+    def test_disabled_states_and_http_spoofing_cannot_activate_route(self):
+        client = self.fixture.admin_client
+        client.set_cookie('localhost', 'FLAREBO_LAB', '1')
+        for state in (None, '', '0', 'true'):
+            with self.subTest(state=state), patch.dict(os.environ):
+                if state is None:
+                    os.environ.pop('FLAREBO_LAB', None)
+                else:
+                    os.environ['FLAREBO_LAB'] = state
+                with patch('lab_database_routes.DatabaseReadService') as service, \
+                     patch('database_read_service.FakeReadOnlySqlAdapter') as fake:
+                    response = client.get('/dashboard/lab/databases/' + self.a + '/tables?FLAREBO_LAB=1',
+                                          headers={**f.H, 'FLAREBO_LAB': '1', 'X-FLAREBO-LAB': '1'})
+                    self.assertEqual(response.status_code, 404)
+                    service.assert_not_called()
+                    fake.assert_not_called()
+
+    def test_unexpected_provider_error_is_redacted(self):
+        marker = 'private-server-secret-internal-trace'
+        with patch.object(FakeReadOnlySqlAdapter, 'list_tables', side_effect=RuntimeError(marker)):
+            response = self.get(self.fixture.admin_client, self.a)
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn(marker.encode(), response.data)
+        self.assertNotIn(marker, str(response.headers))
+
+    def test_final_revalidation_precedes_serialization(self):
+        from database_authorization import MissionControlDatabaseAuthorizer
+        import lab_database_routes
+        events = []
+        real_revalidate = MissionControlDatabaseAuthorizer.revalidate
+        real_list = FakeReadOnlySqlAdapter.list_tables
+        real_jsonify = lab_database_routes.jsonify
+        def revalidate(authorizer, access):
+            result = real_revalidate(authorizer, access)
+            events.append('revalidated')
+            return result
+        def read(adapter, access):
+            result = real_list(adapter, access)
+            events.append('read complete')
+            return result
+        def serialize(*args, **kwargs):
+            events.append('serialized')
+            return real_jsonify(*args, **kwargs)
+        with patch.object(MissionControlDatabaseAuthorizer, 'revalidate', new=revalidate), \
+             patch.object(FakeReadOnlySqlAdapter, 'list_tables', new=read), \
+             patch('lab_database_routes.jsonify', new=serialize):
+            response = self.get(self.fixture.owner_client, self.a)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(events, ['revalidated', 'read complete', 'revalidated', 'serialized'])
