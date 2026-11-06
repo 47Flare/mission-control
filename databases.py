@@ -230,7 +230,7 @@ def read_rows(ident, table):
   if service is None:
    config_path=current_app.config.get('SQL_READ_CONFIG_FILE')
    if not config_path: raise AdapterUnavailable('SQL provider unavailable')
-   service=SqlProviderService(ProtectedSqlConfig(config_path),cursor_store=current_app.config.setdefault('SQL_READ_CURSOR_STORE',{}))
+   service=SqlProviderService(ProtectedSqlConfig(config_path),cursor_store=current_app.config.setdefault('SQL_READ_CURSOR_STORE',{}),audit_event=record_sql_audit)
   page=service.read_page(principal,ident,table,tuple(requested),cursor,int(page_raw))
   from dataclasses import asdict
   from flask import jsonify

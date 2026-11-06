@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import patch
 
 import test_panel as f
+import databases
 from tests.test_database_authorizer import DatabaseAuthorizerTests
 from database_authorization import MissionControlDatabaseAuthorizer
 from database_provider import SqlProviderService
@@ -149,6 +150,42 @@ class DatabaseReadRouteTests(unittest.TestCase):
         with patch.object(service._authorizer,'resolve',side_effect=AccessDenied('denied')):
             with patch.dict(os.environ, {'FLAREBO_LAB':'0'}):
                 with self.assertRaises(AccessDenied): service.list_tables(self.principal,self.database_id)
+
+    def test_rows_route_audits_outcomes_without_sensitive_content(self):
+        marker = 'secret-password-private-row-sql'
+        real_revalidate = MissionControlDatabaseAuthorizer.revalidate
+        for scenario, expected_status, outcome in (
+            ('success', 200, 'success'), ('denied', 403, 'denied'),
+            ('revoked', 403, 'denied'), ('failed', 503, 'failed')):
+            with self.subTest(scenario=scenario):
+                with f.app.app_context(), f.clients.connect() as db:
+                    db.execute('DELETE FROM database_audit')
+                f.app.config.pop('SQL_READ_SERVICE', None)
+                calls = {'n': 0}
+                def revalidate(auth, access):
+                    calls['n'] += 1
+                    if scenario == 'revoked' and calls['n'] == 2:
+                        raise AccessDenied(marker)
+                    return real_revalidate(auth, access)
+                def make_service(config, *, cursor_store, audit_event=None):
+                    return SqlProviderService(config, cursor_store=cursor_store,
+                                              adapter_type=FakeAdapter, audit_event=audit_event)
+                ident = self.fixture.ids['authorized_b'] if scenario == 'denied' else self.database_id
+                with patch.dict(os.environ, {'FLAREBO_LAB':'0'}), \
+                     patch.object(databases, 'ProtectedSqlConfig', return_value=FakeConfig(self.service._config.access)), \
+                     patch.object(databases, 'SqlProviderService', side_effect=make_service), \
+                     patch.object(MissionControlDatabaseAuthorizer, 'revalidate', new=revalidate), \
+                     patch.object(FakeAdapter, 'read_page', side_effect=AdapterUnavailable(marker) if scenario == 'failed' else None, wraps=FakeAdapter.read_page) as read:
+                    if scenario != 'failed':
+                        read.side_effect = lambda access, table, columns, cursor=None, page_size=50: Page(('id',), ((marker,),), None, None, False)
+                    response = self.fixture.owner_client.get('/dashboard/databases/'+ident+'/tables/synthetic/rows?column=id', headers=f.H)
+                self.assertEqual(response.status_code, expected_status)
+                with f.app.app_context(), f.clients.connect() as db:
+                    rows = db.execute('SELECT action, detail FROM database_audit WHERE database_id=?', (ident,)).fetchall()
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0]['action'], 'sql_read_page')
+                self.assertIn('outcome='+outcome, rows[0]['detail'])
+                self.assertNotIn(marker, rows[0]['detail'])
 
 
 if __name__ == '__main__': unittest.main()

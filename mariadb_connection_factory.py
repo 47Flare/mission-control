@@ -77,4 +77,3 @@ class PyMySQLConnectionFactory:
         except Exception:
             # Driver/provider exceptions can contain usernames, hosts or secrets.
             raise AdapterUnavailable('Secure database connection unavailable') from None
-
