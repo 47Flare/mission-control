@@ -348,8 +348,8 @@ class MailLabEngineTests(unittest.TestCase):
 
     def test_timeout_reconcile_never_repeats_write(self):
         self.provider.timeout_after_write=True
-        op=self.create();self.assertEqual(op['state'],'uncertain')
-        self.assertEqual(self.create()['state'],'uncertain')
+        op=self.create();self.assertEqual(op['state'],'confirmed')
+        self.assertEqual(self.create()['state'],'confirmed')
         self.assertEqual(engine.reconcile(self.provider,op['id'])['state'],'confirmed')
         self.assertEqual(len(self.provider.accounts),1)
 

@@ -201,6 +201,39 @@ def safe_dns_snapshot(provider, domain):
 def writes_disabled():
     return render_template('email_error.html', message='Operações de email desativadas: falta confirmação e reconciliação do fornecedor.', csrf=session['csrf']), 503
 
+def _create_mailbox_request(client_id, domain):
+    """Execute the sole integrated write through the shared journal; default remains locked."""
+    import mail_lab_engine as engine
+    import stalwart_write
+    from stalwart_write import StalwartWriteAdapter
+    domain=validate_domain(domain)
+    address=request.form.get('address','').strip().lower()
+    raw_quota=request.form.get('quota_bytes','')
+    key=request.form.get('idempotency_key','')
+    if not re.fullmatch(r'[0-9a-f]{32}',key): abort(400)
+    quota=validate_quota(raw_quota)
+    if quota<=0 or not EMAIL.fullmatch(address) or address.rsplit('@',1)[1] != domain:
+        abort(400)
+    with clients.connect() as db:
+        if not engine.authorised(db,client_id,domain): abort(403)
+    if not stalwart_write.OPERATIONAL_WRITES_ENABLED:
+        return writes_disabled()
+    try:
+        adapter_instance=current_app.config.get('STALWART_WRITE_ADAPTER') or StalwartWriteAdapter()
+        provider=engine.StalwartOperationProvider(adapter_instance)
+        operation=engine.create_account(provider,client_id,address,domain,quota,key)
+    except engine.LabError as exc:
+        if str(exc)=='writes_disabled': return writes_disabled()
+        return render_template('email_error.html',message='Não foi possível iniciar a operação de email.',csrf=session['csrf']),409
+    except EmailProviderError:
+        return render_template('email_error.html',message='O serviço de email está indisponível.',csrf=session['csrf']),503
+    if operation['state']=='confirmed':
+        destination='/dashboard/email/'+domain if session.get('admin_sub') else '/dashboard/client/email'
+        return redirect(destination,code=303)
+    if operation['state']=='uncertain':
+        return render_template('email_error.html',message='A operação ficou pendente de reconciliação. Não será repetida automaticamente.',csrf=session['csrf']),202
+    return render_template('email_error.html',message='O fornecedor não confirmou a criação da caixa.',csrf=session['csrf']),502
+
 def initialise():
     with clients.connect() as db:
         db.executescript('''
@@ -220,6 +253,10 @@ def initialise():
         CREATE TRIGGER IF NOT EXISTS email_owner_removed AFTER DELETE ON assignments BEGIN UPDATE email_accounts SET client_id=NULL WHERE domain=OLD.domain; UPDATE email_domains SET client_id=NULL WHERE domain=OLD.domain; END;
         CREATE TRIGGER IF NOT EXISTS email_owner_added AFTER INSERT ON assignments BEGIN UPDATE email_accounts SET client_id=NULL WHERE domain=NEW.domain; UPDATE email_domains SET client_id=NULL WHERE domain=NEW.domain; END;
         ''')
+    # The operation journal is shared by the synthetic engine and the locked
+    # Stalwart integration. It is initialized only after its catalogue tables.
+    import mail_lab_engine
+    mail_lab_engine.initialise_operations()
 
 def source_state(observed):
     try:
@@ -298,7 +335,13 @@ def admin_domain(domain):
 
 @bp.post('/dashboard/email/<domain>/accounts')
 def create_account(domain):
-    clients.admin_required();clients.csrf_required();return writes_disabled()
+    clients.admin_required();clients.csrf_required()
+    import stalwart_write
+    if not stalwart_write.OPERATIONAL_WRITES_ENABLED: return writes_disabled()
+    client_id=request.form.get('client_id','')
+    with clients.connect() as db:
+        if not db.execute('SELECT 1 FROM clients WHERE id=? AND active=1',(client_id,)).fetchone(): abort(404)
+    return _create_mailbox_request(client_id,domain)
 
 @bp.post('/dashboard/email/accounts/<ident>')
 def account_operation(ident):
@@ -362,3 +405,10 @@ def client_list():
                     scoped['quota']=None;scoped['used']=None;scoped['shared_resource']=True
                 observed.append(scoped)
     return render_template('client_email.html',domains=current_domains,accounts=current_accounts,observed_accounts=observed,dns_by_domain=dns_by_domain,dns_status_by_domain=dns_status_by_domain,sync_status=sync_status,synced_at=synced_at,csrf=session['csrf'])
+
+@bp.post('/dashboard/client/email/<domain>/accounts')
+def client_create_account(domain):
+    client=clients.current_client();clients.csrf_required()
+    import stalwart_write
+    if not stalwart_write.OPERATIONAL_WRITES_ENABLED: return writes_disabled()
+    return _create_mailbox_request(client['id'],domain)

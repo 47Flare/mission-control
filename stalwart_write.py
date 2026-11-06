@@ -1,7 +1,8 @@
-"""Stalwart 0.15 administrative write transport; deployment remains locked.
+"""Stalwart 0.15 administrative write transport; operational calls remain locked.
 
 The caller must provide authorization, a durable operation journal and
-idempotency before this transport can ever be enabled. No route imports it.
+idempotency before this transport can ever be enabled. Its Mission Control
+route returns the locked response until OPERATIONAL_WRITES_ENABLED is approved.
 """
 import json
 from urllib.parse import quote, unquote
@@ -13,6 +14,10 @@ OPERATIONAL_WRITES_ENABLED = False
 
 class WriteUncertain(EmailProviderError):
     """The server may have applied the request; reconcile before any retry."""
+
+    def __init__(self, message='Resultado da operação desconhecido', remote_id=None):
+        super().__init__(message)
+        self.remote_id = remote_id
 
 
 class StalwartWriteAdapter(StalwartAdapter):
@@ -99,9 +104,25 @@ class StalwartWriteAdapter(StalwartAdapter):
             'roles':['user'],'secrets':[],'quota':quota})
         if type(ident) is not int: raise WriteUncertain('Resultado da operação desconhecido')
         try: matches=[x for x in self.list_principals('individual') if x.get('id')==ident and address in x.get('emails',[]) and x.get('quota')==quota]
-        except EmailProviderError: raise WriteUncertain('Resultado da operação desconhecido') from None
-        if len(matches)!=1: raise WriteUncertain('Resultado da operação desconhecido')
+        except EmailProviderError: raise WriteUncertain(remote_id=ident) from None
+        if len(matches)!=1: raise WriteUncertain(remote_id=ident)
         return {'id':ident,'state':'confirmed'}
+
+    def read_individual_identity(self,address):
+        """Read a safe identity projection for one address; never return secrets."""
+        address=self._address(address)
+        principals=self.list_principals('individual')
+        matches=[x for x in principals if x.get('name')==address or address in x.get('emails',[])]
+        if len(matches)>1:
+            raise EmailProviderError('Identidade do recurso ambígua')
+        if not matches:
+            return None
+        item=matches[0]
+        ident=item.get('id')
+        if type(ident) is not int or ident<0:
+            raise EmailProviderError('Identidade do recurso inválida')
+        return {'id':ident,'emails':list(item.get('emails',[])),'name':item.get('name'),
+                'quota':item.get('quota')}
 
     def set_quota(self,address,ident,quota):
         address=self._address(address)

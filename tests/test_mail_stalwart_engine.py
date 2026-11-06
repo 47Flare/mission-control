@@ -1,0 +1,153 @@
+"""Stalwart mailbox writes exercise the shared journal with an in-memory adapter only."""
+import unittest
+import threading
+from unittest.mock import Mock, patch
+
+import test_panel as f
+import clients
+import email_manager
+import mail_lab_engine as engine
+import stalwart_write
+
+
+class StalwartMailboxEngineTests(unittest.TestCase):
+    ADDRESS='box@mail.example.test'
+    DOMAIN='mail.example.test'
+
+    def setUp(self):
+        f.prepare()
+        self.ctx=f.app.app_context();self.ctx.push()
+        email_manager.initialise()
+        engine.initialise()
+        with clients.connect() as db:
+            for table in ('lab_mail_operation_audit','lab_mail_operations','lab_mail_limits','lab_mail_aliases','lab_mail_usage',
+                          'email_audit','email_aliases','email_accounts','email_domains'):
+                db.execute('DELETE FROM '+table)
+            db.execute('INSERT INTO assignments VALUES(?,?,?)',(self.DOMAIN,f.CA,'local'))
+            db.execute('INSERT INTO assignment_services VALUES(?,?)',(self.DOMAIN,'email'))
+            db.execute("INSERT INTO email_domains VALUES(?,?, 'active',1000,0,?)",(self.DOMAIN,f.CA,f.NOW))
+        engine.set_limits(f.CA,1,3,1000)
+        self.adapter=stalwart_write.StalwartWriteAdapter(session=Mock())
+        self.adapter.create_individual=Mock(return_value={'id':77,'state':'confirmed'})
+        self.adapter.read_individual_identity=Mock(return_value={
+            'id':77,'emails':[self.ADDRESS],'name':self.ADDRESS,'quota':100})
+        self.provider=engine.StalwartOperationProvider(self.adapter)
+
+    def tearDown(self):
+        with clients.connect() as db:
+            for table in ('lab_mail_operation_audit','lab_mail_operations','lab_mail_limits','lab_mail_aliases','lab_mail_usage'):
+                db.execute('DELETE FROM '+table)
+        self.ctx.pop()
+
+    def create(self,key='a'*32):
+        with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True):
+            return engine.create_account(self.provider,f.CA,self.ADDRESS,self.DOMAIN,100,key)
+
+    def test_stalwart_create_confirms_remote_identity_then_updates_catalog_and_audit(self):
+        op=self.create()
+        self.assertEqual((op['state'],op['remote_id']),('confirmed','77'))
+        self.adapter.create_individual.assert_called_once_with(self.ADDRESS,100)
+        self.adapter.read_individual_identity.assert_called_once_with(self.ADDRESS)
+        with clients.connect() as db:
+            account=db.execute('SELECT address,client_id,quota_bytes FROM email_accounts').fetchone()
+            self.assertEqual(tuple(account),(self.ADDRESS,f.CA,100))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM email_audit WHERE action='mailbox_create_confirmed'").fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT state FROM lab_mail_operations WHERE id=?",(op['id'],)).fetchone()[0],'confirmed')
+
+    def test_reusing_idempotency_key_with_changed_parameters_is_rejected(self):
+        self.create('9'*32)
+        with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True),self.assertRaisesRegex(engine.LabError,'idempotency_conflict'):
+            engine.create_account(self.provider,f.CA,self.ADDRESS,self.DOMAIN,101,'9'*32)
+        self.adapter.create_individual.assert_called_once()
+
+    def test_concurrent_creation_cannot_spend_the_same_reserved_quota_twice(self):
+        engine.set_limits(f.CA,1,3,150)
+        entered=threading.Event();release=threading.Event();result=[]
+        def delayed_create(address,quota):
+            entered.set()
+            if not release.wait(3): raise TimeoutError()
+            return {'id':88,'state':'confirmed'}
+        def read(address):return {'id':88,'emails':[address],'name':address,'quota':100}
+        self.adapter.create_individual.side_effect=delayed_create
+        self.adapter.read_individual_identity.side_effect=read
+        def first():
+            with f.app.app_context(),patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True):
+                result.append(engine.create_account(self.provider,f.CA,self.ADDRESS,self.DOMAIN,100,'8'*32)['state'])
+        worker=threading.Thread(target=first);worker.start()
+        try:
+            self.assertTrue(entered.wait(2))
+            with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True),self.assertRaisesRegex(engine.LabError,'limit_exceeded'):
+                engine.create_account(self.provider,f.CA,'second@mail.example.test',self.DOMAIN,100,'7'*32)
+        finally:
+            release.set();worker.join(4)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(result,['confirmed'])
+        self.adapter.create_individual.assert_called_once()
+
+    def test_post_timeout_with_known_remote_id_reconciles_without_retry(self):
+        self.adapter.create_individual.side_effect=stalwart_write.WriteUncertain(remote_id=77)
+        op=self.create('b'*32)
+        self.assertEqual(op['state'],'confirmed')
+        self.adapter.create_individual.assert_called_once()
+        self.assertEqual(self.adapter.read_individual_identity.call_count,1)
+
+    def test_post_timeout_without_remote_id_stays_uncertain_and_never_retries(self):
+        self.adapter.create_individual.side_effect=stalwart_write.WriteUncertain()
+        op=self.create('c'*32)
+        self.assertEqual(op['state'],'uncertain')
+        self.assertEqual(engine.quota_summary(f.CA)['reserved'],100)
+        self.assertEqual(self.create('c'*32)['id'],op['id'])
+        self.adapter.create_individual.assert_called_once()
+        with clients.connect() as db:self.assertEqual(db.execute('SELECT COUNT(*) FROM email_accounts').fetchone()[0],0)
+
+    def test_mismatched_readback_cannot_confirm_or_update_catalog(self):
+        self.adapter.read_individual_identity.return_value={'id':78,'emails':[self.ADDRESS],'name':self.ADDRESS,'quota':100}
+        op=self.create('d'*32)
+        self.assertEqual(op['state'],'uncertain')
+        with clients.connect() as db:self.assertEqual(db.execute('SELECT COUNT(*) FROM email_accounts').fetchone()[0],0)
+
+    def test_quota_mismatch_is_uncertain_and_keeps_reservation(self):
+        self.adapter.read_individual_identity.return_value={'id':77,'emails':[self.ADDRESS],'name':self.ADDRESS,'quota':99}
+        op=self.create('e'*32)
+        self.assertEqual(op['state'],'uncertain')
+        self.assertEqual(engine.quota_summary(f.CA)['reserved'],100)
+
+    def test_revoked_domain_during_remote_call_does_not_update_catalog(self):
+        def accept_then_revoke(*args):
+            with clients.connect() as db:
+                db.execute("DELETE FROM assignment_services WHERE domain=? AND service='email'",(self.DOMAIN,))
+            return {'id':77,'state':'confirmed'}
+        self.adapter.create_individual.side_effect=accept_then_revoke
+        op=self.create('f'*32)
+        self.assertEqual(op['state'],'uncertain')
+        with clients.connect() as db:self.assertEqual(db.execute('SELECT COUNT(*) FROM email_accounts').fetchone()[0],0)
+
+    def test_dashboard_client_route_runs_same_transactional_path_when_test_gate_is_open(self):
+        f.app.config['STALWART_WRITE_ADAPTER']=self.adapter
+        client=f.session_client(f.CA,'subject-a')
+        with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True):
+            response=client.post('/dashboard/client/email/'+self.DOMAIN+'/accounts',headers=f.H,
+                data={'csrf':'client-csrf','address':self.ADDRESS,'quota_bytes':'100','idempotency_key':'1'*32})
+        self.assertEqual(response.status_code,303)
+        self.adapter.create_individual.assert_called_once_with(self.ADDRESS,100)
+
+    def test_dashboard_rejects_cross_client_and_missing_csrf_before_provider_call(self):
+        f.app.config['STALWART_WRITE_ADAPTER']=self.adapter
+        client=f.session_client(f.CB,'subject-b')
+        with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True):
+            forbidden=client.post('/dashboard/client/email/'+self.DOMAIN+'/accounts',headers=f.H,
+                data={'csrf':'client-csrf','address':self.ADDRESS,'quota_bytes':'100','idempotency_key':'2'*32})
+            csrf=f.session_client(f.CA,'subject-a').post('/dashboard/client/email/'+self.DOMAIN+'/accounts',headers=f.H,
+                data={'csrf':'wrong','address':self.ADDRESS,'quota_bytes':'100','idempotency_key':'3'*32})
+        self.assertEqual((forbidden.status_code,csrf.status_code),(403,403))
+        self.adapter.create_individual.assert_not_called()
+
+    def test_operational_write_gate_is_locked_without_creating_journal_entry(self):
+        with self.assertRaisesRegex(engine.LabError,'writes_disabled'):
+            engine.create_account(self.provider,f.CA,self.ADDRESS,self.DOMAIN,100,'4'*32)
+        self.adapter.create_individual.assert_not_called()
+        with clients.connect() as db:self.assertEqual(db.execute('SELECT COUNT(*) FROM lab_mail_operations').fetchone()[0],0)
+
+
+if __name__=='__main__':
+    unittest.main(verbosity=2)

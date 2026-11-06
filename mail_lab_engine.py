@@ -1,4 +1,4 @@
-"""Isolated laboratory mailbox creation; never connects to Stalwart."""
+"""Transactional mailbox creation shared by the lab and locked Stalwart path."""
 import os
 import sqlite3
 import uuid
@@ -71,22 +71,49 @@ class SimulatedProvider:
         return self.aliases.get(source)
 
 
+class StalwartOperationProvider:
+    """Narrow adapter between this journal and the allowlisted Stalwart transport."""
+    def __init__(self, adapter):
+        import stalwart_write
+        if type(adapter) is not stalwart_write.StalwartWriteAdapter:
+            raise LabError('provider_not_allowed')
+        self.adapter=adapter
+
+    def create(self,address,quota):
+        result=self.adapter.create_individual(address,quota)
+        if not isinstance(result,dict) or result.get('state')!='confirmed' or type(result.get('id')) is not int:
+            from stalwart_write import WriteUncertain
+            raise WriteUncertain()
+        return result
+
+    def read(self,address):
+        return self.adapter.read_individual_identity(address)
+
+
 def lab_only():
     if os.environ.get('FLAREBO_LAB') != '1' or not current_app.testing:
         raise LabError('laboratory_only')
 
 def guard(provider):
-    lab_only()
-    if type(provider) is not SimulatedProvider:
-        raise LabError('laboratory_only')
+    if type(provider) is SimulatedProvider:
+        lab_only()
+        return
+    if type(provider) is StalwartOperationProvider:
+        import stalwart_write
+        if current_app.testing:
+            lab_only()
+        if not stalwart_write.OPERATIONAL_WRITES_ENABLED:
+            raise LabError('writes_disabled')
+        return
+    raise LabError('laboratory_only')
 
 
 def now():
     return datetime.now(timezone.utc).isoformat()
 
 
-def initialise():
-    lab_only()
+def initialise_operations():
+    """Create/migrate the shared transaction journal after email catalog tables exist."""
     with clients.connect() as db:
         db.executescript('''
         CREATE TABLE IF NOT EXISTS lab_mail_limits (
@@ -96,7 +123,8 @@ def initialise():
             id TEXT PRIMARY KEY, client_id TEXT NOT NULL REFERENCES clients(id), idem_key TEXT NOT NULL,
             address TEXT NOT NULL COLLATE NOCASE, domain TEXT NOT NULL, quota INTEGER NOT NULL CHECK(quota>=0),
             state TEXT NOT NULL CHECK(state IN ('pending','confirmed','failed','uncertain')),
-            created_at TEXT NOT NULL, action TEXT NOT NULL DEFAULT 'create_account', desired TEXT NOT NULL DEFAULT '', UNIQUE(client_id,idem_key));
+            created_at TEXT NOT NULL, action TEXT NOT NULL DEFAULT 'create_account', desired TEXT NOT NULL DEFAULT '', remote_id TEXT,
+            UNIQUE(client_id,idem_key));
         CREATE TABLE IF NOT EXISTS lab_mail_operation_audit (
             id INTEGER PRIMARY KEY, operation_id TEXT NOT NULL, state TEXT NOT NULL, at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS lab_mail_aliases (
@@ -107,12 +135,18 @@ def initialise():
         cols={r['name'] for r in db.execute('PRAGMA table_info(lab_mail_operations)')}
         if 'action' not in cols: db.execute("ALTER TABLE lab_mail_operations ADD COLUMN action TEXT NOT NULL DEFAULT 'create_account'")
         if 'desired' not in cols: db.execute("ALTER TABLE lab_mail_operations ADD COLUMN desired TEXT NOT NULL DEFAULT ''")
+        if 'remote_id' not in cols: db.execute('ALTER TABLE lab_mail_operations ADD COLUMN remote_id TEXT')
         db.execute('DROP INDEX IF EXISTS lab_mail_active_address')
         db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS lab_mail_active_account_address ON lab_mail_operations(address)
             WHERE action='create_account' AND state IN ('pending','uncertain','confirmed')""")
         db.execute('DROP INDEX IF EXISTS lab_mail_active_alias_source')
         db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS lab_mail_active_alias_source ON lab_mail_operations(address)
             WHERE action IN ('alias_create','alias_delete') AND state IN ('pending','uncertain')""")
+
+
+def initialise():
+    lab_only()
+    initialise_operations()
 
 
 def authorised(db, client_id, domain):
@@ -182,12 +216,37 @@ def create_account(provider, client_id, address, domain, quota, idem_key):
         except sqlite3.IntegrityError as exc:
             raise LabError('already_exists') from exc
         db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,'pending',now()))
+        actor='superadmin' if has_request_context() and session.get('admin_sub') else 'client:'+client_id
+        db.execute('INSERT INTO email_audit(at,actor,action,resource,detail) VALUES(?,?,?,?,?)',
+            (now(),actor,'mailbox_create_pending',address,'operation_id='+ident))
     try:
-        provider.create(address,quota)
+        result=provider.create(address,quota)
+        remote_id=result.get('id') if isinstance(result,dict) else None
+        if remote_id is not None:
+            if type(remote_id) is not int or remote_id<0:
+                return finish(ident,'uncertain')
+            with clients.connect() as db:
+                db.execute('BEGIN IMMEDIATE')
+                db.execute("UPDATE lab_mail_operations SET remote_id=? WHERE id=? AND state='pending'",(str(remote_id),ident))
     except TimeoutError:
-        return finish(ident,'uncertain')
+        finish(ident,'uncertain')
+        return reconcile(provider,ident)
     except LabError:
         return finish(ident,'failed')
+    except Exception as exc:
+        from stalwart_write import WriteUncertain
+        from email_manager import EmailProviderError
+        if isinstance(exc,WriteUncertain):
+            if exc.remote_id is not None and type(exc.remote_id) is int and exc.remote_id>=0:
+                with clients.connect() as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    db.execute("UPDATE lab_mail_operations SET remote_id=? WHERE id=? AND state='pending'",(str(exc.remote_id),ident))
+            finish(ident,'uncertain')
+            return reconcile(provider,ident)
+        if isinstance(exc,EmailProviderError):
+            return finish(ident,'failed')
+        finish(ident,'uncertain')
+        return reconcile(provider,ident)
     return reconcile(provider,ident)
 
 
@@ -196,8 +255,14 @@ def finish(ident, state):
     with clients.connect() as db:
         db.execute('BEGIN IMMEDIATE')
         changed=db.execute("UPDATE lab_mail_operations SET state=? WHERE id=? AND state IN ('pending','uncertain')",(state,ident)).rowcount
-        if changed: db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,state,now()))
-        return dict(db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone())
+        op=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
+        if changed:
+            db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,state,now()))
+            if op and op['action']=='create_account':
+                actor='superadmin' if has_request_context() and session.get('admin_sub') else 'client:'+op['client_id']
+                db.execute('INSERT INTO email_audit(at,actor,action,resource,detail) VALUES(?,?,?,?,?)',
+                    (now(),actor,'mailbox_create_'+state,op['address'],'operation_id='+ident))
+        return dict(op)
 
 
 def reconcile(provider, ident):
@@ -324,19 +389,51 @@ def reconcile(provider, ident):
         observed=provider.read(op['address'])
     except Exception:
         return finish(ident,'uncertain')
-    if observed != op['quota']:
+    if type(provider) is StalwartOperationProvider:
+        # A lookup by address alone is insufficient after a lost POST response:
+        # only the ID returned by that POST can bind the observation to this op.
+        if not op['remote_id']:
+            return finish(ident,'uncertain')
+        matches=(isinstance(observed,dict) and observed.get('id')==int(op['remote_id'])
+                 and op['address'] in observed.get('emails',[]) and observed.get('quota')==op['quota'])
+    else:
+        matches=observed == op['quota']
+    if not matches:
         return finish(ident,'uncertain')
     with clients.connect() as db:
         db.execute('BEGIN IMMEDIATE')
         fresh=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
         if fresh['state'] in ('confirmed','failed'): return dict(fresh)
         if not authorised(db,fresh['client_id'],fresh['domain']):
-            db.execute("UPDATE lab_mail_operations SET state='uncertain' WHERE id=?",(ident,))
-            db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,'uncertain',now()))
+            changed=db.execute("UPDATE lab_mail_operations SET state='uncertain' WHERE id=? AND state IN ('pending','uncertain')",(ident,)).rowcount
+            if changed:
+                db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,'uncertain',now()))
+                actor='superadmin' if has_request_context() and session.get('admin_sub') else 'client:'+fresh['client_id']
+                db.execute('INSERT INTO email_audit(at,actor,action,resource,detail) VALUES(?,?,?,?,?)',
+                    (now(),actor,'mailbox_create_uncertain',fresh['address'],'operation_id='+ident))
         else:
-            db.execute("INSERT INTO email_accounts VALUES(?,?,?,?,'active',?,0,?)",(uuid.uuid4().hex,fresh['address'],fresh['domain'],fresh['client_id'],fresh['quota'],now()))
-            db.execute("UPDATE lab_mail_operations SET state='confirmed' WHERE id=?",(ident,))
+            if type(provider) is StalwartOperationProvider and str(observed['id']) != fresh['remote_id']:
+                db.execute("UPDATE lab_mail_operations SET state='uncertain' WHERE id=?",(ident,))
+                db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,'uncertain',now()))
+                return dict(db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone())
+            try:
+                db.execute("INSERT INTO email_accounts VALUES(?,?,?,?,'active',?,0,?)",
+                    (uuid.uuid4().hex,fresh['address'],fresh['domain'],fresh['client_id'],fresh['quota'],now()))
+            except sqlite3.IntegrityError:
+                changed=db.execute("UPDATE lab_mail_operations SET state='uncertain' WHERE id=? AND state IN ('pending','uncertain')",(ident,)).rowcount
+                if changed:
+                    db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,'uncertain',now()))
+                    actor='superadmin' if has_request_context() and session.get('admin_sub') else 'client:'+fresh['client_id']
+                    db.execute('INSERT INTO email_audit(at,actor,action,resource,detail) VALUES(?,?,?,?,?)',
+                        (now(),actor,'mailbox_create_uncertain',fresh['address'],'operation_id='+ident))
+                return dict(db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone())
+            db.execute("UPDATE lab_mail_operations SET state='confirmed',remote_id=COALESCE(remote_id,?) WHERE id=?",(str(observed['id']) if type(provider) is StalwartOperationProvider else None,ident))
             db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,'confirmed',now()))
+            actor='superadmin' if has_request_context() and session.get('admin_sub') else 'client:'+fresh['client_id']
+            db.execute('INSERT INTO email_audit(at,actor,action,resource,detail) VALUES(?,?,?,?,?)',
+                (now(),actor,'mailbox_create_confirmed',fresh['address'],
+                 'operation_id='+ident+'; remote_id='+str(observed['id'])+'; quota_bytes='+str(fresh['quota'])
+                 if type(provider) is StalwartOperationProvider else 'operation_id='+ident+'; simulated=true'))
         return dict(db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone())
 
 
@@ -469,7 +566,8 @@ def change_account(provider, client_id, address, idem_key, action, value):
             if (prior['address'],prior['quota'],prior['domain'])!=(address,0 if action=='password' else int(value) if action=='quota' else 0,digest): raise LabError('idempotency_conflict')
             return dict(prior)
         ident=uuid.uuid4().hex
-        db.execute('INSERT INTO lab_mail_operations VALUES(?,?,?,?,?,?,?,?)',(ident,client_id,idem_key,address,digest,0 if action=='password' else int(value) if action=='quota' else 0,'pending',now()))
+        db.execute('''INSERT INTO lab_mail_operations(id,client_id,idem_key,address,domain,quota,state,created_at)
+            VALUES(?,?,?,?,?,?,?,?)''',(ident,client_id,idem_key,address,digest,0 if action=='password' else int(value) if action=='quota' else 0,'pending',now()))
         db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,'pending',now()))
     try: provider.apply(action,address,value)
     except TimeoutError: return finish(ident,'uncertain')
