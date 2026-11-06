@@ -2,10 +2,11 @@
 import hashlib, re, secrets
 from datetime import datetime, timedelta, timezone
 from flask import Blueprint, abort, current_app, redirect, render_template, request, session
+from werkzeug.exceptions import HTTPException
 import clients, hosting, servers
 from database_authorization import AuthenticatedPrincipal
 from database_provider import ProtectedSqlConfig, SqlProviderService
-from sql_read_adapter import AccessDenied, AdapterUnavailable, DatabaseNotFound, SqlReadError
+from sql_read_adapter import AccessDenied, AdapterUnavailable, DatabaseNotFound, InvalidPageRequest, SqlReadError
 
 bp=Blueprint('databases',__name__)
 ID=re.compile(r'[0-9a-f]{32}\Z')
@@ -193,6 +194,40 @@ def read_columns(ident, table):
   return jsonify(asdict(structure))
  except DatabaseNotFound: abort(404)
  except AccessDenied: abort(403)
+ except SqlReadError: abort(503)
+ except Exception: abort(503)
+
+@bp.get('/dashboard/databases/<ident>/tables/<table>/rows')
+def read_rows(ident, table):
+ if not ID.fullmatch(ident): abort(404)
+ if current_app.config.get('SQL_READ_PROVIDER') != 'mariadb': abort(404)
+ if session.get('admin_sub'):
+  principal=AuthenticatedPrincipal('superadmin:'+session['admin_sub'],superadmin=True)
+ else:
+  try:
+   user=clients.current_user()
+   principal=AuthenticatedPrincipal('user:'+user['id'],user['id'])
+  except Exception: abort(403)
+ try:
+  requested=request.args.getlist('column')
+  if not requested or len(requested)>20 or any(not re.fullmatch(r'[A-Za-z0-9_$]{1,64}',name) for name in requested): abort(400)
+  page_raw=request.args.get('page_size','50')
+  if not page_raw.isdecimal() or not 1<=int(page_raw)<=200: abort(400)
+  cursor=request.args.get('cursor')
+  if cursor is not None and (len(cursor)>256 or not re.fullmatch(r'[A-Za-z0-9_-]+\.[0-9a-f]{64}',cursor)): abort(400)
+  service=current_app.config.get('SQL_READ_SERVICE')
+  if service is None:
+   config_path=current_app.config.get('SQL_READ_CONFIG_FILE')
+   if not config_path: raise AdapterUnavailable('SQL provider unavailable')
+   service=SqlProviderService(ProtectedSqlConfig(config_path),cursor_store=current_app.config.setdefault('SQL_READ_CURSOR_STORE',{}))
+  page=service.read_page(principal,ident,table,tuple(requested),cursor,int(page_raw))
+  from dataclasses import asdict
+  from flask import jsonify
+  return jsonify(asdict(page))
+ except HTTPException: raise
+ except DatabaseNotFound: abort(404)
+ except AccessDenied: abort(403)
+ except InvalidPageRequest: abort(400)
  except SqlReadError: abort(503)
  except Exception: abort(503)
 

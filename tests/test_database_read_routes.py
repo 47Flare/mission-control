@@ -6,7 +6,7 @@ import test_panel as f
 from tests.test_database_authorizer import DatabaseAuthorizerTests
 from database_authorization import MissionControlDatabaseAuthorizer
 from database_provider import SqlProviderService
-from sql_read_adapter import AccessDenied, AdapterUnavailable, ColumnInfo, TableDescription, TableInfo
+from sql_read_adapter import AccessDenied, AdapterUnavailable, ColumnInfo, Page, TableDescription, TableInfo
 
 
 class FakeConfig:
@@ -26,6 +26,10 @@ class FakeAdapter:
         if access != self.access: raise AccessDenied('scope')
         if table != 'synthetic': raise AdapterUnavailable('missing table')
         return TableDescription((ColumnInfo('id',1,'int','int',False,None,False),),(),())
+    def read_page(self, access, table, columns, cursor=None, page_size=50):
+        if access != self.access: raise AccessDenied('scope')
+        if table != 'synthetic' or columns != ('id',): raise AdapterUnavailable('invalid table or column')
+        return Page(('id',),((1,),),None,1,False)
     def close(self): pass
 
 
@@ -108,6 +112,23 @@ class DatabaseReadRouteTests(unittest.TestCase):
             other=self.fixture.owner_client.get('/dashboard/databases/'+self.fixture.ids['authorized_b']+'/tables/synthetic/columns',headers=f.H)
         self.assertEqual(bad_table.status_code,503)
         self.assertEqual(other.status_code,403)
+
+    def test_rows_route_paginates_and_rejects_bad_cursor_or_parameters(self):
+        with patch.dict(os.environ, {'FLAREBO_LAB':'0'}):
+            ok=self.fixture.owner_client.get('/dashboard/databases/'+self.database_id+'/tables/synthetic/rows?column=id&page_size=10',headers=f.H)
+            bad=self.fixture.owner_client.get('/dashboard/databases/'+self.database_id+'/tables/synthetic/rows?column=id&cursor=bad',headers=f.H)
+        self.assertEqual(ok.status_code,200)
+        self.assertEqual(ok.json['rows'],[[1]])
+        self.assertEqual(bad.status_code,400)
+
+    def test_rows_route_denies_other_client_and_redacts_provider_error(self):
+        with patch.dict(os.environ, {'FLAREBO_LAB':'0'}):
+            denied=self.fixture.owner_client.get('/dashboard/databases/'+self.fixture.ids['authorized_b']+'/tables/synthetic/rows?column=id',headers=f.H)
+            with patch.object(self.service,'read_page',side_effect=AdapterUnavailable('password sql private')):
+                failed=self.fixture.owner_client.get('/dashboard/databases/'+self.database_id+'/tables/synthetic/rows?column=id',headers=f.H)
+        self.assertEqual(denied.status_code,403)
+        self.assertEqual(failed.status_code,503)
+        self.assertNotIn(b'password sql private',failed.data)
 
 
 if __name__ == '__main__': unittest.main()

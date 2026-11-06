@@ -113,6 +113,9 @@ class SqlProviderService:
     def describe_table(self, principal, database_id, table):
         return self._execute(principal, database_id, 'describe_table', table)
 
+    def read_page(self, principal, database_id, table, columns, cursor=None, page_size=50):
+        return self._execute(principal, database_id, 'read_page', table, columns, cursor, page_size)
+
     def describe_table(self, principal, database_id, table):
         return self._execute(principal, database_id, 'describe_table', table)
 
