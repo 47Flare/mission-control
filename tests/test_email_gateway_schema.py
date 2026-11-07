@@ -191,7 +191,7 @@ class GatewaySchemaTests(unittest.TestCase):
             with self.assertRaisesRegex(sqlite3.IntegrityError, 'triage ticket owner mismatch'):
                 db.execute("UPDATE ticket_triage_decisions SET owner_client_id='synthetic-client' WHERE triage_id=?",
                            (good_triage,))
-            with self.assertRaisesRegex(sqlite3.IntegrityError, 'ticket owner conflicts with triage decision'):
+            with self.assertRaisesRegex(sqlite3.IntegrityError, 'ticket owner conflicts with gateway-associated ticket'):
                 db.execute("UPDATE tickets SET owner_client_id='synthetic-client' WHERE id='ticket-2'")
             message_id = db.execute("SELECT id FROM ticket_messages WHERE ticket_id='ticket-1'").fetchone()[0]
             public_number = db.execute("SELECT number FROM ticket_public_numbers WHERE ticket_id='ticket-1'").fetchone()[0]
@@ -221,6 +221,89 @@ class GatewaySchemaTests(unittest.TestCase):
                           VALUES(?,'<inbound@test>','inbound','received','now')""", (second_message,))
             with self.assertRaisesRegex(sqlite3.IntegrityError, 'ticket message move conflicts with email association'):
                 db.execute("UPDATE ticket_messages SET ticket_id='ticket-2' WHERE id=?", (second_message,))
+
+    def test_owner_transfer_blocked_for_gateway_links_but_not_unlinked_tickets(self):
+        with create_synthetic_database() as lab, lab.connect() as db:
+            self.current_support_fixture(db)
+            apply_synthetic_migrations(lab)
+            db.execute("INSERT INTO clients VALUES('other-client')")
+
+            def add_ticket(ticket_id):
+                db.execute("""INSERT INTO tickets(id,owner_client_id,subject,priority,status,created_at,updated_at)
+                              VALUES(?, 'synthetic-client', 'Fixture', 'normal', 'open', '2026-02-01','2026-02-01')""",
+                           (ticket_id,))
+                db.execute("""INSERT INTO ticket_messages(ticket_id,author_kind,body,created_at)
+                              VALUES(?, 'client', 'Synthetic message', '2026-02-01')""", (ticket_id,))
+                return db.execute('SELECT last_insert_rowid()').fetchone()[0]
+
+            def add_outbox(ticket_id, message_id, key):
+                number = db.execute('SELECT number FROM ticket_public_numbers WHERE ticket_id=?', (ticket_id,)).fetchone()[0]
+                db.execute("""INSERT INTO ticket_email_outbox
+                    (ticket_message_id,ticket_id,request_key,public_number,created_at,updated_at)
+                    VALUES(?,?,?,?, 'now','now')""", (message_id, ticket_id, key, number))
+
+            def add_decision(ticket_id, key):
+                db.execute("INSERT INTO ticket_email_triage(source_key,reason,created_at) VALUES(?,?, 'now')", (key, 'lab'))
+                triage = db.execute('SELECT last_insert_rowid()').fetchone()[0]
+                db.execute("""INSERT INTO ticket_triage_decisions
+                    (triage_id,action,ticket_id,owner_client_id,actor,created_at)
+                    VALUES(?,'associate',?,'synthetic-client','superadmin','now')""", (triage, ticket_id))
+
+            cases = {}
+            message_outbox = add_ticket('outbox-only')
+            add_outbox('outbox-only', message_outbox, 'outbox-only-request')
+            cases['outbox_without_triage'] = 'outbox-only'
+
+            add_ticket('triage-only')
+            add_decision('triage-only', 'triage-only-source')
+            cases['triage_without_outbox'] = 'triage-only'
+
+            message_both = add_ticket('both-links')
+            add_outbox('both-links', message_both, 'both-links-request')
+            add_decision('both-links', 'both-links-source')
+            cases['triage_and_outbox'] = 'both-links'
+
+            message_metadata = add_ticket('email-metadata-only')
+            db.execute("""INSERT INTO ticket_email_messages
+                (ticket_message_id,message_id,direction,delivery_status,created_at)
+                VALUES(?,'<metadata@test>','inbound','received','now')""", (message_metadata,))
+            cases['email_metadata'] = 'email-metadata-only'
+
+            add_ticket('audit-only')
+            db.execute("""INSERT INTO ticket_email_gateway_audit(source_key,action,ticket_id,detail,created_at)
+                          VALUES('audit-source','triage_review','audit-only','synthetic','now')""")
+            cases['gateway_audit'] = 'audit-only'
+
+            add_ticket('unlinked')
+            cases['no_gateway_links'] = 'unlinked'
+
+            for label, ticket_id in cases.items():
+                with self.subTest(label=label):
+                    if label == 'no_gateway_links':
+                        db.execute("UPDATE tickets SET owner_client_id='other-client' WHERE id=?", (ticket_id,))
+                        self.assertEqual(db.execute('SELECT owner_client_id FROM tickets WHERE id=?', (ticket_id,)).fetchone()[0],
+                                         'other-client')
+                        continue
+                    db.execute('BEGIN IMMEDIATE')
+                    with self.assertRaisesRegex(sqlite3.IntegrityError, 'ticket owner conflicts with gateway-associated ticket'):
+                        db.execute("UPDATE tickets SET owner_client_id='other-client' WHERE id=?", (ticket_id,))
+                    self.assertEqual(db.execute('SELECT owner_client_id FROM tickets WHERE id=?', (ticket_id,)).fetchone()[0],
+                                     'synthetic-client')
+                    self.assertTrue(db.in_transaction)
+                    db.rollback()
+
+            # Updating normal ticket fields and adding a web-style reply remain valid.
+            db.execute("UPDATE tickets SET subject='Updated via web', updated_at='later' WHERE id='outbox-only'")
+            db.execute("""INSERT INTO ticket_messages(ticket_id,author_kind,body,created_at)
+                          VALUES('outbox-only','superadmin','Synthetic web reply','later')""")
+            reply_id = db.execute('SELECT last_insert_rowid()').fetchone()[0]
+            reply_number = db.execute("SELECT number FROM ticket_public_numbers WHERE ticket_id='outbox-only'").fetchone()[0]
+            db.execute("""INSERT INTO ticket_email_outbox
+                (ticket_message_id,ticket_id,request_key,public_number,created_at,updated_at)
+                VALUES(?,'outbox-only','web-reply',?,'later','later')""", (reply_id, reply_number))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM ticket_messages WHERE ticket_id='outbox-only'").fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT public_number FROM ticket_email_outbox WHERE request_key='web-reply'").fetchone()[0],
+                             reply_number)
 
     def test_ingest_dedup_uses_mailbox_uid_generation_not_message_id(self):
         with create_synthetic_database() as lab, lab.connect() as db:

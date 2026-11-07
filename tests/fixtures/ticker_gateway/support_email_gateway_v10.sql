@@ -102,12 +102,18 @@ BEGIN
 END;
 CREATE TRIGGER IF NOT EXISTS ticket_owner_change_respects_triage_decisions
 BEFORE UPDATE OF owner_client_id ON tickets
-WHEN EXISTS (
-  SELECT 1 FROM ticket_triage_decisions d
-  WHERE d.ticket_id=OLD.id AND d.owner_client_id IS NOT NEW.owner_client_id
+WHEN NEW.owner_client_id IS NOT OLD.owner_client_id AND (
+  EXISTS (SELECT 1 FROM ticket_triage_decisions d WHERE d.ticket_id=OLD.id)
+  OR EXISTS (SELECT 1 FROM ticket_email_outbox o WHERE o.ticket_id=OLD.id)
+  OR EXISTS (
+    SELECT 1 FROM ticket_email_messages e
+    JOIN ticket_messages m ON m.id=e.ticket_message_id
+    WHERE m.ticket_id=OLD.id
+  )
+  OR EXISTS (SELECT 1 FROM ticket_email_gateway_audit a WHERE a.ticket_id=OLD.id)
 )
 BEGIN
-  SELECT RAISE(ABORT, 'ticket owner conflicts with triage decision');
+  SELECT RAISE(ABORT, 'ticket owner conflicts with gateway-associated ticket');
 END;
 
 CREATE TRIGGER IF NOT EXISTS ticket_message_move_respects_email_association

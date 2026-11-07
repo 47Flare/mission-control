@@ -11,7 +11,7 @@ A v10 faz preflight das decisões de triagem e da outbox já existentes. Se enco
 ## Restrições impostas por SQLite v10
 
 - Decisões `associate/create` devem apontar para ticket cujo `tickets.owner_client_id` corresponde a `ticket_triage_decisions.owner_client_id`.
-- A alteração posterior do proprietário de ticket é recusada quando contradiz uma decisão de triagem já registada.
+- A alteração posterior do proprietário é recusada se o ticket tiver decisão de triagem, outbox, mensagem com metadados email ou auditoria do gateway. Sem referências do gateway, a alteração continua permitida.
 - A alteração de `ticket_messages.ticket_id` é recusada quando a mensagem já tem metadados email ou está referenciada pela outbox.
 - Cada linha de outbox deve ligar a mensagem ao mesmo ticket através de `ticket_messages.ticket_id` e transportar o número de `ticket_public_numbers` desse ticket.
 - Alterar ou eliminar um número público já referenciado pela outbox é recusado; a outbox também valida updates dos seus próprios ticket, mensagem e número.
@@ -29,9 +29,13 @@ O ledger laboratorial guarda hash SHA-256 do SQL e da assinatura dos objetos de 
 
 ## Revisão G8.3-A3
 
-As relações agora também são protegidas contra updates posteriores: mensagens com metadados email não podem ser movidas para outro ticket; números usados por uma outbox não podem ser alterados/removidos; decisões de triagem e respetivo proprietário mantêm correspondência; a identidade IMAP é imutável; e a chave da triagem não pode divergir da origem ligada. O `ticket_id` de mensagens sem relação email/outbox continua atualizável. Não foi encontrada operação existente do Support Center que mova mensagens entre tickets; qualquer operação futura desse tipo terá de definir explicitamente a política para mensagens já associadas.
+As relações também são protegidas contra updates posteriores: mensagens com metadados email não podem ser movidas para outro ticket; números usados por uma outbox não podem ser alterados/removidos; decisões de triagem e respetivo proprietário mantêm correspondência; um ticket com decisão, outbox, metadados email ou auditoria do gateway não pode ser transferido para outra conta; a identidade IMAP é imutável; e a chave da triagem não pode divergir da origem ligada. Tickets sem referências do gateway continuam transferíveis e campos sem relação à titularidade continuam editáveis. Não foi encontrada operação existente do Support Center que mova mensagens entre tickets; qualquer operação futura desse tipo terá de definir explicitamente a política para mensagens já associadas.
 
 O runner não aceita objetos `sqlite3.Connection` nem caminhos externos. A fábrica cria SQLite partilhada em memória ou um ficheiro temporário numa pasta recém-criada sob `tests/`, mantém a localização/capacidade imutáveis e ativa FKs em cada conexão. Antes e depois de cada migration verifica FKs e o ledger. Isto limita o acesso do helper; não substitui isolamento de processo/OS contra código hostil em execução no mesmo interpretador.
+
+## Revisão G8.3-A5 — transferência de proprietário
+
+O trigger `ticket_owner_change_respects_triage_decisions` impede mudar `tickets.owner_client_id` quando existe decisão de triagem, outbox, metadado de mensagem email ligado via `ticket_messages`, ou auditoria do gateway ligada ao ticket. Tentativas falham sem alterar o proprietário, inclusive dentro de uma transação. Tickets sem essas referências continuam transferíveis. Alterações a assunto/data e a inserção de uma resposta web sintética seguida de outbox coerente continuam permitidas. O teste é ao nível do esquema SQLite; a rota Flask não foi exercitada nesta worktree.
 
 ## Garantias ainda dependentes da aplicação
 
