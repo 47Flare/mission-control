@@ -1,0 +1,110 @@
+"""Untrusted senders and delivery must remain closed pending safe integration."""
+import unittest
+from email.message import EmailMessage
+import test_panel as fixture
+import test_tickets
+import clients
+import support_gateway
+from concurrent.futures import ThreadPoolExecutor
+
+
+class GatewayFailClosedTests(unittest.TestCase):
+    def setUp(self):
+        fixture.prepare()
+        test_tickets.grant(fixture.CA, manage=True)
+
+    def test_spoofed_known_sender_is_triaged_once(self):
+        message = EmailMessage()
+        message['From'] = 'subject-a@example.test'
+        message['To'] = 'support@47flare.com'
+        message['Subject'] = 'Test'
+        message['Message-ID'] = '<spoof@example.test>'
+        message.set_content('Synthetic')
+        with fixture.app.app_context():
+            self.assertEqual(support_gateway.ingest(message.as_bytes()), 'triage')
+            self.assertEqual(support_gateway.ingest(message.as_bytes()), 'duplicate')
+            with clients.connect() as db:
+                self.assertEqual(db.execute('SELECT COUNT(*) FROM tickets').fetchone()[0], 0)
+                self.assertEqual(db.execute('SELECT reason FROM ticket_email_triage').fetchone()[0], 'unknown_or_unauthorized_sender')
+
+    def test_dispatch_cannot_call_transport(self):
+        transport = support_gateway.SimulatedTransport()
+        with fixture.app.app_context():
+            self.assertEqual(support_gateway.dispatch_pending(transport), [])
+        self.assertEqual(transport.sent, [])
+
+    def test_atomic_reservation_and_uncertain_outcome_cannot_retry(self):
+        admin=fixture.session_admin()
+        import uuid
+        ticket=uuid.uuid4().hex
+        with fixture.app.app_context(), clients.connect() as db:
+            db.execute("INSERT INTO tickets(id,owner_client_id,subject,service,priority,status,created_by_admin,created_at,updated_at) VALUES(?,?,?,'other','normal','open',1,?,?)",(ticket,fixture.CA,'test',fixture.NOW,fixture.NOW))
+        self.assertEqual(admin.post('/dashboard/tickets/'+ticket+'/reply',headers=fixture.H,data={'csrf':'admin-csrf','body':'test'}).status_code,303)
+        with fixture.app.app_context(), clients.connect() as db:
+            row=db.execute('SELECT outbox_id,email FROM ticket_email_outbox_recipients').fetchone()
+        def reserve(_):
+            with fixture.app.app_context(): return support_gateway.reserve_delivery(row['outbox_id'],row['email'])
+        with ThreadPoolExecutor(max_workers=6) as pool: keys=list(pool.map(reserve,range(12)))
+        keys=[key for key in keys if key]
+        self.assertEqual(len(keys),1)
+        with fixture.app.app_context():
+            self.assertTrue(support_gateway.mark_interrupted_uncertain(keys[0]))
+            self.assertIsNone(support_gateway.reserve_delivery(row['outbox_id'],row['email']))
+
+    def test_concurrent_dispatch_sends_once(self):
+        import uuid
+        ticket=uuid.uuid4().hex
+        with fixture.app.app_context(), clients.connect() as db:
+            db.execute("INSERT INTO tickets(id,owner_client_id,subject,service,priority,status,created_by_admin,created_at,updated_at) VALUES(?,?,?,'other','normal','open',1,?,?)",(ticket,fixture.CA,'test',fixture.NOW,fixture.NOW))
+        fixture.session_admin().post('/dashboard/tickets/'+ticket+'/reply',headers=fixture.H,data={'csrf':'admin-csrf','body':'test'})
+        transport=support_gateway.SimulatedTransport()
+        def worker(_):
+            with fixture.app.app_context(): return support_gateway.dispatch_pending(transport)
+        with ThreadPoolExecutor(max_workers=6) as pool: list(pool.map(worker,range(12)))
+        self.assertEqual(len(transport.sent),1)
+        with fixture.app.app_context(), clients.connect() as db:
+            self.assertEqual(db.execute('SELECT state FROM ticket_email_delivery_attempts').fetchone()[0], 'accepted')
+
+    def test_admin_reconciles_uncertain_without_automatic_resend(self):
+        import uuid
+        ticket=uuid.uuid4().hex
+        with fixture.app.app_context(), clients.connect() as db:
+            db.execute("INSERT INTO tickets(id,owner_client_id,subject,service,priority,status,created_by_admin,created_at,updated_at) VALUES(?,?,?,'other','normal','open',1,?,?)",(ticket,fixture.CA,'test',fixture.NOW,fixture.NOW))
+        admin=fixture.session_admin(); client=fixture.session_client(fixture.CA,'subject-a')
+        admin.post('/dashboard/tickets/'+ticket+'/reply',headers=fixture.H,data={'csrf':'admin-csrf','body':'test'})
+        with fixture.app.app_context():
+            self.assertEqual(support_gateway.dispatch_pending(support_gateway.SimulatedTransport(failure=TimeoutError())), ['uncertain'])
+            with clients.connect() as db:
+                attempt=db.execute('SELECT * FROM ticket_email_delivery_attempts').fetchone()
+        url='/dashboard/tickets/email-deliveries/%s/reconcile' % attempt['id']
+        self.assertEqual(client.get('/dashboard/tickets/email-deliveries',headers=fixture.H).status_code,403)
+        self.assertEqual(client.post(url,headers=fixture.H,data={'csrf':'client-csrf','decision':'accepted','evidence':'proof'}).status_code,403)
+        self.assertEqual(admin.post(url,headers=fixture.H,data={'csrf':'admin-csrf','decision':'unknown','evidence':'No evidence'}).status_code,303)
+        self.assertEqual(admin.post(url,headers=fixture.H,data={'csrf':'admin-csrf','decision':'rejected','evidence':'Confirmed refusal'}).status_code,303)
+        self.assertEqual(admin.post(url,headers=fixture.H,data={'csrf':'admin-csrf','decision':'accepted','evidence':'wrong'}).status_code,409)
+        with fixture.app.app_context():
+            self.assertIsNone(support_gateway.reserve_delivery(attempt['outbox_id'],attempt['recipient']))
+            with clients.connect() as db:
+                self.assertEqual(db.execute('SELECT COUNT(*) FROM ticket_email_reconciliation').fetchone()[0],2)
+
+    def test_poll_to_triage_then_authorized_ticket_preserves_headers(self):
+        message=EmailMessage(); message['From']='subject-a@example.test'; message['To']='support@47flare.com'
+        message['Subject']='External question'; message['Message-ID']='<in@example.test>'
+        message['In-Reply-To']='<parent@example.test>'; message['References']='<root@example.test> <parent@example.test>'
+        message.set_content('synthetic message')
+        transport=support_gateway.SimulatedTransport([message.as_bytes()])
+        with fixture.app.app_context():
+            self.assertEqual(support_gateway.poll(transport),['triage'])
+            self.assertEqual(support_gateway.poll(transport),[])
+            with clients.connect() as db:
+                self.assertEqual(db.execute('SELECT COUNT(*) FROM tickets').fetchone()[0],0)
+                triage_id=db.execute('SELECT id FROM ticket_email_triage').fetchone()[0]
+        admin=fixture.session_admin()
+        self.assertEqual(admin.post('/dashboard/tickets/triage/%s/decision' % triage_id,headers=fixture.H,
+            data={'csrf':'admin-csrf','action':'create','owner_client_id':fixture.CA}).status_code,303)
+        with fixture.app.app_context(),clients.connect() as db:
+            meta=db.execute('SELECT * FROM ticket_email_messages').fetchone()
+            ticket=db.execute('SELECT id FROM tickets').fetchone()[0]
+            self.assertEqual(meta['in_reply_to'],'<parent@example.test>')
+            self.assertEqual(meta['message_references'],'<root@example.test> <parent@example.test>')
+        self.assertEqual(fixture.session_client(fixture.CB,'subject-b').get('/dashboard/tickets/'+ticket,headers=fixture.H).status_code,403)
