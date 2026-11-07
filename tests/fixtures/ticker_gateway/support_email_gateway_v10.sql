@@ -5,7 +5,7 @@ INSERT INTO _ticker_v10_preflight
 SELECT CASE WHEN EXISTS (
   SELECT 1 FROM ticket_triage_decisions d
   LEFT JOIN tickets t ON t.id=d.ticket_id
-  WHERE d.ticket_id IS NOT NULL AND (t.id IS NULL OR t.owner_client_id<>d.owner_client_id)
+  WHERE d.ticket_id IS NOT NULL AND (t.id IS NULL OR t.owner_client_id IS NOT d.owner_client_id)
 ) OR EXISTS (
   SELECT 1 FROM ticket_email_outbox o
   LEFT JOIN ticket_messages m ON m.id=o.ticket_message_id
@@ -72,6 +72,13 @@ WHEN NEW.triage_id IS NOT NULL AND NOT EXISTS (
 BEGIN
   SELECT RAISE(ABORT, 'ingest source and triage source mismatch');
 END;
+CREATE TRIGGER IF NOT EXISTS ticket_email_ingest_identity_immutable
+BEFORE UPDATE OF mailbox, uidvalidity, uid, source_key ON ticket_email_ingest_sources
+WHEN NEW.mailbox<>OLD.mailbox OR NEW.uidvalidity<>OLD.uidvalidity
+  OR NEW.uid<>OLD.uid OR NEW.source_key<>OLD.source_key
+BEGIN
+  SELECT RAISE(ABORT, 'ingest source identity is immutable');
+END;
 CREATE INDEX IF NOT EXISTS ticket_email_ingest_message_id
   ON ticket_email_ingest_sources(message_id);
 
@@ -79,7 +86,7 @@ CREATE TRIGGER IF NOT EXISTS ticket_triage_decision_owner_insert
 BEFORE INSERT ON ticket_triage_decisions
 WHEN NEW.ticket_id IS NOT NULL AND NOT EXISTS (
   SELECT 1 FROM tickets t
-  WHERE t.id=NEW.ticket_id AND t.owner_client_id=NEW.owner_client_id
+  WHERE t.id=NEW.ticket_id AND t.owner_client_id IS NEW.owner_client_id
 )
 BEGIN
   SELECT RAISE(ABORT, 'triage ticket owner mismatch');
@@ -88,7 +95,7 @@ CREATE TRIGGER IF NOT EXISTS ticket_triage_decision_owner_update
 BEFORE UPDATE OF ticket_id, owner_client_id ON ticket_triage_decisions
 WHEN NEW.ticket_id IS NOT NULL AND NOT EXISTS (
   SELECT 1 FROM tickets t
-  WHERE t.id=NEW.ticket_id AND t.owner_client_id=NEW.owner_client_id
+  WHERE t.id=NEW.ticket_id AND t.owner_client_id IS NEW.owner_client_id
 )
 BEGIN
   SELECT RAISE(ABORT, 'triage ticket owner mismatch');
@@ -97,10 +104,52 @@ CREATE TRIGGER IF NOT EXISTS ticket_owner_change_respects_triage_decisions
 BEFORE UPDATE OF owner_client_id ON tickets
 WHEN EXISTS (
   SELECT 1 FROM ticket_triage_decisions d
-  WHERE d.ticket_id=OLD.id AND d.owner_client_id<>NEW.owner_client_id
+  WHERE d.ticket_id=OLD.id AND d.owner_client_id IS NOT NEW.owner_client_id
 )
 BEGIN
   SELECT RAISE(ABORT, 'ticket owner conflicts with triage decision');
+END;
+
+CREATE TRIGGER IF NOT EXISTS ticket_message_move_respects_email_association
+BEFORE UPDATE OF ticket_id ON ticket_messages
+WHEN NEW.ticket_id<>OLD.ticket_id AND (
+  EXISTS (SELECT 1 FROM ticket_email_outbox o
+          WHERE o.ticket_message_id=OLD.id AND o.ticket_id<>NEW.ticket_id)
+  OR EXISTS (SELECT 1 FROM ticket_email_messages e
+             WHERE e.ticket_message_id=OLD.id)
+)
+BEGIN
+  SELECT RAISE(ABORT, 'ticket message move conflicts with email association');
+END;
+
+CREATE TRIGGER IF NOT EXISTS ticket_public_number_update_respects_outbox
+BEFORE UPDATE OF ticket_id, number ON ticket_public_numbers
+WHEN EXISTS (
+  SELECT 1 FROM ticket_email_outbox o
+  WHERE (o.ticket_id=OLD.ticket_id OR o.public_number=OLD.number)
+    AND NOT (o.ticket_id=NEW.ticket_id AND o.public_number=NEW.number)
+)
+BEGIN
+  SELECT RAISE(ABORT, 'public number update conflicts with outbox');
+END;
+CREATE TRIGGER IF NOT EXISTS ticket_public_number_delete_respects_outbox
+BEFORE DELETE ON ticket_public_numbers
+WHEN EXISTS (
+  SELECT 1 FROM ticket_email_outbox o
+  WHERE o.ticket_id=OLD.ticket_id OR o.public_number=OLD.number
+)
+BEGIN
+  SELECT RAISE(ABORT, 'public number delete conflicts with outbox');
+END;
+
+CREATE TRIGGER IF NOT EXISTS ticket_triage_source_update_respects_ingest
+BEFORE UPDATE OF source_key ON ticket_email_triage
+WHEN EXISTS (
+  SELECT 1 FROM ticket_email_ingest_sources i
+  WHERE i.triage_id=OLD.id AND i.source_key<>NEW.source_key
+)
+BEGIN
+  SELECT RAISE(ABORT, 'triage source update conflicts with ingest source');
 END;
 
 CREATE TRIGGER IF NOT EXISTS ticket_email_outbox_coherence_insert

@@ -12,14 +12,26 @@ A v10 faz preflight das decisões de triagem e da outbox já existentes. Se enco
 
 - Decisões `associate/create` devem apontar para ticket cujo `tickets.owner_client_id` corresponde a `ticket_triage_decisions.owner_client_id`.
 - A alteração posterior do proprietário de ticket é recusada quando contradiz uma decisão de triagem já registada.
+- A alteração de `ticket_messages.ticket_id` é recusada quando a mensagem já tem metadados email ou está referenciada pela outbox.
 - Cada linha de outbox deve ligar a mensagem ao mesmo ticket através de `ticket_messages.ticket_id` e transportar o número de `ticket_public_numbers` desse ticket.
+- Alterar ou eliminar um número público já referenciado pela outbox é recusado; a outbox também valida updates dos seus próprios ticket, mensagem e número.
 - Uma origem IMAP só pode apontar a uma entrada de triagem com o mesmo `source_key`, e uma entrada de triagem só pode estar ligada a uma origem.
+- A identidade `(mailbox, uidvalidity, uid, source_key)` da origem é imutável após o registo.
+- Alterar posteriormente a chave de origem da triagem ligada é recusado.
 - Reutilizar um `Message-ID` em mensagens distintas é permitido nas tabelas canónicas de metadados/processamento.
 - Migração aborta integralmente perante dados históricos inconsistentes; não tenta corrigir ou apagar registos.
 
 ## Runner de laboratório
 
-`tests/ticker_gateway_lab_migrations.py` recebe uma conexão SQLite já aberta, nunca um caminho, exige a tabela `_ticker_synthetic_fixture` com marcador exato e aplica as migrations ordenadas v1–v10. Recusa conexões com transação aberta, não abre rede/serviços e faz rollback de falha no script. É um helper de testes, não um mecanismo operacional de migração.
+`tests/ticker_gateway_lab_migrations.py` cria e controla a própria ligação SQLite. Aceita apenas o modo em memória ou um ficheiro temporário criado pelo próprio helper sob `tests/`; não aceita uma conexão nem um caminho arbitrário. Liga `PRAGMA foreign_keys`, verifica `foreign_key_check` antes/depois de cada transação e aplica v1–v10 em sequência.
+
+O ledger laboratorial guarda hash SHA-256 do SQL e da assinatura dos objetos de esquema esperados por versão. Em repetição, exige sequência contínua, hashes iguais, objetos presentes e correspondência com `support_schema_versions`. A linha do ledger é inserida dentro da mesma transação da migration e só é considerada aplicada após `COMMIT`. Falhas revertem DDL e ledger da versão; a repetição pode retomar a partir da última versão confirmada. O helper continua a ser apenas um utilitário de testes, não um mecanismo operacional.
+
+## Revisão G8.3-A3
+
+As relações agora também são protegidas contra updates posteriores: mensagens com metadados email não podem ser movidas para outro ticket; números usados por uma outbox não podem ser alterados/removidos; decisões de triagem e respetivo proprietário mantêm correspondência; a identidade IMAP é imutável; e a chave da triagem não pode divergir da origem ligada. O `ticket_id` de mensagens sem relação email/outbox continua atualizável. Não foi encontrada operação existente do Support Center que mova mensagens entre tickets; qualquer operação futura desse tipo terá de definir explicitamente a política para mensagens já associadas.
+
+O runner não aceita objetos `sqlite3.Connection` nem caminhos externos. A fábrica cria SQLite partilhada em memória ou um ficheiro temporário numa pasta recém-criada sob `tests/`, mantém a localização/capacidade imutáveis e ativa FKs em cada conexão. Antes e depois de cada migration verifica FKs e o ledger. Isto limita o acesso do helper; não substitui isolamento de processo/OS contra código hostil em execução no mesmo interpretador.
 
 ## Garantias ainda dependentes da aplicação
 
@@ -37,4 +49,4 @@ Executar da worktree Ticker com o runtime Python disponível:
 python -m unittest discover -s tests -p 'test_email_gateway_schema.py' -v
 ```
 
-Os testes usam SQLite `:memory:` ou ficheiro temporário dentro da própria pasta de testes. Não consultam serviços, credenciais, bases reais ou outras worktrees.
+Os testes usam SQLite em memória ou ficheiro temporário criado sob a pasta de testes. Não consultam serviços, credenciais, bases reais ou outras worktrees. Não existe integração entre este runner e o inicializador do Support Center; o gateway continua ausente do runtime operacional e não foram introduzidas dependências IMAP/SMTP.
