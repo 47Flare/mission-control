@@ -1,5 +1,5 @@
 """Opt-in lab-only SQL routes; importing this module registers nothing."""
-from flask import Blueprint, abort, current_app, jsonify, request
+from flask import Blueprint, abort, current_app, jsonify, render_template, request, url_for
 
 from database_read_service import AuthorizationRequired, AuthorizationRevoked
 from sql_read_adapter import InvalidIdentifier, ResourceNotFound, ResultLimitExceeded, SqlReadError
@@ -17,7 +17,8 @@ def create_lab_database_blueprint(service, context_provider, *, enabled=False,
         raise ValueError("service and context provider are required")
     if enabled is not True:
         raise ValueError("laboratory mode must be explicitly enabled")
-    bp = Blueprint(name, __name__)
+    bp = Blueprint(name, __name__, template_folder="templates", static_folder="static",
+                   static_url_path="/assets")
 
     @bp.before_request
     def laboratory_gate():
@@ -60,6 +61,19 @@ def create_lab_database_blueprint(service, context_provider, *, enabled=False,
     @bp.errorhandler(SqlReadError)
     def provider_error(_error):
         return jsonify(error="laboratory provider unavailable"), 503
+
+    @bp.get("/")
+    def browser():
+        reject_unknown_query(())
+        # Rendering the lab UI is itself an authorized catalogue read. Each API
+        # request below independently revalidates this same injected context.
+        tables = service.list_tables(access_context())
+        return render_template(
+            "lab_database_browser.html",
+            tables=tables,
+            api_base=url_for(f"{name}.list_tables"),
+            browser_script=url_for(f"{name}.static", filename="lab_database_browser.js"),
+        )
 
     @bp.get("/tables")
     def list_tables():

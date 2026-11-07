@@ -1,0 +1,119 @@
+{
+  "mission": "47Flare G21.2 — Integração seletiva SQL",
+  "source_branch": "agent/sql-eler",
+  "source_commit": "50d2c6cf44520cf9efeb5663e9d3eb2f2f3bea53",
+  "destination_branch": "integration/bo-g4",
+  "destination_head_before": "b89539c6b760b138012a9a2a67fb0d415227953a",
+  "review": {
+    "reference": "G21.1 / Seth",
+    "verdict": "GO condicionado",
+    "basis": "parecer indicado pelo responsável no pedido; documento local autónomo não localizado"
+  },
+  "method": "cópia seletiva byte a byte dos cinco blobs do commit aprovado; sem merge integral",
+  "files": [
+    {
+      "path": "lab_database_routes.py",
+      "source_commit": "50d2c6cf44520cf9efeb5663e9d3eb2f2f3bea53",
+      "git_blob_oid": "d1e8c0fa9a559f95984ac5c72d6744adb6e537e8",
+      "sha256": "fd2338505160ebc1ee3ace9055bd602ba8a7bf20babd786724e83c00ab2d0d90",
+      "method": "direct byte-preserving copy from approved Git blob"
+    },
+    {
+      "path": "templates/lab_database_browser.html",
+      "source_commit": "50d2c6cf44520cf9efeb5663e9d3eb2f2f3bea53",
+      "git_blob_oid": "464c32775a5ca0587223aa21b637e9f05f351a19",
+      "sha256": "3965c6c6856f46aceef7fbf07e2ed5186b3080c33c3ad77b015531c8c4acbe23",
+      "method": "direct byte-preserving copy from approved Git blob"
+    },
+    {
+      "path": "static/lab_database_browser.js",
+      "source_commit": "50d2c6cf44520cf9efeb5663e9d3eb2f2f3bea53",
+      "git_blob_oid": "e75446332927b25f5f3abb3f980f5a50d7487d91",
+      "sha256": "83e882d62c6f98fbb6386a895cfa2fb093caff0656cad852e1384da2b92b9aa1",
+      "method": "direct byte-preserving copy from approved Git blob"
+    },
+    {
+      "path": "tests/test_lab_database_routes.py",
+      "source_commit": "50d2c6cf44520cf9efeb5663e9d3eb2f2f3bea53",
+      "git_blob_oid": "518f29d1c0ffdca9d6aecba1088ed8dc8a18bf30",
+      "sha256": "55f0b393ff62a111eec115bb9c35dfe2fb37bbbaa141c9986735c3be58941a04",
+      "method": "direct byte-preserving copy from approved Git blob"
+    },
+    {
+      "path": "docs/sql-lab-interface.md",
+      "source_commit": "50d2c6cf44520cf9efeb5663e9d3eb2f2f3bea53",
+      "git_blob_oid": "d0ecb8f1754f660c3430ad7fa72e340930b5de23",
+      "sha256": "02db7869b3460b653156ad3f72c3c67679ac96168067213bc0af3784976fd26b",
+      "method": "direct byte-preserving copy from approved Git blob"
+    }
+  ],
+  "tests": {
+    "status": "passed",
+    "sql_targeted": {
+      "command": "isolated Python 3.12.14 in central .venv with G9.3 network/process/SQLite guards; adapter, synthetic service and lab routes",
+      "run": 34,
+      "passed": 34,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "javascript": {
+      "command": "node --check static/lab_database_browser.js",
+      "status": "passed"
+    },
+    "full_suite": {
+      "command": "dev/test.ps1 (G9.3)",
+      "run": 370,
+      "passed": 353,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 17,
+      "expected_failures": 0,
+      "skipped_groups": [
+        {
+          "count": 10,
+          "suite": "Filer DynamicReaderTests",
+          "reason": "Linux Engine required; pending"
+        },
+        {
+          "count": 7,
+          "suite": "legacy EmailManagerTests",
+          "reason": "legacy operations disabled; pending review"
+        }
+      ]
+    },
+    "import_probe": {
+      "status": "passed",
+      "result": "No routes registered by import; auth.py does not import/register lab_database_routes; no MariaDB drivers loaded; network and process creation blocked."
+    },
+    "git_diff_check": "passed"
+  },
+  "limitations": [
+    "Blueprint remains a factory and is not registered in the Dashboard; no operational provider is included or activated.",
+    "The synthetic interface depends on explicit injected authorization context and FLAREBO_LAB=1; these functional gates are not an OS isolation boundary.",
+    "Ten Linux Filer tests remain pending; seven legacy Email tests remain skipped while operations are disabled.",
+    "G21.1 GO report was not found as a local artifact; the verdict is recorded as stated in the mission context.",
+    "No CT, MariaDB, Stalwart, service, migration, push or publication was used."
+  ],
+  "operational_blocks": {
+    "sql_blueprint_registered": false,
+    "mariadb_driver_or_provider": false,
+    "external_connections": false,
+    "maily_writes": true,
+    "mail_connection_test": true,
+    "filer_adapter": false,
+    "filer_dynamic_reader": false,
+    "dashboard_or_core_modified": false
+  },
+  "publication": "não autorizado; sem push nem publicação",
+  "operational_state": {
+    "sql_blueprint_registered_in_dashboard": false,
+    "mariadb_driver_or_provider_activated": false,
+    "external_database_connections": false,
+    "maily_stalwart_writes_blocked": true,
+    "maily_connection_test_blocked": true,
+    "filer_read_adapter_configured": false,
+    "filer_dynamic_reader_enabled": false,
+    "core_modified": false
+  }
+}
