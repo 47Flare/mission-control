@@ -7,11 +7,12 @@ TOOLS = (
  ('Domínios e monitorização|Domains & monitoring','Configuração de domínios|Domain settings','Não altera DNS nem certificados.|Does not change DNS or certificates.','/dashboard/domain-config','/dashboard/client/domains','partial','◎'),
  ('Domínios e monitorização|Domains & monitoring','Monitorização e incidentes|Monitoring & incidents','Estado de domínios e histórico de incidentes.|Domain status and incident history.','/dashboard/domains','/dashboard/client/history','operational','◉'),
  ('Dados e comunicação|Data & communication','Bases de dados|Databases','Metadados; operações SQL indisponíveis.|Metadata; SQL operations unavailable.','/dashboard/databases','/dashboard/client/databases','inventory','▤'),
- ('Dados e comunicação|Data & communication','Email|Email','Catálogo; operações reais não integradas.|Inventory; live operations are not integrated.','/dashboard/email','/dashboard/client/email','partial','✉'),
+ ('Dados e comunicação|Data & communication','Email|Email','Inventário remoto; escritas reais bloqueadas.|Remote inventory; live writes are locked.','/dashboard/email','/dashboard/client/email','inventory','✉'),
  ('Suporte|Support','Tickets|Tickets','Acompanha os pedidos de suporte.|Follow support requests.','/dashboard/tickets','/dashboard/tickets','operational','◇'),
  ('Infraestrutura|Infrastructure','Servidores|Servers','Inventário e recursos associados.|Inventory and associated resources.','/dashboard/servers','/dashboard/client/servers','inventory','▥'),
  ('Administração|Administration','Clientes e permissões|Clients & permissions','Contas, acessos e delegações.|Accounts, access and delegations.','/dashboard/clients',None,'operational','♙'),
  ('Administração|Administration','Atividade registada|Activity log','Alterações e eventos registados.|Recorded changes and events.','/dashboard/activity',None,'operational','≡'),
+ ('Infraestrutura|Infrastructure','Settings|Settings','Configurações de infraestrutura do Mission Control.|Mission Control infrastructure settings.','/dashboard/settings/infrastructure/mail',None,'partial','⚙'),
 )
 
 def visible_tools(admin, client_paths=()):

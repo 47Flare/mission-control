@@ -1,0 +1,318 @@
+{
+  "base": "c5b0cc5082066a709c05ca980dd2269f4301b3f3",
+  "source": "80a4ad37b97c93f4cadcd57d5c3f07db5c9862e9",
+  "approval": "G12.5 GO; G13.1-D GO",
+  "files": [
+    {
+      "path": "auth.py",
+      "blob": "25ff78a746de74c67d75b31e2f7bec41ef7d59ae",
+      "sha256": "00041ac2ceac3511d2c77fd652e912496fec596941d9021bb8481e5c3aff5e9d",
+      "classification": "runtime",
+      "strategy": "reviewed-selective-patch",
+      "source": "80a4ad37b97c93f4cadcd57d5c3f07db5c9862e9",
+      "integration_result_sha256": "00041ac2ceac3511d2c77fd652e912496fec596941d9021bb8481e5c3aff5e9d",
+      "content_adaptation": "none; integrated content matches the approved blob byte for byte",
+      "review_note": "Functional delta applied selectively after contract review; no whole-file replacement; final bytes equal the approved source blob."
+    },
+    {
+      "path": "email_manager.py",
+      "blob": "643f72d6f6835d45c7db3dd9684a8079d78d11da",
+      "sha256": "b34852f868a049b33b104ed05e6557f98f5b0a36bc73cda9c657d5cbc79631ba",
+      "classification": "runtime",
+      "strategy": "reviewed-selective-patch",
+      "source": "80a4ad37b97c93f4cadcd57d5c3f07db5c9862e9",
+      "integration_result_sha256": "b34852f868a049b33b104ed05e6557f98f5b0a36bc73cda9c657d5cbc79631ba",
+      "content_adaptation": "none; integrated content matches the approved blob byte for byte",
+      "review_note": "Functional delta applied selectively after contract review; no whole-file replacement; final bytes equal the approved source blob."
+    },
+    {
+      "path": "mail_lab_engine.py",
+      "blob": "8641dbee2f6108f7abcff2c46dd7415cba5d09a5",
+      "sha256": "60ac7b33a20393bf3e87e06624325082d40856b0845860bc358c0ac972765751",
+      "classification": "laboratory-runtime",
+      "strategy": "byte-copy",
+      "source": "80a4ad37b97c93f4cadcd57d5c3f07db5c9862e9",
+      "integration_result_sha256": "60ac7b33a20393bf3e87e06624325082d40856b0845860bc358c0ac972765751",
+      "content_adaptation": "none; integrated content matches the approved blob byte for byte",
+      "review_note": "Isolated/lab component; real write paths remain fail-closed."
+    },
+    {
+      "path": "settings.py",
+      "blob": "1c9d9ed3fbeef6240b857efc09aa49f11eec8b23",
+      "sha256": "f9fca307725c79b93e6fa843906992d3d5e89cb48b2844ccd207e8cd50f95311",
+      "classification": "runtime",
+      "strategy": "reviewed-selective-patch",
+      "source": "80a4ad37b97c93f4cadcd57d5c3f07db5c9862e9",
+      "integration_result_sha256": "f9fca307725c79b93e6fa843906992d3d5e89cb48b2844ccd207e8cd50f95311",
+      "content_adaptation": "none; integrated content matches the approved blob byte for byte",
+      "review_note": "Functional delta applied selectively after contract review; no whole-file replacement; final bytes equal the approved source blob.",
+      "revision_note": "Final G13.1-D revision from approved source commit 80a4ad3; included in the G13.1-D GO scope."
+    },
+    {
+      "path": "stalwart_write.py",
+      "blob": "abe345c4866f9ffacd343d5dd84a9b1d53e419de",
+      "sha256": "0bcfafc413a63a8b6d8d0791b66131876e759660cbfc2449f045273a8174715e",
+      "classification": "laboratory-runtime",
+      "strategy": "byte-copy",
+      "source": "80a4ad37b97c93f4cadcd57d5c3f07db5c9862e9",
+      "integration_result_sha256": "0bcfafc413a63a8b6d8d0791b66131876e759660cbfc2449f045273a8174715e",
+      "content_adaptation": "none; integrated content matches the approved blob byte for byte",
+      "review_note": "Isolated/lab component; real write paths remain fail-closed."
+    },
+    {
+      "path": "templates/client_email.html",
+      "blob": "b5b6973c2b44088042f575a40bcb2241dd896c25",
+      "sha256": "2c6ac0526976712e939b8448152c5a6df7b4e3d1bf142972b3445f254835f5fb",
+      "classification": "template",
+      "strategy": "byte-copy",
+      "source": "80a4ad37b97c93f4cadcd57d5c3f07db5c9862e9",
+      "integration_result_sha256": "2c6ac0526976712e939b8448152c5a6df7b4e3d1bf142972b3445f254835f5fb",
+      "content_adaptation": "none; integrated content matches the approved blob byte for byte"
+    },
+    {
+      "path": "templates/email.html",
+      "blob": "91c2b9638f15ebe4c3c7a59cb48d893b4bbc1247",
+      "sha256": "cee2455127c71cba980be3b24c62b3cbd6c971e7b61f6808189d9f03e891df2b",
+      "classification": "template",
+      "strategy": "byte-copy",
+      "source": "80a4ad37b97c93f4cadcd57d5c3f07db5c9862e9",
+      "integration_result_sha256": "cee2455127c71cba980be3b24c62b3cbd6c971e7b61f6808189d9f03e891df2b",
+      "content_adaptation": "none; integrated content matches the approved blob byte for byte"
+    },
+    {
+      "path": "templates/email_domain.html",
+      "blob": "2253af6da48ec401bbdaf3a11572fc4fbb54ab9e",
+      "sha256": "e8b95c07f3de6a12bb3b938ba1dc09669d912ae7c6f8f56a27c0b2217ed92b60",
+      "classification": "template",
+      "strategy": "byte-copy",
+      "source": "80a4ad37b97c93f4cadcd57d5c3f07db5c9862e9",
+      "integration_result_sha256": "e8b95c07f3de6a12bb3b938ba1dc09669d912ae7c6f8f56a27c0b2217ed92b60",
+      "content_adaptation": "none; integrated content matches the approved blob byte for byte"
+    },
+    {
+      "path": "templates/settings.html",
+      "blob": "b40b28c86ada3301289d833ce8aaf730cd9452ff",
+      "sha256": "bcf8f92253d2b8d1664165f9607df4c01065331d5e3973f0294aba8f3d595b37",
+      "classification": "template",
+      "strategy": "byte-copy",
+      "source": "80a4ad37b97c93f4cadcd57d5c3f07db5c9862e9",
+      "integration_result_sha256": "bcf8f92253d2b8d1664165f9607df4c01065331d5e3973f0294aba8f3d595b37",
+      "content_adaptation": "none; integrated content matches the approved blob byte for byte"
+    },
+    {
+      "path": "templates/settings_mail.html",
+      "blob": "c402eb1205305efe5d27b3071338b5dec3307deb",
+      "sha256": "72441b7635cdea2a81bac9671830ce1a359f23240829461b31855dfc682bca18",
+      "classification": "template",
+      "strategy": "byte-copy",
+      "source": "80a4ad37b97c93f4cadcd57d5c3f07db5c9862e9",
+      "integration_result_sha256": "72441b7635cdea2a81bac9671830ce1a359f23240829461b31855dfc682bca18",
+      "content_adaptation": "none; integrated content matches the approved blob byte for byte",
+      "revision_note": "Final G13.1-D revision from approved source commit 80a4ad3; included in the G13.1-D GO scope."
+    },
+    {
+      "path": "tests/test_c71_superadmin_form.py",
+      "blob": "48e14b3725bb70430f532577e8d97d0edca21264",
+      "sha256": "731bdd567826620c4e21f3b755c1c2d1c7d3e52079df1df49496f757a7383aff",
+      "classification": "test",
+      "strategy": "byte-copy",
+      "source": "80a4ad37b97c93f4cadcd57d5c3f07db5c9862e9",
+      "integration_result_sha256": "731bdd567826620c4e21f3b755c1c2d1c7d3e52079df1df49496f757a7383aff",
+      "content_adaptation": "none; integrated content matches the approved blob byte for byte"
+    },
+    {
+      "path": "tests/test_c71b_browser_roundtrip.py",
+      "blob": "e2740262fa75ec14485e7a47a86f2b037af2eb71",
+      "sha256": "13f354b1bc27a1a02d4519d633714f839fac384c36053e9f463e854bc625dfec",
+      "classification": "test",
+      "strategy": "byte-copy",
+      "source": "80a4ad37b97c93f4cadcd57d5c3f07db5c9862e9",
+      "integration_result_sha256": "13f354b1bc27a1a02d4519d633714f839fac384c36053e9f463e854bc625dfec",
+      "content_adaptation": "none; integrated content matches the approved blob byte for byte"
+    },
+    {
+      "path": "tests/test_dashboard_catalog.py",
+      "blob": "ee1b9899b1727a97a20a868b920a1ec996fbc7cc",
+      "sha256": "60a66217a1a4540a166f41e594cbc972df61b073957bddef97fe2de2c92d2429",
+      "classification": "test",
+      "strategy": "byte-copy",
+      "source": "80a4ad37b97c93f4cadcd57d5c3f07db5c9862e9",
+      "integration_result_sha256": "60a66217a1a4540a166f41e594cbc972df61b073957bddef97fe2de2c92d2429",
+      "content_adaptation": "none; integrated content matches the approved blob byte for byte"
+    },
+    {
+      "path": "tests/test_dashboard_mail_integration.py",
+      "blob": "f7000939046bc68f27f80614ae91819157b65757",
+      "sha256": "9d5837c70bde95076c44d0b2e68fa1c7064c299f5b4427566d35ea852814ec36",
+      "classification": "test",
+      "strategy": "byte-copy",
+      "source": "80a4ad37b97c93f4cadcd57d5c3f07db5c9862e9",
+      "integration_result_sha256": "9d5837c70bde95076c44d0b2e68fa1c7064c299f5b4427566d35ea852814ec36",
+      "content_adaptation": "none; integrated content matches the approved blob byte for byte"
+    },
+    {
+      "path": "tests/test_email_inventory_render.py",
+      "blob": "d689543dc625dfb6ffec644dc34f2a7a92b63e43",
+      "sha256": "2c9000f855d0462c6508bdb9d626c816f84859a114758e0b8b5e8fbd38d0a4aa",
+      "classification": "test",
+      "strategy": "byte-copy",
+      "source": "80a4ad37b97c93f4cadcd57d5c3f07db5c9862e9",
+      "integration_result_sha256": "2c9000f855d0462c6508bdb9d626c816f84859a114758e0b8b5e8fbd38d0a4aa",
+      "content_adaptation": "none; integrated content matches the approved blob byte for byte"
+    },
+    {
+      "path": "tests/test_email_manager.py",
+      "blob": "beb0d403299ca57aad32ac07cb5042fbce44284f",
+      "sha256": "c5ed7dfb5ed8bd92d38c25fe2e57b6937cb6c654d5761e763987c22a59229f28",
+      "classification": "test",
+      "strategy": "byte-copy",
+      "source": "80a4ad37b97c93f4cadcd57d5c3f07db5c9862e9",
+      "integration_result_sha256": "c5ed7dfb5ed8bd92d38c25fe2e57b6937cb6c654d5761e763987c22a59229f28",
+      "content_adaptation": "none; integrated content matches the approved blob byte for byte"
+    },
+    {
+      "path": "tests/test_mail_authorization_revocation.py",
+      "blob": "aafdfd06509047aacae3756f773528e8bb6b071f",
+      "sha256": "d961f77dcebac56eb36c93c7f886bfdda6c3f80580f92b8abcdc096f314148d8",
+      "classification": "test",
+      "strategy": "byte-copy",
+      "source": "80a4ad37b97c93f4cadcd57d5c3f07db5c9862e9",
+      "integration_result_sha256": "d961f77dcebac56eb36c93c7f886bfdda6c3f80580f92b8abcdc096f314148d8",
+      "content_adaptation": "none; integrated content matches the approved blob byte for byte"
+    },
+    {
+      "path": "tests/test_mail_credentials.py",
+      "blob": "bc1dfa6d34d74df5a00812a3548769ba2fe4cf71",
+      "sha256": "4394aa8f3e00ca4db76df1ef90153b469daa9d680d1e5c23bc7a1f08c89146f9",
+      "classification": "test",
+      "strategy": "byte-copy",
+      "source": "80a4ad37b97c93f4cadcd57d5c3f07db5c9862e9",
+      "integration_result_sha256": "4394aa8f3e00ca4db76df1ef90153b469daa9d680d1e5c23bc7a1f08c89146f9",
+      "content_adaptation": "none; integrated content matches the approved blob byte for byte"
+    },
+    {
+      "path": "tests/test_mail_lab_engine.py",
+      "blob": "34ddba5a108a1f8b03173e76651e7e2dc5449dc1",
+      "sha256": "886aca78c1d368fcd9a611920e9a07f57ba7379e3717aa79ead9ba1f0010f3d7",
+      "classification": "test",
+      "strategy": "byte-copy",
+      "source": "80a4ad37b97c93f4cadcd57d5c3f07db5c9862e9",
+      "integration_result_sha256": "886aca78c1d368fcd9a611920e9a07f57ba7379e3717aa79ead9ba1f0010f3d7",
+      "content_adaptation": "none; integrated content matches the approved blob byte for byte"
+    },
+    {
+      "path": "tests/test_mail_stalwart_engine.py",
+      "blob": "80f9f1880c14d1e1253889ab4d28cd5be13da59e",
+      "sha256": "9faa5ddcdfd15e10d3af4800f67aad096daece4de1a6c1bb485288789aba24a4",
+      "classification": "test",
+      "strategy": "byte-copy",
+      "source": "80a4ad37b97c93f4cadcd57d5c3f07db5c9862e9",
+      "integration_result_sha256": "9faa5ddcdfd15e10d3af4800f67aad096daece4de1a6c1bb485288789aba24a4",
+      "content_adaptation": "none; integrated content matches the approved blob byte for byte"
+    },
+    {
+      "path": "tests/test_panel.py",
+      "blob": "9f0793bec361cba9424cdd09ec4b57c6c9e04efd",
+      "sha256": "fca71f347e52b45ea1320b94384905bc2375295d591c940c56471e7fad9c3a5f",
+      "classification": "test",
+      "strategy": "byte-copy",
+      "source": "80a4ad37b97c93f4cadcd57d5c3f07db5c9862e9",
+      "integration_result_sha256": "fca71f347e52b45ea1320b94384905bc2375295d591c940c56471e7fad9c3a5f",
+      "content_adaptation": "none; integrated content matches the approved blob byte for byte"
+    },
+    {
+      "path": "tests/test_settings_mail.py",
+      "blob": "76e351e3da30c6b6316565fe18060dce35c2543b",
+      "sha256": "3444d33012adb875782a647244dc008432de25e0444a1f90c13da5670e9a3add",
+      "classification": "test",
+      "strategy": "byte-copy",
+      "source": "80a4ad37b97c93f4cadcd57d5c3f07db5c9862e9",
+      "integration_result_sha256": "3444d33012adb875782a647244dc008432de25e0444a1f90c13da5670e9a3add",
+      "content_adaptation": "none; integrated content matches the approved blob byte for byte",
+      "revision_note": "Final G13.1-D revision from approved source commit 80a4ad3; included in the G13.1-D GO scope."
+    },
+    {
+      "path": "tests/test_stalwart_write.py",
+      "blob": "5d9fc03b355a25134cce7f2421e56aa6b9ebb3aa",
+      "sha256": "3e26cc6b734a14b36fb67e4bfb87f635dcf77c99c0f46aa47fafc8f6f59122ac",
+      "classification": "test",
+      "strategy": "byte-copy",
+      "source": "80a4ad37b97c93f4cadcd57d5c3f07db5c9862e9",
+      "integration_result_sha256": "3e26cc6b734a14b36fb67e4bfb87f635dcf77c99c0f46aa47fafc8f6f59122ac",
+      "content_adaptation": "none; integrated content matches the approved blob byte for byte"
+    },
+    {
+      "path": "tool_catalog.py",
+      "blob": "a59c0bce983e61e2b80a02a5bafad5ac3601874b",
+      "sha256": "f89f225efd3ed1c84107024a2ceda9e9e78e6df86a003d2b1893dff22103a09d",
+      "classification": "runtime",
+      "strategy": "reviewed-selective-patch",
+      "source": "80a4ad37b97c93f4cadcd57d5c3f07db5c9862e9",
+      "integration_result_sha256": "f89f225efd3ed1c84107024a2ceda9e9e78e6df86a003d2b1893dff22103a09d",
+      "content_adaptation": "none; integrated content matches the approved blob byte for byte",
+      "review_note": "Functional delta applied selectively after contract review; no whole-file replacement; final bytes equal the approved source blob."
+    }
+  ],
+  "approvals": [
+    {
+      "reference": "G12.5",
+      "decision": "GO",
+      "origin_commit": "3d4bcf3ff98343b69c90807421c6ddf12a012d75"
+    },
+    {
+      "reference": "G13.1-A",
+      "decision": "GO condicionado em ambiente sintético",
+      "scope": "Inicialização, Settings, Stalwart e rota de diagnóstico; sem contacto real."
+    },
+    {
+      "reference": "G13.1-D",
+      "decision": "GO",
+      "origin_commit": "80a4ad37b97c93f4cadcd57d5c3f07db5c9862e9",
+      "files": [
+        "settings.py",
+        "templates/settings_mail.html",
+        "tests/test_settings_mail.py"
+      ]
+    }
+  ],
+  "integration": {
+    "base": "c5b0cc5082066a709c05ca980dd2269f4301b3f3",
+    "source_commit": "80a4ad37b97c93f4cadcd57d5c3f07db5c9862e9",
+    "method": "Aplicação seletiva do diff binário base..origem; sem merge integral. git apply --check passou antes da aplicação.",
+    "result": "Os 24 caminhos integrados correspondem exatamente ao delta aprovado e os conteúdos finais correspondem byte a byte aos blobs aprovados."
+  },
+  "safety_scope": {
+    "real_stalwart_contacted": false,
+    "ct_or_publication_changes": false,
+    "operational_migrations_executed": false,
+    "code_changes_outside_approved_delta": false
+  },
+  "validation": {
+    "date": "2026-11-07",
+    "command": ".\\dev\\test.ps1",
+    "result": {
+      "executed": 328,
+      "passed": 314,
+      "failed_or_errored": 0,
+      "skipped": 14,
+      "expected_failures": 0
+    },
+    "ticker_related_tests": {
+      "files": {
+        "tests/test_ticker_gateway_lab.py": 38,
+        "tests/test_email_gateway_schema.py": 18
+      },
+      "total": 56,
+      "result": "56 passed in the complete suite"
+    },
+    "five_safety_latches": {
+      "OPERATIONAL_WRITES_ENABLED": false,
+      "TEST_WRITE_AUTHORIZED": false,
+      "TEST_WRITE_SCOPE": {},
+      "C4_ATOMIC_ID_PRECONDITION_VERIFIED": false,
+      "MAIL_CONNECTION_TEST_ENABLED": false
+    },
+    "git_diff_check": "passed",
+    "real_services_contacted": false
+  }
+}
