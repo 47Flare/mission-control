@@ -6,6 +6,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+from ticker_gateway_lab_migrations import apply_synthetic_migrations
 
 
 SQL_ROOT = Path(__file__).resolve().parent / 'fixtures' / 'ticker_gateway'
@@ -55,7 +56,7 @@ class GatewaySchemaTests(unittest.TestCase):
         self.assertEqual(db.execute('SELECT COUNT(*) FROM tickets').fetchone()[0], 2)
 
     def test_concurrent_ticket_numbers_are_unique(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as directory:
             path = str(Path(directory) / 'fixture.sqlite')
             db = sqlite3.connect(path)
             db.executescript('CREATE TABLE tickets(id TEXT PRIMARY KEY, created_at TEXT); CREATE TABLE ticket_messages(id INTEGER PRIMARY KEY);')
@@ -85,6 +86,8 @@ class GatewaySchemaTests(unittest.TestCase):
         ddl, = scripts
         db.executescript("""
             PRAGMA foreign_keys = ON;
+            CREATE TABLE _ticker_synthetic_fixture(marker TEXT NOT NULL);
+            INSERT INTO _ticker_synthetic_fixture VALUES('ticker-gateway-synthetic-v1');
             CREATE TABLE clients(id TEXT PRIMARY KEY);
             CREATE TABLE users(id TEXT PRIMARY KEY);
             CREATE TABLE user_client_memberships(
@@ -115,8 +118,7 @@ class GatewaySchemaTests(unittest.TestCase):
             ).fetchall()
             previous_schema = None
             for _ in range(2):
-                for version in range(1, 10):
-                    db.executescript(self.migration(version))
+                apply_synthetic_migrations(db)
                 schema = db.execute('SELECT type, name, sql FROM sqlite_master ORDER BY name').fetchall()
                 if previous_schema is not None:
                     self.assertEqual(schema, previous_schema)
@@ -127,7 +129,7 @@ class GatewaySchemaTests(unittest.TestCase):
                     "SELECT name, sql FROM sqlite_master WHERE name IN ('tickets', 'ticket_messages') ORDER BY name"
                 ).fetchall(), core_schema)
                 self.assertEqual(db.execute('SELECT version FROM support_schema_versions ORDER BY version').fetchall(),
-                                 [(version,) for version in range(1, 10)])
+                                 [(version,) for version in range(1, 11)])
                 self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(), [])
                 self.assertEqual(db.execute('PRAGMA integrity_check').fetchone(), ('ok',))
                 self.assertEqual(db.execute('SELECT ticket_id FROM ticket_public_numbers').fetchall(), [('ticket-1',)])
@@ -148,9 +150,134 @@ class GatewaySchemaTests(unittest.TestCase):
             self.assertEqual(list(db.iterdump()), before)
             for version in range(7, 10):
                 db.executescript(self.migration(version))
+            db.executescript(self.migration(10))
             self.assertEqual(db.execute('SELECT version FROM support_schema_versions ORDER BY version').fetchall(),
-                             [(version,) for version in range(1, 10)])
+                             [(version,) for version in range(1, 11)])
             self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(), [])
+
+    def test_runner_requires_synthetic_marker_and_rolls_back_partial_version(self):
+        with closing(sqlite3.connect(':memory:')) as db:
+            with self.assertRaisesRegex(RuntimeError, 'not marked synthetic'):
+                apply_synthetic_migrations(db)
+            self.current_support_fixture(db)
+            before = list(db.iterdump())
+            with self.assertRaises(sqlite3.OperationalError):
+                apply_synthetic_migrations(db, through=1, fail_after_sql=1)
+            self.assertFalse(db.in_transaction)
+            self.assertEqual(list(db.iterdump()), before)
+            apply_synthetic_migrations(db, through=10)
+            apply_synthetic_migrations(db, through=10)
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM support_schema_versions').fetchone()[0], 10)
+            self.assertEqual(db.execute('PRAGMA integrity_check').fetchone(), ('ok',))
+
+    def test_cross_account_triage_and_outbox_links_are_rejected(self):
+        with closing(sqlite3.connect(':memory:')) as db:
+            self.current_support_fixture(db)
+            apply_synthetic_migrations(db)
+            db.execute("INSERT INTO clients VALUES('other-client')")
+            db.execute("""INSERT INTO tickets(id, owner_client_id, subject, priority, status, created_at, updated_at)
+                          VALUES('ticket-2','other-client','Other','normal','open','2026-01-02','2026-01-02')""")
+            db.execute("""INSERT INTO ticket_messages(ticket_id, author_kind, body, created_at)
+                          VALUES('ticket-2','client','Other body','2026-01-02')""")
+            db.execute("INSERT INTO ticket_email_triage(source_key,reason,created_at) VALUES('src','untrusted','2026-01-03')")
+            triage_id = db.execute('SELECT id FROM ticket_email_triage WHERE source_key=\'src\'').fetchone()[0]
+            with self.assertRaisesRegex(sqlite3.IntegrityError, 'triage ticket owner mismatch'):
+                db.execute("""INSERT INTO ticket_triage_decisions(triage_id,action,ticket_id,owner_client_id,actor,created_at)
+                              VALUES(?, 'associate','ticket-2','synthetic-client','superadmin','2026-01-03')""", (triage_id,))
+            db.execute("INSERT INTO ticket_email_triage(source_key,reason,created_at) VALUES('src-good','verified','2026-01-03')")
+            good_triage = db.execute("SELECT id FROM ticket_email_triage WHERE source_key='src-good'").fetchone()[0]
+            db.execute("""INSERT INTO ticket_triage_decisions(triage_id,action,ticket_id,owner_client_id,actor,created_at)
+                          VALUES(?,'associate','ticket-2','other-client','superadmin','2026-01-03')""", (good_triage,))
+            with self.assertRaisesRegex(sqlite3.IntegrityError, 'ticket owner conflicts with triage decision'):
+                db.execute("UPDATE tickets SET owner_client_id='synthetic-client' WHERE id='ticket-2'")
+            message_id = db.execute("SELECT id FROM ticket_messages WHERE ticket_id='ticket-1'").fetchone()[0]
+            public_number = db.execute("SELECT number FROM ticket_public_numbers WHERE ticket_id='ticket-1'").fetchone()[0]
+            db.execute("""INSERT INTO ticket_email_outbox(ticket_message_id,ticket_id,request_key,public_number,created_at,updated_at)
+                          VALUES(?,'ticket-1','valid-link',?,'now','now')""", (message_id, public_number))
+            other_message = db.execute("SELECT id FROM ticket_messages WHERE ticket_id='ticket-2'").fetchone()[0]
+            with self.assertRaisesRegex(sqlite3.IntegrityError, 'outbox ticket/message/public number mismatch'):
+                db.execute("""INSERT INTO ticket_email_outbox(ticket_message_id,ticket_id,request_key,public_number,created_at,updated_at)
+                              VALUES(?,'ticket-1','bad-link',?,'now','now')""", (other_message, public_number))
+            db.execute("INSERT INTO ticket_messages(ticket_id,author_kind,body,created_at) VALUES('ticket-1','client','Second','2026-01-03')")
+            second_message = db.execute('SELECT MAX(id) FROM ticket_messages').fetchone()[0]
+            wrong_number = db.execute("SELECT number FROM ticket_public_numbers WHERE ticket_id='ticket-2'").fetchone()[0]
+            with self.assertRaisesRegex(sqlite3.IntegrityError, 'outbox ticket/message/public number mismatch'):
+                db.execute("""INSERT INTO ticket_email_outbox(ticket_message_id,ticket_id,request_key,public_number,created_at,updated_at)
+                              VALUES(?,'ticket-1','bad-number',?,'now','now')""", (second_message, wrong_number))
+
+    def test_ingest_dedup_uses_mailbox_uid_generation_not_message_id(self):
+        with closing(sqlite3.connect(':memory:')) as db:
+            self.current_support_fixture(db)
+            apply_synthetic_migrations(db)
+            db.execute("""INSERT INTO ticket_email_ingest_sources(mailbox,uidvalidity,uid,source_key,message_id,first_seen_at)
+                          VALUES('support','100','1','support:100:1','<spoofable@test>','now')""")
+            db.execute("""INSERT INTO ticket_email_ingest_sources(mailbox,uidvalidity,uid,source_key,message_id,first_seen_at)
+                          VALUES('support','100','2','support:100:2','<spoofable@test>','now')""")
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("""INSERT INTO ticket_email_ingest_sources(mailbox,uidvalidity,uid,source_key,message_id,first_seen_at)
+                              VALUES('support','100','1','different-key','<another@test>','now')""")
+            db.execute("INSERT INTO ticket_email_triage(source_key,reason,created_at) VALUES('unrelated-source','untrusted','now')")
+            triage_id = db.execute("SELECT id FROM ticket_email_triage WHERE source_key='unrelated-source'").fetchone()[0]
+            with self.assertRaisesRegex(sqlite3.IntegrityError, 'ingest source and triage source mismatch'):
+                db.execute("""UPDATE ticket_email_ingest_sources SET triage_id=?
+                              WHERE source_key='support:100:1'""", (triage_id,))
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM ticket_email_ingest_sources').fetchone()[0], 2)
+
+    def test_concurrent_ingest_reservation_is_unique(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as directory:
+            path = str(Path(directory) / 'ingest.sqlite')
+            with closing(sqlite3.connect(path)) as db:
+                self.current_support_fixture(db)
+                apply_synthetic_migrations(db)
+            def reserve(_):
+                with closing(sqlite3.connect(path, timeout=10)) as db:
+                    cur = db.execute("""INSERT OR IGNORE INTO ticket_email_ingest_sources
+                        (mailbox,uidvalidity,uid,source_key,message_id,first_seen_at)
+                        VALUES('support','generation-1',42,'support:generation-1:42','<same@test>','now')""")
+                    db.commit()
+                    return cur.rowcount
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                results = list(pool.map(reserve, range(24)))
+            with closing(sqlite3.connect(path)) as db:
+                self.assertEqual(sum(results), 1)
+                self.assertEqual(db.execute('SELECT COUNT(*) FROM ticket_email_ingest_sources').fetchone()[0], 1)
+
+    def test_v10_preserves_legacy_rows_and_allows_reused_message_id(self):
+        with closing(sqlite3.connect(':memory:')) as db:
+            self.current_support_fixture(db)
+            apply_synthetic_migrations(db, through=9)
+            db.execute("""INSERT INTO ticket_email_messages(ticket_message_id,message_id,direction,delivery_status,created_at)
+                          VALUES(1,'<same@test>','inbound','received','2026-01-02')""")
+            db.execute("INSERT INTO ticket_email_processed VALUES('legacy-source','<same@test>','2026-01-02')")
+            db.execute("INSERT INTO ticket_messages(ticket_id,author_kind,body,created_at) VALUES('ticket-1','client','Second','2026-01-03')")
+            db.commit()
+            apply_synthetic_migrations(db, through=10)
+            db.execute("""INSERT INTO ticket_email_messages(ticket_message_id,message_id,direction,delivery_status,created_at)
+                          VALUES(2,'<same@test>','inbound','received','2026-01-03')""")
+            db.execute("INSERT INTO ticket_email_processed VALUES('new-source','<same@test>','2026-01-03')")
+            self.assertEqual(db.execute("SELECT id,ticket_message_id,message_id FROM ticket_email_messages ORDER BY id").fetchall(),
+                             [(1, 1, '<same@test>'), (2, 2, '<same@test>')])
+            self.assertEqual(db.execute("SELECT source_key,message_id FROM ticket_email_processed ORDER BY source_key").fetchall(),
+                             [('legacy-source', '<same@test>'), ('new-source', '<same@test>')])
+
+    def test_v10_rejects_inconsistent_existing_outbox_atomically(self):
+        with closing(sqlite3.connect(':memory:')) as db:
+            self.current_support_fixture(db)
+            apply_synthetic_migrations(db, through=9)
+            db.execute("INSERT INTO clients VALUES('other-client')")
+            db.execute("""INSERT INTO tickets(id,owner_client_id,subject,priority,status,created_at,updated_at)
+                          VALUES('ticket-2','other-client','Other','normal','open','2026-01-02','2026-01-02')""")
+            db.execute("INSERT INTO ticket_messages(ticket_id,author_kind,body,created_at) VALUES('ticket-2','superadmin','Body','2026-01-02')")
+            msg = db.execute("SELECT id FROM ticket_messages WHERE ticket_id='ticket-2'").fetchone()[0]
+            number = db.execute("SELECT number FROM ticket_public_numbers WHERE ticket_id='ticket-1'").fetchone()[0]
+            db.execute("""INSERT INTO ticket_email_outbox(ticket_message_id,ticket_id,request_key,public_number,created_at,updated_at)
+                          VALUES(?,'ticket-1','bad-existing',?,'now','now')""", (msg, number))
+            db.commit()
+            before = list(db.iterdump())
+            with self.assertRaises(sqlite3.IntegrityError):
+                apply_synthetic_migrations(db, through=10)
+            self.assertFalse(db.in_transaction)
+            self.assertEqual(list(db.iterdump()), before)
 
 
 if __name__ == '__main__':
