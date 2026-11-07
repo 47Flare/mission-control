@@ -1,0 +1,114 @@
+{
+  "mission": "47Flare G19.7 — Integração seletiva do núcleo SQL laboratorial",
+  "source_branch": "agent/sql-eler",
+  "source_commit": "d1a8bcf4b63ba65b007f7a401608aeb238a5febb",
+  "destination_branch": "integration/bo-g4",
+  "destination_head_before": "e311752c79515ace25532acc825515cd26d0491d",
+  "review": {
+    "reference": "G19.6-F",
+    "verdict": "GO condicionado",
+    "basis": "parecer declarado no contexto da missão pelo responsável; artefacto local não localizado"
+  },
+  "method": "cópia seletiva diretamente dos blobs Git aprovados, sem merge integral",
+  "files": [
+    {
+      "path": "sql_read_adapter.py",
+      "source_commit": "d1a8bcf4b63ba65b007f7a401608aeb238a5febb",
+      "git_blob_oid": "b2d1d5bd445816c9897ced0b66a60d2e9dccc854",
+      "sha256": "8033ee9b514cff62f30f6a83ca2839c1dc6e5596a16052225cbdd97b37f11fa1",
+      "classification": "synthetic SQL lab source/test",
+      "method": "direct byte-preserving copy from approved Git blob",
+      "status": "approved"
+    },
+    {
+      "path": "database_read_service.py",
+      "source_commit": "d1a8bcf4b63ba65b007f7a401608aeb238a5febb",
+      "git_blob_oid": "f113f75092ebe45753fa204a55e6d94929466806",
+      "sha256": "0f78d26e0e0368132163ae117197d7d9e4071667cd94f751a295cb762a13e12f",
+      "classification": "synthetic SQL lab source/test",
+      "method": "direct byte-preserving copy from approved Git blob",
+      "status": "approved"
+    },
+    {
+      "path": "lab_database_routes.py",
+      "source_commit": "d1a8bcf4b63ba65b007f7a401608aeb238a5febb",
+      "git_blob_oid": "940aebdab01c898a50ab180d505575628ed316dd",
+      "sha256": "39641f5283dc22eb43f861136f08b8b8b86fe082217c4fdfbdd59cf217c9712b",
+      "classification": "synthetic SQL lab source/test",
+      "method": "direct byte-preserving copy from approved Git blob",
+      "status": "approved"
+    },
+    {
+      "path": "tests/test_sql_read_adapter.py",
+      "source_commit": "d1a8bcf4b63ba65b007f7a401608aeb238a5febb",
+      "git_blob_oid": "ec7ceccbdad8403ad11dd2ef26fe36d05812392d",
+      "sha256": "9fd0107868b3bbc75e95de172ca66f5c5e594b8c5c4030d3539d003f2349b8f7",
+      "classification": "synthetic SQL lab source/test",
+      "method": "direct byte-preserving copy from approved Git blob",
+      "status": "approved"
+    },
+    {
+      "path": "tests/test_database_read_service_synthetic.py",
+      "source_commit": "d1a8bcf4b63ba65b007f7a401608aeb238a5febb",
+      "git_blob_oid": "ce21e2204a3e0349e3f8485451d2689f286c7348",
+      "sha256": "000d61392c9491b18b90f4fe6b6360dc32347c7c43bafddba9e870ec27746be5",
+      "classification": "synthetic SQL lab source/test",
+      "method": "direct byte-preserving copy from approved Git blob",
+      "status": "approved"
+    },
+    {
+      "path": "tests/test_lab_database_routes.py",
+      "source_commit": "d1a8bcf4b63ba65b007f7a401608aeb238a5febb",
+      "git_blob_oid": "5fe19d0835fc8b08e55656878a489496b3a76ee9",
+      "sha256": "a92fbc7a31ab3dbf10588bd93879584b01af2748027c349677a2eac568078dea",
+      "classification": "synthetic SQL lab source/test",
+      "method": "direct byte-preserving copy from approved Git blob",
+      "status": "approved"
+    }
+  ],
+  "security": {
+    "blueprint_registered_in_main_app": false,
+    "mariadb_activated": false,
+    "operational_provider_included": false,
+    "external_connections": false,
+    "sql_text_and_writes_supported": false,
+    "lab_activation": "explícita por fábrica injetada e FLAREBO_LAB=1; não configurar nem registar na aplicação principal"
+  },
+  "known_limitation": "O adapter aceita bytes, mas Flask jsonify não serializa diretamente valores bytes; a resposta pode tornar-se HTTP 500 genérico. As rotas não devem ser disponibilizadas até existir tratamento explícito e testado.",
+  "tests": {
+    "status": "passed",
+    "targeted": {
+      "command": "isolated Python 3.12.14 from central .venv; G9.3-equivalent network/process/SQLite guards; unittest for three SQL modules",
+      "run": 21,
+      "passed": 21,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "full_suite": {
+      "command": "dev/test.ps1 (G9.3)",
+      "run": 357,
+      "passed": 340,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 17,
+      "expected_failures": 0,
+      "skipped_notes": "Inclui testes Linux Filer e testes legados de escrita; testes Linux Filer permanecem pendentes."
+    },
+    "import_probe": {
+      "status": "passed",
+      "result": "Import sem registo de rotas, chamadas de rede, subprocessos ou carregamento de drivers MariaDB."
+    },
+    "operational_guards": {
+      "status": "passed_static_review",
+      "result": "Nenhum provider/driver MariaDB integrado; auth.py/databases.py não modificados; FILES_READ_ADAPTER não foi configurado; travas Stalwart mantêm os valores fechados na central."
+    },
+    "git_diff_check": "passed"
+  },
+  "publication": "não autorizado; sem push ou publicação",
+  "limitations": [
+    "Valores bytes podem falhar em Flask jsonify com HTTP 500 genérico; rota não deve ser disponibilizada até correção explícita e testes.",
+    "Testes Linux Filer ignorados nesta execução e continuam pendentes.",
+    "Não foram executadas consultas, migrations, integração operacional, MariaDB, CTs ou serviços externos."
+  ]
+}
