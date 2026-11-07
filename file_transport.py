@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -131,6 +132,8 @@ class ReadOnlyAgentProtocol:
     def __init__(self, key, hosting_id, reader, nonce_guard):
         if not isinstance(key, bytes) or len(key) < 32:
             raise TransportError('invalid transport key')
+        if not isinstance(hosting_id, str) or not re.fullmatch(r'[0-9a-f]{32}', hosting_id):
+            raise TransportError('invalid configured hosting identity')
         self.key, self.hosting_id, self.reader = key, hosting_id, reader
         self.nonce_guard = nonce_guard
 
@@ -161,8 +164,17 @@ class ReadOnlyAgentProtocol:
                     any(ord(char) < 32 for char in query)):
                 raise TransportError('invalid agent query')
         try:
+            # The hosting identity is pinned in local agent configuration.
+            # The actor is an assertion signed by the trusted dashboard; HMAC
+            # authenticates that service, not the end user independently.
+            audit_context = {
+                'hosting_id': self.hosting_id,
+                'correlation_id': hashlib.sha256(nonce.encode('utf-8')).hexdigest(),
+                'actor_source': 'hmac_authenticated_dashboard_assertion',
+            }
             result = self.reader.execute(payload['actor'], payload['operation'],
-                                         payload['path'], **payload['args'])
+                                         payload['path'], audit_context=audit_context,
+                                         **payload['args'])
             response = {'ok': True, 'result': result}
         except Exception:
             response = {'ok': False, 'result': None}

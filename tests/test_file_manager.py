@@ -128,9 +128,40 @@ class FileManagerTests(unittest.TestCase):
                          'context_client_id': f.CA, 'access_client_id': f.CB,
                          'client_version': 1, 'csrf': 'delegate-csrf'})
         self.assertEqual(delegated.get('/dashboard/client/files/' + f.ONE, headers=f.H).status_code, 200)
+        calls_before_revoke = len(self.calls)
         with f.app.app_context(), f.clients.connect() as db:
             db.execute("UPDATE client_delegations SET can_view=0 WHERE owner_client_id=? AND delegate_client_id=? AND module='files'", (f.CA, f.CB))
         self.assertEqual(delegated.get('/dashboard/client/files/' + f.ONE, headers=f.H).status_code, 403)
+        self.assertEqual(len(self.calls), calls_before_revoke)
+
+    def test_files_view_is_required_and_assignment_transfer_revokes_old_owner(self):
+        f.set_client_permission(f.CA, 'files', can_view=False)
+        denied = self.a.get('/dashboard/client/files/' + f.ONE, headers=f.H)
+        self.assertEqual(denied.status_code, 403)
+        self.assertEqual(self.calls, [])
+        f.set_client_permission(f.CA, 'files', can_view=True)
+        self.assertEqual(self.a.get('/dashboard/client/files/' + f.ONE, headers=f.H).status_code, 200)
+        with f.app.app_context(), f.clients.connect() as db:
+            db.execute('UPDATE hosting_assignments SET client_id=? WHERE hosting_id=?', (f.CB, f.ONE))
+        transferred = self.a.get('/dashboard/client/files/' + f.ONE, headers=f.H)
+        self.assertIn(transferred.status_code, (403, 404))
+
+    def test_session_revocation_during_agent_call_prevents_response(self):
+        def revoke_session(ident, actor, operation, path, **args):
+            with f.app.app_context(), f.clients.connect() as db:
+                db.execute('UPDATE clients SET session_version=session_version+1 WHERE id=?', (f.CA,))
+            return self.reader.execute(actor, operation, path, **args)
+        f.app.config['FILES_READ_ADAPTER'] = revoke_session
+        response = self.a.get('/dashboard/client/files/' + f.ONE + '/content?path=public.txt', headers=f.H)
+        self.assertEqual(response.status_code, 403)
+        self.assertNotIn(b'approved text', response.data)
+
+    def test_agent_transport_failure_is_closed(self):
+        def unavailable(*args, **kwargs):
+            raise TransportError('synthetic failure')
+        f.app.config['FILES_READ_ADAPTER'] = unavailable
+        response = self.a.get('/dashboard/client/files/' + f.ONE, headers=f.H)
+        self.assertEqual(response.status_code, 503)
 
     def test_path_validation_search_preview_and_download(self):
         self.assertEqual(self.a.get('/dashboard/client/files/' + f.ONE + '?q=public', headers=f.H).status_code, 200)
@@ -174,7 +205,8 @@ class DynamicReaderTests(unittest.TestCase):
         self.Engine = Engine
         self.root = os.path.join(self.temp.name, 'root')
         os.mkdir(self.root, 0o700)
-        self.engine = Engine(self.root, os.path.join(self.temp.name, 'audit'))
+        self.engine = Engine(self.root, os.path.join(self.temp.name, 'audit'),
+                             hosting_id=f.ONE, account_id=f.CA)
 
     def tearDown(self):
         self.engine.close()
@@ -259,6 +291,90 @@ class DynamicReaderTests(unittest.TestCase):
         with patch('os.read', side_effect=controlled_read):
             with self.assertRaises(Denied): reader.read('race.txt')
         self.assertTrue(changed[0])
+
+    def test_audit_uses_trusted_host_context_and_hashed_correlation(self):
+        from file_agent_runtime import build_file_agent
+        path = 'public-synthetic.txt'
+        content = b'synthetic content must not be logged'
+        self.put(path, content)
+        manifest = {path: hashlib.sha256(content).hexdigest()}
+        audit_path = os.path.join(self.temp.name, 'runtime-audit.jsonl')
+        runtime = build_file_agent(f.ONE, self.root, audit_path, KEY, manifest,
+                                   os.path.join(self.temp.name, 'audit-nonces.sqlite'),
+                                   account_id=f.CA)
+        try:
+            nonce = 'audit-correlation-synthetic'
+            request = sign_message(KEY, 'request', nonce, {
+                'hosting_id': f.ONE, 'actor': 'user:synthetic-id',
+                'operation': 'read', 'path': path, 'args': {}})
+            reply = runtime.application
+            env = {'PATH_INFO':'/v1/files','REQUEST_METHOD':'POST','CONTENT_TYPE':'application/json',
+                   'CONTENT_LENGTH':str(len(jsonlib.dumps(request).encode())),
+                   'wsgi.input':io.BytesIO(jsonlib.dumps(request).encode())}
+            status = {}
+            body = b''.join(reply(env, lambda value, headers: status.update(value=value)))
+            self.assertEqual(status['value'], '200 OK')
+            result = verify_message(KEY, jsonlib.loads(body), 'response', expected_nonce=nonce)
+            self.assertTrue(result['ok'])
+            with open(audit_path, encoding='utf-8') as stream:
+                records = [jsonlib.loads(line) for line in stream]
+            self.assertEqual([record['result'] for record in records], ['started', 'ok'])
+            for record in records:
+                self.assertEqual(record['hosting_id'], f.ONE)
+                self.assertEqual(record['account_id'], f.CA)
+                self.assertEqual(record['actor'], 'user:synthetic-id')
+                self.assertEqual(record['actor_source'], 'hmac_authenticated_dashboard_assertion')
+                self.assertEqual(record['operation'], 'read')
+                self.assertEqual(record['correlation_id'], hashlib.sha256(nonce.encode()).hexdigest())
+                self.assertEqual(record['path_sha256'], hashlib.sha256(path.encode()).hexdigest())
+                self.assertNotIn(path, record.values())
+                self.assertNotIn(content.decode(), jsonlib.dumps(record))
+                self.assertNotIn(self.root, jsonlib.dumps(record))
+                self.assertIsInstance(record['timestamp'], str)
+        finally:
+            runtime.close()
+
+    def test_audit_records_denied_symlink_without_disclosing_target(self):
+        from file_agent_runtime import build_file_agent
+        external = os.path.join(self.temp.name, 'outside-secret.txt')
+        with open(external, 'wb') as stream: stream.write(b'outside synthetic secret')
+        link = os.path.join(self.root, 'linked.txt')
+        os.symlink(external, link)
+        audit_path = os.path.join(self.temp.name, 'denied-audit.jsonl')
+        runtime = build_file_agent(f.ONE, self.root, audit_path, KEY,
+                                   {'linked.txt': hashlib.sha256(b'not-the-target').hexdigest()},
+                                   os.path.join(self.temp.name, 'denied-nonces.sqlite'),
+                                   account_id=f.CA)
+        try:
+            nonce = 'audit-denied-synthetic'
+            request = sign_message(KEY, 'request', nonce, {
+                'hosting_id': f.ONE, 'actor': 'user:synthetic-id',
+                'operation': 'read', 'path': 'linked.txt', 'args': {}})
+            raw = jsonlib.dumps(request).encode()
+            env = {'PATH_INFO':'/v1/files','REQUEST_METHOD':'POST','CONTENT_TYPE':'application/json',
+                   'CONTENT_LENGTH':str(len(raw)), 'wsgi.input':io.BytesIO(raw)}
+            status = {}
+            body = b''.join(runtime.application(env, lambda value, headers: status.update(value=value)))
+            result = verify_message(KEY, jsonlib.loads(body), 'response', expected_nonce=nonce)
+            self.assertEqual(status['value'], '200 OK')
+            self.assertFalse(result['ok'])
+            with open(audit_path, encoding='utf-8') as stream:
+                records = [jsonlib.loads(line) for line in stream]
+            self.assertEqual([record['result'] for record in records], ['started', 'error'])
+            serialized = jsonlib.dumps(records)
+            self.assertNotIn(external, serialized)
+            self.assertNotIn('outside synthetic secret', serialized)
+        finally:
+            runtime.close()
+
+    def test_direct_engine_call_records_service_identity_not_supplied_actor(self):
+        self.put('local.txt', b'synthetic local operation')
+        self.engine.execute('forged-client-id', 'list')
+        with open(os.path.join(self.temp.name, 'audit'), encoding='utf-8') as stream:
+            records = [jsonlib.loads(line) for line in stream]
+        self.assertEqual([record['actor'] for record in records],
+                         [f"service:{os.geteuid()}", f"service:{os.geteuid()}"])
+        self.assertTrue(all(record['actor_source'] == 'agent_service_identity' for record in records))
 
     def test_dynamic_mode_requires_explicit_runtime_opt_in_and_uses_hmac_protocol(self):
         from file_agent_runtime import build_file_agent

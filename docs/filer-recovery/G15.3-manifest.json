@@ -1,0 +1,106 @@
+{
+  "mission": "G15.3 — Integração controlada das melhorias laboratoriais do Filer",
+  "destination": {
+    "branch": "integration/bo-g4",
+    "head_before": "f83e1faf76d4d92ff18ca047d7abaf5a14fd8668"
+  },
+  "source": {
+    "branch": "agent/filer",
+    "commit": "63bce609ed3cebf4abe2258b1defe2ec9f9b33b1"
+  },
+  "audited_parent": "b1239738e27c53f130719b0fad4a73d0a11135cc",
+  "approval": {
+    "reference": "G15.2",
+    "decision": "GO condicionado",
+    "scope": "exclusivamente melhorias laboratoriais de auditoria"
+  },
+  "integration_method": "Aplicado seletivamente o diff do commit aprovado face ao seu pai, sem merge da branch. O diff foi verificado com git apply --check; nenhum dos seis caminhos tinha alteração central posterior à base b1239738.",
+  "files": [
+    {
+      "path": "agent.py",
+      "classification": "laboratory-engine",
+      "source_commit": "63bce609ed3cebf4abe2258b1defe2ec9f9b33b1",
+      "git_blob": "4eebcef848865b396650144e1d4d2d1b4fb4bcc6",
+      "sha256": "18f89bcf459b896f1b65586de1cf1cfc3be4bdc7cace6f5afcf3123d2b18cc70",
+      "method": "selective-patch; exact approved bytes"
+    },
+    {
+      "path": "docs/file-manager-phase1.md",
+      "classification": "documentation",
+      "source_commit": "63bce609ed3cebf4abe2258b1defe2ec9f9b33b1",
+      "git_blob": "3f008f3cc024e65778fefa2dcc2f1275b0b056ea",
+      "sha256": "aea08c5c948da46565353eba9b720125ab0f85b7a8c55ce0a57ae242eb4b3b77",
+      "method": "selective-patch; exact approved bytes"
+    },
+    {
+      "path": "file_agent_runtime.py",
+      "classification": "laboratory-runtime",
+      "source_commit": "63bce609ed3cebf4abe2258b1defe2ec9f9b33b1",
+      "git_blob": "ebb37f9fb93eced6f1126293e45b2d78d7fd1448",
+      "sha256": "0172dd34d356325b7d4a049e2b23f6704a976fc91a2604fb48ce13813100b523",
+      "method": "selective-patch; exact approved bytes"
+    },
+    {
+      "path": "file_transport.py",
+      "classification": "laboratory-runtime",
+      "source_commit": "63bce609ed3cebf4abe2258b1defe2ec9f9b33b1",
+      "git_blob": "7201e642cbca0bf25ebefcef48f24d8eb8f0d17e",
+      "sha256": "47508a073a9724e427ebcfd9760abcaf366fb1f3de1783ad85fefc2f30bc2e87",
+      "method": "selective-patch; exact approved bytes"
+    },
+    {
+      "path": "reviewed_read.py",
+      "classification": "laboratory-runtime",
+      "source_commit": "63bce609ed3cebf4abe2258b1defe2ec9f9b33b1",
+      "git_blob": "6fd62e1b60a32442c17d9c7e6372f6308e19fcc2",
+      "sha256": "15a724c639db01896f9baa2a1de50f96e3f18e514e2c9b09955b10d490c5c369",
+      "method": "selective-patch; exact approved bytes"
+    },
+    {
+      "path": "tests/test_file_manager.py",
+      "classification": "test",
+      "source_commit": "63bce609ed3cebf4abe2258b1defe2ec9f9b33b1",
+      "git_blob": "3065a6edfed26fcd4512d1c1440e44c5c95b607b",
+      "sha256": "cdafd40a86b0c2a14c66d7fb60ebfd7d57e5a796cf7db16943b1069128cdf740",
+      "method": "selective-patch; exact approved bytes"
+    }
+  ],
+  "audit_fields": {
+    "hosting_id": "configuração local confiável do runtime",
+    "account_id": "configuração local confiável, não prova titularidade atual e pode estar desatualizada",
+    "actor": "afirmação do Dashboard autenticada por HMAC; autentica o serviço emissor, não a identidade humana por si só",
+    "process_identity": "UID/GID efetivos do processo",
+    "operation_and_result": "registados por evento",
+    "timestamp": "UTC ISO-8601",
+    "relative_path": "apenas SHA-256, sem caminho absoluto ou conteúdo",
+    "correlation_id": "SHA-256 do nonce aceite; o nonce não é registado"
+  },
+  "account_id_limitation": "A conta local pode ficar desatualizada após mudança de titularidade. Não deve ser tratada como prova de propriedade atual. Uma fase futura tem de obter a associação/conta atual através do Core autorizado antes de atribuir esse contexto à auditoria.",
+  "operational_state": {
+    "FILES_READ_ADAPTER": "não definido por omissão na configuração central; endpoint indisponível sem adapter",
+    "DynamicReader": "dynamic_enabled=False por omissão; não ativado nesta missão",
+    "transport": "ReadOnlyAgentProtocol aceita list/read; file_manager rejeita operações diferentes",
+    "write_api": "indisponível; operações fora de list/read são recusadas",
+    "agent_installed_or_started_by_this_mission": false,
+    "ct_or_real_files_accessed": false
+  },
+  "limitations": {
+    "linux_tests": "não executados pelo runner Windows; testes Linux, symlink e runtime operacional permanecem pendentes de ambiente Linux sintético isolado",
+    "real_access": "nenhuma leitura de ficheiros reais ou contacto com CTs foi realizado"
+  },
+  "validation": {
+    "status": "passed",
+    "date": "2026-11-07",
+    "command": ".\\dev\\test.ps1",
+    "result": {
+      "executed": 334,
+      "passed": 317,
+      "failed_or_errored": 0,
+      "skipped": 17,
+      "expected_failures": 0
+    },
+    "isolation": "runner G9.3; dados sintéticos; bloqueios locais de rede, subprocessos e SQLite operacional",
+    "linux_tests": "não executados no Windows; testes DynamicReader, symlink e runtime Linux continuam pendentes",
+    "git_diff_check": "passed"
+  }
+}
