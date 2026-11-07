@@ -1,6 +1,7 @@
 """Migration checks against synthetic SQLite data; no network or real accounts."""
 import ast
 import sqlite3
+import threading
 import unittest
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -470,6 +471,67 @@ class GatewaySchemaTests(unittest.TestCase):
                 versions = db.execute('SELECT version FROM _ticker_lab_migration_ledger ORDER BY version').fetchall()
                 self.assertEqual(versions, [(version,) for version in range(1, 11)])
                 self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(), [])
+
+    def test_ledger_validation_uses_one_snapshot_during_concurrent_commit(self):
+        with create_synthetic_database(storage='temporary') as lab:
+            with lab.connect() as db:
+                self.assertEqual(db.execute('PRAGMA journal_mode=WAL').fetchone()[0].lower(), 'wal')
+                self.current_support_fixture(db)
+            apply_synthetic_migrations(lab, through=6)
+
+            snapshot_started = threading.Event()
+            migrations_committed = threading.Event()
+            observed = {}
+            original_check = lab_migrations._foreign_key_check
+
+            def pause_after_snapshot_read(connection):
+                original_check(connection)
+                if not threading.current_thread().name.startswith('ledger-snapshot-reader'):
+                    return
+                observed['transaction_open'] = connection.in_transaction
+                snapshot_started.set()
+                if not migrations_committed.wait(10):
+                    raise TimeoutError('concurrent synthetic migration did not finish')
+                observed['ledger'] = [row[0] for row in connection.execute(
+                    'SELECT version FROM _ticker_lab_migration_ledger ORDER BY version')]
+                observed['support'] = [row[0] for row in connection.execute(
+                    'SELECT version FROM support_schema_versions ORDER BY version')]
+
+            def validate_in_thread():
+                with lab.connect() as db:
+                    lab_migrations._validate_ledger(db)
+                    return db.in_transaction
+
+            with patch.object(lab_migrations, '_foreign_key_check', side_effect=pause_after_snapshot_read):
+                with ThreadPoolExecutor(max_workers=1, thread_name_prefix='ledger-snapshot-reader') as pool:
+                    validation = pool.submit(validate_in_thread)
+                    self.assertTrue(snapshot_started.wait(10), 'validation did not establish its read snapshot')
+                    apply_synthetic_migrations(lab, through=9)
+                    migrations_committed.set()
+                    self.assertFalse(validation.result(timeout=10), 'validation left its owned transaction open')
+
+            self.assertTrue(observed['transaction_open'])
+            self.assertEqual(observed['ledger'], list(range(1, 7)))
+            self.assertEqual(observed['support'], list(range(1, 7)))
+            with lab.connect() as db:
+                self.assertEqual([row[0] for row in db.execute(
+                    'SELECT version FROM _ticker_lab_migration_ledger ORDER BY version')], list(range(1, 10)))
+                self.assertEqual([row[0] for row in db.execute(
+                    'SELECT version FROM support_schema_versions ORDER BY version')], list(range(1, 10)))
+                self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(), [])
+
+    def test_ledger_validation_ends_owned_transaction_on_success_and_real_divergence(self):
+        with create_synthetic_database() as lab:
+            with lab.connect() as db:
+                self.current_support_fixture(db)
+            apply_synthetic_migrations(lab)
+            with lab.connect() as db:
+                lab_migrations._validate_ledger(db)
+                self.assertFalse(db.in_transaction)
+                db.execute('DELETE FROM support_schema_versions WHERE version=9')
+                with self.assertRaisesRegex(RuntimeError, 'Support Center version ledger diverges'):
+                    lab_migrations._validate_ledger(db)
+                self.assertFalse(db.in_transaction)
 
 
 if __name__ == '__main__':
