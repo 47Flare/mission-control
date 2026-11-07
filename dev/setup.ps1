@@ -1,4 +1,4 @@
-param([string]$Python = 'python')
+param([string]$Python = 'python', [string]$Wheelhouse)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $top = git -C $root rev-parse --show-toplevel
@@ -12,6 +12,27 @@ foreach ($file in 'auth.py', 'requirements-dev.txt', 'dev/test.ps1') {
 }
 git -C $root check-ignore --quiet -- .venv/Scripts/python.exe
 if ($LASTEXITCODE -ne 0) { throw '.venv tem de estar excluída do Git.' }
+
+if ($PSBoundParameters.ContainsKey('Wheelhouse')) {
+    if (-not $Wheelhouse) { throw 'Indique o caminho da wheelhouse offline.' }
+    if (-not [IO.Path]::IsPathRooted($Wheelhouse)) {
+        $Wheelhouse = Join-Path (Get-Location).Path $Wheelhouse
+    }
+    $Wheelhouse = [IO.Path]::GetFullPath($Wheelhouse)
+    $drive = [IO.Path]::GetPathRoot($Wheelhouse)
+    if ($drive.StartsWith('\\') -or [IO.DriveInfo]::new($drive).DriveType -eq 'Network') {
+        throw 'A wheelhouse offline deve estar num volume local.'
+    }
+    $Wheelhouse = (Resolve-Path -LiteralPath $Wheelhouse).Path
+    $worktrees = @(git -C $root worktree list --porcelain)
+    if ($LASTEXITCODE -ne 0) { throw 'Não foi possível verificar os caminhos das worktrees.' }
+    foreach ($entry in $worktrees | Where-Object { $_ -like 'worktree *' }) {
+        $location = [IO.Path]::GetFullPath($entry.Substring(9)).TrimEnd('\')
+        if ($Wheelhouse -eq $location -or $Wheelhouse.StartsWith($location + '\', [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'A wheelhouse deve ficar fora das worktrees.'
+        }
+    }
+}
 
 $venv = Join-Path $root '.venv'
 $local = Join-Path $venv 'Scripts/python.exe'
@@ -45,11 +66,16 @@ try {
         throw 'A .venv deve excluir os pacotes globais.'
     }
     $requirements = Join-Path $root 'requirements-dev.txt'
-    & $local -I -m pip --isolated --disable-pip-version-check install --no-input --no-cache-dir --only-binary=:all: --index-url https://pypi.org/simple -r $requirements
-    if ($LASTEXITCODE -ne 0) { throw 'Falha na instalação a partir do PyPI público.' }
-    & $local -I -m pip --isolated check
+    if ($Wheelhouse) {
+        & $local -I -B (Join-Path $PSScriptRoot 'install_offline.py') $Wheelhouse
+        if ($LASTEXITCODE -ne 0) { throw 'Instalação offline recusada. Verifique os wheels e o lock.' }
+    } else {
+        & $local -I -m pip --isolated --disable-pip-version-check --keyring-provider disabled install --no-input --no-cache-dir --only-binary=:all: --index-url https://pypi.org/simple -r $requirements
+        if ($LASTEXITCODE -ne 0) { throw 'Falha na instalação a partir do PyPI público.' }
+    }
+    & $local -I -m pip --isolated --disable-pip-version-check check
     if ($LASTEXITCODE -ne 0) { throw 'Dependências incompatíveis na .venv.' }
-    & $local -I -m pip --isolated list --format=freeze
+    & $local -I -m pip --isolated --disable-pip-version-check list --format=freeze
     if ($LASTEXITCODE -ne 0) { throw 'Falha ao verificar versões instaladas.' }
 } finally {
     foreach ($name in $previous.Keys) {

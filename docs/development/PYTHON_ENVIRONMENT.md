@@ -19,7 +19,27 @@ Se `python` resolver para o alias da Microsoft Store ou para outra versão, forn
 
 A preparação instala wheels a partir do PyPI público, verifica compatibilidade com `pip check` e apresenta as versões instaladas. O acesso ao índice público é exclusivo da preparação. O comando de testes não instala pacotes. O laboratório separado do Filer usa processos, sockets locais e ferramentas Linux. O runner Windows exclui esse laboratório. Não é necessário instalar clientes MariaDB ou Stalwart para a suite sintética.
 
-Se o PyPI estiver indisponível, mantém o erro de preparação no handoff. Com wheels aprovadas já disponíveis localmente, podes criar a venv com `python -m venv .venv` e instalar através de `.venv/Scripts/python.exe -I -m pip --isolated install --no-index --find-links <pasta-das-wheels> -r requirements-dev.txt`. Confirma com `pip check` e `pip list --format=freeze` através desse mesmo Python. Sem as wheels necessárias, a execução fica bloqueada.
+## Instalação offline no Windows x64
+
+Usa CPython 3.12 x64 e uma pasta local de wheels fora de todas as worktrees. O [lock SHA-256](../../requirements-win-amd64-cp312.lock) fixa os artefactos correspondentes a `requirements-dev.txt`. Os wheels são distribuídos separadamente do Git.
+
+Numa máquina com acesso ao PyPI público e com Python 3.12 x64, cria a pasta externa e descarrega apenas os artefactos fixados no lock. O exemplo usa o Python da venv da máquina que prepara os wheels. Usa uma pasta temporária gravável nessa máquina.
+
+```powershell
+$wheelhouse = '<pasta-local-fora-das-worktrees>'
+New-Item -ItemType Directory -Force -Path $wheelhouse | Out-Null
+$env:PIP_CONFIG_FILE = 'NUL'
+.\.venv\Scripts\python.exe -I -m pip --isolated --disable-pip-version-check --keyring-provider disabled download --no-input --no-cache-dir --only-binary=:all: --index-url https://pypi.org/simple --require-hashes --dest $wheelhouse -r requirements-win-amd64-cp312.lock
+```
+
+Em cada worktree de destino:
+
+```powershell
+.\dev\setup.ps1 -Wheelhouse $wheelhouse
+.\dev\test.ps1
+```
+
+Se necessário, acrescenta `-Python` com o caminho para um CPython 3.12 x64 já instalado. O modo offline desativa o índice e a configuração do pip, bloqueia operações de rede no instalador Python e exige um wheel local com hash válido para cada versão. Revalida os artefactos mesmo numa venv já preenchida. Em caso de ficheiro em falta, hash diferente ou plataforma incompatível, corrige a wheelhouse antes de repetir. O modo offline não faz fallback para o PyPI. Para atualizar versões, coordena o novo conjunto de wheels e a revisão do lock com o integrador.
 
 ## Isolamento e resultados
 
@@ -28,6 +48,12 @@ O runner exige a venv local, cria uma pasta temporária nova sob essa venv, desc
 Os controlos protegem o processo Python usado pela suite. Executa apenas código de teste revisto. Extensões nativas, acessos gerais ao sistema de ficheiros e processos fora do runner ficam fora dessas garantias. Usa um checkout sem dados ou credenciais reais. O runner é distinto da pré-visualização local `dev/run_local.py` e do laboratório Linux sob `tests/linux_integration/`.
 
 O comando mostra a branch e o HEAD, e separa aprovados, falhas, ignorados e falhas esperadas. Falhas e erros produzem um código de saída diferente de zero. Uma worktree com alterações locais testa também essas alterações. Regista no [handoff](../agents/HANDOFF_TEMPLATE.md) o SHA, o estado Git, a versão Python, os comandos, as contagens e qualquer suite excluída ou bloqueada.
+
+### Contrato de temporários SQLite
+
+Usa `tempfile.TemporaryDirectory()` ou `tempfile.gettempdir()` no laboratório. O runner aponta ambos para a raiz temporária exclusiva da execução. Para bases em ficheiro, passa caminhos absolutos dentro dessa raiz. Os caminhos relativos, as URIs para ficheiros e `ATTACH` continuam bloqueados.
+
+Para a memória partilhada do Ticker, o runner aceita apenas `file:ticker_lab_<32 dígitos hexadecimais minúsculos>?mode=memory&cache=shared` com `uri=True`. Os restantes formatos URI permanecem fora do contrato. A inspeção do Ticker encontrou também fixtures que passam explicitamente a pasta `tests/` como `dir` a `TemporaryDirectory`. Esses casos precisam de adotar a raiz temporária do runner numa revisão do agente Ticker. A G9.3 validou os padrões com sondas sintéticas. A suite Ticker completa fica por validar.
 
 ## Diagnóstico e atualização
 
