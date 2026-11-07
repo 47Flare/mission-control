@@ -1,0 +1,86 @@
+{
+  "mission": "47Flare G19.8-B — Integração seletiva SQL",
+  "source_branch": "agent/sql-eler",
+  "source_commit": "dd45ab334792687743e6be5524c83bfc3c7b60cd",
+  "destination_branch": "integration/bo-g4",
+  "destination_head_before": "4d25925871b4c589c8bd79d47813e319196e1f0c",
+  "review": {
+    "reference": "G19.8-A / Seth",
+    "verdict": "GO independente",
+    "basis": "parecer declarado na mensagem da missão; relatório local não localizado"
+  },
+  "method": "integração seletiva dos blobs do commit aprovado; sem merge integral",
+  "files": [
+    {
+      "path": "sql_read_adapter.py",
+      "source_commit": "dd45ab334792687743e6be5524c83bfc3c7b60cd",
+      "git_blob_oid": "45bc47ce3879a19e5bfe51b320c614978e1345f7",
+      "sha256": "6814d89a37de82fe13f0c64bdb8e044faa4a8f96b71cf36c3d7a1efa5e8b8c0e",
+      "method": "direct byte-preserving copy from approved Git blob"
+    },
+    {
+      "path": "tests/test_sql_read_adapter.py",
+      "source_commit": "dd45ab334792687743e6be5524c83bfc3c7b60cd",
+      "git_blob_oid": "05fc04e44cf971fce3d94ee5d6e3b15cbe0a48ec",
+      "sha256": "49952a3e837620e943f345bd2a41178bc71aaf54ef4286083fa930f92e845f08",
+      "method": "direct byte-preserving copy from approved Git blob"
+    }
+  ],
+  "tests": {
+    "status": "passed",
+    "targeted": {
+      "command": "isolated Python 3.12.14 in central .venv with G9.3-equivalent network/process/SQLite guards; SQL adapter, synthetic service and lab route modules",
+      "run": 23,
+      "passed": 23,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "full_suite": {
+      "command": "dev/test.ps1 (G9.3)",
+      "run": 359,
+      "passed": 342,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 17,
+      "expected_failures": 0,
+      "skipped_groups": [
+        {
+          "count": 10,
+          "suite": "Filer DynamicReaderTests",
+          "reason": "Linux Engine required; remains pending"
+        },
+        {
+          "count": 7,
+          "suite": "legacy EmailManagerTests",
+          "reason": "operações antigas desativadas até existir reconciliação; preservados para revisão"
+        }
+      ]
+    },
+    "import_probe": {
+      "status": "passed",
+      "result": "Import dos módulos sem registo automático de blueprint/rotas, rede, processos externos ou carregamento de driver MariaDB."
+    },
+    "operational_guards": {
+      "status": "passed_static_review",
+      "result": "Não foram alterados auth.py, databases.py, Settings/Maily ou Filer. SQL blueprint não registado; MariaDB não ativado; FILES_READ_ADAPTER não configurado; DynamicReader permanece apenas sob opt-in explícito; travas Maily fechadas."
+    },
+    "git_diff_check": "passed"
+  },
+  "limitations": [
+    "Bytes, bytearray e memoryview são agora recusados no FakeReadOnlySqlAdapter através de UnsupportedCellValue; não há suporte binário nesta interface JSON sintética.",
+    "As rotas SQL permanecem desconectadas e não devem ser registadas na aplicação principal nesta missão.",
+    "Os 10 testes Linux Filer continuam pendentes; os 7 testes Email antigos continuam ignorados enquanto as operações estiverem desativadas.",
+    "Nenhum driver/serviço MariaDB, CT, migration, push ou publicação foi utilizado.",
+    "O relatório Seth G19.8-A não foi localizado como ficheiro local; GO é registado como declarado no pedido."
+  ],
+  "blocked_features": {
+    "maily_writes": true,
+    "mail_connection_test": true,
+    "filer_adapter": true,
+    "filer_dynamic_reader": true,
+    "mariadb_provider": true,
+    "sql_blueprint_registration": true
+  },
+  "publication": "não autorizado"
+}

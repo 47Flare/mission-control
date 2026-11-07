@@ -38,6 +38,10 @@ class UnsupportedOperation(SqlReadError):
     pass
 
 
+class UnsupportedCellValue(SqlReadError, TypeError):
+    """Fixture cell types outside the JSON-safe value contract."""
+
+
 @dataclass(frozen=True)
 class Column:
     name: str
@@ -66,22 +70,24 @@ def _size(value):
 
 def _freeze(value):
     """Copy supported SQL cell values into immutable internal structures."""
-    if value is None or type(value) in (bool, int, str, bytes):
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        raise UnsupportedCellValue("binary cell values are unsupported")
+    if value is None or type(value) in (bool, int, str):
         return value
     if type(value) is float:
         if not math.isfinite(value):
-            raise TypeError("non-finite numeric cells are unsupported")
+            raise UnsupportedCellValue("non-finite numeric cells are unsupported")
         return value
     if isinstance(value, Mapping):
         frozen = {}
         for key, item in value.items():
             if not isinstance(key, str):
-                raise TypeError("mapping cell keys must be strings")
+                raise UnsupportedCellValue("mapping cell keys must be strings")
             frozen[key] = _freeze(item)
         return MappingProxyType(frozen)
     if type(value) in (list, tuple):
         return tuple(_freeze(item) for item in value)
-    raise TypeError("unsupported cell value type")
+    raise UnsupportedCellValue("unsupported cell value type")
 
 
 def _thaw(value):

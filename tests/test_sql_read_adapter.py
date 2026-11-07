@@ -2,7 +2,7 @@ import unittest
 
 from sql_read_adapter import (
     Column, FakeReadOnlySqlAdapter, InvalidIdentifier, ResultLimitExceeded,
-    UnsupportedOperation,
+    UnsupportedCellValue, UnsupportedOperation,
 )
 
 
@@ -61,11 +61,30 @@ class FakeReadOnlySqlAdapterTests(unittest.TestCase):
         self.assertEqual(adapter.read_page("records")[0]["payload"]["nested"][1]["value"], "before")
 
     def test_unsupported_nested_values_are_rejected(self):
-        with self.assertRaises(TypeError):
+        with self.assertRaises(UnsupportedCellValue):
             FakeReadOnlySqlAdapter({"records": {
                 "columns": [Column("payload", "BLOB")],
                 "rows": [{"payload": object()}],
             }})
+
+    def test_binary_fixture_values_are_rejected(self):
+        for value in (b"binary", bytearray(b"binary"), memoryview(b"binary"),
+                      {"nested": [memoryview(b"nested")]}):
+            with self.subTest(value_type=type(value).__name__), self.assertRaises(UnsupportedCellValue):
+                FakeReadOnlySqlAdapter({"records": {
+                    "columns": [Column("payload", "JSON")],
+                    "rows": [{"payload": value}],
+                }})
+
+    def test_json_values_and_limits_remain_supported(self):
+        values = {"array": [None, True, 12, 1.5, "safe", {"k": "v"}]}
+        adapter = FakeReadOnlySqlAdapter({"records": {
+            "columns": [Column("payload", "JSON")], "rows": [{"payload": values}],
+        }}, max_rows=1, max_columns=1, max_cell_bytes=256, max_result_bytes=256)
+        result = adapter.read_page("records", limit=1)[0]["payload"]
+        self.assertEqual(result, values)
+        with self.assertRaises(ResultLimitExceeded):
+            adapter.read_page("records", limit=2)
 
 
 if __name__ == "__main__":
