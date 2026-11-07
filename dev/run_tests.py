@@ -1,5 +1,6 @@
 """Run the BO unittest suite with synthetic fixtures and process-local guards."""
 import os
+import re
 from pathlib import Path
 import sys
 import sqlite3
@@ -8,6 +9,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+MEMORY_URI = re.compile(r"file:ticker_lab_[0-9a-f]{32}\?mode=memory&cache=shared")
 
 
 def run():
@@ -44,7 +46,7 @@ def run():
                 raise OSError("Processos externos bloqueados no laboratório")
             if event == "sqlite3.connect":
                 target = os.fsdecode(args[0])
-                if target != ":memory:" and (
+                if target != ":memory:" and not MEMORY_URI.fullmatch(target) and (
                     not Path(target).is_absolute()
                     or not Path(target).resolve().is_relative_to(sandbox)
                 ):
@@ -59,8 +61,12 @@ def run():
 
         connect = sqlite3.connect
 
-        def synthetic_connect(*args, **kwargs):
-            connection = connect(*args, **kwargs)
+        def synthetic_connect(database, *args, **kwargs):
+            if MEMORY_URI.fullmatch(os.fsdecode(database)):
+                uri = args[6] if len(args) > 6 else kwargs.get("uri", False)
+                if uri is not True:
+                    raise OSError("A base partilhada em memória exige uri=True")
+            connection = connect(database, *args, **kwargs)
             connection.set_authorizer(sqlite_authorizer)
             return connection
 
