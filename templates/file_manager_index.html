@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="pt-PT">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gestor de Ficheiros — Laboratório</title>
+  <style>
+    :root{color-scheme:light dark;font:16px/1.5 system-ui,sans-serif;--line:#8886;--panel:#8881}
+    body{max-width:960px;margin:2rem auto;padding:0 1rem}
+    .banner{border:1px solid #49865a;border-radius:10px;padding:12px 16px;margin:1rem 0;background:#39854a18}
+    .panel{border:1px solid var(--line);border-radius:12px;padding:16px;margin:1rem 0}
+    .search{display:flex;gap:8px;flex-wrap:wrap}.search input{min-width:14rem;flex:1}
+    .crumbs{display:flex;gap:8px;flex-wrap:wrap;margin:1rem 0}
+    .entry{display:grid;grid-template-columns:minmax(12rem,1fr) auto auto;gap:12px;padding:10px 4px;border-top:1px solid var(--line)}
+    .muted{opacity:.75}.empty{padding:1rem 0}
+    @media(max-width:600px){.entry{grid-template-columns:1fr}.search{display:grid}}
+  </style>
+</head>
+<body>
+  <header>
+    <p class="muted">Filer · File Manager laboratory</p>
+    <h1>Gestor de Ficheiros <span class="muted">/ File Manager</span></h1>
+  </header>
+  <aside class="banner" role="status">
+    <strong>Laboratório sintético.</strong>
+    Não acede a ficheiros reais, não liga a agentes e não executa operações de escrita.
+    <span lang="en">Synthetic fixtures only; no real files, agent transport or writes.</span>
+  </aside>
+
+  {% if site %}
+    <section class="panel" aria-labelledby="site-title">
+      <h2 id="site-title">{{ site.domain }}</h2>
+      <p class="muted">ID sintético: {{ site.id }}</p>
+      <nav class="crumbs" aria-label="Localização / Location">
+        <a href="{{ base }}">Raiz / Root</a>
+        {% for label, target in crumbs %}
+          <span aria-hidden="true">/</span>
+          <a href="{{ base }}?path={{ target|urlencode }}">{{ label }}</a>
+        {% endfor %}
+      </nav>
+      <form class="search" method="get" action="{{ base }}">
+        <input type="hidden" name="path" value="{{ path }}">
+        <label for="file-query">Pesquisar nomes nesta pasta / Search this folder</label>
+        <input id="file-query" name="q" value="{{ query }}" maxlength="100" autocomplete="off">
+        <button type="submit">Pesquisar / Search</button>
+      </form>
+      {% if entries %}
+        <div aria-label="Ficheiros e pastas / Files and folders">
+          {% for entry in entries %}
+            <div class="entry">
+              <strong>{% if entry.directory %}Pasta / Folder{% else %}Ficheiro / File{% endif %}: {{ entry.name }}</strong>
+              <span>{{ entry.size }} bytes</span>
+              <time datetime="{{ entry.mtime }}">{{ entry.mtime }}</time>
+              {% if entry.directory %}<a href="{{ base }}?path={{ entry.path|urlencode }}">Abrir / Open</a>{% endif %}
+            </div>
+          {% endfor %}
+        </div>
+      {% elif query %}
+        <p class="empty" role="status">Não foram encontrados nomes correspondentes. / No matching names.</p>
+      {% else %}
+        <p class="empty" role="status">Esta pasta sintética está vazia. / This synthetic folder is empty.</p>
+      {% endif %}
+    </section>
+    <p><a href="{{ url_for('filer_lab.index') }}">Voltar aos alojamentos / Back to hosting fixtures</a></p>
+  {% else %}
+    <section class="panel" aria-labelledby="hosting-title">
+      <h2 id="hosting-title">Alojamentos sintéticos / Synthetic hosting</h2>
+      {% if sites %}
+        <ul>
+          {% for item in sites %}
+            <li><a href="{{ url_for('filer_lab.browse', hosting_id=item.id) }}">{{ item.domain }}</a></li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        <p class="empty" role="status">Nenhum alojamento sintético autorizado. / No authorized synthetic hosting.</p>
+      {% endif %}
+    </section>
+  {% endif %}
+</body>
+</html>

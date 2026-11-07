@@ -21,12 +21,12 @@ class FileAgentRuntime:
 
 def build_file_agent(hosting_id, root, audit_path, key, reviewed, nonce_database,
                      dynamic_enabled=False, dynamic_paths=None,
-                     dynamic_exceptions=None):
+                     dynamic_exceptions=None, account_id=None):
     if not isinstance(hosting_id, str) or not HOSTING_ID.fullmatch(hosting_id):
         raise ValueError('invalid hosting identity')
     # Import the Linux-only engine only in the agent runtime, not the dashboard.
     from agent import Engine
-    engine = Engine(root, audit_path)
+    engine = Engine(root, audit_path, hosting_id=hosting_id, account_id=account_id)
     try:
         if dynamic_enabled:
             if not isinstance(dynamic_paths, (set, frozenset)) or not dynamic_paths:

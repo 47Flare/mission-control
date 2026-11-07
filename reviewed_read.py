@@ -23,19 +23,19 @@ class ReviewedReader:
                 raise ValueError('invalid review manifest entry')
             self.reviewed[path] = digest
 
-    def execute(self, actor, operation, path='', **kw):
+    def execute(self, actor, operation, path='', *, audit_context=None, **kw):
         parts(path)
         if operation == 'list':
             prefix = path + '/' if path else ''
             allowed = {entry[len(prefix):].split('/', 1)[0]
                        for entry in self.reviewed if entry.startswith(prefix)}
-            entries = self.engine.execute(actor, 'list', path, **kw)
+            entries = self.engine.execute(actor, 'list', path, audit_context=audit_context, **kw)
             return [entry for entry in entries if entry['name'] in allowed]
         if operation == 'read':
             digest = self.reviewed.get(path)
             if not digest:
                 raise Denied('file not reviewed')
-            result = self.engine.execute(actor, 'read', path)
+            result = self.engine.execute(actor, 'read', path, audit_context=audit_context)
             raw = base64.b64decode(result['data'], validate=True)
             actual = hashlib.sha256(raw).hexdigest()
             if not hmac.compare_digest(actual, digest):
@@ -108,14 +108,14 @@ class DynamicReader:
             os.close(fd)
             os.close(directory)
 
-    def execute(self, actor, operation, path='', **kwargs):
+    def execute(self, actor, operation, path='', *, audit_context=None, **kwargs):
         parts(path)
         if not self._allowed(path):
             raise Denied('path not permitted by laboratory policy')
         if operation == 'read' and not kwargs:
-            return self.read(path)
+            return self.engine.audited(actor, 'read', path, lambda: self.read(path), audit_context)
         if operation == 'list' and set(kwargs) <= {'query'}:
-            rows = self.engine.execute(actor, 'list', path, **kwargs)
+            rows = self.engine.execute(actor, 'list', path, audit_context=audit_context, **kwargs)
             return [row for row in rows
                     if self._allowed('/'.join(filter(None, (path, row['name']))))
                     and not self._sensitive('/'.join(filter(None, (path, row['name']))))]

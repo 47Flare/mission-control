@@ -1,0 +1,128 @@
+{
+  "source_commit": "69e343593229c1e6a7bf93fc2de3d3ea5c3afd4d",
+  "common_ancestor": "d4c8df74b3cb8fe1155a6c023aafbb22a147a786",
+  "approval": "G10.4 GO, confirmed by project owner",
+  "scope": "laboratory only",
+  "files": [
+    {
+      "path": "docs/ticker-g8.3-a-lab.md",
+      "classification": "documentation",
+      "sha256": "8f6bed94293a26ff9be58c75f7e74c8561940e2a2e246f6e622fc553c25199c4",
+      "source_blob": "bd14c7121e2d6c7d1f75cc10260c5c5e14be4b24"
+    },
+    {
+      "path": "docs/ticker-g8.3-b-lab.md",
+      "classification": "documentation",
+      "sha256": "eff6b71f8428bb5e339d52247b53570293d3f13fe2caf27ad11efa5d734d574e",
+      "source_blob": "7b54abbc066ab9f9b4683e85f9912b27cea730e1"
+    },
+    {
+      "path": "docs/ticker-recovery/README.md",
+      "classification": "documentation",
+      "sha256": "c1b57bbd03e44caac511c3e20b8bbc519abc8ef88fe7be0235caf85203d9a0f7",
+      "source_blob": "754eab243d3c79959b8ede9d6eb0ffc51eed3c7c"
+    },
+    {
+      "path": "docs/ticker-recovery/email-gateway-audit.md",
+      "classification": "documentation",
+      "sha256": "cd8e7365f1d550d1d8296e56b9212886b6a6c500181010b2e11410e61e0312dc",
+      "source_blob": "dc63be96f87a5bef30e84860ef8af99005e18389"
+    },
+    {
+      "path": "docs/ticker-recovery/support-gateway-security-status.md",
+      "classification": "documentation",
+      "sha256": "3dbd890ac4b0be850586ad591f5dcfbcbe52ee1ebc2e1ffd4307b1e73fa40dd8",
+      "source_blob": "69c7099c4244de6b48d77ae753148786236d9330"
+    },
+    {
+      "path": "tests/fixtures/ticker_gateway/support_email_gateway.sql",
+      "classification": "synthetic-fixture",
+      "sha256": "aef839887927412b55fb6f4270a9ed606f26a3b74be443604c0ef7239708f506",
+      "source_blob": "3bd3b0b1da89c54a38f3f1c2b4ee865d25f5f584"
+    },
+    {
+      "path": "tests/fixtures/ticker_gateway/support_email_gateway_v10.sql",
+      "classification": "synthetic-fixture",
+      "sha256": "2178612d9653faba008dd5c355c13af20d5007cfdbc5186be0c09583ed9d850e",
+      "source_blob": "1c8aecae3ab9bb9d71f8b51ea717a246baec2fce"
+    },
+    {
+      "path": "tests/fixtures/ticker_gateway/support_email_gateway_v2.sql",
+      "classification": "synthetic-fixture",
+      "sha256": "c7342e7208c7f926a951a978c0d08fa175f0e60e112dfa82e92f198cfcbfe89b",
+      "source_blob": "af9fc60ac1c5cde56a9560c7a50e3c8b79f43855"
+    },
+    {
+      "path": "tests/fixtures/ticker_gateway/support_email_gateway_v3.sql",
+      "classification": "synthetic-fixture",
+      "sha256": "5f25a0d7d62de1d29106765f0000348bae8dc2ce591ddbfcf7b0ece942eba193",
+      "source_blob": "77f28bf3727d3d56c89e0ad1d6374c7caa002ffc"
+    },
+    {
+      "path": "tests/fixtures/ticker_gateway/support_email_gateway_v4.sql",
+      "classification": "synthetic-fixture",
+      "sha256": "abafb61a51ab5c16162d27763f3dd460b2c4891ea21ce22a21f8528ddce6e524",
+      "source_blob": "0d28c18da10023292f7a828a37a222ab6d6a3587"
+    },
+    {
+      "path": "tests/fixtures/ticker_gateway/support_email_gateway_v5.sql",
+      "classification": "synthetic-fixture",
+      "sha256": "727b559eb4b2c9dd246d98adcedf9270e9bb22cb14e5e9c636c00cf19d79392e",
+      "source_blob": "21d3b9a501bfc124fcd14f0a78ae95d24e23788f"
+    },
+    {
+      "path": "tests/fixtures/ticker_gateway/support_email_gateway_v6.sql",
+      "classification": "synthetic-fixture",
+      "sha256": "d8f1eec377c4447f7dc26fa2e78b479c41ba049fa072c9310beb4458150e7000",
+      "source_blob": "42be90fcc5b296a2868e687035252d6e7a02b490"
+    },
+    {
+      "path": "tests/fixtures/ticker_gateway/support_email_gateway_v7.sql",
+      "classification": "synthetic-fixture",
+      "sha256": "39056a269330c41a35328651042c1b63dc00a5d1eda0b2ac9c6b2204eda24bde",
+      "source_blob": "2f1a6bf614ef46a6bf17a79063b6bd977babb76d"
+    },
+    {
+      "path": "tests/fixtures/ticker_gateway/support_email_gateway_v8.sql",
+      "classification": "synthetic-fixture",
+      "sha256": "c99b5805d9f29ef329687d5185efbf277ab3ba56a7b8a945d92d5e72d4b894bb",
+      "source_blob": "eab3333829add4a5c4e5a4fcfaf5045332d0ccb1"
+    },
+    {
+      "path": "tests/fixtures/ticker_gateway/support_email_gateway_v9.sql",
+      "classification": "synthetic-fixture",
+      "sha256": "14b21caf73b7ddd9db50fe026b19c9f71c6ce3f438187c6d19d85bbe69abdbe0",
+      "source_blob": "546a2ad2c18faff00581905b5dfd3435898a5840"
+    },
+    {
+      "path": "tests/fixtures/ticker_gateway/test_gateway_failclosed.py.txt",
+      "classification": "synthetic-fixture",
+      "sha256": "b93cc67ebab58c84ccff5b5934c527ce2602e5ea69b3a52248930726ec0ee79e",
+      "source_blob": "819c99b85989dfda68a6bfb224f5ecc5b69c7921"
+    },
+    {
+      "path": "tests/test_email_gateway_schema.py",
+      "classification": "laboratory-test-or-simulator",
+      "sha256": "93bcf76e2586256b989cb3a5088943aadb0e8ca97a67f8401a1502155c41f36c",
+      "source_blob": "5d749db221c57d2285d41f953b4f000428849bd3"
+    },
+    {
+      "path": "tests/test_ticker_gateway_lab.py",
+      "classification": "laboratory-test-or-simulator",
+      "sha256": "b35a8cb1629ecaf809018662288d0035862080617064a00f3d5ffcd47f7184ef",
+      "source_blob": "805d961ad5305fe799643c57f647cc4548152a4c"
+    },
+    {
+      "path": "tests/ticker_gateway_lab.py",
+      "classification": "laboratory-test-or-simulator",
+      "sha256": "4823888a4fc89ef5ecf77ad3a99912c3429e11a9d6a70f7a6f7a2053be88e700",
+      "source_blob": "e6cff77b235a4d56973043bf2f1b53fb3a929c6a"
+    },
+    {
+      "path": "tests/ticker_gateway_lab_migrations.py",
+      "classification": "laboratory-test-or-simulator",
+      "sha256": "9a804715f39b8f815ee8e61ceda6aaeb65205f36cb4d39b5dda5979a1884d2aa",
+      "source_blob": "8e3eb23a8eed72ae741b1e0bd3698f768462a5de"
+    }
+  ]
+}

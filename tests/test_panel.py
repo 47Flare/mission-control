@@ -1,5 +1,6 @@
 """Isolated regression tests; synthetic data and credentials only."""
 import json,os,tempfile,unittest,socket,subprocess
+from contextlib import contextmanager
 if os.environ.get('FLAREBO_LAB') != '1':
     raise RuntimeError('Tests require FLAREBO_LAB=1')
 os.environ['FLAREBO_ADMIN_EMAIL'] = 'admin@example.test'
@@ -80,6 +81,28 @@ def session_client(ident,sub):
     c=app.test_client()
     with c.session_transaction() as s:s.update({'client_id':ident,'client_sub':sub,'client_version':1,'csrf':'client-csrf'})
     return c
+
+@contextmanager
+def mail_client_request(client_id=CA,access_client_id=None):
+    """Push a synthetic Core-authenticated request for direct Maily engine tests."""
+    from flask import session
+    access_client_id=access_client_id or client_id
+    request_context=app.test_request_context()
+    request_context.push()
+    try:
+        with clients.connect() as db:
+            account=db.execute('SELECT google_sub,session_version FROM clients WHERE id=?',(client_id,)).fetchone()
+            identity=db.execute("SELECT user_id,id FROM user_identities WHERE provider='google' AND subject=?",(account['google_sub'],)).fetchone() if account else None
+        if not account or not identity:
+            raise RuntimeError('Synthetic client identity unavailable')
+        session.update({'user_id':identity['user_id'],'identity_id':identity['id'],
+                        'client_id':client_id,'context_client_id':client_id,
+                        'access_client_id':access_client_id,'client_version':account['session_version'],
+                        'csrf':'client-csrf'})
+        yield
+    finally:
+        request_context.pop()
+
 def session_admin():
     c=app.test_client()
     with c.session_transaction() as s:s.update({'admin_sub':'fixture-admin','csrf':'admin-csrf'})
