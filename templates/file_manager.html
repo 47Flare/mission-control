@@ -1,25 +1,27 @@
 {% extends 'client_base.html' %}
-{% block title %}Ficheiros · {{ domain }}{% endblock %}
+{% block title %}{% if lang == 'en' %}Files{% else %}Ficheiros{% endif %} · {{ domain }}{% endblock %}
 {% block content %}
 <p><a href="{{ '/dashboard/client/hosting/' if role == 'client' else '/dashboard/hosting/' }}{{ ident }}">← {{ domain }}</a></p>
-<h1>Ficheiros</h1>
-<p>Navegação de leitura no alojamento {{ domain }}. Só aparecem ficheiros revistos e aprovados.</p>
+<h1>{% if lang == 'en' %}Files{% else %}Ficheiros{% endif %}</h1>
+<p>{% if lang == 'en' %}Read-only browsing for hosting {{ domain }}. Only reviewed and approved files are listed.{% else %}Navegação de leitura no alojamento {{ domain }}. Só aparecem ficheiros revistos e aprovados.{% endif %}</p>
 <section class="group">
   <form method="get" action="{{ base }}" class="file-search">
     <input type="hidden" name="path" value="{{ path }}">
-    <label for="file-query">Pesquisar neste diretório</label>
+    <input type="hidden" name="lang" value="{{ lang }}">
+    <label for="file-query">{% if lang == 'en' %}Search this folder{% else %}Pesquisar neste diretório{% endif %}</label>
     <input id="file-query" name="q" value="{{ query }}" maxlength="100" autocomplete="off">
-    <button type="submit">Pesquisar</button>
+    <button type="submit">{% if lang == 'en' %}Search{% else %}Pesquisar{% endif %}</button>
   </form>
-  <nav class="file-crumbs" aria-label="Localização"><a href="{{ base }}">Raiz</a>{% for label, target in crumbs %}<span>/</span><a href="{{ base }}?path={{ target|urlencode }}">{{ label }}</a>{% endfor %}</nav>
+  <nav class="file-crumbs" aria-label="{% if lang == 'en' %}Location{% else %}Localização{% endif %}"><a href="{{ base }}?lang={{ lang }}">{% if lang == 'en' %}Root{% else %}Raiz{% endif %}</a>{% for label, target in crumbs %}<span>/</span><a href="{{ base }}?path={{ target|urlencode }}&amp;lang={{ lang }}">{{ label }}</a>{% endfor %}</nav>
   {% if entries %}<div class="file-list">{% for entry in entries %}
     <article class="file-row">
-      <div><strong>{% if entry.directory %}📁{% else %}📄{% endif %} {{ entry.name }}</strong><small>{% if entry.directory %}Pasta{% else %}{{ entry.size }} bytes{% endif %} · {{ entry.mtime }}</small></div>
-      <div class="file-actions">{% if entry.directory %}<a href="{{ base }}?path={{ entry.path|urlencode }}{% if query %}&q={{ query|urlencode }}{% endif %}">Abrir</a>{% else %}<a href="{{ base }}/content?path={{ entry.path|urlencode }}&mode=preview">Pré-visualizar</a><a href="{{ base }}/content?path={{ entry.path|urlencode }}">Transferir</a>{% endif %}</div>
+      <div><strong>{% if entry.directory %}📁{% else %}📄{% endif %} {{ entry.name }}</strong><small>{% if entry.directory %}{% if lang == 'en' %}Folder{% else %}Pasta{% endif %}{% else %}{{ entry.size }} bytes{% endif %} · {{ entry.mtime }}</small></div>
+      <div class="file-actions">{% if entry.directory %}<a href="{{ base }}?path={{ entry.path|urlencode }}{% if query %}&amp;q={{ query|urlencode }}{% endif %}&amp;lang={{ lang }}">{% if lang == 'en' %}Open{% else %}Abrir{% endif %}</a>{% else %}<a href="{{ base }}/content?path={{ entry.path|urlencode }}&amp;mode=preview&amp;lang={{ lang }}">{% if lang == 'en' %}Preview{% else %}Pré-visualizar{% endif %}</a><a href="{{ base }}/content?path={{ entry.path|urlencode }}&amp;lang={{ lang }}">{% if lang == 'en' %}Download{% else %}Transferir{% endif %}</a>{% endif %}</div>
     </article>
-  {% endfor %}</div>{% elif query %}<p>Não foram encontrados ficheiros aprovados para esta pesquisa.</p>{% else %}<p>Não há ficheiros aprovados neste diretório.</p>{% endif %}
+  {% endfor %}</div>{% elif query %}<p>{% if lang == 'en' %}No reviewed files matched this search.{% else %}Não foram encontrados ficheiros aprovados para esta pesquisa.{% endif %}</p>{% else %}<p>{% if lang == 'en' %}This directory contains no approved files.{% else %}Não há ficheiros aprovados neste diretório.{% endif %}</p>{% endif %}
 </section>
+<nav class="file-language" aria-label="Language"><a href="{{ base }}?path={{ path|urlencode }}&amp;lang=pt">PT</a> · <a href="{{ base }}?path={{ path|urlencode }}&amp;lang=en">EN</a></nav>
 <style>
-.file-search{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 10px;align-items:end}.file-search label{grid-column:1/-1}.file-search input{margin:0}.file-crumbs{display:flex;gap:8px;flex-wrap:wrap;margin:18px 0}.file-list{display:grid;gap:8px}.file-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px;border:1px solid var(--line);border-radius:12px}.file-row small{display:block;overflow-wrap:anywhere}.file-actions{display:flex;gap:14px;flex-wrap:wrap}.file-actions a{white-space:nowrap}@media(max-width:600px){.file-row{align-items:flex-start;flex-direction:column}.file-search{grid-template-columns:minmax(0,1fr)}.file-search label{grid-column:auto}}
+.file-search{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 10px;align-items:end}.file-search label{grid-column:1/-1}.file-search input{margin:0}.file-crumbs{display:flex;gap:8px;flex-wrap:wrap;margin:18px 0}.file-list{display:grid;gap:8px}.file-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px;border:1px solid var(--line);border-radius:12px}.file-row small{display:block;overflow-wrap:anywhere}.file-actions{display:flex;gap:14px;flex-wrap:wrap}.file-actions a{white-space:nowrap}.file-language{margin:18px 0}@media(max-width:600px){.file-row{align-items:flex-start;flex-direction:column}.file-search{grid-template-columns:minmax(0,1fr)}.file-search label{grid-column:auto}}
 </style>
 {% endblock %}

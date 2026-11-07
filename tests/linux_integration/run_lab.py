@@ -207,13 +207,23 @@ def main():
             sys.path.insert(0, str(ROOT))
             from file_transport import sign_message
             agent = agents[one]
-            payload = {'hosting_id': one, 'actor': 'synthetic', 'operation': 'read', 'path': 'hello.txt', 'args': {}}
+            core_claim = {'issuer': 'mission-control-core', 'actor_type': 'user',
+                          'owner_account_id': 'a' * 32, 'access_account_id': 'a' * 32,
+                          'permission': 'files:view', 'delegated': False}
+            payload = {'hosting_id': one, 'actor': 'user:linux-lab', 'operation': 'read',
+                       'path': 'hello.txt', 'args': {}, 'authorization_context': core_claim}
             envelope = sign_message(bytes.fromhex(agent['key']), 'request', secrets.token_hex(16), payload)
             direct = requests.Session(); direct.trust_env = False
             from file_transport import verify_message
             def request_agent(ident, path):
                 agent_info = agents[ident]; agent_key = bytes.fromhex(agent_info['key'])
-                msg = sign_message(agent_key, 'request', secrets.token_hex(16), {'hosting_id': ident, 'actor': 'synthetic', 'operation': 'read', 'path': path, 'args': {}})
+                owner = 'a' * 32 if ident == one else 'b' * 32
+                claim = {'issuer': 'mission-control-core', 'actor_type': 'user',
+                         'owner_account_id': owner, 'access_account_id': owner,
+                         'permission': 'files:view', 'delegated': False}
+                msg = sign_message(agent_key, 'request', secrets.token_hex(16), {
+                    'hosting_id': ident, 'actor': 'user:linux-lab', 'operation': 'read',
+                    'path': path, 'args': {}, 'authorization_context': claim})
                 response = direct.post(agent_info['endpoint'], json=msg, verify=agent_info['ca_bundle'], timeout=5)
                 check('authenticated response ' + ident[0] + ' ' + path, response.status_code == 200)
                 return verify_message(agent_key, response.json(), 'response', expected_nonce=msg['nonce'])

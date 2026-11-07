@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="pt-PT">
+<html lang="{{ 'en' if lang == 'en' else 'pt-PT' }}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -18,63 +18,67 @@
 </head>
 <body>
   <header>
-    <p class="muted">Filer · File Manager laboratory</p>
-    <h1>Gestor de Ficheiros <span class="muted">/ File Manager</span></h1>
+    <p class="muted">Filer · {% if lang == 'en' %}File Manager laboratory{% else %}Laboratório do Gestor de Ficheiros{% endif %}</p>
+    <h1>{% if lang == 'en' %}File Manager{% else %}Gestor de Ficheiros{% endif %}</h1>
   </header>
   <aside class="banner" role="status">
-    <strong>Laboratório sintético.</strong>
-    Não acede a ficheiros reais, não liga a agentes e não executa operações de escrita.
-    <span lang="en">Synthetic fixtures only; no real files, agent transport or writes.</span>
+    {% if lang == 'en' %}<strong>Synthetic laboratory.</strong> No real files, agent transport or write operations.
+    {% else %}<strong>Laboratório sintético.</strong> Não acede a ficheiros reais, não liga a agentes e não executa operações de escrita.{% endif %}
   </aside>
 
   {% if site %}
     <section class="panel" aria-labelledby="site-title">
       <h2 id="site-title">{{ site.domain }}</h2>
-      <p class="muted">ID sintético: {{ site.id }}</p>
-      <nav class="crumbs" aria-label="Localização / Location">
-        <a href="{{ base }}">Raiz / Root</a>
+      <p class="muted">{% if lang == 'en' %}Synthetic ID{% else %}ID sintético{% endif %}: {{ site.id }}</p>
+      <nav class="crumbs" aria-label="{% if lang == 'en' %}Location{% else %}Localização{% endif %}">
+        <a href="{{ base }}?lang={{ lang }}">{% if lang == 'en' %}Root{% else %}Raiz{% endif %}</a>
         {% for label, target in crumbs %}
           <span aria-hidden="true">/</span>
-          <a href="{{ base }}?path={{ target|urlencode }}">{{ label }}</a>
+          <a href="{{ base }}?path={{ target|urlencode }}&amp;lang={{ lang }}">{{ label }}</a>
         {% endfor %}
       </nav>
       <form class="search" method="get" action="{{ base }}">
         <input type="hidden" name="path" value="{{ path }}">
-        <label for="file-query">Pesquisar nomes nesta pasta / Search this folder</label>
+        <input type="hidden" name="lang" value="{{ lang }}">
+        <label for="file-query">{% if lang == 'en' %}Search names in this folder{% else %}Pesquisar nomes nesta pasta{% endif %}</label>
         <input id="file-query" name="q" value="{{ query }}" maxlength="100" autocomplete="off">
-        <button type="submit">Pesquisar / Search</button>
+        <button type="submit">{% if lang == 'en' %}Search{% else %}Pesquisar{% endif %}</button>
       </form>
       {% if entries %}
         <div aria-label="Ficheiros e pastas / Files and folders">
           {% for entry in entries %}
             <div class="entry">
-              <strong>{% if entry.directory %}Pasta / Folder{% else %}Ficheiro / File{% endif %}: {{ entry.name }}</strong>
-              <span>{{ entry.size }} bytes</span>
+              <strong>{% if entry.directory %}{% if lang == 'en' %}Folder{% else %}Pasta{% endif %}{% else %}{% if lang == 'en' %}File{% else %}Ficheiro{% endif %}{% endif %}: {{ entry.name }}</strong>
+              <span>{% if entry.directory %}—{% else %}{{ entry.size }} {% if lang == 'en' %}bytes{% else %}bytes{% endif %}{% endif %}</span>
               <time datetime="{{ entry.mtime }}">{{ entry.mtime }}</time>
-              {% if entry.directory %}<a href="{{ base }}?path={{ entry.path|urlencode }}">Abrir / Open</a>{% endif %}
+              <span class="actions">
+              {% if entry.directory %}<a href="{{ base }}?path={{ entry.path|urlencode }}&amp;lang={{ lang }}">{% if lang == 'en' %}Open{% else %}Abrir{% endif %}</a>
+              {% else %}<a href="{{ url_for('filer_lab.content', hosting_id=site.id, path=entry.path, mode='preview', lang=lang) }}">{% if lang == 'en' %}Preview{% else %}Pré-visualizar{% endif %}</a><a href="{{ url_for('filer_lab.content', hosting_id=site.id, path=entry.path, lang=lang) }}">{% if lang == 'en' %}Download{% else %}Transferir{% endif %}</a>{% endif %}
+              </span>
             </div>
           {% endfor %}
         </div>
       {% elif query %}
-        <p class="empty" role="status">Não foram encontrados nomes correspondentes. / No matching names.</p>
+        <p class="empty" role="status">{% if lang == 'en' %}No matching file names were found.{% else %}Não foram encontrados nomes correspondentes.{% endif %}</p>
       {% else %}
-        <p class="empty" role="status">Esta pasta sintética está vazia. / This synthetic folder is empty.</p>
+        <p class="empty" role="status">{% if lang == 'en' %}This synthetic folder is empty.{% else %}Esta pasta sintética está vazia.{% endif %}</p>
       {% endif %}
     </section>
-    <p><a href="{{ url_for('filer_lab.index') }}">Voltar aos alojamentos / Back to hosting fixtures</a></p>
+    <p><a href="{{ url_for('filer_lab.index', lang=lang) }}">{% if lang == 'en' %}Back to hosting fixtures{% else %}Voltar aos alojamentos sintéticos{% endif %}</a></p>
   {% else %}
     <section class="panel" aria-labelledby="hosting-title">
-      <h2 id="hosting-title">Alojamentos sintéticos / Synthetic hosting</h2>
+      <h2 id="hosting-title">{% if lang == 'en' %}Synthetic hosting{% else %}Alojamentos sintéticos{% endif %}</h2>
       {% if sites %}
         <ul>
           {% for item in sites %}
-            <li><a href="{{ url_for('filer_lab.browse', hosting_id=item.id) }}">{{ item.domain }}</a></li>
+            <li><a href="{{ url_for('filer_lab.browse', hosting_id=item.id, lang=lang) }}">{{ item.domain }}</a></li>
           {% endfor %}
         </ul>
       {% else %}
-        <p class="empty" role="status">Nenhum alojamento sintético autorizado. / No authorized synthetic hosting.</p>
+        <p class="empty" role="status">{% if lang == 'en' %}No authorized synthetic hosting is available.{% else %}Nenhum alojamento sintético autorizado.{% endif %}</p>
       {% endif %}
     </section>
   {% endif %}
+  <nav aria-label="Language"><a href="{{ request.path }}?lang=pt{% if path %}&amp;path={{ path|urlencode }}{% endif %}{% if query %}&amp;q={{ query|urlencode }}{% endif %}">PT</a> · <a href="{{ request.path }}?lang=en{% if path %}&amp;path={{ path|urlencode }}{% endif %}{% if query %}&amp;q={{ query|urlencode }}{% endif %}">EN</a></nav>
 </body>
 </html>

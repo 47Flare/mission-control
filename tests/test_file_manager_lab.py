@@ -40,7 +40,7 @@ class FileManagerLabTests(unittest.TestCase):
         content = self.client.get(f'/lab/files/{HOSTING_A}?path=wp-content/themes/synthetic-theme')
         self.assertEqual(content.status_code, 200)
         self.assertIn(b'style.css', content.data)
-        self.assertIn(b'Ficheiro / File', content.data)
+        self.assertIn(b'Ficheiro: style.css', content.data)
         self.assertIn(b'bytes', content.data)
         searched = self.client.get(f'/lab/files/{HOSTING_A}?path=wp-content/themes/synthetic-theme&q=style')
         self.assertEqual(searched.status_code, 200)
@@ -51,10 +51,10 @@ class FileManagerLabTests(unittest.TestCase):
         self.select_context('owner-a', CLIENT_A, CLIENT_A)
         no_match = self.client.get(f'/lab/files/{HOSTING_A}?path=wp-content&q=not-present')
         self.assertEqual(no_match.status_code, 200)
-        self.assertIn(b'No matching names', no_match.data)
+        self.assertIn('Não foram encontrados nomes correspondentes.'.encode(), no_match.data)
         empty = self.client.get(f'/lab/files/{HOSTING_A}?path=wp-content/empty')
         self.assertEqual(empty.status_code, 200)
-        self.assertIn(b'This synthetic folder is empty', empty.data)
+        self.assertIn('Esta pasta sintética está vazia.'.encode(), empty.data)
 
     def test_unavailable_state_is_clear_and_fail_closed(self):
         self.select_context('owner-a', CLIENT_A, CLIENT_A)
@@ -62,7 +62,7 @@ class FileManagerLabTests(unittest.TestCase):
         response = self.client.get('/lab/files')
         self.assertEqual(response.status_code, 503)
         self.assertIn(b'Nenhum agente foi iniciado', response.data)
-        self.assertIn(b'no connection was attempted', response.data)
+        self.assertIn('não houve tentativa de ligação'.encode(), response.data)
 
     def test_template_escapes_untrusted_display_text(self):
         self.select_context('owner-a', CLIENT_A, CLIENT_A)
@@ -71,6 +71,20 @@ class FileManagerLabTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn(b'&lt;script&gt;alert(1)&lt;/script&gt;.invalid', response.data)
         self.assertNotIn(b'<script>alert(1)</script>', response.data)
+
+    def test_preview_and_download_use_synthetic_service_contract(self):
+        self.select_context('owner-a', CLIENT_A, CLIENT_A)
+        path = 'wp-content/themes/synthetic-theme/style.css'
+        preview = self.client.get(f'/lab/files/{HOSTING_A}/content', query_string={
+            'path': path, 'mode': 'preview', 'lang': 'en'})
+        self.assertEqual(preview.status_code, 200)
+        self.assertIn(b'Synthetic theme stylesheet.', preview.data)
+        self.assertIn(b'html lang="en"', preview.data)
+        self.assertIn('sandbox', preview.headers['Content-Security-Policy'])
+        download = self.client.get(f'/lab/files/{HOSTING_A}/content', query_string={'path': path})
+        self.assertEqual(download.status_code, 200)
+        self.assertEqual(download.data, b'/* Synthetic theme stylesheet. */')
+        self.assertIn('attachment;', download.headers['Content-Disposition'])
 
     def test_missing_context_and_ungranted_account_fail_closed(self):
         self.assertEqual(self.client.get('/lab/files').status_code, 403)
@@ -123,7 +137,7 @@ class FileManagerLabTests(unittest.TestCase):
             response = getattr(self.client, method)(path)
             self.assertIn(response.status_code, (404, 405))
         rules = [rule for rule in self.app.url_map.iter_rules() if rule.rule.startswith('/lab/files')]
-        self.assertEqual(len(rules), 2)
+        self.assertEqual(len(rules), 3)
         self.assertTrue(all(rule.methods <= {'GET', 'HEAD', 'OPTIONS'} for rule in rules))
 
     def test_lab_blueprint_is_not_registered_in_main_application(self):

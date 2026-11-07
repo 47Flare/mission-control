@@ -14,10 +14,12 @@ import time
 
 import requests
 from nonce_guard import NonceGuardError
+from file_service import FileAccessContext, FileServiceContractError
 
 
 MAX_MESSAGE_BYTES = 8 * 1024 * 1024
 ALLOWED_OPERATIONS = {'list', 'read'}
+PROTOCOL_VERSION = 2
 
 
 class TransportError(ValueError):
@@ -43,7 +45,7 @@ def sign_message(key, kind, nonce, payload, timestamp=None):
         raise TransportError('invalid transport key')
     if kind not in ('request', 'response') or not isinstance(nonce, str) or len(nonce) > 128:
         raise TransportError('invalid message')
-    envelope = {'version': 1, 'kind': kind, 'nonce': nonce,
+    envelope = {'version': PROTOCOL_VERSION, 'kind': kind, 'nonce': nonce,
                 'timestamp': int(time.time() if timestamp is None else timestamp),
                 'payload': payload}
     if len(_canonical(envelope)) > MAX_MESSAGE_BYTES:
@@ -58,7 +60,7 @@ def verify_message(key, envelope, kind, expected_nonce=None, now=None, window=30
     if not isinstance(envelope, dict) or set(envelope) != {
             'version', 'kind', 'nonce', 'timestamp', 'payload', 'mac'}:
         raise TransportError('invalid envelope')
-    if (envelope['version'] != 1 or envelope['kind'] != kind or
+    if (envelope['version'] != PROTOCOL_VERSION or envelope['kind'] != kind or
             not isinstance(envelope['nonce'], str) or not envelope['nonce'] or
             (expected_nonce is not None and not hmac.compare_digest(envelope['nonce'], expected_nonce))):
         raise TransportError('message binding failed')
@@ -97,11 +99,16 @@ class SignedHTTPTransport:
         if hasattr(self.session, 'trust_env'):
             self.session.trust_env = False
 
-    def __call__(self, hosting_id, actor, operation, path='', **args):
+    def __call__(self, hosting_id, actor, operation, path='', *, authorization_context=None, **args):
         if operation not in ALLOWED_OPERATIONS:
             raise TransportError('operation unavailable')
+        try:
+            context = FileAccessContext.from_claim(hosting_id, actor, authorization_context)
+        except FileServiceContractError as exc:
+            raise TransportError('Core authorization context required') from exc
         payload = {'hosting_id': hosting_id, 'actor': actor, 'operation': operation,
-                   'path': path, 'args': args}
+                   'path': path, 'args': args,
+                   'authorization_context': context.to_claim()}
         nonce = secrets.token_urlsafe(24)
         request = sign_message(self.key, 'request', nonce, payload)
         try:
@@ -149,7 +156,7 @@ class ReadOnlyAgentProtocol:
         if not accepted:
             raise TransportError('replayed request')
         if (not isinstance(payload, dict) or set(payload) !=
-                {'hosting_id', 'actor', 'operation', 'path', 'args'} or
+                {'hosting_id', 'actor', 'operation', 'path', 'args', 'authorization_context'} or
                 payload['hosting_id'] != self.hosting_id or
                 not isinstance(payload['actor'], str) or len(payload['actor']) > 128 or
                 payload['operation'] not in ALLOWED_OPERATIONS or
@@ -164,13 +171,18 @@ class ReadOnlyAgentProtocol:
                     any(ord(char) < 32 for char in query)):
                 raise TransportError('invalid agent query')
         try:
+            core_context = FileAccessContext.from_claim(
+                self.hosting_id, payload['actor'], payload['authorization_context'])
+        except FileServiceContractError as exc:
+            raise TransportError('invalid Core authorization context') from exc
+        try:
             # The hosting identity is pinned in local agent configuration.
             # The actor is an assertion signed by the trusted dashboard; HMAC
             # authenticates that service, not the end user independently.
             audit_context = {
-                'hosting_id': self.hosting_id,
                 'correlation_id': hashlib.sha256(nonce.encode('utf-8')).hexdigest(),
                 'actor_source': 'hmac_authenticated_dashboard_assertion',
+                'authorization_context': core_context.to_claim(),
             }
             result = self.reader.execute(payload['actor'], payload['operation'],
                                          payload['path'], audit_context=audit_context,

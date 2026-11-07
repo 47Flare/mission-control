@@ -14,11 +14,29 @@ import test_panel as f
 from file_paths import Denied
 from file_transport import (ReadOnlyAgentProtocol, ReadOnlyAgentWSGI, SignedHTTPTransport,
                             TransportError, sign_message, verify_message)
+from file_service import FileAccessContext
 from nonce_guard import NonceGuardError, SQLiteNonceGuard
 from reviewed_read import DynamicReader, ReviewedReader
 
 
 KEY = b'synthetic-file-agent-key-material-32-bytes'
+
+
+def auth_claim(owner=f.CA, access=f.CA, delegated=False, actor_type='user', permission=None):
+    return {
+        'issuer': 'mission-control-core',
+        'actor_type': actor_type,
+        'owner_account_id': owner,
+        'access_account_id': access,
+        'permission': permission or ('superadmin' if actor_type == 'superadmin' else 'files:view'),
+        'delegated': delegated,
+    }
+
+
+def payload(hosting=f.ONE, actor='user:fixture-user', op='list', path='', args=None,
+            claim=None):
+    return {'hosting_id': hosting, 'actor': actor, 'operation': op, 'path': path,
+            'args': args or {}, 'authorization_context': claim or auth_claim()}
 
 
 def _claim_nonce_worker(database, identity, nonce, issued_at, queue):
@@ -95,7 +113,8 @@ class FileManagerTests(unittest.TestCase):
         self.calls = []
 
         def adapter(ident, actor, op, path, **args):
-            self.calls.append((ident, actor, op, path, args))
+            claim = args.pop('authorization_context')
+            self.calls.append((ident, actor, op, path, args, claim))
             return self.reader.execute(actor, op, path, **args)
 
         f.app.config['FILES_READ_ADAPTER'] = adapter
@@ -111,6 +130,9 @@ class FileManagerTests(unittest.TestCase):
         self.assertEqual(self.b.get('/dashboard/client/files/' + f.ONE, headers=f.H).status_code, 404)
         self.assertEqual(self.admin.get('/dashboard/files/' + f.ONE, headers=f.H).status_code, 200)
         self.assertEqual(self.admin.get('/dashboard/files/' + f.TWO, headers=f.H).status_code, 200)
+        admin_claim = self.calls[-1][5]
+        self.assertEqual(admin_claim['actor_type'], 'superadmin')
+        self.assertEqual(admin_claim['permission'], 'superadmin')
 
     def test_delegated_view_and_revocation(self):
         with f.app.app_context(), f.clients.connect() as db:
@@ -128,6 +150,10 @@ class FileManagerTests(unittest.TestCase):
                          'context_client_id': f.CA, 'access_client_id': f.CB,
                          'client_version': 1, 'csrf': 'delegate-csrf'})
         self.assertEqual(delegated.get('/dashboard/client/files/' + f.ONE, headers=f.H).status_code, 200)
+        delegated_claim = self.calls[-1][5]
+        self.assertEqual(delegated_claim['owner_account_id'], f.CA)
+        self.assertEqual(delegated_claim['access_account_id'], f.CB)
+        self.assertTrue(delegated_claim['delegated'])
         calls_before_revoke = len(self.calls)
         with f.app.app_context(), f.clients.connect() as db:
             db.execute("UPDATE client_delegations SET can_view=0 WHERE owner_client_id=? AND delegate_client_id=? AND module='files'", (f.CA, f.CB))
@@ -205,8 +231,7 @@ class DynamicReaderTests(unittest.TestCase):
         self.Engine = Engine
         self.root = os.path.join(self.temp.name, 'root')
         os.mkdir(self.root, 0o700)
-        self.engine = Engine(self.root, os.path.join(self.temp.name, 'audit'),
-                             hosting_id=f.ONE, account_id=f.CA)
+        self.engine = Engine(self.root, os.path.join(self.temp.name, 'audit'), hosting_id=f.ONE)
 
     def tearDown(self):
         self.engine.close()
@@ -300,13 +325,11 @@ class DynamicReaderTests(unittest.TestCase):
         manifest = {path: hashlib.sha256(content).hexdigest()}
         audit_path = os.path.join(self.temp.name, 'runtime-audit.jsonl')
         runtime = build_file_agent(f.ONE, self.root, audit_path, KEY, manifest,
-                                   os.path.join(self.temp.name, 'audit-nonces.sqlite'),
-                                   account_id=f.CA)
+                                   os.path.join(self.temp.name, 'audit-nonces.sqlite'))
         try:
             nonce = 'audit-correlation-synthetic'
-            request = sign_message(KEY, 'request', nonce, {
-                'hosting_id': f.ONE, 'actor': 'user:synthetic-id',
-                'operation': 'read', 'path': path, 'args': {}})
+            request = sign_message(KEY, 'request', nonce, payload(
+                actor='user:synthetic-id', op='read', path=path))
             reply = runtime.application
             env = {'PATH_INFO':'/v1/files','REQUEST_METHOD':'POST','CONTENT_TYPE':'application/json',
                    'CONTENT_LENGTH':str(len(jsonlib.dumps(request).encode())),
@@ -343,13 +366,11 @@ class DynamicReaderTests(unittest.TestCase):
         audit_path = os.path.join(self.temp.name, 'denied-audit.jsonl')
         runtime = build_file_agent(f.ONE, self.root, audit_path, KEY,
                                    {'linked.txt': hashlib.sha256(b'not-the-target').hexdigest()},
-                                   os.path.join(self.temp.name, 'denied-nonces.sqlite'),
-                                   account_id=f.CA)
+                                   os.path.join(self.temp.name, 'denied-nonces.sqlite'))
         try:
             nonce = 'audit-denied-synthetic'
-            request = sign_message(KEY, 'request', nonce, {
-                'hosting_id': f.ONE, 'actor': 'user:synthetic-id',
-                'operation': 'read', 'path': 'linked.txt', 'args': {}})
+            request = sign_message(KEY, 'request', nonce, payload(
+                actor='user:synthetic-id', op='read', path='linked.txt'))
             raw = jsonlib.dumps(request).encode()
             env = {'PATH_INFO':'/v1/files','REQUEST_METHOD':'POST','CONTENT_TYPE':'application/json',
                    'CONTENT_LENGTH':str(len(raw)), 'wsgi.input':io.BytesIO(raw)}
@@ -387,16 +408,16 @@ class DynamicReaderTests(unittest.TestCase):
             transport = SignedHTTPTransport('https://agent.synthetic/v1/files', KEY,
                 session=InProcessWSGISession(runtime.application))
             with self.assertRaises(TransportError):
-                transport(f.ONE, 'synthetic', 'read', 'runtime.txt')
+                transport(f.ONE, 'user:fixture-user', 'read', 'runtime.txt',
+                          authorization_context=auth_claim())
         finally:
             runtime.close()
         dynamic = build_file_agent(f.ONE, self.root, os.path.join(self.temp.name, 'dynamic-audit'),
                                   KEY, manifest, os.path.join(self.temp.name, 'dynamic-nonces.sqlite'),
                                   dynamic_enabled=True, dynamic_paths={'runtime.txt'})
         try:
-            signed = sign_message(KEY, 'request', 'dynamic-test-nonce', {
-                'hosting_id': f.ONE, 'actor': 'synthetic', 'operation': 'read',
-                'path': 'runtime.txt', 'args': {}})
+            signed = sign_message(KEY, 'request', 'dynamic-test-nonce', payload(
+                actor='user:fixture-user', op='read', path='runtime.txt'))
             env = {'PATH_INFO':'/v1/files','REQUEST_METHOD':'POST','CONTENT_TYPE':'application/json',
                    'CONTENT_LENGTH':str(len(jsonlib.dumps(signed).encode())),
                    'wsgi.input':io.BytesIO(jsonlib.dumps(signed).encode())}
@@ -409,8 +430,8 @@ class DynamicReaderTests(unittest.TestCase):
             self.assertTrue(result['ok'])
             self.assertEqual(base64.b64decode(result['result']['data']),b'runtime first')
             self.put('runtime.txt', b'runtime second')
-            signed=sign_message(KEY,'request','dynamic-test-nonce-2',{
-                'hosting_id':f.ONE,'actor':'synthetic','operation':'read','path':'runtime.txt','args':{}})
+            signed=sign_message(KEY,'request','dynamic-test-nonce-2',payload(
+                actor='user:fixture-user',op='read',path='runtime.txt'))
             raw=jsonlib.dumps(signed).encode(); env.update(CONTENT_LENGTH=str(len(raw)),**{'wsgi.input':io.BytesIO(raw)})
             body=b''.join(dynamic.application(env,start)); result=verify_message(KEY,jsonlib.loads(body),'response',expected_nonce='dynamic-test-nonce-2')
             self.assertEqual(base64.b64decode(result['result']['data']),b'runtime second')
@@ -434,7 +455,8 @@ class TransportTests(unittest.TestCase):
     def test_signed_round_trip_and_tls_only_transport(self):
         transport = SignedHTTPTransport('https://agent.example.test/v1/files', KEY,
                                         session=InProcessWSGISession(ReadOnlyAgentWSGI(self.protocol)))
-        result = transport(f.ONE, 'fixture-user', 'read', 'public.txt')
+        result = transport(f.ONE, 'user:fixture-user', 'read', 'public.txt',
+                           authorization_context=auth_claim())
         self.assertEqual(base64.b64decode(result['data']), b'approved text')
         with self.assertRaises(TransportError):
             SignedHTTPTransport('http://agent.example.test/v1/files', KEY)
@@ -443,13 +465,12 @@ class TransportTests(unittest.TestCase):
         endpoint = ReadOnlyAgentWSGI(self.protocol)
         transport = SignedHTTPTransport('https://agent.example.test/v1/files', KEY,
                                         session=InProcessWSGISession(endpoint))
-        result = transport(f.ONE, 'fixture-user', 'read', 'public.txt')
+        result = transport(f.ONE, 'user:fixture-user', 'read', 'public.txt',
+                           authorization_context=auth_claim())
         self.assertEqual(base64.b64decode(result['data']), b'approved text')
 
     def test_signature_timestamp_replay_and_host_binding(self):
-        request = sign_message(KEY, 'request', 'nonce-1', {
-            'hosting_id': f.ONE, 'actor': 'fixture', 'operation': 'list',
-            'path': '', 'args': {'query': ''}})
+        request = sign_message(KEY, 'request', 'nonce-1', payload(args={'query': ''}))
         self.assertTrue(verify_message(KEY, request, 'request')['operation'] == 'list')
         tampered = dict(request)
         tampered['payload'] = dict(request['payload'], hosting_id=f.TWO)
@@ -461,6 +482,20 @@ class TransportTests(unittest.TestCase):
         expired = sign_message(KEY, 'request', 'old', request['payload'], timestamp=int(time.time()) - 90)
         with self.assertRaises(TransportError):
             self.protocol.handle(expired)
+
+    def test_core_authorization_claim_is_required_and_constrained(self):
+        transport = SignedHTTPTransport('https://agent.example.test/v1/files', KEY,
+                                        session=InProcessWSGISession(ReadOnlyAgentWSGI(self.protocol)))
+        with self.assertRaises(TransportError):
+            transport(f.ONE, 'user:fixture-user', 'read', 'public.txt')
+        invalid = payload(claim=auth_claim(permission='hosting:view'))
+        request = sign_message(KEY, 'request', 'invalid-claim-nonce', invalid)
+        with self.assertRaises(TransportError):
+            self.protocol.handle(request)
+        inconsistent = payload(claim=auth_claim(access=f.CB, delegated=False))
+        request = sign_message(KEY, 'request', 'inconsistent-claim-nonce', inconsistent)
+        with self.assertRaises(TransportError):
+            self.protocol.handle(request)
 
     def test_nonce_guard_survives_agent_restart_and_scopes_identity(self):
         nonce = 'persistent-lab-nonce'
@@ -504,7 +539,8 @@ class TransportTests(unittest.TestCase):
         transport = SignedHTTPTransport('https://agent.example.test/v1/files', KEY,
                                         session=InProcessWSGISession(ReadOnlyAgentWSGI(self.protocol)))
         with self.assertRaises(TransportError):
-            transport(f.ONE, 'fixture-user', 'save', 'public.txt', data='x')
+            transport(f.ONE, 'user:fixture-user', 'save', 'public.txt', data='x',
+                      authorization_context=auth_claim())
 
 
 if __name__ == '__main__':

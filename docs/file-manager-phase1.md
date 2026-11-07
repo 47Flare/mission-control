@@ -1,8 +1,10 @@
 # File Manager — Fase 1
 
+> **Estado G23-F da branch `agent/filer`:** ver [`filer-g23-contracts.md`](filer-g23-contracts.md) e [`filer-g23-integration-manifest.json`](filer-g23-integration-manifest.json). O contrato de contexto Core e o protocolo HMAC v2 abaixo substituem as descrições históricas de auditoria/contexto desta página. A branch continua laboratorial e não está integrada nem publicada.
+
 Esta branch integra rotas de consulta no Mission Control. O Superadmin segue a verificação administrativa existente; clientes e delegados exigem `files:view`, associação do alojamento, sessão ativa e revalidação após cada chamada ao agente.
 
-O transporte usa HTTPS com validação de certificado, sem redirecionamentos, e mensagens JSON autenticadas com HMAC-SHA256, timestamp, nonce e associação ao ID do alojamento. O protocolo WSGI do agente aceita apenas `list` e `read`; `file_agent_runtime.py` monta uma instância confinada a um único alojamento com o motor Linux reutilizado do laboratório. O agente de leitura recebe uma política com caminhos e hashes aprovados; alterações ao conteúdo revogam a aprovação. A interface permite navegar, pesquisar, pré-visualizar texto/imagens e transferir, com limites de 5 MiB por ficheiro. Nenhuma rota de escrita está registada.
+O transporte usa HTTPS com validação de certificado, sem redirecionamentos, e mensagens JSON autenticadas com HMAC-SHA256, timestamp, nonce e associação ao ID do alojamento. Na proposta G23-F, o protocolo é v2 e inclui também um claim de autorização produzido pelo Core; v1 não é aceite como fallback. O protocolo WSGI do agente aceita apenas `list` e `read`; `file_agent_runtime.py` monta uma instância confinada a um único alojamento. O `ReviewedReader` continua padrão e não há ativação operacional de leitura dinâmica. A interface permite navegar, pesquisar, pré-visualizar texto/imagens e transferir, com limites de 5 MiB por ficheiro. Nenhuma rota de escrita está registada.
 
 ## Estado de ativação
 
@@ -14,11 +16,11 @@ As escritas continuam bloqueadas devido à corrida com escritores externos repro
 
 `tests/test_file_manager.py` verifica isolamento entre clientes, delegação e revogação, caminhos maliciosos, alteração de conteúdo após revisão, acesso sem adaptador, HMAC, validade, repetição, vínculo do alojamento, leitura apenas e percurso dashboard–WSGI–agente em memória. Na suite do Mission Control: 105 testes passaram e 7 testes existentes ficaram saltados.
 
-## Auditoria laboratorial contextual
+## Auditoria laboratorial contextual — histórico e estado G23-F
 
-O runtime do agente recebe um `hosting_id` e, opcionalmente, um `account_id` da configuração local confiável. Os eventos incluem esses identificadores, timestamp UTC, UID/GID efetivos do processo, operação, resultado e SHA-256 do caminho relativo. A correlação usa o SHA-256 do nonce aceite; o nonce original, conteúdo e caminho absoluto não são registados. O ator é guardado como uma afirmação do dashboard autenticada por HMAC. Isto autentica o serviço emissor, não prova a identidade humana por si só: sessão e autorização continuam a ser responsabilidade do Core, que revalida antes e depois da chamada. Uma revogação não cancela uma resposta já em curso.
+No contrato G23-F, o `hosting_id` continua fixado na configuração confiável do agente. A conta proprietária, conta de acesso, permissão e estado de delegação passam a vir no claim calculado pelo Core e incluído no pedido HMAC, em vez de um `account_id` estático do agente. Os eventos incluem timestamp UTC, UID/GID efetivos, operação, resultado e SHA-256 do caminho relativo. A correlação usa o SHA-256 do nonce aceite; nonce em claro, conteúdo e caminho absoluto não são registados. O claim autenticado demonstra a afirmação do dashboard, não prova a identidade humana independentemente. Sessão e autorização continuam no Core, com revalidação antes e depois da chamada. A revogação detetada antes da resposta ao utilizador impede a entrega; uma resposta já enviada não pode ser recolhida.
 
-O `account_id` é opcional e, quando fornecido, tem de vir da configuração local; não é aceite como campo de pedido. Se a titularidade de um alojamento mudar, a configuração tem de ser revista para evitar contexto desatualizado. Esta instrumentação é laboratorial e não configura nem ativa um agente operacional.
+O protocolo v2 não tem fallback para v1: dashboard e agente têm de ser atualizados de forma coordenada. Esta instrumentação é laboratorial e não configura nem ativa um agente operacional. A camada de escrita do motor não fica exposta pelo contrato de transporte.
 
 ## Próximo passo seguro
 

@@ -4,20 +4,25 @@ This module is deliberately not imported or registered by auth.py. It never
 opens filesystem paths, creates processes, or configures an agent transport.
 """
 from copy import deepcopy
+import base64
+import hashlib
 import re
 import secrets
+from urllib.parse import quote
 
-from flask import Blueprint, Flask, abort, current_app, render_template, request, session, url_for
+from flask import Blueprint, Flask, Response, abort, current_app, make_response, render_template, request, session, url_for
 
 from file_paths import Denied, parts
+from file_service import FileAccessContext, FileReadService
 
 
 HOSTING_A = 'a' * 32
 HOSTING_B = 'b' * 32
-CLIENT_A = 'synthetic-client-a'
-CLIENT_B = 'synthetic-client-b'
+CLIENT_A = 'c' * 32
+CLIENT_B = 'd' * 32
 _HOSTING_ID = re.compile(r'^[0-9a-f]{32}$')
 _FIXED_MTIME = '2026-01-01T00:00:00Z'
+_MAX_BYTES = 5 * 1024 * 1024
 
 
 def _default_state():
@@ -72,14 +77,21 @@ def create_lab_app():
             abort(403)
         if owner_id != access_id and (owner_id, access_id) not in state['delegations']:
             abort(403)
-        return state, user_id, owner_id, access_id
+        actor = 'user:' + user_id
+        try:
+            authorization = FileAccessContext(
+                hosting_id=HOSTING_A if owner_id == CLIENT_A else HOSTING_B,
+                actor=actor, actor_type='user', owner_account_id=owner_id,
+                access_account_id=access_id, permission='files:view',
+                delegated=(owner_id != access_id))
+        except ValueError:
+            abort(403)
+        return state, authorization
 
-    def assigned_hostings(state, user_id, owner_id, access_id):
+    def assigned_hostings(state, authorization):
         visible = []
         for hosting_id, client_id in state['assignments'].items():
-            if client_id != owner_id or hosting_id not in state['hostings']:
-                continue
-            if owner_id != access_id and (owner_id, access_id) not in state['delegations']:
+            if client_id != authorization.owner_account_id or hosting_id not in state['hostings']:
                 continue
             site = state['hostings'][hosting_id]
             visible.append({'id': hosting_id, 'domain': site['domain']})
@@ -88,10 +100,11 @@ def create_lab_app():
     def require_site(hosting_id):
         if not isinstance(hosting_id, str) or not _HOSTING_ID.fullmatch(hosting_id):
             abort(404)
-        state, user_id, owner_id, access_id = context()
-        if state['assignments'].get(hosting_id) != owner_id or hosting_id not in state['hostings']:
+        state, authorization = context()
+        if (state['assignments'].get(hosting_id) != authorization.owner_account_id or
+                hosting_id not in state['hostings']):
             abort(404)
-        return state, user_id, owner_id, access_id, state['hostings'][hosting_id]
+        return state, authorization, state['hostings'][hosting_id]
 
     def list_directory(site, path, query):
         try:
@@ -136,25 +149,75 @@ def create_lab_app():
                          'path': relative})
         return sorted(rows, key=lambda row: (not row['directory'], row['name'].casefold())), query
 
+    def synthetic_adapter(hosting_id, actor, operation, path='', authorization_context=None, **args):
+        state = current_app.config['FILER_LAB_STATE']
+        try:
+            authorization = FileAccessContext.from_claim(hosting_id, actor, authorization_context)
+        except ValueError as exc:
+            raise Denied('synthetic authorization rejected') from exc
+        if state['assignments'].get(hosting_id) != authorization.owner_account_id:
+            raise Denied('synthetic hosting assignment changed')
+        site = state['hostings'].get(hosting_id)
+        if not site:
+            raise Denied('synthetic hosting not found')
+        if operation == 'list' and set(args) <= {'query'}:
+            rows, _ = list_directory(site, path, args.get('query', ''))
+            return rows
+        if operation == 'read' and not args:
+            try:
+                components = parts(path)
+            except (Denied, TypeError) as exc:
+                raise Denied('synthetic path rejected') from exc
+            relative = '/'.join(components)
+            if relative in site['symlinks']:
+                raise Denied('synthetic symlink marker refused')
+            data = site['files'].get(relative)
+            if not isinstance(data, bytes) or len(data) > _MAX_BYTES:
+                raise Denied('synthetic file unavailable')
+            return {'data': base64.b64encode(data).decode('ascii'),
+                    'version': hashlib.sha256(data).hexdigest()}
+        raise Denied('synthetic read-only operation rejected')
+
+    def get_service():
+        service = current_app.config.get('FILES_READ_SERVICE')
+        if not callable(getattr(service, 'execute', None)):
+            raise RuntimeError('synthetic file service unavailable')
+        return service
+
+    app.config['FILES_READ_SERVICE'] = FileReadService(synthetic_adapter)
+
+    def language():
+        selected = request.args.get('lang', 'pt')
+        if selected not in ('pt', 'en'):
+            abort(400)
+        return selected
+
     def unavailable():
-        return render_template('file_manager_unavailable.html'), 503
+        return render_template('file_manager_unavailable.html', lang=language(), lab_mode=True), 503
 
     @bp.get('/lab/files')
     def index():
-        state, user_id, owner_id, access_id = context()
+        state, authorization = context()
+        lang = language()
         if current_app.config['FILER_LAB_UNAVAILABLE']:
             return unavailable()
-        sites = assigned_hostings(state, user_id, owner_id, access_id)
+        sites = assigned_hostings(state, authorization)
         return render_template('file_manager_index.html', sites=sites, site=None,
-                               entries=[], path='', crumbs=[], query='', base=None)
+                               entries=[], path='', crumbs=[], query='', base=None, lang=lang)
 
     @bp.get('/lab/files/<hosting_id>')
     def browse(hosting_id):
-        state, user_id, owner_id, access_id, site = require_site(hosting_id)
+        state, authorization, site = require_site(hosting_id)
+        lang = language()
         if current_app.config['FILER_LAB_UNAVAILABLE']:
             return unavailable()
         path = request.args.get('path', '')
-        rows, query = list_directory(site, path, request.args.get('q', ''))
+        try:
+            rows = get_service().execute(authorization, 'list', path,
+                                         query=request.args.get('q', ''))
+        except (Denied, RuntimeError):
+            return unavailable()
+        query = request.args.get('q', '').strip()
         crumbs = []
         current = []
         for component in path.split('/') if path else []:
@@ -163,7 +226,58 @@ def create_lab_app():
         base = url_for('filer_lab.browse', hosting_id=hosting_id)
         return render_template('file_manager_index.html', sites=[], site={
             'id': hosting_id, 'domain': site['domain']}, entries=rows, path=path,
-            crumbs=crumbs, query=query, base=base)
+            crumbs=crumbs, query=query, base=base, lang=lang)
+
+    @bp.get('/lab/files/<hosting_id>/content')
+    def content(hosting_id):
+        state, authorization, site = require_site(hosting_id)
+        lang = language()
+        if current_app.config['FILER_LAB_UNAVAILABLE']:
+            return unavailable()
+        path = request.args.get('path', '')
+        try:
+            parts(path)
+        except (Denied, TypeError):
+            abort(404)
+        if not path:
+            abort(404)
+        mode = request.args.get('mode', 'download')
+        if mode not in ('preview', 'download'):
+            abort(400)
+        try:
+            result = get_service().execute(authorization, 'read', path)
+            raw = base64.b64decode(result['data'], validate=True)
+        except (Denied, RuntimeError, ValueError, KeyError, TypeError):
+            return unavailable()
+        if len(raw) > _MAX_BYTES:
+            abort(502)
+        filename = path.rsplit('/', 1)[-1]
+        headers = {'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'}
+        if mode == 'preview':
+            mime = None
+            if raw.startswith(b'\x89PNG\r\n\x1a\n'):
+                mime = 'image/png'
+            elif raw.startswith(b'\xff\xd8\xff'):
+                mime = 'image/jpeg'
+            elif raw.startswith((b'GIF87a', b'GIF89a')):
+                mime = 'image/gif'
+            if mime:
+                headers['Content-Security-Policy'] = "default-src 'none'; sandbox"
+                headers['Content-Disposition'] = 'inline; filename="preview"'
+                return Response(raw, content_type=mime, headers=headers)
+            try:
+                text = raw.decode('utf-8')
+            except UnicodeDecodeError:
+                abort(415)
+            back_url = url_for('filer_lab.browse', hosting_id=hosting_id,
+                               path=path.rsplit('/', 1)[0] if '/' in path else '', lang=lang)
+            response = make_response(render_template('file_manager_lab_preview.html',
+                filename=filename, content=text, back_url=back_url, lang=lang))
+            response.headers.update(headers)
+            response.headers['Content-Security-Policy'] = "default-src 'none'; sandbox"
+            return response
+        headers['Content-Disposition'] = "attachment; filename*=UTF-8''" + quote(filename, safe='')
+        return Response(raw, content_type='application/octet-stream', headers=headers)
 
     app.register_blueprint(bp)
     return app

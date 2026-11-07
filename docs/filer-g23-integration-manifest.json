@@ -1,0 +1,74 @@
+{
+  "mission": "G23-F",
+  "branch": "agent/filer",
+  "central_review_base": "4448a51a23c942fddd443e2da7be425a5fe39ede",
+  "status": "local-laboratory-only; not integrated; not published",
+  "activation_defaults": {
+    "FILES_READ_ADAPTER": "unset",
+    "FILES_READ_SERVICE": "unset",
+    "dynamic_reader": "disabled",
+    "agent_process": "not started",
+    "write_operations": "unsupported"
+  },
+  "existing_core_dependencies": [
+    "clients.require_client_module('files', 'view')",
+    "clients.current_account_context()",
+    "clients.admin_required()",
+    "hosting_assignments(hosting_id, client_id)",
+    "auth.py existing file_manager blueprint registration"
+  ],
+  "new_contract_components": [
+    {
+      "path": "file_service.py",
+      "purpose": "Typed Core authorization context and list/read-only service facade"
+    },
+    {
+      "path": "file_audit.py",
+      "purpose": "Validated JSONL events with hosting/account/delegation context, without content or full paths"
+    }
+  ],
+  "protocol": {
+    "file": "file_transport.py",
+    "version": 2,
+    "change": "HMAC-signed Core-derived authorization claim is required",
+    "fallback_to_v1": false,
+    "deployment_requirement": "dashboard adapter and agent must be upgraded together"
+  },
+  "laboratory_ui": {
+    "module": "file_manager_lab.py",
+    "registration": "standalone create_lab_app only; not imported or registered by auth.py",
+    "data": "synthetic in-memory fixtures only",
+    "routes": [
+      "GET /lab/files",
+      "GET /lab/files/<hosting_id>",
+      "GET /lab/files/<hosting_id>/content"
+    ],
+    "capabilities": ["browse", "search", "metadata", "preview", "download"],
+    "writes": false,
+    "process_or_network_access": false
+  },
+  "files_changed_or_added": [
+    "agent.py",
+    "file_agent_runtime.py",
+    "file_audit.py",
+    "file_manager.py",
+    "file_manager_lab.py",
+    "file_service.py",
+    "file_transport.py",
+    "templates/file_manager.html",
+    "templates/file_manager_index.html",
+    "templates/file_manager_lab_preview.html",
+    "templates/file_manager_unavailable.html",
+    "templates/file_preview.html",
+    "tests/linux_integration/run_lab.py",
+    "tests/test_file_manager.py",
+    "tests/test_file_manager_lab.py",
+    "tests/test_file_service.py",
+    "docs/filer-g23-contracts.md",
+    "docs/filer-g23-integration-manifest.json"
+  ],
+  "known_validation_gaps": [
+    "Linux-only Engine and real process transport integration tests were not executed in the Windows workspace",
+    "No CT, service, central worktree, real hosting, dashboard release, or external infrastructure was changed"
+  ]
+}

@@ -1,8 +1,8 @@
 {% extends 'client_base.html' %}
-{% block title %}Pré-visualização · {{ filename }}{% endblock %}
+{% block title %}{% if lang == 'en' %}Preview{% else %}Pré-visualização{% endif %} · {{ filename }}{% endblock %}
 {% block content %}
-<p><a href="{{ back_url }}">← Voltar aos ficheiros</a></p>
+<p><a href="{{ back_url }}">← {% if lang == 'en' %}Back to files{% else %}Voltar aos ficheiros{% endif %}</a></p>
 <h1>{{ filename }}</h1>
-<section class="group"><pre>{{ content }}</pre></section>
+<section class="group"><p>{% if lang == 'en' %}Safe text preview{% else %}Pré-visualização segura de texto{% endif %}</p><pre>{{ content }}</pre></section>
 <style>pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace}</style>
 {% endblock %}

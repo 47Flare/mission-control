@@ -1,6 +1,9 @@
 """Laboratory file engine. Linux only; no production transport or privileges are configured."""
 import base64, contextlib, ctypes, datetime, errno, fcntl, hashlib, json, os, re, stat, tempfile, time, uuid
 
+from file_audit import FileAuditLog
+from file_service import FileAccessContext
+
 MAX_BYTES = 5 * 1024 * 1024
 MAX_NODES = 1000
 MAX_TREE_BYTES = 25 * 1024 * 1024
@@ -31,18 +34,15 @@ def rename_new(source, name, target, dest):
         raise OSError(error,os.strerror(error))
 
 class Engine:
-    def __init__(self, root, audit, hosting_id=None, account_id=None):
+    def __init__(self, root, audit, hosting_id=None):
         # These identifiers come from the agent's trusted local configuration,
         # never from the request payload. Account context is optional because
         # hosting ownership can be managed by the dashboard.
         if hosting_id is not None and not re.fullmatch(r'[0-9a-f]{32}', hosting_id):
             raise ValueError('invalid trusted hosting identity')
-        if account_id is not None and (not isinstance(account_id, str) or
-                not re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}', account_id)):
-            raise ValueError('invalid trusted account identity')
         self.hosting_id = hosting_id
-        self.account_id = account_id
         self.root = os.path.abspath(root); self.audit = audit
+        self.audit_log = FileAuditLog(audit)
         self.rootfd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         self.dev = os.fstat(self.rootfd).st_dev
         self.lockfd = os.open(audit + '.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
@@ -134,16 +134,22 @@ class Engine:
                 finally: os.close(child)
                 os.rmdir(name,dir_fd=fd)
             else: os.unlink(name,dir_fd=fd)
-    def audit_event(self, actor, op, path, result, correlation_id=None, actor_source=None):
-        dashboard_assertion = actor_source == 'hmac_authenticated_dashboard_assertion'
+    def audit_event(self, actor, op, path, result, correlation_id=None, authorization_context=None):
+        core_context = None
+        if authorization_context is not None:
+            core_context = FileAccessContext.from_claim(self.hosting_id, actor, authorization_context)
         service_uid = os.geteuid() if hasattr(os,'geteuid') else None
         service_gid = os.getegid() if hasattr(os,'getegid') else None
         record={
             'timestamp':datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='milliseconds'),
             'hosting_id':self.hosting_id,
-            'account_id':self.account_id,
-            'actor':actor if dashboard_assertion else f'service:{service_uid}',
-            'actor_source':actor_source if dashboard_assertion else 'agent_service_identity',
+            'account_id':core_context.owner_account_id if core_context else None,
+            'access_account_id':core_context.access_account_id if core_context else None,
+            'delegated':core_context.delegated if core_context else False,
+            'permission':core_context.permission if core_context else None,
+            'authorization_source':'mission-control-core-hmac-assertion' if core_context else None,
+            'actor':actor if core_context else f'service:{service_uid}',
+            'actor_source':'hmac_authenticated_dashboard_assertion' if core_context else 'agent_service_identity',
             'service_uid':service_uid,
             'service_gid':service_gid,
             'operation':op,
@@ -151,30 +157,21 @@ class Engine:
             'result':result,
             'correlation_id':correlation_id,
         }
-        line=(json.dumps(record,ensure_ascii=True)+'\n').encode()
-        fd=os.open(self.audit,os.O_CREAT|os.O_APPEND|os.O_WRONLY|os.O_NOFOLLOW,0o600)
-        try:
-            view=memoryview(line)
-            while view:
-                written=os.write(fd,view)
-                if written <= 0: raise OSError('short audit write')
-                view=view[written:]
-            os.fsync(fd)
-        finally: os.close(fd)
+        self.audit_log.write(record)
     def audited(self, actor, op, path, action, audit_context=None):
         context = audit_context if isinstance(audit_context, dict) else {}
         correlation_id = context.get('correlation_id')
-        actor_source = context.get('actor_source')
         if not isinstance(correlation_id, str) or not re.fullmatch(r'[0-9a-f]{64}', correlation_id):
             correlation_id = None
+        authorization_context = context.get('authorization_context')
         with self.locked():
-            self.audit_event(actor,op,path,'started',correlation_id,actor_source)
+            self.audit_event(actor,op,path,'started',correlation_id,authorization_context)
             try:
                 result=action()
-                self.audit_event(actor,op,path,'ok',correlation_id,actor_source)
+                self.audit_event(actor,op,path,'ok',correlation_id,authorization_context)
                 return result
             except Exception:
-                self.audit_event(actor,op,path,'error',correlation_id,actor_source)
+                self.audit_event(actor,op,path,'error',correlation_id,authorization_context)
                 raise
     def execute(self,actor,op,path='',*,audit_context=None,**kw):
         return self.audited(actor,op,path,lambda:self._execute(op,path,**kw),audit_context)

@@ -8,6 +8,7 @@ from flask import Blueprint, Response, abort, current_app, make_response, render
 import clients
 import hosting
 from file_paths import Denied, parts
+from file_service import FileAccessContext, FileReadService, FileServiceUnavailable
 from file_transport import TransportError
 
 
@@ -20,7 +21,14 @@ def _authorise(ident, role):
         abort(404)
     if role == 'admin':
         clients.admin_required()
-        actor = 'superadmin'
+        with clients.connect() as db:
+            owner = db.execute('''SELECT a.client_id FROM hosting_assignments a
+                JOIN clients c ON c.id=a.client_id AND c.active=1
+                WHERE a.hosting_id=?''', (ident,)).fetchone()
+        if not owner:
+            abort(404)
+        return FileAccessContext(ident, 'superadmin', 'superadmin', owner['client_id'],
+                                 owner['client_id'], 'superadmin', False)
     elif role == 'client':
         client = clients.require_client_module('files', 'view')
         context = clients.current_account_context()
@@ -29,27 +37,51 @@ def _authorise(ident, role):
                 WHERE hosting_id=? AND client_id=?''', (ident, client['id'])).fetchone()
         if not assigned:
             abort(404)
-        actor = 'user:' + context['user_id']
+        return FileAccessContext(ident, 'user:' + context['user_id'], 'user',
+                                 client['id'], context['access_client_id'], 'files:view',
+                                 bool(context['delegated']))
     else:
         abort(404)
-    return actor
+
+
+def _language():
+    lang = request.args.get('lang', 'pt')
+    if lang not in ('pt', 'en'):
+        abort(400)
+    return lang
+
+
+def _unavailable(role, lang):
+    response = make_response(render_template('file_manager_unavailable.html',
+                                             role=role, lang=lang, lab_mode=False), 503)
+    response.headers['Cache-Control'] = 'no-store'
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    return response
 
 
 def _invoke(ident, role, operation, path='', **args):
     if operation not in ('list', 'read'):
         abort(403)
-    actor = _authorise(ident, role)
-    adapter = current_app.config.get('FILES_READ_ADAPTER')
-    if not callable(adapter):
-        abort(503)
+    context = _authorise(ident, role)
+    configured_service = current_app.config.get('FILES_READ_SERVICE')
+    if configured_service is not None:
+        if not callable(getattr(configured_service, 'execute', None)):
+            raise FileServiceUnavailable('invalid file service configuration')
+        service = configured_service
+    else:
+        adapter = current_app.config.get('FILES_READ_ADAPTER')
+        if not callable(adapter):
+            raise FileServiceUnavailable('file read adapter unavailable')
+        service = FileReadService(adapter)
     try:
-        result = adapter(ident, actor, operation, path, **args)
+        result = service.execute(context, operation, path, **args)
     except Denied:
         abort(404)
     except (TransportError, OSError, ValueError, KeyError, TypeError):
         current_app.logger.warning('File agent read unavailable')
         abort(503)
-    _authorise(ident, role)
+    if _authorise(ident, role) != context:
+        abort(403)
     return result
 
 
@@ -84,6 +116,7 @@ def _safe_entries(entries, path):
 
 
 def _page(role, ident, path=''):
+    lang = _language()
     path = request.args.get('path', path)
     _authorise(ident, role)
     item, _ = hosting.get_item(ident)
@@ -97,6 +130,8 @@ def _page(role, ident, path=''):
         abort(400)
     try:
         entries = _invoke(ident, role, 'list', path, query=query)
+    except FileServiceUnavailable:
+        return _unavailable(role, lang)
     except TypeError:
         abort(502)
     rows = _safe_entries(entries, path)
@@ -107,7 +142,7 @@ def _page(role, ident, path=''):
         crumbs.append((component, '/'.join(current)))
     return render_template('file_manager.html', domain=item['domain'], ident=ident,
                            role=role, base='/dashboard/' + ('client/' if role == 'client' else '') + 'files/' + ident,
-                           path=path, crumbs=crumbs, entries=rows, query=query)
+                           path=path, crumbs=crumbs, entries=rows, query=query, lang=lang)
 
 
 @bp.get('/dashboard/files/<ident>')
@@ -131,6 +166,7 @@ def client_content(ident):
 
 
 def _content(role, ident):
+    lang = _language()
     path = request.args.get('path', '')
     try:
         parts(path)
@@ -141,7 +177,10 @@ def _content(role, ident):
     mode = request.args.get('mode', 'download')
     if mode not in ('download', 'preview'):
         abort(400)
-    data = _invoke(ident, role, 'read', path)
+    try:
+        data = _invoke(ident, role, 'read', path)
+    except FileServiceUnavailable:
+        return _unavailable(role, lang)
     if not isinstance(data, dict) or not isinstance(data.get('data'), str):
         abort(502)
     try:
@@ -172,7 +211,7 @@ def _content(role, ident):
         parent = path.rsplit('/', 1)[0] if '/' in path else ''
         back_url = base + ('?path=' + quote(parent, safe='') if parent else '')
         response = make_response(render_template('file_preview.html', filename=filename,
-                                                 content=text, back_url=back_url))
+                                                 content=text, back_url=back_url, lang=lang))
         response.headers['Cache-Control'] = 'no-store'
         response.headers['X-Content-Type-Options'] = 'nosniff'
         response.headers['Content-Security-Policy'] = "default-src 'none'; sandbox"
