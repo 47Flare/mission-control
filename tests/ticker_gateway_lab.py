@@ -1,7 +1,7 @@
 """Synthetic-only Email Gateway model for G8.3-B tests.
 
 This module is deliberately confined to tests. It has no network, Flask, IMAP,
-SMTP, filesystem database-path, environment-config, or production adapter API.
+SMTP, filesystem database-path, or environment-config integration.
 """
 from dataclasses import dataclass
 from contextlib import contextmanager
@@ -23,7 +23,6 @@ from ticker_gateway_lab_migrations import (
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_MESSAGE_BYTES = 1024 * 1024
-_LAB_PROOF = object()
 
 
 class LabError(Exception):
@@ -38,30 +37,19 @@ class InjectedInterruption(LabError):
     pass
 
 
-@dataclass(frozen=True)
-class LabIdentityProof:
-    user_id: str
-    email: str
-    _authority: object
+class AuthorizationAdapter:
+    """Trusted Core boundary; implementations must recheck current DB state."""
+    def authorize_web_reply(self, db, ticket):
+        """Return Core actor claims only when identity/manage/account checks pass in db."""
+        raise NotImplementedError
 
+    def authorize_superadmin(self, db, operation, resource_id=None):
+        """Return an actor only for the named operation/resource under current auth state."""
+        raise NotImplementedError
 
-@dataclass(frozen=True)
-class LabPrincipal:
-    role: str
-    authenticated: bool
-    actor: str = 'lab-superadmin'
-
-
-@dataclass(frozen=True)
-class LabRequestContext:
-    """Sealed context issued by this test simulator's synthetic auth source."""
-    role: str
-    actor: str
-    user_id: str | None = None
-    owner_client_id: str | None = None
-    access_client_id: str | None = None
-    identity_proof: LabIdentityProof | None = None
-    _issuer: object = None
+    def resolve_inbound_identity(self, db, sender, message):
+        """Resolve an independently authenticated inbound identity, else return None."""
+        raise NotImplementedError
 
 
 @dataclass(frozen=True)
@@ -81,7 +69,6 @@ class SyntheticMail:
     uidvalidity: str
     uid: int
     raw: bytes
-    identity_proof: LabIdentityProof | None = None
 
 
 class _HTMLText(HTMLParser):
@@ -276,72 +263,18 @@ class FakeSMTP:
 
 class GatewayLab:
     """Explicitly enabled test-only gateway. It never owns real transport."""
-    def __init__(self, database, *, enabled=False):
+    def __init__(self, database, *, enabled=False, authorization_adapter=None):
         if not isinstance(database, SyntheticDatabase):
             raise TypeError('GatewayLab requires harness-owned synthetic SQLite')
         self.database = database
         self.enabled = bool(enabled)
-        self._context_issuer = object()
-        self._issued_contexts = {}
+        self.authorization_adapter = authorization_adapter
 
     @contextmanager
     def _connect(self):
         with self.database.connect() as db:
             db.row_factory = sqlite3.Row
             yield db
-
-    @staticmethod
-    def attest_identity(user_id, email):
-        """Create a synthetic trust signal; message headers cannot create one."""
-        return LabIdentityProof(user_id, email.strip().casefold(), _LAB_PROOF)
-
-    def synthetic_client_context(self, identity_proof, owner_client_id, access_client_id=None):
-        """Issue a client context from a synthetic identity-provider attestation."""
-        if (not isinstance(identity_proof, LabIdentityProof)
-                or identity_proof._authority is not _LAB_PROOF):
-            raise AuthorizationError('trusted synthetic identity attestation required')
-        return self._issue_context(
-            role='client', actor=identity_proof.user_id, user_id=identity_proof.user_id,
-            owner_client_id=owner_client_id,
-            access_client_id=access_client_id or owner_client_id,
-            identity_proof=identity_proof,
-        )
-
-    def synthetic_superadmin_context(self, actor='lab-superadmin'):
-        """Issue an explicitly synthetic Superadmin context for test fixtures only."""
-        return self._issue_context(role='superadmin', actor=actor)
-
-    def _issue_context(self, **claims):
-        context = LabRequestContext(**claims, _issuer=self._context_issuer)
-        self._issued_contexts[id(context)] = context
-        return context
-
-    def _is_issued_context(self, context):
-        return (isinstance(context, LabRequestContext)
-                and context._issuer is self._context_issuer
-                and self._issued_contexts.get(id(context)) is context)
-
-    def _authorize_web_reply(self, db, context, ticket):
-        if not self._is_issued_context(context):
-            return False
-        if context.role == 'superadmin':
-            return True
-        if context.role != 'client' or not context.identity_proof:
-            return False
-        proof = context.identity_proof
-        if (proof._authority is not _LAB_PROOF or proof.user_id != context.user_id
-                or context.owner_client_id != ticket['owner_client_id']
-                or not context.access_client_id):
-            return False
-        identity = db.execute('''SELECT 1 FROM users u JOIN user_identities i ON i.user_id=u.id
-            WHERE u.id=? AND u.active=1 AND lower(i.email)=?''',
-                              (context.user_id, proof.email.casefold())).fetchone()
-        if not identity:
-            return False
-        core_context = {'user_id': context.user_id,
-                        'client': {'id': context.owner_client_id},
-                        'access_client_id': context.access_client_id}
-        return _core_permission(db, core_context, 'manage')
 
     def poll(self, items, *, fail_before=None):
         if not self.enabled:
@@ -401,9 +334,15 @@ class GatewayLab:
 
     def _process_one(self, db, parsed, item, source):
         triage_reason = 'identity_unverified'
-        # Poll accepts an explicit proof through the item wrapper only for tests.
-        proof = getattr(item, 'identity_proof', None)
-        identity = self._resolve_identity(db, parsed.sender, proof)
+        identity = None
+        if self.authorization_adapter is not None:
+            resolver = getattr(self.authorization_adapter, 'resolve_inbound_identity', None)
+            if callable(resolver):
+                identity = resolver(db, parsed.sender, item)
+        if (not isinstance(identity, dict)
+                or identity.get('email', '').casefold() != parsed.sender.strip().casefold()
+                or not identity.get('user_id') or not identity.get('client_id')):
+            identity = None
         if parsed.auto_submitted:
             triage_reason = 'automatic_message'
         elif identity is not None:
@@ -430,25 +369,6 @@ class GatewayLab:
                 triage_reason = 'contact_not_authorized_to_open'
         triage_id = self._store_triage(db, parsed, source, triage_reason)
         return {'state': 'triage', 'outcome': 'triage', 'triage_id': triage_id}
-
-    def _resolve_identity(self, db, sender, proof):
-        if not isinstance(proof, LabIdentityProof) or proof._authority is not _LAB_PROOF:
-            return None
-        email = sender.strip().casefold()
-        if not email or email != proof.email:
-            return None
-        user = db.execute('''SELECT u.id FROM users u JOIN user_identities i ON i.user_id=u.id
-            WHERE u.id=? AND u.active=1 AND lower(i.email)=?''', (proof.user_id, email)).fetchone()
-        if not user:
-            return None
-        contacts = db.execute('''SELECT c.client_id,c.can_open_tickets,c.can_reply_tickets
-            FROM support_email_contacts c JOIN clients a ON a.id=c.client_id AND a.active=1
-            WHERE lower(c.email)=? AND c.verified_at IS NOT NULL AND c.revoked_at IS NULL''', (email,)).fetchall()
-        if len(contacts) != 1:
-            return None
-        return {'user_id': proof.user_id, 'email': email, 'client_id': contacts[0]['client_id'],
-                'can_open': bool(contacts[0]['can_open_tickets']),
-                'can_reply': bool(contacts[0]['can_reply_tickets'])}
 
     def _identity_has_permission(self, db, identity, operation):
         access = db.execute('''SELECT m.client_id FROM user_client_memberships m
@@ -511,20 +431,54 @@ class GatewayLab:
             (event_id,ticket_id,recipient_kind,recipient_id,owner_client_id,created_at)
             VALUES(?,?,'superadmin','lab-superadmin',?,?)''', (event_id, ticket_id, ticket['owner_client_id'], _now()))
 
-    def triage_queue(self, principal):
-        _require_superadmin(principal)
+    def _authorize_web_reply(self, db, ticket):
+        adapter = self.authorization_adapter
+        authorize = getattr(adapter, 'authorize_web_reply', None)
+        actor = authorize(db, ticket) if callable(authorize) else None
+        if not isinstance(actor, dict) or actor.get('role') not in ('client', 'superadmin'):
+            return None
+        if not isinstance(actor.get('actor'), str) or not actor['actor'].strip():
+            return None
+        if actor['role'] == 'superadmin':
+            return actor
+        user_id, owner_id, access_id, email = (actor.get('user_id'), actor.get('owner_client_id'),
+                                               actor.get('access_client_id'), actor.get('email'))
+        if (not user_id or actor['actor'] != user_id or owner_id != ticket['owner_client_id']
+                or not access_id or not email):
+            return None
+        identity = db.execute('''SELECT 1 FROM users u JOIN user_identities i ON i.user_id=u.id
+            WHERE u.id=? AND u.active=1 AND lower(i.email)=?''',
+                              (user_id, email.strip().casefold())).fetchone()
+        if not identity:
+            return None
+        core_context = {'user_id': user_id, 'client': {'id': owner_id}, 'access_client_id': access_id}
+        if not _core_permission(db, core_context, 'manage'):
+            return None
+        return actor
+
+    def _require_superadmin(self, db, operation, resource_id=None):
+        adapter = self.authorization_adapter
+        authorize = getattr(adapter, 'authorize_superadmin', None)
+        actor = authorize(db, operation, resource_id) if callable(authorize) else None
+        if (not isinstance(actor, dict) or actor.get('role') != 'superadmin'
+                or not isinstance(actor.get('actor'), str) or not actor['actor'].strip()):
+            raise AuthorizationError('Core authorization adapter denied operation')
+        return actor['actor']
+
+    def triage_queue(self):
         with self._connect() as db:
+            self._require_superadmin(db, 'triage_read')
             rows = db.execute('''SELECT id,source_key,sender,subject,reason,created_at
                 FROM ticket_email_triage WHERE state='pending' ORDER BY id''').fetchall()
             return [dict(row) for row in rows]
 
-    def decide_triage(self, principal, triage_id, action, *, owner_client_id=None, ticket_id=None):
-        _require_superadmin(principal)
+    def decide_triage(self, triage_id, action, *, owner_client_id=None, ticket_id=None):
         if action not in ('associate', 'create', 'reject', 'archive'):
             raise LabError('invalid triage action')
         with self._connect() as db:
             db.execute('BEGIN IMMEDIATE')
             try:
+                actor = self._require_superadmin(db, 'triage_decide', triage_id)
                 triage = db.execute('SELECT * FROM ticket_email_triage WHERE id=? AND state=\'pending\'',
                                     (triage_id,)).fetchone()
                 if not triage:
@@ -564,7 +518,7 @@ class GatewayLab:
                     db.execute('''INSERT INTO ticket_notifications
                         (event_id,ticket_id,recipient_kind,recipient_id,owner_client_id,created_at)
                         VALUES(?,?,'superadmin',?,?,?)''',
-                               (event_id, ticket_id, principal.actor, owner_client_id, _now()))
+                               (event_id, ticket_id, actor, owner_client_id, _now()))
                     db.execute('UPDATE ticket_email_ingest_sources SET state=\'associated\' WHERE source_key=?', (source,))
                     db.execute('UPDATE ticket_email_imap_items SET outcome=\'triage\' WHERE source_key=?', (source,))
                     decision_ticket, decision_owner = ticket_id, owner_client_id
@@ -575,7 +529,7 @@ class GatewayLab:
                     decision_ticket = decision_owner = None
                 db.execute('''INSERT INTO ticket_triage_decisions
                     (triage_id,action,ticket_id,owner_client_id,actor,created_at)
-                    VALUES(?,?,?,?,?,?)''', (triage_id, action, decision_ticket, decision_owner, principal.actor, _now()))
+                    VALUES(?,?,?,?,?,?)''', (triage_id, action, decision_ticket, decision_owner, actor, _now()))
                 db.execute('UPDATE ticket_email_triage SET state=? WHERE id=?',
                            ('discarded' if action in ('reject', 'archive') else 'resolved', triage_id))
                 db.execute('''INSERT INTO ticket_email_gateway_audit(source_key,action,ticket_id,detail,created_at)
@@ -593,31 +547,32 @@ class GatewayLab:
         row = db.execute('SELECT number FROM ticket_public_numbers WHERE ticket_id=?', (ticket_id,)).fetchone()
         return f'47FL-{row[0]:06d}' if row else None
 
-    def record_web_reply(self, context, ticket_id, body, *, recipient=None, fail_enqueue=False):
+    def record_web_reply(self, ticket_id, body, *, recipient=None, fail_enqueue=False):
         """Authorize in the write transaction, commit the reply, then enqueue separately."""
         if not body.strip() or len(body) > 6000:
             raise LabError('invalid web reply')
-        if isinstance(context, LabRequestContext) and context.role == 'client' and recipient is not None:
-            raise AuthorizationError('client replies cannot choose an email recipient')
         message_id = f'<{uuid.uuid4().hex}@47flare.test>'
-        author_kind = None
+        actor = None
         with self._connect() as db:
             db.execute('BEGIN IMMEDIATE')
             try:
                 ticket = db.execute('SELECT owner_client_id,status FROM tickets WHERE id=?', (ticket_id,)).fetchone()
                 if not ticket or ticket['status'] == 'closed':
                     raise LabError('ticket is absent or closed')
-                if not self._authorize_web_reply(db, context, ticket):
+                actor = self._authorize_web_reply(db, ticket)
+                if actor is None:
                     raise AuthorizationError('authenticated ticket manage permission required')
-                author_kind = context.role
+                author_kind = actor['role']
+                if author_kind == 'client' and recipient is not None:
+                    raise AuthorizationError('client replies cannot choose an email recipient')
                 db.execute('''INSERT INTO ticket_messages
                     (ticket_id,author_kind,author_user_id,body,created_at) VALUES(?,?,?,?,?)''',
-                           (ticket_id, author_kind, context.user_id, body, _now()))
+                           (ticket_id, author_kind, actor.get('user_id'), body, _now()))
                 message_row_id = db.execute('SELECT last_insert_rowid()').fetchone()[0]
                 db.execute('''INSERT INTO ticket_events
                     (ticket_id,actor_kind,actor_user_id,action,new_value,created_at)
                     VALUES(?,?,?,'reply',?,?)''',
-                           (ticket_id, author_kind, context.user_id, message_id, _now()))
+                           (ticket_id, author_kind, actor.get('user_id'), message_id, _now()))
                 event_id = db.execute('SELECT last_insert_rowid()').fetchone()[0]
                 if author_kind == 'superadmin':
                     db.execute('''INSERT INTO ticket_notifications
@@ -628,7 +583,7 @@ class GatewayLab:
                     db.execute('''INSERT INTO ticket_notifications
                         (event_id,ticket_id,recipient_kind,recipient_id,owner_client_id,created_at)
                         VALUES(?,?,'superadmin',?,?,?)''',
-                               (event_id, ticket_id, context.actor, ticket['owner_client_id'], _now()))
+                               (event_id, ticket_id, actor['actor'], ticket['owner_client_id'], _now()))
                 db.execute('UPDATE tickets SET updated_at=? WHERE id=?', (_now(), ticket_id))
                 db.commit()
             except Exception:
@@ -690,11 +645,13 @@ class GatewayLab:
                             type(exc).__name__, _now()))
             return {'message_id': message_id, 'queued': False, 'reason': 'enqueue_failed'}
 
-    def add_internal_note(self, principal, ticket_id, body):
-        _require_superadmin(principal)
+    def add_internal_note(self, ticket_id, body):
         with self._connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            self._require_superadmin(db, 'internal_note_write', ticket_id)
             db.execute('''INSERT INTO ticket_internal_notes(ticket_id,body,created_at)
                 VALUES(?,?,?)''', (ticket_id, body, _now()))
+            db.commit()
 
     def client_visible_messages(self, user_id, owner_id, access_id, ticket_id):
         """Synthetic client projection: Core view permission, public messages only."""
@@ -819,19 +776,19 @@ class GatewayLab:
                     db.rollback()
                 raise
 
-    def reconcile(self, principal, attempt_id, decision, evidence):
-        _require_superadmin(principal)
+    def reconcile(self, attempt_id, decision, evidence):
         if decision not in ('accepted', 'rejected', 'unknown') or not evidence.strip() or len(evidence) > 500:
             raise LabError('invalid reconciliation decision')
         with self._connect() as db:
             db.execute('BEGIN IMMEDIATE')
             try:
+                actor = self._require_superadmin(db, 'delivery_reconcile', attempt_id)
                 attempt = db.execute('SELECT * FROM ticket_email_delivery_attempts WHERE id=?', (attempt_id,)).fetchone()
                 if not attempt or attempt['state'] not in ('uncertain', 'claimed'):
                     raise LabError('attempt is not reconcilable')
                 db.execute('''INSERT INTO ticket_email_reconciliation
                     (attempt_id,decision,evidence,actor,created_at) VALUES(?,?,?,?,?)''',
-                           (attempt_id, decision, evidence.strip(), principal.actor, _now()))
+                           (attempt_id, decision, evidence.strip(), actor, _now()))
                 # A reconciliation may settle history but never creates another attempt.
                 if decision == 'accepted':
                     self._set_reconciled_state(db, attempt, 'accepted')
@@ -864,8 +821,3 @@ class GatewayLab:
             new_state = 'failed'
         db.execute('''INSERT INTO ticket_email_outbox_events
             (outbox_id,old_state,new_state,created_at) VALUES(?,'pending',?,?)''', (outbox_id, new_state, _now()))
-
-
-def _require_superadmin(principal):
-    if not isinstance(principal, LabPrincipal) or not principal.authenticated or principal.role != 'superadmin':
-        raise AuthorizationError('authenticated Superadmin required')

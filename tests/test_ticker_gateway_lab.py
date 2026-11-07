@@ -9,12 +9,54 @@ from pathlib import Path
 
 from ticker_gateway_lab import (
     AuthorizationError, FakeSMTP, GatewayLab, InjectedInterruption, LabError,
-    LabPrincipal, LabRequestContext, SyntheticMail, create_core_synthetic_database, parse_message,
+    SyntheticMail, create_core_synthetic_database, parse_message,
 )
 
 
-ADMIN = LabPrincipal('superadmin', True)
-CLIENT = LabPrincipal('client', True, 'user-a')
+class FakeCoreAuthorizationAdapter:
+    """Test fixture only; arbitrary code in this process is not a trust boundary."""
+    def __init__(self):
+        self.superadmin_enabled = True
+        self.web_actor = None
+        self.inbound_attestations = {}
+        self.web_authorization_in_transaction = False
+
+    def set_web_client(self, user_id='user-a', email='alice@example.test',
+                       owner_client_id='owner-a', access_client_id=None):
+        self.web_actor = {'role': 'client', 'actor': user_id, 'user_id': user_id,
+                          'email': email, 'owner_client_id': owner_client_id,
+                          'access_client_id': access_client_id or owner_client_id}
+
+    def set_web_superadmin(self, actor='fixture-superadmin'):
+        self.web_actor = {'role': 'superadmin', 'actor': actor}
+
+    def attest_inbound_fixture(self, item, user_id, email):
+        self.inbound_attestations[(item.mailbox, item.uidvalidity, item.uid)] = (user_id, email.casefold())
+
+    def resolve_inbound_identity(self, db, sender, item):
+        identity = self.inbound_attestations.get((item.mailbox, item.uidvalidity, item.uid))
+        if not identity or identity[1] != sender.strip().casefold():
+            return None
+        user_id, email = identity
+        active = db.execute('''SELECT 1 FROM users u JOIN user_identities i ON i.user_id=u.id
+            WHERE u.id=? AND u.active=1 AND lower(i.email)=?''', (user_id, email)).fetchone()
+        contacts = db.execute('''SELECT c.client_id,c.can_open_tickets,c.can_reply_tickets
+            FROM support_email_contacts c JOIN clients a ON a.id=c.client_id AND a.active=1
+            WHERE lower(c.email)=? AND c.verified_at IS NOT NULL AND c.revoked_at IS NULL''', (email,)).fetchall()
+        if not active or len(contacts) != 1:
+            return None
+        return {'user_id': user_id, 'email': email, 'client_id': contacts[0]['client_id'],
+                'can_open': bool(contacts[0]['can_open_tickets']),
+                'can_reply': bool(contacts[0]['can_reply_tickets'])}
+
+    def authorize_web_reply(self, db, _ticket):
+        self.web_authorization_in_transaction = db.in_transaction
+        return self.web_actor
+
+    def authorize_superadmin(self, _db, _operation, _resource_id=None):
+        if self.superadmin_enabled:
+            return {'role': 'superadmin', 'actor': 'fixture-superadmin'}
+        return None
 
 
 def raw_message(sender='unknown@example.test', subject='Apoio sintético', body='Pedido de ajuda',
@@ -38,8 +80,9 @@ def raw_message(sender='unknown@example.test', subject='Apoio sintético', body=
 class GatewayLabTests(unittest.TestCase):
     def setUp(self):
         self.db = create_core_synthetic_database()
-        self.gateway = GatewayLab(self.db, enabled=True)
-        self.disabled = GatewayLab(self.db)
+        self.authorization = FakeCoreAuthorizationAdapter()
+        self.gateway = GatewayLab(self.db, enabled=True, authorization_adapter=self.authorization)
+        self.disabled = GatewayLab(self.db, authorization_adapter=self.authorization)
 
     def tearDown(self):
         self.db.close()
@@ -50,9 +93,11 @@ class GatewayLabTests(unittest.TestCase):
             db.row_factory = sqlite3.Row
             yield db
 
-    def item(self, uid, raw=None, mailbox='INBOX', validity='10', proof=None):
-        return SyntheticMail(mailbox, validity, uid,
-                             raw or raw_message(), proof)
+    def item(self, uid, raw=None, mailbox='INBOX', validity='10', fixture_identity=None):
+        item = SyntheticMail(mailbox, validity, uid, raw or raw_message())
+        if fixture_identity:
+            self.authorization.attest_inbound_fixture(item, *fixture_identity)
+        return item
 
     def seed_ticket(self, ticket_id='ticket-a', owner='owner-a', status='open', message_id='<parent@example.test>', database=None):
         with (database or self.db).connect() as db:
@@ -68,14 +113,14 @@ class GatewayLabTests(unittest.TestCase):
             number = db.execute('SELECT number FROM ticket_public_numbers WHERE ticket_id=?', (ticket_id,)).fetchone()[0]
             return number
 
-    def proof(self, user='user-a', email='alice@example.test'):
-        return self.gateway.attest_identity(user, email)
+    def fixture_identity(self, user='user-a', email='alice@example.test'):
+        return user, email
 
-    def admin_context(self, gateway=None):
-        return (gateway or self.gateway).synthetic_superadmin_context()
+    def enable_fake_superadmin(self, gateway=None):
+        self.authorization.set_web_superadmin()
 
-    def client_context(self, user='user-a', owner='owner-a', access=None, email='alice@example.test'):
-        return self.gateway.synthetic_client_context(self.proof(user, email), owner, access)
+    def configure_fake_client_actor(self, user='user-a', owner='owner-a', access=None, email='alice@example.test'):
+        self.authorization.set_web_client(user, email, owner, access)
 
     @staticmethod
     def ticket_write_counts(db, ticket_id):
@@ -88,8 +133,9 @@ class GatewayLabTests(unittest.TestCase):
 
     def test_owner_with_core_manage_permission_can_write_client_reply(self):
         self.seed_ticket()
-        context = self.client_context()
-        result = self.gateway.record_web_reply(context, 'ticket-a', 'Resposta do proprietário')
+        self.configure_fake_client_actor()
+        result = self.gateway.record_web_reply('ticket-a', 'Resposta do proprietário')
+        self.assertTrue(self.authorization.web_authorization_in_transaction)
         self.assertEqual(result['reason'], 'client_web_reply')
         with self.conn() as db:
             row = db.execute('''SELECT author_kind,author_user_id FROM ticket_messages
@@ -97,20 +143,20 @@ class GatewayLabTests(unittest.TestCase):
             self.assertEqual(tuple(row), ('client', 'user-a'))
             self.assertEqual(db.execute('SELECT COUNT(*) FROM ticket_email_outbox').fetchone()[0], 0)
 
-    def test_other_account_context_is_denied_without_writes(self):
+    def test_other_account_actor_is_denied_without_writes(self):
         self.seed_ticket()
-        context = self.client_context('user-b', 'owner-b', 'owner-b', 'bob@example.test')
+        self.configure_fake_client_actor('user-b', 'owner-b', 'owner-b', 'bob@example.test')
         with self.conn() as db:
             before = self.ticket_write_counts(db, 'ticket-a')
         with self.assertRaises(AuthorizationError):
-            self.gateway.record_web_reply(context, 'ticket-a', 'Não autorizado')
+            self.gateway.record_web_reply('ticket-a', 'Não autorizado')
         with self.conn() as db:
             self.assertEqual(self.ticket_write_counts(db, 'ticket-a'), before)
 
-    def test_delegated_context_can_reply_through_core_permission(self):
+    def test_delegated_actor_can_reply_through_core_permission(self):
         self.seed_ticket()
-        context = self.client_context('user-c', 'owner-a', 'delegate-c', 'carol@example.test')
-        self.gateway.record_web_reply(context, 'ticket-a', 'Resposta delegada')
+        self.configure_fake_client_actor('user-c', 'owner-a', 'delegate-c', 'carol@example.test')
+        self.gateway.record_web_reply('ticket-a', 'Resposta delegada')
         with self.conn() as db:
             row = db.execute('''SELECT author_kind,author_user_id FROM ticket_messages
                 WHERE ticket_id='ticket-a' ORDER BY id DESC LIMIT 1''').fetchone()
@@ -118,52 +164,52 @@ class GatewayLabTests(unittest.TestCase):
 
     def test_revoked_delegate_is_denied_without_writes(self):
         self.seed_ticket()
-        context = self.client_context('user-c', 'owner-a', 'delegate-c', 'carol@example.test')
+        self.configure_fake_client_actor('user-c', 'owner-a', 'delegate-c', 'carol@example.test')
         with self.conn() as db:
             db.execute("DELETE FROM client_ticket_delegations WHERE owner_client_id='owner-a' AND delegate_client_id='delegate-c'")
             before = self.ticket_write_counts(db, 'ticket-a')
         with self.assertRaises(AuthorizationError):
-            self.gateway.record_web_reply(context, 'ticket-a', 'Delegação revogada')
+            self.gateway.record_web_reply('ticket-a', 'Delegação revogada')
         with self.conn() as db:
             self.assertEqual(self.ticket_write_counts(db, 'ticket-a'), before)
 
     def test_permission_revoked_immediately_before_write_is_rechecked(self):
         self.seed_ticket()
-        context = self.client_context()
+        self.configure_fake_client_actor()
         with self.conn() as db:
             db.execute("UPDATE user_client_ticket_permissions SET can_manage=0 WHERE user_id='user-a' AND client_id='owner-a'")
             before = self.ticket_write_counts(db, 'ticket-a')
         with self.assertRaises(AuthorizationError):
-            self.gateway.record_web_reply(context, 'ticket-a', 'Grant revogado')
+            self.gateway.record_web_reply('ticket-a', 'Grant revogado')
         with self.conn() as db:
             self.assertEqual(self.ticket_write_counts(db, 'ticket-a'), before)
 
-    def test_membership_revocation_after_context_issue_blocks_write(self):
+    def test_membership_revocation_before_write_is_rechecked(self):
         self.seed_ticket()
-        context = self.client_context()
+        self.configure_fake_client_actor()
         with self.conn() as db:
             db.execute("UPDATE user_client_memberships SET active=0,revoked_at='now' WHERE user_id='user-a' AND client_id='owner-a'")
             before = self.ticket_write_counts(db, 'ticket-a')
         with self.assertRaises(AuthorizationError):
-            self.gateway.record_web_reply(context, 'ticket-a', 'Membership revogada')
+            self.gateway.record_web_reply('ticket-a', 'Membership revogada')
         with self.conn() as db:
             self.assertEqual(self.ticket_write_counts(db, 'ticket-a'), before)
 
     def test_view_only_permission_cannot_write_reply(self):
         self.seed_ticket()
-        context = self.client_context()
+        self.configure_fake_client_actor()
         with self.conn() as db:
             db.execute("UPDATE user_client_ticket_permissions SET can_manage=0 WHERE user_id='user-a' AND client_id='owner-a'")
             before = self.ticket_write_counts(db, 'ticket-a')
         with self.assertRaises(AuthorizationError):
-            self.gateway.record_web_reply(context, 'ticket-a', 'Só leitura')
+            self.gateway.record_web_reply('ticket-a', 'Só leitura')
         with self.conn() as db:
             self.assertEqual(self.ticket_write_counts(db, 'ticket-a'), before)
 
-    def test_synthetic_superadmin_context_can_write_and_enqueue(self):
+    def test_fake_core_adapter_authorizes_superadmin_and_enqueue(self):
         self.seed_ticket()
-        context = self.admin_context()
-        result = self.gateway.record_web_reply(context, 'ticket-a', 'Resposta Superadmin sintética',
+        self.enable_fake_superadmin()
+        result = self.gateway.record_web_reply('ticket-a', 'Resposta Superadmin sintética',
                                                recipient='alice@example.test')
         self.assertTrue(result['queued'])
         with self.conn() as db:
@@ -172,15 +218,23 @@ class GatewayLabTests(unittest.TestCase):
             self.assertEqual(tuple(row), ('superadmin', None))
             self.assertEqual(db.execute('SELECT COUNT(*) FROM ticket_email_outbox WHERE ticket_id=\'ticket-a\'').fetchone()[0], 1)
 
-    def test_forged_superadmin_and_boolean_flag_are_not_authority(self):
+    def test_no_adapter_and_caller_supplied_identity_are_denied(self):
         self.seed_ticket()
-        forged = LabRequestContext(role='superadmin', actor='attacker')
+        self.assertFalse(hasattr(GatewayLab, 'attest_identity'))
+        self.assertFalse(hasattr(GatewayLab, 'synthetic_client_context'))
+        self.assertFalse(hasattr(GatewayLab, 'synthetic_superadmin_context'))
+        no_adapter = GatewayLab(self.db, enabled=True)
         with self.conn() as db:
             before = self.ticket_write_counts(db, 'ticket-a')
         with self.assertRaises(AuthorizationError):
-            self.gateway.record_web_reply(forged, 'ticket-a', 'Contexto fabricado')
+            no_adapter.record_web_reply('ticket-a', 'Sem adaptador')
         with self.assertRaises(TypeError):
-            self.gateway.record_web_reply(None, 'ticket-a', 'Flag fabricada', superadmin=True)
+            self.gateway.record_web_reply('ticket-a', 'Identidade fabricada', superadmin=True)
+        with self.assertRaises(TypeError):
+            self.gateway.record_web_reply('ticket-a', 'Contexto fornecido', context={'role': 'superadmin'})
+        self.authorization.web_actor = {'role': 'superadmin'}
+        with self.assertRaises(AuthorizationError):
+            self.gateway.record_web_reply('ticket-a', 'Superadmin incompleto')
         with self.conn() as db:
             self.assertEqual(self.ticket_write_counts(db, 'ticket-a'), before)
 
@@ -189,7 +243,8 @@ class GatewayLabTests(unittest.TestCase):
         with self.conn() as db:
             before = self.ticket_write_counts(db, 'ticket-a')
         with self.assertRaises(AuthorizationError):
-            self.gateway.record_web_reply(None, 'ticket-a', 'Sem identidade')
+            no_adapter = GatewayLab(self.db, enabled=True)
+            no_adapter.record_web_reply('ticket-a', 'Sem identidade')
         with self.conn() as db:
             self.assertEqual(self.ticket_write_counts(db, 'ticket-a'), before)
 
@@ -217,6 +272,16 @@ class GatewayLabTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT COUNT(*) FROM ticket_email_outbox').fetchone()[0], 0)
             self.assertEqual(db.execute('SELECT COUNT(*) FROM ticket_email_imap_state').fetchone()[0], 0)
 
+    def test_missing_inbound_adapter_keeps_message_in_triage(self):
+        gateway = GatewayLab(self.db, enabled=True)
+        result = gateway.poll([SyntheticMail('INBOX', '10', 1,
+                                              raw_message(sender='alice@example.test'))])
+        self.assertEqual(result['triage'], 1)
+        with self.conn() as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM tickets').fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT reason FROM ticket_email_triage").fetchone()[0],
+                             'identity_unverified')
+
     def test_simulator_has_no_real_transport_or_network_imports(self):
         source = Path(__file__).with_name('ticker_gateway_lab.py').read_text(encoding='utf-8')
         modules = set()
@@ -243,14 +308,14 @@ class GatewayLabTests(unittest.TestCase):
             db.execute('''INSERT INTO support_email_contacts
                 (id,client_id,email,verified_at,verification_method,can_open_tickets,can_reply_tickets,created_at,created_by)
                 VALUES('contact-duplicate','owner-b','alice@example.test','synthetic','lab-proof',1,1,'lab','fixture')''')
-        self.gateway.poll([self.item(1, raw_message(sender='alice@example.test'), proof=self.proof())])
+        self.gateway.poll([self.item(1, raw_message(sender='alice@example.test'), fixture_identity=self.fixture_identity())])
         with self.conn() as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM tickets').fetchone()[0], 0)
             self.assertEqual(db.execute('SELECT COUNT(*) FROM ticket_email_triage').fetchone()[0], 1)
 
     def test_authenticated_new_message_creates_ticket_and_public_number(self):
         result = self.gateway.poll([self.item(1, raw_message(sender='Alice <alice@example.test>'),
-                                               proof=self.proof())])
+                                               fixture_identity=self.fixture_identity())])
         self.assertEqual(result['triage'], 0)
         with self.conn() as db:
             ticket = db.execute('SELECT id,owner_client_id FROM tickets').fetchone()
@@ -262,12 +327,12 @@ class GatewayLabTests(unittest.TestCase):
 
     def test_verified_delegated_identity_uses_core_permission_and_revocation(self):
         self.gateway.poll([self.item(1, raw_message(sender='carol@example.test'),
-                                     proof=self.proof('user-c', 'carol@example.test'))])
+                                     fixture_identity=self.fixture_identity('user-c', 'carol@example.test'))])
         with self.conn() as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM tickets WHERE owner_client_id=\'owner-a\'').fetchone()[0], 1)
             db.execute("UPDATE client_ticket_delegations SET can_manage=0 WHERE owner_client_id='owner-a' AND delegate_client_id='delegate-c'")
         self.gateway.poll([self.item(2, raw_message(sender='carol@example.test', message_id='<after-revoke@test>'),
-                                     proof=self.proof('user-c', 'carol@example.test'))])
+                                     fixture_identity=self.fixture_identity('user-c', 'carol@example.test'))])
         with self.conn() as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM tickets WHERE owner_client_id=\'owner-a\'').fetchone()[0], 1)
             self.assertEqual(db.execute('SELECT reason FROM ticket_email_triage ORDER BY id DESC LIMIT 1').fetchone()[0],
@@ -276,7 +341,7 @@ class GatewayLabTests(unittest.TestCase):
     def test_verified_reference_to_other_account_stays_triaged(self):
         self.seed_ticket('private-b', 'owner-b', 'open', '<private-b@test>')
         self.gateway.poll([self.item(1, raw_message(sender='alice@example.test', in_reply_to='<private-b@test>'),
-                                     proof=self.proof())])
+                                     fixture_identity=self.fixture_identity())])
         with self.conn() as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM ticket_email_triage').fetchone()[0], 1)
             self.assertEqual(db.execute('SELECT COUNT(*) FROM ticket_messages WHERE ticket_id=\'private-b\'').fetchone()[0], 1)
@@ -285,7 +350,7 @@ class GatewayLabTests(unittest.TestCase):
         self.seed_ticket('ticket-a', 'owner-a', 'open', '<a@test>')
         self.seed_ticket('ticket-b', 'owner-a', 'open', '<b@test>')
         self.gateway.poll([self.item(1, raw_message(sender='alice@example.test', references='<a@test> <b@test>'),
-                                     proof=self.proof())])
+                                     fixture_identity=self.fixture_identity())])
         with self.conn() as db:
             self.assertEqual(db.execute('SELECT reason FROM ticket_email_triage').fetchone()[0],
                              'contradictory_ticket_references')
@@ -293,7 +358,7 @@ class GatewayLabTests(unittest.TestCase):
     def test_closed_ticket_reference_stays_triaged(self):
         self.seed_ticket('closed-a', 'owner-a', 'closed', '<closed@test>')
         self.gateway.poll([self.item(1, raw_message(sender='alice@example.test', in_reply_to='<closed@test>'),
-                                     proof=self.proof())])
+                                     fixture_identity=self.fixture_identity())])
         with self.conn() as db:
             self.assertEqual(db.execute('SELECT reason FROM ticket_email_triage').fetchone()[0],
                              'ticket_not_authorized_or_closed')
@@ -329,21 +394,23 @@ class GatewayLabTests(unittest.TestCase):
 
     def test_auto_submitted_and_unverified_contact_are_triaged(self):
         self.gateway.poll([self.item(1, raw_message(sender='alice@example.test', extra={'Auto-Submitted': 'auto-replied'}),
-                                     proof=self.proof()),
+                                     fixture_identity=self.fixture_identity()),
                            self.item(2, raw_message(sender='new@example.test'),
-                                     proof=self.proof('user-a', 'new@example.test'))])
+                                     fixture_identity=self.fixture_identity('user-a', 'new@example.test'))])
         with self.conn() as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM tickets').fetchone()[0], 0)
             self.assertEqual(db.execute('SELECT COUNT(*) FROM ticket_email_triage').fetchone()[0], 2)
 
     def test_triage_requires_superadmin_and_invalid_association_is_atomic(self):
         self.gateway.poll([self.item(1)])
-        queue = self.gateway.triage_queue(ADMIN)
+        queue = self.gateway.triage_queue()
         triage_id = queue[0]['id']
+        self.authorization.superadmin_enabled = False
         with self.assertRaises(AuthorizationError):
-            self.gateway.triage_queue(CLIENT)
+            self.gateway.triage_queue()
+        self.authorization.superadmin_enabled = True
         with self.assertRaises(LabError):
-            self.gateway.decide_triage(ADMIN, triage_id, 'associate', owner_client_id='owner-b', ticket_id='missing')
+            self.gateway.decide_triage(triage_id, 'associate', owner_client_id='owner-b', ticket_id='missing')
         with self.conn() as db:
             self.assertEqual(db.execute('SELECT state FROM ticket_email_triage WHERE id=?', (triage_id,)).fetchone()[0], 'pending')
             self.assertEqual(db.execute('SELECT COUNT(*) FROM ticket_triage_decisions').fetchone()[0], 0)
@@ -352,10 +419,10 @@ class GatewayLabTests(unittest.TestCase):
     def test_triage_association_preserves_threading_and_account_isolation(self):
         self.seed_ticket('ticket-a', 'owner-a', 'open', '<existing@test>')
         self.gateway.poll([self.item(1, raw_message(in_reply_to='<existing@test>', references='<root@test> <existing@test>'))])
-        triage_id = self.gateway.triage_queue(ADMIN)[0]['id']
+        triage_id = self.gateway.triage_queue()[0]['id']
         with self.assertRaises(LabError):
-            self.gateway.decide_triage(ADMIN, triage_id, 'associate', owner_client_id='owner-b', ticket_id='ticket-a')
-        decision = self.gateway.decide_triage(ADMIN, triage_id, 'associate', owner_client_id='owner-a', ticket_id='ticket-a')
+            self.gateway.decide_triage(triage_id, 'associate', owner_client_id='owner-b', ticket_id='ticket-a')
+        decision = self.gateway.decide_triage(triage_id, 'associate', owner_client_id='owner-a', ticket_id='ticket-a')
         self.assertEqual(decision['ticket_id'], 'ticket-a')
         self.assertEqual(decision['public_number'], '47FL-000001')
         with self.conn() as db:
@@ -368,8 +435,8 @@ class GatewayLabTests(unittest.TestCase):
         results = []
         for uid, action in ((1, 'create'), (2, 'reject'), (3, 'archive')):
             self.gateway.poll([self.item(uid, raw_message(message_id=f'<triage-{uid}@test>'))])
-            triage_id = self.gateway.triage_queue(ADMIN)[-1]['id']
-            results.append(self.gateway.decide_triage(ADMIN, triage_id, action,
+            triage_id = self.gateway.triage_queue()[-1]['id']
+            results.append(self.gateway.decide_triage(triage_id, action,
                                                        owner_client_id='owner-a' if action == 'create' else None))
         self.assertRegex(results[0]['public_number'], r'^47FL-\d{6}$')
         with self.conn() as db:
@@ -378,10 +445,11 @@ class GatewayLabTests(unittest.TestCase):
 
     def test_web_reply_survives_outbox_failure_and_client_projection_hides_private_data(self):
         self.seed_ticket()
-        result = self.gateway.record_web_reply(self.admin_context(), 'ticket-a', 'Resposta pública',
+        self.enable_fake_superadmin()
+        result = self.gateway.record_web_reply('ticket-a', 'Resposta pública',
                                                recipient='alice@example.test', fail_enqueue=True)
         self.assertFalse(result['queued'])
-        self.gateway.add_internal_note(ADMIN, 'ticket-a', 'Nota privada')
+        self.gateway.add_internal_note('ticket-a', 'Nota privada')
         visible = self.gateway.client_visible_messages('user-a', 'owner-a', 'owner-a', 'ticket-a')
         self.assertEqual([item['body'] for item in visible], ['Original', 'Resposta pública'])
         with self.conn() as db:
@@ -393,7 +461,8 @@ class GatewayLabTests(unittest.TestCase):
 
     def test_gateway_off_web_reply_does_not_enqueue(self):
         self.seed_ticket()
-        result = self.disabled.record_web_reply(self.admin_context(self.disabled), 'ticket-a', 'Resposta web',
+        self.enable_fake_superadmin(self.disabled)
+        result = self.disabled.record_web_reply('ticket-a', 'Resposta web',
                                                 recipient='alice@example.test')
         self.assertEqual(result['reason'], 'gateway_disabled')
         with self.conn() as db:
@@ -408,7 +477,8 @@ class GatewayLabTests(unittest.TestCase):
 
     def _queued_reply(self, ticket_id='ticket-a'):
         self.seed_ticket(ticket_id)
-        return self.gateway.record_web_reply(self.admin_context(), ticket_id,
+        self.enable_fake_superadmin()
+        return self.gateway.record_web_reply(ticket_id,
                                              'Resposta pública com saída sintética',
                                              recipient='alice@example.test')
 
@@ -436,8 +506,9 @@ class GatewayLabTests(unittest.TestCase):
 
     def test_internal_note_is_not_an_outbox_candidate(self):
         self.seed_ticket()
-        self.gateway.add_internal_note(ADMIN, 'ticket-a', 'Nunca enviar esta nota')
-        reply = self.gateway.record_web_reply(self.admin_context(), 'ticket-a', 'Mensagem pública',
+        self.gateway.add_internal_note('ticket-a', 'Nunca enviar esta nota')
+        self.enable_fake_superadmin()
+        reply = self.gateway.record_web_reply('ticket-a', 'Mensagem pública',
                                               recipient='alice@example.test')
         smtp = FakeSMTP('accepted')
         self.assertEqual(self.gateway.dispatch_one(reply['outbox_id'], smtp), 'accepted')
@@ -450,9 +521,11 @@ class GatewayLabTests(unittest.TestCase):
 
     def test_concurrent_dispatch_reserves_once(self):
         with create_core_synthetic_database(storage='temporary') as lab:
-            gateway = GatewayLab(lab, enabled=True)
+            adapter = FakeCoreAuthorizationAdapter()
+            gateway = GatewayLab(lab, enabled=True, authorization_adapter=adapter)
             self.seed_ticket(database=lab)
-            queued = gateway.record_web_reply(gateway.synthetic_superadmin_context(), 'ticket-a',
+            adapter.set_web_superadmin()
+            queued = gateway.record_web_reply('ticket-a',
                                               'Resposta concorrente', recipient='alice@example.test')
             smtp = FakeSMTP('accepted')
             with ThreadPoolExecutor(max_workers=2) as pool:
@@ -475,9 +548,11 @@ class GatewayLabTests(unittest.TestCase):
         with self.conn() as db:
             attempt_id = db.execute('SELECT id FROM ticket_email_delivery_attempts WHERE outbox_id=?',
                                     (queued['outbox_id'],)).fetchone()[0]
+        self.authorization.superadmin_enabled = False
         with self.assertRaises(AuthorizationError):
-            self.gateway.reconcile(CLIENT, attempt_id, 'accepted', 'synthetic evidence')
-        self.assertEqual(self.gateway.reconcile(ADMIN, attempt_id, 'accepted', 'operator confirmed in fake transport log'), 'accepted')
+            self.gateway.reconcile(attempt_id, 'accepted', 'synthetic evidence')
+        self.authorization.superadmin_enabled = True
+        self.assertEqual(self.gateway.reconcile(attempt_id, 'accepted', 'operator confirmed in fake transport log'), 'accepted')
         self.assertEqual(self.gateway.dispatch_one(queued['outbox_id'], FakeSMTP('accepted')), 'not_sendable')
         with self.conn() as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM ticket_email_reconciliation').fetchone()[0], 1)
@@ -505,8 +580,10 @@ class GatewayLabTests(unittest.TestCase):
     def test_client_cannot_read_triage_or_foreign_ticket_projection(self):
         self.seed_ticket('private-b', 'owner-b')
         self.gateway.poll([self.item(1)])
+        self.authorization.superadmin_enabled = False
         with self.assertRaises(AuthorizationError):
-            self.gateway.triage_queue(CLIENT)
+            self.gateway.triage_queue()
+        self.authorization.superadmin_enabled = True
         with self.assertRaises(AuthorizationError):
             self.gateway.client_visible_messages('user-a', 'owner-a', 'owner-a', 'private-b')
 
