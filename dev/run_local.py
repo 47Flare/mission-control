@@ -27,8 +27,18 @@ f.app.view_functions['preferences_js']=lambda:send_from_directory(str(root/'stat
 @f.app.get('/favicon.svg')
 def fixture_logo(): return Response('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="13" fill="#16b8a4"/></svg>',mimetype='image/svg+xml')
 f.prepare()
+f.app.config['MAIL_LAB_UI']=True
 with f.app.app_context():
  f.app.config['EMAIL_ADAPTER']=email_manager.SimulatedStalwartAdapter()
+ with f.clients.connect() as db:
+  db.execute('INSERT INTO assignments VALUES(?,?,?)',('mail.example.test',f.CA,'local'))
+  db.execute("INSERT INTO assignment_services VALUES(?,'email')",('mail.example.test',))
+  db.execute("INSERT INTO email_domains VALUES(?,?, 'active',1073741824,0,?)",('mail.example.test',f.CA,f.NOW))
+  db.execute("INSERT INTO email_accounts VALUES(?,?,?,?,'active',104857600,123456,?)",
+             ('c'*32,'info@mail.example.test','mail.example.test',f.CA,f.NOW))
+ f.set_client_permission(f.CA,'email',True,True)
+ import mail_lab_engine
+ mail_lab_engine.set_limits(f.CA,2,10,1073741824)
  databases.import_metadata(f.servers.SHARED,{'observed_at':f.NOW,'databases':[{'name':'example_store','engine':'MariaDB','version':'10.11','size_bytes':123456,'technical_user':None}]})
  with f.clients.connect() as db:
   ident=db.execute('SELECT id FROM database_catalog').fetchone()['id']

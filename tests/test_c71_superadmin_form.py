@@ -66,4 +66,16 @@ class C71SuperadminFormTests(unittest.TestCase):
   bad=dict(self.form,local_part='other@maily-test.47flare.com')
   self.assertEqual(self.admin.post('/dashboard/email/create-account',headers=f.H,data=bad).status_code,403)
 
+ def test_exact_address_hotfix_normalizes_case_without_broadening_allowlist(self):
+  accepted=dict(self.form,domain=email.C7_ALLOWED_DOMAIN.upper(),local_part=email.C7_ALLOWED_ADDRESS.upper())
+  with patch('email_manager.adapter',side_effect=AssertionError('validation must not contact Stalwart')):
+   response=self.admin.post('/dashboard/email/create-account',headers=f.H,data=accepted)
+  self.assertEqual(response.status_code,503)
+  self.assertIn('Criação de caixas ainda não ativada'.encode(),response.data)
+  for address in ('c7-smoke@other.example','c7-smoke@@maily-test.47flare.com',
+                  'other@47flare.com'):
+   with self.subTest(address=address):
+    self.assertEqual(self.admin.post('/dashboard/email/create-account',headers=f.H,
+        data=dict(self.form,local_part=address)).status_code,403)
+
 if __name__=='__main__':unittest.main()

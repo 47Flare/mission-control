@@ -11,7 +11,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3 import PoolManager
 
-from flask import Blueprint, abort, current_app, redirect, render_template, request, session
+from flask import Blueprint, abort, current_app, has_app_context, redirect, render_template, request, session
 from werkzeug.exceptions import HTTPException
 
 import clients
@@ -179,8 +179,31 @@ class SimulatedStalwartAdapter(StalwartAdapter):
         self.calls.append((operation, dict(payload)))
         return {'operation':operation, 'accepted':True}
 
+
+class SimulatedCatalogueAdapter:
+    """Read-only local catalogue projection used by the isolated dashboard lab."""
+    source='local_catalog'
+    def list_principals(self, resource_type):
+        if resource_type=='domain':
+            with clients.connect() as db:
+                return [{'id':row['domain'],'type':'domain','name':row['domain']} for row in db.execute(
+                    'SELECT domain FROM email_domains ORDER BY domain')]
+        if resource_type=='individual':
+            with clients.connect() as db:
+                return [{'id':row['id'],'type':'individual','name':row['address'],'emails':[row['address']],
+                         'quota':row['quota_bytes'],'usedQuota':row['used_bytes']} for row in db.execute(
+                    'SELECT id,address,quota_bytes,used_bytes FROM email_accounts ORDER BY address')]
+        raise ValueError('unsupported resource type')
+    def list_dns_records(self, domain):
+        if not isinstance(domain,str) or not DOMAIN.fullmatch(domain.lower()): raise ValueError('unsupported domain')
+        return []
+    def execute(self, operation, payload):
+        raise EmailProviderError('O fornecedor sintético de catálogo é apenas de leitura')
+
 def stamp(): return datetime.now(timezone.utc).isoformat()
 def adapter():
+    if _lab_ui_enabled():
+        return SimulatedCatalogueAdapter()
     return StalwartAdapter()
 
 
@@ -201,10 +224,12 @@ def inventory(adapter_instance=None):
                 'state': None, 'alias_candidate': len(principal.get('emails', [])) > 1,
                 'principal_domains': principal_domains, 'principal_emails': list(principal.get('emails', [])),
             })
-    return {'domains': domains, 'accounts_by_domain': observed, 'synced_at': stamp(), 'source': 'stalwart'}
+    return {'domains': domains, 'accounts_by_domain': observed, 'synced_at': stamp(), 'source': getattr(provider,'source','stalwart')}
 
 def safe_dns_snapshot(provider, domain):
     """Return only allowlisted public DNS fields; errors stay generic in the UI."""
+    if getattr(provider,'source',None)=='local_catalog':
+        return [],'not queried in laboratory'
     try:
         return provider.list_dns_records(domain), 'available'
     except (EmailProviderError, ValueError):
@@ -212,6 +237,88 @@ def safe_dns_snapshot(provider, domain):
 
 def writes_disabled():
     return render_template('email_error.html', message='Operações de email desativadas: falta confirmação e reconciliação do fornecedor.', csrf=session['csrf']), 503
+
+
+def _lab_ui_enabled():
+    """The interactive lab exists only in the isolated local test application."""
+    if not has_app_context(): return False
+    return (os.environ.get('FLAREBO_LAB') == '1' and current_app.testing
+            and current_app.config.get('MAIL_LAB_UI') is True)
+
+
+def _lab_provider(client_id):
+    """Build a request-local simulator from this client's synthetic catalogue only."""
+    import mail_lab_engine as engine
+    provider=engine.SimulatedProvider()
+    with clients.connect() as db:
+        provider.accounts={r['address']:r['quota_bytes'] for r in db.execute(
+            'SELECT address,quota_bytes FROM email_accounts WHERE client_id=?',(client_id,))}
+        provider.aliases={r['source']:r['destination'] for r in db.execute(
+            'SELECT source,destination FROM email_aliases WHERE account_id IN (SELECT id FROM email_accounts WHERE client_id=?)',
+            (client_id,))}
+        provider.aliases.update({r['source']:r['destination'] for r in db.execute(
+            'SELECT source,destination FROM lab_mail_aliases WHERE client_id=?',(client_id,))})
+        provider.domains={r['domain'] for r in db.execute('SELECT domain FROM email_domains WHERE client_id=?',(client_id,))}
+        provider.domains.update(r['domain'] for r in db.execute(
+            "SELECT domain FROM lab_mail_operations WHERE client_id=? AND action='domain_create' AND state='confirmed'",
+            (client_id,)))
+    return provider
+
+
+LAB_ERROR_MESSAGES={
+    'already_exists':'O recurso já existe ou está reservado.',
+    'below_usage':'A quota pretendida é inferior à utilização conhecida.',
+    'confirmation_required':'A operação destrutiva exige confirmação.',
+    'forbidden':'A associação ou permissão atual não autoriza esta operação.',
+    'idempotency_conflict':'A chave já foi usada com parâmetros diferentes.',
+    'idempotency_key_used':'A operação já usou esta chave; para password é necessária uma nova ação explícita.',
+    'identity_unconfirmed':'Não foi possível confirmar a identidade do recurso sintético.',
+    'limit_exceeded':'A operação ultrapassa os limites configurados.',
+    'limit_below_allocated':'Os limites não podem ficar abaixo dos recursos ou reservas atuais.',
+    'no_limits':'Ainda não existem limites configurados para este cliente.',
+    'operation_pending':'Existe uma operação pendente para este recurso.',
+    'provider_unavailable':'O fornecedor simulado está indisponível.',
+    'resource_has_aliases':'A caixa ainda tem aliases dependentes.',
+    'resource_not_empty':'A caixa tem utilização conhecida e não pode ser eliminada no laboratório.',
+    'usage_unknown_or_stale':'É necessário obter utilização atual antes de reduzir a quota.',
+}
+
+
+def _lab_context(client_id, admin, manage, message=None):
+    with clients.connect() as db:
+        customer_rows=db.execute('SELECT id,name FROM clients WHERE active=1 ORDER BY name COLLATE NOCASE').fetchall() if admin else []
+        domains=[dict(r) for r in db.execute('''SELECT d.domain,d.quota_bytes,d.used_bytes,d.state,d.observed_at
+            FROM email_domains d JOIN assignments a ON a.domain=d.domain AND a.client_id=d.client_id
+            JOIN assignment_services s ON s.domain=a.domain AND s.service='email'
+            WHERE d.client_id=? ORDER BY d.domain''',(client_id,))]
+        accounts=[dict(r) for r in db.execute('''SELECT a.id,a.address,a.domain,a.state,a.quota_bytes,a.used_bytes
+            FROM email_accounts a JOIN email_domains d ON d.domain=a.domain AND d.client_id=a.client_id
+            JOIN assignments x ON x.domain=d.domain AND x.client_id=d.client_id
+            JOIN assignment_services s ON s.domain=x.domain AND s.service='email'
+            WHERE a.client_id=? AND d.client_id=? ORDER BY a.address''',(client_id,client_id))]
+        limit=db.execute('SELECT * FROM lab_mail_limits WHERE client_id=?',(client_id,)).fetchone() if client_id else None
+        operations=[dict(r) for r in db.execute('''SELECT id,address,domain,quota,state,created_at,action,
+            resource_state,credential_state,imap_state,smtp_state FROM lab_mail_operations
+            WHERE client_id=? ORDER BY created_at DESC LIMIT 50''',(client_id,))] if client_id else []
+        alias_rows=[dict(r) for r in db.execute('''SELECT source,destination,kind FROM email_aliases
+            WHERE account_id IN (SELECT id FROM email_accounts WHERE client_id=?)
+            UNION ALL SELECT source,destination,'alias' AS kind FROM lab_mail_aliases WHERE client_id=?
+            ORDER BY source''',(client_id,client_id))] if client_id else []
+    quota=limit['total_bytes'] if limit else 0
+    allocated=sum(row['quota_bytes'] for row in accounts)
+    reserved=0
+    if client_id:
+        with clients.connect() as db:
+            reserved=db.execute("SELECT COALESCE(SUM(quota),0) FROM lab_mail_operations WHERE client_id=? AND action IN ('quota','create_account') AND state IN ('pending','uncertain')",(client_id,)).fetchone()[0]
+    return render_template('email_lab.html',admin=admin,manage=manage,client_id=client_id,
+        customers=customer_rows,domains=domains,accounts=accounts,aliases=alias_rows,
+        operations=operations,limits=dict(limit) if limit else None,allocated=allocated,
+        reserved=reserved,available=max(0,quota-allocated-reserved),message=message,lang=request.accept_languages.best_match(['pt','en']) or 'pt',
+        csrf=session['csrf'],new_idempotency_key=secrets.token_hex)
+
+
+def _email_lab_message(code):
+    return LAB_ERROR_MESSAGES.get(code,'A operação simulada não foi concluída; consulte o estado no diário.')
 
 def _create_mailbox_request(client_id, domain):
     """Execute the sole integrated write through the shared journal; default remains locked."""
@@ -312,21 +419,24 @@ def admin_list():
     local_rows = {domain: row for domain,row in all_local_rows.items() if not owner or (owner=='assigned')==bool(row['client_id'])}
     try:
         live = inventory()
-        for remote in live['domains']:
-            domain = remote['name'].lower()
-            if q and q not in domain: continue
-            local = all_local_rows.get(domain)
-            is_assigned = bool(local and local.get('client_id'))
-            if owner == 'assigned' and not is_assigned: continue
-            if owner == 'unassigned' and is_assigned: continue
-            local_rows[domain] = {**(local or {}), 'domain': domain, 'client_name': (local or {}).get('client_name'),
-                                  'accounts': len(live['accounts_by_domain'].get(domain, [])), 'remote': True,
-                                  'observed': live['accounts_by_domain'].get(domain, []), 'synced_at': live['synced_at']}
-        status = 'available'
+        if live.get('source','stalwart')=='stalwart':
+            for remote in live['domains']:
+                domain = remote['name'].lower()
+                if q and q not in domain: continue
+                local = all_local_rows.get(domain)
+                is_assigned = bool(local and local.get('client_id'))
+                if owner == 'assigned' and not is_assigned: continue
+                if owner == 'unassigned' and is_assigned: continue
+                local_rows[domain] = {**(local or {}), 'domain': domain, 'client_name': (local or {}).get('client_name'),
+                                      'accounts': len(live['accounts_by_domain'].get(domain, [])), 'remote': True,
+                                      'observed': live['accounts_by_domain'].get(domain, []), 'synced_at': live['synced_at']}
+            status = 'available'
+        else:
+            status='laboratory catalogue'
     except EmailProviderError as exc:
         live = None
         status = str(exc)
-    return render_template('email.html',domains=list(local_rows.values()),customers=customer_rows,q=q,owner=owner,csrf=session['csrf'],configured=status=='available',sync_status=status, synced_at=live['synced_at'] if live else None,creation_domains=[C7_ALLOWED_DOMAIN])
+    return render_template('email.html',domains=list(local_rows.values()),customers=customer_rows,q=q,owner=owner,csrf=session['csrf'],configured=status=='available',sync_status=status, synced_at=live['synced_at'] if live else None,creation_domains=[C7_ALLOWED_DOMAIN],lab_ui_enabled=_lab_ui_enabled())
 
 @bp.post('/dashboard/email/create-account')
 def create_account_request():
@@ -396,10 +506,10 @@ def admin_domain(domain):
         row={'domain':domain,'client_name':None,'client_id':None,'quota_bytes':None,'used_bytes':None,'state':'not_in_local_catalog','observed_at':''}
     live_accounts=[];live_dns=[];dns_status='unknown';sync_status='unknown';synced_at=None
     try:
-        provider=adapter();live=inventory(provider);live_accounts=live['accounts_by_domain'].get(domain,[]);sync_status='available';synced_at=live['synced_at']
+        provider=adapter();live=inventory(provider);live_accounts=live['accounts_by_domain'].get(domain,[]);sync_status='laboratory catalogue' if live.get('source')=='local_catalog' else 'available';synced_at=live['synced_at']
         live_dns,dns_status=safe_dns_snapshot(provider,domain)
     except EmailProviderError as exc: sync_status=str(exc)
-    return render_template('email_domain.html',row=dict(row),accounts=accounts,aliases=aliases,live_accounts=live_accounts,live_dns=live_dns,dns_status=dns_status,sync_status=sync_status,synced_at=synced_at,audit_rows=audit_rows,stale=source_state(row['observed_at'])!='available',csrf=session['csrf'])
+    return render_template('email_domain.html',row=dict(row),accounts=accounts,aliases=aliases,live_accounts=live_accounts,live_dns=live_dns,dns_status=dns_status,sync_status=sync_status,synced_at=synced_at,inventory_source='local_catalog' if sync_status=='laboratory catalogue' else 'stalwart',audit_rows=audit_rows,stale=source_state(row['observed_at'])!='available',csrf=session['csrf'])
 
 @bp.post('/dashboard/email/<domain>/accounts')
 def create_account(domain):
@@ -418,6 +528,90 @@ def account_operation(ident):
 @bp.post('/dashboard/email/accounts/<ident>/aliases')
 def add_alias(ident):
     clients.admin_required();clients.csrf_required();return writes_disabled()
+
+
+@bp.get('/dashboard/email/lab')
+def admin_lab():
+    clients.admin_required()
+    if not _lab_ui_enabled(): abort(404)
+    client_id=request.args.get('client_id','')
+    if client_id and not re.fullmatch(r'[0-9a-f]{32}',client_id): abort(400)
+    with clients.connect() as db:
+        if client_id and not db.execute('SELECT 1 FROM clients WHERE id=? AND active=1',(client_id,)).fetchone(): abort(404)
+    return _lab_context(client_id,True,True)
+
+
+@bp.get('/dashboard/client/email/lab')
+def client_lab():
+    if not _lab_ui_enabled(): abort(404)
+    clients.require_client_module('email','view')
+    client=clients.current_client()
+    return _lab_context(client['id'],False,clients.current_client_has_permission('email','manage'))
+
+
+@bp.post('/dashboard/email/lab/operations')
+@bp.post('/dashboard/client/email/lab/operations')
+def lab_operation():
+    import mail_lab_engine as engine
+    if not _lab_ui_enabled(): abort(404)
+    admin=bool(session.get('admin_sub'))
+    if admin:
+        clients.admin_required()
+        client_id=request.form.get('client_id','')
+    else:
+        clients.require_client_module('email','manage')
+        client_id=clients.current_client()['id']
+    clients.csrf_required()
+    if not re.fullmatch(r'[0-9a-f]{32}',client_id or ''): abort(400)
+    with clients.connect() as db:
+        if not db.execute('SELECT 1 FROM clients WHERE id=? AND active=1',(client_id,)).fetchone(): abort(404)
+    action=request.form.get('action','')
+    key=request.form.get('idempotency_key','')
+    if action!='set_limits' and not re.fullmatch(r'[0-9a-f]{32}',key): abort(400)
+    if action in ('set_limits','create_domain') and not admin: abort(403)
+    provider=_lab_provider(client_id)
+    try:
+        if action=='set_limits':
+            values=[request.form.get(name,'') for name in ('max_domains','max_accounts','total_bytes')]
+            if any(not re.fullmatch(r'\d{1,12}',value) for value in values): abort(400)
+            engine.set_limits(client_id,*(int(value) for value in values))
+            operation={'state':'confirmed'}
+        elif action=='create_domain':
+            domain=validate_domain(request.form.get('domain',''))
+            operation=engine.create_domain(provider,client_id,domain,key)
+        elif action=='create_account':
+            domain=validate_domain(request.form.get('domain',''))
+            local=request.form.get('local_part','').strip().casefold()
+            if not LOCAL.fullmatch(local): abort(400)
+            quota=validate_quota(request.form.get('quota_bytes',''))
+            password=request.form.get('password','')
+            if (not password or len(password)<12 or len(password)>1024
+                    or password!=request.form.get('password_confirmation','')
+                    or password.casefold() in (local.casefold(),domain.casefold())): abort(400)
+            operation=engine.create_account(provider,client_id,local+'@'+domain,domain,quota,key,password=password)
+        elif action=='quota':
+            quota=validate_quota(request.form.get('quota_bytes',''))
+            operation=engine.change_account(provider,client_id,request.form.get('address',''),key,'quota',quota)
+        elif action=='password':
+            password=request.form.get('password','')
+            if not password or len(password)>1024: abort(400)
+            operation=engine.change_account(provider,client_id,request.form.get('address',''),key,'password',password)
+        elif action in ('alias_create','alias_delete'):
+            operation=engine.manage_alias(provider,client_id,request.form.get('source',''),request.form.get('destination',''),key,delete=action=='alias_delete')
+        elif action=='delete_account':
+            confirmed=request.form.get('confirm_operation')=='yes'
+            operation=engine.delete_account(provider,client_id,request.form.get('address',''),key,confirm=confirmed)
+        else:
+            abort(400)
+    except engine.LabError as exc:
+        return _lab_context(client_id,admin,admin or clients.current_client_has_permission('email','manage'),_email_lab_message(str(exc))),409
+    except HTTPException:
+        raise
+    message='Operação simulada: '+str(operation.get('state','pendente'))+'. Nenhum pedido foi enviado ao Stalwart.'
+    destination='/dashboard/email/lab' if admin else '/dashboard/client/email/lab'
+    if admin: destination+='?client_id='+client_id
+    # PRG ensures password fields are never echoed back into HTML or a URL.
+    return redirect(destination+'&status='+('ok' if operation.get('state')=='confirmed' else 'review'),code=303) if admin else redirect(destination+'?status='+('ok' if operation.get('state')=='confirmed' else 'review'),code=303)
 
 def client_domains(client_id):
     # Keep the active release's explicit domain and mailbox associations.
@@ -452,7 +646,7 @@ def client_list():
     initial_accounts={(x['id'],x['address'],x['domain']) for x in accounts}
     dns_by_domain={};dns_status_by_domain={}
     try:
-        provider=adapter();live=inventory(provider); sync_status='available'; synced_at=live['synced_at']
+        provider=adapter();live=inventory(provider); sync_status='laboratory catalogue' if live.get('source')=='local_catalog' else 'available'; synced_at=live['synced_at']
         for row in domains:
             require_unchanged_client_scope(client['id'],initial_domains,initial_accounts)
             records,status=safe_dns_snapshot(provider,row['domain'])
@@ -480,7 +674,7 @@ def client_list():
                         or not {address.casefold() for address in scoped.get('principal_emails', [entry['address']])}.issubset(explicitly_owned)):
                     scoped['quota']=None;scoped['used']=None;scoped['shared_resource']=True
                 observed.append(scoped)
-    return render_template('client_email.html',domains=current_domains,accounts=current_accounts,observed_accounts=observed,dns_by_domain=dns_by_domain,dns_status_by_domain=dns_status_by_domain,sync_status=sync_status,synced_at=synced_at,csrf=session['csrf'])
+    return render_template('client_email.html',domains=current_domains,accounts=current_accounts,observed_accounts=observed,dns_by_domain=dns_by_domain,dns_status_by_domain=dns_status_by_domain,sync_status=sync_status,synced_at=synced_at,csrf=session['csrf'],lab_ui_enabled=_lab_ui_enabled())
 
 @bp.post('/dashboard/client/email/<domain>/accounts')
 def client_create_account(domain):
