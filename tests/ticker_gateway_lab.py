@@ -53,6 +53,18 @@ class LabPrincipal:
 
 
 @dataclass(frozen=True)
+class LabRequestContext:
+    """Sealed context issued by this test simulator's synthetic auth source."""
+    role: str
+    actor: str
+    user_id: str | None = None
+    owner_client_id: str | None = None
+    access_client_id: str | None = None
+    identity_proof: LabIdentityProof | None = None
+    _issuer: object = None
+
+
+@dataclass(frozen=True)
 class ParsedMessage:
     sender: str
     subject: str
@@ -269,6 +281,8 @@ class GatewayLab:
             raise TypeError('GatewayLab requires harness-owned synthetic SQLite')
         self.database = database
         self.enabled = bool(enabled)
+        self._context_issuer = object()
+        self._issued_contexts = {}
 
     @contextmanager
     def _connect(self):
@@ -280,6 +294,54 @@ class GatewayLab:
     def attest_identity(user_id, email):
         """Create a synthetic trust signal; message headers cannot create one."""
         return LabIdentityProof(user_id, email.strip().casefold(), _LAB_PROOF)
+
+    def synthetic_client_context(self, identity_proof, owner_client_id, access_client_id=None):
+        """Issue a client context from a synthetic identity-provider attestation."""
+        if (not isinstance(identity_proof, LabIdentityProof)
+                or identity_proof._authority is not _LAB_PROOF):
+            raise AuthorizationError('trusted synthetic identity attestation required')
+        return self._issue_context(
+            role='client', actor=identity_proof.user_id, user_id=identity_proof.user_id,
+            owner_client_id=owner_client_id,
+            access_client_id=access_client_id or owner_client_id,
+            identity_proof=identity_proof,
+        )
+
+    def synthetic_superadmin_context(self, actor='lab-superadmin'):
+        """Issue an explicitly synthetic Superadmin context for test fixtures only."""
+        return self._issue_context(role='superadmin', actor=actor)
+
+    def _issue_context(self, **claims):
+        context = LabRequestContext(**claims, _issuer=self._context_issuer)
+        self._issued_contexts[id(context)] = context
+        return context
+
+    def _is_issued_context(self, context):
+        return (isinstance(context, LabRequestContext)
+                and context._issuer is self._context_issuer
+                and self._issued_contexts.get(id(context)) is context)
+
+    def _authorize_web_reply(self, db, context, ticket):
+        if not self._is_issued_context(context):
+            return False
+        if context.role == 'superadmin':
+            return True
+        if context.role != 'client' or not context.identity_proof:
+            return False
+        proof = context.identity_proof
+        if (proof._authority is not _LAB_PROOF or proof.user_id != context.user_id
+                or context.owner_client_id != ticket['owner_client_id']
+                or not context.access_client_id):
+            return False
+        identity = db.execute('''SELECT 1 FROM users u JOIN user_identities i ON i.user_id=u.id
+            WHERE u.id=? AND u.active=1 AND lower(i.email)=?''',
+                              (context.user_id, proof.email.casefold())).fetchone()
+        if not identity:
+            return False
+        core_context = {'user_id': context.user_id,
+                        'client': {'id': context.owner_client_id},
+                        'access_client_id': context.access_client_id}
+        return _core_permission(db, core_context, 'manage')
 
     def poll(self, items, *, fail_before=None):
         if not self.enabled:
@@ -531,32 +593,50 @@ class GatewayLab:
         row = db.execute('SELECT number FROM ticket_public_numbers WHERE ticket_id=?', (ticket_id,)).fetchone()
         return f'47FL-{row[0]:06d}' if row else None
 
-    def record_web_reply(self, ticket_id, body, *, recipient, fail_enqueue=False):
-        """Commit the web reply and Core event first; optional outbox is independent."""
+    def record_web_reply(self, context, ticket_id, body, *, recipient=None, fail_enqueue=False):
+        """Authorize in the write transaction, commit the reply, then enqueue separately."""
         if not body.strip() or len(body) > 6000:
             raise LabError('invalid web reply')
+        if isinstance(context, LabRequestContext) and context.role == 'client' and recipient is not None:
+            raise AuthorizationError('client replies cannot choose an email recipient')
         message_id = f'<{uuid.uuid4().hex}@47flare.test>'
+        author_kind = None
         with self._connect() as db:
             db.execute('BEGIN IMMEDIATE')
             try:
                 ticket = db.execute('SELECT owner_client_id,status FROM tickets WHERE id=?', (ticket_id,)).fetchone()
                 if not ticket or ticket['status'] == 'closed':
                     raise LabError('ticket is absent or closed')
-                db.execute('''INSERT INTO ticket_messages(ticket_id,author_kind,body,created_at)
-                    VALUES(?,'superadmin',?,?)''', (ticket_id, body, _now()))
+                if not self._authorize_web_reply(db, context, ticket):
+                    raise AuthorizationError('authenticated ticket manage permission required')
+                author_kind = context.role
+                db.execute('''INSERT INTO ticket_messages
+                    (ticket_id,author_kind,author_user_id,body,created_at) VALUES(?,?,?,?,?)''',
+                           (ticket_id, author_kind, context.user_id, body, _now()))
                 message_row_id = db.execute('SELECT last_insert_rowid()').fetchone()[0]
-                db.execute('''INSERT INTO ticket_events(ticket_id,actor_kind,action,new_value,created_at)
-                    VALUES(?,'superadmin','reply',?,?)''', (ticket_id, message_id, _now()))
+                db.execute('''INSERT INTO ticket_events
+                    (ticket_id,actor_kind,actor_user_id,action,new_value,created_at)
+                    VALUES(?,?,?,'reply',?,?)''',
+                           (ticket_id, author_kind, context.user_id, message_id, _now()))
                 event_id = db.execute('SELECT last_insert_rowid()').fetchone()[0]
-                db.execute('''INSERT INTO ticket_notifications
-                    (event_id,ticket_id,recipient_kind,recipient_id,owner_client_id,created_at)
-                    VALUES(?,?,'client',?,?,?)''', (event_id, ticket_id, ticket['owner_client_id'], ticket['owner_client_id'], _now()))
+                if author_kind == 'superadmin':
+                    db.execute('''INSERT INTO ticket_notifications
+                        (event_id,ticket_id,recipient_kind,recipient_id,owner_client_id,created_at)
+                        VALUES(?,?,'client',?,?,?)''',
+                               (event_id, ticket_id, ticket['owner_client_id'], ticket['owner_client_id'], _now()))
+                else:
+                    db.execute('''INSERT INTO ticket_notifications
+                        (event_id,ticket_id,recipient_kind,recipient_id,owner_client_id,created_at)
+                        VALUES(?,?,'superadmin',?,?,?)''',
+                               (event_id, ticket_id, context.actor, ticket['owner_client_id'], _now()))
                 db.execute('UPDATE tickets SET updated_at=? WHERE id=?', (_now(), ticket_id))
                 db.commit()
             except Exception:
                 if db.in_transaction:
                     db.rollback()
                 raise
+        if author_kind == 'client':
+            return {'message_id': message_id, 'queued': False, 'reason': 'client_web_reply'}
         if not self.enabled:
             return {'message_id': message_id, 'queued': False, 'reason': 'gateway_disabled'}
         try:
