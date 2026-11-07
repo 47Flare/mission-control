@@ -11,6 +11,7 @@ import ticker_gateway_lab_migrations as lab_migrations
 from ticker_gateway_lab_migrations import (
     apply_synthetic_migrations,
     create_synthetic_database,
+    TEST_ROOT,
 )
 
 
@@ -61,7 +62,7 @@ class GatewaySchemaTests(unittest.TestCase):
         self.assertEqual(db.execute('SELECT COUNT(*) FROM tickets').fetchone()[0], 2)
 
     def test_concurrent_ticket_numbers_are_unique(self):
-        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as directory:
+        with tempfile.TemporaryDirectory(dir=TEST_ROOT) as directory:
             path = str(Path(directory) / 'fixture.sqlite')
             db = sqlite3.connect(path)
             db.executescript('CREATE TABLE tickets(id TEXT PRIMARY KEY, created_at TEXT); CREATE TABLE ticket_messages(id INTEGER PRIMARY KEY);')
@@ -384,7 +385,7 @@ class GatewaySchemaTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'storage must be'):
             create_synthetic_database(storage='C:/not-a-lab/database.sqlite')
         with create_synthetic_database(storage='temporary') as lab:
-            self.assertEqual(lab.path.parent.parent, Path(__file__).resolve().parent)
+            self.assertEqual(lab.path.parent.parent, TEST_ROOT)
             with self.assertRaisesRegex(AttributeError, 'immutable'):
                 lab._target = 'C:/must-not-open.sqlite'
             with lab.connect() as db:

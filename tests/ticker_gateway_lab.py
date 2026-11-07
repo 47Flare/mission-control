@@ -788,4 +788,4 @@ class GatewayLab:
 
 def _require_superadmin(principal):
     if not isinstance(principal, LabPrincipal) or not principal.authenticated or principal.role != 'superadmin':
-        raise AuthorizationError('authenticated Superadmin required')\n
+        raise AuthorizationError('authenticated Superadmin required')

@@ -1,6 +1,7 @@
 """Migration harness that creates and owns synthetic SQLite databases only."""
 from contextlib import contextmanager
 import hashlib
+import os
 import re
 import sqlite3
 import tempfile
@@ -9,7 +10,8 @@ from uuid import uuid4
 
 
 FIXTURE_ROOT = Path(__file__).resolve().parent / 'fixtures' / 'ticker_gateway'
-TEST_ROOT = Path(__file__).resolve().parent.resolve()
+TEST_ROOT = (Path(tempfile.gettempdir()).resolve() if os.environ.get('FLAREBO_LAB') == '1'
+             else Path(__file__).resolve().parent.resolve())
 SYNTHETIC_MARKER = 'ticker-gateway-synthetic-v1'
 _AUTHORITY = object()
 
