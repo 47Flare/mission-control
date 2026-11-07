@@ -237,37 +237,48 @@ def _foreign_key_check(connection):
 
 
 def _validate_ledger(connection):
-    _foreign_key_check(connection)
-    rows = connection.execute(
-        'SELECT version,migration_sha256,schema_sha256 FROM _ticker_lab_migration_ledger ORDER BY version'
-    ).fetchall()
-    versions = [row[0] for row in rows]
-    expected = list(range(1, (versions[-1] if versions else 0) + 1))
-    if versions != expected:
-        raise RuntimeError(f'migration ledger has a gap or unknown version: {versions}')
-    if versions and versions[-1] not in MIGRATIONS:
-        raise RuntimeError(f'migration ledger contains unknown version {versions[-1]}')
+    owns_transaction = not connection.in_transaction
+    if owns_transaction:
+        # Deferred BEGIN fixes a read snapshot on the first query without taking a writer lock.
+        connection.execute('BEGIN')
+    try:
+        _foreign_key_check(connection)
+        rows = connection.execute(
+            'SELECT version,migration_sha256,schema_sha256 FROM _ticker_lab_migration_ledger ORDER BY version'
+        ).fetchall()
+        versions = [row[0] for row in rows]
+        expected = list(range(1, (versions[-1] if versions else 0) + 1))
+        if versions != expected:
+            raise RuntimeError(f'migration ledger has a gap or unknown version: {versions}')
+        if versions and versions[-1] not in MIGRATIONS:
+            raise RuntimeError(f'migration ledger contains unknown version {versions[-1]}')
 
-    support_table = connection.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='support_schema_versions'"
-    ).fetchone()
-    if support_table:
-        support_versions = [row[0] for row in connection.execute(
-            'SELECT version FROM support_schema_versions ORDER BY version'
-        )]
-        expected_support = list(range(1, max(1, len(versions)) + 1))
-        if support_versions != expected_support:
-            raise RuntimeError(f'Support Center version ledger diverges: {support_versions}; expected {expected_support}')
-    elif versions and versions[-1] >= 2:
-        raise RuntimeError('Support Center schema version table is missing')
+        support_table = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='support_schema_versions'"
+        ).fetchone()
+        if support_table:
+            support_versions = [row[0] for row in connection.execute(
+                'SELECT version FROM support_schema_versions ORDER BY version'
+            )]
+            expected_support = list(range(1, max(1, len(versions)) + 1))
+            if support_versions != expected_support:
+                raise RuntimeError(f'Support Center version ledger diverges: {support_versions}; expected {expected_support}')
+        elif versions and versions[-1] >= 2:
+            raise RuntimeError('Support Center schema version table is missing')
 
-    for version, migration_hash, schema_hash in rows:
-        current_migration_hash = _sha256(_read_migration_bytes(version))
-        if migration_hash != current_migration_hash:
-            raise RuntimeError(f'migration v{version} file hash changed after application')
-        current_schema_hash = _expected_schema_hash(connection, version)
-        if schema_hash != current_schema_hash:
-            raise RuntimeError(f'migration v{version} schema objects changed after application')
+        for version, migration_hash, schema_hash in rows:
+            current_migration_hash = _sha256(_read_migration_bytes(version))
+            if migration_hash != current_migration_hash:
+                raise RuntimeError(f'migration v{version} file hash changed after application')
+            current_schema_hash = _expected_schema_hash(connection, version)
+            if schema_hash != current_schema_hash:
+                raise RuntimeError(f'migration v{version} schema objects changed after application')
+        if owns_transaction:
+            connection.commit()
+    except Exception:
+        if owns_transaction and connection.in_transaction:
+            connection.rollback()
+        raise
 
 
 def _apply_one(connection, version, migration_hash, script, fail_before_commit=False):
