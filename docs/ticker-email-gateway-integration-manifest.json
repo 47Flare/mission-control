@@ -1,0 +1,71 @@
+{
+  "manifest_version": 1,
+  "purpose": "Selective integration of the Ticker transport-neutral Email Gateway contracts and synthetic tests",
+  "base_branch": "integration/bo-g4",
+  "base_commit": "4448a51a23c942fddd443e2da7be425a5fe39ede",
+  "source_branch": "agent/ticker",
+  "scope": "laboratory_only_no_operational_activation",
+  "selected_paths": [
+    {
+      "path": "ticker_gateway/__init__.py",
+      "role": "package surface",
+      "owner": "Ticker"
+    },
+    {
+      "path": "ticker_gateway/models.py",
+      "role": "immutable domain values and state vocabulary",
+      "owner": "Ticker"
+    },
+    {
+      "path": "ticker_gateway/ports.py",
+      "role": "Core, Support, Maily, persistence and future inbound transport contracts",
+      "owner": "Ticker"
+    },
+    {
+      "path": "ticker_gateway/parsing.py",
+      "role": "bounded MIME normalization without disk or network operations",
+      "owner": "Ticker"
+    },
+    {
+      "path": "ticker_gateway/service.py",
+      "role": "transport-neutral orchestration, idempotency, authorization checks and safe uncertain-state handling",
+      "owner": "Ticker"
+    },
+    {
+      "path": "tests/test_ticker_gateway_service.py",
+      "role": "synthetic tests for the modular application service",
+      "owner": "Ticker"
+    },
+    {
+      "path": "docs/ticker-email-gateway-architecture.md",
+      "role": "architecture, contracts, operations limits and integration conditions",
+      "owner": "Ticker"
+    }
+  ],
+  "already_present_in_base": [
+    "tests/fixtures/ticker_gateway/",
+    "tests/ticker_gateway_lab_migrations.py",
+    "tests/ticker_gateway_lab.py",
+    "tests/test_email_gateway_schema.py",
+    "tests/test_ticker_gateway_lab.py",
+    "docs/ticker-g8.3-a-lab.md",
+    "docs/ticker-g8.3-b-lab.md"
+  ],
+  "explicit_exclusions": [
+    "support.py changes",
+    "clients.py changes",
+    "auth.py changes",
+    "Flask route or blueprint registration",
+    "operational database migration or schema runner",
+    "IMAP/SMTP transport implementation or credentials",
+    "worker startup or automatic processing enablement",
+    "Maily mailbox/configuration implementation",
+    "CT, Stalwart, DNS or service changes"
+  ],
+  "activation_flags": {
+    "automatic_processing": false,
+    "automatic_delivery": false,
+    "real_transport_present": false,
+    "worker_registered": false
+  }
+}
