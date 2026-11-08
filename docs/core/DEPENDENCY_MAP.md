@@ -1,5 +1,41 @@
 # Mapa de dependências e inicialização (G30-I)
 
+## Atualização G40-I — packages opcionais e fronteiras de manutenção
+
+Base G39: `51fe8716f1a126f834a7ab76c80a7191233b8a97`. Trabalho G40 na branch `integration/g40-independent-modules`; ver `G40-I-REPORT.md`, `G40-DEPENDENCY-INVENTORY.json` e `G40-integration-manifest.json`.
+
+| Componente | Dependência e fronteira observada | Classificação | Estado G40 |
+|---|---|---|---|
+| Core/identidade (`clients.py`, Plugin Manager, CSRF) | Autoridade obrigatória de identidade, sessão, conta, autorização, delegações e revogações | A | Mantida central. Não é plugin opcional. |
+| Filer | Package `filer_plugin` usa `PluginContext` e portas Core; facade legacy `file_manager.py` ainda importa `filer_plugin.routes`, `clients` e `hosting` | B + C/D | Package especializado pode faltar quando desativado; engine/adapter operacional continua desligado. O facade legacy ainda acopla a instalação. |
+| Maily | Package `maily` usa Core; `email_manager.py` e `settings.py` são fachadas para `maily.compatibility` | B + C | Atualizável como package no Core modular; Settings continua dependente do facade Email no bootstrap legacy. Operações reais continuam protegidas. |
+| SQL-Eler | `plugins.sql_eler` possui routes, service, adapters e providers internos; usa portas Core e mantém provider MariaDB próprio | B + C | Package ausente não impede Core quando não selecionado. Sem MariaDB operacional. |
+| Ticker | `ticker_gateway` consome adapters Core/Maily/Support através dos contratos do package; imports diretos observados são internos ao package | B | Atualização executável 1.0.0 → 1.0.1 e rollback demonstrados sem alteração do Core. Workers/transportes não arrancam. |
+| Activity | Novo `activity_plugin`; usa `ActivityReadPort` scoped e template shell partilhado `client_base.html`; o adapter Core legado consulta as tabelas SQLite atuais | B + C | Package e distribuição declarativa próprios; ausência física controlada; versão 1.0.0 → 1.0.2 e rollback demonstrados sem alteração do Core. A leitura/esquema ainda pertence ao host legado. |
+| Hosting | `hosting.py` usa `clients` e publica o provider de inventário consumido por outros handlers | A + C/D | Selecionável com dependência declarada; módulo ainda não pode ser removido do código legacy sem migrar consumidores. Inventário externo só quando uma rota o invoca. |
+| Servers | `servers.py` importa `clients` e `hosting` | A + C/D | Dependência real declarada; importa trabalho de inventário a pedido. Não é package autónomo. |
+| Databases | `databases.py` importa `clients`, `hosting` e `servers` | A + C/D | Dependência de associação/schema legacy declarada; ainda não é substituível isoladamente no bootstrap legacy. |
+| PHP, Resources, Domains | Handlers importam `clients` e `hosting` | A + C/D | Dependência declarada de catálogo de alojamentos; ainda residem como módulos root. |
+| Files legacy | `file_manager.py` usa Core/client, hosting, file service, transporte e routes do Filer | A + C/D + E | Interface legacy selecionável, package especializado separado; o adapter operacional continua vazio/desligado. |
+| Support/Tickets | `support.py` usa `clients`; Plugin Manager mantém as políticas do host | A + C | Tickets continuam no Dashboard. Ticker não é acoplado ao handler interno de Support: usa o adapter contratual. |
+| `auth.py` | OAuth Google, cookie/sessão, rotas host, monitorização e composição legacy; AST mostra imports de `clients` e da composição, não das 12 blueprints | A + E | Zero imports de blueprint e zero registos diretos; permanece bootstrap legado e não é seguro remover sem migração OAuth/configuração/monitorização. |
+
+### Leitura das classes
+
+- **A — Core obrigatório:** autoridade, contexto ou serviço que não pode desaparecer com uma interface opcional.
+- **B — Contrato público permitido:** `PluginContext`/`CoreServices`, permissões do Plugin Manager, adapters tipados ou `ActivityReadPort`.
+- **C — Compatibilidade transitória:** facade, composição ou adapter necessário enquanto a implementação legacy não migra para contrato próprio.
+- **D — Implementação interna entre módulos:** dependência direta entre handlers/packages que limita atualizações isoladas; nem toda relação é circular ou defeituosa, mas exige fronteira declarada ou extração posterior.
+- **E — Operacional:** filesystem, subprocesso, rede, credenciais ou provider. Requer validação própria e não é coberto por uma suite sintética.
+
+G40 retirou de `clients.py` os dois imports tardios de `databases` e `email_manager`. O host agora injeta a capacidade `47flare.client_module_resource_check`; a composição legacy importa o handler selecionado apenas quando é necessário consultar recursos. Isto remove a dependência do serviço Core sobre implementações opcionais, mas não torna os handlers distribuíveis nem elimina a ponte transitória.
+
+O catálogo especializado continua fixo e confiável: identidade, entrypoint, nome de distribuição, caminhos do manifesto na source tree e na distribuição, módulo e capabilities permanecem sob controlo do host. Versão, compatibilidade Core e dependências são lidas do manifesto do package sem importar o código. O SQL-Eler usa a distribuição existente `47flare-database-manager`, cujo manifesto instalado está em `sql_eler/manifest.json`; esta localização foi corrigida e tem teste sintético de metadata. Filer e Maily ainda não têm `pyproject.toml` nesta base. Manifesto em falta, ilegível ou malformado omite o package opcional; o Plugin Manager mantém o estado de package explicitamente ativado mas ausente. Não existe descoberta arbitrária nem segundo registry.
+
+Activity passou de rota root para package `activity_plugin`, com `manifest.json`, `pyproject.toml`, lifecycle, `ActivityReadPort`, template próprio e teste de ausência física. O host conserva o adapter de leitura e o esquema legacy. O template usa o shell compartilhado `client_base.html` para preservar tema/navegação; a conversão horária foi trazida para o package porque dependia implicitamente do filtro global de `auth.py`.
+
+As provas G40 demonstram dois packages com atualizações executáveis e rollback em snapshots isolados. Não demonstram construção/instalação de wheels: `setuptools` e `wheel` não estão disponíveis na venv G9.3 e não foram instalados. Também não demonstram atualização operacional em CTs. Ver limitações e resultados no relatório G40.
+
 Estado de referência G30: `7ab100d026b4a6576bb443a9a97c5f41b5a67d53`. G33-I montou Support/Tickets através do Plugin Manager em laboratório. G34 acrescenta `core.dashboard.create_modular_dashboard_app`, um composition root reutilizável com ativação explícita, e extrai as pontes legadas para `core.legacy_adapters`; não substitui o bootstrap publicado. G38 encaminha todos os blueprints retidos pelo composition root legado através do Plugin Manager, mas não substitui o bootstrap operacional nem torna as implementações legadas removíveis individualmente.
 
 Atualização G36-I: contratos reutilizáveis de sessão e uma orquestração OAuth neutra de fornecedor foram acrescentados ao Core. Só a implementação sintética é exercitada; `auth.py` e o fluxo Google legado permanecem a autoridade operacional e não foram alterados.

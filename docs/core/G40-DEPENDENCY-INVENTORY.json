@@ -1,0 +1,229 @@
+{
+  "mission": "G40-I",
+  "base_g39": "51fe8716f1a126f834a7ab76c80a7191233b8a97",
+  "branch": "integration/g40-independent-modules",
+  "core_api": "1.1.0",
+  "commit_chain": [
+    "70d2f39c16004f9243169e4f5841428116dfd748",
+    "22a1a1250879dabf5a3e26ecf4b624a802a828e0",
+    "23354f356f13e78d11afb7f42c56282d973b7aec",
+    "16131adb8d9ed39abccc4b04245264f47c1b77bb",
+    "f50c1ee5e4e1a61ca31d648c4c947dd3d3f3ac10",
+    "004471ec5d2060bf9bfad2085d275c6917415924"
+  ],
+  "method": {
+    "imports": "AST dos módulos Python no checkout G40; não resolve imports dinâmicos/condicionais por completo",
+    "runtime": "dev/test.ps1 e update lab Flask com dados sintéticos",
+    "classes": {
+      "A": "Autoridade/serviço Core obrigatório",
+      "B": "Contrato público Core ou porta tipada permitido",
+      "C": "Ponte/facade transitória de compatibilidade",
+      "D": "Import de implementação interna entre componentes que limita substituição isolada; não implica automaticamente ciclo ou defeito",
+      "E": "Dependência operacional de filesystem, processos, rede, credenciais ou provider"
+    }
+  },
+  "admin_selectable_count_g39_g40": {
+    "g39": 12,
+    "g40": 12
+  },
+  "components": [
+    {
+      "id": "core-identity-and-access",
+      "files": ["clients.py", "core/contracts.py", "core/plugins.py"],
+      "imports_observed": ["flask", "sqlite3", "core.contracts", "core.plugins"],
+      "dependencies": ["identidade", "sessões legadas", "clientes/contas", "permissões", "delegações", "revogações", "CSRF"],
+      "classes": ["A"],
+      "status": "obrigatório; não opcional nem removível",
+      "g40_change": "clients.py deixou de importar databases e email_manager para consultar recursos; usa capability de host 47flare.client_module_resource_check",
+      "evidence": ["tests/test_optional_module_absence.py", "tests/test_client_permissions.py", "tests/test_core_plugins.py"]
+    },
+    {
+      "id": "auth-bootstrap",
+      "files": ["auth.py", "legacy_dashboard_composition.py"],
+      "imports_observed": ["clients", "core.app", "core.contracts", "legacy_dashboard_composition", "tool_catalog", "authlib", "socket", "subprocess"],
+      "dependencies": ["OAuth Google", "cookies/sessões", "rotas host", "monitorização", "composição legacy"],
+      "classes": ["A", "E"],
+      "status": "bootstrap legacy; imports de blueprints opcionais e registos diretos permanecem 0; não é removível com validação G40",
+      "g40_change": "contexto de navegação de plugins autorizado pelo Core manager; sem imports de handlers opcionais adicionados",
+      "evidence": ["AST estática de auth.py", "docs/core/G39-I-REPORT.md"]
+    },
+    {
+      "id": "legacy-clients-admin-and-portal",
+      "files": ["clients.py"],
+      "imports_observed": ["flask", "sqlite3", "subprocess"],
+      "dependencies": ["Core identidade/contas", "SQLite local", "handlers legacy de módulos para algumas verificações adiadas"],
+      "classes": ["A", "C", "E"],
+      "status": "blueprint administrativa selecionável; portal e identidade continuam obrigatórios",
+      "g40_change": "duas importações tardias de módulos opcionais removidas e substituídas pela capability do host",
+      "evidence": ["tests/test_optional_module_absence.py", "tests/test_legacy_dashboard_composition.py"]
+    },
+    {
+      "id": "legacy-activity",
+      "files": ["activity_plugin/manifest.json", "activity_plugin/plugin.py", "activity_plugin/contracts.py", "activity_plugin/templates/activity_plugin/activity.html", "core/legacy_adapters.py", "legacy_dashboard_composition.py"],
+      "imports_observed": ["flask", "activity_plugin.contracts", "core PluginContext via lifecycle", "adapter host clients SQLite"],
+      "dependencies": ["ActivityReadPort", "legacy audit schemas de Hosting/Servers", "shell partilhado client_base.html"],
+      "classes": ["B", "C"],
+      "status": "package próprio; ausência física testada; versão 1.0.2",
+      "distribution": "47flare-legacy-activity-plugin (pyproject.toml presente; wheel não construída)",
+      "g40_change": "extraído de activity.py; leitura e SQL ficam no adapter host; filtro temporal pertence ao package",
+      "evidence": ["tests/test_legacy_dashboard_composition.py", "dev/g40_update_lab.py"]
+    },
+    {
+      "id": "legacy-hosting",
+      "files": ["hosting.py"],
+      "imports_observed": ["clients", "flask", "sqlite3", "subprocess"],
+      "dependencies": ["autoridade clients", "provider de inventário consumido por Servers e handlers"],
+      "classes": ["A", "C", "D", "E"],
+      "status": "selecionável com dependências declaradas; não é package independente",
+      "effects": "inventário só quando chamado por rota/função; testes sintéticos controlam disponibilidade",
+      "evidence": ["tests/test_legacy_dashboard_composition.py", "docs/core/G39-DEPENDENCY-INVENTORY.json"]
+    },
+    {
+      "id": "legacy-servers",
+      "files": ["servers.py"],
+      "imports_observed": ["clients", "hosting", "flask", "subprocess"],
+      "dependencies": ["clients", "hosting.inventory e schema hosting"],
+      "classes": ["A", "C", "D", "E"],
+      "status": "selecionável; dependência hosting explícita; não é package independente",
+      "effects": "operações externas nas rotas/funções de sync/status, não durante import demonstrado",
+      "evidence": ["tests/test_legacy_dashboard_composition.py", "docs/core/G39-DEPENDENCY-INVENTORY.json"]
+    },
+    {
+      "id": "legacy-databases",
+      "files": ["databases.py"],
+      "imports_observed": ["clients", "hosting", "servers", "flask"],
+      "dependencies": ["Core cliente", "associações hosting/servers", "inventário local"],
+      "classes": ["A", "C", "D"],
+      "status": "selecionável; provider real não é componente deste handler; não é package independente",
+      "evidence": ["tests/test_databases.py", "docs/core/G39-DEPENDENCY-INVENTORY.json"]
+    },
+    {
+      "id": "legacy-email-maily",
+      "files": ["email_manager.py", "maily/"],
+      "imports_observed": ["maily.compatibility", "flask", "clients via operações de handler"],
+      "dependencies": ["Core authorization/context", "facade compatibility Maily", "provider apenas por gates explícitos"],
+      "classes": ["A", "B", "C", "E"],
+      "status": "Maily é package especializado; Email legacy mantém facade",
+      "effects": "escritas/diagnóstico protegidos; nenhum provider real utilizado nesta missão",
+      "evidence": ["tests/test_maily_plugin.py", "tests/test_settings_mail.py", "tests/test_email_manager.py"]
+    },
+    {
+      "id": "legacy-settings",
+      "files": ["settings.py"],
+      "imports_observed": ["maily.compatibility", "flask"],
+      "dependencies": ["facade Email/Maily", "Core auth/CSRF/audit"],
+      "classes": ["A", "B", "C", "E"],
+      "status": "selecionável, mas ainda acoplado à facade Maily; sem package independente",
+      "evidence": ["tests/test_settings_mail.py", "docs/core/G39-DEPENDENCY-INVENTORY.json"]
+    },
+    {
+      "id": "legacy-php",
+      "files": ["php_manager.py"],
+      "imports_observed": ["clients", "hosting", "flask"],
+      "dependencies": ["permissões Core", "contexto hosting"],
+      "classes": ["A", "C", "D"],
+      "status": "selecionável; módulo root legacy",
+      "evidence": ["tests/test_php_manager.py", "docs/core/G39-DEPENDENCY-INVENTORY.json"]
+    },
+    {
+      "id": "legacy-resources",
+      "files": ["resources.py"],
+      "imports_observed": ["clients", "hosting", "flask"],
+      "dependencies": ["permissões Core", "contexto hosting"],
+      "classes": ["A", "C", "D"],
+      "status": "selecionável; módulo root legacy",
+      "evidence": ["tests/test_resources.py", "docs/core/G39-DEPENDENCY-INVENTORY.json"]
+    },
+    {
+      "id": "legacy-domains",
+      "files": ["domain_manager.py"],
+      "imports_observed": ["clients", "hosting", "flask"],
+      "dependencies": ["permissões Core", "contexto hosting"],
+      "classes": ["A", "C", "D"],
+      "status": "selecionável; módulo root legacy",
+      "evidence": ["tests/test_domain_manager.py", "docs/core/G39-DEPENDENCY-INVENTORY.json"]
+    },
+    {
+      "id": "legacy-files-filer",
+      "files": ["file_manager.py", "filer_plugin/", "file_service.py", "file_transport.py"],
+      "imports_observed": ["clients", "hosting", "file_service", "filer_plugin.routes", "Core plugin package"],
+      "dependencies": ["Core authorization/client context", "hosting assignment", "legacy facade para routes Filer", "adapter de leitura configurado externamente"],
+      "classes": ["A", "B", "C", "D", "E"],
+      "status": "Filer especializado é package; facade legacy ainda conhece routes internas; runtime operacional desligado",
+      "evidence": ["tests/test_filer_plugin.py", "tests/test_file_manager.py", "tests/test_file_manager_lab.py"]
+    },
+    {
+      "id": "legacy-support-tickets",
+      "files": ["support.py"],
+      "imports_observed": ["clients", "flask"],
+      "dependencies": ["Core identidade/contexto", "permissão específica de tickets", "SQLite Support"],
+      "classes": ["A", "C"],
+      "status": "continua no Dashboard; Ticker usa adapter contratual e não importa support.py",
+      "evidence": ["tests/test_tickets.py", "tests/test_ticker_gateway_plugin.py"]
+    },
+    {
+      "id": "filer-specialized-plugin",
+      "files": ["filer_plugin/"],
+      "imports_observed": ["Core PluginContext/contratos", "módulos internos filer_plugin"],
+      "dependencies": ["portas Core", "adapter runtime optional"],
+      "classes": ["B", "C", "E"],
+      "status": "package opcional; ausência/seleção coberta; sem engine operacional",
+      "distribution": "filer_plugin/plugin.json; pyproject.toml ausente nesta base",
+      "evidence": ["tests/test_core_plugin_catalog.py", "tests/test_filer_plugin.py"]
+    },
+    {
+      "id": "maily-specialized-plugin",
+      "files": ["maily/"],
+      "imports_observed": ["Core PluginContext/contratos", "módulos internos maily"],
+      "dependencies": ["portas Core", "MailyServices injetado"],
+      "classes": ["B", "C", "E"],
+      "status": "package opcional; legacy facades mantidas; operações externas com gates fechados",
+      "distribution": "maily/plugin-manifest.json; pyproject.toml ausente nesta base",
+      "evidence": ["tests/test_core_plugin_catalog.py", "tests/test_maily_plugin.py", "tests/test_settings_mail.py"]
+    },
+    {
+      "id": "sql-eler-specialized-plugin",
+      "files": ["plugins/sql_eler/"],
+      "imports_observed": ["Core PluginContext/contratos", "providers.mariadb interno", "adapters internos"],
+      "dependencies": ["authorization/read ports Core", "provider próprio do package"],
+      "classes": ["B", "C", "E"],
+      "status": "package opcional; MariaDB desligado; blueprint sintético requer opt-in explícito",
+      "distribution": "47flare-database-manager; pyproject.toml existente; manifesto instalado em sql_eler/manifest.json",
+      "evidence": ["tests/test_core_plugin_catalog.py", "tests/test_sql_eler_plugin.py", "tests/test_database_provider.py"]
+    },
+    {
+      "id": "ticker-specialized-plugin",
+      "files": ["ticker_gateway/"],
+      "imports_observed": ["Core ports/adapters", "módulos internos ticker_gateway"],
+      "dependencies": ["Core authorization", "adapters Maily/Support injetados/optionais"],
+      "classes": ["B", "C", "E"],
+      "status": "package opcional; v1.0.0/v1.0.1 executados; workers/transporte externo desligados",
+      "distribution": "47flare-ticker-plugin; pyproject.toml presente; wheel não construída",
+      "evidence": ["tests/test_core_plugin_catalog.py", "tests/test_ticker_gateway_plugin.py", "dev/g40_update_lab.py"]
+    }
+  ],
+  "metrics": {
+    "direct_optional_imports_removed_from_clients_py": 2,
+    "optional_blueprint_imports_from_auth_py": 0,
+    "direct_blueprint_registrations_in_auth_py": 0,
+    "direct_initializers_in_auth_py": 0,
+    "independent_executable_package_updates_proven": ["legacy-activity", "ticker"],
+    "admin_interfaces_moved_to_own_package": ["legacy-activity"],
+    "physical_missing_package_tested": ["filer", "maily", "sql-eler", "ticker", "legacy-activity"],
+    "legacy_admin_physical_absence_not_proven": ["legacy-clients", "legacy-hosting", "legacy-servers", "legacy-databases", "legacy-email", "legacy-settings", "legacy-php", "legacy-resources", "legacy-domains", "legacy-files", "legacy-support"],
+    "wheel_builds_tested": 0,
+    "packages_with_pyproject": ["activity_plugin", "plugins/sql_eler", "ticker_gateway"],
+    "specialized_packages_without_pyproject": ["filer_plugin", "maily"]
+  },
+  "operational_limitations": [
+    "auth.py permanece composition root com OAuth Google, sessão e monitorização.",
+    "11 interfaces legacy permanecem módulos root e não foram fisicamente removidas.",
+    "ActivityReadPort delega num adapter host que conhece esquemas SQLite existentes.",
+    "Activity usa o shell partilhado client_base.html.",
+    "file_manager.py mantém dependência direta de filer_plugin.routes.",
+    "servers/databases mantêm dependências concretas hosting/servers.",
+    "setuptools e wheel não estavam disponíveis na venv e não foram instalados; wheels não verificadas.",
+    "17 testes continuam ignorados: 10 requerem Linux Filer e 7 são testes Email legacy suspensos.",
+    "Nenhuma validação operacional/publicação foi executada."
+  ]
+}

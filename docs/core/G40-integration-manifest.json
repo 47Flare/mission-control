@@ -1,0 +1,305 @@
+{
+  "mission": "G40-I",
+  "branch": "integration/g40-independent-modules",
+  "base_g39_commit": "51fe8716f1a126f834a7ab76c80a7191233b8a97",
+  "code_head_before_documentation_commit": "004471ec5d2060bf9bfad2085d275c6917415924",
+  "core_api": "1.1.0",
+  "provenance": [
+    {
+      "commit": "70d2f39c16004f9243169e4f5841428116dfd748",
+      "purpose": "package Activity e fronteira host"
+    },
+    {
+      "commit": "22a1a1250879dabf5a3e26ecf4b624a802a828e0",
+      "purpose": "atualizações independentes Activity/Ticker"
+    },
+    {
+      "commit": "23354f356f13e78d11afb7f42c56282d973b7aec",
+      "purpose": "filtro próprio e behavior Activity 1.0.2"
+    },
+    {
+      "commit": "16131adb8d9ed39abccc4b04245264f47c1b77bb",
+      "purpose": "ensaio update/rollback"
+    },
+    {
+      "commit": "f50c1ee5e4e1a61ca31d648c4c947dd3d3f3ac10",
+      "purpose": "manifesto de distribuição SQL-Eler"
+    },
+    {
+      "commit": "004471ec5d2060bf9bfad2085d275c6917415924",
+      "purpose": "restrição SQLite do update lab"
+    }
+  ],
+  "source_method": "Diff face a G39; IDs Git e SHA-256 calculados sobre bytes da base e conteúdo final; sem publicação.",
+  "manifest_file": {
+    "path": "docs/core/G40-integration-manifest.json",
+    "self_sha256": null,
+    "reason": "hash auto-referencial excluído; calcular hash Git depois do commit"
+  },
+  "files": [
+    {
+      "action": "deleted",
+      "path": "activity.py",
+      "classification": "runtime/package metadata",
+      "base_git_blob": "47370d5d2345b8c313d4c314ba9eb14911be1cd4",
+      "base_sha256": "317c8980b0e1f60bf302eac3d380f0b9cda0be2f97927df201fb38f111ccce6c",
+      "current_git_blob": null,
+      "current_sha256": null
+    },
+    {
+      "action": "added",
+      "path": "activity_plugin/__init__.py",
+      "classification": "runtime/package metadata",
+      "base_git_blob": null,
+      "base_sha256": null,
+      "current_git_blob": "6eb1150e06a495ff6ddc64ddb8fb9b1e21548f62",
+      "current_sha256": "d24b1c70b4b837e93e836e8b340682c52374d760ed3dc3586186a2a565c3ec61"
+    },
+    {
+      "action": "added",
+      "path": "activity_plugin/contracts.py",
+      "classification": "runtime/package metadata",
+      "base_git_blob": null,
+      "base_sha256": null,
+      "current_git_blob": "3ead4ffb0464b60f38e272bcd2f0084463094e67",
+      "current_sha256": "35302ff2a845f735688f7938156bcf0ff1d29b61210e2bdfc3360ae12ff5c114"
+    },
+    {
+      "action": "added",
+      "path": "activity_plugin/manifest.json",
+      "classification": "runtime/package metadata",
+      "base_git_blob": null,
+      "base_sha256": null,
+      "current_git_blob": "70d0e65ccd8a422eebafd52c71546c9a97a877ba",
+      "current_sha256": "e930f3a6ff0179e5a711884801f1f8eba7034dd992a68d040d1910c93a5afceb"
+    },
+    {
+      "action": "added",
+      "path": "activity_plugin/plugin.py",
+      "classification": "runtime/package metadata",
+      "base_git_blob": null,
+      "base_sha256": null,
+      "current_git_blob": "60076e57c81e2ec517ff270ca8d864fee757542c",
+      "current_sha256": "537ec05ff2a00e4d4e699292b6aea4bc9f0d5b1fd22eccb09b0a615516f10240"
+    },
+    {
+      "action": "added",
+      "path": "activity_plugin/pyproject.toml",
+      "classification": "runtime/package metadata",
+      "base_git_blob": null,
+      "base_sha256": null,
+      "current_git_blob": "aaee13570e194f62db99388fd44f764fb0335b85",
+      "current_sha256": "782844901952a43f5edbe24e7d4509647ca951b9083e02d23adfa80467480692"
+    },
+    {
+      "action": "renamed",
+      "path": "activity_plugin/templates/activity_plugin/activity.html",
+      "previous_path": "templates/activity.html",
+      "classification": "template",
+      "base_git_blob": "0896766ee7c224278609469d48ff7fcb346a8f19",
+      "base_sha256": "d0a7cf2a85f38aa1a77821200c8d94174c146d57717cd69de9750e9de8f32fdf",
+      "current_git_blob": "542f1916d8420812cca25d5e132ee11fb465ec7c",
+      "current_sha256": "dcde8f81774c4a0f598fc5d0cdeeac4150c31e2f5a3a9fa07271458d458b61c3"
+    },
+    {
+      "action": "modified",
+      "path": "auth.py",
+      "classification": "runtime/package metadata",
+      "base_git_blob": "c9ab4147d24feb6f15bb443b1b4cd24f06c56668",
+      "base_sha256": "eb702b454cb3b057a0f5164b8e74b4147cbefa1a4aacb40ef790fb4055533036",
+      "current_git_blob": "02dcc93e21a258f00d96b68f429bef9a61f2622a",
+      "current_sha256": "7ebe0622004f33c1f9b7af199ca7eb3ba601e8ced39764d2495dc3156deb9633"
+    },
+    {
+      "action": "modified",
+      "path": "clients.py",
+      "classification": "runtime/package metadata",
+      "base_git_blob": "a3bb70134cd668a57cf81b764334730515f276b2",
+      "base_sha256": "1a1269e0a44ab4d709e03fca25559b0bb92d85ff3c0c2fffc46a29ed47b54b1e",
+      "current_git_blob": "dcac41bee09aefdc8a00782b2065f34a6c7d92ea",
+      "current_sha256": "342067e70f475a61e330f6e49fe40431c9fdf701594e5b51196590b77378382d"
+    },
+    {
+      "action": "modified",
+      "path": "core/app.py",
+      "classification": "runtime/package metadata",
+      "base_git_blob": "17ba25efb07ab670798ca302944586b5943a8c60",
+      "base_sha256": "abb91395b9a0a6fb39509ac7940614eb99892d9626ee560d2acf1224a6791d4e",
+      "current_git_blob": "0c5890b5717a679adaa2353d4fde586b95d93c89",
+      "current_sha256": "e4d396268243a9211b22d954445717087c66f64290d4f3eae2493a786449b575"
+    },
+    {
+      "action": "modified",
+      "path": "core/legacy_adapters.py",
+      "classification": "runtime/package metadata",
+      "base_git_blob": "efda6fea214d76196c89afd91f05d40f650f396d",
+      "base_sha256": "103ebc88dbe461336a605a5cea0d5e347c6d429a1547e2f694db6fa26eb7e5cd",
+      "current_git_blob": "4c3134cc80ee06f37841d472e93b45efc3d0c985",
+      "current_sha256": "b409605650aa150abb42d3023d9c9e9a9f261eebd7d908287674d320bb9978bc"
+    },
+    {
+      "action": "modified",
+      "path": "core/plugin_sources.py",
+      "classification": "runtime/package metadata",
+      "base_git_blob": "6b6f77fc79ce6e612d2a5088093428925839e142",
+      "base_sha256": "27ee2345c5de360f91cfd887a27fccb25a7c656eb6aab30b859aba666b3d1255",
+      "current_git_blob": "9fa3c219a0634dedddbc50d80ea65a51f7d487f8",
+      "current_sha256": "a50323ffded9915f887af83b1dbc658a2cdb4855cac2803f34dc205aa2c68637"
+    },
+    {
+      "action": "added",
+      "path": "dev/g40_update_lab.py",
+      "classification": "runtime/package metadata",
+      "base_git_blob": null,
+      "base_sha256": null,
+      "current_git_blob": "30fc67be0d1aa4c8ee087c7bf69e552b1ff2c936",
+      "current_sha256": "0c0da1a6e71d765fc4f30e16ad88500d941b8438ff5d61e4d07a81d872a58d35"
+    },
+    {
+      "action": "modified",
+      "path": "docs/core/DEPENDENCY_MAP.md",
+      "classification": "documentation",
+      "base_git_blob": "9c6086f0977ab41212e069e735b58b20ef7b6fc8",
+      "base_sha256": "e0cfc752207b69bf55576ec9a2d6d99737096a2c736084e9011a42e82bd0bb37",
+      "current_git_blob": "18f72283a0869f691f091823c7a7e3d782c6a09e",
+      "current_sha256": "660c3500c5c0ca6ff2a611bd9a585112621ebd9e8eeef79e5baf6422f8a8aa0b"
+    },
+    {
+      "action": "added",
+      "path": "docs/core/G40-DEPENDENCY-INVENTORY.json",
+      "classification": "documentation",
+      "base_git_blob": null,
+      "base_sha256": null,
+      "current_git_blob": "9ff0d723e320bc05700d8d29f587c4c14b1ad55e",
+      "current_sha256": "8c133dbde86c893949df3856e55721dbeb2f5142257b22a3c79329eece6c9241"
+    },
+    {
+      "action": "added",
+      "path": "docs/core/G40-I-REPORT.md",
+      "classification": "documentation",
+      "base_git_blob": null,
+      "base_sha256": null,
+      "current_git_blob": "9c0b6b8ff6167fe7c11a1bb032a9dde09d29a57a",
+      "current_sha256": "6d8efe21eec6d67d95a6509548301cb736ea177e36638630cb9ae4cadeae55ef"
+    },
+    {
+      "action": "modified",
+      "path": "legacy_dashboard_composition.py",
+      "classification": "runtime/package metadata",
+      "base_git_blob": "61814fd2a41256cdc5f5d0a469df6944b01e49f1",
+      "base_sha256": "2efab5ca346430ab6e7c763d751ca1aac5109561b810299dee89a70c9f4ade33",
+      "current_git_blob": "a521fd8edad33d834dbd40aebeaf16add35e775e",
+      "current_sha256": "12971ff554a357f0da989accdf1679649b8c08e924811913bd74536cbf718e86"
+    },
+    {
+      "action": "modified",
+      "path": "templates/_nav.html",
+      "classification": "template",
+      "base_git_blob": "87582b96ecb0889390c667acc847b780f14cb8e2",
+      "base_sha256": "aaec4582da1e43b5555ceea73433d25362a1544cd756dea22a819dff4791d69a",
+      "current_git_blob": "62d9121267f8ea76523dc512eac6d7b51fe2d9c5",
+      "current_sha256": "d44cfe92d562fe33208f30d53c419973c065aff9270c9f432c969b103eee4508"
+    },
+    {
+      "action": "modified",
+      "path": "tests/test_legacy_dashboard_composition.py",
+      "classification": "test/fixture",
+      "base_git_blob": "fc45d715c8aad76f85265cf3c5b2d80535d4496b",
+      "base_sha256": "68e15cbde60cba55db8034c0f7e8f8d00f8797d42c540a80c04c1f102450045c",
+      "current_git_blob": "b7bf8cbbf78ada25089d4e063028048a6fde6261",
+      "current_sha256": "1bb12f7cf58628df6f5049fedff9b2c42fecf97ab4b11da86b143ba20225592e"
+    },
+    {
+      "action": "added",
+      "path": "tests/test_optional_module_absence.py",
+      "classification": "test/fixture",
+      "base_git_blob": null,
+      "base_sha256": null,
+      "current_git_blob": "a7d25f264484578fe2bb68b6ed9a5c25bcc43a0b",
+      "current_sha256": "6234458a88256f3ebf80f5c5b1d25e47a3b4cb990b4a00c46e63faa0ed97555e"
+    },
+    {
+      "action": "added",
+      "path": "tests/test_plugin_source_catalog.py",
+      "classification": "test/fixture",
+      "base_git_blob": null,
+      "base_sha256": null,
+      "current_git_blob": "dada1964dde077ffd6146041898afff93ab958d3",
+      "current_sha256": "1aeca1e8a83664057aa9df4a7aa83d5fa45d231a89ec1ee5410d121529ff0ed0"
+    },
+    {
+      "action": "modified",
+      "path": "tests/test_ticker_core_v1.py",
+      "classification": "test/fixture",
+      "base_git_blob": "9bba69d5325f20fd60c9c17a1da2b06f0a9878f1",
+      "base_sha256": "b36efca513150afece928f638ba81064194ff4078a483d87d0817d4c2695496a",
+      "current_git_blob": "099395a8c704ea33ab09caf3c6b1f366adb6c279",
+      "current_sha256": "9531954f1adf158b5e1105f8faca5b0bc8ff796772623648bb5ecd90fa47fd5b"
+    },
+    {
+      "action": "modified",
+      "path": "tests/test_ticker_gateway_plugin.py",
+      "classification": "test/fixture",
+      "base_git_blob": "8e4fd7d9c8e48290c6479b91377525f092ca2a80",
+      "base_sha256": "9dee6a19dc745b2a746bf0eef6da25a5ff5e8c838f8465d74e4895154cb548a6",
+      "current_git_blob": "2c801568d7c7bfee5c0439112db3ae7f4bfe62c4",
+      "current_sha256": "d9c4f45e24642d0462becb037069b9ef762abebe125df453d8956bc5a9b75816"
+    },
+    {
+      "action": "modified",
+      "path": "ticker_gateway/manifest.json",
+      "classification": "runtime/package metadata",
+      "base_git_blob": "f843ed61b22f86658c66ef826d15e4e862101ee0",
+      "base_sha256": "161c95a2000b50f52309912c5a20cdd9898817274d9822d2311665533038298f",
+      "current_git_blob": "0256422896855536ff92674c0fe0a0faad923399",
+      "current_sha256": "18190ba65a656e8ae45d6e279033f30f2f917d8d6d05d937cde5d480247e5351"
+    },
+    {
+      "action": "modified",
+      "path": "ticker_gateway/plugin.py",
+      "classification": "runtime/package metadata",
+      "base_git_blob": "abd56d09b2a1be4fe6928166d4f13071a85d808a",
+      "base_sha256": "3fe66e708ce2dd86cbb45f8dfdd7ff783fe8a8c70f976a75dfea78c25a9867c6",
+      "current_git_blob": "ffedd68058481de0ca1b1d958d821c2a744f4ae7",
+      "current_sha256": "e81f72835ad2e4a1d3c1d4529c767b52b8a9ecc59a8075fa26672b05b3362fda"
+    },
+    {
+      "action": "added",
+      "path": "ticker_gateway/pyproject.toml",
+      "classification": "runtime/package metadata",
+      "base_git_blob": null,
+      "base_sha256": null,
+      "current_git_blob": "8d3ea5011f45d6655c906689eb03e8aa7b00b2e7",
+      "current_sha256": "2efe86fe7f5d4493154c673c306a636f7d33a36e3237510fe1b64888d398889b"
+    }
+  ],
+  "validation": {
+    "python": "3.12.14 Windows, venv G9.3 por worktree",
+    "full_suite": {
+      "command": "dev/test.ps1",
+      "run": 608,
+      "passed": 591,
+      "skipped": 17,
+      "failed_or_errored": 0,
+      "expected_failures": 0
+    },
+    "skips": {
+      "linux_filer": 10,
+      "legacy_email": 7
+    },
+    "independent_update_lab": {
+      "activity": "1.0.0 -> 1.0.2: página normal 200; page=999 200 -> 404; rollback 1.0.0 restaura 200",
+      "ticker": "1.0.0 -> 1.0.1: missing_dependencies lista inbound_transport; rollback remove a entrada",
+      "isolation": "git archive de snapshots; Flask novo por versão; SQLite sob .venv; rede, subprocessos e SQLite externa bloqueados"
+    },
+    "pip_check": "passed: No broken requirements found",
+    "diff_check": "código aprovado; verificação final documental antes do commit",
+    "wheel_build": "não executado; setuptools/wheel ausentes, não instalados"
+  },
+  "limitations": [
+    "11 interfaces legacy sem ausência física como package independente",
+    "Filer e Maily sem pyproject.toml",
+    "10 testes Linux Filer pendentes",
+    "sem CT, serviço, base operacional ou publicação"
+  ]
+}
