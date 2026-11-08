@@ -1,0 +1,49 @@
+{
+  "mission": "G42",
+  "branch": "integration/g42-dashboard-liberation",
+  "base": {
+    "branch": "integration/g41-verifiable-distributions",
+    "commit": "217a9cbd70e449c8339006debc2a592a04796cf9"
+  },
+  "commits": [
+    {"phase": "G42.1", "commit": "6f4fce93f8da9539a043fb083c23f4bbb5ad3136", "subject": "G42.1: separate host config from plugin config"},
+    {"phase": "G42.2", "commit": "92905e0c8d6ec4da6ad5465e507f1b7bb63c0167", "subject": "G42.2: sanitize OAuth state storage failures"},
+    {"phase": "G42.3", "commit": "436737d506a5dc6e80e8a142b0ef1d0f2054be23", "subject": "G42.3: compose modular dashboard host"}
+  ],
+  "files": [
+    {"path": "core/app.py", "sha256": "b2fee7dde15b69fef24ddba3096bdda299e83960d09dbf3e70a65e8b4ef41282", "git_blob": "e60ac97098accf338eaa309fc76f316a519a331b", "classification": "Core host configuration"},
+    {"path": "core/dashboard.py", "sha256": "2a53b9bc7560b2bcc99938386656d49290ab87d234498d3096650fc8da6c8b5c", "git_blob": "c5577a98b6201fafee6f634c47f8179903ae9bc9", "classification": "Modular Dashboard composition"},
+    {"path": "core/dashboard_lab.py", "sha256": "fa1d9bb093025a65f929bea18b0100b75c3d2397fc945481e309419fd4533b0c", "git_blob": "43cb1be5e9b686763ae8ab54c96ee4afd44bc4cc", "classification": "Laboratory factory"},
+    {"path": "core/dashboard_shell.py", "sha256": "9c0eb81ecc372c9c8552da0d72afc6633e120a7790221e9a28dbf8988a966a69", "git_blob": "6557be9a494e602af3fa673dcc0e517f03a20d2f", "classification": "Core-host presentation shell"},
+    {"path": "core/oauth.py", "sha256": "36d3f86f9f79d1f67bf4219573bf708c2a5cf058ee2981d207ee1fbbf3983c1f", "git_blob": "9451a8454b3cc2150f79d0cbe5d1a27bea072eda", "classification": "Provider-neutral OAuth flow and sanitized store errors"},
+    {"path": "docs/core/G42-auth-responsibility-inventory.md", "sha256": "c6a069ef3ce8466802ecc50f03571f377b7324c5817dd3815fd41dfdfe0c4a29", "git_blob": "8ae49aa9de73718b58564ef741c40815d4cfc402", "classification": "Architecture inventory"},
+    {"path": "legacy_dashboard_composition.py", "sha256": "321de60b0570602818bce6fc7f463bbaa34ad5446160db69be6549bd428cd9cf", "git_blob": "a25f36eb241ea39cbc95d8d38239dc43b645bd86", "classification": "Shared legacy-plugin composition adapter"},
+    {"path": "templates/_nav.html", "sha256": "03efabde039eea41883cb0584499672dda2f81f959a1a7fc69cf14de3f357abd", "git_blob": "f88cebb5dc24d788c555f30f5e4b45183d90635b", "classification": "Conditional legacy navigation control"},
+    {"path": "templates/dashboard_modular.html", "sha256": "dab0f94a2e527e7030b2db9df4363c7f79f0535d830014b286396831cfa29677", "git_blob": "5cf00dcc3773f42d913e8f541a539fe94bccc874", "classification": "Modular Dashboard template"},
+    {"path": "tests/test_core_identity_oauth.py", "sha256": "36811b30dc7b13b4d559746cc2ae5cb1f3374a324a798280cd9d0d91f0d03b95", "git_blob": "3ea2f6be0fc979db5ee1030419ac20247329c5ba", "classification": "Core host/OAuth tests"},
+    {"path": "tests/test_modular_dashboard_lab.py", "sha256": "8fa58c5a05b493b9d383a494180171b506686d1804c0c53a697363cc9c563bf7", "git_blob": "a916e40f92464d80cf1cbd8fa5678e286ca6e1c5", "classification": "Synthetic modular composition tests"}
+  ],
+  "validation": {
+    "python": "3.12.14",
+    "full_suite": {"counted": 628, "passed": 611, "skipped": 17, "failed": 0, "expected_failures": 0, "command": "dev/test.ps1"},
+    "skipped_detail": "10 Linux Filer tests and 7 legacy Email tests remain skipped; they are not counted as passed.",
+    "other_checks": ["pip check", "git diff --check", "synthetic modular composition test"],
+    "external_services_accessed": false
+  },
+  "security_scope": {
+    "real_services_or_databases_used": false,
+    "ct_accessed": false,
+    "operational_features_activated": false,
+    "publication_or_push": false
+  },
+  "limitations": [
+    "This is a development/laboratory composition, not operational equivalence or release approval.",
+    "auth.py remains the operational Flask/Authlib/Google bootstrap; login, OAuth callbacks and logout are not supplied by the modular shell.",
+    "The modular shell reuses clients.py authority and legacy Dashboard adapters; module handlers are not yet independently implemented.",
+    "Pins and quick actions are not exposed by the modular shell.",
+    "Legacy initializers are disabled by default in the modular composition; explicitly requesting them requires FLAREBO_LAB=1.",
+    "The SQLite OAuth state store is laboratory-only; cross-process operational durability has not been established.",
+    "Flask does not provide general rollback of blueprint registration; a failed composition must be discarded as a whole.",
+    "The 17 skipped tests remain pending for their respective environments."
+  ]
+}
