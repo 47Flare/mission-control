@@ -54,6 +54,7 @@ def create_modular_dashboard_lab_app(*, secret_key, clients_db, template_folder,
         config=config,
         template_folder=template_folder,
         include_legacy_support=True,
+        allow_source_tree=True,
         csrf_protector=SessionCSRF(
             session_token_key="csrf", form_token_fields=("csrf", "csrf_token")),
     )

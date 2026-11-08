@@ -2,11 +2,12 @@
 
 The caller supplies session, identity, authorization, audit and feature services.
 This factory does not import ``auth.py``, initialize schemas, read credentials,
-or enable plugins implicitly.
+or enable plugins implicitly. Source-tree plugin loading is disabled unless
+the host explicitly selects the development-only option.
 """
 from __future__ import annotations
 
-from .app import create_core_app, mount_core_plugins
+from .app import create_core_app, create_core_host_app, mount_core_plugins
 from .contracts import CoreServices
 from .csrf import SessionCSRF
 from .legacy_adapters import (LegacyAudit, LegacyAuthorization, LegacyCSRFGuard,
@@ -18,7 +19,10 @@ from .plugin_sources import TRUSTED_CORE_PLUGINS, core_plugin_sources
 def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
                                  config=None, template_folder=None,
                                  include_legacy_support=False, csrf_protector=None,
-                                 oauth_flow=None, host_config=None):
+                                 oauth_flow=None, host_config=None,
+                                 include_legacy_dashboard=False,
+                                 initialize_legacy_modules=False,
+                                 legacy_modules=None, allow_source_tree=False):
     """Compose an unpublished Dashboard app; activation is explicit and fail-closed.
 
     Plugin sources are the static Core catalog. ``legacy-support`` is included
@@ -27,9 +31,11 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
     injected by the host. No operational configuration is inferred here.
     """
     enabled = set(enabled_plugins)
-    sources = core_plugin_sources(allow_source_tree=True)
+    if type(allow_source_tree) is not bool:
+        raise ValueError("allow_source_tree must be an explicit boolean")
+    sources = core_plugin_sources(allow_source_tree=allow_source_tree)
     trusted = set(TRUSTED_CORE_PLUGINS)
-    if include_legacy_support:
+    if include_legacy_support and not include_legacy_dashboard:
         sources += (legacy_support_source(),)
         trusted.add("legacy-support")
     if "maily" in enabled and "maily" not in services.plugin_ports:
@@ -39,6 +45,37 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
             for name in ("start", "callback", "logout", "renew", "expire")):
         # Validate host composition before creating or initializing any plugins.
         raise ValueError("OAuth flow must implement the Core host contract")
+    if include_legacy_dashboard:
+        host_values = dict(host_config or {})
+        if initialize_legacy_modules and host_values.get("FLAREBO_LAB") != "1":
+            raise ValueError("legacy module initialization is restricted to explicit lab mode")
+        from legacy_dashboard_composition import modular_default_legacy_modules
+        host_values["LEGACY_DASHBOARD_MODULES"] = (
+            legacy_modules if legacy_modules is not None
+            else modular_default_legacy_modules(enabled))
+        app = create_core_host_app(
+            secret_key=secret_key, config=host_values, template_folder=template_folder)
+        from flask import jsonify
+        app.add_url_rule("/core/health", "core_health",
+                         lambda: jsonify({"status": "ok"}))
+        from legacy_dashboard_composition import mount_legacy_dashboard
+        manager = mount_legacy_dashboard(
+            app,
+            csrf_protector=csrf_protector or SessionCSRF(
+                session_token_key="csrf", form_token_fields=("csrf", "csrf_token")),
+            additional_sources=sources,
+            additional_enabled_plugins=enabled,
+            additional_trusted_plugins=trusted,
+            plugin_config=config,
+            initialize_on_startup=initialize_legacy_modules,
+            services=services,
+        )
+        from .dashboard_shell import install_modular_dashboard_shell
+        install_modular_dashboard_shell(app)
+        app.extensions["47flare.dashboard.bootstrap"] = "modular-core-dashboard"
+        if oauth_flow is not None:
+            app.extensions["47flare.identity.oauth_flow"] = oauth_flow
+        return app
     app = create_core_app(
         secret_key=secret_key,
         services=services,

@@ -318,6 +318,7 @@ class ModularDashboardLabTests(unittest.TestCase):
             services=_services(maily=True),
             enabled_plugins=TRUSTED_CORE_PLUGINS,
             config=CoreConfig(values={"sql-eler": {"provider_enabled": False}}),
+            allow_source_tree=True,
         )
         manager = app.extensions["47flare.plugin_manager"]
         self.assertEqual(set(manager._instances), set(TRUSTED_CORE_PLUGINS))
@@ -327,7 +328,6 @@ class ModularDashboardLabTests(unittest.TestCase):
 
     def test_modular_dashboard_factory_with_core_only_has_no_plugin_routes(self):
         from core.dashboard import create_modular_dashboard_app
-        from core.plugin_sources import TRUSTED_CORE_PLUGINS
         from test_core_plugin_catalog import _services
 
         app = create_modular_dashboard_app(
@@ -335,10 +335,94 @@ class ModularDashboardLabTests(unittest.TestCase):
             services=_services(),
         )
         self.assertEqual(app.extensions["47flare.plugin_manager"]._instances, {})
-        self.assertEqual(set(app.extensions["47flare.plugin_manager"].states),
-                         set(TRUSTED_CORE_PLUGINS))
+        self.assertEqual(set(app.extensions["47flare.plugin_manager"].states), set())
         self.assertEqual(len(list(app.url_map.iter_rules())), 2)
         self.assertEqual(app.test_client().get("/core/health").status_code, 200)
+
+    def test_modular_dashboard_can_compose_legacy_interfaces_without_auth_bootstrap(self):
+        import builtins
+        import sys
+        from core.dashboard import create_modular_dashboard_app
+        from core.legacy_adapters import (LegacyAudit, LegacyAuthorization,
+                                          LegacySessionIdentity)
+        from core.plugin_sources import TRUSTED_CORE_PLUGINS
+        from test_core_plugin_catalog import _services
+        from dataclasses import replace
+
+        original_import = builtins.__import__
+        auth_loaded_before = "auth" in sys.modules
+        def guarded_import(name, *args, **kwargs):
+            if name == "auth":
+                raise AssertionError("modular Dashboard imported auth.py")
+            return original_import(name, *args, **kwargs)
+
+        with patch("builtins.__import__", side_effect=guarded_import):
+            services = replace(
+                _services(maily=True), identity=LegacySessionIdentity(),
+                authorization=LegacyAuthorization(), audit=LegacyAudit())
+            app = create_modular_dashboard_app(
+                secret_key="synthetic-modular-dashboard-key-32-bytes",
+                services=services,
+                enabled_plugins=TRUSTED_CORE_PLUGINS,
+                host_config={"FLAREBO_LAB": "1",
+                             "CLIENTS_DB": self.database},
+                template_folder=str((Path(self.legacy_app.root_path) /
+                                     self.legacy_app.template_folder).resolve()),
+                include_legacy_dashboard=True,
+                initialize_legacy_modules=False,
+                allow_source_tree=True,
+            )
+        manager = app.extensions["47flare.plugin_manager"]
+        self.assertIs(manager.services.identity, services.identity)
+        self.assertIs(manager.services.authorization, services.authorization)
+        self.assertEqual(app.extensions["47flare.dashboard.bootstrap"],
+                         "modular-core-dashboard")
+        self.assertIn("clients", app.blueprints)
+        self.assertIn("support", app.blueprints)
+        self.assertEqual(manager.states["legacy-support"], "enabled")
+        self.assertEqual(manager.states["legacy-core-foundation"], "enabled")
+        self.assertTrue(all(manager.states.get(plugin_id) == "enabled"
+                            for plugin_id in (
+                                "legacy-core-foundation", "legacy-clients",
+                                "legacy-client-portal", "legacy-hosting", "legacy-servers",
+                                "legacy-databases", "legacy-php", "legacy-resources",
+                                "legacy-domains", "legacy-support", "legacy-activity",
+                                "legacy-dashboard-state")), manager.states)
+        self.assertEqual({name for name, state in manager.states.items()
+                          if state == "disabled"},
+                         {"legacy-email", "legacy-settings", "legacy-files",
+                          "legacy-account-backfills"})
+        self.assertEqual({name for name in TRUSTED_CORE_PLUGINS
+                          if manager.states.get(name) == "enabled"},
+                         set(TRUSTED_CORE_PLUGINS))
+        self.assertEqual("auth" in sys.modules, auth_loaded_before)
+        with app.test_client() as client:
+            with client.session_transaction() as session:
+                session.update(admin_sub="synthetic-admin", csrf="x" * 40)
+            response = client.get("/dashboard/")
+            preferences = client.get("/dashboard/preferences.js")
+            with client.session_transaction() as session:
+                session.clear()
+            anonymous_preferences = client.get("/dashboard/preferences.js")
+            anonymous = client.get("/dashboard/")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Administração modular", response.get_data(as_text=True))
+        self.assertIn("command-input", response.get_data(as_text=True))
+        self.assertEqual(preferences.status_code, 200)
+        self.assertEqual(anonymous_preferences.status_code, 401)
+        self.assertEqual(anonymous.status_code, 401)
+
+    def test_modular_dashboard_refuses_legacy_initializers_outside_lab(self):
+        from core.dashboard import create_modular_dashboard_app
+        from test_core_plugin_catalog import _services
+
+        with self.assertRaisesRegex(ValueError, "explicit lab mode"):
+            create_modular_dashboard_app(
+                secret_key="synthetic-modular-dashboard-key-32-bytes",
+                services=_services(), enabled_plugins=(),
+                include_legacy_dashboard=True, initialize_legacy_modules=True,
+                host_config={"FLAREBO_LAB": "0"},
+            )
 
     def test_local_bootstrap_selector_preserves_legacy_default_and_synthetic_oauth(self):
         root = Path(__file__).resolve().parents[1]

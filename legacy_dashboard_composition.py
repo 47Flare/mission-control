@@ -6,6 +6,7 @@ The legacy host remains responsible for configuration and feature capabilities.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 import importlib
 import os
 import secrets
@@ -164,6 +165,10 @@ _MODULES = (
 _CORE_SOURCES = frozenset({"legacy-core-foundation", "legacy-dashboard-state"})
 _MANDATORY_SOURCES = _CORE_SOURCES | frozenset({"legacy-client-portal"})
 _ROUTE_MODULE_IDS = frozenset(item[0] for item in _MODULES if item[0] != "legacy-client-portal")
+_PLUGIN_REPLACEMENTS = {
+    "filer": frozenset({"legacy-files"}),
+    "maily": frozenset({"legacy-email", "legacy-settings"}),
+}
 _MODULE_DEPENDENCIES = {item[0]: item[5] for item in _MODULES}
 _MODULE_DEPENDENCIES.update({
     "legacy-core-foundation": (),
@@ -193,6 +198,14 @@ def _configured_modules(raw):
     if unknown:
         raise ValueError("LEGACY_DASHBOARD_MODULES contains unknown or Core-owned ids")
     return selected
+
+
+def modular_default_legacy_modules(enabled_plugins):
+    """Select legacy screens not replaced by explicitly enabled Core plugins."""
+    selected = set(_ROUTE_MODULE_IDS)
+    for plugin_id in enabled_plugins:
+        selected.difference_update(_PLUGIN_REPLACEMENTS.get(plugin_id, ()))
+    return frozenset(selected)
 
 
 def _validate_selection(selected):
@@ -376,7 +389,7 @@ def _activity_source(app, *, package_root=None):
     )
 
 
-def legacy_dashboard_sources(app, *, package_root=None):
+def legacy_dashboard_sources(app, *, package_root=None, initialize_on_startup=True):
     """Return the trusted source catalogue; activation is selected by the host."""
     sources = []
     sources.append(PluginSource(
@@ -386,6 +399,7 @@ def legacy_dashboard_sources(app, *, package_root=None):
             api_min=CORE_API_VERSION, api_max=CORE_API_VERSION,
         ),
         loader=lambda: _LegacyCoreFoundation(app),
+        initialize_on_startup=initialize_on_startup,
     ))
 
     for name, module_name, blueprint_name, policy_key, callbacks, dependencies in _MODULES:
@@ -400,10 +414,18 @@ def legacy_dashboard_sources(app, *, package_root=None):
             ),
             loader=lambda m=module_name, b=blueprint_name, p=policy_key, c=callbacks:
                 _BlueprintAdapter(app, m, b, p, c),
+            initialize_on_startup=initialize_on_startup,
         ))
 
     activity_source = _activity_source(app, package_root=package_root)
     if activity_source is not None:
+        if not initialize_on_startup:
+            activity_source = PluginSource(
+                manifest=activity_source.manifest,
+                loader=activity_source.loader,
+                port_keys=activity_source.port_keys,
+                initialize_on_startup=False,
+            )
         sources.append(activity_source)
 
     sources.append(PluginSource(
@@ -414,6 +436,7 @@ def legacy_dashboard_sources(app, *, package_root=None):
             dependencies=_MODULE_DEPENDENCIES["legacy-account-backfills"],
         ),
         loader=lambda: _LegacyAccountBackfills(app),
+        initialize_on_startup=initialize_on_startup,
     ))
 
     sources.append(PluginSource(
@@ -424,32 +447,55 @@ def legacy_dashboard_sources(app, *, package_root=None):
             dependencies=_MODULE_DEPENDENCIES["legacy-dashboard-state"],
         ),
         loader=lambda: _DashboardState(app),
+        initialize_on_startup=initialize_on_startup,
     ))
     return tuple(sources)
 
 
-def mount_legacy_dashboard(app, *, csrf_protector=None, _package_root=None):
+def mount_legacy_dashboard(app, *, csrf_protector=None, _package_root=None,
+                           additional_sources=(), additional_enabled_plugins=(),
+                           additional_trusted_plugins=(), plugin_ports=None,
+                           plugin_config=None, initialize_on_startup=True,
+                           services=None):
     """Mount the mandatory host foundation and configured legacy modules."""
     selected = _configured_modules(app.config.get("LEGACY_DASHBOARD_MODULES"))
-    enabled = _validate_selection(selected)
-    plugin_config = app.config.get("LEGACY_DASHBOARD_PLUGIN_CONFIG", {})
-    if not isinstance(plugin_config, Mapping):
+    enabled = set(_validate_selection(selected))
+    legacy_plugin_config = app.config.get("LEGACY_DASHBOARD_PLUGIN_CONFIG", {})
+    if not isinstance(legacy_plugin_config, Mapping):
         raise ValueError("LEGACY_DASHBOARD_PLUGIN_CONFIG must be a mapping")
-    sessions = LegacySessionLifecycle(
-        identity_writer=_write_legacy_identity,
-        renewer=_renew_legacy_session,
-    )
-    services = CoreServices(
-        identity=LegacySessionIdentity(),
-        authorization=LegacyAuthorization(),
-        audit=LegacyAudit(),
-        sessions=sessions,
-        client_context=legacy_client_context,
-        hosting_context=legacy_hosting_context,
-        plugin_ports={"legacy-activity": LegacyActivityReadService()},
-    )
-    sources = legacy_dashboard_sources(app, package_root=_package_root)
-    trusted = frozenset(_MODULE_DEPENDENCIES)
+    if plugin_config is not None and not isinstance(plugin_config, CoreConfig):
+        raise ValueError("plugin_config must be a CoreConfig")
+    if services is None:
+        sessions = LegacySessionLifecycle(
+            identity_writer=_write_legacy_identity,
+            renewer=_renew_legacy_session,
+        )
+        services = CoreServices(
+            identity=LegacySessionIdentity(),
+            authorization=LegacyAuthorization(),
+            audit=LegacyAudit(),
+            sessions=sessions,
+            client_context=legacy_client_context,
+            hosting_context=legacy_hosting_context,
+            plugin_ports={"legacy-activity": LegacyActivityReadService(),
+                          **dict(plugin_ports or {})},
+        )
+    else:
+        if not isinstance(services, CoreServices):
+            raise ValueError("services must implement the CoreServices contract")
+        ports = {"legacy-activity": LegacyActivityReadService(),
+                 **dict(services.plugin_ports), **dict(plugin_ports or {})}
+        services = replace(services, plugin_ports=ports)
+        sessions = services.sessions
+    sources = legacy_dashboard_sources(
+        app, package_root=_package_root,
+        initialize_on_startup=initialize_on_startup) + tuple(additional_sources)
+    extra_enabled = set(additional_enabled_plugins)
+    extra_trusted = set(additional_trusted_plugins)
+    if extra_enabled - extra_trusted:
+        raise ValueError("additional enabled plugins must be explicitly trusted")
+    enabled.update(extra_enabled)
+    trusted = frozenset(set(_MODULE_DEPENDENCIES) | extra_trusted)
     module_names = {"clients"}  # mandatory client identity/session routes
     for item in _MODULES:
         if item[0] in enabled:
@@ -470,11 +516,14 @@ def mount_legacy_dashboard(app, *, csrf_protector=None, _package_root=None):
             abort(403)
         return None
 
-    app.extensions["47flare.core.sessions"] = sessions
+    if sessions is not None:
+        app.extensions["47flare.core.sessions"] = sessions
     manager = mount_core_plugins(
         app, services=services, sources=sources, enabled_plugins=enabled,
         trusted_plugins=trusted,
-        config=CoreConfig(values=dict(plugin_config)),
+        config=CoreConfig(values={**dict(legacy_plugin_config),
+                                  **(dict(plugin_config.values)
+                                     if plugin_config is not None else {})}),
         csrf_protector=csrf_protector or _LegacyDashboardCSRFGuard(),
     )
     def client_module_resource_check(client_id, module):
