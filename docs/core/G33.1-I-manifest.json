@@ -1,0 +1,264 @@
+{
+  "mission": "G33.1-I",
+  "source_branch": "agent/maily",
+  "source_commit": "4b882ccecc165c341968775cc1039e5706776bf5",
+  "required_commit_0610517_is_ancestor": true,
+  "central_branch": "integration/bo-g4",
+  "central_base_commit": "acdb06cf314a9e0d8df39c31f5d2f0261476b21c",
+  "integration_method": "seletiva por blobs Git aprovados; sem merge integral",
+  "source_files": [
+    {
+      "path": "email_manager.py",
+      "classification": "runtime/adaptado",
+      "approved_commit": "4b882ccecc165c341968775cc1039e5706776bf5",
+      "blob_commit": "4b882ccecc165c341968775cc1039e5706776bf5",
+      "source_blob": "710516509b92ce4cd658243e2f3e8c1a7502e59c",
+      "source_sha256": "3df6c2d214e6e829420cba72cf6a732c11a7ee090b8a5f828b66eebbd387c99c",
+      "destination_sha256": "3df6c2d214e6e829420cba72cf6a732c11a7ee090b8a5f828b66eebbd387c99c",
+      "action": "exact_blob",
+      "reason": "Aplicadas as factories e políticas Maily aprovadas; preservado o blueprint legado."
+    },
+    {
+      "path": "mail_lab_engine.py",
+      "classification": "laboratório",
+      "approved_commit": "4b882ccecc165c341968775cc1039e5706776bf5",
+      "blob_commit": "4b882ccecc165c341968775cc1039e5706776bf5",
+      "source_blob": "039fdcf85b1c4c1b606388765f50728c74e5b6ff",
+      "source_sha256": "f22ed89dd0410ef7da7fc6c159c73fe74c60e5a538bcdabee8d47087c414b88b",
+      "destination_sha256": "f22ed89dd0410ef7da7fc6c159c73fe74c60e5a538bcdabee8d47087c414b88b",
+      "action": "exact_blob",
+      "reason": "Implementação transacional laboratorial aprovada."
+    },
+    {
+      "path": "maily/adapters/sqlite_repository.py",
+      "classification": "adapter",
+      "approved_commit": "4b882ccecc165c341968775cc1039e5706776bf5",
+      "blob_commit": "4b882ccecc165c341968775cc1039e5706776bf5",
+      "source_blob": "ce216464f5e15ad562f73ec196813f5d74dfa2d8",
+      "source_sha256": "03f55fa3fb1de5359a67ffa89d1fde5de79c00ee61ebfd82592dc937869abee5",
+      "destination_sha256": "03f55fa3fb1de5359a67ffa89d1fde5de79c00ee61ebfd82592dc937869abee5",
+      "action": "exact_blob",
+      "reason": "Adapter de repositório Maily."
+    },
+    {
+      "path": "maily/contracts.py",
+      "classification": "contrato",
+      "approved_commit": "4b882ccecc165c341968775cc1039e5706776bf5",
+      "blob_commit": "4b882ccecc165c341968775cc1039e5706776bf5",
+      "source_blob": "5237d59cf74d026b4bfd5e6c2ba1d89b4f6c8216",
+      "source_sha256": "db401b7b47081a5c990b1d196a17b9ca52c764a219bf841fce431f3c20019831",
+      "destination_sha256": "db401b7b47081a5c990b1d196a17b9ca52c764a219bf841fce431f3c20019831",
+      "action": "exact_blob",
+      "reason": "Contrato Maily sem lifecycle de inicialização de schema."
+    },
+    {
+      "path": "maily/core_adapter.py",
+      "classification": "adapter/adaptado",
+      "approved_commit": "4b882ccecc165c341968775cc1039e5706776bf5",
+      "blob_commit": "4b882ccecc165c341968775cc1039e5706776bf5",
+      "source_blob": "f511327b42d814797bc3ea404dabcaa41bda5df6",
+      "source_sha256": "809f5bbc4e5a1a531c5a66e265fa1939253807c8aa12fbdcc9e0dc65667978a5",
+      "destination_sha256": "1586cd24af704618ce62f4e7eb49ced0cfb93c0df0f2ba49a7f167a81733508a",
+      "action": "adapted_from_approved_blob",
+      "reason": "Binding request-scoped para Core e injeção explícita no host legado."
+    },
+    {
+      "path": "maily/plugin-manifest.json",
+      "classification": "manifesto",
+      "approved_commit": "4b882ccecc165c341968775cc1039e5706776bf5",
+      "blob_commit": "4b882ccecc165c341968775cc1039e5706776bf5",
+      "source_blob": "b39e2e27922babc6e748470ed214140771a1b636",
+      "source_sha256": "5208b0eca10bf2328c47aa00e425eb1e1589d99800fa2f15c5fb06b2bb51d50f",
+      "destination_sha256": "5208b0eca10bf2328c47aa00e425eb1e1589d99800fa2f15c5fb06b2bb51d50f",
+      "action": "exact_blob",
+      "reason": "Manifesto aprovado; já presente e idêntico na central."
+    },
+    {
+      "path": "maily/plugin.py",
+      "classification": "plugin",
+      "approved_commit": "4b882ccecc165c341968775cc1039e5706776bf5",
+      "blob_commit": "4b882ccecc165c341968775cc1039e5706776bf5",
+      "source_blob": "12c29ebac18f01a70a66810133de68ae6b97d784",
+      "source_sha256": "b1712d159f93915cb3304e6f90fe45bdd49ca0bce4be1bfac2b644826a96e245",
+      "destination_sha256": "b1712d159f93915cb3304e6f90fe45bdd49ca0bce4be1bfac2b644826a96e245",
+      "action": "exact_blob",
+      "reason": "Factories de blueprints, lifecycle inerte, portas e permissões granulares."
+    },
+    {
+      "path": "settings.py",
+      "classification": "runtime/adaptado",
+      "approved_commit": "4b882ccecc165c341968775cc1039e5706776bf5",
+      "blob_commit": "4b882ccecc165c341968775cc1039e5706776bf5",
+      "source_blob": "b1300c94b5fb1115d47d7339074bf37d9e4cde39",
+      "source_sha256": "cf20aff74af16994e4965bd4b7c088af20aebb5177b829c5517fd1c233cb81f7",
+      "destination_sha256": "cf20aff74af16994e4965bd4b7c088af20aebb5177b829c5517fd1c233cb81f7",
+      "action": "exact_blob",
+      "reason": "Factories e trava de diagnóstico; preservada compatibilidade do blueprint legado."
+    },
+    {
+      "path": "stalwart_write.py",
+      "classification": "runtime",
+      "approved_commit": "4b882ccecc165c341968775cc1039e5706776bf5",
+      "blob_commit": "4b882ccecc165c341968775cc1039e5706776bf5",
+      "source_blob": "4aa522a7941d15dca73c0a904800e14f03ce3ff9",
+      "source_sha256": "532e7a5a3f8e36dc975bb8df01891c5884b5bd07bcb1114ff124f4228a99289b",
+      "destination_sha256": "532e7a5a3f8e36dc975bb8df01891c5884b5bd07bcb1114ff124f4228a99289b",
+      "action": "exact_blob",
+      "reason": "Travas operacionais aprovadas."
+    },
+    {
+      "path": "tests/maily_test_host.py",
+      "classification": "teste",
+      "approved_commit": "4b882ccecc165c341968775cc1039e5706776bf5",
+      "blob_commit": "4b882ccecc165c341968775cc1039e5706776bf5",
+      "source_blob": "b94c12672b310a64e8ca226c05cca3e0f432663d",
+      "source_sha256": "add77f002e97f4bb28bc8a0cc2e7e62b0826e0fa60f8a336465eec0a86f87f37",
+      "destination_sha256": "add77f002e97f4bb28bc8a0cc2e7e62b0826e0fa60f8a336465eec0a86f87f37",
+      "action": "exact_blob",
+      "reason": "Host sintético conforme ao contrato atualizado."
+    },
+    {
+      "path": "tests/test_maily_plugin.py",
+      "classification": "teste",
+      "approved_commit": "4b882ccecc165c341968775cc1039e5706776bf5",
+      "blob_commit": "4b882ccecc165c341968775cc1039e5706776bf5",
+      "source_blob": "ec2bd0610758c1f9e849e63b0980bcf3200b4fe9",
+      "source_sha256": "c7a30a9c49f4561af159a365a8c88c4f3d9051796034957bc5c0f5092b118672",
+      "destination_sha256": "c7a30a9c49f4561af159a365a8c88c4f3d9051796034957bc5c0f5092b118672",
+      "action": "exact_blob",
+      "reason": "Conformidade Core, lifecycle, factories e ausência de efeitos."
+    },
+    {
+      "path": "tests/test_settings_mail.py",
+      "classification": "teste",
+      "approved_commit": "4b882ccecc165c341968775cc1039e5706776bf5",
+      "blob_commit": "4b882ccecc165c341968775cc1039e5706776bf5",
+      "source_blob": "9c0b43a2575dba8a94a019ce78712b5b1a329079",
+      "source_sha256": "d657519268c5c0c264940fc26af583e1a134ace2e896553fa300d220f91e4121",
+      "destination_sha256": "d657519268c5c0c264940fc26af583e1a134ace2e896553fa300d220f91e4121",
+      "action": "exact_blob",
+      "reason": "Trava de diagnóstico, CSRF e adaptador falso."
+    },
+    {
+      "path": "docs/maily-plugin.md",
+      "classification": "documentação",
+      "approved_commit": "4b882ccecc165c341968775cc1039e5706776bf5",
+      "blob_commit": "4b882ccecc165c341968775cc1039e5706776bf5",
+      "source_blob": "b3f770a0f0db32ce4e5004313dc28f41173beced",
+      "source_sha256": "cda27f75a588cc05c77276273a1f76a3687011d6137ce9dbb712b9b6fa7ea3ba",
+      "destination_sha256": "cda27f75a588cc05c77276273a1f76a3687011d6137ce9dbb712b9b6fa7ea3ba",
+      "action": "exact_blob",
+      "reason": "Documentação relevante do plugin."
+    },
+    {
+      "path": "maily/email_manager.py",
+      "classification": "remoção aprovada",
+      "approved_commit": "4b882ccecc165c341968775cc1039e5706776bf5",
+      "blob_commit": "acdb06cf314a9e0d8df39c31f5d2f0261476b21c",
+      "source_blob": "f9e6863fcd13d42aca7a7159cc54d62fe880fb96",
+      "source_sha256": "be4d82a21b9ea7d362ba580abb673ad185be9fd1a7d560599cdc98f7515d30a0",
+      "destination_sha256": null,
+      "action": "removed",
+      "reason": "Removida cópia obsoleta; plugin passa a usar as factories públicas do módulo raiz."
+    },
+    {
+      "path": "maily/settings.py",
+      "classification": "remoção aprovada",
+      "approved_commit": "4b882ccecc165c341968775cc1039e5706776bf5",
+      "blob_commit": "acdb06cf314a9e0d8df39c31f5d2f0261476b21c",
+      "source_blob": "631f6cbdac7a4efcc7120b1f28602a7dce26a126",
+      "source_sha256": "d4490e4b153f6b400a1f18fdb80d135cde6d367b49dd56b25785c4c2a276680c",
+      "destination_sha256": null,
+      "action": "removed",
+      "reason": "Removida cópia obsoleta; plugin passa a usar as factories públicas do módulo raiz."
+    }
+  ],
+  "adaptations": [
+    {
+      "path": "auth.py",
+      "classification": "legacy-host composition",
+      "destination_sha256": "44068856e0bbc5fa45f7fd24e413da930419b104d57283160b2751be66bf707a",
+      "action": "host_adaptation",
+      "reason": "Injeção explícita do adapter antes dos inicializadores do Dashboard legado; não é exceção no Core nem fallback do plugin."
+    },
+    {
+      "path": "maily/legacy_host.py",
+      "classification": "legacy-host adapter",
+      "destination_sha256": "0b073a125e3f256220937dc7fb1e4179dad6a4e8deaf90871959f787cb924909",
+      "action": "host_adaptation",
+      "reason": "Adapta explicitamente portas existentes do host ao contrato MailyServices."
+    },
+    {
+      "path": "maily/adapters/stalwart.py",
+      "classification": "fail-closed compatibility adaptation",
+      "destination_sha256": "6190634ae528a7ce89a96be8d1fdd32592b36e87750f5f9b3decad5aede69074",
+      "action": "fail_closed_adaptation",
+      "reason": "Fora de host composto, usa configuração vazia; não seleciona provider nem abre rede."
+    },
+    {
+      "path": "tests/test_core_plugin_catalog.py",
+      "classification": "Core conformance test",
+      "destination_sha256": "8f67d0a7bd7794d32eecd6dba45a4be029d78415ebf745f0c96a637c5bd986c1",
+      "action": "test_adaptation",
+      "reason": "Conserva testes G33 e testa quatro permissões, CSRF antes da autorização e serviços Maily tipados."
+    }
+  ],
+  "excluded": [
+    {
+      "path": "dev/run_local.py",
+      "reason": "A versão da origem remove o selector modular/legado e a composição Tickets G33; preservada a central."
+    },
+    {
+      "path": "tests/test_panel.py",
+      "reason": "A origem usa shim apenas de teste; substituído por injeção explícita no composition root legado."
+    },
+    {
+      "path": "maily/adapters/stalwart.py",
+      "reason": "O conteúdo fonte aprovado já correspondia à central; alteração local separada por hash."
+    },
+    {
+      "path": "Core, Filer, SQL-Eler e Ticker fora das adaptações indicadas",
+      "reason": "Histórico da branch Maily remove ou diverge de conteúdo central; excluído sem merge integral."
+    }
+  ],
+  "validation": {
+    "focused_tests": {
+      "executed": 36,
+      "passed": 36,
+      "failed": 0,
+      "scope": "Maily, Settings, permissões granulares, CSRF, factories, composição modular Tickets"
+    },
+    "full_suite": {
+      "executed": 555,
+      "passed": 538,
+      "skipped": 17,
+      "failed": 0,
+      "runner": "dev/test.ps1",
+      "network_and_external_processes": "bloqueados pelo runner G9.3",
+      "sqlite": "temporária sintética"
+    },
+    "git_diff_check": "aprovado antes do commit final",
+    "c7_1_f2": {
+      "result": "comportamento coberto por testes sintéticos aprovados",
+      "tests": ["test_c71_superadmin_form", "test_c71b_browser_roundtrip"]
+    }
+  },
+  "security_state": {
+    "stalwart_writes": false,
+    "test_write_authorized": false,
+    "c4_atomic_id_precondition_verified": false,
+    "mail_lab_ui": false,
+    "stalwart_connection_diagnostic_default": false,
+    "operational_write_scope": {},
+    "filer_operational_adapter": null,
+    "ticker_workers_enabled": false,
+    "sql_operational_provider": "disabled",
+    "maily_activation": "explícita no Core; desativado por omissão",
+    "external_services_contacted": false
+  },
+  "limitations": [
+    "17 testes ignorados permanecem explicitamente ignorados, incluindo testes Linux Filer.",
+    "O Dashboard legado continua existente; Core modular não o substitui integralmente.",
+    "Não há alegação de paridade com publicação."
+  ]
+}

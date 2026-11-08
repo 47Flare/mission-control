@@ -14,13 +14,16 @@ from maily_test_host import make_legacy_test_services
 
 
 class _CoreContext:
-    def __init__(self, services=None, plugin_ports=None):
-        self.config={}
+    def __init__(self, services=None, config=None):
         if services is None:
-            services = SimpleNamespace(plugin_ports=plugin_ports or {})
-        elif not hasattr(services, 'plugin_ports'):
-            services.plugin_ports = {}
+            services=SimpleNamespace(plugin_ports={})
+        if not hasattr(services, 'audit'):
+            services.audit=SimpleNamespace(emit=lambda *_:None)
+        if not hasattr(services, 'secrets'):
+            services.secrets=None
         self.services=services
+        self.secrets=getattr(services,'secrets',None)
+        self.config=config or {}
         self.blueprints=[]
         self.permissions=[]
         self.menus=[]
@@ -30,7 +33,6 @@ class _CoreContext:
 
 
 class _Repo:
-    def initialize_plugin(self,_name): return None
     def transaction(self): raise AssertionError('legacy SQL path not used by public API test')
     def resolve_active_mailbox(self, owner, address):
         from maily.contracts import EmailMailbox
@@ -49,44 +51,139 @@ class MailyPluginTests(unittest.TestCase):
             plugin=create_plugin()
         self.assertIsInstance(plugin,CoreMailyPlugin)
 
-    def test_core_v1_without_repository_extension_fails_before_importing_routes(self):
-        # Common Core services alone do not include the Maily feature ports.
+    def test_core_config_secrets_and_audit_use_the_public_ports(self):
+        from maily.plugin import _CoreAuditAdapter, _CoreConfigurationAdapter
+        events=[]
+        class Secrets:
+            def get_secret(self,name): return 'host-secret' if name=='provider.key' else None
+        config=_CoreConfigurationAdapter({'mode':'read-only','provider.key':'must-not-be-used'},Secrets())
+        self.assertEqual(config.get('mode'),'read-only')
+        self.assertEqual(config.get_secret('provider.key'),'host-secret')
+        self.assertEqual(config.get_secret('missing'),'')
+        _CoreAuditAdapter(SimpleNamespace(emit=lambda event,fields:events.append((event,fields)))).record(
+            'operator','inventory_read','domain:example.test','ok')
+        self.assertEqual(events,[('maily.inventory_read',{
+            'actor':'operator','resource':'domain:example.test','detail':'ok'})])
+
+    def test_core_v1_without_maily_plugin_port_fails_before_importing_routes(self):
+        # Core API 1.1.0 host shape, with no trusted Maily feature adapter.
         context=_CoreContext(services=SimpleNamespace(identity=object(),authorization=object(),audit=object(),
-            delegation=None,client_context=lambda:None,hosting_context=lambda _id:None))
+            secrets=None,delegation=None,client_context=lambda:None,hosting_context=lambda _id:None,
+            plugin_ports={}),config={})
         plugin=create_plugin()
         with patch('maily.plugin.import_module',side_effect=AssertionError('route imports before compatibility')):
-            with self.assertRaisesRegex(MailyCompatibilityError, r"plugin_ports\['maily'\]"):
+            with self.assertRaisesRegex(MailyCompatibilityError,'plugin_ports'):
                 plugin.register(context)
         self.assertEqual(context.blueprints,[])
 
     def test_complete_contract_registers_only_through_core_context(self):
-        context=_CoreContext(plugin_ports={'maily':make_legacy_test_services()})
+        context=_CoreContext(services=SimpleNamespace(plugin_ports={'maily':make_legacy_test_services()}))
         plugin=create_plugin()
         with patch('maily.plugin.import_module') as importer:
-            email=SimpleNamespace(bp=Blueprint('email_manager',__name__))
-            settings=SimpleNamespace(bp=Blueprint('settings',__name__))
+            email=SimpleNamespace(create_plugin_blueprints=lambda:(Blueprint('maily_email_read',__name__),
+                                                                    Blueprint('maily_email_manage',__name__)))
+            settings=SimpleNamespace(create_plugin_blueprints=lambda:(Blueprint('maily_settings_read',__name__),
+                                                                       Blueprint('maily_settings_manage',__name__)))
             importer.side_effect=[email,settings]
             plugin.register(context)
         self.assertEqual([x[1]['permission'] for x in context.blueprints],
-                         ['email:manage','settings:manage'])
-        self.assertIn('email:manage',context.permissions)
-        self.assertEqual({x['key'] for x in context.menus},{'maily.email','maily.settings'})
+                         ['email:view','email:manage','settings:infrastructure-view',
+                          'settings:infrastructure-manage'])
+        self.assertEqual({x['key'] for x in context.menus},{'maily.email','maily.settings.mail'})
+        self.assertEqual({x['endpoint'] for x in context.menus},
+                         {'maily_email_read.admin_list','maily_settings_read.mail_server'})
 
-    def test_repository_failure_is_propagated_to_core_lifecycle(self):
+    def test_real_blueprint_factories_partition_http_methods_without_collisions(self):
+        import email_manager
+        import settings
+        email_read,email_manage=email_manager.create_plugin_blueprints()
+        settings_read,settings_manage=settings.create_plugin_blueprints()
+        app=Flask(__name__)
+        blueprints=(email_read,email_manage,settings_read,settings_manage)
+        for blueprint in blueprints:
+            app.register_blueprint(blueprint)
+        routes={(rule.rule,method,rule.endpoint)
+                for rule in app.url_map.iter_rules() for method in rule.methods
+                if method not in {'HEAD','OPTIONS'}}
+        self.assertIn(('/dashboard/email','GET','maily_email_read.admin_list'),routes)
+        self.assertIn(('/dashboard/email/create-account','POST',
+                       'maily_email_manage.create_account_request'),routes)
+        self.assertIn(('/dashboard/settings/infrastructure/mail','GET',
+                       'maily_settings_read.mail_server'),routes)
+        self.assertIn(('/dashboard/settings/infrastructure/mail/test','POST',
+                       'maily_settings_manage.test_mail_server'),routes)
+        policies={email_read.name:'email:view',email_manage.name:'email:manage',
+                  settings_read.name:'settings:infrastructure-view',
+                  settings_manage.name:'settings:infrastructure-manage'}
+        self.assertEqual(len(policies),len(blueprints))
+        for blueprint in blueprints:
+            methods={method for rule in app.url_map.iter_rules()
+                     if rule.endpoint.startswith(blueprint.name+'.')
+                     for method in rule.methods if method not in {'HEAD','OPTIONS'}}
+            if blueprint in (email_read,settings_read):
+                self.assertEqual(methods,{'GET'})
+            else:
+                self.assertEqual(methods,{'POST'})
+
+        def public_route_surface(target):
+            return {(rule.rule,method,target.view_functions[rule.endpoint].__name__)
+                    for rule in target.url_map.iter_rules()
+                    if rule.rule != '/static/<path:filename>'
+                    if not rule.endpoint.endswith('.static')
+                    for method in rule.methods if method not in {'HEAD','OPTIONS'}}
+        legacy_email=Flask('legacy_email_surface')
+        legacy_email.register_blueprint(email_manager.bp)
+        legacy_settings=Flask('legacy_settings_surface')
+        legacy_settings.register_blueprint(settings.bp)
+        self.assertEqual(
+            {item for item in public_route_surface(app) if item[0].startswith('/dashboard/email')
+             or item[0].startswith('/dashboard/client/email')},
+            public_route_surface(legacy_email),
+        )
+        self.assertEqual(
+            {item for item in public_route_surface(app) if item[0].startswith('/dashboard/settings')},
+            public_route_surface(legacy_settings),
+        )
+        # The legacy blueprints currently declare no custom lifecycle handlers;
+        # factories build routes explicitly instead of cloning Flask internals.
+        for legacy,generated in ((email_manager.bp,(email_read,email_manage)),
+                                 (settings.bp,(settings_read,settings_manage))):
+            for attribute in ('before_request_funcs','after_request_funcs',
+                              'teardown_request_funcs','url_value_preprocessors',
+                              'url_default_functions'):
+                self.assertFalse(any(getattr(legacy,attribute).values()),attribute)
+                for blueprint in generated:
+                    self.assertFalse(any(getattr(blueprint,attribute).values()),attribute)
+            self.assertFalse(legacy.error_handler_spec)
+            legacy_processors = [
+                processor.__name__
+                for processors in legacy.template_context_processors.values()
+                for processor in processors
+            ]
+            for blueprint in generated:
+                self.assertEqual(
+                    legacy_processors,
+                    [
+                        processor.__name__
+                        for processors in blueprint.template_context_processors.values()
+                        for processor in processors
+                    ],
+                )
+
+    def test_initialize_does_not_touch_repository_or_services(self):
         services=make_legacy_test_services()
         class FailedRepository:
             def transaction(self): raise RuntimeError('fixture repository unavailable')
             def resolve_active_mailbox(self,*_): raise RuntimeError('fixture repository unavailable')
-            def initialize_plugin(self,_name): raise RuntimeError('fixture repository unavailable')
         services=services.__class__(services.identity,services.authorization,services.clients,
             services.hosting,services.audit,services.configuration,FailedRepository())
-        context=_CoreContext(plugin_ports={'maily':services})
+        context=_CoreContext(services=SimpleNamespace(plugin_ports={'maily':services}))
         plugin=create_plugin()
-        with patch('maily.plugin.import_module',side_effect=[SimpleNamespace(bp=Blueprint('e',__name__)),
-                                                              SimpleNamespace(bp=Blueprint('s',__name__))]):
+        with patch('maily.plugin.import_module',side_effect=[
+                SimpleNamespace(create_plugin_blueprints=lambda:(Blueprint('e1',__name__),Blueprint('e2',__name__))),
+                SimpleNamespace(create_plugin_blueprints=lambda:(Blueprint('s1',__name__),Blueprint('s2',__name__)))]):
             plugin.register(context)
-        with self.assertRaisesRegex(RuntimeError,'repository unavailable'):
-            plugin.initialize(context)
+        plugin.initialize(context)
 
     def test_public_mailbox_api_uses_repository_port_and_returns_no_internal_identifiers(self):
         services=make_legacy_test_services()
@@ -118,18 +215,35 @@ class MailyPluginTests(unittest.TestCase):
 
     def test_service_bundle_is_attached_only_when_core_commits_blueprint(self):
         services=make_legacy_test_services()
-        context=_CoreContext(plugin_ports={'maily':services})
+        sink=SimpleNamespace(emit=lambda *_:None)
+        context=_CoreContext(services=SimpleNamespace(plugin_ports={'maily':services},audit=sink,secrets=None))
         plugin=create_plugin()
+        observed=[]
+        def make_pair(prefix):
+            result=[]
+            for index in range(2):
+                blueprint=Blueprint(f'{prefix}_{index}',__name__)
+                def handler():
+                    from maily.core_adapter import get_core
+                    observed.append('handler')
+                    return 'ok' if get_core() is not None else 'missing', 200
+                blueprint.add_url_rule(f'/{prefix}/{index}','probe',handler,methods=['GET'])
+                result.append(blueprint)
+            return tuple(result)
         with patch('maily.plugin.import_module') as importer:
-            importer.side_effect=[SimpleNamespace(bp=Blueprint('maily_email',__name__)),
-                                  SimpleNamespace(bp=Blueprint('maily_settings',__name__))]
+            importer.side_effect=[SimpleNamespace(create_plugin_blueprints=lambda:make_pair('email')),
+                                  SimpleNamespace(create_plugin_blueprints=lambda:make_pair('settings'))]
             plugin.register(context)
         app=Flask(__name__)
-        self.assertNotIn('maily.core',app.extensions)
+        guard_order=[]
+        app.before_request(lambda:guard_order.append('core_guard'))
         for blueprint, _options in context.blueprints:
             app.register_blueprint(blueprint)
-        with app.app_context():
-            self.assertIs(require_injected_core(),services)
+        response=app.test_client().get('/email/0')
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(response.get_data(as_text=True),'ok')
+        self.assertEqual(guard_order,['core_guard'])
+        self.assertEqual(observed,['handler'])
 
     def test_sqlite_repository_preserves_commit_rollback_and_has_no_import_side_effect(self):
         from maily.adapters.sqlite_repository import SQLiteMailRepository
@@ -145,8 +259,7 @@ class MailyPluginTests(unittest.TestCase):
             finally:
                 pass
 
-        initialized=[]
-        repo=SQLiteMailRepository(connection_factory,initializer=initialized.append)
+        repo=SQLiteMailRepository(connection_factory)
         with repo.transaction() as db:
             db.execute('INSERT INTO sample VALUES (?)',('committed',))
         with self.assertRaises(RuntimeError):
@@ -154,11 +267,6 @@ class MailyPluginTests(unittest.TestCase):
                 db.execute('INSERT INTO sample VALUES (?)',('rolled-back',))
                 raise RuntimeError('synthetic failure')
         self.assertEqual(database.execute('SELECT value FROM sample').fetchall(),[('committed',)])
-        self.assertEqual(initialized,[])
-        repo.initialize_plugin('maily')
-        self.assertEqual(initialized,['maily'])
-        with self.assertRaises(ValueError):
-            repo.initialize_plugin('other')
 
     def test_runtime_has_no_legacy_core_fallback_or_direct_app_blueprint_registration(self):
         from pathlib import Path
@@ -167,7 +275,8 @@ class MailyPluginTests(unittest.TestCase):
                            (root/'maily').rglob('*.py'))
         self.assertNotIn('legacy_core_services',runtime)
         self.assertNotIn('app.register_blueprint',runtime)
-        self.assertNotIn('before_request', (root/'maily'/'core_adapter.py').read_text(encoding='utf-8'))
+        self.assertNotIn('app.before_request',runtime)
+        self.assertNotIn('app.extensions[',runtime)
 
     def test_stalwart_unavailable_is_controlled_and_uses_only_injected_fake(self):
         from maily.adapters.stalwart import create_read_adapter

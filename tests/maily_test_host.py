@@ -111,7 +111,6 @@ class _Configuration:
 
 
 class _Repository:
-    def initialize_plugin(self,_plugin_name): return None
     def transaction(self):
         import clients
         return clients.connect()

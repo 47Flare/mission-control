@@ -32,7 +32,7 @@ class SettingsMailTests(unittest.TestCase):
     def test_test_result_is_audited_without_response_contents(self):
         fake=Mock()
         fake.list_principals.return_value=[{'name':'internal.example.test'}]
-        with patch.object(settings,'MAIL_CONNECTION_TEST_ENABLED',True),patch.object(settings.email_manager,'StalwartAdapter',return_value=fake) as factory:
+        with patch.object(settings,'MAIL_CONNECTION_TEST_ENABLED',True),patch.object(settings,'stalwart_read_adapter',return_value=fake) as factory:
             response=self.admin.post('/dashboard/settings/infrastructure/mail/test',headers=f.H,data={'csrf':'admin-csrf'})
         self.assertEqual(response.status_code,303)
         factory.assert_called_once_with()
@@ -45,7 +45,7 @@ class SettingsMailTests(unittest.TestCase):
     def test_missing_flag_fails_closed_even_with_credentials(self):
         with patch.dict(settings.__dict__):
             settings.__dict__.pop('MAIL_CONNECTION_TEST_ENABLED',None)
-            with patch.dict('os.environ',{'STALWART_API_URL':'https://mx.47flare.com','STALWART_API_KEY':'synthetic-admin-key','STALWART_API_KEY_ID':'synthetic-id'}),patch.object(settings.email_manager,'StalwartAdapter',side_effect=AssertionError('network adapter must not be constructed')) as factory:
+            with patch.dict('os.environ',{'STALWART_API_URL':'https://mx.47flare.com','STALWART_API_KEY':'synthetic-admin-key','STALWART_API_KEY_ID':'synthetic-id'}),patch.object(settings,'stalwart_read_adapter',side_effect=AssertionError('network adapter must not be constructed')) as factory:
                 response=self.admin.post('/dashboard/settings/infrastructure/mail/test',headers=f.H,data={'csrf':'admin-csrf','enabled':'true'})
         self.assertEqual(response.status_code,200)
         self.assertIn('Teste de ligação desativado por segurança'.encode(),response.data)
@@ -57,7 +57,7 @@ class SettingsMailTests(unittest.TestCase):
     def test_explicitly_closed_and_invalid_values_do_not_construct_adapter(self):
         for value in (False,None,'true',1,{},[],'1'):
             with self.subTest(value=value),patch.dict(f.app.config,{'MAIL_CONNECTION_TEST_ENABLED':value}):
-                with patch.object(settings.email_manager,'StalwartAdapter',side_effect=AssertionError('adapter must not be constructed')) as factory:
+                with patch.object(settings,'stalwart_read_adapter',side_effect=AssertionError('adapter must not be constructed')) as factory:
                     response=self.admin.post('/dashboard/settings/infrastructure/mail/test',headers=f.H,data={'csrf':'admin-csrf'})
                 self.assertEqual(response.status_code,200)
                 self.assertIn('Teste de ligação desativado'.encode(),response.data)
@@ -66,7 +66,7 @@ class SettingsMailTests(unittest.TestCase):
     def test_superadmin_closed_flag_and_get_never_contact_stalwart_or_leak_credentials(self):
         secrets={'STALWART_API_URL':'https://synthetic-user:synthetic-password@mx.47flare.com/?token=synthetic-url-token',
                  'STALWART_API_KEY':'synthetic-admin-key','STALWART_API_KEY_ID':'synthetic-id'}
-        with patch.dict('os.environ',secrets),patch.object(settings.email_manager,'StalwartAdapter',side_effect=AssertionError('must not contact Stalwart')) as factory,self.assertNoLogs(level='DEBUG'):
+        with patch.dict('os.environ',secrets),patch.object(settings,'stalwart_read_adapter',side_effect=AssertionError('must not contact Stalwart')) as factory,self.assertNoLogs(level='DEBUG'):
             page=self.admin.get('/dashboard/settings/infrastructure/mail',headers=f.H)
             response=self.admin.post('/dashboard/settings/infrastructure/mail/test',headers=f.H,data={'csrf':'admin-csrf'})
         self.assertEqual(response.status_code,200)
@@ -85,7 +85,7 @@ class SettingsMailTests(unittest.TestCase):
         self.assertIs(settings.MAIL_CONNECTION_TEST_ENABLED,False)
 
     def test_get_does_not_construct_adapter(self):
-        with patch.object(settings.email_manager,'StalwartAdapter',side_effect=AssertionError('GET page must not contact provider')) as factory:
+        with patch.object(settings,'stalwart_read_adapter',side_effect=AssertionError('GET page must not contact provider')) as factory:
             response=self.admin.get('/dashboard/settings/infrastructure/mail',headers=f.H)
         self.assertEqual(response.status_code,200)
         self.assertIn('desativado'.encode(),response.data.lower())
@@ -96,7 +96,7 @@ class SettingsMailTests(unittest.TestCase):
                  'STALWART_API_KEY':'synthetic-admin-key','STALWART_API_KEY_ID':'synthetic-id'}
         fake=Mock()
         fake.list_principals.return_value=[{'name':'fixture.example.test'}]
-        with patch.dict('os.environ',secrets),patch.object(settings,'MAIL_CONNECTION_TEST_ENABLED',True),patch.object(settings.email_manager,'StalwartAdapter',return_value=fake) as factory,self.assertNoLogs(level='DEBUG'):
+        with patch.dict('os.environ',secrets),patch.object(settings,'MAIL_CONNECTION_TEST_ENABLED',True),patch.object(settings,'stalwart_read_adapter',return_value=fake) as factory,self.assertNoLogs(level='DEBUG'):
             response=self.admin.post('/dashboard/settings/infrastructure/mail/test',headers=f.H,data={'csrf':'admin-csrf','enabled':'false'})
         self.assertEqual(response.status_code,303)
         factory.assert_called_once_with()

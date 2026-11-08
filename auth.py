@@ -12,6 +12,7 @@ import resources
 import domain_manager
 import file_manager
 import support
+from maily.legacy_host import create_legacy_maily_services
 import re
 import secrets
 import socket
@@ -42,6 +43,9 @@ app.register_blueprint(domain_manager.bp)
 app.register_blueprint(file_manager.bp)
 app.register_blueprint(support.bp)
 app.config['HOSTING_INVENTORY'] = hosting.inventory
+# Explicitly inject Maily's host ports for the legacy bootstrap while the
+# Dashboard migration is staged. This does not register or enable a plugin.
+app.extensions['maily.core'] = create_legacy_maily_services()
 with app.app_context():
     clients.initialise()
     hosting.initialise()

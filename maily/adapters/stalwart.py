@@ -6,7 +6,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3 import PoolManager
 from flask import current_app, has_app_context
-from maily.core_adapter import core
+from maily.core_adapter import MailyHostUnavailable, core
 from maily.domain import DOMAIN, EMAIL
 from maily.errors import EmailProviderError
 
@@ -19,9 +19,18 @@ API_HOSTNAME = 'mx.47flare.com'
 class StalwartAdapter:
     """Fail-closed compatibility adapter; only explicit, fixed GET operations exist."""
     def __init__(self, base_url=None, api_key=None, api_key_id=None, timeout=5, session=None):
-        self.base_url = (base_url if base_url is not None else core.configuration.get('STALWART_API_URL', '')).rstrip('/')
-        self.api_key = api_key if api_key is not None else core.configuration.get_secret('STALWART_API_KEY', '')
-        self.api_key_id = api_key_id if api_key_id is not None else core.configuration.get_secret('STALWART_API_KEY_ID', '')
+        try:
+            configuration = core.configuration
+        except MailyHostUnavailable:
+            # Keep construction inert for legacy callers outside a composed
+            # Flask host. Empty values cannot select a provider or open a socket.
+            configuration = None
+        configured_url = configuration.get('STALWART_API_URL', '') if configuration else ''
+        configured_key = configuration.get_secret('STALWART_API_KEY', '') if configuration else ''
+        configured_key_id = configuration.get_secret('STALWART_API_KEY_ID', '') if configuration else ''
+        self.base_url = (base_url if base_url is not None else configured_url).rstrip('/')
+        self.api_key = api_key if api_key is not None else configured_key
+        self.api_key_id = api_key_id if api_key_id is not None else configured_key_id
         self.timeout = timeout
         self.session = session or requests.Session()
         try:

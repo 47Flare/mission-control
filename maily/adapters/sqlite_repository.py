@@ -15,12 +15,10 @@ from maily.contracts import EmailMailbox
 class SQLiteMailRepository:
     """Provide transaction-scoped SQLite access and stable named reads."""
 
-    def __init__(self, connection_factory: Callable[[], Any], *,
-                 initializer: Callable[[str], None] | None = None):
+    def __init__(self, connection_factory: Callable[[], Any]):
         if not callable(connection_factory):
             raise TypeError("connection_factory must be callable")
         self._connection_factory = connection_factory
-        self._initializer = initializer
 
     @contextmanager
     def transaction(self) -> Iterator[Any]:
@@ -28,12 +26,6 @@ class SQLiteMailRepository:
         connection_context = self._connection_factory()
         with connection_context as connection:
             yield connection
-
-    def initialize_plugin(self, plugin_name: str) -> None:
-        if plugin_name != "maily":
-            raise ValueError("unsupported plugin initializer")
-        if self._initializer is not None:
-            self._initializer(plugin_name)
 
     def resolve_active_mailbox(self, owner_client_id: str,
                                address: str) -> EmailMailbox | None:

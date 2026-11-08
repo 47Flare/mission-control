@@ -1,67 +1,108 @@
 """Core API v1 plugin entry point. Core controls discovery and activation."""
 from __future__ import annotations
 
+from dataclasses import replace
 from importlib import import_module
 import json
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
 
-from .core_adapter import attach_core_services
+from collections.abc import Mapping
+
+from .core_adapter import bind_request_services
+from .contracts import MailyServices
 
 
 class MailyCompatibilityError(RuntimeError):
     """Raised when the host has not supplied the public Maily ports."""
 
 
+class _CoreConfigurationAdapter:
+    """Keep ordinary config and secrets on their separate Core v1 ports."""
+    def __init__(self, values, secrets):
+        self._values = values if isinstance(values, Mapping) else {}
+        self._secrets = secrets
+
+    def get(self, name, default=None):
+        return self._values.get(name, default)
+
+    def get_secret(self, name, default=""):
+        if self._secrets is None:
+            return default
+        value = self._secrets.get_secret(name)
+        return value if isinstance(value, str) and value else default
+
+
+class _CoreAuditAdapter:
+    """Adapt the Maily audit port to Core's structured AuditSink."""
+    def __init__(self, sink):
+        self._sink = sink
+
+    def record(self, actor, action, resource, detail=""):
+        self._sink.emit("maily." + str(action), {
+            "actor": str(actor), "resource": str(resource), "detail": str(detail),
+        })
+
+
 class CoreMailyPlugin:
     """Lifecycle object loaded only by Core's explicitly enabled PluginManager.
 
-    Core v1 supplies lifecycle, staged registration, identity, authorization,
-    audit and optional secrets. The host supplies the explicitly namespaced
-    Maily feature ports in CoreConfig because the public Core contract does not
-    define email repository, client-directory or hosting-directory services.
-    Missing/incompatible ports fail before any route is staged.
+    Core v1 supplies lifecycle and staged registration. The trusted composition
+    root supplies the Maily feature adapter through CoreServices.plugin_ports;
+    CoreConfig remains limited to non-secret settings. Missing/incompatible
+    ports fail before any route is staged.
     """
 
     def __init__(self):
         self._services = None
 
     def register(self, context) -> None:
-        # Feature ports are injected by the host through the common CoreServices
-        # extension point; they are never smuggled through ordinary config.
-        ports = getattr(context.services, "plugin_ports", {})
-        services = ports.get("maily") if hasattr(ports, "get") else None
-        _validate_services(services)
+        plugin_ports = getattr(context.services, "plugin_ports", None)
+        feature_services = plugin_ports.get("maily") if isinstance(plugin_ports, Mapping) else None
+        _validate_services(feature_services)
+        core_audit = getattr(context.services, "audit", None)
+        if not callable(getattr(core_audit, "emit", None)):
+            raise MailyCompatibilityError("Core AuditSink incompatível")
+        if getattr(context, "secrets", None) is None:
+            core_secrets = getattr(context.services, "secrets", None)
+        else:
+            core_secrets = context.secrets
+        services = replace(
+            feature_services,
+            audit=_CoreAuditAdapter(core_audit),
+            configuration=_CoreConfigurationAdapter(context.config, core_secrets),
+        )
         self._services = services
 
         # Import feature code only after Core decided to activate us and after
         # the complete service contract passed validation.
-        email_manager = import_module("maily.email_manager")
-        settings = import_module("maily.settings")
-        email_bp = _clone_blueprint(email_manager.bp, "maily_email")
-        settings_bp = _clone_blueprint(settings.bp, "maily_settings")
+        email_manager = import_module("email_manager")
+        settings = import_module("settings")
+        email_read, email_manage = email_manager.create_plugin_blueprints()
+        settings_read, settings_manage = settings.create_plugin_blueprints()
         for blueprint, permission in (
-            (email_bp, "email:manage"),
-            (settings_bp, "settings:manage"),
+            (email_read, "email:view"),
+            (email_manage, "email:manage"),
+            (settings_read, "settings:infrastructure-view"),
+            (settings_manage, "settings:infrastructure-manage"),
         ):
-            attach_core_services(blueprint, services)
+            bind_request_services(blueprint, services)
             context.add_blueprint(blueprint, permission=permission)
-        context.add_permission("email:view")
-        context.add_permission("email:manage")
-        context.add_permission("settings:manage")
         context.add_menu_item({
             "key": "maily.email", "label": {"pt": "Email", "en": "Email"},
-            "endpoint": f"{email_bp.name}.admin_list", "permission": "email:manage",
+            "endpoint": "maily_email_read.admin_list", "permission": "email:view",
         })
         context.add_menu_item({
-            "key": "maily.settings", "label": {"pt": "Email e infraestrutura", "en": "Email and infrastructure"},
-            "endpoint": f"{settings_bp.name}.index", "permission": "settings:manage",
+            "key": "maily.settings.mail",
+            "label": {"pt": "Servidor de email", "en": "Mail server"},
+            "endpoint": "maily_settings_read.mail_server",
+            "permission": "settings:infrastructure-view",
         })
 
     def initialize(self, context) -> None:
-        # Schema lifecycle is intentionally owned by the host/repository port.
-        self._services.repository.initialize_plugin("maily")
+        # No schema, network, worker or operational side effects at initialize.
+        # Schema lifecycle is explicitly owned by the host composition root.
+        return None
 
     def shutdown(self, context) -> None:
         self._services = None
@@ -73,6 +114,8 @@ def create_plugin() -> CoreMailyPlugin:
 
 
 def _validate_services(services: Any) -> None:
+    if not isinstance(services, MailyServices):
+        raise MailyCompatibilityError("plugin_ports['maily'] deve implementar MailyServices")
     required = {
         "identity": ("current_user", "current_account_context", "current_client",
                      "is_superadmin", "admin_subject", "value", "csrf_token"),
@@ -81,12 +124,10 @@ def _validate_services(services: Any) -> None:
         "clients": ("current_client", "active_clients", "is_active", "is_active_account"),
         "hosting": ("explicit_email_domains", "email_domain_assigned",
                     "domain_email_authorized"),
-        "audit": ("record",),
-        "configuration": ("get", "get_secret"),
-        "repository": ("transaction", "resolve_active_mailbox", "initialize_plugin"),
+        "repository": ("transaction", "resolve_active_mailbox"),
     }
     if services is None:
-        raise MailyCompatibilityError("Core não forneceu plugin_ports['maily']")
+        raise MailyCompatibilityError("CoreServices.plugin_ports['maily'] não fornecido")
     missing = []
     for name, methods in required.items():
         value = getattr(services, name, None)
@@ -94,21 +135,6 @@ def _validate_services(services: Any) -> None:
                        if value is None or not callable(getattr(value, method, None)))
     if missing:
         raise MailyCompatibilityError("Contratos Maily ausentes: " + ", ".join(missing))
-
-
-def _clone_blueprint(source, prefix: str):
-    """Create an app-local blueprint from legacy route declarations.
-
-    The Dashboard modules expose singleton blueprints. Registering those
-    singletons in more than one Core app binds services to the first app and
-    Flask refuses later setup callbacks. Copy only their staged route setup
-    functions before attaching this instance's service bundle.
-    """
-    from flask import Blueprint
-
-    clone = Blueprint(f"{prefix}_{uuid4().hex}", __name__)
-    clone.deferred_functions = list(source.deferred_functions)
-    return clone
 
 
 def manifest_data() -> dict[str, Any]:

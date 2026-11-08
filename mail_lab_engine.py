@@ -1,11 +1,12 @@
 """Transactional mailbox creation shared by the lab and locked Stalwart path."""
-import os
 import sqlite3
 import uuid
 from datetime import datetime, timezone
 
-import clients
-from flask import current_app, has_request_context, session
+from maily.core_adapter import core
+from maily.domain import DOMAIN, EMAIL, normalize_domain, source_state
+from maily.errors import EmailProviderError
+from flask import current_app, has_request_context
 
 
 class LabError(Exception):
@@ -128,7 +129,7 @@ class StalwartOperationProvider:
 
 
 def lab_only():
-    if os.environ.get('FLAREBO_LAB') != '1' or not current_app.testing:
+    if core.configuration.get('FLAREBO_LAB') != '1' or not current_app.testing:
         raise LabError('laboratory_only')
 
 def guard(provider):
@@ -151,7 +152,7 @@ def now():
 
 def initialise_operations():
     """Create/migrate the shared transaction journal after email catalog tables exist."""
-    with clients.connect() as db:
+    with core.repository.transaction() as db:
         db.executescript('''
         CREATE TABLE IF NOT EXISTS lab_mail_limits (
             client_id TEXT PRIMARY KEY REFERENCES clients(id), max_domains INTEGER NOT NULL CHECK(max_domains>=0),
@@ -206,17 +207,17 @@ def authorised(db, client_id, domain):
     # Background callers without a current authenticated context fail closed.
     if not has_request_context():
         return False
-    if not session.get('admin_sub'):
-        owner_id=session.get('context_client_id') or session.get('client_id')
-        access_id=session.get('access_client_id') or owner_id
-        if owner_id != client_id or session.get('client_id') != client_id:
+    if not core.identity.is_superadmin():
+        owner_id=core.identity.value('context_client_id') or core.identity.value('client_id')
+        access_id=core.identity.value('access_client_id') or owner_id
+        if owner_id != client_id or core.identity.value('client_id') != client_id:
             return False
-        version=session.get('client_version')
+        version=core.identity.value('client_version')
         if version is not None and (type(version) is not int or version != row['session_version']):
             return False
 
-        user_id=session.get('user_id')
-        identity_id=session.get('identity_id')
+        user_id=core.identity.value('user_id')
+        identity_id=core.identity.value('identity_id')
         if user_id:
             # Match Core's current_user contract: the identity must still belong
             # to an active user. The permission helper below checks live
@@ -229,10 +230,10 @@ def authorised(db, client_id, domain):
             # Signed legacy sessions are upgraded by Core from their Google
             # subject. Resolve the same identity here without trusting the
             # session's client selector as an authorization grant.
-            subject=session.get('client_sub')
-            if (session.get('client_id') != client_id or subject != row['google_sub']
-                    or type(session.get('client_version')) is not int
-                    or session['client_version'] != row['session_version']):
+            subject=core.identity.value('client_sub')
+            if (core.identity.value('client_id') != client_id or subject != row['google_sub']
+                    or type(core.identity.value('client_version')) is not int
+                    or core.identity.value('client_version') != row['session_version']):
                 return False
             identity=db.execute('''SELECT i.user_id FROM user_identities i JOIN users u ON u.id=i.user_id AND u.active=1
                 WHERE i.provider='google' AND i.subject=?''',(subject,)).fetchone()
@@ -240,7 +241,7 @@ def authorised(db, client_id, domain):
                 return False
             user_id=identity['user_id']
 
-        if not isinstance(access_id,str) or not clients.user_module_allowed(
+        if not isinstance(access_id,str) or not core.authorization.authorize_user(
                 db,user_id,client_id,access_id,'email','manage'):
             return False
     return True
@@ -250,7 +251,7 @@ def set_limits(client_id, max_domains, max_accounts, total_bytes):
     lab_only()
     if any(type(x) is not int or x < 0 for x in (max_domains,max_accounts,total_bytes)):
         raise LabError('invalid_limits')
-    with clients.connect() as db:
+    with core.repository.transaction() as db:
         db.execute('BEGIN IMMEDIATE')
         allocated=db.execute('SELECT COUNT(*),COALESCE(SUM(quota_bytes),0) FROM email_accounts WHERE client_id=?',(client_id,)).fetchone()
         pending=db.execute("SELECT COUNT(*),COALESCE(SUM(quota),0) FROM lab_mail_operations WHERE client_id=? AND action='create_account' AND state IN ('pending','uncertain')",(client_id,)).fetchone()
@@ -266,7 +267,7 @@ def set_limits(client_id, max_domains, max_accounts, total_bytes):
             DO UPDATE SET max_domains=excluded.max_domains,max_accounts=excluded.max_accounts,total_bytes=excluded.total_bytes''',
             (client_id,max_domains,max_accounts,total_bytes))
         if has_request_context():
-            actor='superadmin' if session.get('admin_sub') else 'client:'+client_id
+            actor='superadmin' if core.identity.is_superadmin() else 'client:'+client_id
             db.execute('''INSERT INTO email_audit(at,actor,action,resource,detail) VALUES(?,?,?,?,?)''',
                 (now(),actor,'mail_limits_set',client_id,
                  'max_domains='+str(max_domains)+'; max_accounts='+str(max_accounts)+'; total_bytes='+str(total_bytes)))
@@ -274,13 +275,12 @@ def set_limits(client_id, max_domains, max_accounts, total_bytes):
 
 def create_account(provider, client_id, address, domain, quota, idem_key, password=None):
     guard(provider)
-    import email_manager as email
-    if (not isinstance(address,str) or not email.EMAIL.fullmatch(address) or not email.DOMAIN.fullmatch(domain)
+    if (not isinstance(address,str) or not EMAIL.fullmatch(address) or not DOMAIN.fullmatch(domain)
             or address.rsplit('@',1)[1] != domain or type(quota) is not int or quota <= 0
             or not isinstance(idem_key,str) or not 1 <= len(idem_key) <= 100
             or (password is not None and (not isinstance(password,str) or not password or len(password)>1024))):
         raise LabError('invalid_input')
-    with clients.connect() as db:
+    with core.repository.transaction() as db:
         db.execute('BEGIN IMMEDIATE')
         if not authorised(db,client_id,domain): raise LabError('forbidden')
         prior=db.execute('SELECT * FROM lab_mail_operations WHERE client_id=? AND idem_key=?',(client_id,idem_key)).fetchone()
@@ -308,7 +308,7 @@ def create_account(provider, client_id, address, domain, quota, idem_key, passwo
         except sqlite3.IntegrityError as exc:
             raise LabError('already_exists') from exc
         db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,'pending',now()))
-        actor='superadmin' if has_request_context() and session.get('admin_sub') else 'client:'+client_id
+        actor='superadmin' if has_request_context() and core.identity.is_superadmin() else 'client:'+client_id
         db.execute('INSERT INTO email_audit(at,actor,action,resource,detail) VALUES(?,?,?,?,?)',
             (now(),actor,'mailbox_create_pending',address,'operation_id='+ident))
     try:
@@ -320,7 +320,7 @@ def create_account(provider, client_id, address, domain, quota, idem_key, passwo
         if remote_id is not None:
             if type(remote_id) is not int or remote_id<0:
                 return finish(ident,'uncertain')
-            with clients.connect() as db:
+            with core.repository.transaction() as db:
                 db.execute('BEGIN IMMEDIATE')
                 db.execute("UPDATE lab_mail_operations SET remote_id=? WHERE id=? AND state='pending'",(str(remote_id),ident))
     except TimeoutError:
@@ -332,10 +332,9 @@ def create_account(provider, client_id, address, domain, quota, idem_key, passwo
         return finish(ident,'failed')
     except Exception as exc:
         from stalwart_write import WriteUncertain
-        from email_manager import EmailProviderError
         if isinstance(exc,WriteUncertain):
             if exc.remote_id is not None and type(exc.remote_id) is int and exc.remote_id>=0:
-                with clients.connect() as db:
+                with core.repository.transaction() as db:
                     db.execute('BEGIN IMMEDIATE')
                     db.execute("UPDATE lab_mail_operations SET remote_id=? WHERE id=? AND state='pending'",(str(exc.remote_id),ident))
             finish(ident,'uncertain')
@@ -367,7 +366,7 @@ def _principal_matches(provider, op, initial=False):
 
 
 def _mark_resource_confirmed(ident, observed):
-    with clients.connect() as db:
+    with core.repository.transaction() as db:
         db.execute('BEGIN IMMEDIATE')
         op=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
         if not op: raise LabError('not_found')
@@ -382,7 +381,7 @@ def _mark_resource_confirmed(ident, observed):
             event='remote_resource_confirmed_authorization_revoked'
             if not db.execute('SELECT 1 FROM lab_mail_operation_audit WHERE operation_id=? AND state=?',(ident,event)).fetchone():
                 db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,event,now()))
-                actor='superadmin' if has_request_context() and session.get('admin_sub') else 'client:'+op['client_id']
+                actor='superadmin' if has_request_context() and core.identity.is_superadmin() else 'client:'+op['client_id']
                 db.execute('''INSERT INTO email_audit(at,actor,action,resource,detail) VALUES(?,?,?,?,?)''',
                            (now(),actor,'mailbox_remote_confirmed_unassociated',op['address'],
                             'operation_id='+ident+'; remote_id='+str(remote_id or 'unknown')+'; authorization_revoked=true'))
@@ -392,7 +391,7 @@ def _mark_resource_confirmed(ident, observed):
 
 
 def _record_credential_attempt(ident, attempt_key, state):
-    with clients.connect() as db:
+    with core.repository.transaction() as db:
         db.execute('BEGIN IMMEDIATE')
         op=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
         if not op: raise LabError('not_found')
@@ -413,7 +412,7 @@ def _authorization_current(db, op):
 
 
 def _set_credential_attempt(ident, attempt_key, state):
-    with clients.connect() as db:
+    with core.repository.transaction() as db:
         db.execute('BEGIN IMMEDIATE')
         db.execute('UPDATE lab_mail_credential_attempts SET state=? WHERE operation_id=? AND idem_key=?',(state,ident,attempt_key))
         db.execute('UPDATE lab_mail_operations SET credential_state=? WHERE id=?',(state,ident))
@@ -421,7 +420,7 @@ def _set_credential_attempt(ident, attempt_key, state):
 
 
 def _finalize_ready_account(ident, auth_result):
-    with clients.connect() as db:
+    with core.repository.transaction() as db:
         db.execute('BEGIN IMMEDIATE')
         op=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
         if not op: raise LabError('not_found')
@@ -443,14 +442,14 @@ def _finalize_ready_account(ident, auth_result):
             return dict(db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone())
         db.execute("UPDATE lab_mail_operations SET state='confirmed',credential_state='verified' WHERE id=?",(ident,))
         db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,'confirmed',now()))
-        actor='superadmin' if has_request_context() and session.get('admin_sub') else 'client:'+op['client_id']
+        actor='superadmin' if has_request_context() and core.identity.is_superadmin() else 'client:'+op['client_id']
         db.execute('INSERT INTO email_audit(at,actor,action,resource,detail) VALUES(?,?,?,?,?)',
                    (now(),actor,'mailbox_create_confirmed',op['address'],'operation_id='+ident+'; remote_id='+str(op['remote_id'] or 'simulated')+'; auth=imap,smtp'))
         return dict(db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone())
 
 
 def _run_credential_attempt(provider, ident, password, attempt_key):
-    with clients.connect() as db:
+    with core.repository.transaction() as db:
         op=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
         if not op: raise LabError('not_found')
         if not _authorization_current(db,op):
@@ -458,10 +457,10 @@ def _run_credential_attempt(provider, ident, password, attempt_key):
         if op['resource_state']!='confirmed': return finish(ident,'uncertain')
     prior,created=_record_credential_attempt(ident,attempt_key,'pending')
     if not created:
-        with clients.connect() as db: return dict(db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone())
+        with core.repository.transaction() as db: return dict(db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone())
     try:
         # Check authoritative authorization immediately before the credential mutation.
-        with clients.connect() as db:
+        with core.repository.transaction() as db:
             op=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
             if not _authorization_current(db,op):
                 _set_credential_attempt(ident,attempt_key,'blocked')
@@ -475,7 +474,7 @@ def _run_credential_attempt(provider, ident, password, attempt_key):
         _set_credential_attempt(ident,attempt_key,'uncertain')
     except Exception:
         _set_credential_attempt(ident,attempt_key,'failed')
-    with clients.connect() as db:
+    with core.repository.transaction() as db:
         current=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
         still_authorized=bool(current and _authorization_current(db,current))
     if not still_authorized:
@@ -493,7 +492,7 @@ def _run_credential_attempt(provider, ident, password, attempt_key):
     if clear:
         try: clear(op['address'])
         except Exception: pass
-    with clients.connect() as db:
+    with core.repository.transaction() as db:
         current=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
         still_authorized=bool(current and _authorization_current(db,current))
     if not still_authorized:
@@ -504,7 +503,7 @@ def _run_credential_attempt(provider, ident, password, attempt_key):
 
 
 def _finish_credentialed_create(provider, ident, password):
-    with clients.connect() as db:
+    with core.repository.transaction() as db:
         op=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
     if not op: raise LabError('not_found')
     observed=_principal_matches(provider,op,initial=True)
@@ -512,13 +511,13 @@ def _finish_credentialed_create(provider, ident, password):
         finish(ident,'uncertain')
         return dict(_operation(ident))
     op=_mark_resource_confirmed(ident,observed)
-    with clients.connect() as db:
+    with core.repository.transaction() as db:
         if not _authorization_current(db,op):
             return dict(db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone())
     if type(provider) is StalwartOperationProvider:
         # The credential was supplied in the creation POST. Never follow an
         # uncertain POST with a credential PATCH; only test authentication.
-        with clients.connect() as db:
+        with core.repository.transaction() as db:
             db.execute('BEGIN IMMEDIATE')
             fresh=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
             if not fresh or not _authorization_current(db,fresh) or fresh['resource_state']!='confirmed':
@@ -535,7 +534,7 @@ def _finish_credentialed_create(provider, ident, password):
 
 
 def _operation(ident):
-    with clients.connect() as db:
+    with core.repository.transaction() as db:
         row=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
         return dict(row) if row else None
 
@@ -543,14 +542,14 @@ def _operation(ident):
 def recover_account_credential(provider, client_id, operation_id, password, attempt_key):
     """Explicit, new-key credential recovery. Never retries an uncertain attempt automatically."""
     guard(provider)
-    if type(provider) is StalwartOperationProvider and (not has_request_context() or not session.get('admin_sub')):
+    if type(provider) is StalwartOperationProvider and (not has_request_context() or not core.identity.is_superadmin()):
         raise LabError('forbidden')
     if not isinstance(password,str) or not password or len(password)>1024 or not isinstance(attempt_key,str) or not 1<=len(attempt_key)<=100:
         raise LabError('invalid_input')
     op=_operation(operation_id)
     if not op or op['client_id']!=client_id or op['action']!='create_account': raise LabError('not_found')
     if op['state']=='confirmed': return op
-    with clients.connect() as db:
+    with core.repository.transaction() as db:
         if not _authorization_current(db,op): raise LabError('forbidden')
     observed=_principal_matches(provider,op)
     if observed is None: return finish(operation_id,'uncertain')
@@ -560,14 +559,14 @@ def recover_account_credential(provider, client_id, operation_id, password, atte
 
 def finish(ident, state):
     lab_only()
-    with clients.connect() as db:
+    with core.repository.transaction() as db:
         db.execute('BEGIN IMMEDIATE')
         changed=db.execute("UPDATE lab_mail_operations SET state=? WHERE id=? AND state IN ('pending','uncertain')",(state,ident)).rowcount
         op=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
         if changed:
             db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,state,now()))
             if op and op['action']=='create_account':
-                actor='superadmin' if has_request_context() and session.get('admin_sub') else 'client:'+op['client_id']
+                actor='superadmin' if has_request_context() and core.identity.is_superadmin() else 'client:'+op['client_id']
                 db.execute('INSERT INTO email_audit(at,actor,action,resource,detail) VALUES(?,?,?,?,?)',
                     (now(),actor,'mailbox_create_'+state,op['address'],'operation_id='+ident))
         return dict(op)
@@ -575,7 +574,7 @@ def finish(ident, state):
 
 def reconcile(provider, ident):
     guard(provider)
-    with clients.connect() as db:
+    with core.repository.transaction() as db:
         op=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
         if not op: raise LabError('not_found')
         if op['state'] in ('confirmed','failed'): return dict(op)
@@ -586,7 +585,7 @@ def reconcile(provider, ident):
             return finish(ident,'uncertain')
         if receipt != op['desired']:
             return finish(ident,'uncertain')
-        with clients.connect() as db:
+        with core.repository.transaction() as db:
             db.execute('BEGIN IMMEDIATE')
             fresh=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
             if fresh['state'] in ('confirmed','failed'): return dict(fresh)
@@ -602,7 +601,7 @@ def reconcile(provider, ident):
             return finish(ident,'uncertain')
         if observed != op['domain']:
             return finish(ident,'uncertain')
-        with clients.connect() as db:
+        with core.repository.transaction() as db:
             db.execute('BEGIN IMMEDIATE')
             fresh=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
             if fresh['state'] in ('confirmed','failed'): return dict(fresh)
@@ -619,7 +618,7 @@ def reconcile(provider, ident):
         expected = op['desired'] if op['action'] == 'alias_create' else None
         if observed != expected:
             return finish(ident,'uncertain')
-        with clients.connect() as db:
+        with core.repository.transaction() as db:
             db.execute('BEGIN IMMEDIATE')
             fresh=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
             if fresh['state'] in ('confirmed','failed'): return dict(fresh)
@@ -655,7 +654,7 @@ def reconcile(provider, ident):
         try: observed=provider.read(op['address'].split('|',1)[1])
         except Exception: return finish(ident,'uncertain')
         if observed != int(op['desired']): return finish(ident,'uncertain')
-        with clients.connect() as db:
+        with core.repository.transaction() as db:
             db.execute('BEGIN IMMEDIATE')
             fresh=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
             if fresh['state'] in ('confirmed','failed'): return dict(fresh)
@@ -664,9 +663,8 @@ def reconcile(provider, ident):
             if row and authorised(db,fresh['client_id'],fresh['domain']):
                 usage_ok=True
                 if int(fresh['desired']) < row['quota_bytes']:
-                    import email_manager as email
                     usage=db.execute('SELECT * FROM lab_mail_usage WHERE account_id=?',(row['id'],)).fetchone()
-                    usage_ok=bool(usage and email.source_state(usage['observed_at'])=='available' and usage['used_bytes'] <= int(fresh['desired']))
+                    usage_ok=bool(usage and source_state(usage['observed_at'])=='available' and usage['used_bytes'] <= int(fresh['desired']))
                 if usage_ok:
                     db.execute('UPDATE email_accounts SET quota_bytes=? WHERE id=?',(int(fresh['desired']),row['id']))
                     state='confirmed'
@@ -678,7 +676,7 @@ def reconcile(provider, ident):
         try: observed=provider.read(address)
         except Exception: return finish(ident,'uncertain')
         if observed is not None: return finish(ident,'uncertain')
-        with clients.connect() as db:
+        with core.repository.transaction() as db:
             db.execute('BEGIN IMMEDIATE')
             fresh=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
             if fresh['state'] in ('confirmed','failed'): return dict(fresh)
@@ -697,7 +695,7 @@ def reconcile(provider, ident):
         observed=_principal_matches(provider,op)
         if observed is not None:
             marked=_mark_resource_confirmed(ident,observed)
-            with clients.connect() as db:
+            with core.repository.transaction() as db:
                 if not _authorization_current(db,marked):
                     return dict(db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone())
         return finish(ident,'uncertain')
@@ -722,10 +720,10 @@ def reconcile(provider, ident):
     # authorization has changed, this evidence stays in the journal while the
     # operation remains uncertain and its reservation is retained.
     marked=_mark_resource_confirmed(ident,observed if isinstance(observed,dict) else {})
-    with clients.connect() as db:
+    with core.repository.transaction() as db:
         if not _authorization_current(db,marked):
             return dict(db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone())
-    with clients.connect() as db:
+    with core.repository.transaction() as db:
         db.execute('BEGIN IMMEDIATE')
         fresh=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
         if fresh['state'] in ('confirmed','failed'): return dict(fresh)
@@ -735,7 +733,7 @@ def reconcile(provider, ident):
                 event='remote_resource_confirmed_authorization_revoked'
                 if not db.execute('SELECT 1 FROM lab_mail_operation_audit WHERE operation_id=? AND state=?',(ident,event)).fetchone():
                     db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,event,now()))
-                actor='superadmin' if has_request_context() and session.get('admin_sub') else 'client:'+fresh['client_id']
+                actor='superadmin' if has_request_context() and core.identity.is_superadmin() else 'client:'+fresh['client_id']
                 db.execute('INSERT INTO email_audit(at,actor,action,resource,detail) VALUES(?,?,?,?,?)',
                     (now(),actor,'mailbox_remote_confirmed_unassociated',fresh['address'],
                      'operation_id='+ident+'; remote_id='+str(fresh['remote_id'] or 'unknown')+'; authorization_revoked=true'))
@@ -751,13 +749,13 @@ def reconcile(provider, ident):
                 changed=db.execute("UPDATE lab_mail_operations SET state='uncertain' WHERE id=? AND state IN ('pending','uncertain')",(ident,)).rowcount
                 if changed:
                     db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,'uncertain',now()))
-                    actor='superadmin' if has_request_context() and session.get('admin_sub') else 'client:'+fresh['client_id']
+                    actor='superadmin' if has_request_context() and core.identity.is_superadmin() else 'client:'+fresh['client_id']
                     db.execute('INSERT INTO email_audit(at,actor,action,resource,detail) VALUES(?,?,?,?,?)',
                         (now(),actor,'mailbox_create_uncertain',fresh['address'],'operation_id='+ident))
                 return dict(db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone())
             db.execute("UPDATE lab_mail_operations SET state='confirmed',remote_id=COALESCE(remote_id,?) WHERE id=?",(str(observed['id']) if type(provider) is StalwartOperationProvider else None,ident))
             db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,'confirmed',now()))
-            actor='superadmin' if has_request_context() and session.get('admin_sub') else 'client:'+fresh['client_id']
+            actor='superadmin' if has_request_context() and core.identity.is_superadmin() else 'client:'+fresh['client_id']
             db.execute('INSERT INTO email_audit(at,actor,action,resource,detail) VALUES(?,?,?,?,?)',
                 (now(),actor,'mailbox_create_confirmed',fresh['address'],
                  'operation_id='+ident+'; remote_id='+str(observed['id'])+'; quota_bytes='+str(fresh['quota'])
@@ -767,10 +765,10 @@ def reconcile(provider, ident):
 
 def create_domain(provider, client_id, domain, idem_key):
     guard(provider)
-    import email_manager as email
-    domain=email.validate_domain(domain)
+    try: domain=normalize_domain(domain)
+    except ValueError as exc: raise LabError('invalid_input') from exc
     if not isinstance(idem_key,str) or not 1 <= len(idem_key) <= 100: raise LabError('invalid_input')
-    with clients.connect() as db:
+    with core.repository.transaction() as db:
         db.execute('BEGIN IMMEDIATE')
         if not db.execute('SELECT 1 FROM clients WHERE id=? AND active=1',(client_id,)).fetchone(): raise LabError('forbidden')
         prior=db.execute('SELECT * FROM lab_mail_operations WHERE client_id=? AND idem_key=?',(client_id,idem_key)).fetchone()
@@ -806,8 +804,7 @@ def create_domain(provider, client_id, domain, idem_key):
 
 def quota_summary(client_id):
     lab_only()
-    import email_manager as email
-    with clients.connect() as db:
+    with core.repository.transaction() as db:
         limit=db.execute('SELECT total_bytes FROM lab_mail_limits WHERE client_id=?',(client_id,)).fetchone()
         if not limit: raise LabError('no_limits')
         accounts=[dict(r) for r in db.execute('''SELECT a.id,a.address,a.quota_bytes,u.used_bytes,u.observed_at AS usage_observed_at
@@ -818,7 +815,7 @@ def quota_summary(client_id):
         allocated=sum(r['quota_bytes'] for r in accounts)
         reserved=db.execute("SELECT COALESCE(SUM(quota),0) FROM lab_mail_operations WHERE client_id=? AND action IN ('quota','create_account') AND state IN ('pending','uncertain')",(client_id,)).fetchone()[0]
         for row in accounts:
-            row['usage_status']='unknown' if row['used_bytes'] is None else email.source_state(row['usage_observed_at'])
+            row['usage_status']='unknown' if row['used_bytes'] is None else source_state(row['usage_observed_at'])
         return {'contracted':limit['total_bytes'],'allocated':allocated,'reserved':reserved,'available':max(0,limit['total_bytes']-allocated-reserved),'accounts':accounts}
 
 
@@ -827,9 +824,8 @@ def change_account(provider, client_id, address, idem_key, action, value):
     if action not in ('quota','password','edit'): raise LabError('unsupported_operation')
     if action == 'edit': raise LabError('unsupported_operation')
     if action == 'quota':
-        import email_manager as email
         if type(value) is not int or value <= 0 or not isinstance(idem_key,str) or not 1 <= len(idem_key) <= 100: raise LabError('invalid_input')
-        with clients.connect() as db:
+        with core.repository.transaction() as db:
             db.execute('BEGIN IMMEDIATE')
             row=db.execute('SELECT * FROM email_accounts WHERE address=? COLLATE NOCASE AND client_id=?',(address,client_id)).fetchone()
             if not row or not authorised(db,client_id,row['domain']): raise LabError('forbidden')
@@ -840,7 +836,7 @@ def change_account(provider, client_id, address, idem_key, action, value):
             if db.execute("SELECT 1 FROM lab_mail_operations WHERE client_id=? AND action='quota' AND address=? AND state IN ('pending','uncertain')",(client_id,row['id']+'|'+address)).fetchone(): raise LabError('operation_pending')
             if value < row['quota_bytes']:
                 usage=db.execute('SELECT * FROM lab_mail_usage WHERE account_id=?',(row['id'],)).fetchone()
-                if not usage or email.source_state(usage['observed_at'])!='available': raise LabError('usage_unknown_or_stale')
+                if not usage or source_state(usage['observed_at'])!='available': raise LabError('usage_unknown_or_stale')
                 if value < usage['used_bytes']: raise LabError('below_usage')
             limit=db.execute('SELECT total_bytes FROM lab_mail_limits WHERE client_id=?',(client_id,)).fetchone()
             allocated=db.execute('SELECT COALESCE(SUM(quota_bytes),0) FROM email_accounts WHERE client_id=?',(client_id,)).fetchone()[0]
@@ -857,7 +853,7 @@ def change_account(provider, client_id, address, idem_key, action, value):
     if action == 'password':
         if not isinstance(value,str) or not value or not isinstance(idem_key,str) or not 1 <= len(idem_key) <= 100 or value in idem_key:
             raise LabError('invalid_input')
-        with clients.connect() as db:
+        with core.repository.transaction() as db:
             db.execute('BEGIN IMMEDIATE')
             row=db.execute('SELECT * FROM email_accounts WHERE address=? COLLATE NOCASE AND client_id=?',(address,client_id)).fetchone()
             if not row or not authorised(db,client_id,row['domain']): raise LabError('forbidden')
@@ -880,15 +876,14 @@ def change_account(provider, client_id, address, idem_key, action, value):
         return reconcile(provider,ident)
 def manage_alias(provider, client_id, source, destination, idem_key, delete=False):
     guard(provider)
-    import email_manager as email
     if not isinstance(idem_key,str) or not 1 <= len(idem_key) <= 100: raise LabError('invalid_input')
     source=source.casefold() if isinstance(source,str) else source
     destination=destination.casefold() if isinstance(destination,str) else destination
-    if not isinstance(source,str) or not isinstance(destination,str) or not email.EMAIL.fullmatch(source) or not email.EMAIL.fullmatch(destination): raise LabError('invalid_input')
+    if not isinstance(source,str) or not isinstance(destination,str) or not EMAIL.fullmatch(source) or not EMAIL.fullmatch(destination): raise LabError('invalid_input')
     domain=source.rsplit('@',1)[1]
     action='alias_delete' if delete else 'alias_create'
     desired=destination
-    with clients.connect() as db:
+    with core.repository.transaction() as db:
         db.execute('BEGIN IMMEDIATE')
         if not authorised(db,client_id,domain): raise LabError('forbidden')
         prior=db.execute('SELECT * FROM lab_mail_operations WHERE client_id=? AND idem_key=?',(client_id,idem_key)).fetchone()
@@ -927,7 +922,7 @@ def delete_account(provider, client_id, address, idem_key, confirm=False):
     guard(provider)
     if confirm is not True: raise LabError('confirmation_required')
     if not isinstance(idem_key,str) or not 1 <= len(idem_key) <= 100: raise LabError('invalid_input')
-    with clients.connect() as db:
+    with core.repository.transaction() as db:
         db.execute('BEGIN IMMEDIATE')
         prior=db.execute('SELECT * FROM lab_mail_operations WHERE client_id=? AND idem_key=?',(client_id,idem_key)).fetchone()
         if prior:

@@ -14,7 +14,8 @@ import socket
 import ssl
 from urllib.parse import quote, unquote
 import requests
-from email_manager import StalwartAdapter, EmailProviderError, DOMAIN, EMAIL
+from maily.adapters.stalwart import StalwartAdapter, DOMAIN, EMAIL
+from maily.errors import EmailProviderError
 
 OPERATIONAL_WRITES_ENABLED = False
 TEST_WRITE_AUTHORIZED = False
@@ -68,14 +69,14 @@ class StalwartWriteAdapter(StalwartAdapter):
         """Revalidate a journal-backed recovery; no browser-provided identity is trusted."""
         self._credential_operation_id=None
         self._credential_principal_name=None
-        from flask import has_request_context, session
-        import clients
+        from flask import has_request_context
+        from maily.core_adapter import core
         import mail_lab_engine as engine
-        if not has_request_context() or not session.get('admin_sub'):
+        if not has_request_context() or not core.identity.is_superadmin():
             raise EmailProviderError('Autorização administrativa necessária')
         if not isinstance(operation_id,str) or not operation_id:
             raise EmailProviderError('Operação inválida')
-        with clients.connect() as db:
+        with core.repository.transaction() as db:
             op=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(operation_id,)).fetchone()
             if not op or op['action']!='create_account' or op['state'] not in ('pending','uncertain') or op['resource_state']!='confirmed' or op['credential_state']!='pending' or not op['remote_id'] or not op['remote_name']:
                 raise EmailProviderError('Operação não elegível')
@@ -94,12 +95,12 @@ class StalwartWriteAdapter(StalwartAdapter):
         observed=self.read_individual_identity(address)
         if not isinstance(observed,dict) or observed.get('id')!=ident or observed.get('type')!='individual' or observed.get('name')!=principal_name or address not in observed.get('emails',[]) or observed.get('quota')!=quota:
             raise EmailProviderError('Identidade remota não confirmada')
-        if not session.get('admin_sub'):
+        if not core.identity.is_superadmin():
             raise EmailProviderError('Autorização administrativa necessária')
         self._require_test_scope('set_credential',address,quota,ident)
         if domain!=TEST_WRITE_SCOPE.get('domain'):
             raise EmailProviderError('Domínio fora da allowlist')
-        with clients.connect() as db:
+        with core.repository.transaction() as db:
             fresh=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(operation_id,)).fetchone()
             if not fresh or fresh['action']!='create_account' or fresh['state'] not in ('pending','uncertain') or fresh['resource_state']!='confirmed' or fresh['credential_state']!='pending' or (fresh['client_id'],fresh['domain'],fresh['address'],fresh['quota'],fresh['remote_id'],fresh['remote_name'])!=(op['client_id'],domain,address,quota,op['remote_id'],principal_name) or not engine.authorised(db,fresh['client_id'],domain) or not db.execute("SELECT 1 FROM lab_mail_credential_attempts WHERE operation_id=? AND client_id=? AND state='pending'",(operation_id,fresh['client_id'])).fetchone():
                 raise EmailProviderError('Autorização ou operação alterada')

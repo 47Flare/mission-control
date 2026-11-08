@@ -1,5 +1,4 @@
 """End-to-end composition checks for the four real Core plugin packages."""
-from types import SimpleNamespace
 import unittest
 
 from core import create_core_app
@@ -9,12 +8,15 @@ from core.plugin_sources import TRUSTED_CORE_PLUGINS, core_plugin_sources
 
 
 class _Host:
-    allowed = True
+    def __init__(self):
+        self.allowed = True
+        self.permissions = []
 
     def current_identity(self):
         return Identity("synthetic-admin", "synthetic-account", "superadmin")
 
     def authorize(self, _request):
+        self.permissions.append(_request.permission)
         return AuthorizationDecision(self.allowed)
 
     def emit(self, *_args, **_kwargs):
@@ -33,24 +35,8 @@ class _Repository:
 
 
 def _maily_ports():
-    no_op = lambda *_args, **_kwargs: None
-    truth = lambda *_args, **_kwargs: True
-    return SimpleNamespace(
-        identity=SimpleNamespace(current_user=no_op, current_account_context=no_op,
-                                 current_client=no_op, is_superadmin=truth,
-                                 admin_subject=lambda: "synthetic-admin", value=no_op,
-                                 csrf_token=lambda: "synthetic-csrf"),
-        authorization=SimpleNamespace(require_superadmin=no_op, require_module=no_op,
-                                      has_current_permission=truth, authorize_user=truth,
-                                      require_csrf=no_op, authorize_mailbox=truth),
-        clients=SimpleNamespace(current_client=no_op, active_clients=lambda: [],
-                                is_active=truth, is_active_account=truth),
-        hosting=SimpleNamespace(explicit_email_domains=lambda *_: [],
-                                email_domain_assigned=truth, domain_email_authorized=truth),
-        audit=SimpleNamespace(record=no_op),
-        configuration=SimpleNamespace(get=lambda *_args: None, get_secret=lambda *_args: None),
-        repository=_Repository(),
-    )
+    from maily_test_host import make_legacy_test_services
+    return make_legacy_test_services()
 
 
 def _services(*, filer_adapter=None, maily=False, sql_catalog=None,
@@ -142,6 +128,54 @@ class CorePluginCatalogTests(unittest.TestCase):
         client = app.test_client()
         response = client.post("/dashboard/email/create-account")
         self.assertEqual(response.status_code, 400)
+
+    def test_maily_granular_route_permissions_and_csrf_precede_authorization(self):
+        services = _services(maily=True)
+        app = self.make_app({"maily"}, services=services)
+        manager = app.extensions["47flare.plugin_manager"]
+        expected = {
+            ("maily_email_read.admin_list", "GET"): "email:view",
+            ("maily_email_manage.create_account_request", "POST"): "email:manage",
+            ("maily_settings_read.mail_server", "GET"): "settings:infrastructure-view",
+            ("maily_settings_manage.test_mail_server", "POST"):
+                "settings:infrastructure-manage",
+        }
+        self.assertTrue(all(manager._route_policies.get(key) == value
+                            for key, value in expected.items()))
+
+        for endpoint in {key[0] for key in expected}:
+            app.view_functions[endpoint] = lambda: ("synthetic-ok", 200)
+        client = app.test_client()
+        for path, endpoint, permission in (
+            ("/dashboard/email", "maily_email_read.admin_list", "email:view"),
+            ("/dashboard/settings/infrastructure/mail",
+             "maily_settings_read.mail_server", "settings:infrastructure-view"),
+        ):
+            with self.subTest(path=path):
+                services.identity.permissions.clear()
+                self.assertEqual(client.get(path).status_code, 200)
+                self.assertEqual(services.identity.permissions, [permission])
+
+        services.identity.permissions.clear()
+        denied = client.post("/dashboard/email/create-account")
+        self.assertEqual(denied.status_code, 400)
+        self.assertEqual(services.identity.permissions, [])
+
+        with client.session_transaction() as session:
+            session["_core_csrf_token"] = "synthetic-csrf-token-012345678901"
+        services.identity.allowed = False
+        denied = client.post("/dashboard/email/create-account",
+                             headers={"X-CSRF-Token": "synthetic-csrf-token-012345678901"})
+        self.assertEqual(denied.status_code, 403)
+        self.assertEqual(services.identity.permissions, ["email:manage"])
+
+        services.identity.allowed = True
+        services.identity.permissions.clear()
+        accepted = client.post("/dashboard/settings/infrastructure/mail/test",
+                               headers={"X-CSRF-Token": "synthetic-csrf-token-012345678901"})
+        self.assertEqual(accepted.status_code, 200)
+        self.assertEqual(services.identity.permissions,
+                         ["settings:infrastructure-manage"])
 
     def test_maily_core_blueprint_uses_packaged_routes_and_synthetic_host(self):
         from jinja2 import ChoiceLoader, FileSystemLoader

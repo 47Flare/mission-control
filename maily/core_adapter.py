@@ -6,30 +6,33 @@ may inject a synthetic service bundle into ``app.extensions``.
 """
 from __future__ import annotations
 
-from flask import current_app, has_app_context
+from flask import current_app, g, has_app_context, has_request_context
 
 
 class MailyHostUnavailable(RuntimeError):
     pass
 
 
-def attach_core_services(blueprint, services) -> None:
-    """Attach explicitly injected services when Core commits the blueprint.
+def bind_request_services(blueprint, services) -> None:
+    """Bind the trusted feature port after Core's app-level guards run.
 
-    Core owns Flask registration through ``PluginContext.add_blueprint``. A
-    blueprint setup callback stores the already validated adapter bundle on
-    the resulting app; it does not add a second route registry or request hook.
+    This hook only places the already validated, host-injected services in
+    request-local ``g``. Core's app-level authentication, authorization and
+    CSRF guards run first; this hook cannot allow or short-circuit a request.
     """
-    def bind(setup_state):
-        existing = setup_state.app.extensions.get("maily.core")
-        if existing is not None and existing is not services:
-            raise RuntimeError("conflicting Maily service bundles")
-        setup_state.app.extensions["maily.core"] = services
-
-    blueprint.record_once(bind)
+    @blueprint.before_request
+    def _bind_maily_services():
+        g.maily_services = services
 
 
 def require_injected_core():
+    if has_request_context():
+        services = getattr(g, "maily_services", None)
+        if services is not None:
+            return services
+    # Explicit host composition for the still-supported legacy Dashboard.
+    # Modular plugin requests use the request-local bundle above; there is no
+    # implicit lookup or fallback to Dashboard modules here.
     if has_app_context():
         services = current_app.extensions.get("maily.core")
         if services is not None:
