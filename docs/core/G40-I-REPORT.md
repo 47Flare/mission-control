@@ -2,9 +2,12 @@
 
 ## Resultado executivo
 
-**Base G39:** `51fe8716f1a126f834a7ab76c80a7191233b8a97` (`integration/g39-modular-admin`).  
-**Branch de trabalho:** `integration/g40-independent-modules`.  
-**Commits G40:** `70d2f39c16004f9243169e4f5841428116dfd748` (package Activity e fronteira host); `22a1a1250879dabf5a3e26ecf4b624a802a828e0` (atualizações independentes Activity/Ticker); `23354f356f13e78d11afb7f42c56282d973b7aec` (filtro de data propriedade de Activity); `16131adb8d9ed39abccc4b04245264f47c1b77bb` (ensaio reproduzível de update/rollback); `f50c1ee5e4e1a61ca31d648c4c947dd3d3f3ac10` (manifesto SQL-Eler em distribuição instalada); `004471ec5d2060bf9bfad2085d275c6917415924` (SQLite do update lab restrita à pasta temporária).  
+**Base G39:** `51fe8716f1a126f834a7ab76c80a7191233b8a97` (`integration/g39-modular-admin`).
+
+**Branch de trabalho:** `integration/g40-independent-modules`.
+
+**Commits G40:** `70d2f39c16004f9243169e4f5841428116dfd748` (package Activity e fronteira host); `22a1a1250879dabf5a3e26ecf4b624a802a828e0` (atualizações independentes Activity/Ticker); `23354f356f13e78d11afb7f42c56282d973b7aec` (filtro de data propriedade de Activity); `16131adb8d9ed39abccc4b04245264f47c1b77bb` (ensaio reproduzível de update/rollback); `f50c1ee5e4e1a61ca31d648c4c947dd3d3f3ac10` (manifesto SQL-Eler em distribuição instalada); `004471ec5d2060bf9bfad2085d275c6917415924` (SQLite do update lab restrita à pasta temporária).
+
 **Core API:** `1.1.0`; Plugin Manager e contrato v1 existentes, sem segundo Core ou registry.
 
 **Conclusão:** independência contratual e de atualização foram demonstradas para Ticker e Activity. A seleção individual das 12 interfaces legacy continua preservada. A independência de instalação é parcial: os quatro packages especializados e Activity têm fronteiras declarativas, mas não foi possível construir wheels nesta sessão; as outras 11 interfaces continuam implementações root/compatibilidade. A independência operacional e a paridade com a publicação não foram avaliadas nem aprovadas.

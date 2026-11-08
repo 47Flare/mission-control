@@ -34,7 +34,7 @@
   "manifest_file": {
     "path": "docs/core/G40-integration-manifest.json",
     "self_sha256": null,
-    "reason": "hash auto-referencial excluído; calcular hash Git depois do commit"
+    "reason": "hash auto-referencial excluído; o hash do artefacto pode ser obtido do commit Git"
   },
   "files": [
     {
@@ -179,8 +179,8 @@
       "classification": "documentation",
       "base_git_blob": null,
       "base_sha256": null,
-      "current_git_blob": "9c0b6b8ff6167fe7c11a1bb032a9dde09d29a57a",
-      "current_sha256": "6d8efe21eec6d67d95a6509548301cb736ea177e36638630cb9ae4cadeae55ef"
+      "current_git_blob": "d100c06ab5c83faf6da4b2e0e942f95cbc8b1a40",
+      "current_sha256": "878475fa32a7f7f8163c5dddf1985fb6c83deae282e6bd3b5aae676d295b7e2e"
     },
     {
       "action": "modified",
@@ -293,8 +293,8 @@
       "isolation": "git archive de snapshots; Flask novo por versão; SQLite sob .venv; rede, subprocessos e SQLite externa bloqueados"
     },
     "pip_check": "passed: No broken requirements found",
-    "diff_check": "código aprovado; verificação final documental antes do commit",
-    "wheel_build": "não executado; setuptools/wheel ausentes, não instalados"
+    "diff_check": "passed no código e documentação após correção do whitespace",
+    "wheel_build": "não executado; setuptools/wheel ausentes e não instalados"
   },
   "limitations": [
     "11 interfaces legacy sem ausência física como package independente",
