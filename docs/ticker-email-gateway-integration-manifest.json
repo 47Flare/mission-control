@@ -5,8 +5,8 @@
   "base_commit": "4448a51a23c942fddd443e2da7be425a5fe39ede",
   "core_api_reference": {
     "branch": "integration/bo-g4",
-    "commit": "3791d0eefb755c1c2e70450e806595683073e4cd",
-    "api_version": "1.0.0",
+    "commit": "a1f39921d7d43324233fe6872884ba39c4a98b95",
+    "api_version": "1.1.0",
     "access": "read-only"
   },
   "source_branch": "agent/ticker",
@@ -16,6 +16,11 @@
     {
       "path": "ticker_gateway/__init__.py",
       "role": "package surface",
+      "owner": "Ticker"
+    },
+    {
+      "path": "ticker_gateway/core_adapter.py",
+      "role": "structural adapter implementing Core v1 plugin lifecycle without importing Core",
       "owner": "Ticker"
     },
     {
@@ -100,7 +105,7 @@
     },
     {
       "path": "tests/test_ticker_core_v1.py",
-      "role": "structural Core v1 lifecycle, manifest, route, permission and configuration tests",
+      "role": "Core v1 lifecycle, manifest, host authorization, GET-only route and configuration tests",
       "owner": "Ticker"
     },
     {
@@ -110,7 +115,12 @@
     },
     {
       "path": "docs/ticker-email-gateway-dependencies.md",
-      "role": "external dependency map, import graph, component map and event decision",
+      "role": "external dependency map, Core v1 adapter, lifecycle and security boundaries",
+      "owner": "Ticker"
+    },
+    {
+      "path": "docs/ticker-core-v1-integration.md",
+      "role": "Core v1 adapter integration report and host composition instructions",
       "owner": "Ticker"
     }
   ],

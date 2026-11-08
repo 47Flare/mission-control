@@ -7,7 +7,7 @@ def create_admin_blueprint(status_provider):
 
     blueprint = Blueprint('ticker_gateway', __name__, url_prefix='/admin/ticker')
 
-    @blueprint.get('/status')
+    @blueprint.route('/status', methods=['GET'])
     def status():
         payload = status_provider()
         ready = payload['state'] == 'ready'

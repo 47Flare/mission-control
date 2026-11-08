@@ -11,13 +11,13 @@
 
 ## Integração Core Plugin Manager v1
 
-`ticker_gateway/manifest.json` declara `name`, versão do plugin, intervalo Core API `1.0.0` e `dependencies: []`. Maily e Support são adapters opcionais, não dependências de registry. O host pode criar `PluginSource(PluginManifest(**manifest), lazy_module_factory('ticker_gateway', 'create_plugin'))`; o loader importa Ticker apenas quando o registry ativa o nome `ticker`.
+`ticker_gateway/manifest.json` declara `name`, versão, `entrypoint`, intervalo Core API `1.1.0` e `dependencies: []`. Maily e Support são adapters opcionais, não dependências de registry. O JSON usa uma lista para `dependencies`; ao construir o `PluginManifest` Python, o composition root converte-a para tuplo e associa um loader lazy ao entrypoint. O loader importa Ticker apenas quando o registry ativa o nome `ticker`.
 
-`create_plugin()` devolve `TickerPlugin`, que implementa os hooks `register(context)`, `initialize(context)` e `shutdown(context)` do Core v1 sem importar `core.*`. `register` lê apenas o mapa namespaced entregue pelo Core, regista blueprint com permissão `ticker.manage`, declara a permissão e o item de navegação. O Core `PluginContext.add_blueprint` instala a autorização server-side em cada pedido. `initialize` não inicia recursos externos; `shutdown` é idempotente e não inicia workers. A desativação é feita omitindo `ticker` de `enabled_plugins` no registry; hot-disable não existe no Core v1.
+`create_plugin()` devolve `TickerCoreV1Adapter`, que implementa os hooks `register(context)`, `initialize(context)` e `shutdown(context)` delegando no `TickerPlugin`; não importa `core.*`. `register` lê apenas o mapa namespaced entregue pelo Core, regista blueprint com permissão canónica `ticker:manage`, declara a permissão e item de navegação com chave e rótulos PT/EN. O Core faz a autorização server-side por pedido. `initialize` não inicia recursos externos; `shutdown` é idempotente e não inicia workers. A desativação é feita omitindo `ticker` de `enabled_plugins` no registry; hot-disable não existe no Core v1.
 
-O Core Manager também exige que `ticker` conste de `trusted_plugins`. Isto é decisão de confiança do host, não metadado que o próprio plugin possa conceder a si mesmo. Na referência `3791d0e`, `PluginManager` aceita essa allowlist, mas `create_core_app()` não expõe um argumento para a encaminhar. Até o Inter ligar a allowlist no bootstrap/composição, a app factory marca o plugin `untrusted` e não carrega o loader. Ticker não altera nem contorna essa proteção.
+O Core Manager exige que `ticker` conste de `trusted_plugins`. Isto é decisão de confiança do host, não metadado que o próprio plugin possa conceder a si mesmo. Na referência `a1f3992`, `create_core_app()` aceita e encaminha `trusted_plugins`, além de exigir um protetor CSRF para o manager. Ticker não altera nem contorna essas proteções.
 
-A rota `/admin/ticker/status` é apenas de administração e responde `disabled`/`degraded` quando o plugin está desligado ou faltam capacidades. Não existe interface de triagem ainda. Core config usa `CoreConfig({'ticker': {...}})`; as chaves reconhecidas são booleanas `enabled`, `automatic_processing`, `automatic_delivery`, `workers_enabled`. Workers ainda não implementados são sempre recusados.
+A rota `/admin/ticker/status` é apenas GET de administração e responde `disabled`/`degraded` quando o plugin está desligado ou faltam capacidades. O guard Core exige identidade autenticada e a permissão `ticker:manage`; o host Core v1 aplica também CSRF a métodos mutáveis. Não há rota mutável que necessite CSRF nesta entrega. Não existe interface de triagem ainda. Core config usa `CoreConfig({'ticker': {...}})`; as chaves reconhecidas são booleanas `enabled`, `automatic_processing`, `automatic_delivery`, `workers_enabled`. Workers ainda não implementados são sempre recusados.
 
 O `CoreAuthorizationPort` de tickets/email continua a ser um adapter de domínio injetado pelo host. Core API v1 fornece identidade de pedido e autorização de rotas, mas não define autenticação de identidade de email/contactos nem uma transação Unit of Work partilhada com Support. Esses adapters têm de ser fornecidos pelo Inter a partir dos serviços Core/Support reais; enquanto faltarem, associação automática permanece indisponível e a mensagem é triada.
 
@@ -39,7 +39,7 @@ O `CoreAuthorizationPort` de tickets/email continua a ser um adapter de domínio
 ## Grafo de imports do runtime
 
 ```text
-__init__ -> plugin -> configuration, errors, models, service, workers
+__init__ -> core_adapter -> plugin -> configuration, errors, models, service, workers
 __init__ -> public contract exports (configuration, ports, web_contracts)
 ports -> audit, idempotency, models, queue
 service -> models, parsing

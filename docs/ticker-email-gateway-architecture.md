@@ -4,9 +4,9 @@
 
 O pacote `ticker_gateway` define uma camada de aplicação independente de implementações internas de Flask/Core e de transportes concretos. `TickerPlugin` inicializa sem adapters e expõe capacidades disponíveis. Não é ligado ao bootstrap legado; o Core v1 pode registá-lo apenas por ativação explícita. Não contém cliente IMAP/SMTP e não arranca workers. `TickerConfig` desliga plugin, processamento, entrega e workers por omissão; workers ainda não estão implementados e a tentativa de os ativar é recusada. Os testes usam armazenamento SQLite sintético e adaptadores falsos.
 
-O plugin declara Core API v1.0.0 em `ticker_gateway/manifest.json`, com dependências de registry vazias. O Core Manager carrega `create_plugin()` apenas quando o integrador inclui `ticker` em `enabled_plugins`. O hook `register` usa o `PluginContext` do Core para registar a rota administrativa, permissão `ticker.manage` e navegação; o hook de shutdown é idempotente. Não há registo global nem registry paralelo.
+O plugin declara Core API `1.1.0` e o entrypoint `ticker_gateway:create_plugin` em `ticker_gateway/manifest.json`, com dependências de registry vazias. O Core Manager carrega a factory apenas quando o integrador inclui `ticker` em `enabled_plugins`; a factory devolve `TickerCoreV1Adapter`, que delega no `TickerPlugin`. O hook `register` usa o `PluginContext` do Core para registar a rota administrativa, permissão `ticker:manage` e navegação bilingue; o hook de shutdown é idempotente. Não há registo global nem registry paralelo.
 
-O Core v1 também exige allowlist `trusted_plugins`. No snapshot central consultado, `PluginManager` aceita-a, mas `create_core_app` não a expõe; a ativação através da app factory aguarda wiring do Inter. O Ticker não se adiciona automaticamente à allowlist.
+O Core v1 exige allowlist `trusted_plugins`; a decisão pertence ao host. No snapshot central consultado (`a1f3992`), `create_core_app` encaminha a allowlist e o protetor CSRF para o Plugin Manager. O Ticker não se adiciona automaticamente à allowlist.
 
 O pacote destina-se a revisão e futura integração; não é uma ativação operacional. As migrations v1–v10 continuam sob `tests/fixtures/ticker_gateway/` e o runner em `tests/ticker_gateway_lab_migrations.py` permanece limitado ao laboratório. A correção de snapshot do ledger G16.2 é mantida.
 
@@ -20,7 +20,9 @@ O pacote destina-se a revisão e futura integração; não é uma ativação ope
 | Tickets/histórico/triagem | `SupportCenterPort` | Adaptador Support usa a transação fornecida; o Support continua dono das regras e projeções de cliente. |
 | Persistência/fila/auditoria | `GatewayStorePort` / `GatewayUnitOfWork` | Implementação futura deve garantir reservas e gravações atómicas e duráveis. A implementação de produção não está incluída. |
 | Caixa/remetente/envio | `MailServicePort` | Maily fornece identidade de envio canónica e operação de submissão; Ticker não configura caixas nem guarda credenciais. |
-| Rotas/UI | Core `PluginContext` + `routes.py`; `TickerAdminInterface` | Rota `/admin/ticker/status` registada apenas no hook Core v1 e protegida por `ticker.manage`. Não há página de triagem nem rotas de cliente. |
+| Rotas/UI | Core `PluginContext` + `routes.py`; `TickerAdminInterface` | Rota `/admin/ticker/status` registada apenas no hook Core v1 e protegida por `ticker:manage`. Não há página de triagem nem rotas de cliente. |
+
+A rota de estado aceita apenas GET e não altera dados, pelo que não tem ação sujeita a CSRF. O guard Core v1 aplica CSRF a métodos mutáveis e autorização central por rota. O Ticker não implementa sessão ou CSRF paralelos.
 
 O Core atualmente centraliza as permissões no Support Center (`support._permission_in_db()` e verificações das rotas). O adaptador real deve reutilizar esse contrato, não implementar utilizadores ou permissões paralelas. A integração Flask futura deve receber a identidade autenticada do Core e revalidar autorização no momento da escrita.
 

@@ -3,9 +3,9 @@ import json
 from pathlib import Path
 import unittest
 
-from flask import Flask
+from flask import Flask, abort
 
-from ticker_gateway import TickerConfig, TickerPlugin, create_plugin
+from ticker_gateway import TickerConfig, TickerCoreV1Adapter, TickerPlugin, create_plugin
 
 
 class CoreV1ContextFake:
@@ -16,16 +16,29 @@ class CoreV1ContextFake:
         self.permissions = []
         self.blueprints = []
         self.menus = []
+        self.authenticated = True
+        self.allowed = True
 
     def add_permission(self, permission):
         self.permissions.append(permission)
 
     def add_blueprint(self, blueprint, **options):
         self.blueprints.append((blueprint.name, options))
+        permission = options['permission']
+        self.add_permission(permission)
+
+        @blueprint.before_request
+        def core_permission_guard():
+            if not self.authenticated:
+                abort(401)
+            if not self.allowed or permission not in self.permissions:
+                abort(403)
+
         self.app.register_blueprint(blueprint, **options)
 
     def add_menu_item(self, item):
         self.menus.append(dict(item))
+        self.add_permission(item['permission'])
 
 
 class CoreV1PluginContractTests(unittest.TestCase):
@@ -35,16 +48,19 @@ class CoreV1PluginContractTests(unittest.TestCase):
 
     def test_manifest_matches_core_v1_shape_and_peers_are_optional(self):
         manifest = self.manifest()
-        self.assertEqual(set(manifest), {'name', 'version', 'api_min', 'api_max', 'dependencies'})
+        self.assertEqual(set(manifest), {'name', 'version', 'entrypoint', 'api_min', 'api_max', 'dependencies'})
         self.assertEqual(manifest, {
             'name': 'ticker', 'version': '1.0.0',
-            'api_min': '1.0.0', 'api_max': '1.0.0', 'dependencies': [],
+            'entrypoint': 'ticker_gateway:create_plugin',
+            'api_min': '1.1.0', 'api_max': '1.1.0', 'dependencies': [],
         })
         self.assertNotIn('maily', manifest['dependencies'])
         self.assertNotIn('support', manifest['dependencies'])
 
     def test_core_lazy_factory_creates_inert_plugin_without_peers(self):
-        plugin = create_plugin()
+        adapter = create_plugin()
+        self.assertIsInstance(adapter, TickerCoreV1Adapter)
+        plugin = adapter.plugin
         self.assertIsInstance(plugin, TickerPlugin)
         self.assertFalse(plugin.status.enabled)
         self.assertFalse(plugin.status.workers_running)
@@ -53,15 +69,17 @@ class CoreV1PluginContractTests(unittest.TestCase):
 
     def test_register_stages_core_guarded_route_permission_and_navigation(self):
         context = CoreV1ContextFake()
-        plugin = TickerPlugin()
-        plugin.register(context)
-        self.assertEqual(context.permissions, ['ticker.manage'])
+        adapter = create_plugin()
+        plugin = adapter.plugin
+        adapter.register(context)
+        self.assertEqual(context.permissions, ['ticker:manage'] * 2)
         self.assertEqual(context.blueprints, [
-            ('ticker_gateway', {'permission': 'ticker.manage'}),
+            ('ticker_gateway', {'permission': 'ticker:manage'}),
         ])
         self.assertEqual(context.menus, [{
-            'id': 'ticker.email_gateway', 'label': 'Email Gateway',
-            'endpoint': 'ticker_gateway.status', 'permission': 'ticker.manage',
+            'key': 'ticker.email_gateway',
+            'label': {'pt': 'Gateway de Email', 'en': 'Email Gateway'},
+            'endpoint': 'ticker_gateway.status', 'permission': 'ticker:manage',
         }])
         # The Core PluginContext owns the before-request authorization guard.
         self.assertIn('/admin/ticker/status', {rule.rule for rule in context.app.url_map.iter_rules()})
@@ -70,8 +88,9 @@ class CoreV1PluginContractTests(unittest.TestCase):
 
     def test_status_route_is_limited_and_reports_disabled_state(self):
         context = CoreV1ContextFake()
-        plugin = TickerPlugin()
-        plugin.register(context)
+        adapter = create_plugin()
+        plugin = adapter.plugin
+        adapter.register(context)
         response = context.app.test_client().get('/admin/ticker/status')
         self.assertEqual(response.status_code, 503)
         body = response.get_json()
@@ -81,11 +100,26 @@ class CoreV1PluginContractTests(unittest.TestCase):
         self.assertFalse(body['automatic_delivery'])
         self.assertFalse(body['workers_running'])
 
+    def test_status_route_requires_core_authorization_and_has_no_mutating_method(self):
+        context = CoreV1ContextFake()
+        adapter = create_plugin()
+        adapter.register(context)
+        client = context.app.test_client()
+
+        context.authenticated = False
+        self.assertEqual(client.get('/admin/ticker/status').status_code, 401)
+        context.authenticated = True
+        context.allowed = False
+        self.assertEqual(client.get('/admin/ticker/status').status_code, 403)
+        context.allowed = True
+        self.assertEqual(client.post('/admin/ticker/status').status_code, 405)
+
     def test_namespaced_core_config_is_strict_and_worker_cannot_start(self):
         context = CoreV1ContextFake({'enabled': True, 'automatic_processing': False})
-        plugin = TickerPlugin()
-        plugin.register(context)
-        plugin.initialize(context)
+        adapter = create_plugin()
+        plugin = adapter.plugin
+        adapter.register(context)
+        adapter.initialize(context)
         self.assertEqual(plugin.lifecycle_state, 'initialized')
         self.assertEqual(plugin.config, TickerConfig(enabled=True))
         with self.assertRaises(ValueError):
@@ -95,11 +129,12 @@ class CoreV1PluginContractTests(unittest.TestCase):
 
     def test_shutdown_is_idempotent_and_starts_no_workers(self):
         context = CoreV1ContextFake()
-        plugin = TickerPlugin()
-        plugin.register(context)
-        plugin.initialize(context)
-        plugin.shutdown(context)
-        plugin.shutdown(context)
+        adapter = create_plugin()
+        plugin = adapter.plugin
+        adapter.register(context)
+        adapter.initialize(context)
+        adapter.shutdown(context)
+        adapter.shutdown(context)
         self.assertEqual(plugin.lifecycle_state, 'stopped')
         self.assertFalse(plugin.status.workers_running)
 

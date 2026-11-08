@@ -65,13 +65,12 @@ class TickerPlugin:
         from .routes import create_admin_blueprint
 
         blueprint = create_admin_blueprint(self._admin_status)
-        context.add_permission('ticker.manage')
-        context.add_blueprint(blueprint, permission='ticker.manage')
+        context.add_blueprint(blueprint, permission='ticker:manage')
         context.add_menu_item({
-            'id': 'ticker.email_gateway',
-            'label': 'Email Gateway',
+            'key': 'ticker.email_gateway',
+            'label': {'pt': 'Gateway de Email', 'en': 'Email Gateway'},
             'endpoint': 'ticker_gateway.status',
-            'permission': 'ticker.manage',
+            'permission': 'ticker:manage',
         })
         self._routes_registered = True
         self.lifecycle_state = 'registered'
