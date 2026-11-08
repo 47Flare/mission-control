@@ -4,7 +4,7 @@
   "api_min": "1.1.0",
   "api_max": "1.1.0",
   "dependencies": [],
-  "entrypoint": "plugins.sql_eler:create_plugin",
+  "entrypoint": "sql_eler:create_plugin",
   "display_name": "47Flare Database Manager (SQL-Eler)",
   "permissions": ["databases:view"],
   "menus": [{"key": "sql-eler.database-manager", "label": {"pt": "Bases de dados", "en": "Databases"}, "endpoint": "sql_eler.index", "permission": "databases:view"}],

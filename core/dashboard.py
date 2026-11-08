@@ -27,7 +27,7 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
     injected by the host. No operational configuration is inferred here.
     """
     enabled = set(enabled_plugins)
-    sources = core_plugin_sources()
+    sources = core_plugin_sources(allow_source_tree=True)
     trusted = set(TRUSTED_CORE_PLUGINS)
     if include_legacy_support:
         sources += (legacy_support_source(),)

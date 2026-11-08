@@ -1,0 +1,208 @@
+"""Provenance checks against disposable, PEP 376 installed distributions."""
+import base64
+import csv
+import hashlib
+import importlib.metadata
+import io
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from core.plugin_distributions import (
+    ENTRY_POINT_GROUP,
+    PluginDistributionError,
+    resolve_installed_plugin,
+    read_verified_manifest,
+    verify_loaded_module,
+)
+
+
+class InstalledPluginDistributionTests(unittest.TestCase):
+    def install_fixture(self, root, *, version="1.0.0", entrypoint="demo_plugin:create_plugin",
+                        manifest=True, module=True, requires=""):
+        site = Path(root) / "site-packages"
+        package = site / "demo_plugin"
+        package.mkdir(parents=True, exist_ok=True)
+        dist_info = site / f"demo_plugin-{version}.dist-info"
+        dist_info.mkdir(parents=True, exist_ok=True)
+        files = {}
+        if module:
+            files["demo_plugin/__init__.py"] = b"def create_plugin():\n    return 'fixture-plugin'\n"
+            (package / "__init__.py").write_bytes(files["demo_plugin/__init__.py"])
+        if manifest:
+            files["demo_plugin/manifest.json"] = (
+                '{"name":"demo","version":"1.0.0","entrypoint":"demo_plugin:create_plugin",'
+                '"api_min":"1.1.0","api_max":"1.1.0","dependencies":[]}\n'
+            ).encode()
+            (package / "manifest.json").write_bytes(files["demo_plugin/manifest.json"])
+        templates = package / "templates"
+        templates.mkdir(exist_ok=True)
+        files["demo_plugin/templates/view.html"] = b"<p>fixture</p>\n"
+        (templates / "view.html").write_bytes(files["demo_plugin/templates/view.html"])
+        metadata = (f"Metadata-Version: 2.1\nName: demo-plugin\nVersion: {version}\n"
+                    + (f"Requires-Dist: {requires}\n" if requires else "") + "\n").encode()
+        ep_data = (f"[{ENTRY_POINT_GROUP}]\ndemo = {entrypoint}\n\n").encode()
+        (dist_info / "METADATA").write_bytes(metadata)
+        (dist_info / "entry_points.txt").write_bytes(ep_data)
+        files["demo_plugin-" + version + ".dist-info/METADATA"] = metadata
+        files["demo_plugin-" + version + ".dist-info/entry_points.txt"] = ep_data
+        rows = []
+        for relative, content in files.items():
+            digest = base64.urlsafe_b64encode(hashlib.sha256(content).digest()).rstrip(b"=").decode()
+            rows.append((relative, f"sha256={digest}", str(len(content))))
+        record_name = f"demo_plugin-{version}.dist-info/RECORD"
+        rows.append((record_name, "", ""))
+        output = io.StringIO()
+        csv.writer(output, lineterminator="\n").writerows(rows)
+        (dist_info / "RECORD").write_text(output.getvalue(), encoding="utf-8")
+        return site, importlib.metadata.PathDistribution(dist_info)
+
+    def update_record(self, site, relative, content):
+        record = next(site.glob("*.dist-info/RECORD"))
+        with record.open(newline="", encoding="utf-8") as stream:
+            rows = list(csv.reader(stream))
+        digest = base64.urlsafe_b64encode(hashlib.sha256(content).digest()).rstrip(b"=").decode()
+        for row in rows:
+            if row[0] == relative:
+                row[1:] = [f"sha256={digest}", str(len(content))]
+        output = io.StringIO()
+        csv.writer(output, lineterminator="\n").writerows(rows)
+        record.write_text(output.getvalue(), encoding="utf-8")
+
+    def resolve(self, distribution, *, module="demo_plugin", value="demo_plugin:create_plugin",
+                manifest_path="demo_plugin/manifest.json", allowed_roots=None):
+        return resolve_installed_plugin(
+            distribution_name="demo-plugin", entry_point_name="demo",
+            entry_point_value=value, module_name=module, manifest_path=manifest_path,
+            allowed_roots=allowed_roots,
+        )
+
+    def test_valid_installed_distribution_resolves_and_loads_its_factory(self):
+        with tempfile.TemporaryDirectory() as root:
+            site, dist = self.install_fixture(root)
+            with patch("core.plugin_distributions.distributions", return_value=[dist]):
+                sys.path.insert(0, str(site))
+                try:
+                    verified = self.resolve(dist, allowed_roots=[site])
+                    self.assertEqual(read_verified_manifest(verified)["version"], "1.0.0")
+                    factory = verified.entry_point.load()
+                    module = sys.modules["demo_plugin"]
+                    verify_loaded_module(module, verified)
+                    self.assertEqual(factory(), "fixture-plugin")
+                finally:
+                    sys.path.remove(str(site))
+                    sys.modules.pop("demo_plugin", None)
+
+    def test_missing_distribution_is_rejected(self):
+        with patch("core.plugin_distributions.distributions", return_value=[]):
+            with self.assertRaisesRegex(PluginDistributionError, "distribution is missing"):
+                self.resolve(None)
+
+    def test_duplicate_distribution_is_rejected(self):
+        with tempfile.TemporaryDirectory() as root:
+            _, dist = self.install_fixture(root)
+            with patch("core.plugin_distributions.distributions", return_value=[dist, dist]):
+                with self.assertRaisesRegex(PluginDistributionError, "distribution is duplicated"):
+                    self.resolve(dist)
+
+    def test_manifest_absence_and_removed_package_are_rejected(self):
+        with tempfile.TemporaryDirectory() as root:
+            site, dist = self.install_fixture(root, manifest=False)
+            with patch("core.plugin_distributions.distributions", return_value=[dist]):
+                with self.assertRaisesRegex(PluginDistributionError, "file record"):
+                    self.resolve(dist, allowed_roots=[site])
+            (site / "demo_plugin" / "__init__.py").unlink()
+            with patch("core.plugin_distributions.distributions", return_value=[dist]):
+                with self.assertRaisesRegex(PluginDistributionError, "missing or ambiguous"):
+                    self.resolve(dist, allowed_roots=[site])
+
+    def test_entrypoint_divergence_is_rejected(self):
+        with tempfile.TemporaryDirectory() as root:
+            site, dist = self.install_fixture(root, entrypoint="evil:run")
+            with patch("core.plugin_distributions.distributions", return_value=[dist]):
+                with self.assertRaisesRegex(PluginDistributionError, "does not match"):
+                    self.resolve(dist, allowed_roots=[site])
+
+    def test_missing_dependency_is_rejected(self):
+        with tempfile.TemporaryDirectory() as root:
+            site, dist = self.install_fixture(root, requires="missing-plugin-dependency>=1")
+            with patch("core.plugin_distributions.distributions", return_value=[dist]):
+                with self.assertRaisesRegex(PluginDistributionError, "dependency is missing"):
+                    self.resolve(dist, allowed_roots=[site])
+
+    def test_record_hash_mismatch_is_rejected(self):
+        with tempfile.TemporaryDirectory() as root:
+            site, dist = self.install_fixture(root)
+            (site / "demo_plugin" / "__init__.py").write_text("tampered", encoding="utf-8")
+            with patch("core.plugin_distributions.distributions", return_value=[dist]):
+                with self.assertRaisesRegex(PluginDistributionError, "hash mismatch"):
+                    self.resolve(dist, allowed_roots=[site])
+
+    def test_invalid_manifest_json_is_rejected(self):
+        with tempfile.TemporaryDirectory() as root:
+            site, dist = self.install_fixture(root)
+            invalid = b"{invalid-json"
+            (site / "demo_plugin" / "manifest.json").write_bytes(invalid)
+            self.update_record(site, "demo_plugin/manifest.json", invalid)
+            dist = importlib.metadata.PathDistribution(next(site.glob("*.dist-info")))
+            with patch("core.plugin_distributions.distributions", return_value=[dist]):
+                sys.path.insert(0, str(site))
+                try:
+                    verified = self.resolve(dist, allowed_roots=[site])
+                    with self.assertRaisesRegex(PluginDistributionError, "manifest is missing or invalid"):
+                        read_verified_manifest(verified)
+                finally:
+                    sys.path.remove(str(site))
+
+    def test_packaged_resource_hash_is_checked(self):
+        with tempfile.TemporaryDirectory() as root:
+            site, dist = self.install_fixture(root)
+            (site / "demo_plugin" / "templates" / "view.html").write_text("changed", encoding="utf-8")
+            with patch("core.plugin_distributions.distributions", return_value=[dist]):
+                sys.path.insert(0, str(site))
+                try:
+                    with self.assertRaisesRegex(PluginDistributionError, "hash mismatch"):
+                        self.resolve(dist, allowed_roots=[site])
+                finally:
+                    sys.path.remove(str(site))
+
+    def test_module_shadowing_is_rejected_before_entrypoint_load(self):
+        with tempfile.TemporaryDirectory() as root:
+            site, dist = self.install_fixture(root)
+            shadow = Path(root) / "shadow"
+            (shadow / "demo_plugin").mkdir(parents=True)
+            (shadow / "demo_plugin" / "__init__.py").write_text("raise RuntimeError('must not run')")
+            with patch("core.plugin_distributions.distributions", return_value=[dist]):
+                sys.path[:0] = [str(shadow), str(site)]
+                try:
+                    with self.assertRaisesRegex(PluginDistributionError, "shadowed"):
+                        self.resolve(dist, allowed_roots=[site])
+                finally:
+                    sys.path.remove(str(shadow))
+                    sys.path.remove(str(site))
+                    sys.modules.pop("demo_plugin", None)
+
+    def test_unexpected_install_location_and_manifest_version_mismatch_are_rejected(self):
+        with tempfile.TemporaryDirectory() as root:
+            site, dist = self.install_fixture(root)
+            with patch("core.plugin_distributions.distributions", return_value=[dist]):
+                with self.assertRaisesRegex(PluginDistributionError, "outside the interpreter"):
+                    self.resolve(dist)
+                manifest = ('{"name":"demo","version":"9.9.9",'
+                            '"entrypoint":"demo_plugin:create_plugin"}').encode()
+                (site / "demo_plugin" / "manifest.json").write_bytes(manifest)
+                self.update_record(site, "demo_plugin/manifest.json", manifest)
+                dist = importlib.metadata.PathDistribution(next(site.glob("*.dist-info")))
+                sys.path.insert(0, str(site))
+                try:
+                    verified = self.resolve(dist, allowed_roots=[site])
+                    with self.assertRaisesRegex(PluginDistributionError, "version does not match"):
+                        read_verified_manifest(verified)
+                finally:
+                    sys.path.remove(str(site))
+
+
+if __name__ == "__main__":
+    unittest.main()

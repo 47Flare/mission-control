@@ -170,7 +170,7 @@ class CoreV1PluginTests(unittest.TestCase):
             "name": "sql-eler", "version": "1.0.0", "api_min": "1.1.0",
             "api_max": "1.1.0", "dependencies": [],
         })
-        self.assertEqual(manifest["entrypoint"], "plugins.sql_eler:create_plugin")
+        self.assertEqual(manifest["entrypoint"], "sql_eler:create_plugin")
         self.assertEqual(manifest["api_min"], "1.1.0")
         self.assertEqual(manifest["lifecycle"], ["register", "initialize", "shutdown"])
 
@@ -200,7 +200,7 @@ class CoreV1PluginTests(unittest.TestCase):
             with patch.object(package, "create_plugin", factory):
                 source = core_adapter.create_core_source(module_name="plugins.sql_eler")
                 self.assertEqual(source.manifest.fields["name"], "sql-eler")
-                self.assertEqual(source.manifest.fields["entrypoint"], "plugins.sql_eler:create_plugin")
+                self.assertEqual(source.manifest.fields["entrypoint"], "sql_eler:create_plugin")
                 self.assertEqual(source.manifest.fields["api_min"], "1.1.0")
                 self.assertEqual(source.manifest.fields["dependencies"], ())
                 factory.assert_not_called()

@@ -7,10 +7,9 @@ The legacy host remains responsible for configuration and feature capabilities.
 from __future__ import annotations
 
 import importlib
-import json
+import os
 import secrets
 from collections.abc import Mapping
-from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
 
 from flask import abort, redirect, request, session
@@ -26,6 +25,7 @@ from core.legacy_adapters import (LegacyAudit, LegacyAuthorization,
                                   LegacyCSRFGuard, LegacySessionIdentity,
                                   LegacySessionLifecycle, legacy_client_context,
                                   legacy_hosting_context)
+from core.plugin_sources import activity_plugin_source
 from core.plugins import PluginSource, lazy_module_factory
 
 
@@ -368,50 +368,11 @@ def _renew_legacy_session():
 
 
 def _activity_source(app, *, package_root=None):
-    """Create Activity's source from its fixed, package-owned manifest path."""
-    if package_root is not None:
-        path = Path(package_root) / "activity_plugin" / "manifest.json"
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (FileNotFoundError, OSError, ValueError):
-            return None
-    else:
-        try:
-            installed = distribution("47flare-legacy-activity-plugin")
-        except PackageNotFoundError:
-            installed = None
-        if installed is not None:
-            try:
-                raw = installed.read_text("activity_plugin/manifest.json")
-            except OSError:
-                return None
-            if raw is None:
-                return None
-            try:
-                data = json.loads(raw)
-            except ValueError:
-                return None
-        else:
-            path = Path(__file__).resolve().parent / "activity_plugin" / "manifest.json"
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-            except (FileNotFoundError, OSError, ValueError):
-                return None
-    if (not isinstance(data, dict) or data.get("name") != "legacy-activity"
-            or data.get("entrypoint") != "activity_plugin:create_plugin"
-            or not isinstance(data.get("dependencies"), list)
-            or tuple(data["dependencies"])
-            != _MODULE_DEPENDENCIES["legacy-activity"]):
-        return None
-    return PluginSource(
-        manifest=PluginManifest(
-            name="legacy-activity", version=data.get("version"),
-            entrypoint="activity_plugin:create_plugin",
-            api_min=data.get("api_min"), api_max=data.get("api_max"),
-            dependencies=tuple(data["dependencies"]),
-        ),
-        loader=lazy_module_factory("activity_plugin"),
-        port_keys=("legacy-activity",),
+    """Create Activity from an installed distribution or checked source tree."""
+    return activity_plugin_source(
+        package_root=package_root,
+        allow_source_tree=(app.config.get("FLAREBO_LAB") == "1"
+                           or os.environ.get("FLAREBO_LAB") == "1"),
     )
 
 

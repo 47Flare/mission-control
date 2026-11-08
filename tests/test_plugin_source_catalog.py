@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from core.contracts import AuthorizationDecision, CoreServices
 from core.plugin_sources import TRUSTED_CORE_PLUGINS, core_plugin_sources
+from core.plugin_distributions import PluginDistributionError
 from core.app import create_core_app
 
 
@@ -26,10 +27,20 @@ class _Audit:
 
 
 class PluginSourceCatalogTests(unittest.TestCase):
+    def test_source_tree_is_not_an_implicit_installed_distribution_fallback(self):
+        with patch("core.plugin_distributions.distributions", return_value=[]):
+            self.assertEqual(core_plugin_sources(), ())
+            self.assertEqual(len(core_plugin_sources(allow_source_tree=True)), 4)
+
+    def test_invalid_installed_distribution_never_falls_back_to_source_tree(self):
+        with patch("core.plugin_sources.resolve_installed_plugin",
+                   side_effect=PluginDistributionError("entry point is invalid")):
+            self.assertEqual(core_plugin_sources(allow_source_tree=True), ())
+
     def test_current_package_manifests_supply_all_specialized_versions(self):
         with patch("core.plugins.importlib.import_module",
                    side_effect=AssertionError("discovery imported plugin code")):
-            sources = core_plugin_sources()
+            sources = core_plugin_sources(allow_source_tree=True)
         by_name = {source.manifest.name: source.manifest for source in sources}
         self.assertEqual(set(by_name), set(TRUSTED_CORE_PLUGINS))
         self.assertEqual(by_name["ticker"].version, "1.0.1")
@@ -62,24 +73,10 @@ class PluginSourceCatalogTests(unittest.TestCase):
             }), encoding="utf-8")
             self.assertEqual(core_plugin_sources(package_root=root), ())
 
-    def test_sql_installed_manifest_uses_distribution_package_path(self):
-        class SyntheticDistribution:
-            def __init__(self):
-                self.paths = []
-
-            def read_text(self, path):
-                self.paths.append(path)
-                if path == "sql_eler/manifest.json":
-                    return (Path(__file__).parents[1]
-                            .joinpath("plugins/sql_eler/manifest.json")
-                            .read_text(encoding="utf-8"))
-                return None
-
-        installed = SyntheticDistribution()
-        with patch("core.plugin_sources.distribution", return_value=installed):
-            sources = core_plugin_sources()
-        self.assertEqual([source.manifest.name for source in sources], ["sql-eler"])
-        self.assertIn("sql_eler/manifest.json", installed.paths)
+    def test_sql_manifest_uses_the_actual_installed_import_name(self):
+        sources = {source.manifest.name: source.manifest
+                   for source in core_plugin_sources(allow_source_tree=True)}
+        self.assertEqual(sources["sql-eler"].entrypoint, "sql_eler:create_plugin")
 
     def test_absent_specialized_packages_do_not_prevent_core_start(self):
         with tempfile.TemporaryDirectory(prefix="core-without-plugins-") as root:

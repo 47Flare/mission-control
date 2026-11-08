@@ -61,7 +61,7 @@ def _services(*, filer_adapter=None, maily=False, sql_catalog=None,
 
 class CorePluginCatalogTests(unittest.TestCase):
     def make_app(self, enabled, *, services=None, sources=None, config=None):
-        sources = core_plugin_sources() if sources is None else sources
+        sources = core_plugin_sources(allow_source_tree=True) if sources is None else sources
         return create_core_app(
             secret_key="synthetic-core-key-at-least-32-bytes",
             services=services or _services(),
@@ -72,7 +72,7 @@ class CorePluginCatalogTests(unittest.TestCase):
         )
 
     def test_catalog_has_four_canonical_lazy_sources(self):
-        sources = core_plugin_sources()
+        sources = core_plugin_sources(allow_source_tree=True)
         self.assertEqual({source.manifest.name for source in sources},
                          {"filer", "maily", "sql-eler", "ticker"})
         self.assertEqual(TRUSTED_CORE_PLUGINS,
@@ -104,7 +104,7 @@ class CorePluginCatalogTests(unittest.TestCase):
                     replace(source, loader=lambda: (_ for _ in ()).throw(
                         ModuleNotFoundError("synthetic optional package absent")))
                     if source.manifest.name == missing_name else source
-                    for source in core_plugin_sources()
+                    for source in core_plugin_sources(allow_source_tree=True)
                 )
                 app = self.make_app(TRUSTED_CORE_PLUGINS, sources=sources,
                                     services=_services(maily=True))
@@ -133,7 +133,7 @@ class CorePluginCatalogTests(unittest.TestCase):
         from dataclasses import replace
         from flask import Blueprint
 
-        sources = core_plugin_sources()
+        sources = core_plugin_sources(allow_source_tree=True)
 
         class UpdatedTickerImplementation:
             def register(self, context):
@@ -267,7 +267,7 @@ class CorePluginCatalogTests(unittest.TestCase):
         self.assertEqual(response.status_code, 403)
 
     def test_missing_incompatible_and_failed_real_plugin_do_not_break_core(self):
-        sources = core_plugin_sources()
+        sources = core_plugin_sources(allow_source_tree=True)
         for missing_name in TRUSTED_CORE_PLUGINS:
             with self.subTest(missing=missing_name):
                 missing_sources = tuple(source for source in sources

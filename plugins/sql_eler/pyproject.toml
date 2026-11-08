@@ -9,6 +9,9 @@ description = "Independent, read-only SQL-Eler plugin for 47Flare Mission Contro
 requires-python = ">=3.11"
 dependencies = []
 
+[project.entry-points."47flare.core.plugins"]
+sql-eler = "sql_eler:create_plugin"
+
 [project.optional-dependencies]
 web = ["Flask>=2.2,<4"]
 mariadb = ["PyMySQL==1.0.2"]
