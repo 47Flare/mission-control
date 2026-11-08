@@ -42,6 +42,8 @@ class ActivityPlugin:
             if not isinstance(total, int) or total < 0:
                 abort(503)
             page_count = max(1, (total + self._page_size - 1) // self._page_size)
+            if page > page_count:
+                abort(404)
             if not isinstance(rows, (list, tuple)) or any(
                     not isinstance(row, Mapping) for row in rows):
                 abort(503)

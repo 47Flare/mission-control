@@ -32,7 +32,7 @@ class PluginSourceCatalogTests(unittest.TestCase):
             sources = core_plugin_sources()
         by_name = {source.manifest.name: source.manifest for source in sources}
         self.assertEqual(set(by_name), set(TRUSTED_CORE_PLUGINS))
-        self.assertEqual(by_name["ticker"].version, "1.0.0")
+        self.assertEqual(by_name["ticker"].version, "1.0.1")
         self.assertEqual(by_name["maily"].version, "1.1.0")
 
     def test_compatible_component_version_is_read_from_its_package(self):

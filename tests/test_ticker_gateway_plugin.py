@@ -27,6 +27,14 @@ class TickerPluginTests(unittest.TestCase):
     def envelope(self, uid=1):
         return InboundEnvelope(EmailOrigin('INBOX', 'lab-uidvalidity', uid), raw_email(), TRUSTED_LAB_SIGNAL)
 
+    def test_admin_status_names_the_missing_inbound_transport(self):
+        payload = TickerPlugin()._admin_status()
+
+        self.assertEqual(payload["state"], "disabled")
+        self.assertFalse(payload["inbound_transport"])
+        self.assertIn("inbound_transport", payload["missing_dependencies"])
+        self.assertIn("support_center", payload["missing_dependencies"])
+
     def test_isolated_ticker_initializes_without_peers_and_is_inert_by_default(self):
         plugin = TickerPlugin()
         self.assertEqual(plugin.ingest(self.envelope()).status, 'disabled')

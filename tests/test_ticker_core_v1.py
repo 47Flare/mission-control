@@ -50,7 +50,7 @@ class CoreV1PluginContractTests(unittest.TestCase):
         manifest = self.manifest()
         self.assertEqual(set(manifest), {'name', 'version', 'entrypoint', 'api_min', 'api_max', 'dependencies'})
         self.assertEqual(manifest, {
-            'name': 'ticker', 'version': '1.0.0',
+            'name': 'ticker', 'version': '1.0.1',
             'entrypoint': 'ticker_gateway:create_plugin',
             'api_min': '1.1.0', 'api_max': '1.1.0', 'dependencies': [],
         })

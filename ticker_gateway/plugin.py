@@ -94,6 +94,8 @@ class TickerPlugin:
             ('storage', status.store_available), ('core_authorization', status.core_available),
             ('support_center', status.support_available), ('mail_service', status.mail_service_available),
         ) if not available]
+        if not status.inbound_transport_available:
+            missing.append('inbound_transport')
         return {
             'enabled': status.enabled,
             'automatic_processing': status.automatic_processing_enabled,
@@ -105,6 +107,7 @@ class TickerPlugin:
                 'mail_service': status.mail_service_available,
             },
             'inbound_transport': status.inbound_transport_available,
+            'missing_dependencies': missing,
             'workers_running': status.workers_running,
             'state': ('disabled' if not status.enabled else
                       'ready' if not missing and status.inbound_transport_available else 'degraded'),

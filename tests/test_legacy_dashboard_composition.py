@@ -231,18 +231,18 @@ class LegacyDashboardCompositionTests(unittest.TestCase):
         self.assertNotIn("activity_plugin", imports)
         self.assertNotIn("activity", app.blueprints)
 
-    def test_activity_package_owns_its_manifest_and_preserves_empty_out_of_range_page(self):
+    def test_activity_package_owns_its_manifest_and_rejects_out_of_range_page(self):
         fixture = self.fixture
         from legacy_dashboard_composition import legacy_dashboard_sources
         source = next(source for source in legacy_dashboard_sources(fixture.app)
                       if source.manifest.name == "legacy-activity")
-        self.assertEqual(source.manifest.version, "1.0.0")
+        self.assertEqual(source.manifest.version, "1.0.1")
         client = fixture.app.test_client()
         with client.session_transaction() as sess:
             sess["admin_sub"] = "synthetic-admin"
             sess["csrf"] = "x" * 40
         response = client.get("/dashboard/activity?page=999", headers=fixture.H)
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, 404)
 
     def test_client_portal_route_names_methods_and_csrf_contract_are_preserved(self):
         fixture = self.fixture
