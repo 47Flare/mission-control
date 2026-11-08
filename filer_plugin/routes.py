@@ -13,15 +13,25 @@ from .api import CoreAuthorizationDenied
 MAX_BYTES = 5 * 1024 * 1024
 
 
-def create_blueprint(core_authorization, read_service):
-    bp = Blueprint('filer', __name__, template_folder='templates')
+def create_blueprint(core_authorization, read_service, *, blueprint_name='filer', legacy_endpoints=False):
+    """Build the same read-only UI for Core v1 or the legacy Dashboard bridge."""
+    bp = Blueprint(blueprint_name, __name__, template_folder='templates')
+
+    def endpoint(name):
+        if legacy_endpoints:
+            return {'files_index': 'admin_files', 'client_files_index': 'client_files',
+                    'files_content': 'admin_content',
+                    'client_files_content': 'client_content'}[name]
+        return name
 
     def authorize(hosting_id, expected_actor_type=None):
         if (not isinstance(hosting_id, str) or len(hosting_id) != 32 or
                 any(char not in '0123456789abcdef' for char in hosting_id)):
             abort(404)
         try:
-            return core_authorization.authorize(hosting_id, expected_actor_type)
+            return core_authorization.authorize_file_read(hosting_id, expected_actor_type)
+        except HTTPException:
+            raise
         except CoreAuthorizationDenied:
             abort(403)
         except Exception:
@@ -34,13 +44,17 @@ def create_blueprint(core_authorization, read_service):
         context = authorize(hosting_id, expected_actor_type)
         try:
             result = read_service.execute(context, operation, path, **args)
+        except HTTPException:
+            raise
         except Denied:
             abort(404)
         except Exception:
             current_app.logger.warning('Filer service unavailable')
             abort(503)
         try:
-            current = core_authorization.revalidate(context)
+            current = core_authorization.revalidate_file_read(context)
+        except HTTPException:
+            raise
         except CoreAuthorizationDenied:
             abort(403)
         except Exception:
@@ -64,7 +78,7 @@ def create_blueprint(core_authorization, read_service):
 
     def page(hosting_id, actor_type, role):
         lang = language()
-        authorize(hosting_id, actor_type)
+        context = authorize(hosting_id, actor_type)
         path = request.args.get('path', '')
         try:
             parts(path)
@@ -103,16 +117,15 @@ def create_blueprint(core_authorization, read_service):
             rows.append({'name': name, 'directory': entry['directory'], 'size': size,
                          'mtime': datetime.fromtimestamp(mtime, timezone.utc).isoformat(),
                          'path': '/'.join(filter(None, (path, name)))})
+        label = core_authorization.hosting_label(hosting_id)
         base = '/dashboard/' + ('client/' if role == 'client' else '') + 'files/' + hosting_id
-        return render_template('files.html', label=hosting_id, ident=hosting_id, role=role,
+        return render_template('files.html', label=label, ident=hosting_id, role=role,
                                base=base, path=path, crumbs=crumbs, query=query,
                                entries=rows, lang=lang)
 
-    @bp.get('/dashboard/files/<hosting_id>')
     def files_index(hosting_id):
         return page(hosting_id, 'superadmin', 'admin')
 
-    @bp.get('/dashboard/client/files/<hosting_id>')
     def client_files_index(hosting_id):
         return page(hosting_id, 'user', 'client')
 
@@ -131,7 +144,12 @@ def create_blueprint(core_authorization, read_service):
         authorize(hosting_id, actor_type)
         if not read_service.available:
             return unavailable(lang)
-        result = execute(hosting_id, actor_type, 'read', path)
+        try:
+            result = execute(hosting_id, actor_type, 'read', path)
+        except HTTPException:
+            raise
+        except Exception:
+            return unavailable(lang)
         if not isinstance(result, dict) or not isinstance(result.get('data'), str):
             abort(502)
         try:
@@ -170,12 +188,23 @@ def create_blueprint(core_authorization, read_service):
         headers['Content-Disposition'] = "attachment; filename*=UTF-8''" + quote(filename, safe='')
         return Response(data, content_type='application/octet-stream', headers=headers)
 
-    @bp.get('/dashboard/files/<hosting_id>/content')
     def files_content(hosting_id):
         return content(hosting_id, 'superadmin', 'admin')
 
-    @bp.get('/dashboard/client/files/<hosting_id>/content')
     def client_files_content(hosting_id):
         return content(hosting_id, 'user', 'client')
+
+    def add_rule(rule, name, view):
+        if legacy_endpoints:
+            rule = rule.replace('<hosting_id>', '<ident>')
+            def legacy_view(ident, target=view):
+                return target(ident)
+            view = legacy_view
+        bp.add_url_rule(rule, endpoint=endpoint(name), view_func=view, methods=['GET'])
+
+    add_rule('/dashboard/files/<hosting_id>', 'files_index', files_index)
+    add_rule('/dashboard/client/files/<hosting_id>', 'client_files_index', client_files_index)
+    add_rule('/dashboard/files/<hosting_id>/content', 'files_content', files_content)
+    add_rule('/dashboard/client/files/<hosting_id>/content', 'client_files_content', client_files_content)
 
     return bp

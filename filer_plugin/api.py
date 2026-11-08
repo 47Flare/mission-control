@@ -1,13 +1,23 @@
-"""Thin adapter from Core Plugin API v1 services to Filer read context.
+"""Authorization contracts and adapters for the Filer read service.
 
 Core imports are deliberately lazy. Importing Filer therefore does not import
 Mission Control or any of its application modules.
 """
 from file_service import FileAccessContext
+from typing import Protocol, runtime_checkable
 
 
 class CoreAuthorizationDenied(PermissionError):
     """Core authorization did not grant access to the requested hosting."""
+
+
+@runtime_checkable
+class CoreFileAPIv1(Protocol):
+    """Filer's narrow v1 authorization port (not a parallel Core registry)."""
+
+    def authorize_file_read(self, hosting_id, expected_actor_type=None): ...
+    def revalidate_file_read(self, context): ...
+    def hosting_label(self, hosting_id): ...
 
 
 class CoreServicesFileAuthorization:
@@ -23,7 +33,7 @@ class CoreServicesFileAuthorization:
         return factory(identity=identity, permission=permission,
                        client=client, hosting=hosting)
 
-    def authorize(self, hosting_id, expected_actor_type=None):
+    def authorize_file_read(self, hosting_id, expected_actor_type=None):
         services = self.services
         identity_service = getattr(services, 'identity', None)
         authorization = getattr(services, 'authorization', None)
@@ -66,8 +76,8 @@ class CoreServicesFileAuthorization:
         actor_id = getattr(identity, 'subject_id', None)
         if not isinstance(actor_id, str) or not actor_id or len(actor_id) > 120:
             raise CoreAuthorizationDenied()
-        # FileAccessContext's public contract represents the Core Superadmin
-        # override with the stable literal; user identities retain their UID.
+        # FileAccessContext's frozen Core contract uses a stable Superadmin
+        # actor literal; user identities retain their validated subject ID.
         actor = 'superadmin' if actor_type == 'superadmin' else 'user:' + actor_id
         context = FileAccessContext(
             hosting_id=hosting_id, actor=actor, actor_type=actor_type,
@@ -83,8 +93,16 @@ class CoreServicesFileAuthorization:
                 raise CoreAuthorizationDenied()
         return context
 
-    def revalidate(self, context):
-        current = self.authorize(context.hosting_id, context.actor_type)
+    def revalidate_file_read(self, context):
+        current = self.authorize_file_read(context.hosting_id, context.actor_type)
         if current != context:
             raise CoreAuthorizationDenied()
         return current
+
+    def hosting_label(self, hosting_id):
+        # Core v1 exposes HostingContext identity/owner, not presentation labels.
+        return hosting_id
+
+    # Compatibility aliases for callers written against the first Filer adapter.
+    authorize = authorize_file_read
+    revalidate = revalidate_file_read

@@ -7,8 +7,9 @@ The audit sink in this module is explicitly laboratory-only.
 from __future__ import annotations
 
 import logging
+import secrets
 
-from flask import session
+from flask import current_app, session
 from werkzeug.exceptions import HTTPException
 
 from .contracts import (CORE_API_VERSION, AuthorizationDecision, AuthorizationRequest,
@@ -33,6 +34,28 @@ class LegacySessionIdentity:
             return Identity(str(user["id"]), str(context["client"]["id"]), "client")
         except HTTPException:
             return None
+
+
+class LegacySessionLifecycle:
+    """Transitional adapter for explicit session transitions in the host.
+
+    It does not authenticate users, alter expiry policy, or implement OAuth.
+    The caller invokes ``rotate_csrf`` after a successful identity/privilege
+    transition and ``invalidate`` on logout or revocation.
+    """
+
+    def rotate_csrf(self):
+        protector = current_app.extensions.get("47flare.csrf")
+        rotate = getattr(protector, "rotate", None)
+        if callable(rotate):
+            return rotate()
+        value = secrets.token_urlsafe(32)
+        session["csrf"] = value
+        return value
+
+    def invalidate(self):
+        session.clear()
+        self.rotate_csrf()
 
 
 class LegacyAuthorization:

@@ -28,10 +28,10 @@ O manifesto declara compatibilidade exata Core API `1.1.0`. Sem ativação expl�
 
 | Área | Módulos | Fronteira |
 |---|---|---|
-| Rotas e interface | `email_manager.py`, `settings.py`, templates | Blueprints registados por `PluginContext.add_blueprint`, com permissões Core explícitas |
+| Rotas e interface | `maily/handlers/email_manager.py`, `maily/handlers/settings.py`, templates | Implementação funcional propriedade do plugin; blueprints registados por `PluginContext.add_blueprint`, com permissões Core explícitas |
 | Domínios e validação | `maily/domain.py`, `maily/services/domains.py` | Regras do domínio Email |
-| Caixas, quotas, aliases, credenciais | `maily/services/*` | Fachadas do único motor transacional existente |
-| Adaptador Stalwart | `maily/adapters/stalwart.py` | Factory opcional; import/construção tardios; GET não ocorre durante import ou registo |
+| Caixas, quotas, aliases, credenciais e reconciliação | `maily/services/*`, `maily/services/mail_lab_engine.py` | Serviços do plugin e motor transacional único |
+| Adaptador Stalwart | `maily/adapters/stalwart.py`, `maily/adapters/stalwart_write.py` | Leitura opcional e transporte mutável operacionalmente bloqueado; chamadas tardias |
 | Catálogo sintético | `maily/adapters/catalogue.py` | Fixture local sem rede |
 | Contratos host/repositório | `maily/contracts.py`, `maily/core_adapter.py` | Portas tipadas, serviços injetados no lifecycle da blueprint |
 | API consumidora | `maily/api.py` | `PublicEmailAPI` e DTO `EmailMailbox` sem IDs internos ou credenciais |
@@ -42,6 +42,27 @@ O manifesto declara compatibilidade exata Core API `1.1.0`. Sem ativação expl�
 O plugin declara compatibilidade de versão exata com Core API `1.1.0`; a compatibilidade estrutural das portas Maily também é validada antes de importar rotas. `CoreServices` fornece identidade, autorização, auditoria, segredos opcionais, delegação, contextos de cliente/alojamento e `plugin_ports`. A revisão confirmou que o contrato **não** define diretório de clientes, alojamentos, configuração geral de plugin nem repositório. Segredos opcionais são obtidos através de `SecretProvider`.
 
 O host injeta a porta funcional tipada `MailyServices` em `CoreServices.plugin_ports["maily"]`. O plugin adapta auditoria a `AuditSink.emit` e configuração normal/segredos a `CoreConfig`/`SecretProvider`; repositório, diretório de clientes e alojamentos continuam portas funcionais Maily fornecidas pelo composition root. Não existe fallback a `clients.py`, sessão Flask antiga ou repositório implícito.
+
+## Encapsulamento G34 e dependências
+
+O código funcional de Email e Settings vive em `maily/handlers/`; o motor e transporte vivem em `maily/services/` e `maily/adapters/`. `maily.plugin` chega aos handlers através da interface pública de compatibilidade documentada em `maily.compatibility`; não importa os módulos raiz `email_manager.py`, `settings.py`, `mail_lab_engine.py`, `stalwart_write.py`, `auth.py` ou `clients.py`. A interface Core continua a ser o lifecycle `create_plugin()`/`register()` e as portas injetadas em `CoreServices.plugin_ports`.
+
+Os módulos raiz `email_manager.py`, `settings.py`, `mail_lab_engine.py` e `stalwart_write.py` são fachadas temporárias. Se o pacote Maily existir, redirecionam imports antigos para a implementação propriedade do plugin; se estiver ausente, mantêm o import inerte (e os transportes permanecem bloqueados), sem impedir o bootstrap do Core. A fachada Email preserva `client_domains()` como callback legado para `clients.py`. A raiz `auth.py` pode continuar a registar as fachadas durante a transição; é uma dependência transitória Dashboard → facade → public Maily compatibility surface, não uma dependência do plugin para o Dashboard.
+
+Mapa de dependências observado:
+
+| Origem | Dependência | Tipo/estado |
+|---|---|---|
+| `maily.plugin` | `maily.compatibility`, `MailyServices`, `bind_request_services` | Interfaces internas/públicas do plugin e contrato Core; sem import de handlers raiz |
+| `maily.handlers.email_manager` | portas Maily injetadas, domínio/adaptadores/serviços Maily, templates do host e repositório transacional | Dependência funcional do plugin; o SQL atual ainda reflete o esquema compartilhado |
+| `maily.handlers.settings` | portas Maily injetadas, adaptador Stalwart de leitura e templates do host | Dependência funcional do plugin; ligação só em ação explicitamente autorizada pela quinta trava |
+| `email_manager.py`, `settings.py`, `mail_lab_engine.py`, `stalwart_write.py` | `maily.compatibility` | Adaptadores de compatibilidade unidirecionais; fallback inerte se o pacote estiver ausente |
+| `auth.py` | fachadas raiz para o bootstrap legado | Dependência temporária do Dashboard; o lifecycle Core v1 do plugin não depende dela |
+| `clients.py` | `email_manager.client_domains()` em callback de compatibilidade | Dependência transitória do Core legado; não é usada pelo registo Core v1 do plugin |
+| Core | `create_plugin`, `PluginContext`, permissões por blueprint, `CoreServices.plugin_ports` | Integração pública Core API 1.1.0 |
+| Ticker / Support Center | sem imports ou chamadas pelo pacote Maily | Sem dependência; não integrar regras de Support no plugin |
+
+O manifesto seletivo para o Inter é `docs/maily-g34-integration-manifest.json`. Não inclui alterações ao Core, Ticker, Support, `auth.py` ou `clients.py`. Templates continuam a ser servidos pelo loader do host; a sua extração para recursos empacotados pode ser feita numa fase de packaging dedicada.
 
 O mapa do Core central ainda mostra dois acoplamentos a resolver pelo Inter: `auth.py` importa/regista o blueprint e chama `email_manager.initialise()`, e `clients.client_module_has_resources('email')` importa `email_manager.client_domains()`. Esta worktree não altera Core. O plugin novo não depende desses callbacks para discovery/lifecycle, mas a remoção completa do acoplamento no bootstrap partilhado requer alteração e revisão do Inter.
 

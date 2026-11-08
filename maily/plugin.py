@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from importlib import import_module
 import json
 from pathlib import Path
 from typing import Any
@@ -11,6 +10,7 @@ from collections.abc import Mapping
 
 from .core_adapter import bind_request_services
 from .contracts import MailyServices
+from .compatibility import create_email_blueprints, create_settings_blueprints
 
 
 class MailyCompatibilityError(RuntimeError):
@@ -76,10 +76,8 @@ class CoreMailyPlugin:
 
         # Import feature code only after Core decided to activate us and after
         # the complete service contract passed validation.
-        email_manager = import_module("email_manager")
-        settings = import_module("settings")
-        email_read, email_manage = email_manager.create_plugin_blueprints()
-        settings_read, settings_manage = settings.create_plugin_blueprints()
+        email_read, email_manage = create_email_blueprints()
+        settings_read, settings_manage = create_settings_blueprints()
         for blueprint, permission in (
             (email_read, "email:view"),
             (email_manage, "email:manage"),

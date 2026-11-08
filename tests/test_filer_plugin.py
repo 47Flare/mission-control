@@ -14,7 +14,7 @@ from unittest.mock import patch
 from flask import Flask
 
 import filer_plugin
-from filer_plugin.api import CoreServicesFileAuthorization
+from filer_plugin.api import CoreFileAPIv1, CoreServicesFileAuthorization
 from filer_plugin.manifest import PLUGIN_MANIFEST
 
 
@@ -366,6 +366,35 @@ class PluginContractTests(unittest.TestCase):
         with patch('builtins.open', side_effect=AssertionError('opened file during import')), \
              patch('os.open', side_effect=AssertionError('opened file during import')):
             importlib.import_module('filer_plugin')
+
+    def test_core_authorization_adapter_implements_narrow_file_api(self):
+        authorization = CoreServicesFileAuthorization(self.services, self.make_request)
+        self.assertIsInstance(authorization, CoreFileAPIv1)
+        context = authorization.authorize_file_read(HOST, 'superadmin')
+        self.assertEqual(context.actor, 'superadmin')
+        self.assertEqual(authorization.revalidate_file_read(context), context)
+        self.assertEqual(authorization.hosting_label(HOST), HOST)
+
+    def test_package_routes_have_no_legacy_dashboard_imports(self):
+        package = Path(inspect.getfile(filer_plugin)).parent
+        for filename in ('__init__.py', 'api.py', 'manifest.py', 'routes.py'):
+            tree = ast.parse((package / filename).read_text(encoding='utf-8'))
+            names = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    names.update(alias.name.split('.')[0] for alias in node.names)
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    names.add(node.module.split('.')[0])
+            self.assertFalse(names & {'auth', 'clients', 'hosting', 'support', 'file_manager'}, filename)
+
+    def test_legacy_facade_preserves_auth_csp_endpoint_names(self):
+        from file_manager import bp
+        app = Flask('legacy-filer-endpoints')
+        app.register_blueprint(bp)
+        self.assertIn('file_manager.admin_content', app.view_functions)
+        self.assertIn('file_manager.client_content', app.view_functions)
+        self.assertIn('file_manager.admin_files', app.view_functions)
+        self.assertIn('file_manager.client_files', app.view_functions)
 
 
 if __name__ == '__main__':

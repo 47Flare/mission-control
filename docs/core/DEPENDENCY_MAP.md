@@ -18,6 +18,16 @@ Estado de referência G30: `7ab100d026b4a6576bb443a9a97c5f41b5a67d53`. G33-I mon
 | Ticker | pacote `ticker_gateway` e portas tipadas | sem blueprint Flask/worker ligado | Orquestração transport-neutral; processamento e entrega automáticos falsos por omissão. |
 | Monitoring | rotas e funções embutidas em `auth.py`, mais `servers.py` | endpoints legados | Há caminhos com SSH/subprocesso/rede; manter fora do import e lifecycle do Core novo. |
 
+## Consolidação G35-I
+
+- `core.dashboard.create_modular_dashboard_app` continua a usar o catálogo estático único e lazy. O default é conjunto vazio; os testes cobrem Core sem plugins, cada plugin isolado, os quatro juntos, omissão individual, pacote opcional ausente enquanto desativado, falha isolada de loader e atualização independente de manifesto. Isto não constitui hot reload.
+- O delta G34 do Maily foi incorporado seletivamente. O plugin usa handlers/serviços próprios e fachadas de compatibilidade. `maily.legacy_host` permanece apenas para o bootstrap legado; a implementação funcional `maily.plugin` não importa essa ponte. A remoção do pacote Maily do Core modular não ativado não é bloqueada por imports de `auth.py`.
+- O delta G34 do Filer foi incorporado seletivamente. Rotas plugin e facade legacy partilham a factory do blueprint e preservam os endpoint names usados pela CSP de `auth.py`. A API estreita está documentada como adapter, não como registry. O `FileAccessContext` central conserva validação forte dos IDs e o ator Superadmin literal; as diferenças relativamente ao commit fonte estão registadas no manifesto G35.
+- `CoreServices` oferece agora um contrato opcional `SessionLifecycleService`. `LegacySessionLifecycle` roda CSRF e invalida a sessão assinada quando chamado pelo host. Login, logout/OAuth, regras de expiração, armazenamento de sessão e revogação global ainda não foram extraídos do `auth.py`; o adapter não executa esses fluxos automaticamente.
+- `IdentityService`, `AuthorizationService`, `ClientContextResolver`, `HostingContextResolver` e `DelegationService` compõem as portas reutilizáveis. Os adapters transitórios continuam a chamar `clients.py` e `support.py`, que são as autoridades atuais. Revogações são reconhecidas por revalidação das políticas/contextos atuais; não existe uma store Core paralela.
+- `AuditSink` é o contrato desacoplado. `SQLiteLabAuditSink` oferece persistência append-only somente quando explicitamente criado com uma raiz laboratorial existente, limita caminhos e recusa campos sensíveis; não é ligado pela factory, não migra a SQLite real e não substitui `LegacyAudit` operacional.
+- `auth.py` permanece o composition root legado e importa `clients`, `hosting`, `activity`, `databases`, `email_manager`, `settings`, `servers`, `php_manager`, `resources`, `domain_manager`, `file_manager`, `support` e a ponte `maily.legacy_host`, além de configurar OAuth e inicializadores. Nenhum novo import de plugin foi adicionado. Desacoplamento completo requer migração explícita de grupos de rotas, navegação, OAuth e inicialização, sem dupla montagem.
+
 ## Plugins G30 (commits revistos na G31)
 
 | Plugin | Entry point observado | Fronteira atual |

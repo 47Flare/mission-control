@@ -1,0 +1,49 @@
+{
+  "mission": "G34-F",
+  "plugin": {
+    "name": "filer",
+    "version": "1.0.0",
+    "entrypoint": "filer_plugin:create_plugin",
+    "core_api_min": "1.1.0",
+    "core_api_max": "1.1.0",
+    "dependencies": [],
+    "activation_default": "disabled",
+    "permissions": ["files:view"],
+    "routes": "registered only through Core PluginContext staged lifecycle"
+  },
+  "core_requirements": [
+    "CoreServices identity and AuthorizationService",
+    "server-side client_context and hosting_context resolvers",
+    "delegation revalidation",
+    "Core PluginManager manifest, lifecycle, staged registration, route policy and CSRF"
+  ],
+  "filer_contract": "filer_plugin.api.CoreFileAPIv1",
+  "compatibility_facade": {
+    "module": "file_manager.py",
+    "purpose": "legacy auth.py import and endpoint compatibility only",
+    "endpoint_names": [
+      "file_manager.admin_files",
+      "file_manager.client_files",
+      "file_manager.admin_content",
+      "file_manager.client_content"
+    ],
+    "cutover": "Core composition root removes legacy blueprint while registering Filer exactly once",
+    "core_modified": false
+  },
+  "security": {
+    "transport": "HTTPS + HMAC v2",
+    "replay_guard": "persistent SQLite nonce guard",
+    "filesystem": "existing confined read engine; no write route registered",
+    "default_adapter": "absent; fail closed",
+    "operational_read_enabled": false
+  },
+  "files_owned_by_filer_change": [
+    "file_manager.py",
+    "filer_plugin/api.py",
+    "filer_plugin/routes.py",
+    "tests/test_filer_plugin.py",
+    "docs/filer-g34-dependencies.md",
+    "docs/filer-g34-integration-manifest.json"
+  ],
+  "explicitly_not_modified": ["auth.py", "core/**", "other plugins", "operational configuration"]
+}

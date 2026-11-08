@@ -85,6 +85,34 @@ class CorePluginCatalogTests(unittest.TestCase):
         manager = app.extensions["47flare.plugin_manager"]
         self.assertEqual(set(manager.states.values()), {"disabled"})
 
+    def test_disabled_optional_packages_can_be_absent_without_breaking_core(self):
+        from unittest.mock import patch
+
+        with patch("core.plugins.importlib.import_module",
+                   side_effect=ModuleNotFoundError("synthetic optional package absent")):
+            app = self.make_app(())
+        manager = app.extensions["47flare.plugin_manager"]
+        self.assertEqual(set(manager.states.values()), {"disabled"})
+        self.assertEqual(app.test_client().get("/core/health").status_code, 200)
+
+    def test_one_missing_package_does_not_prevent_independent_plugins(self):
+        from dataclasses import replace
+
+        for missing_name in TRUSTED_CORE_PLUGINS:
+            with self.subTest(missing=missing_name):
+                sources = tuple(
+                    replace(source, loader=lambda: (_ for _ in ()).throw(
+                        ModuleNotFoundError("synthetic optional package absent")))
+                    if source.manifest.name == missing_name else source
+                    for source in core_plugin_sources()
+                )
+                app = self.make_app(TRUSTED_CORE_PLUGINS, sources=sources,
+                                    services=_services(maily=True))
+                manager = app.extensions["47flare.plugin_manager"]
+                self.assertEqual(manager.states[missing_name], "failed")
+                self.assertEqual(set(manager._instances), set(TRUSTED_CORE_PLUGINS) - {missing_name})
+                self.assertEqual(app.test_client().get("/core/health").status_code, 200)
+
     def test_each_real_plugin_activates_alone_and_can_be_omitted(self):
         config = {
             "filer": _services(),
@@ -103,9 +131,27 @@ class CorePluginCatalogTests(unittest.TestCase):
 
     def test_one_plugin_manifest_can_be_updated_without_replacing_peer_sources(self):
         from dataclasses import replace
+        from flask import Blueprint
+
         sources = core_plugin_sources()
+
+        class UpdatedTickerImplementation:
+            def register(self, context):
+                blueprint = Blueprint("ticker_independent_update", __name__)
+                blueprint.add_url_rule("/ticker/revision", "revision",
+                                       lambda: "synthetic-v1", methods=["GET"])
+                context.add_blueprint(blueprint, permission="ticker:view")
+
+            def initialize(self, _context):
+                return None
+
+            def shutdown(self, _context):
+                return None
+
         updated = tuple(
-            replace(source, manifest=replace(source.manifest, version="1.0.1"))
+            replace(source,
+                    manifest=replace(source.manifest, version="1.0.1"),
+                    loader=UpdatedTickerImplementation)
             if source.manifest.name == "ticker" else source for source in sources
         )
         app = self.make_app({"ticker"}, sources=updated)
@@ -113,6 +159,11 @@ class CorePluginCatalogTests(unittest.TestCase):
         self.assertEqual(manager.states["ticker"], "enabled")
         self.assertEqual(manager.sources["ticker"].manifest.version, "1.0.1")
         self.assertEqual(set(manager.sources), set(TRUSTED_CORE_PLUGINS))
+        self.assertIn("ticker_independent_update.revision", app.view_functions)
+        self.assertEqual(app.test_client().get("/ticker/revision").status_code, 200)
+        for name in TRUSTED_CORE_PLUGINS - {"ticker"}:
+            original = next(source for source in sources if source.manifest.name == name)
+            self.assertIs(manager.sources[name], original)
 
     def test_all_four_real_packages_compose_together_and_disabled_is_clean(self):
         app = self.make_app(TRUSTED_CORE_PLUGINS, services=_services(maily=True))

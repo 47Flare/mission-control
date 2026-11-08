@@ -1,0 +1,124 @@
+{
+  "plugin": "maily",
+  "core_api": "1.1.0",
+  "base_commit": "4b882ccecc165c341968775cc1039e5706776bf5",
+  "scope": "G34-M handler decoupling",
+  "files": [
+    {
+      "path": "maily/plugin.py",
+      "role": "Core lifecycle; loads the plugin-owned handler surface"
+    },
+    {
+      "path": "maily/compatibility.py",
+      "role": "Public compatibility and blueprint-factory interface"
+    },
+    {
+      "path": "maily/handlers/__init__.py",
+      "role": "Plugin-owned handler package"
+    },
+    {
+      "path": "maily/handlers/email_manager.py",
+      "role": "Email Manager routes and functional handlers moved from root facade"
+    },
+    {
+      "path": "maily/handlers/settings.py",
+      "role": "Mail Settings routes and functional handlers moved from root facade"
+    },
+    {
+      "path": "maily/services/mail_lab_engine.py",
+      "role": "Maily-owned transactional mail engine"
+    },
+    {
+      "path": "maily/adapters/stalwart_write.py",
+      "role": "Maily-owned write transport; operational guards unchanged and closed"
+    },
+    {
+      "path": "email_manager.py",
+      "role": "Optional legacy compatibility facade; inert if Maily package is absent"
+    },
+    {
+      "path": "settings.py",
+      "role": "Optional legacy compatibility facade; inert if Maily package is absent"
+    },
+    {
+      "path": "mail_lab_engine.py",
+      "role": "Optional legacy engine import facade"
+    },
+    {
+      "path": "stalwart_write.py",
+      "role": "Optional legacy transport facade with fail-closed defaults"
+    },
+    {
+      "path": "maily/services/aliases.py",
+      "role": "Plugin-owned alias use case"
+    },
+    {
+      "path": "maily/services/credentials.py",
+      "role": "Plugin-owned credential use cases"
+    },
+    {
+      "path": "maily/services/domains.py",
+      "role": "Plugin-owned domain use case"
+    },
+    {
+      "path": "maily/services/mailboxes.py",
+      "role": "Plugin-owned mailbox use cases"
+    },
+    {
+      "path": "maily/services/quotas.py",
+      "role": "Plugin-owned quota use cases"
+    },
+    {
+      "path": "maily/services/reconciliation.py",
+      "role": "Plugin-owned read-only reconciliation use case"
+    },
+    {
+      "path": "maily/adapters/stalwart.py",
+      "role": "Stalwart read adapter"
+    },
+    {
+      "path": "maily/adapters/catalogue.py",
+      "role": "Synthetic catalogue adapter"
+    },
+    {
+      "path": "maily/contracts.py",
+      "role": "Public plugin and host ports"
+    },
+    {
+      "path": "maily/core_adapter.py",
+      "role": "Request-local Core port binding"
+    },
+    {
+      "path": "maily/__init__.py",
+      "role": "Exports supported compatibility/factory functions"
+    },
+    {
+      "path": "tests/test_maily_plugin.py",
+      "role": "Decoupling, optional-plugin, facade, route, lifecycle and compatibility tests"
+    },
+    {
+      "path": "docs/maily-plugin.md",
+      "role": "Dependency map and integration guidance"
+    },
+    {
+      "path": "docs/maily-g34-integration-manifest.json",
+      "role": "Selective integration manifest for Inter"
+    }
+  ],
+  "not_in_scope": [
+    "auth.py",
+    "clients.py",
+    "Core",
+    "Ticker",
+    "Support Center",
+    "operational migrations",
+    "Stalwart credentials or operational configuration"
+  ],
+  "runtime_policy": {
+    "stalwart_write": "blocked",
+    "stalwart_contact_during_import_or_initialize": false,
+    "ticker_required": false,
+    "support_required": false,
+    "core_activation": "explicit host activation only"
+  }
+}

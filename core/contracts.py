@@ -46,12 +46,29 @@ class IdentityService(Protocol):
     def current_identity(self) -> Identity | None: ...
 
 
+class SessionLifecycleService(Protocol):
+    """Host-owned session transitions; authentication remains with the host."""
+
+    def rotate_csrf(self) -> str: ...
+    def invalidate(self) -> None: ...
+
+
 class AuthorizationService(Protocol):
     def authorize(self, request: AuthorizationRequest) -> AuthorizationDecision: ...
 
 
 class DelegationService(Protocol):
+    """Revalidate live delegation state so revocations take effect immediately."""
+
     def revalidate(self, delegation_id: str) -> bool: ...
+
+
+class ClientContextResolver(Protocol):
+    def __call__(self) -> ClientContext | None: ...
+
+
+class HostingContextResolver(Protocol):
+    def __call__(self, hosting_id: str) -> HostingContext | None: ...
 
 
 class AuditSink(Protocol):
@@ -74,6 +91,8 @@ class CoreServices:
     # Optional feature ports are supplied by the trusted host composition root.
     # They are service objects, not configuration values or plugin discovery.
     plugin_ports: Mapping[str, Any] = field(default_factory=dict)
+    # Optional transitional adapter; it never owns login or OAuth callbacks.
+    sessions: SessionLifecycleService | None = None
 
 
 @dataclass(frozen=True)

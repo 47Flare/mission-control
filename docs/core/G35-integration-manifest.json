@@ -1,0 +1,1444 @@
+{
+  "mission": "G35-I",
+  "title": "Dashboard modular consolidation",
+  "central_branch": "integration/bo-g4",
+  "central_base_commit": "df494d0de941dabb5a4e26da02dd10cce86503dc",
+  "core_api": "1.1.0",
+  "selection_method": "Git blob selection by exact source commit; no whole-branch merge",
+  "source_worktrees_read_only": true,
+  "source_worktrees_were_clean_at_preflight": true,
+  "independent_g34_a_artifact": "NOT_FOUND; no independent GO inferred",
+  "g34_reference_report": "docs/core/G34-I-REPORT.md",
+  "g25_reference_manifest": "docs/development/G25-consolidated-integration-manifest.json",
+  "plugins": [
+    {
+      "plugin": "Filer",
+      "branch": "agent/filer",
+      "g25_source_commit": "061ae8ad82fe909c2f3c0cb8cd21afbd772a9450",
+      "g25_source_base": "cd4a37cd1b41c0853ecb189dbacd97b29a0cfb0d",
+      "g25_integration_commit": "34225888a585f8ba033e485a9b310101b77c296f",
+      "g25_paths": [
+        "agent.py",
+        "docs/file-manager-phase1.md",
+        "docs/filer-g23-contracts.md",
+        "docs/filer-g23-integration-manifest.json",
+        "file_agent_runtime.py",
+        "file_audit.py",
+        "file_manager.py",
+        "file_manager_lab.py",
+        "file_service.py",
+        "file_transport.py",
+        "templates/file_manager.html",
+        "templates/file_manager_index.html",
+        "templates/file_manager_lab_preview.html",
+        "templates/file_manager_unavailable.html",
+        "templates/file_preview.html",
+        "tests/linux_integration/run_lab.py",
+        "tests/test_file_manager.py",
+        "tests/test_file_manager_lab.py",
+        "tests/test_file_service.py"
+      ],
+      "current_content": [
+        {
+          "path": "agent.py",
+          "git_blob_sha1": "7ae925ca04d973cd4148311a253f4ce8412c9376",
+          "sha256": "ca3de646b843b24c0c15c08e31345762a5b494b5acdba2d422d9296b4b86d830"
+        },
+        {
+          "path": "docs/file-manager-phase1.md",
+          "git_blob_sha1": "617d44060696b4cc0ce778a0a154422086dbb076",
+          "sha256": "0a5e5baa9779a559a4be7a20849f734518eb87b6a31b621abca2dae7abc7b04b"
+        },
+        {
+          "path": "docs/filer-g23-contracts.md",
+          "git_blob_sha1": "b759a21dbb7577751cca60a34af2a444bd912411",
+          "sha256": "060605632a84fd854c33dcfa1e65576c9143367d39058b63affa7f264c42fc84"
+        },
+        {
+          "path": "docs/filer-g23-integration-manifest.json",
+          "git_blob_sha1": "be0c58939045991a108c7ec893a9e9281e6cfe19",
+          "sha256": "09fe334ef265d12c7d55d8995cb3b4f3e002dd09eeecd247ba65ab6fa97896eb"
+        },
+        {
+          "path": "file_agent_runtime.py",
+          "git_blob_sha1": "04845ea77557868377c15a8b951320cbe5eba305",
+          "sha256": "a1e750e66aa6bdcae44462b8cac73747f078441c554250bb935c42f0f98ac2a9"
+        },
+        {
+          "path": "file_audit.py",
+          "git_blob_sha1": "15153c3fe1f5a4f80f0f22eb72f4d63be5d5e8cd",
+          "sha256": "562b5306e881162c79a8d5e2fd4fa8b98e88b8001bfc1f88be4f0f68f8d65473"
+        },
+        {
+          "path": "file_manager.py",
+          "git_blob_sha1": "3225279fafe52caa45c81bdee96787ddc9487a8d",
+          "sha256": "7ec12c53c09eae4e4005d7c1b6235c4b1711cd020db3d4d6089eddcc14f1be1e"
+        },
+        {
+          "path": "file_manager_lab.py",
+          "git_blob_sha1": "5d1a2f5076ff258fdb4d4ea1631db627c76cf02b",
+          "sha256": "06551acf8622c7948aa45278a6df40778910e2563b7b442b5b44d8563e131ea2"
+        },
+        {
+          "path": "file_service.py",
+          "git_blob_sha1": "01890c1a1b3d810b302cb205b77b094e8b0017d8",
+          "sha256": "def1f456c380aa78c9f690ee3ef28b8fe2a2d33428698ffca9030352c4a9a2a8"
+        },
+        {
+          "path": "file_transport.py",
+          "git_blob_sha1": "edc8d9edeb8fb9621815cad89ae723a00ecc2a3b",
+          "sha256": "991a125ef87939e113ddf43a9018b6fa0ae412293122a5cb50eda41b7f182690"
+        },
+        {
+          "path": "templates/file_manager.html",
+          "git_blob_sha1": "4e467772309fc2bf0a95f66af48cac2554bcc786",
+          "sha256": "143389b8c81dea0b68795c9b831b9fbff5da2ac5d00cebb457d716fdd0314a73"
+        },
+        {
+          "path": "templates/file_manager_index.html",
+          "git_blob_sha1": "0d66538a51011b8255c751983e02826d8d23b928",
+          "sha256": "dae2df99e93cb6a76d112eb8896d36c705c669958ba5672a8c293d9a6e189e51"
+        },
+        {
+          "path": "templates/file_manager_lab_preview.html",
+          "git_blob_sha1": "218e7f5087e26de3e53e5ba9048dfd6723fbb958",
+          "sha256": "3d8b402a5ceb6e47f9dc64aa49aa88f22f04fa7254739cfe3f429f463391c63d"
+        },
+        {
+          "path": "templates/file_manager_unavailable.html",
+          "git_blob_sha1": "8e4e434420db84d11de2fd0ab127e02ce43e017b",
+          "sha256": "e315ca5fbaf0c98f471ab6f4dc5cae29dff934e310a67c3693610b5f498289a9"
+        },
+        {
+          "path": "templates/file_preview.html",
+          "git_blob_sha1": "f2dd79563f1dd129d5a5623e99b6df6c844a4dd6",
+          "sha256": "982dee1717e40824d39032428287bb3459ae3ce066831cc61a31b17e2ebba2b3"
+        },
+        {
+          "path": "tests/linux_integration/run_lab.py",
+          "git_blob_sha1": "d213e3cb89d11a092d3f80bcfadf6eb1f3dc7a03",
+          "sha256": "25ea6d20740185877fb262328f718736a0f77b885e75a9f53baf08c9d9c77489"
+        },
+        {
+          "path": "tests/test_file_manager.py",
+          "git_blob_sha1": "af058445c0d777d589007c0ad59377d7d118047c",
+          "sha256": "babcc32e0e9b146b6d40f99ee45f3c186dfa22787b52e117866ff97fc2527ad2"
+        },
+        {
+          "path": "tests/test_file_manager_lab.py",
+          "git_blob_sha1": "2530b96e0ad80318706b4427c1132ef0e1a00850",
+          "sha256": "87735178c8440471f2a4b5bf97024a08cea39827f0983490eef3f0a8596c7556"
+        },
+        {
+          "path": "tests/test_file_service.py",
+          "git_blob_sha1": "c9eccf58687efea9e521857fd2ba74a0c2c2bc1b",
+          "sha256": "1c770cba263d4f32f7227c4f354f2f86569b7d0c357dabf866a12b5b57201504"
+        }
+      ],
+      "g34_source_commit": "e63f75fb1d14edeb2c65e412121887212279a961",
+      "g25_file_evidence": [
+        {
+          "module": "Filer",
+          "path": "agent.py",
+          "category": "application_or_laboratory_module",
+          "source_commit": "061ae8ad82fe909c2f3c0cb8cd21afbd772a9450",
+          "source_blob": "7ae925ca04d973cd4148311a253f4ce8412c9376",
+          "sha256": "CA3DE646B843B24C0C15C08E31345762A5B494B5ACDBA2D422D9296B4B86D830",
+          "central_blob_before": "4eebcef848865b396650144e1d4d2d1b4fb4bcc6",
+          "integrated_blob": "7ae925ca04d973cd4148311a253f4ce8412c9376",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — selective lab integration only; no registration/agent activation",
+          "g24_risk": "Medium: Linux engine/process transport not executed; operational file routes touched"
+        },
+        {
+          "module": "Filer",
+          "path": "docs/file-manager-phase1.md",
+          "category": "documentation",
+          "source_commit": "061ae8ad82fe909c2f3c0cb8cd21afbd772a9450",
+          "source_blob": "617d44060696b4cc0ce778a0a154422086dbb076",
+          "sha256": "0A5E5BAA9779A559A4BE7A20849F734518EB87B6A31B621ABCA2DAE7ABC7B04B",
+          "central_blob_before": "3f008f3cc024e65778fefa2dcc2f1275b0b056ea",
+          "integrated_blob": "617d44060696b4cc0ce778a0a154422086dbb076",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — selective lab integration only; no registration/agent activation",
+          "g24_risk": "Medium: Linux engine/process transport not executed; operational file routes touched"
+        },
+        {
+          "module": "Filer",
+          "path": "docs/filer-g23-contracts.md",
+          "category": "documentation",
+          "source_commit": "061ae8ad82fe909c2f3c0cb8cd21afbd772a9450",
+          "source_blob": "b759a21dbb7577751cca60a34af2a444bd912411",
+          "sha256": "060605632A84FD854C33DCFA1E65576C9143367D39058B63AFFA7F264C42FC84",
+          "central_blob_before": null,
+          "integrated_blob": "b759a21dbb7577751cca60a34af2a444bd912411",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — selective lab integration only; no registration/agent activation",
+          "g24_risk": "Medium: Linux engine/process transport not executed; operational file routes touched"
+        },
+        {
+          "module": "Filer",
+          "path": "docs/filer-g23-integration-manifest.json",
+          "category": "documentation",
+          "source_commit": "061ae8ad82fe909c2f3c0cb8cd21afbd772a9450",
+          "source_blob": "be0c58939045991a108c7ec893a9e9281e6cfe19",
+          "sha256": "09FE334EF265D12C7D55D8995CB3B4F3E002DD09EEECD247BA65AB6FA97896EB",
+          "central_blob_before": null,
+          "integrated_blob": "be0c58939045991a108c7ec893a9e9281e6cfe19",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — selective lab integration only; no registration/agent activation",
+          "g24_risk": "Medium: Linux engine/process transport not executed; operational file routes touched"
+        },
+        {
+          "module": "Filer",
+          "path": "file_agent_runtime.py",
+          "category": "application_or_laboratory_module",
+          "source_commit": "061ae8ad82fe909c2f3c0cb8cd21afbd772a9450",
+          "source_blob": "04845ea77557868377c15a8b951320cbe5eba305",
+          "sha256": "A1E750E66AA6BDCAE44462B8CAC73747F078441C554250BB935C42F0F98AC2A9",
+          "central_blob_before": "ebb37f9fb93eced6f1126293e45b2d78d7fd1448",
+          "integrated_blob": "04845ea77557868377c15a8b951320cbe5eba305",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — selective lab integration only; no registration/agent activation",
+          "g24_risk": "Medium: Linux engine/process transport not executed; operational file routes touched"
+        },
+        {
+          "module": "Filer",
+          "path": "file_audit.py",
+          "category": "application_or_laboratory_module",
+          "source_commit": "061ae8ad82fe909c2f3c0cb8cd21afbd772a9450",
+          "source_blob": "15153c3fe1f5a4f80f0f22eb72f4d63be5d5e8cd",
+          "sha256": "562B5306E881162C79A8D5E2FD4FA8B98E88B8001BFC1F88BE4F0F68F8D65473",
+          "central_blob_before": null,
+          "integrated_blob": "15153c3fe1f5a4f80f0f22eb72f4d63be5d5e8cd",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — selective lab integration only; no registration/agent activation",
+          "g24_risk": "Medium: Linux engine/process transport not executed; operational file routes touched"
+        },
+        {
+          "module": "Filer",
+          "path": "file_manager.py",
+          "category": "application_or_laboratory_module",
+          "source_commit": "061ae8ad82fe909c2f3c0cb8cd21afbd772a9450",
+          "source_blob": "cc8e9fc7cff7d55ca5b1a428b71c7dbd95013f9f",
+          "sha256": "35F8CD425C9DADBFADD9D4D9BE96ADC2573454337FAEFBF023A46002F68BC9FC",
+          "central_blob_before": "4b006037d0cada2e84bb8fdf84a24b71cad02009",
+          "integrated_blob": "cc8e9fc7cff7d55ca5b1a428b71c7dbd95013f9f",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — selective lab integration only; no registration/agent activation",
+          "g24_risk": "Medium: Linux engine/process transport not executed; operational file routes touched"
+        },
+        {
+          "module": "Filer",
+          "path": "file_manager_lab.py",
+          "category": "application_or_laboratory_module",
+          "source_commit": "061ae8ad82fe909c2f3c0cb8cd21afbd772a9450",
+          "source_blob": "5d1a2f5076ff258fdb4d4ea1631db627c76cf02b",
+          "sha256": "06551ACF8622C7948AA45278A6DF40778910E2563B7B442B5B44D8563E131EA2",
+          "central_blob_before": "0fe9329b8a09f1f04c188d074628d01e4d48f8f6",
+          "integrated_blob": "5d1a2f5076ff258fdb4d4ea1631db627c76cf02b",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — selective lab integration only; no registration/agent activation",
+          "g24_risk": "Medium: Linux engine/process transport not executed; operational file routes touched"
+        },
+        {
+          "module": "Filer",
+          "path": "file_service.py",
+          "category": "application_or_laboratory_module",
+          "source_commit": "061ae8ad82fe909c2f3c0cb8cd21afbd772a9450",
+          "source_blob": "01890c1a1b3d810b302cb205b77b094e8b0017d8",
+          "sha256": "DEF1F456C380AA78C9F690EE3EF28B8FE2A2D33428698FFCA9030352C4A9A2A8",
+          "central_blob_before": null,
+          "integrated_blob": "01890c1a1b3d810b302cb205b77b094e8b0017d8",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — selective lab integration only; no registration/agent activation",
+          "g24_risk": "Medium: Linux engine/process transport not executed; operational file routes touched"
+        },
+        {
+          "module": "Filer",
+          "path": "file_transport.py",
+          "category": "application_or_laboratory_module",
+          "source_commit": "061ae8ad82fe909c2f3c0cb8cd21afbd772a9450",
+          "source_blob": "edc8d9edeb8fb9621815cad89ae723a00ecc2a3b",
+          "sha256": "991A125EF87939E113DDF43A9018B6FA0AE412293122A5CB50EDA41B7F182690",
+          "central_blob_before": "7201e642cbca0bf25ebefcef48f24d8eb8f0d17e",
+          "integrated_blob": "edc8d9edeb8fb9621815cad89ae723a00ecc2a3b",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — selective lab integration only; no registration/agent activation",
+          "g24_risk": "Medium: Linux engine/process transport not executed; operational file routes touched"
+        },
+        {
+          "module": "Filer",
+          "path": "templates/file_manager.html",
+          "category": "template",
+          "source_commit": "061ae8ad82fe909c2f3c0cb8cd21afbd772a9450",
+          "source_blob": "4e467772309fc2bf0a95f66af48cac2554bcc786",
+          "sha256": "143389B8C81DEA0B68795C9B831B9FBFF5DA2AC5D00CEBB457D716FDD0314A73",
+          "central_blob_before": "503d0c13ea9cc6d06385b6186d65dd1937741e59",
+          "integrated_blob": "4e467772309fc2bf0a95f66af48cac2554bcc786",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — selective lab integration only; no registration/agent activation",
+          "g24_risk": "Medium: Linux engine/process transport not executed; operational file routes touched"
+        },
+        {
+          "module": "Filer",
+          "path": "templates/file_manager_index.html",
+          "category": "template",
+          "source_commit": "061ae8ad82fe909c2f3c0cb8cd21afbd772a9450",
+          "source_blob": "0d66538a51011b8255c751983e02826d8d23b928",
+          "sha256": "DAE2DF99E93CB6A76D112EB8896D36C705C669958BA5672A8C293D9A6E189E51",
+          "central_blob_before": "2ee3dc16f462efd81a5d0c9571387545f927b379",
+          "integrated_blob": "0d66538a51011b8255c751983e02826d8d23b928",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — selective lab integration only; no registration/agent activation",
+          "g24_risk": "Medium: Linux engine/process transport not executed; operational file routes touched"
+        },
+        {
+          "module": "Filer",
+          "path": "templates/file_manager_lab_preview.html",
+          "category": "template",
+          "source_commit": "061ae8ad82fe909c2f3c0cb8cd21afbd772a9450",
+          "source_blob": "218e7f5087e26de3e53e5ba9048dfd6723fbb958",
+          "sha256": "3D8B402A5CEB6E47F9DC64AA49AA88F22F04FA7254739CFE3F429F463391C63D",
+          "central_blob_before": null,
+          "integrated_blob": "218e7f5087e26de3e53e5ba9048dfd6723fbb958",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — selective lab integration only; no registration/agent activation",
+          "g24_risk": "Medium: Linux engine/process transport not executed; operational file routes touched"
+        },
+        {
+          "module": "Filer",
+          "path": "templates/file_manager_unavailable.html",
+          "category": "template",
+          "source_commit": "061ae8ad82fe909c2f3c0cb8cd21afbd772a9450",
+          "source_blob": "8e4e434420db84d11de2fd0ab127e02ce43e017b",
+          "sha256": "E315CA5FBAF0C98F471AB6F4DC5CAE29DFF934E310A67C3693610B5F498289A9",
+          "central_blob_before": "c13ec0e87d9f75687d313af7dbcc725994139bab",
+          "integrated_blob": "8e4e434420db84d11de2fd0ab127e02ce43e017b",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — selective lab integration only; no registration/agent activation",
+          "g24_risk": "Medium: Linux engine/process transport not executed; operational file routes touched"
+        },
+        {
+          "module": "Filer",
+          "path": "templates/file_preview.html",
+          "category": "template",
+          "source_commit": "061ae8ad82fe909c2f3c0cb8cd21afbd772a9450",
+          "source_blob": "f2dd79563f1dd129d5a5623e99b6df6c844a4dd6",
+          "sha256": "982DEE1717E40824D39032428287BB3459AE3CE066831CC61A31B17E2EBBA2B3",
+          "central_blob_before": "938e941d71f8cbdcafec73c60c220d5eca81c040",
+          "integrated_blob": "f2dd79563f1dd129d5a5623e99b6df6c844a4dd6",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — selective lab integration only; no registration/agent activation",
+          "g24_risk": "Medium: Linux engine/process transport not executed; operational file routes touched"
+        },
+        {
+          "module": "Filer",
+          "path": "tests/linux_integration/run_lab.py",
+          "category": "test",
+          "source_commit": "061ae8ad82fe909c2f3c0cb8cd21afbd772a9450",
+          "source_blob": "d213e3cb89d11a092d3f80bcfadf6eb1f3dc7a03",
+          "sha256": "25EA6D20740185877FB262328F718736A0F77B885E75A9F53BAF08C9D9C77489",
+          "central_blob_before": "06f874f8c85599e9e012f2e9abb1ac255c81e91c",
+          "integrated_blob": "d213e3cb89d11a092d3f80bcfadf6eb1f3dc7a03",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — selective lab integration only; no registration/agent activation",
+          "g24_risk": "Medium: Linux engine/process transport not executed; operational file routes touched"
+        },
+        {
+          "module": "Filer",
+          "path": "tests/test_file_manager.py",
+          "category": "test",
+          "source_commit": "061ae8ad82fe909c2f3c0cb8cd21afbd772a9450",
+          "source_blob": "af058445c0d777d589007c0ad59377d7d118047c",
+          "sha256": "BABCC32E0E9B146B6D40F99EE45F3C186DFA22787B52E117866FF97FC2527AD2",
+          "central_blob_before": "3065a6edfed26fcd4512d1c1440e44c5c95b607b",
+          "integrated_blob": "af058445c0d777d589007c0ad59377d7d118047c",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — selective lab integration only; no registration/agent activation",
+          "g24_risk": "Medium: Linux engine/process transport not executed; operational file routes touched"
+        },
+        {
+          "module": "Filer",
+          "path": "tests/test_file_manager_lab.py",
+          "category": "test",
+          "source_commit": "061ae8ad82fe909c2f3c0cb8cd21afbd772a9450",
+          "source_blob": "2530b96e0ad80318706b4427c1132ef0e1a00850",
+          "sha256": "87735178C8440471F2A4B5BF97024A08CEA39827F0983490EEF3F0A8596C7556",
+          "central_blob_before": "f093902c04a511d406b561359f6595713622777a",
+          "integrated_blob": "2530b96e0ad80318706b4427c1132ef0e1a00850",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — selective lab integration only; no registration/agent activation",
+          "g24_risk": "Medium: Linux engine/process transport not executed; operational file routes touched"
+        },
+        {
+          "module": "Filer",
+          "path": "tests/test_file_service.py",
+          "category": "test",
+          "source_commit": "061ae8ad82fe909c2f3c0cb8cd21afbd772a9450",
+          "source_blob": "c9eccf58687efea9e521857fd2ba74a0c2c2bc1b",
+          "sha256": "1C770CBA263D4F32F7227C4F354F2F86569B7D0C357DABF866A12B5B57201504",
+          "central_blob_before": null,
+          "integrated_blob": "c9eccf58687efea9e521857fd2ba74a0c2c2bc1b",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — selective lab integration only; no registration/agent activation",
+          "g24_risk": "Medium: Linux engine/process transport not executed; operational file routes touched"
+        }
+      ]
+    },
+    {
+      "plugin": "Maily",
+      "branch": "agent/maily",
+      "g25_source_commit": "8b82310841e7040c7f58e8cd5fcff81fa247ea27",
+      "g25_source_base": "80a4ad37b97c93f4cadcd57d5c3f07db5c9862e9",
+      "g25_integration_commit": "c2dd7a85608d7cde32d4cb55c6f2577b21f5264f",
+      "g25_paths": [
+        "dev/run_local.py",
+        "docs/email-module.md",
+        "email_manager.py",
+        "mail_lab_engine.py",
+        "templates/client_email.html",
+        "templates/email.html",
+        "templates/email_domain.html",
+        "templates/email_lab.html",
+        "tests/test_c71_superadmin_form.py",
+        "tests/test_email_lab_routes.py"
+      ],
+      "current_content": [
+        {
+          "path": "dev/run_local.py",
+          "git_blob_sha1": "f9cf7ab14c2598b89fbafe14b5f5e22604262204",
+          "sha256": "b646c4259fcbcae0bb7764004ec07573ca6bbf58de286ec1a244068ee2143633"
+        },
+        {
+          "path": "docs/email-module.md",
+          "git_blob_sha1": "f202666045a97ebfb217307b566bfef2a504932b",
+          "sha256": "5359c0b5c7a080b4bea0b5167c72b6303d9c1d16b32de7f7dae482c5f565c8b4"
+        },
+        {
+          "path": "email_manager.py",
+          "git_blob_sha1": "5c08188144d7fa02c4201eacdbfb2143d4285521",
+          "sha256": "d7bb52bd48832318f0ee3eb00850a40a5baf75a93515831bfec3f69fed67ada6"
+        },
+        {
+          "path": "mail_lab_engine.py",
+          "git_blob_sha1": "9dfa716af2af3cfe97944c7a2631e067edf2e9c5",
+          "sha256": "e4aeb83105224cfed2d71c1cf7c6714cd5745d65c9f328a6e615fc6e916e38d3"
+        },
+        {
+          "path": "templates/client_email.html",
+          "git_blob_sha1": "10e52217f533891703b15e412a5a098caf00dd89",
+          "sha256": "852961ec5a38bc969ed49a04d6ce70708b978895e965788f30d1db604f0e5e44"
+        },
+        {
+          "path": "templates/email.html",
+          "git_blob_sha1": "e2f27ef587c7c7b7c78e205eb875b37c068a7ae9",
+          "sha256": "a6478e4c59a13d743b564defa5b41c29a1fb0b1bf009d16af6e498f1ea864a0c"
+        },
+        {
+          "path": "templates/email_domain.html",
+          "git_blob_sha1": "a08c7a50c0752d81006fa3e1930ee154957b3e5e",
+          "sha256": "7f2b62a35d867b0e8bb72399f967faa839811448c7f5c0069ddad65bc08513e6"
+        },
+        {
+          "path": "templates/email_lab.html",
+          "git_blob_sha1": "268343ad91fa2bcc2281068d74b028308dd78240",
+          "sha256": "309bca33c579c77df745b766540356df7004ae69920841a57d18439cf7ed72a6"
+        },
+        {
+          "path": "tests/test_c71_superadmin_form.py",
+          "git_blob_sha1": "2823aa30bbe8b1000546254676d9d0a947f2e283",
+          "sha256": "7155c10c2be73a394a46b0a1e0bb8413226b60de000a43611b2f673d3488d316"
+        },
+        {
+          "path": "tests/test_email_lab_routes.py",
+          "git_blob_sha1": "5f9f52b739945ab01a7454ad2b29f304422eb999",
+          "sha256": "386ab51c34810acb606a5aae2bb6727b2e9108f41d3e4354e77a7a370da96589"
+        }
+      ],
+      "g34_source_commit": "fedf3415f23fb85ff8be4576063eada75b8c6967",
+      "g25_file_evidence": [
+        {
+          "module": "Maily",
+          "path": "dev/run_local.py",
+          "category": "synthetic_runner",
+          "source_commit": "8b82310841e7040c7f58e8cd5fcff81fa247ea27",
+          "source_blob": "e13af62bb36bcbaf7b83b4adcec2e8b773c6ea68",
+          "sha256": "C29F25B508B33CB7C6FFA3432BEAAA191BE7FC7C77D3766371563BF1AA4D083B",
+          "central_blob_before": "dfcd82acef98b08d67b369ecd66325c2f673ff54",
+          "integrated_blob": "e13af62bb36bcbaf7b83b4adcec2e8b773c6ea68",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — selective lab-only hunks; preserve central routes and all five locks",
+          "g24_risk": "Medium: changed routes share files with operational catalog/forms; no Stalwart test/contact"
+        },
+        {
+          "module": "Maily",
+          "path": "docs/email-module.md",
+          "category": "documentation",
+          "source_commit": "8b82310841e7040c7f58e8cd5fcff81fa247ea27",
+          "source_blob": "f202666045a97ebfb217307b566bfef2a504932b",
+          "sha256": "5359C0B5C7A080B4BEA0B5167C72B6303D9C1D16B32DE7F7DAE482C5F565C8B4",
+          "central_blob_before": null,
+          "integrated_blob": "f202666045a97ebfb217307b566bfef2a504932b",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — selective lab-only hunks; preserve central routes and all five locks",
+          "g24_risk": "Medium: changed routes share files with operational catalog/forms; no Stalwart test/contact"
+        },
+        {
+          "module": "Maily",
+          "path": "email_manager.py",
+          "category": "application_or_laboratory_module",
+          "source_commit": "8b82310841e7040c7f58e8cd5fcff81fa247ea27",
+          "source_blob": "819243317e25aced4a0993ed1392f8442dea117c",
+          "sha256": "B4E505F90E8BAB83D76C11D1E35B48DC1D7ACC3B551FDAB1E88F7BEA128C7249",
+          "central_blob_before": "643f72d6f6835d45c7db3dd9684a8079d78d11da",
+          "integrated_blob": "819243317e25aced4a0993ed1392f8442dea117c",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — selective lab-only hunks; preserve central routes and all five locks",
+          "g24_risk": "Medium: changed routes share files with operational catalog/forms; no Stalwart test/contact"
+        },
+        {
+          "module": "Maily",
+          "path": "mail_lab_engine.py",
+          "category": "application_or_laboratory_module",
+          "source_commit": "8b82310841e7040c7f58e8cd5fcff81fa247ea27",
+          "source_blob": "dccb35ec39303150ca4d0f324c0dc4e6083d7f20",
+          "sha256": "2752B5ACE7D7EFA409403678C45BD896114A9D70E3FB777C0127B1CD41B3D2ED",
+          "central_blob_before": "8641dbee2f6108f7abcff2c46dd7415cba5d09a5",
+          "integrated_blob": "dccb35ec39303150ca4d0f324c0dc4e6083d7f20",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — selective lab-only hunks; preserve central routes and all five locks",
+          "g24_risk": "Medium: changed routes share files with operational catalog/forms; no Stalwart test/contact"
+        },
+        {
+          "module": "Maily",
+          "path": "templates/client_email.html",
+          "category": "template",
+          "source_commit": "8b82310841e7040c7f58e8cd5fcff81fa247ea27",
+          "source_blob": "10e52217f533891703b15e412a5a098caf00dd89",
+          "sha256": "852961EC5A38BC969ED49A04D6CE70708B978895E965788F30D1DB604F0E5E44",
+          "central_blob_before": "b5b6973c2b44088042f575a40bcb2241dd896c25",
+          "integrated_blob": "10e52217f533891703b15e412a5a098caf00dd89",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — selective lab-only hunks; preserve central routes and all five locks",
+          "g24_risk": "Medium: changed routes share files with operational catalog/forms; no Stalwart test/contact"
+        },
+        {
+          "module": "Maily",
+          "path": "templates/email.html",
+          "category": "template",
+          "source_commit": "8b82310841e7040c7f58e8cd5fcff81fa247ea27",
+          "source_blob": "e2f27ef587c7c7b7c78e205eb875b37c068a7ae9",
+          "sha256": "A6478E4C59A13D743B564DEFA5B41C29A1FB0B1BF009D16AF6E498F1EA864A0C",
+          "central_blob_before": "91c2b9638f15ebe4c3c7a59cb48d893b4bbc1247",
+          "integrated_blob": "e2f27ef587c7c7b7c78e205eb875b37c068a7ae9",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — selective lab-only hunks; preserve central routes and all five locks",
+          "g24_risk": "Medium: changed routes share files with operational catalog/forms; no Stalwart test/contact"
+        },
+        {
+          "module": "Maily",
+          "path": "templates/email_domain.html",
+          "category": "template",
+          "source_commit": "8b82310841e7040c7f58e8cd5fcff81fa247ea27",
+          "source_blob": "a08c7a50c0752d81006fa3e1930ee154957b3e5e",
+          "sha256": "7F2B62A35D867B0E8BB72399F967FAA839811448C7F5C0069DDAD65BC08513E6",
+          "central_blob_before": "2253af6da48ec401bbdaf3a11572fc4fbb54ab9e",
+          "integrated_blob": "a08c7a50c0752d81006fa3e1930ee154957b3e5e",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — selective lab-only hunks; preserve central routes and all five locks",
+          "g24_risk": "Medium: changed routes share files with operational catalog/forms; no Stalwart test/contact"
+        },
+        {
+          "module": "Maily",
+          "path": "templates/email_lab.html",
+          "category": "template",
+          "source_commit": "8b82310841e7040c7f58e8cd5fcff81fa247ea27",
+          "source_blob": "268343ad91fa2bcc2281068d74b028308dd78240",
+          "sha256": "309BCA33C579C77DF745B766540356DF7004AE69920841A57D18439CF7ED72A6",
+          "central_blob_before": null,
+          "integrated_blob": "268343ad91fa2bcc2281068d74b028308dd78240",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — selective lab-only hunks; preserve central routes and all five locks",
+          "g24_risk": "Medium: changed routes share files with operational catalog/forms; no Stalwart test/contact"
+        },
+        {
+          "module": "Maily",
+          "path": "tests/test_c71_superadmin_form.py",
+          "category": "test",
+          "source_commit": "8b82310841e7040c7f58e8cd5fcff81fa247ea27",
+          "source_blob": "2823aa30bbe8b1000546254676d9d0a947f2e283",
+          "sha256": "7155C10C2BE73A394A46B0A1E0BB8413226B60DE000A43611B2F673D3488D316",
+          "central_blob_before": "48e14b3725bb70430f532577e8d97d0edca21264",
+          "integrated_blob": "2823aa30bbe8b1000546254676d9d0a947f2e283",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — selective lab-only hunks; preserve central routes and all five locks",
+          "g24_risk": "Medium: changed routes share files with operational catalog/forms; no Stalwart test/contact"
+        },
+        {
+          "module": "Maily",
+          "path": "tests/test_email_lab_routes.py",
+          "category": "test",
+          "source_commit": "8b82310841e7040c7f58e8cd5fcff81fa247ea27",
+          "source_blob": "5f9f52b739945ab01a7454ad2b29f304422eb999",
+          "sha256": "386AB51C34810ACB606A5AAE2BB6727B2E9108F41D3E4354E77A7A370DA96589",
+          "central_blob_before": null,
+          "integrated_blob": "5f9f52b739945ab01a7454ad2b29f304422eb999",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — selective lab-only hunks; preserve central routes and all five locks",
+          "g24_risk": "Medium: changed routes share files with operational catalog/forms; no Stalwart test/contact"
+        }
+      ]
+    },
+    {
+      "plugin": "SQL-Eler",
+      "branch": "agent/sql-eler",
+      "g25_source_commit": "c4ea91d30f7f5da3df3c6bcf96360a96d98eeca9",
+      "g25_source_base": "50d2c6cf44520cf9efeb5663e9d3eb2f2f3bea53",
+      "g25_integration_commit": "1ee5916091fc7a6483b933edc5038e57dfacf79d",
+      "g25_paths": [
+        "database_core_authorization.py",
+        "database_provider.py",
+        "database_read_audit.py",
+        "database_read_service.py",
+        "docs/sql-eler-g23s-manifest.md",
+        "docs/sql-eler-g23s.md",
+        "mariadb_read_provider.py",
+        "tests/test_database_core_authorization.py",
+        "tests/test_database_core_live_contract.py",
+        "tests/test_database_provider.py",
+        "tests/test_database_read_audit.py",
+        "tests/test_database_read_gateway.py",
+        "tests/test_mariadb_read_provider.py"
+      ],
+      "current_content": [
+        {
+          "path": "database_core_authorization.py",
+          "git_blob_sha1": "92a2779b862bd46304e111296d74fd639e4af72e",
+          "sha256": "9d702ad7b1bb109b42a100c050a5a81667fffdc0cec683db7ea81355725ac5de"
+        },
+        {
+          "path": "database_provider.py",
+          "git_blob_sha1": "9ac22b4dac7f3a6ab76b0ec3d7bcbbacc7483a42",
+          "sha256": "15001b74a33d4a21e2047c3c71deff4da6530ee5b1459bf13efbd1640b607599"
+        },
+        {
+          "path": "database_read_audit.py",
+          "git_blob_sha1": "e706cfa7fd95051f2c5717141a32cb21a79575a9",
+          "sha256": "8ebe40573a63a1b8d4de9b0f0dcc77092852133542accc742812542d08a792cd"
+        },
+        {
+          "path": "database_read_service.py",
+          "git_blob_sha1": "8ece4dd61aa46e3b74ec7c0a6bdb036028a3672e",
+          "sha256": "c99f7634d7f25ec8512c78adf73846c47769a68060a767480b2655f0a349de4f"
+        },
+        {
+          "path": "docs/sql-eler-g23s-manifest.md",
+          "git_blob_sha1": "c60d3233d2076ac17b1d0e55122f2ca332a2bf56",
+          "sha256": "39a5091ee9819d402705d27a62ac7eacdef26aa4078119ed66b04622fbb74faa"
+        },
+        {
+          "path": "docs/sql-eler-g23s.md",
+          "git_blob_sha1": "4e2f7bf458541c5ebd8d18940d47c3d88727006d",
+          "sha256": "35b3a994346d7f0a9b4a7521d9e2732c41611fe7ef0cc13e4e1287909b6992ee"
+        },
+        {
+          "path": "mariadb_read_provider.py",
+          "git_blob_sha1": "ca2e2a723d14cc112ef05d2fe083915e091b5fe6",
+          "sha256": "411de4113ce6473eb467b7742a4d28c87e4d32e2045d90ee72ba872fd43abd08"
+        },
+        {
+          "path": "tests/test_database_core_authorization.py",
+          "git_blob_sha1": "ef8c0d6e60ce15aa0cf848ea0dd86d43e437a9b9",
+          "sha256": "87d27da558bf141466dc7c6405f58799e8f7aae314f138cc14e8e5fe1069c564"
+        },
+        {
+          "path": "tests/test_database_core_live_contract.py",
+          "git_blob_sha1": "6caa2142c9d8b3be633e4f0ef36616f2387caa76",
+          "sha256": "44ae73057fcea307191f67ac2eff85f9acad39ec992e99da45fee99e274015c1"
+        },
+        {
+          "path": "tests/test_database_provider.py",
+          "git_blob_sha1": "8e2ad60b34eba80c452469c9bd92fbc1b3d95935",
+          "sha256": "18383edff520808f3ebf63fe93c5e6c15c15d3b83789f6b8f6151705e54a54af"
+        },
+        {
+          "path": "tests/test_database_read_audit.py",
+          "git_blob_sha1": "03503e704b4fff893bcaecb0486263f489e18a01",
+          "sha256": "35f79359d8bf1cc61d06d1d0511b6a59cea40119ab5447e59f7283287a81110a"
+        },
+        {
+          "path": "tests/test_database_read_gateway.py",
+          "git_blob_sha1": "edac8a34b084bb0addb5925d790d8917009f1c15",
+          "sha256": "60b82925365b27ee16542476f87edc0e9e5ae7932d190cd20882e391bfe4cee8"
+        },
+        {
+          "path": "tests/test_mariadb_read_provider.py",
+          "git_blob_sha1": "371d194647f3ec5d23bc6fd2f4751c10df3f70e3",
+          "sha256": "24af508a2f8646df5f3a0e9b6c15d8b9e7ca77cdedbb21a87e6735052220987c"
+        }
+      ],
+      "g34_source_commit": null,
+      "g25_file_evidence": [
+        {
+          "module": "SQL-Eler",
+          "path": "database_core_authorization.py",
+          "category": "application_or_laboratory_module",
+          "source_commit": "c4ea91d30f7f5da3df3c6bcf96360a96d98eeca9",
+          "source_blob": "92a2779b862bd46304e111296d74fd639e4af72e",
+          "sha256": "9D702AD7B1BB109B42A100C050A5A81667FFFDC0CEC683DB7EA81355725AC5DE",
+          "central_blob_before": null,
+          "integrated_blob": "92a2779b862bd46304e111296d74fd639e4af72e",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — code/lab only; never instantiate MariaDB provider or register routes",
+          "g24_risk": "Medium: real DB provider exists but default disabled; no live DB/grants/ACL/TLS handshake validated"
+        },
+        {
+          "module": "SQL-Eler",
+          "path": "database_provider.py",
+          "category": "application_or_laboratory_module",
+          "source_commit": "c4ea91d30f7f5da3df3c6bcf96360a96d98eeca9",
+          "source_blob": "9ac22b4dac7f3a6ab76b0ec3d7bcbbacc7483a42",
+          "sha256": "15001B74A33D4A21E2047C3C71DEFF4DA6530EE5B1459BF13EFBD1640B607599",
+          "central_blob_before": null,
+          "integrated_blob": "9ac22b4dac7f3a6ab76b0ec3d7bcbbacc7483a42",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — code/lab only; never instantiate MariaDB provider or register routes",
+          "g24_risk": "Medium: real DB provider exists but default disabled; no live DB/grants/ACL/TLS handshake validated"
+        },
+        {
+          "module": "SQL-Eler",
+          "path": "database_read_audit.py",
+          "category": "application_or_laboratory_module",
+          "source_commit": "c4ea91d30f7f5da3df3c6bcf96360a96d98eeca9",
+          "source_blob": "e706cfa7fd95051f2c5717141a32cb21a79575a9",
+          "sha256": "8EBE40573A63A1B8D4DE9B0F0DCC77092852133542ACCC742812542D08A792CD",
+          "central_blob_before": null,
+          "integrated_blob": "e706cfa7fd95051f2c5717141a32cb21a79575a9",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — code/lab only; never instantiate MariaDB provider or register routes",
+          "g24_risk": "Medium: real DB provider exists but default disabled; no live DB/grants/ACL/TLS handshake validated"
+        },
+        {
+          "module": "SQL-Eler",
+          "path": "database_read_service.py",
+          "category": "application_or_laboratory_module",
+          "source_commit": "c4ea91d30f7f5da3df3c6bcf96360a96d98eeca9",
+          "source_blob": "8ece4dd61aa46e3b74ec7c0a6bdb036028a3672e",
+          "sha256": "C99F7634D7F25EC8512C78ADF73846C47769A68060A767480B2655F0A349DE4F",
+          "central_blob_before": "f113f75092ebe45753fa204a55e6d94929466806",
+          "integrated_blob": "8ece4dd61aa46e3b74ec7c0a6bdb036028a3672e",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — code/lab only; never instantiate MariaDB provider or register routes",
+          "g24_risk": "Medium: real DB provider exists but default disabled; no live DB/grants/ACL/TLS handshake validated"
+        },
+        {
+          "module": "SQL-Eler",
+          "path": "docs/sql-eler-g23s-manifest.md",
+          "category": "documentation",
+          "source_commit": "c4ea91d30f7f5da3df3c6bcf96360a96d98eeca9",
+          "source_blob": "c60d3233d2076ac17b1d0e55122f2ca332a2bf56",
+          "sha256": "39A5091EE9819D402705D27A62AC7EACDEF26AA4078119ED66B04622FBB74FAA",
+          "central_blob_before": null,
+          "integrated_blob": "c60d3233d2076ac17b1d0e55122f2ca332a2bf56",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — code/lab only; never instantiate MariaDB provider or register routes",
+          "g24_risk": "Medium: real DB provider exists but default disabled; no live DB/grants/ACL/TLS handshake validated"
+        },
+        {
+          "module": "SQL-Eler",
+          "path": "docs/sql-eler-g23s.md",
+          "category": "documentation",
+          "source_commit": "c4ea91d30f7f5da3df3c6bcf96360a96d98eeca9",
+          "source_blob": "4e2f7bf458541c5ebd8d18940d47c3d88727006d",
+          "sha256": "35B3A994346D7F0A9B4A7521D9E2732C41611FE7EF0CC13E4E1287909B6992EE",
+          "central_blob_before": null,
+          "integrated_blob": "4e2f7bf458541c5ebd8d18940d47c3d88727006d",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — code/lab only; never instantiate MariaDB provider or register routes",
+          "g24_risk": "Medium: real DB provider exists but default disabled; no live DB/grants/ACL/TLS handshake validated"
+        },
+        {
+          "module": "SQL-Eler",
+          "path": "mariadb_read_provider.py",
+          "category": "application_or_laboratory_module",
+          "source_commit": "c4ea91d30f7f5da3df3c6bcf96360a96d98eeca9",
+          "source_blob": "ca2e2a723d14cc112ef05d2fe083915e091b5fe6",
+          "sha256": "411DE4113CE6473EB467B7742A4D28C87E4D32E2045D90EE72BA872FD43ABD08",
+          "central_blob_before": null,
+          "integrated_blob": "ca2e2a723d14cc112ef05d2fe083915e091b5fe6",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — code/lab only; never instantiate MariaDB provider or register routes",
+          "g24_risk": "Medium: real DB provider exists but default disabled; no live DB/grants/ACL/TLS handshake validated"
+        },
+        {
+          "module": "SQL-Eler",
+          "path": "tests/test_database_core_authorization.py",
+          "category": "test",
+          "source_commit": "c4ea91d30f7f5da3df3c6bcf96360a96d98eeca9",
+          "source_blob": "ef8c0d6e60ce15aa0cf848ea0dd86d43e437a9b9",
+          "sha256": "87D27DA558BF141466DC7C6405F58799E8F7AAE314F138CC14E8E5FE1069C564",
+          "central_blob_before": null,
+          "integrated_blob": "ef8c0d6e60ce15aa0cf848ea0dd86d43e437a9b9",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — code/lab only; never instantiate MariaDB provider or register routes",
+          "g24_risk": "Medium: real DB provider exists but default disabled; no live DB/grants/ACL/TLS handshake validated"
+        },
+        {
+          "module": "SQL-Eler",
+          "path": "tests/test_database_core_live_contract.py",
+          "category": "test",
+          "source_commit": "c4ea91d30f7f5da3df3c6bcf96360a96d98eeca9",
+          "source_blob": "6caa2142c9d8b3be633e4f0ef36616f2387caa76",
+          "sha256": "44AE73057FCEA307191F67AC2EFF85F9ACAD39EC992E99DA45FEE99E274015C1",
+          "central_blob_before": null,
+          "integrated_blob": "6caa2142c9d8b3be633e4f0ef36616f2387caa76",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — code/lab only; never instantiate MariaDB provider or register routes",
+          "g24_risk": "Medium: real DB provider exists but default disabled; no live DB/grants/ACL/TLS handshake validated"
+        },
+        {
+          "module": "SQL-Eler",
+          "path": "tests/test_database_provider.py",
+          "category": "test",
+          "source_commit": "c4ea91d30f7f5da3df3c6bcf96360a96d98eeca9",
+          "source_blob": "8e2ad60b34eba80c452469c9bd92fbc1b3d95935",
+          "sha256": "18383EDFF520808F3EBF63FE93C5E6C15C15D3B83789F6B8F6151705E54A54AF",
+          "central_blob_before": null,
+          "integrated_blob": "8e2ad60b34eba80c452469c9bd92fbc1b3d95935",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — code/lab only; never instantiate MariaDB provider or register routes",
+          "g24_risk": "Medium: real DB provider exists but default disabled; no live DB/grants/ACL/TLS handshake validated"
+        },
+        {
+          "module": "SQL-Eler",
+          "path": "tests/test_database_read_audit.py",
+          "category": "test",
+          "source_commit": "c4ea91d30f7f5da3df3c6bcf96360a96d98eeca9",
+          "source_blob": "03503e704b4fff893bcaecb0486263f489e18a01",
+          "sha256": "35F79359D8BF1CC61D06D1D0511B6A59CEA40119AB5447E59F7283287A81110A",
+          "central_blob_before": null,
+          "integrated_blob": "03503e704b4fff893bcaecb0486263f489e18a01",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — code/lab only; never instantiate MariaDB provider or register routes",
+          "g24_risk": "Medium: real DB provider exists but default disabled; no live DB/grants/ACL/TLS handshake validated"
+        },
+        {
+          "module": "SQL-Eler",
+          "path": "tests/test_database_read_gateway.py",
+          "category": "test",
+          "source_commit": "c4ea91d30f7f5da3df3c6bcf96360a96d98eeca9",
+          "source_blob": "edac8a34b084bb0addb5925d790d8917009f1c15",
+          "sha256": "60B82925365B27EE16542476F87EDC0E9E5AE7932D190CD20882E391BFE4CEE8",
+          "central_blob_before": null,
+          "integrated_blob": "edac8a34b084bb0addb5925d790d8917009f1c15",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — code/lab only; never instantiate MariaDB provider or register routes",
+          "g24_risk": "Medium: real DB provider exists but default disabled; no live DB/grants/ACL/TLS handshake validated"
+        },
+        {
+          "module": "SQL-Eler",
+          "path": "tests/test_mariadb_read_provider.py",
+          "category": "test",
+          "source_commit": "c4ea91d30f7f5da3df3c6bcf96360a96d98eeca9",
+          "source_blob": "371d194647f3ec5d23bc6fd2f4751c10df3f70e3",
+          "sha256": "24AF508A2F8646DF5F3A0E9B6C15D8B9E7CA77CDEDBB21A87E6735052220987C",
+          "central_blob_before": null,
+          "integrated_blob": "371d194647f3ec5d23bc6fd2f4751c10df3f70e3",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — code/lab only; never instantiate MariaDB provider or register routes",
+          "g24_risk": "Medium: real DB provider exists but default disabled; no live DB/grants/ACL/TLS handshake validated"
+        }
+      ]
+    },
+    {
+      "plugin": "Ticker",
+      "branch": "agent/ticker",
+      "g25_source_commit": "377c5b146a9c87a93754119a154d39dd129b8a2f",
+      "g25_source_base": "a8a55ca6eccc05c53abdde8262743dfe7345f970",
+      "g25_integration_commit": "680cb25209e493f9d62edb4d37a73bf554964025",
+      "g25_paths": [
+        "docs/ticker-email-gateway-architecture.md",
+        "docs/ticker-email-gateway-integration-manifest.json",
+        "tests/test_ticker_gateway_service.py",
+        "ticker_gateway/__init__.py",
+        "ticker_gateway/models.py",
+        "ticker_gateway/parsing.py",
+        "ticker_gateway/ports.py",
+        "ticker_gateway/service.py"
+      ],
+      "current_content": [
+        {
+          "path": "docs/ticker-email-gateway-architecture.md",
+          "git_blob_sha1": "3d695676d74b21eecdd5bbcc8fd87b5454a2dcaf",
+          "sha256": "df22c0a9e2d2e49a68887d4aa8bb83b5aa4ab4f80f9a0611df5492d021c1fad7"
+        },
+        {
+          "path": "docs/ticker-email-gateway-integration-manifest.json",
+          "git_blob_sha1": "ac289508cf9fc76b885978b1fa59f496844f6bf7",
+          "sha256": "9dbac4ee49f80d8ae8fa86a58b282192c4fce54cadf3d5e7a5003b851d208d43"
+        },
+        {
+          "path": "tests/test_ticker_gateway_service.py",
+          "git_blob_sha1": "1e8519a6416c3eb06c4e65e8a5fb857c98a4ccd0",
+          "sha256": "8a6d43559490a4022babb96994a423b7d4022f5f16f9282dcb8665a2747a96f3"
+        },
+        {
+          "path": "ticker_gateway/__init__.py",
+          "git_blob_sha1": "c72abfc5b4e5f528238882881ce8dee44aeadc3a",
+          "sha256": "acbbad3e3d98d258691237d18100c317cbd54a0366a51a887832ce86d3abbd37"
+        },
+        {
+          "path": "ticker_gateway/models.py",
+          "git_blob_sha1": "6237a5a24ebc850d5457a7cc9ff3ffcc409d4f7b",
+          "sha256": "c08757878b087304b755b439fb1daabc15ecb3df32022bcd4fc6c2517b4e7ce9"
+        },
+        {
+          "path": "ticker_gateway/parsing.py",
+          "git_blob_sha1": "63436c328c166b9f13bbc402f28c49e9e4721442",
+          "sha256": "ceeb2127161a6069ddffea37eff3bce7c271c002664cf04e9e6c07821e93013a"
+        },
+        {
+          "path": "ticker_gateway/ports.py",
+          "git_blob_sha1": "d64c4793d9bb41a3e9086016288a26c666d15aff",
+          "sha256": "51a5e6bba5ddcc1846289fa2c1850832d00711f790a172063d737a00d9051d60"
+        },
+        {
+          "path": "ticker_gateway/service.py",
+          "git_blob_sha1": "0e509c98771dad9f74bf34408351743133697b62",
+          "sha256": "4748d83f2d04d809e16a399f7f987e50caf26b71224f24a48e917b45ff7183ee"
+        }
+      ],
+      "g34_source_commit": null,
+      "g25_file_evidence": [
+        {
+          "module": "Ticker",
+          "path": "docs/ticker-email-gateway-architecture.md",
+          "category": "documentation",
+          "source_commit": "377c5b146a9c87a93754119a154d39dd129b8a2f",
+          "source_blob": "3d695676d74b21eecdd5bbcc8fd87b5454a2dcaf",
+          "sha256": "DF22C0A9E2D2E49A68887D4AA8BB83B5AA4AB4F80F9A0611DF5492D021C1FAD7",
+          "central_blob_before": null,
+          "integrated_blob": "3d695676d74b21eecdd5bbcc8fd87b5454a2dcaf",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — isolated contracts and synthetic tests only; no worker/transport",
+          "g24_risk": "Medium: adapters, migration runtime, workers and SMTP are not validated/wired"
+        },
+        {
+          "module": "Ticker",
+          "path": "docs/ticker-email-gateway-integration-manifest.json",
+          "category": "documentation",
+          "source_commit": "377c5b146a9c87a93754119a154d39dd129b8a2f",
+          "source_blob": "ac289508cf9fc76b885978b1fa59f496844f6bf7",
+          "sha256": "9DBAC4EE49F80D8AE8FA86A58B282192C4FCE54CADF3D5E7A5003B851D208D43",
+          "central_blob_before": null,
+          "integrated_blob": "ac289508cf9fc76b885978b1fa59f496844f6bf7",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — isolated contracts and synthetic tests only; no worker/transport",
+          "g24_risk": "Medium: adapters, migration runtime, workers and SMTP are not validated/wired"
+        },
+        {
+          "module": "Ticker",
+          "path": "tests/test_ticker_gateway_service.py",
+          "category": "test",
+          "source_commit": "377c5b146a9c87a93754119a154d39dd129b8a2f",
+          "source_blob": "3de2aaf541a164a1c3eaf9af78e60e4ce48e09c4",
+          "sha256": "8902950412414A80A2560B099CCF1E8F8137359E5F109943809853BBC02FC6D8",
+          "central_blob_before": null,
+          "integrated_blob": "3de2aaf541a164a1c3eaf9af78e60e4ce48e09c4",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — isolated contracts and synthetic tests only; no worker/transport",
+          "g24_risk": "Medium: adapters, migration runtime, workers and SMTP are not validated/wired"
+        },
+        {
+          "module": "Ticker",
+          "path": "ticker_gateway/__init__.py",
+          "category": "application_or_laboratory_module",
+          "source_commit": "377c5b146a9c87a93754119a154d39dd129b8a2f",
+          "source_blob": "ce682d6ad2b0f6369feef0a0a1b3b464b8cbecea",
+          "sha256": "B9F296A3BC24B0C20ECEBB83A91BE13CD57D1F01A64E240A1A3B21E2AD378D81",
+          "central_blob_before": null,
+          "integrated_blob": "ce682d6ad2b0f6369feef0a0a1b3b464b8cbecea",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — isolated contracts and synthetic tests only; no worker/transport",
+          "g24_risk": "Medium: adapters, migration runtime, workers and SMTP are not validated/wired"
+        },
+        {
+          "module": "Ticker",
+          "path": "ticker_gateway/models.py",
+          "category": "application_or_laboratory_module",
+          "source_commit": "377c5b146a9c87a93754119a154d39dd129b8a2f",
+          "source_blob": "5b6dbd764169773218e2270d9fec18dc36c16f82",
+          "sha256": "353146D343BF53E76C96B53B98761AAF4C9AB027833794EFA4B70EFFEDD62C65",
+          "central_blob_before": null,
+          "integrated_blob": "5b6dbd764169773218e2270d9fec18dc36c16f82",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — isolated contracts and synthetic tests only; no worker/transport",
+          "g24_risk": "Medium: adapters, migration runtime, workers and SMTP are not validated/wired"
+        },
+        {
+          "module": "Ticker",
+          "path": "ticker_gateway/parsing.py",
+          "category": "application_or_laboratory_module",
+          "source_commit": "377c5b146a9c87a93754119a154d39dd129b8a2f",
+          "source_blob": "63436c328c166b9f13bbc402f28c49e9e4721442",
+          "sha256": "CEEB2127161A6069DDFFEA37EFF3BCE7C271C002664CF04E9E6C07821E93013A",
+          "central_blob_before": null,
+          "integrated_blob": "63436c328c166b9f13bbc402f28c49e9e4721442",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — isolated contracts and synthetic tests only; no worker/transport",
+          "g24_risk": "Medium: adapters, migration runtime, workers and SMTP are not validated/wired"
+        },
+        {
+          "module": "Ticker",
+          "path": "ticker_gateway/ports.py",
+          "category": "application_or_laboratory_module",
+          "source_commit": "377c5b146a9c87a93754119a154d39dd129b8a2f",
+          "source_blob": "88fdd4fc283ba102ce48463f88e916f1a975f49e",
+          "sha256": "0A91E1FCD78B604A5893BC55064ACE4681D1FB16A5D87990789C748582EC3565",
+          "central_blob_before": null,
+          "integrated_blob": "88fdd4fc283ba102ce48463f88e916f1a975f49e",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — isolated contracts and synthetic tests only; no worker/transport",
+          "g24_risk": "Medium: adapters, migration runtime, workers and SMTP are not validated/wired"
+        },
+        {
+          "module": "Ticker",
+          "path": "ticker_gateway/service.py",
+          "category": "application_or_laboratory_module",
+          "source_commit": "377c5b146a9c87a93754119a154d39dd129b8a2f",
+          "source_blob": "bde10036e07732607afa2e9b14543257e2064843",
+          "sha256": "A331CBBEFFBDD01B63E0215F21BE7E243B24D2FDFAF3EFB73A3479CA1448B4A2",
+          "central_blob_before": null,
+          "integrated_blob": "bde10036e07732607afa2e9b14543257e2064843",
+          "classification": "COPIA_EXATA",
+          "manual_adaptation": false,
+          "g24_decision": "GO CONDICIONADO — isolated contracts and synthetic tests only; no worker/transport",
+          "g24_risk": "Medium: adapters, migration runtime, workers and SMTP are not validated/wired"
+        }
+      ]
+    }
+  ],
+  "maily_g34_delta": {
+    "commit": "fedf3415f23fb85ff8be4576063eada75b8c6967",
+    "parent": "4b882ccecc165c341968775cc1039e5706776bf5",
+    "changed_path_count": 21,
+    "files": [
+      {
+        "path": "docs/maily-g34-integration-manifest.json",
+        "source_git_blob_sha1": "fb4db8fb23916131f8c793c5ed5bdb4abbb22c16",
+        "source_sha256": "2fe66f89db89cb441062353c976048fea65e33f10ca593c9fc8d8c7a9c4343ed",
+        "source_bytes": 3506,
+        "integrated_git_blob_sha1": "fb4db8fb23916131f8c793c5ed5bdb4abbb22c16",
+        "integrated_sha256": "2fe66f89db89cb441062353c976048fea65e33f10ca593c9fc8d8c7a9c4343ed",
+        "classification": "COPIA_BYTE_A_BYTE",
+        "adaptation": null
+      },
+      {
+        "path": "docs/maily-plugin.md",
+        "source_git_blob_sha1": "faa993051e9ec0af9a769c5794158898611b29aa",
+        "source_sha256": "23032d210a8bda90f62cb3f36a95334dabd6f85071f5205fa19f183b36cbcded",
+        "source_bytes": 11442,
+        "integrated_git_blob_sha1": "faa993051e9ec0af9a769c5794158898611b29aa",
+        "integrated_sha256": "23032d210a8bda90f62cb3f36a95334dabd6f85071f5205fa19f183b36cbcded",
+        "classification": "COPIA_BYTE_A_BYTE",
+        "adaptation": null
+      },
+      {
+        "path": "email_manager.py",
+        "source_git_blob_sha1": "5c08188144d7fa02c4201eacdbfb2143d4285521",
+        "source_sha256": "d7bb52bd48832318f0ee3eb00850a40a5baf75a93515831bfec3f69fed67ada6",
+        "source_bytes": 1012,
+        "integrated_git_blob_sha1": "5c08188144d7fa02c4201eacdbfb2143d4285521",
+        "integrated_sha256": "d7bb52bd48832318f0ee3eb00850a40a5baf75a93515831bfec3f69fed67ada6",
+        "classification": "COPIA_BYTE_A_BYTE",
+        "adaptation": null
+      },
+      {
+        "path": "mail_lab_engine.py",
+        "source_git_blob_sha1": "9dfa716af2af3cfe97944c7a2631e067edf2e9c5",
+        "source_sha256": "e4aeb83105224cfed2d71c1cf7c6714cd5745d65c9f328a6e615fc6e916e38d3",
+        "source_bytes": 567,
+        "integrated_git_blob_sha1": "9dfa716af2af3cfe97944c7a2631e067edf2e9c5",
+        "integrated_sha256": "e4aeb83105224cfed2d71c1cf7c6714cd5745d65c9f328a6e615fc6e916e38d3",
+        "classification": "COPIA_BYTE_A_BYTE",
+        "adaptation": null
+      },
+      {
+        "path": "maily/__init__.py",
+        "source_git_blob_sha1": "0f43297a4bee81d4fbc426fd5da9df734d0a0f37",
+        "source_sha256": "fa4523ec9d0c5f6671e519b3feb0022f3d7624675296c01d0682a5081474b75c",
+        "source_bytes": 861,
+        "integrated_git_blob_sha1": "0f43297a4bee81d4fbc426fd5da9df734d0a0f37",
+        "integrated_sha256": "fa4523ec9d0c5f6671e519b3feb0022f3d7624675296c01d0682a5081474b75c",
+        "classification": "COPIA_BYTE_A_BYTE",
+        "adaptation": null
+      },
+      {
+        "path": "maily/adapters/stalwart_write.py",
+        "source_git_blob_sha1": "e4cdf219bd9b9292f4007839c0695d1fe9056b48",
+        "source_sha256": "27aa3a7cbd6dea7a19dd9c43d59895ca5bb8d404cffbbd9bdac56d9de8cf83e3",
+        "source_bytes": 25386,
+        "integrated_git_blob_sha1": "e4cdf219bd9b9292f4007839c0695d1fe9056b48",
+        "integrated_sha256": "27aa3a7cbd6dea7a19dd9c43d59895ca5bb8d404cffbbd9bdac56d9de8cf83e3",
+        "classification": "COPIA_BYTE_A_BYTE",
+        "adaptation": null
+      },
+      {
+        "path": "maily/compatibility.py",
+        "source_git_blob_sha1": "cc36b1f5da6717d07644da25953ced0ee3f84468",
+        "source_sha256": "339dc0bf24ae446ea74fe706327752e1113d58c77e8c901602579c3269d11321",
+        "source_bytes": 1202,
+        "integrated_git_blob_sha1": "cc36b1f5da6717d07644da25953ced0ee3f84468",
+        "integrated_sha256": "339dc0bf24ae446ea74fe706327752e1113d58c77e8c901602579c3269d11321",
+        "classification": "COPIA_BYTE_A_BYTE",
+        "adaptation": null
+      },
+      {
+        "path": "maily/handlers/__init__.py",
+        "source_git_blob_sha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+        "source_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "source_bytes": 0,
+        "integrated_git_blob_sha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+        "integrated_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "classification": "COPIA_BYTE_A_BYTE",
+        "adaptation": null
+      },
+      {
+        "path": "maily/handlers/email_manager.py",
+        "source_git_blob_sha1": "120853dc18e4b54eb7e84c5aaab5696b91c9070b",
+        "source_sha256": "e5dc1bee39779960e63bd7870b84701b586812cfd96900ef43a4539c7d2f69fd",
+        "source_bytes": 33448,
+        "integrated_git_blob_sha1": "120853dc18e4b54eb7e84c5aaab5696b91c9070b",
+        "integrated_sha256": "e5dc1bee39779960e63bd7870b84701b586812cfd96900ef43a4539c7d2f69fd",
+        "classification": "COPIA_BYTE_A_BYTE",
+        "adaptation": null
+      },
+      {
+        "path": "maily/handlers/settings.py",
+        "source_git_blob_sha1": "b1300c94b5fb1115d47d7339074bf37d9e4cde39",
+        "source_sha256": "cf20aff74af16994e4965bd4b7c088af20aebb5177b829c5517fd1c233cb81f7",
+        "source_bytes": 4021,
+        "integrated_git_blob_sha1": "b1300c94b5fb1115d47d7339074bf37d9e4cde39",
+        "integrated_sha256": "cf20aff74af16994e4965bd4b7c088af20aebb5177b829c5517fd1c233cb81f7",
+        "classification": "COPIA_BYTE_A_BYTE",
+        "adaptation": null
+      },
+      {
+        "path": "maily/plugin.py",
+        "source_git_blob_sha1": "c3d63b18c16c125a205fd7a054206c8513230dfc",
+        "source_sha256": "5ba8ea4c2ec88530083011960cbb0669087b0c2bca13aa68b64aad934b65a1fa",
+        "source_bytes": 5834,
+        "integrated_git_blob_sha1": "c3d63b18c16c125a205fd7a054206c8513230dfc",
+        "integrated_sha256": "5ba8ea4c2ec88530083011960cbb0669087b0c2bca13aa68b64aad934b65a1fa",
+        "classification": "COPIA_BYTE_A_BYTE",
+        "adaptation": null
+      },
+      {
+        "path": "maily/services/aliases.py",
+        "source_git_blob_sha1": "dd7eb1f489e4010d6146f9920669bc2f0fb50396",
+        "source_sha256": "249b8c8f2d697479ed43f1411bf3b93002e261b31fdcfddffda9a1bc4a0c3c66",
+        "source_bytes": 489,
+        "integrated_git_blob_sha1": "dd7eb1f489e4010d6146f9920669bc2f0fb50396",
+        "integrated_sha256": "249b8c8f2d697479ed43f1411bf3b93002e261b31fdcfddffda9a1bc4a0c3c66",
+        "classification": "COPIA_BYTE_A_BYTE",
+        "adaptation": null
+      },
+      {
+        "path": "maily/services/credentials.py",
+        "source_git_blob_sha1": "50baa645d30d3868ced8e556c25688bcefe6c810",
+        "source_sha256": "88e1a7fdd6ad6b05ee975ec2799c17e25bcb21e4bf605539cd2be3b0c6dc86fe",
+        "source_bytes": 521,
+        "integrated_git_blob_sha1": "50baa645d30d3868ced8e556c25688bcefe6c810",
+        "integrated_sha256": "88e1a7fdd6ad6b05ee975ec2799c17e25bcb21e4bf605539cd2be3b0c6dc86fe",
+        "classification": "COPIA_BYTE_A_BYTE",
+        "adaptation": null
+      },
+      {
+        "path": "maily/services/domains.py",
+        "source_git_blob_sha1": "b27e60b6a5ce62a6ceba11c28e26e029d375cb1d",
+        "source_sha256": "453902c0fee29c58c3b8c5478b42c9cdf48e74f65f2b7cefe7361f3a8bef8296",
+        "source_bytes": 260,
+        "integrated_git_blob_sha1": "b27e60b6a5ce62a6ceba11c28e26e029d375cb1d",
+        "integrated_sha256": "453902c0fee29c58c3b8c5478b42c9cdf48e74f65f2b7cefe7361f3a8bef8296",
+        "classification": "COPIA_BYTE_A_BYTE",
+        "adaptation": null
+      },
+      {
+        "path": "maily/services/mail_lab_engine.py",
+        "source_git_blob_sha1": "e5126e2f979fe1287b8aa45fec2a268eb33c1857",
+        "source_sha256": "d569df045c6c705c9882a46cdcef4522a0dfaa436e060778a226788dcc5865e0",
+        "source_bytes": 62532,
+        "integrated_git_blob_sha1": "e5126e2f979fe1287b8aa45fec2a268eb33c1857",
+        "integrated_sha256": "d569df045c6c705c9882a46cdcef4522a0dfaa436e060778a226788dcc5865e0",
+        "classification": "COPIA_BYTE_A_BYTE",
+        "adaptation": null
+      },
+      {
+        "path": "maily/services/mailboxes.py",
+        "source_git_blob_sha1": "84147a5c2ecdd51100e8e0f62e46eebf9cf19ee4",
+        "source_sha256": "02f71f0cf46eb433385808fbdfe82eedc5a59a282c15f2d58b2110c652d75373",
+        "source_bytes": 538,
+        "integrated_git_blob_sha1": "84147a5c2ecdd51100e8e0f62e46eebf9cf19ee4",
+        "integrated_sha256": "02f71f0cf46eb433385808fbdfe82eedc5a59a282c15f2d58b2110c652d75373",
+        "classification": "COPIA_BYTE_A_BYTE",
+        "adaptation": null
+      },
+      {
+        "path": "maily/services/quotas.py",
+        "source_git_blob_sha1": "f2367f4c864ca49f153e7339c5691526a8b52bf7",
+        "source_sha256": "cb1eb5e313e25c0e723aa82fbf18dafd25bd6780c374cece6549fbf656fc7529",
+        "source_bytes": 587,
+        "integrated_git_blob_sha1": "f2367f4c864ca49f153e7339c5691526a8b52bf7",
+        "integrated_sha256": "cb1eb5e313e25c0e723aa82fbf18dafd25bd6780c374cece6549fbf656fc7529",
+        "classification": "COPIA_BYTE_A_BYTE",
+        "adaptation": null
+      },
+      {
+        "path": "maily/services/reconciliation.py",
+        "source_git_blob_sha1": "87872ff698db41e8ed17df0bb18b0673c9df4548",
+        "source_sha256": "6e38500d7e3b1a679dd2232612df229581793d9591239e87eca245356faa1bba",
+        "source_bytes": 209,
+        "integrated_git_blob_sha1": "87872ff698db41e8ed17df0bb18b0673c9df4548",
+        "integrated_sha256": "6e38500d7e3b1a679dd2232612df229581793d9591239e87eca245356faa1bba",
+        "classification": "COPIA_BYTE_A_BYTE",
+        "adaptation": null
+      },
+      {
+        "path": "settings.py",
+        "source_git_blob_sha1": "a8336738ce3cb0e4c71fc66d54f745c142d8ec6a",
+        "source_sha256": "0f834456cab9822cd96b0b3694bd91b1722101805fe98b7399d5a34ed6e72cfb",
+        "source_bytes": 520,
+        "integrated_git_blob_sha1": "a8336738ce3cb0e4c71fc66d54f745c142d8ec6a",
+        "integrated_sha256": "0f834456cab9822cd96b0b3694bd91b1722101805fe98b7399d5a34ed6e72cfb",
+        "classification": "COPIA_BYTE_A_BYTE",
+        "adaptation": null
+      },
+      {
+        "path": "stalwart_write.py",
+        "source_git_blob_sha1": "190567f3dcfb5583f5aa55f499c1f8ab2e5a4078",
+        "source_sha256": "48f03615d517a019a6f6adfc7b6622fb3b2b635a6461180227b202a7577ab90d",
+        "source_bytes": 911,
+        "integrated_git_blob_sha1": "190567f3dcfb5583f5aa55f499c1f8ab2e5a4078",
+        "integrated_sha256": "48f03615d517a019a6f6adfc7b6622fb3b2b635a6461180227b202a7577ab90d",
+        "classification": "COPIA_BYTE_A_BYTE",
+        "adaptation": null
+      },
+      {
+        "path": "tests/test_maily_plugin.py",
+        "source_git_blob_sha1": "b1a1173c098458f8e8a690dd94e698879956d0b8",
+        "source_sha256": "bb6436e4667f55e8cf26ea9127b11aad487edbe579fcafaae238f94b55134594",
+        "source_bytes": 21901,
+        "integrated_git_blob_sha1": "162075202031ae166514835059483db71c005305",
+        "integrated_sha256": "b0762113f86fb5eb69bff3725bfdc44b23e408669c1024a715dbfb797bae14b6",
+        "classification": "ADAPTADO",
+        "adaptation": "Teste ajustado para excluir explicitamente maily.legacy_host do conjunto funcional; afirma separadamente que o plugin modular não importa a ponte legacy preservada na central."
+      }
+    ]
+  },
+  "filer_g34_delta": {
+    "commit": "e63f75fb1d14edeb2c65e412121887212279a961",
+    "parent": "7dc2b6863f5dcb8cc0fa171e946ab08e110e7743",
+    "changed_path_count": 6,
+    "files": [
+      {
+        "path": "docs/filer-g34-dependencies.md",
+        "source_git_blob_sha1": "f464a5deab078dc0d11e6261745e8be6b6dfb72e",
+        "source_sha256": "ae7d68b912b9a5fa094abf21646402e3acff352d539d80906223c519cd4b3767",
+        "source_bytes": 4571,
+        "integrated_git_blob_sha1": "f464a5deab078dc0d11e6261745e8be6b6dfb72e",
+        "integrated_sha256": "ae7d68b912b9a5fa094abf21646402e3acff352d539d80906223c519cd4b3767",
+        "classification": "COPIA_BYTE_A_BYTE",
+        "adaptation": null
+      },
+      {
+        "path": "docs/filer-g34-integration-manifest.json",
+        "source_git_blob_sha1": "7799c849883e5df2717ac1ab8462ea5f22a2771c",
+        "source_sha256": "0d05c1969faeb9b0b28c71e66f019abfb43ddc33e34526b4190382ac32d28720",
+        "source_bytes": 1739,
+        "integrated_git_blob_sha1": "7799c849883e5df2717ac1ab8462ea5f22a2771c",
+        "integrated_sha256": "0d05c1969faeb9b0b28c71e66f019abfb43ddc33e34526b4190382ac32d28720",
+        "classification": "COPIA_BYTE_A_BYTE",
+        "adaptation": null
+      },
+      {
+        "path": "file_manager.py",
+        "source_git_blob_sha1": "7c87b9a461497cc088593cd5c1ab1bfe4fb353b4",
+        "source_sha256": "fe218237523aee4194905843a2faaa1a5aa595b2be41874c9223cf99981100a2",
+        "source_bytes": 3685,
+        "integrated_git_blob_sha1": "3225279fafe52caa45c81bdee96787ddc9487a8d",
+        "integrated_sha256": "7ec12c53c09eae4e4005d7c1b6235c4b1711cd020db3d4d6089eddcc14f1be1e",
+        "classification": "ADAPTADO",
+        "adaptation": "Bridge legacy usa a factory partilhada; ator Superadmin adaptado ao literal exigido por FileAccessContext."
+      },
+      {
+        "path": "filer_plugin/api.py",
+        "source_git_blob_sha1": "0c291bf5a56faec553fb6661627795589eebb29e",
+        "source_sha256": "00c4c1905c36feb2aa583cd526d4b48f060fdd028ecdfd691880009cd274a35b",
+        "source_bytes": 5214,
+        "integrated_git_blob_sha1": "fd89d9f04d038b1787f3936fce929114e3737e29",
+        "integrated_sha256": "8549c76de9226ff3f0e5f7af88de41841ab3522c85813bb3a151225376c6d796",
+        "classification": "ADAPTADO",
+        "adaptation": "Ator Superadmin usa literal central; mantidos IDs de conta de 32 hexadecimais e validação FileAccessContext."
+      },
+      {
+        "path": "filer_plugin/routes.py",
+        "source_git_blob_sha1": "848f35a71b2997178093cf3402def3ca60a38103",
+        "source_sha256": "86727aedb6f12e4fff12b1a7bc2c7e929329a7f5619d358ec382a2b12065639b",
+        "source_bytes": 8763,
+        "integrated_git_blob_sha1": "848f35a71b2997178093cf3402def3ca60a38103",
+        "integrated_sha256": "86727aedb6f12e4fff12b1a7bc2c7e929329a7f5619d358ec382a2b12065639b",
+        "classification": "COPIA_BYTE_A_BYTE",
+        "adaptation": null
+      },
+      {
+        "path": "tests/test_filer_plugin.py",
+        "source_git_blob_sha1": "f9bddb7848bcc5d4d891082f827e67f3364af70d",
+        "source_sha256": "db9547da151e28e94940621a708acaa5a99fc1e3a2e5f0dc6f92e8542dc76386",
+        "source_bytes": 18118,
+        "integrated_git_blob_sha1": "aca3ee9761097a41a8d018c70db7def6fa4c8301",
+        "integrated_sha256": "732f58d5b412850a070c94169fa717cf521e80fbb8758f4db2d8b5664b7a5f61",
+        "classification": "ADAPTADO",
+        "adaptation": "Mantidos testes/fixtures centrais válidos; três verificações G34 adicionadas sem substituição integral."
+      }
+    ]
+  },
+  "core_changes": [
+    {
+      "path": "core/audit_sqlite_lab.py",
+      "git_blob_sha1": "2402e0d87649d8f10b877eaee81fc152dd0fa897",
+      "sha256": "7437346c3640459b567797a5e315f52f29eea3efbf695a3b83063961ae6d274d"
+    },
+    {
+      "path": "core/contracts.py",
+      "git_blob_sha1": "2a85e71938c2f0f5eff7e0c29e444c32efb2a2ab",
+      "sha256": "a7c7e5e4d189773c2acb829ca3f8d53e9f6a0f2eaa31c8b5a7a74251a160c9c1"
+    },
+    {
+      "path": "core/dashboard_lab.py",
+      "git_blob_sha1": "d16bc794e67535fd077e3cad69cd0122bca4ff99",
+      "sha256": "6525da6ae81fb924b8cf54c06c2717b9ee6471a6ae8c6a94d50f823f683b9be5"
+    },
+    {
+      "path": "core/legacy_adapters.py",
+      "git_blob_sha1": "52dac2fc53c63449f62b21c83a58ee6880e817f8",
+      "sha256": "c92e2abe17b89c204f479013c13afed0fea753a78b4591a28336eed94bfc1db6"
+    },
+    {
+      "path": "tests/test_core_session_and_lab_audit.py",
+      "git_blob_sha1": "6478480160c1f2d4abf2258b82078d0f4da611e1",
+      "sha256": "54d5eaca11d0512d1d9ec70d12cae6fdc67282b81270f12601fe40a88d0679b6"
+    },
+    {
+      "path": "tests/test_core_plugin_catalog.py",
+      "git_blob_sha1": "193fd86ec2905b06726c4ecd45de977f6220b267",
+      "sha256": "b974633b02bf9fea9674598c55ab3addfdb63e3f202c8e62202c46837f9e45ad"
+    },
+    {
+      "path": "tests/test_maily_plugin.py",
+      "git_blob_sha1": "162075202031ae166514835059483db71c005305",
+      "sha256": "b0762113f86fb5eb69bff3725bfdc44b23e408669c1024a715dbfb797bae14b6"
+    },
+    {
+      "path": "tests/test_filer_plugin.py",
+      "git_blob_sha1": "aca3ee9761097a41a8d018c70db7def6fa4c8301",
+      "sha256": "732f58d5b412850a070c94169fa717cf521e80fbb8758f4db2d8b5664b7a5f61"
+    },
+    {
+      "path": "docs/core/PLUGIN_CONTRACT_V1.md",
+      "git_blob_sha1": "dbd491f3ae107eccfa71cd919f9897a93c8369cc",
+      "sha256": "772ae909ce8bb72169ef1c162beeca015e318e19d78e9803923ffaa0210ac40a"
+    },
+    {
+      "path": "docs/core/DEPENDENCY_MAP.md",
+      "git_blob_sha1": "45d69a91e53c55db8833fddde4d124373206ca7e",
+      "sha256": "bed4b8c9d6de8338356cabeb5b4d2636dc709e97f4467d966c365524e942ba77"
+    },
+    {
+      "path": "docs/core/G35-I-REPORT.md",
+      "git_blob_sha1": "10923e51e287de7eeba043a060af59c5a9ff8627",
+      "sha256": "c0d8af77ca67aee03c949c318c9511ec8ee9e2f1a4b399e21b806b883ed8703d"
+    }
+  ],
+  "runtime_guards": {
+    "modular_activation_default": "zero plugins",
+    "legacy_bootstrap_default": true,
+    "maily_operational_gates": "preserved; no real Stalwart access",
+    "filer_read_adapter": "unset by default; no agent launched",
+    "sql_provider": "disabled; no MariaDB connection",
+    "ticker_workers_and_transports": "not started",
+    "support_tickets": "legacy authority retained; synthetic modular composition tested",
+    "oauth": "not migrated; synthetic tests only"
+  },
+  "validation": {
+    "command": "dev/test.ps1",
+    "python": "3.12 local venv, G9.3 isolated runner",
+    "tests_run": 572,
+    "passed": 555,
+    "skipped": 17,
+    "failures": 0,
+    "errors": 0,
+    "skipped_detail": {
+      "filer_linux_engine_tests": 10,
+      "legacy_email_reconciliation_tests": 7
+    },
+    "external_services_contacted": false,
+    "operational_database_schema_changed": false,
+    "independent_plugin_update": "substituted synthetic Ticker implementation/route; peer PluginSource objects unchanged"
+  },
+  "limitations": [
+    "Filer Linux engine/process tests remain pending.",
+    "Legacy OAuth/login/logout and expiry policy remain in auth.py and are not migrated.",
+    "LegacyAudit remains a logger; SQLiteLabAuditSink is opt-in lab storage only.",
+    "No operational publication parity was verified."
+  ]
+}

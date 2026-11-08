@@ -15,6 +15,7 @@ from .contracts import CoreServices
 from .csrf import SessionCSRF
 from .dashboard import create_modular_dashboard_app
 from .legacy_adapters import (LegacyAudit, LegacyAuthorization, LegacySessionIdentity,
+                              LegacySessionLifecycle,
                               legacy_client_context, legacy_hosting_context,
                               legacy_support_source)
 
@@ -38,6 +39,7 @@ def create_modular_dashboard_lab_app(*, secret_key, clients_db, template_folder,
         identity=LegacySessionIdentity(),
         authorization=LegacyAuthorization(),
         audit=LegacyAudit(),
+        sessions=LegacySessionLifecycle(),
         client_context=legacy_client_context,
         hosting_context=legacy_hosting_context,
         plugin_ports=ports,
