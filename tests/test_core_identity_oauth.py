@@ -44,6 +44,20 @@ class _Provider:
         return self.identity(nonce)
 
 
+class _FailingStateStore:
+    def __init__(self, operation):
+        self.operation = operation
+
+    def store(self, _state, _nonce):
+        if self.operation == "store":
+            raise OSError("synthetic private storage detail")
+
+    def consume(self, _state):
+        if self.operation == "consume":
+            raise OSError("synthetic private storage detail")
+        return None
+
+
 class CoreIdentityOAuthTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="core-oauth-lab-")
@@ -202,6 +216,29 @@ class CoreIdentityOAuthTests(unittest.TestCase):
             with self.assertRaisesRegex(OAuthFlowError, "invalid_authorization_url"):
                 self.flow.start()
             self.assertIsNone(self.sessions.current_identity())
+
+    def test_oauth_state_store_failures_are_sanitized_and_audited(self):
+        for operation in ("store", "consume"):
+            flow = CoreOAuthFlow(
+                configuration=self.flow.configuration,
+                provider=self.provider,
+                identity_resolver=self.flow.identity_resolver,
+                state_store=_FailingStateStore(operation),
+                sessions=self.sessions,
+                identity_service=self.sessions,
+                audit=self.sink,
+            )
+            with self.subTest(operation=operation), self.app.test_request_context(
+                    "/auth/callback"):
+                with self.assertRaisesRegex(OAuthFlowError, "state_store_unavailable") as error:
+                    if operation == "store":
+                        flow.start()
+                    else:
+                        flow.callback(state="synthetic-state", code="synthetic-code")
+                self.assertNotIn("private storage detail", str(error.exception))
+        serialized = json.dumps(self._audit_rows())
+        self.assertIn("state_store_unavailable", serialized)
+        self.assertNotIn("private storage detail", serialized)
 
     def test_audit_records_no_raw_identity_or_provider_material(self):
         with self.app.test_request_context("/"):

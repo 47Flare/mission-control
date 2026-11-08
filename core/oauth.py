@@ -150,7 +150,14 @@ class CoreOAuthFlow:
     def start(self):
         state = secrets.token_urlsafe(32)
         nonce = secrets.token_urlsafe(32)
-        self.state_store.store(state, nonce)
+        try:
+            self.state_store.store(state, nonce)
+        except Exception as exc:
+            self._audit("auth.oauth_failed", {
+                "stage": "state_store", "reason": "state_store_unavailable",
+                "error_type": type(exc).__name__,
+            })
+            raise OAuthFlowError("state_store_unavailable") from None
         try:
             url = self.provider.authorization_url(self.configuration, state, nonce)
             parsed = urlsplit(url) if isinstance(url, str) else None
@@ -183,7 +190,14 @@ class CoreOAuthFlow:
             session.pop(key, None)
 
     def callback(self, *, state, code):
-        nonce = self.state_store.consume(state)
+        try:
+            nonce = self.state_store.consume(state)
+        except Exception as exc:
+            self._audit("auth.oauth_failed", {
+                "stage": "state_store", "reason": "state_store_unavailable",
+                "error_type": type(exc).__name__,
+            })
+            raise OAuthFlowError("state_store_unavailable") from None
         if nonce is None:
             self._audit("auth.oauth_failed", {"stage": "callback", "reason": "invalid_state"})
             raise OAuthFlowError("invalid_state")
