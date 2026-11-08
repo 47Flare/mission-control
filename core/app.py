@@ -1,9 +1,21 @@
 """Side-effect-free Core app factory; legacy dashboard bootstrap is not imported."""
-from flask import Flask, jsonify
+from flask import Flask, jsonify, current_app
+from werkzeug.exceptions import HTTPException
 
 from .contracts import CoreConfig
 from .csrf import SessionCSRF
 from .plugins import PluginManager
+
+
+def _core_path_available(path):
+    """Return whether a safe Dashboard path currently resolves in this app."""
+    if not isinstance(path, str) or not path.startswith("/dashboard/"):
+        return False
+    try:
+        current_app.url_map.bind("localhost").match(path, method="GET")
+        return True
+    except HTTPException:
+        return False
 
 
 def create_core_host_app(*, secret_key, config=None, import_name=None, template_folder=None):
@@ -51,6 +63,9 @@ def mount_core_plugins(app, *, services, sources=(), enabled_plugins=(), trusted
     if not callable(getattr(csrf, "validate_current_request", None)):
         raise ValueError("Core requires a valid CSRF protector")
     app.jinja_env.globals["core_csrf_token"] = csrf.token
+    # Shared template capability used to hide navigation for absent/disabled
+    # optional route packages. It answers only from this app's route map.
+    app.jinja_env.globals["core_path_available"] = _core_path_available
     app.extensions["47flare.csrf"] = csrf
     manager = PluginManager(app, services, config or CoreConfig(),
                             trusted_plugins=trusted_plugins, csrf_protector=csrf)

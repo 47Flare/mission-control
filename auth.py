@@ -9,10 +9,10 @@ from datetime import datetime, timezone
 from datetime import timedelta
 from zoneinfo import ZoneInfo
 from pathlib import Path
-from flask import abort, redirect, request, session, render_template, send_from_directory
+from flask import abort, redirect, request, session, render_template, send_from_directory, url_for
 from werkzeug.exceptions import HTTPException
 from authlib.integrations.flask_client import OAuth
-from core.contracts import Identity
+from core.contracts import AuthorizationRequest, Identity
 from core.app import create_core_host_app
 from legacy_dashboard_composition import (
     legacy_support_context_permission,
@@ -115,6 +115,35 @@ def dashboard_path_available(path):
         return True
     except HTTPException:
         return False
+
+
+def dashboard_plugin_admin_menu():
+    """Expose registered plugin menus only to identities allowed by Core."""
+    if not session.get('admin_sub'):
+        return []
+    manager = app.extensions.get('47flare.plugin_manager')
+    if manager is None:
+        return []
+    identity = manager.services.identity.current_identity()
+    if identity is None:
+        return []
+    result = []
+    for item in manager.menus:
+        if item['endpoint'] not in app.view_functions:
+            continue
+        decision = manager.services.authorization.authorize(AuthorizationRequest(
+            identity=identity, permission=item['permission']))
+        if decision.allowed is True:
+            result.append({**item, 'href': url_for(item['endpoint'])})
+    return result
+
+
+@app.context_processor
+def module_navigation_context():
+    return {
+        'dashboard_path_available': dashboard_path_available,
+        'dashboard_plugin_admin_menu': dashboard_plugin_admin_menu(),
+    }
 
 def dashboard_pin_identity():
     """Identify the authenticated actor and selected account context."""

@@ -297,13 +297,17 @@ def client_module_has_resources(client_id, module):
             return bool(db.execute('SELECT 1 FROM hosting_assignments WHERE client_id=? LIMIT 1', (client_id,)).fetchone())
         if module == 'servers':
             return bool(db.execute('SELECT 1 FROM assignments WHERE client_id=? UNION SELECT 1 FROM hosting_assignments WHERE client_id=? LIMIT 1', (client_id,client_id)).fetchone())
-    if module == 'databases':
-        import databases
-        return bool(databases.client_rows(client_id))
-    if module == 'email':
-        import email_manager
-        domains, _ = email_manager.client_domains(client_id)
-        return bool(domains)
+    if module in ('databases', 'email'):
+        # Optional module data checks are supplied by the trusted host
+        # composition. Core never imports an optional implementation to decide
+        # whether its client navigation is available.
+        resolver = current_app.extensions.get('47flare.client_module_resource_check')
+        if not callable(resolver):
+            return False
+        try:
+            return resolver(client_id, module) is True
+        except Exception:
+            return False
     return False
 
 def require_client_module(module, operation='view'):

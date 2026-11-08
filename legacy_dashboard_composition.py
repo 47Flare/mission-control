@@ -7,8 +7,11 @@ The legacy host remains responsible for configuration and feature capabilities.
 from __future__ import annotations
 
 import importlib
+import json
 import secrets
 from collections.abc import Mapping
+from importlib.metadata import PackageNotFoundError, distribution
+from pathlib import Path
 
 from flask import abort, redirect, request, session
 from werkzeug.exceptions import HTTPException
@@ -19,10 +22,11 @@ from core.contracts import (CORE_API_VERSION, AuthorizationDecision,
                             PluginManifest, CoreConfig)
 from core.csrf import SessionCSRF
 from core.legacy_adapters import (LegacyAudit, LegacyAuthorization,
+                                  LegacyActivityReadService,
                                   LegacyCSRFGuard, LegacySessionIdentity,
                                   LegacySessionLifecycle, legacy_client_context,
                                   legacy_hosting_context)
-from core.plugins import PluginSource
+from core.plugins import PluginSource, lazy_module_factory
 
 
 # Each route and method is explicitly covered. These host-side policies are an
@@ -134,7 +138,8 @@ _MODULES = (
     ("legacy-clients", "clients", "bp", "clients", (), ("legacy-core-foundation",)),
     ("legacy-client-portal", "clients", "portal_bp", "client_portal", (),
      ("legacy-core-foundation",)),
-    ("legacy-activity", "activity", "bp", "activity", (), ("legacy-core-foundation",)),
+    ("legacy-activity", "activity", "bp", "activity", (),
+     ("legacy-core-foundation", "legacy-hosting", "legacy-servers")),
     ("legacy-hosting", "hosting", "bp", "hosting", ("initialise",),
      ("legacy-core-foundation",)),
     ("legacy-servers", "servers", "bp", "servers", ("initialise",),
@@ -362,7 +367,55 @@ def _renew_legacy_session():
     return True
 
 
-def legacy_dashboard_sources(app):
+def _activity_source(app, *, package_root=None):
+    """Create Activity's source from its fixed, package-owned manifest path."""
+    if package_root is not None:
+        path = Path(package_root) / "activity_plugin" / "manifest.json"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, OSError, ValueError):
+            return None
+    else:
+        try:
+            installed = distribution("47flare-legacy-activity-plugin")
+        except PackageNotFoundError:
+            installed = None
+        if installed is not None:
+            try:
+                raw = installed.read_text("activity_plugin/manifest.json")
+            except OSError:
+                return None
+            if raw is None:
+                return None
+            try:
+                data = json.loads(raw)
+            except ValueError:
+                return None
+        else:
+            path = Path(__file__).resolve().parent / "activity_plugin" / "manifest.json"
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (FileNotFoundError, OSError, ValueError):
+                return None
+    if (not isinstance(data, dict) or data.get("name") != "legacy-activity"
+            or data.get("entrypoint") != "activity_plugin:create_plugin"
+            or not isinstance(data.get("dependencies"), list)
+            or tuple(data["dependencies"])
+            != _MODULE_DEPENDENCIES["legacy-activity"]):
+        return None
+    return PluginSource(
+        manifest=PluginManifest(
+            name="legacy-activity", version=data.get("version"),
+            entrypoint="activity_plugin:create_plugin",
+            api_min=data.get("api_min"), api_max=data.get("api_max"),
+            dependencies=tuple(data["dependencies"]),
+        ),
+        loader=lazy_module_factory("activity_plugin"),
+        port_keys=("legacy-activity",),
+    )
+
+
+def legacy_dashboard_sources(app, *, package_root=None):
     """Return the trusted source catalogue; activation is selected by the host."""
     sources = []
     sources.append(PluginSource(
@@ -375,6 +428,8 @@ def legacy_dashboard_sources(app):
     ))
 
     for name, module_name, blueprint_name, policy_key, callbacks, dependencies in _MODULES:
+        if name == "legacy-activity":
+            continue
         sources.append(PluginSource(
             manifest=PluginManifest(
                 name=name, version="1.0.0",
@@ -385,6 +440,10 @@ def legacy_dashboard_sources(app):
             loader=lambda m=module_name, b=blueprint_name, p=policy_key, c=callbacks:
                 _BlueprintAdapter(app, m, b, p, c),
         ))
+
+    activity_source = _activity_source(app, package_root=package_root)
+    if activity_source is not None:
+        sources.append(activity_source)
 
     sources.append(PluginSource(
         manifest=PluginManifest(
@@ -408,7 +467,7 @@ def legacy_dashboard_sources(app):
     return tuple(sources)
 
 
-def mount_legacy_dashboard(app, *, csrf_protector=None):
+def mount_legacy_dashboard(app, *, csrf_protector=None, _package_root=None):
     """Mount the mandatory host foundation and configured legacy modules."""
     selected = _configured_modules(app.config.get("LEGACY_DASHBOARD_MODULES"))
     enabled = _validate_selection(selected)
@@ -426,9 +485,10 @@ def mount_legacy_dashboard(app, *, csrf_protector=None):
         sessions=sessions,
         client_context=legacy_client_context,
         hosting_context=legacy_hosting_context,
+        plugin_ports={"legacy-activity": LegacyActivityReadService()},
     )
-    sources = legacy_dashboard_sources(app)
-    trusted = frozenset(source.manifest.name for source in sources)
+    sources = legacy_dashboard_sources(app, package_root=_package_root)
+    trusted = frozenset(_MODULE_DEPENDENCIES)
     module_names = {"clients"}  # mandatory client identity/session routes
     for item in _MODULES:
         if item[0] in enabled:
@@ -437,8 +497,6 @@ def mount_legacy_dashboard(app, *, csrf_protector=None):
 
     # The old Dashboard consistently answers anonymous blueprint requests with
     # 403. Keep that external contract before the Core guard's general 401.
-    blueprint_names = frozenset(item[1].split(".")[0] for item in _MODULES)
-
     @app.before_request
     def legacy_blueprint_anonymous_status():
         endpoint = request.endpoint or ""
@@ -458,6 +516,23 @@ def mount_legacy_dashboard(app, *, csrf_protector=None):
         config=CoreConfig(values=dict(plugin_config)),
         csrf_protector=csrf_protector or _LegacyDashboardCSRFGuard(),
     )
+    def client_module_resource_check(client_id, module):
+        # Transitional adapter: optional modules own their resource query, while
+        # the Core client authority depends only on this host capability.
+        plugin_id = {"databases": "legacy-databases", "email": "legacy-email"}.get(module)
+        if plugin_id is None or manager.states.get(plugin_id) != "enabled":
+            return False
+        try:
+            if module == "databases":
+                implementation = importlib.import_module("databases")
+                return bool(implementation.client_rows(client_id))
+            implementation = importlib.import_module("email_manager")
+            domains, _rows = implementation.client_domains(client_id)
+            return bool(domains)
+        except (ImportError, AttributeError, KeyError):
+            return False
+
+    app.extensions["47flare.client_module_resource_check"] = client_module_resource_check
     app.extensions["47flare.dashboard.enabled_legacy_modules"] = selected
     return manager
 

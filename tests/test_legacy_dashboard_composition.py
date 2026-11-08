@@ -31,23 +31,27 @@ class LegacyDashboardCompositionTests(unittest.TestCase):
         return app, mount_legacy_dashboard(app)
 
     def test_one_independent_module_loads_without_sibling_blueprints(self):
-        app, manager = self.make_app(["legacy-activity"])
+        app, manager = self.make_app([
+            "legacy-activity", "legacy-hosting", "legacy-servers"]
+        )
 
         self.assertEqual(manager.states["legacy-activity"], "enabled")
-        self.assertEqual(manager.states["legacy-hosting"], "disabled")
+        self.assertEqual(manager.states["legacy-hosting"], "enabled")
+        self.assertEqual(manager.states["legacy-servers"], "enabled")
         self.assertEqual(manager.states["legacy-email"], "disabled")
         self.assertEqual(manager.states["legacy-support"], "disabled")
         self.assertIn("activity", app.blueprints)
         self.assertIn("clients", app.blueprints)
         self.assertNotIn("client_admin", app.blueprints)
-        self.assertNotIn("hosting", app.blueprints)
+        self.assertIn("hosting", app.blueprints)
+        self.assertIn("servers", app.blueprints)
         self.assertNotIn("email_manager", app.blueprints)
         self.assertNotIn("support", app.blueprints)
 
     def test_each_admin_module_loads_with_only_its_declared_dependencies(self):
         cases = {
             "legacy-clients": {"legacy-clients"},
-            "legacy-activity": {"legacy-activity"},
+            "legacy-activity": {"legacy-activity", "legacy-hosting", "legacy-servers"},
             "legacy-hosting": {"legacy-hosting"},
             "legacy-servers": {"legacy-hosting", "legacy-servers"},
             "legacy-databases": {"legacy-hosting", "legacy-servers", "legacy-databases"},
@@ -142,7 +146,8 @@ class LegacyDashboardCompositionTests(unittest.TestCase):
             app = Flask("synthetic-legacy-import-selection")
             app.secret_key = "synthetic-legacy-module-key-at-least-32-bytes"
             app.config.update(CLIENTS_DB=str(Path(root) / "clients.sqlite"),
-                              LEGACY_DASHBOARD_MODULES="legacy-activity")
+                              LEGACY_DASHBOARD_MODULES=(
+                                  "legacy-activity,legacy-hosting,legacy-servers"))
             original = composition.importlib.import_module
             calls = []
 
@@ -153,14 +158,16 @@ class LegacyDashboardCompositionTests(unittest.TestCase):
             with patch.object(composition.importlib, "import_module", side_effect=record_import):
                 composition.mount_legacy_dashboard(app)
 
-        self.assertIn("activity", calls)
+        self.assertIn("activity_plugin", calls)
         self.assertNotIn("maily.core", app.extensions)
-        for optional in ("hosting", "servers", "databases", "email_manager", "settings",
-                         "php_manager", "resources", "domain_manager", "file_manager", "support"):
+        self.assertIn("hosting", calls)
+        self.assertIn("servers", calls)
+        for optional in ("databases", "email_manager", "settings", "php_manager",
+                         "resources", "domain_manager", "file_manager", "support"):
             self.assertNotIn(optional, calls)
 
     def test_client_management_can_be_disabled_without_disabling_identity_routes(self):
-        app, manager = self.make_app(["legacy-activity"])
+        app, manager = self.make_app("")
         paths = {rule.rule for rule in app.url_map.iter_rules()}
 
         self.assertEqual(manager.states["legacy-clients"], "disabled")
@@ -176,11 +183,12 @@ class LegacyDashboardCompositionTests(unittest.TestCase):
             app = Flask("synthetic-legacy-failed-plugin")
             app.secret_key = "synthetic-legacy-module-key-at-least-32-bytes"
             app.config.update(CLIENTS_DB=str(Path(root) / "clients.sqlite"),
-                              LEGACY_DASHBOARD_MODULES={"legacy-activity", "legacy-support"})
+                              LEGACY_DASHBOARD_MODULES={"legacy-activity", "legacy-support",
+                                                         "legacy-hosting", "legacy-servers"})
             original = composition.importlib.import_module
 
             def fail_activity(name, *args, **kwargs):
-                if name == "activity":
+                if name == "activity_plugin":
                     raise ImportError("synthetic optional module failure")
                 return original(name, *args, **kwargs)
 
@@ -192,6 +200,49 @@ class LegacyDashboardCompositionTests(unittest.TestCase):
         self.assertEqual(manager.states["legacy-support"], "enabled")
         self.assertNotIn("activity", app.blueprints)
         self.assertIn("support", app.blueprints)
+
+    def test_activity_package_absent_keeps_core_and_declared_peers_running(self):
+        from flask import Flask
+        import legacy_dashboard_composition as composition
+
+        with tempfile.TemporaryDirectory(prefix="legacy-activity-absent-") as root:
+            app = Flask("synthetic-activity-absent")
+            app.secret_key = b"synthetic-legacy-key-long-enough-for-tests"
+            app.config.update(
+                CLIENTS_DB=str(Path(root) / "clients.sqlite"),
+                LEGACY_DASHBOARD_MODULES=(
+                    "legacy-activity,legacy-hosting,legacy-servers"),
+                TESTING=True,
+            )
+            imports = []
+            original = composition.importlib.import_module
+
+            def track(name, *args, **kwargs):
+                imports.append(name)
+                return original(name, *args, **kwargs)
+
+            with patch.object(composition.importlib, "import_module", side_effect=track):
+                manager = composition.mount_legacy_dashboard(app, _package_root=root)
+
+        self.assertEqual(manager.states["legacy-activity"], "missing")
+        self.assertEqual(manager.states["legacy-hosting"], "enabled")
+        self.assertEqual(manager.states["legacy-servers"], "enabled")
+        self.assertIn("clients", app.blueprints)
+        self.assertNotIn("activity_plugin", imports)
+        self.assertNotIn("activity", app.blueprints)
+
+    def test_activity_package_owns_its_manifest_and_preserves_empty_out_of_range_page(self):
+        fixture = self.fixture
+        from legacy_dashboard_composition import legacy_dashboard_sources
+        source = next(source for source in legacy_dashboard_sources(fixture.app)
+                      if source.manifest.name == "legacy-activity")
+        self.assertEqual(source.manifest.version, "1.0.0")
+        client = fixture.app.test_client()
+        with client.session_transaction() as sess:
+            sess["admin_sub"] = "synthetic-admin"
+            sess["csrf"] = "x" * 40
+        response = client.get("/dashboard/activity?page=999", headers=fixture.H)
+        self.assertEqual(response.status_code, 200)
 
     def test_client_portal_route_names_methods_and_csrf_contract_are_preserved(self):
         fixture = self.fixture
