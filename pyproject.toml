@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "47flare-ticker-email-gateway"
+version = "1.0.0"
+description = "Transport-neutral 47Flare support email gateway plugin"
+requires-python = ">=3.12"
+dependencies = []
+
+[tool.setuptools]
+packages = ["ticker_gateway"]
+include-package-data = false
+
+[tool.setuptools.package-data]
+ticker_gateway = ["manifest.json"]
