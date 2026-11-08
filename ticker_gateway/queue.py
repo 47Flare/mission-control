@@ -1,0 +1,13 @@
+"""Transactional public queue contract; no scheduler or worker is started here."""
+from typing import Protocol
+
+from .models import OutboundMessage
+
+
+class OutboundQueueTransaction(Protocol):
+    def enqueue_public_reply(self, message: OutboundMessage, idempotency_key: str) -> bool: ...
+    def reserve_outbound(self, outbox_id: str, idempotency_key: str) -> str | None: ...
+    def finish_outbound(self, outbox_id: str, attempt_id: str, state: str,
+                        failure_code: str | None = None) -> None: ...
+    def reconcile_uncertain(self, attempt_id: str, decision: str, evidence: str,
+                            administrator: str) -> None: ...

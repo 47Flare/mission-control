@@ -71,6 +71,9 @@ class CoreServices:
     delegation: DelegationService | None = None
     client_context: Callable[[], ClientContext | None] | None = None
     hosting_context: Callable[[str], HostingContext | None] | None = None
+    # Optional feature ports are supplied by the trusted host composition root.
+    # They are service objects, not configuration values or plugin discovery.
+    plugin_ports: Mapping[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

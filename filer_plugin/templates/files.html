@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="{{ 'en' if lang == 'en' else 'pt-PT' }}">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% if lang == 'en' %}Files{% else %}Ficheiros{% endif %} · {{ label }}</title>
+  <style>
+    :root{color-scheme:light dark;font:16px/1.5 system-ui,sans-serif;--line:#8886;--panel:#8881;--accent:#1b8d78}
+    body{max-width:1100px;margin:2rem auto;padding:0 1rem;color:CanvasText;background:Canvas}
+    a{color:var(--accent)}.card{border:1px solid var(--line);border-radius:14px;padding:1rem;margin:1rem 0}
+    .crumbs,.actions,.search{display:flex;gap:.8rem;flex-wrap:wrap;align-items:center}.row{display:grid;grid-template-columns:minmax(10rem,1fr) auto auto;gap:1rem;padding:.8rem 0;border-top:1px solid var(--line)}
+    .muted{opacity:.75}.empty{padding:1rem 0}@media(max-width:640px){.row{grid-template-columns:1fr}.search{align-items:stretch;flex-direction:column}}
+  </style>
+</head>
+<body>
+  <header><p class="muted">47Flare Mission Control · Filer</p>
+    <h1>{% if lang == 'en' %}File Manager{% else %}Gestor de Ficheiros{% endif %}</h1>
+    <p>{{ label }}</p></header>
+  <main class="card">
+    <nav class="crumbs" aria-label="{% if lang == 'en' %}Location{% else %}Localização{% endif %}">
+      <a href="{{ base }}?lang={{ lang }}">{% if lang == 'en' %}Root{% else %}Raiz{% endif %}</a>
+      {% for label_part, target in crumbs %}<span>/</span><a href="{{ base }}?path={{ target|urlencode }}&amp;lang={{ lang }}">{{ label_part }}</a>{% endfor %}
+    </nav>
+    <form class="search" method="get" action="{{ base }}">
+      <input type="hidden" name="path" value="{{ path }}"><input type="hidden" name="lang" value="{{ lang }}">
+      <label for="query">{% if lang == 'en' %}Search names in this folder{% else %}Pesquisar nomes nesta pasta{% endif %}</label>
+      <input id="query" name="q" value="{{ query }}" maxlength="100" autocomplete="off">
+      <button type="submit">{% if lang == 'en' %}Search{% else %}Pesquisar{% endif %}</button>
+    </form>
+    {% if entries %}
+      {% for entry in entries %}<article class="row">
+        <strong>{% if entry.directory %}📁{% else %}📄{% endif %} {{ entry.name }}</strong>
+        <span>{% if entry.directory %}{% if lang == 'en' %}Folder{% else %}Pasta{% endif %}{% else %}{{ entry.size }} bytes{% endif %} · {{ entry.mtime }}</span>
+        <span class="actions">{% if entry.directory %}<a href="{{ base }}?path={{ entry.path|urlencode }}&amp;lang={{ lang }}">{% if lang == 'en' %}Open{% else %}Abrir{% endif %}</a>
+          {% else %}<a href="{{ base }}/content?path={{ entry.path|urlencode }}&amp;mode=preview&amp;lang={{ lang }}">{% if lang == 'en' %}Preview{% else %}Pré-visualizar{% endif %}</a>
+          <a href="{{ base }}/content?path={{ entry.path|urlencode }}&amp;lang={{ lang }}">{% if lang == 'en' %}Download{% else %}Transferir{% endif %}</a>{% endif %}</span>
+      </article>{% endfor %}
+    {% elif query %}<p class="empty" role="status">{% if lang == 'en' %}No matching names were found.{% else %}Não foram encontrados nomes correspondentes.{% endif %}</p>
+    {% else %}<p class="empty" role="status">{% if lang == 'en' %}This folder contains no files.{% else %}Esta pasta não contém ficheiros.{% endif %}</p>{% endif %}
+  </main>
+  <nav aria-label="Language"><a href="{{ base }}?path={{ path|urlencode }}&amp;lang=pt">PT</a> · <a href="{{ base }}?path={{ path|urlencode }}&amp;lang=en">EN</a></nav>
+</body></html>

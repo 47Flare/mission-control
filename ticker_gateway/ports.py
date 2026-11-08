@@ -5,22 +5,16 @@ mailbox credential or transport is created by this package.
 """
 from typing import ContextManager, Protocol, Sequence
 
+from .audit import AuditWriter
+from .idempotency import InboundLedgerTransaction
 from .models import AuthenticatedIdentity, InboundEnvelope, OutboundMessage, ParsedEmail, TicketMatch
+from .queue import OutboundQueueTransaction
 
 
-class GatewayUnitOfWork(Protocol):
+class GatewayUnitOfWork(InboundLedgerTransaction, OutboundQueueTransaction, AuditWriter, Protocol):
     """One SQLite transaction covering source reservation and domain changes."""
-    def reserve_inbound(self, source_key: str, message_id: str | None) -> bool: ...
-    def finish_inbound(self, source_key: str, outcome: str, ticket_id: str | None) -> None: ...
     def place_in_triage(self, source_key: str, parsed: ParsedEmail | None,
                         reason: str, raw_sha256: str) -> None: ...
-    def enqueue_public_reply(self, message: OutboundMessage, idempotency_key: str) -> bool: ...
-    def reserve_outbound(self, outbox_id: str, idempotency_key: str) -> str | None: ...
-    def finish_outbound(self, outbox_id: str, attempt_id: str, state: str,
-                        failure_code: str | None = None) -> None: ...
-    def reconcile_uncertain(self, attempt_id: str, decision: str, evidence: str,
-                            administrator: str) -> None: ...
-    def audit(self, action: str, reference: str, detail: str) -> None: ...
 
 
 class GatewayStorePort(Protocol):

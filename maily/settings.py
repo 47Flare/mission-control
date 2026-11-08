@@ -1,0 +1,77 @@
+"""Superadmin infrastructure settings, with server-side Stalwart checks."""
+from datetime import datetime, timezone
+from urllib.parse import urlsplit
+from flask import Blueprint, render_template, redirect
+from maily.core_adapter import core
+from maily.errors import EmailProviderError
+from maily.adapters.stalwart import create_read_adapter
+
+bp = Blueprint('settings', __name__)
+MAIL_CONNECTION_TEST_ENABLED = False
+
+
+def stalwart_read_adapter():
+    """Resolve the optional read provider only when an authorized diagnostic runs."""
+    return create_read_adapter()
+
+
+def mail_connection_test_enabled():
+    """Return true only for an explicit boolean server-side opt-in."""
+    configured=core.configuration.get('MAIL_CONNECTION_TEST_ENABLED',
+                                      globals().get('MAIL_CONNECTION_TEST_ENABLED',False))
+    return configured is True
+
+
+def _mail_server_context(message=None):
+    # Never render raw environment input: credentials or URL userinfo could be present.
+    endpoint='indisponível'
+    try:
+        parsed=urlsplit(core.configuration.get('STALWART_API_URL',''))
+        if (parsed.scheme == 'https' and parsed.hostname in ('mx.47flare.com','192.168.1.200')
+                and parsed.port in (None,443) and not parsed.username and not parsed.password
+                and parsed.path in ('','/') and not parsed.query and not parsed.fragment):
+            endpoint='https://' + parsed.hostname
+    except ValueError:
+        pass
+    with core.repository.transaction() as db:
+        last=db.execute('SELECT tested_at,result FROM settings_connection_audit ORDER BY id DESC LIMIT 1').fetchone()
+    return dict(endpoint=endpoint,
+        credential_source='Ambiente do processo' if core.configuration.get_secret('STALWART_API_KEY') else 'Não disponível',
+        last=last,csrf=core.identity.csrf_token(),diagnostic_enabled=mail_connection_test_enabled(),message=message)
+
+
+def initialise():
+    with core.repository.transaction() as db:
+        db.execute('''CREATE TABLE IF NOT EXISTS settings_connection_audit (
+            id INTEGER PRIMARY KEY, tested_at TEXT NOT NULL, actor TEXT NOT NULL,
+            result TEXT NOT NULL CHECK(result IN ('ok','unavailable')))''')
+
+
+@bp.get('/dashboard/settings')
+def index():
+    core.authorization.require_superadmin()
+    return render_template('settings.html', csrf=core.identity.csrf_token())
+
+
+@bp.get('/dashboard/settings/infrastructure/mail')
+def mail_server():
+    core.authorization.require_superadmin()
+    return render_template('settings_mail.html',**_mail_server_context())
+
+
+@bp.post('/dashboard/settings/infrastructure/mail/test')
+def test_mail_server():
+    core.authorization.require_superadmin();core.authorization.require_csrf()
+    if not mail_connection_test_enabled():
+        return render_template('settings_mail.html',**_mail_server_context(
+            'Teste de ligação desativado por segurança. Nenhuma consulta externa foi executada.'))
+    result='unavailable'
+    try:
+        stalwart_read_adapter().list_principals('domain')
+        result='ok'
+    except EmailProviderError:
+        pass
+    with core.repository.transaction() as db:
+        db.execute('INSERT INTO settings_connection_audit(tested_at,actor,result) VALUES(?,?,?)',
+            (datetime.now(timezone.utc).isoformat(),core.identity.admin_subject(),result))
+    return redirect('/dashboard/settings/infrastructure/mail',code=303)

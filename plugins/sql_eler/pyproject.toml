@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "47flare-database-manager"
+version = "1.0.0"
+description = "Independent, read-only SQL-Eler plugin for 47Flare Mission Control"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+web = ["Flask>=2.2,<4"]
+mariadb = ["PyMySQL==1.0.2"]
+
+[tool.setuptools]
+packages = ["sql_eler", "sql_eler.providers"]
+package-dir = {"sql_eler" = ".", "sql_eler.providers" = "providers"}
+include-package-data = true
+
+[tool.setuptools.package-data]
+sql_eler = ["manifest.json", "templates/*.html", "static/*.js"]

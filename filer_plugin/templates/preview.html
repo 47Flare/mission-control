@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="{{ 'en' if lang == 'en' else 'pt-PT' }}"><head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% if lang == 'en' %}Preview{% else %}Pré-visualização{% endif %} · {{ filename }}</title>
+  <style>:root{color-scheme:light dark;font:16px/1.5 system-ui,sans-serif;--line:#8886;--accent:#1b8d78}body{max-width:1000px;margin:2rem auto;padding:0 1rem}a{color:var(--accent)}pre{white-space:pre-wrap;overflow-wrap:anywhere;overflow:auto;border:1px solid var(--line);border-radius:12px;padding:1rem}</style>
+</head><body>
+  <p><a href="{{ back_url }}">← {% if lang == 'en' %}Back to files{% else %}Voltar aos ficheiros{% endif %}</a></p>
+  <h1>{{ filename }}</h1><p>{% if lang == 'en' %}Read-only text preview{% else %}Pré-visualização de texto em modo de leitura{% endif %}</p>
+  <pre>{{ content }}</pre>
+</body></html>

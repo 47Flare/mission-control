@@ -38,12 +38,12 @@ As definições normativas estão em `core/contracts.py`:
 - `Identity(subject_id, account_id, role, authenticated)` — identidade derivada da sessão autenticada pelo host.
 - `ClientContext(owner_account_id, access_account_id, delegated)` e `HostingContext(hosting_id, owner_account_id)` — resolvidos no servidor; IDs enviados pelo browser não são autoridade.
 - `AuthorizationRequest(identity, permission, client, hosting, resource_id)` e `AuthorizationDecision(allowed, reason, delegation_id)`.
-- `CoreServices(identity, authorization, audit, secrets, delegation, client_context, hosting_context)` — portas tipadas fornecidas pelo host. `secrets` é opcional e separado da configuração normal.
+- `CoreServices(identity, authorization, audit, secrets, delegation, client_context, hosting_context, plugin_ports)` — portas tipadas fornecidas pelo host. `secrets` é opcional e separado da configuração normal. `plugin_ports` é um mapa opcional de capacidades funcionais nomeadas pelo ID canónico do plugin; contém apenas serviços injetados pelo composition root confiável, nunca valores fornecidos pelo browser nem configuração/secrets.
 - `AuditSink.emit(event, fields)` — campos estruturados, sanitizados e sem segredos, tokens, cookies ou payloads desnecessários.
 - `CoreConfig.for_plugin(name)` — mapa namespaced para valores não secretos. Credenciais só podem vir de `CoreServices.secrets.get_secret(name)`.
 - `PluginContext` — único ponto de registo permitido ao plugin.
 
-Não criar uma segunda sessão, permission engine, delegação, auditoria ou registry dentro do plugin. O Core revalida autorização em cada pedido plugin. A política operacional específica continua a poder fazer verificações adicionais no ponto de uso.
+Não criar uma segunda sessão, permission engine, delegação, auditoria ou registry dentro do plugin. O Core revalida autorização em cada pedido plugin. A política operacional específica continua a poder fazer verificações adicionais no ponto de uso. Portas funcionais específicas (por exemplo, catálogo de bases ou repositório de Email) podem ser entregues em `CoreServices.plugin_ports[plugin_id]`; a ausência de uma porta obrigatória deve falhar fechado, antes do registo de rotas ou de efeitos externos. O Core mantém-se agnóstico ao tipo concreto dessas portas.
 
 ## 4. Estrutura e lifecycle obrigatório
 
@@ -83,6 +83,8 @@ def create_plugin():
 ```
 
 O host constrói `PluginSource(manifest, create_plugin)` e chama `create_core_app(secret_key=..., services=..., sources=..., trusted_plugins={...}, enabled_plugins={...}, config=...)`. O `secret_key` vem da configuração segura do host, tem pelo menos 32 bytes e nunca vem do plugin, URL ou manifesto.
+
+O composition root local usa `core.plugin_sources.core_plugin_sources()` para obter as quatro fontes estáticas. A função partilha o mesmo `lazy_module_factory` para todos os plugins e não importa os packages até ativação explícita. A allowlist é `TRUSTED_CORE_PLUGINS`; não se descobre código por varrimento de diretórios.
 
 O exemplo completo com factory, services sintéticos, manifesto, blueprint, menu e formulário CSRF usa o manager real em `tests/core_contract/example_plugin.py`; `tests/test_core_contract_example.py` executa-o.
 

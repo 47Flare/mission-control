@@ -1,0 +1,26 @@
+{
+  "name": "sql-eler",
+  "version": "1.0.0",
+  "api_min": "1.1.0",
+  "api_max": "1.1.0",
+  "dependencies": [],
+  "entrypoint": "plugins.sql_eler:create_plugin",
+  "display_name": "47Flare Database Manager (SQL-Eler)",
+  "permissions": ["databases:view"],
+  "menus": [{"key": "sql-eler.database-manager", "label": {"pt": "Bases de dados", "en": "Databases"}, "endpoint": "sql_eler.index", "permission": "databases:view"}],
+  "routes": {
+    "registration": "Core PluginContext.add_blueprint",
+    "automatic_registration": false,
+    "default_enabled": false,
+    "operations": ["GET tables", "GET table columns", "GET table rows"]
+  },
+  "configuration": {
+    "provider": {"type": "enum", "values": ["disabled", "synthetic", "mariadb"], "default": "disabled", "source": "CoreConfig.for_plugin"},
+    "mariadb_enabled": {"type": "boolean", "default": false, "source": "backend"},
+    "credential_secret_refs": {"source": "Core SecretProvider names", "browser_access": false},
+    "ca_files": {"source": "backend public CA paths", "browser_access": false},
+    "tls": {"required": true, "verify_certificate": true, "verify_identity": true}
+  },
+  "lifecycle": ["register", "initialize", "shutdown"],
+  "runtime_disable": "restart Core without plugin"
+}
