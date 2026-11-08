@@ -236,7 +236,7 @@ class LegacyDashboardCompositionTests(unittest.TestCase):
         from legacy_dashboard_composition import legacy_dashboard_sources
         source = next(source for source in legacy_dashboard_sources(fixture.app)
                       if source.manifest.name == "legacy-activity")
-        self.assertEqual(source.manifest.version, "1.0.1")
+        self.assertEqual(source.manifest.version, "1.0.2")
         client = fixture.app.test_client()
         with client.session_transaction() as sess:
             sess["admin_sub"] = "synthetic-admin"

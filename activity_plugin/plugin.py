@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from flask import Blueprint, abort, render_template, request, session
 
@@ -28,6 +30,20 @@ class ActivityPlugin:
         blueprint = Blueprint(
             "activity", __name__, template_folder="templates"
         )
+
+        @blueprint.app_template_filter("activity_local_time")
+        def activity_local_time(value):
+            if not value:
+                return "—"
+            try:
+                date = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                if date.tzinfo is None:
+                    return value
+                return date.astimezone(ZoneInfo("Europe/Lisbon")).strftime(
+                    "%d/%m/%Y %H:%M:%S %Z"
+                )
+            except (ValueError, AttributeError):
+                return value
 
         @blueprint.get("/dashboard/activity")
         def index():
