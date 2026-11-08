@@ -1,0 +1,30 @@
+# Mapa de dependências e inicialização (G30-I)
+
+Estado observado na base `7ab100d026b4a6576bb443a9a97c5f41b5a67d53`. Este mapa descreve o código existente; não significa que os módulos tenham sido migrados para o novo Plugin Manager.
+
+## Grafo funcional observado
+
+| Área | Dependências principais | Entrada/rotas | Inicialização e efeitos |
+|---|---|---|---|
+| Bootstrap legado | `auth.py` → clients, hosting, activity, databases, email_manager, settings, servers, php_manager, resources, domain_manager, file_manager, support | `auth.py` cria Flask e regista blueprints | Importa OAuth/configuração local e chama várias `initialise()`/migrações SQLite; contém autorização global, navegação, sessões e monitorização. Não importar em testes sintéticos genéricos. |
+| Identidade e permissões | `clients.py` | Rotas Core/clientes | Possui utilizadores, memberships, permissões, delegações e auditoria; é a dependência transversal mais central. |
+| Infraestrutura | hosting → clients; servers → clients, hosting; databases → clients, hosting, servers; PHP/resources/domains → clients, hosting | blueprints registados por `auth.py` | Inicializadores próprios de SQLite; rotas de monitorização/servidores podem executar operações externas quando chamadas. |
+| Maily/Settings | email_manager → clients; settings → clients, email_manager | ambos registados pelo bootstrap legado | Settings cria tabela aditiva de auditoria; ações Stalwart têm travas. O acoplamento Settings→Email impede a separação atual. |
+| Support | support → clients | tickets e notificações registados pelo legado | Possui autorização específica de tickets além dos controlos de clients; requer adapter para serviço central de autorização sem perder semântica de tickets. |
+| Filer | file_manager → clients, hosting, file_service, file_transport, file_paths | endpoints registados pelo legado | Serviço de leitura depende de contexto autorizado; adaptadores operacionais permanecem desligados. Runtime do agente é separado e opt-in. |
+| SQL-Eler | database_read_service → sql_read_adapter; lab_database_routes → serviço/adaptador | factory de blueprint laboratorial, sem registo automático | Autorizações injetadas; provider e adaptadores MariaDB não pertencem ao caminho sintético Core. |
+| Ticker | pacote `ticker_gateway` e portas tipadas | sem blueprint Flask/worker ligado | Orquestração transport-neutral; processamento e entrega automáticos falsos por omissão. |
+| Monitoring | rotas e funções embutidas em `auth.py`, mais `servers.py` | endpoints legados | Há caminhos com SSH/subprocesso/rede; manter fora do import e lifecycle do Core novo. |
+
+## Fronteiras e riscos confirmados
+
+- **Confirmado:** `auth.py` é composição e domínio ao mesmo tempo: cria app, sessões/OAuth, navegação, filtros, permissões, registo de rotas e inicialização de tabelas.
+- **Confirmado:** `clients.py` é o principal dono atual de identidade, contexto de conta, módulos e delegações. Core v1 deve ser a única autoridade para novos plugins; um adapter legado deve delegar em `clients.py` durante migração.
+- **Confirmado:** `support.py` mantém verificações específicas de tickets; não devem ser removidas até existir teste de equivalência e revisão de autorização.
+- **Confirmado:** inicializadores SQLite estão distribuídos pelos módulos. `migrations/current_*.sql` são referências de esquema, não um runner transacional versionado.
+- **Confirmado:** os blueprints SQL/Filer laboratoriais são opt-in; Ticker não tem registo Flask na base observada.
+- **Risco a resolver em fases futuras:** ordem e atomicidade dos inicializadores no bootstrap legado; `settings.py` acoplado a Email; filtros/menus e CSP de endpoints embutidos em `auth.py`.
+
+## Semântica de evidência
+
+“Confirmado” significa observado por leitura estática da base identificada. Não foi afirmado comportamento em serviços operacionais nem equivalência funcional completa dos módulos.

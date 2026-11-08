@@ -1,0 +1,92 @@
+"""Public Core API v1. Contracts contain no application imports or side effects."""
+from dataclasses import dataclass, field
+from typing import Any, Callable, Mapping, Protocol
+
+CORE_API_VERSION = "1.0.0"
+
+
+@dataclass(frozen=True)
+class Identity:
+    subject_id: str
+    account_id: str | None
+    role: str
+    authenticated: bool = True
+
+
+@dataclass(frozen=True)
+class ClientContext:
+    owner_account_id: str
+    access_account_id: str
+    delegated: bool = False
+
+
+@dataclass(frozen=True)
+class HostingContext:
+    hosting_id: str
+    owner_account_id: str
+
+
+@dataclass(frozen=True)
+class AuthorizationRequest:
+    identity: Identity
+    permission: str
+    client: ClientContext | None = None
+    hosting: HostingContext | None = None
+    resource_id: str | None = None
+
+
+@dataclass(frozen=True)
+class AuthorizationDecision:
+    allowed: bool
+    reason: str = ""
+    delegation_id: str | None = None
+
+
+class IdentityService(Protocol):
+    def current_identity(self) -> Identity | None: ...
+
+
+class AuthorizationService(Protocol):
+    def authorize(self, request: AuthorizationRequest) -> AuthorizationDecision: ...
+
+
+class DelegationService(Protocol):
+    def revalidate(self, delegation_id: str) -> bool: ...
+
+
+class AuditSink(Protocol):
+    def emit(self, event: str, fields: Mapping[str, Any]) -> None: ...
+
+
+@dataclass(frozen=True)
+class CoreServices:
+    identity: IdentityService
+    authorization: AuthorizationService
+    audit: AuditSink
+    delegation: DelegationService | None = None
+    client_context: Callable[[], ClientContext | None] | None = None
+    hosting_context: Callable[[str], HostingContext | None] | None = None
+
+
+@dataclass(frozen=True)
+class PluginManifest:
+    name: str
+    version: str
+    api_min: str = CORE_API_VERSION
+    api_max: str = CORE_API_VERSION
+    dependencies: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class CoreConfig:
+    values: Mapping[str, Any] = field(default_factory=dict)
+
+    def for_plugin(self, name: str) -> Mapping[str, Any]:
+        value = self.values.get(name, {})
+        return dict(value) if isinstance(value, Mapping) else {}
+
+
+class CorePlugin(Protocol):
+    def register(self, context: "PluginContext") -> None: ...
+    def initialize(self, context: "PluginContext") -> None: ...
+    def shutdown(self, context: "PluginContext") -> None: ...
