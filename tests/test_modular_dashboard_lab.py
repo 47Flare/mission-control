@@ -1,6 +1,10 @@
 """Synthetic proof that existing Support routes can be hosted by Core."""
 import os
 from pathlib import Path
+import runpy
+import socket
+import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -85,4 +89,171 @@ class ModularDashboardLabTests(unittest.TestCase):
     def test_unauthenticated_request_is_rejected_by_core(self):
         response = self.app.test_client().get("/dashboard/tickets")
         self.assertIn(response.status_code, (401, 403))
+
+    def test_modular_support_isolation_between_two_synthetic_clients(self):
+        from datetime import datetime, timezone
+        from test_panel import CA, CB
+
+        now = datetime.now(timezone.utc).isoformat()
+        ticket_a, ticket_b = "a" * 32, "b" * 32
+        with self.legacy_app.app_context(), self.clients.connect() as db:
+            users = {}
+            for client_id in (CA, CB):
+                membership = db.execute(
+                    "SELECT user_id FROM user_client_memberships "
+                    "WHERE client_id=? AND active=1 ORDER BY user_id LIMIT 1",
+                    (client_id,),
+                ).fetchone()
+                self.assertIsNotNone(membership)
+                users[client_id] = membership["user_id"]
+                db.execute(
+                    "INSERT INTO user_client_ticket_permissions "
+                    "(user_id,client_id,can_view,can_manage,updated_at,updated_by) "
+                    "VALUES(?,?,1,1,?,'g34-synthetic-test') "
+                    "ON CONFLICT(user_id,client_id) DO UPDATE SET "
+                    "can_view=1,can_manage=1,updated_at=excluded.updated_at",
+                    (membership["user_id"], client_id, now),
+                )
+            for ticket_id, owner, subject in (
+                    (ticket_a, CA, "Synthetic account A only"),
+                    (ticket_b, CB, "Synthetic account B only")):
+                db.execute(
+                    "INSERT INTO tickets "
+                    "(id,owner_client_id,subject,service,priority,status,created_by_user_id,"
+                    "created_at,updated_at) VALUES(?,?,?,'other','normal','open',?,?,?)",
+                    (ticket_id, owner, subject, users[owner], now, now),
+                )
+
+        def client_for(client_id, subject):
+            client = self.app.test_client()
+            with client.session_transaction() as session:
+                session.update(client_id=client_id, client_sub=subject,
+                               client_version=1, csrf="g34-synthetic-csrf-token-00000001")
+            return client
+
+        client_a = client_for(CA, "subject-a")
+        client_b = client_for(CB, "subject-b")
+        response_a = client_a.get("/dashboard/tickets")
+        self.assertEqual(response_a.status_code, 200)
+        self.assertIn(b"Synthetic account A only", response_a.data)
+        self.assertNotIn(b"Synthetic account B only", response_a.data)
+        self.assertEqual(client_a.get(f"/dashboard/tickets/{ticket_a}").status_code, 200)
+        self.assertEqual(client_b.get(f"/dashboard/tickets/{ticket_b}").status_code, 200)
+        self.assertEqual(client_b.get(f"/dashboard/tickets/{ticket_a}").status_code, 404)
+
+    def test_modular_support_delegation_is_one_hop_and_revocable(self):
+        from datetime import datetime, timezone
+        from test_panel import CA, CB
+
+        now = datetime.now(timezone.utc).isoformat()
+        ticket_id = "c" * 32
+        with self.legacy_app.app_context(), self.clients.connect() as db:
+            user_b = db.execute(
+                "SELECT user_id FROM user_client_memberships "
+                "WHERE client_id=? AND active=1 ORDER BY user_id LIMIT 1", (CB,)
+            ).fetchone()["user_id"]
+            identity_b = db.execute(
+                "SELECT id FROM user_identities WHERE user_id=? AND provider='google' "
+                "AND subject='subject-b' LIMIT 1", (user_b,)
+            ).fetchone()["id"]
+            db.execute(
+                "INSERT INTO user_client_ticket_permissions "
+                "(user_id,client_id,can_view,can_manage,updated_at,updated_by) "
+                "VALUES(?,?,1,0,?,'g34-delegation-test') "
+                "ON CONFLICT(user_id,client_id) DO UPDATE SET can_view=1,can_manage=0",
+                (user_b, CB, now),
+            )
+            db.execute(
+                "INSERT INTO client_ticket_delegations "
+                "(owner_client_id,delegate_client_id,can_view,can_manage,updated_at,updated_by) "
+                "VALUES(?,?,1,0,?,'g34-delegation-test') "
+                "ON CONFLICT(owner_client_id,delegate_client_id) DO UPDATE SET "
+                "can_view=1,can_manage=0,updated_at=excluded.updated_at",
+                (CA, CB, now),
+            )
+            db.execute(
+                "INSERT INTO tickets "
+                "(id,owner_client_id,subject,service,priority,status,created_by_user_id,"
+                "created_at,updated_at) VALUES(?,?,?,'other','normal','open',?,?,?)",
+                (ticket_id, CA, "Delegated synthetic ticket", user_b, now, now),
+            )
+
+        delegate = self.app.test_client()
+        with delegate.session_transaction() as session:
+            session.update(user_id=user_b, identity_id=identity_b, client_id=CB,
+                           client_sub="subject-b", client_version=1,
+                           context_client_id=CA, access_client_id=CB,
+                           csrf="g34-synthetic-csrf-token-00000002")
+        self.assertEqual(delegate.get(f"/dashboard/tickets/{ticket_id}").status_code, 200)
+        with self.legacy_app.app_context(), self.clients.connect() as db:
+            db.execute("DELETE FROM client_ticket_delegations "
+                       "WHERE owner_client_id=? AND delegate_client_id=?", (CA, CB))
+        self.assertIn(delegate.get(f"/dashboard/tickets/{ticket_id}").status_code,
+                      (401, 403, 404))
+
+    def test_modular_dashboard_factory_composes_four_plugins_explicitly(self):
+        from core.dashboard import create_modular_dashboard_app
+        from core.contracts import CoreConfig
+        from core.plugin_sources import TRUSTED_CORE_PLUGINS
+        from test_core_plugin_catalog import _services
+
+        app = create_modular_dashboard_app(
+            secret_key="synthetic-modular-dashboard-key-32-bytes",
+            services=_services(maily=True),
+            enabled_plugins=TRUSTED_CORE_PLUGINS,
+            config=CoreConfig(values={"sql-eler": {"provider_enabled": False}}),
+        )
+        manager = app.extensions["47flare.plugin_manager"]
+        self.assertEqual(set(manager._instances), set(TRUSTED_CORE_PLUGINS))
+        self.assertEqual(set(manager.states.values()), {"enabled"})
+        self.assertEqual(app.extensions["47flare.dashboard.bootstrap"], "modular-core")
+        self.assertEqual(app.test_client().get("/core/health").status_code, 200)
+
+    def test_modular_dashboard_factory_with_core_only_has_no_plugin_routes(self):
+        from core.dashboard import create_modular_dashboard_app
+        from core.plugin_sources import TRUSTED_CORE_PLUGINS
+        from test_core_plugin_catalog import _services
+
+        app = create_modular_dashboard_app(
+            secret_key="synthetic-modular-dashboard-key-32-bytes",
+            services=_services(),
+        )
+        self.assertEqual(app.extensions["47flare.plugin_manager"]._instances, {})
+        self.assertEqual(set(app.extensions["47flare.plugin_manager"].states),
+                         set(TRUSTED_CORE_PLUGINS))
+        self.assertEqual(len(list(app.url_map.iter_rules())), 2)
+        self.assertEqual(app.test_client().get("/core/health").status_code, 200)
+
+    def test_local_bootstrap_selector_preserves_legacy_default_and_synthetic_oauth(self):
+        root = Path(__file__).resolve().parents[1]
+        previous_env = {key: os.environ.get(key) for key in
+                        ("FLAREBO_LAB", "FLAREBO_BOOTSTRAP", "FLAREBO_ADMIN_EMAIL")}
+        socket_methods = (socket.create_connection, socket.socket.connect,
+                          socket.socket.connect_ex, subprocess.Popen)
+        original_path = list(sys.path)
+        os.environ["FLAREBO_LAB"] = "1"
+        os.environ["FLAREBO_ADMIN_EMAIL"] = "admin@example.test"
+        try:
+            os.environ.pop("FLAREBO_BOOTSTRAP", None)
+            runner = (root / "dev" / "run_local.py").read_text(encoding="utf-8")
+            self.assertIn('os.environ.get("FLAREBO_BOOTSTRAP", "legacy")', runner)
+            self.assertIn('app = _legacy_app() if bootstrap == "legacy" else _modular_app()',
+                          runner)
+
+            os.environ["FLAREBO_BOOTSTRAP"] = "modular"
+            namespace = runpy.run_path(str(root / "dev" / "run_local.py"))
+            app = namespace["app"]
+            self.assertEqual(app.extensions["47flare.dashboard.bootstrap"], "modular-lab")
+            response = app.test_client().get("/auth/google/callback")
+            self.assertEqual(response.status_code, 403)
+            self.assertIn("OAuth real desativado", response.get_data(as_text=True))
+        finally:
+            (socket.create_connection, socket.socket.connect,
+             socket.socket.connect_ex, subprocess.Popen) = socket_methods
+            sys.path[:] = original_path
+            for key, value in previous_env.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
 

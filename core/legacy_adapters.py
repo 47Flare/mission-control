@@ -1,0 +1,141 @@
+"""Compatibility adapters for incremental migration from the legacy Dashboard.
+
+These adapters delegate identity and permissions to the existing ``clients``
+and ``support`` modules. They do not create a second identity or policy store.
+The audit sink in this module is explicitly laboratory-only.
+"""
+from __future__ import annotations
+
+import logging
+
+from flask import session
+from werkzeug.exceptions import HTTPException
+
+from .contracts import (CORE_API_VERSION, AuthorizationDecision, AuthorizationRequest,
+                       ClientContext, HostingContext, Identity, PluginManifest)
+from .plugins import PluginSource
+
+
+class LegacySessionIdentity:
+    """Resolve identity from the signed legacy session and existing clients service."""
+
+    def current_identity(self):
+        if session.get("admin_sub"):
+            return Identity(str(session["admin_sub"]), None, "superadmin")
+        if not (session.get("user_id") or session.get("client_id")):
+            return None
+        try:
+            import clients
+            user = clients.current_user()
+            context = clients.current_account_context(required=False)
+            if not user or not context:
+                return None
+            return Identity(str(user["id"]), str(context["client"]["id"]), "client")
+        except HTTPException:
+            return None
+
+
+class LegacyAuthorization:
+    """Delegate authorization decisions to current Dashboard domain policies."""
+
+    def authorize(self, request: AuthorizationRequest) -> AuthorizationDecision:
+        if not request.identity.authenticated:
+            return AuthorizationDecision(False, "identity_not_authenticated")
+        if request.identity.role == "superadmin":
+            return AuthorizationDecision(True)
+        try:
+            module, operation = request.permission.split(":", 1)
+            if module == "support":
+                import clients
+                import support
+                context = clients.current_account_context(required=False)
+                return AuthorizationDecision(
+                    bool(context and support.context_permission(context, operation)))
+            if module in {"hosting", "files", "php", "resources", "domains",
+                          "servers", "databases", "email", "monitoring"}:
+                import clients
+                clients.require_client_module(module, operation)
+                return AuthorizationDecision(True)
+        except HTTPException:
+            return AuthorizationDecision(False, "legacy_permission_denied")
+        except Exception:
+            return AuthorizationDecision(False, "legacy_authorization_unavailable")
+        return AuthorizationDecision(False, "permission_not_mapped")
+
+
+class LegacyAudit:
+    """Laboratory-only log adapter; not a durable production audit implementation."""
+
+    def emit(self, event, fields):
+        logging.getLogger("47flare.core.lab").info(
+            "core_event=%s fields=%s", event, sorted(fields.keys()))
+
+
+def legacy_client_context():
+    """Resolve the selected account through existing membership/delegation rules."""
+    if session.get("admin_sub") or not (session.get("user_id") or session.get("client_id")):
+        return None
+    try:
+        import clients
+        current = clients.current_account_context(required=False)
+        if not current:
+            return None
+        return ClientContext(
+            owner_account_id=str(current["client"]["id"]),
+            access_account_id=str(current["access_client_id"]),
+            delegated=bool(current.get("delegated")),
+        )
+    except HTTPException:
+        return None
+
+
+def legacy_hosting_context(hosting_id):
+    """Resolve hosting ownership from the current local Dashboard catalog."""
+    import clients
+    with clients.connect() as db:
+        row = db.execute(
+            "SELECT client_id FROM hosting_assignments WHERE hosting_id=? LIMIT 1",
+            (hosting_id,),
+        ).fetchone()
+    if not row:
+        return None
+    return HostingContext(str(hosting_id), str(row["client_id"]))
+
+
+class LegacySupportPlugin:
+    """Expose existing Support routes through the shared Core route manager."""
+
+    def register(self, context):
+        import support
+        context.add_blueprint(support.bp, policies={
+            "ticket_list": {"GET": "support:view"},
+            "ticket_new": {"GET": "support:manage"},
+            "ticket_create": {"POST": "support:manage"},
+            "ticket_detail": {"GET": "support:view"},
+            "ticket_reply": {"POST": "support:manage"},
+            "ticket_update": {"POST": "support:manage"},
+            "mark_notifications_read": {"POST": "support:view"},
+        })
+        context.add_menu_item({
+            "key": "support.tickets",
+            "label": {"pt": "Tickets", "en": "Tickets"},
+            "endpoint": "support.ticket_list",
+            "permission": "support:view",
+        })
+
+    def initialize(self, _context):
+        return None  # Schema preparation is an explicit host action.
+
+    def shutdown(self, _context):
+        return None
+
+
+def legacy_support_source():
+    return PluginSource(
+        manifest=PluginManifest(
+            name="legacy-support", version="1.0.0",
+            entrypoint="core.legacy_adapters:LegacySupportPlugin",
+            api_min=CORE_API_VERSION, api_max=CORE_API_VERSION, dependencies=(),
+        ),
+        loader=LegacySupportPlugin,
+    )
