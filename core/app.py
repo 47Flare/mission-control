@@ -39,8 +39,15 @@ def create_core_host_app(*, secret_key, config=None, import_name=None, template_
 
 
 def create_core_app(*, secret_key, services, sources=(), enabled_plugins=(), trusted_plugins=(),
-                    config=None, csrf_protector=None, template_folder=None):
-    app = create_core_host_app(secret_key=secret_key, template_folder=template_folder)
+                    config=None, host_config=None, csrf_protector=None, template_folder=None):
+    """Build a fresh host app and mount its plugins before returning it.
+
+    ``host_config`` is Flask/application configuration. ``config`` remains the
+    namespaced, non-secret CoreConfig consumed by plugins. Keeping these inputs
+    separate prevents plugin settings from silently becoming host settings.
+    """
+    app = create_core_host_app(secret_key=secret_key, config=host_config,
+                               template_folder=template_folder)
     app.add_url_rule("/core/health", "core_health", lambda: jsonify({"status": "ok"}))
     mount_core_plugins(
         app, services=services, sources=sources, enabled_plugins=enabled_plugins,

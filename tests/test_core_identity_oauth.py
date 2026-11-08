@@ -12,7 +12,7 @@ import unittest
 from urllib.parse import parse_qs, urlsplit
 
 from core.audit_sqlite_lab import SQLiteLabAuditSink
-from core.contracts import (AuthorizationDecision, CoreServices, Identity)
+from core.contracts import (AuthorizationDecision, CoreConfig, CoreServices, Identity)
 from core.dashboard import create_modular_dashboard_app
 from core.oauth import (CoreOAuthFlow, OAuthConfiguration, OAuthFlowError,
                         SessionOAuthStateStore, VerifiedOAuthIdentity)
@@ -101,6 +101,23 @@ class CoreIdentityOAuthTests(unittest.TestCase):
         finally:
             if previous_auth is not None:
                 sys.modules["auth"] = previous_auth
+
+    def test_dashboard_factory_separates_host_and_plugin_configuration(self):
+        app = create_modular_dashboard_app(
+            secret_key="synthetic-oauth-session-key-32-bytes-minimum",
+            services=self.app.extensions["47flare.plugin_manager"].services,
+            enabled_plugins=(),
+            host_config={"SESSION_COOKIE_NAME": "synthetic-dashboard-session",
+                         "FLAREBO_LAB": "1"},
+            config=CoreConfig({"sample-plugin": {"mode": "synthetic"}}),
+        )
+        self.assertEqual(app.config["SESSION_COOKIE_NAME"],
+                         "synthetic-dashboard-session")
+        self.assertEqual(app.config["FLAREBO_LAB"], "1")
+        self.assertEqual(
+            app.extensions["47flare.plugin_manager"].config.for_plugin("sample-plugin"),
+            {"mode": "synthetic"},
+        )
 
     def test_synthetic_login_renew_expire_logout_and_revocation(self):
         with self.app.test_request_context("/"):

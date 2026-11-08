@@ -18,7 +18,7 @@ from .plugin_sources import TRUSTED_CORE_PLUGINS, core_plugin_sources
 def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
                                  config=None, template_folder=None,
                                  include_legacy_support=False, csrf_protector=None,
-                                 oauth_flow=None):
+                                 oauth_flow=None, host_config=None):
     """Compose an unpublished Dashboard app; activation is explicit and fail-closed.
 
     Plugin sources are the static Core catalog. ``legacy-support`` is included
@@ -46,6 +46,7 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
         enabled_plugins=enabled,
         trusted_plugins=trusted,
         config=config,
+        host_config=host_config,
         csrf_protector=csrf_protector or SessionCSRF(
             session_token_key="csrf", form_token_fields=("csrf", "csrf_token")),
         template_folder=template_folder,
