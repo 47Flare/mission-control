@@ -3,12 +3,24 @@
   "purpose": "Selective integration of the Ticker transport-neutral Email Gateway contracts and synthetic tests",
   "base_branch": "integration/bo-g4",
   "base_commit": "4448a51a23c942fddd443e2da7be425a5fe39ede",
+  "core_api_reference": {
+    "branch": "integration/bo-g4",
+    "commit": "3791d0eefb755c1c2e70450e806595683073e4cd",
+    "api_version": "1.0.0",
+    "access": "read-only"
+  },
   "source_branch": "agent/ticker",
+  "ticker_parent_commit": "d09b5c43e35d5a62c69f772218d7a1a250acb877",
   "scope": "laboratory_only_no_operational_activation",
   "selected_paths": [
     {
       "path": "ticker_gateway/__init__.py",
       "role": "package surface",
+      "owner": "Ticker"
+    },
+    {
+      "path": "ticker_gateway/manifest.json",
+      "role": "Core Plugin Manager v1 manifest; no Maily or Support registry dependency",
       "owner": "Ticker"
     },
     {
@@ -48,7 +60,12 @@
     },
     {
       "path": "ticker_gateway/plugin.py",
-      "role": "standalone plugin entry point and capability reporting for absent peers",
+      "role": "Core v1 lifecycle, staged route/permission/navigation registration and capability reporting",
+      "owner": "Ticker"
+    },
+    {
+      "path": "ticker_gateway/routes.py",
+      "role": "lazy-loaded admin status blueprint, secured by Core PluginContext permission guard",
       "owner": "Ticker"
     },
     {
@@ -58,7 +75,7 @@
     },
     {
       "path": "ticker_gateway/web_contracts.py",
-      "role": "host-supplied authorization, route and admin-interface contracts; no mounted routes",
+      "role": "host-supplied authorization and admin-interface contracts; route mounting is staged via Core v1 PluginContext",
       "owner": "Ticker"
     },
     {
@@ -79,6 +96,11 @@
     {
       "path": "tests/test_ticker_gateway_plugin.py",
       "role": "synthetic tests for isolated startup, absent peers, failure handling and no side effects",
+      "owner": "Ticker"
+    },
+    {
+      "path": "tests/test_ticker_core_v1.py",
+      "role": "structural Core v1 lifecycle, manifest, route, permission and configuration tests",
       "owner": "Ticker"
     },
     {
@@ -105,10 +127,11 @@
     "support.py changes",
     "clients.py changes",
     "auth.py changes",
-    "Flask route or blueprint registration",
+    "legacy Flask route registration outside the Core v1 lifecycle",
     "operational database migration or schema runner",
     "IMAP/SMTP transport implementation or credentials",
     "worker startup or automatic processing enablement",
+    "Core package modifications or registry implementation",
     "Maily mailbox/configuration implementation",
     "CT, Stalwart, DNS or service changes"
   ],

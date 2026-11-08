@@ -9,11 +9,16 @@ from .plugin import PluginStatus, TickerPlugin
 from .configuration import TickerConfig
 from .web_contracts import CoreRouteAuthorization, TickerAdminInterface
 
+
+def create_plugin():
+    """Core v1 lazy-loader factory. Does not start workers or transports."""
+    return TickerPlugin()
+
 __all__ = [
     'AttachmentDescriptor', 'AuthenticatedIdentity', 'CoreAuthorizationPort',
     'CoreRouteAuthorization', 'DeliveryState', 'EmailOrigin', 'GatewayStorePort',
     'GatewayUnitOfWork', 'InboundEnvelope', 'InboundTransportPort', 'IngestResult',
     'MailServicePort', 'OutboundMessage', 'ParsedEmail', 'PluginStatus', 'QueueState',
     'SubmissionResult', 'SupportCenterPort', 'TickerAdminInterface', 'TickerConfig',
-    'TickerPlugin', 'TicketMatch',
+    'TickerPlugin', 'TicketMatch', 'create_plugin',
 ]

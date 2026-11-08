@@ -35,12 +35,81 @@ class TickerPlugin:
         # An interface-only port is not an operational transport implementation.
         self.inbound_transport = inbound_transport
         self.worker_runtime = WorkerRuntime()
+        self.lifecycle_state = 'created'
+        self._routes_registered = False
+        self._core_context = None
         self.gateway = EmailGateway(
             store=store, core=core, support=support, mail_service=mail_service,
             automatic_processing=self.config.automatic_processing,
             automatic_delivery=self.config.automatic_delivery,
             enabled=self.config.enabled,
         )
+
+    def _rebuild_gateway(self):
+        self.gateway = EmailGateway(
+            store=self.store, core=self.core, support=self.support, mail_service=self.mail_service,
+            automatic_processing=self.config.automatic_processing,
+            automatic_delivery=self.config.automatic_delivery,
+            enabled=self.config.enabled,
+        )
+
+    def register(self, context):
+        """Core API v1 lifecycle hook: stage routes, permission and navigation."""
+        if self.lifecycle_state != 'created':
+            raise RuntimeError('Ticker plugin can only register once')
+        self._core_context = context
+        if context.config:
+            self.config = TickerConfig.from_mapping(context.config)
+            self._rebuild_gateway()
+
+        from .routes import create_admin_blueprint
+
+        blueprint = create_admin_blueprint(self._admin_status)
+        context.add_permission('ticker.manage')
+        context.add_blueprint(blueprint, permission='ticker.manage')
+        context.add_menu_item({
+            'id': 'ticker.email_gateway',
+            'label': 'Email Gateway',
+            'endpoint': 'ticker_gateway.status',
+            'permission': 'ticker.manage',
+        })
+        self._routes_registered = True
+        self.lifecycle_state = 'registered'
+
+    def initialize(self, context):
+        """Core API v1 lifecycle hook; deliberately starts no external resources."""
+        if self.lifecycle_state != 'registered' or context is not self._core_context:
+            raise RuntimeError('Ticker plugin must be registered with this Core context first')
+        self.lifecycle_state = 'initialized'
+
+    def shutdown(self, context):
+        """Core API v1 lifecycle hook; safe and idempotent before workers exist."""
+        if self.lifecycle_state == 'stopped':
+            return
+        self.worker_runtime.stop()
+        self.lifecycle_state = 'stopped'
+
+    def _admin_status(self):
+        status = self.status
+        missing = [name for name, available in (
+            ('storage', status.store_available), ('core_authorization', status.core_available),
+            ('support_center', status.support_available), ('mail_service', status.mail_service_available),
+        ) if not available]
+        return {
+            'enabled': status.enabled,
+            'automatic_processing': status.automatic_processing_enabled,
+            'automatic_delivery': status.automatic_delivery_enabled,
+            'dependencies': {
+                'store': status.store_available,
+                'core_authorization': status.core_available,
+                'support_center': status.support_available,
+                'mail_service': status.mail_service_available,
+            },
+            'inbound_transport': status.inbound_transport_available,
+            'workers_running': status.workers_running,
+            'state': ('disabled' if not status.enabled else
+                      'ready' if not missing and status.inbound_transport_available else 'degraded'),
+        }
 
     @property
     def status(self):
@@ -53,7 +122,7 @@ class TickerPlugin:
             support_available=self.support is not None,
             mail_service_available=self.mail_service is not None,
             inbound_transport_available=False,
-            routes_mounted=False,
+            routes_mounted=self._routes_registered,
             workers_running=self.worker_runtime.status.running,
         )
 

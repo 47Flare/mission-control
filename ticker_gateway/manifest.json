@@ -1,0 +1,7 @@
+{
+  "name": "ticker",
+  "version": "1.0.0",
+  "api_min": "1.0.0",
+  "api_max": "1.0.0",
+  "dependencies": []
+}
