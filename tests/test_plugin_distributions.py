@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from importlib.metadata import PathDistribution
 
 from core.plugin_distributions import (
     ENTRY_POINT_GROUP,
@@ -21,7 +22,7 @@ from core.plugin_distributions import (
 
 class InstalledPluginDistributionTests(unittest.TestCase):
     def install_fixture(self, root, *, version="1.0.0", entrypoint="demo_plugin:create_plugin",
-                        manifest=True, module=True, requires=""):
+                        manifest=True, module=True, requires="", extra_entrypoints=()):
         site = Path(root) / "site-packages"
         package = site / "demo_plugin"
         package.mkdir(parents=True, exist_ok=True)
@@ -43,7 +44,9 @@ class InstalledPluginDistributionTests(unittest.TestCase):
         (templates / "view.html").write_bytes(files["demo_plugin/templates/view.html"])
         metadata = (f"Metadata-Version: 2.1\nName: demo-plugin\nVersion: {version}\n"
                     + (f"Requires-Dist: {requires}\n" if requires else "") + "\n").encode()
-        ep_data = (f"[{ENTRY_POINT_GROUP}]\ndemo = {entrypoint}\n\n").encode()
+        ep_lines = [f"demo = {entrypoint}"]
+        ep_lines.extend(f"{name} = {value}" for name, value in extra_entrypoints)
+        ep_data = (f"[{ENTRY_POINT_GROUP}]\n" + "\n".join(ep_lines) + "\n\n").encode()
         (dist_info / "METADATA").write_bytes(metadata)
         (dist_info / "entry_points.txt").write_bytes(ep_data)
         files["demo_plugin-" + version + ".dist-info/METADATA"] = metadata
@@ -58,6 +61,29 @@ class InstalledPluginDistributionTests(unittest.TestCase):
         csv.writer(output, lineterminator="\n").writerows(rows)
         (dist_info / "RECORD").write_text(output.getvalue(), encoding="utf-8")
         return site, importlib.metadata.PathDistribution(dist_info)
+
+    def install_foreign_distribution(self, root, name, version, entries):
+        site = Path(root) / "foreign-site"
+        dist_info = site / f"{name}-{version}.dist-info"
+        dist_info.mkdir(parents=True, exist_ok=True)
+        metadata = f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n\n".encode()
+        ep_data = (f"[{ENTRY_POINT_GROUP}]\n" + "\n".join(
+            f"{ep_name} = {value}" for ep_name, value in entries
+        ) + "\n\n").encode()
+        (dist_info / "METADATA").write_bytes(metadata)
+        (dist_info / "entry_points.txt").write_bytes(ep_data)
+        rows = []
+        for relative, content in (
+            (f"{name}-{version}.dist-info/METADATA", metadata),
+            (f"{name}-{version}.dist-info/entry_points.txt", ep_data),
+        ):
+            digest = base64.urlsafe_b64encode(hashlib.sha256(content).digest()).rstrip(b"=").decode()
+            rows.append((relative, f"sha256={digest}", str(len(content))))
+        rows.append((f"{name}-{version}.dist-info/RECORD", "", ""))
+        output = io.StringIO()
+        csv.writer(output, lineterminator="\n").writerows(rows)
+        (dist_info / "RECORD").write_text(output.getvalue(), encoding="utf-8")
+        return PathDistribution(dist_info)
 
     def update_record(self, site, relative, content):
         record = next(site.glob("*.dist-info/RECORD"))
@@ -123,6 +149,39 @@ class InstalledPluginDistributionTests(unittest.TestCase):
             site, dist = self.install_fixture(root, entrypoint="evil:run")
             with patch("core.plugin_distributions.distributions", return_value=[dist]):
                 with self.assertRaisesRegex(PluginDistributionError, "does not match"):
+                    self.resolve(dist, allowed_roots=[site])
+
+    def test_unexpected_extra_entrypoint_in_candidate_is_rejected(self):
+        with tempfile.TemporaryDirectory() as root:
+            site, dist = self.install_fixture(
+                root, extra_entrypoints=(("unreviewed", "unreviewed_plugin:run"),)
+            )
+            with patch("core.plugin_distributions.distributions", return_value=[dist]):
+                with self.assertRaisesRegex(PluginDistributionError, "exactly one Core plugin"):
+                    self.resolve(dist, allowed_roots=[site])
+
+    def test_distinct_entrypoint_from_another_distribution_is_allowed(self):
+        with tempfile.TemporaryDirectory() as root:
+            site, dist = self.install_fixture(root)
+            other = self.install_foreign_distribution(
+                root, "other-plugin", "2.0.0", (("other", "other_plugin:create_plugin"),)
+            )
+            with patch("core.plugin_distributions.distributions", return_value=[dist, other]):
+                sys.path.insert(0, str(site))
+                try:
+                    self.assertEqual(self.resolve(dist, allowed_roots=[site]).entry_point.name, "demo")
+                finally:
+                    sys.path.remove(str(site))
+                    sys.modules.pop("demo_plugin", None)
+
+    def test_same_plugin_entrypoint_claimed_by_another_distribution_is_rejected(self):
+        with tempfile.TemporaryDirectory() as root:
+            site, dist = self.install_fixture(root)
+            other = self.install_foreign_distribution(
+                root, "other-plugin", "2.0.0", (("demo", "other_plugin:create_plugin"),)
+            )
+            with patch("core.plugin_distributions.distributions", return_value=[dist, other]):
+                with self.assertRaisesRegex(PluginDistributionError, "claimed by multiple"):
                     self.resolve(dist, allowed_roots=[site])
 
     def test_missing_dependency_is_rejected(self):

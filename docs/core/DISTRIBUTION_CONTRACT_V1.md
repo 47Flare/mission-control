@@ -48,15 +48,18 @@ Para um plugin instalado, o Core:
 
 1. procura a distribuição pelo nome canonicalizado PEP 503 e rejeita ausência
    ou duplicação;
-2. exige um único entry point do grupo e nome autorizados, com valor idêntico
-   ao catálogo Core e ao manifesto;
-3. exige metadata, módulo, manifesto e restantes ficheiros do package no
+2. inspeciona o grupo `47flare.core.plugins` completo da distribuição candidata
+   e exige exatamente o entry point permitido pelo catálogo, com valor idêntico
+   ao catálogo Core e ao manifesto; qualquer entrada adicional é rejeitada;
+3. rejeita se outra distribuição reclamar o mesmo nome de plugin, mas não
+   confunde entry points distintos declarados por outras distribuições;
+4. exige metadata, módulo, manifesto e restantes ficheiros do package no
    `Distribution.files` instalado;
-4. verifica os hashes disponíveis no `RECORD` PEP 376 para metadata, código e
+5. verifica os hashes disponíveis no `RECORD` PEP 376 para metadata, código e
    recursos;
-5. exige que os ficheiros estejam em `purelib`/`platlib` do interpretador e
+6. exige que os ficheiros estejam em `purelib`/`platlib` do interpretador e
    rejeita cópias do package em conflito no `sys.path` ou no import machinery;
-6. carrega pelo `EntryPoint.load()` e compara a origem do módulo carregado com
+7. carrega pelo `EntryPoint.load()` e compara a origem do módulo carregado com
    o ficheiro registado pela distribuição antes de invocar a factory.
 
 Uma distribuição presente mas inválida nunca ativa fallback para o checkout.

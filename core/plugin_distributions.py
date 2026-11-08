@@ -54,9 +54,10 @@ def read_verified_manifest(verified: PluginDistribution) -> dict:
     return data
 
 
-def _distribution_matches(name: str) -> list[Distribution]:
+def _distribution_matches(name: str, installed=None) -> list[Distribution]:
     wanted = canonicalize_name(name)
-    return [item for item in distributions()
+    candidates = distributions() if installed is None else installed
+    return [item for item in candidates
             if canonicalize_name(item.metadata.get("Name", "")) == wanted]
 
 
@@ -139,7 +140,8 @@ def resolve_installed_plugin(*, distribution_name: str, entry_point_name: str,
                              manifest_path: str,
                              allowed_roots=None) -> PluginDistribution:
     """Resolve a single installed distribution and verify its packaging evidence."""
-    matches = _distribution_matches(distribution_name)
+    installed_distributions = tuple(distributions())
+    matches = _distribution_matches(distribution_name, installed_distributions)
     if len(matches) != 1:
         if not matches:
             raise PluginDistributionError(f"plugin distribution is missing: {distribution_name}")
@@ -155,16 +157,36 @@ def resolve_installed_plugin(*, distribution_name: str, entry_point_name: str,
             raise PluginDistributionError(f"distribution metadata record is missing or ambiguous: {metadata_name}")
         _recorded_file(dist, metadata_records[0].as_posix(), require_hash=True)
 
-    entry_points = [item for item in dist.entry_points
-                    if item.group == ENTRY_POINT_GROUP and item.name == entry_point_name]
-    if len(entry_points) != 1:
-        raise PluginDistributionError("plugin entry point is missing or duplicated")
-    entry_point = entry_points[0]
+    # The contract allows exactly one Core entry point in a plugin
+    # distribution. Validate the whole candidate group so a valid allowlisted
+    # entry cannot conceal an additional, unreviewed factory in the same
+    # distribution. Other distributions may have their own distinct entry
+    # points; only a claim for this plugin ID is an ambiguity.
+    candidate_entries = [item for item in dist.entry_points
+                         if item.group == ENTRY_POINT_GROUP]
+    if len(candidate_entries) != 1:
+        raise PluginDistributionError(
+            "distribution must declare exactly one Core plugin entry point"
+        )
+    entry_point = candidate_entries[0]
+    if entry_point.name != entry_point_name:
+        raise PluginDistributionError(
+            "distribution declares an unexpected Core plugin entry point"
+        )
     if entry_point.value != entry_point_value:
         raise PluginDistributionError("plugin entry point does not match the Core allowlist")
     if entry_point.dist is None or canonicalize_name(
             entry_point.dist.metadata.get("Name", "")) != canonicalize_name(distribution_name):
         raise PluginDistributionError("entry point is not owned by the selected distribution")
+
+    competing_entries = []
+    for installed_dist in installed_distributions:
+        for candidate in installed_dist.entry_points:
+            if candidate.group == ENTRY_POINT_GROUP and candidate.name == entry_point_name:
+                owner_name = installed_dist.metadata.get("Name", "")
+                competing_entries.append((canonicalize_name(owner_name), candidate))
+    if len(competing_entries) != 1 or competing_entries[0][0] != canonicalize_name(distribution_name):
+        raise PluginDistributionError("plugin entry point is claimed by multiple or unexpected distributions")
 
     # Installer metadata is authoritative for Python requirements. Check that
     # every unconditional requirement is present; version solving remains the
@@ -175,7 +197,7 @@ def resolve_installed_plugin(*, distribution_name: str, entry_point_name: str,
             # selected environment/extras; do not misinterpret PEP 508 here.
             continue
         match = re.match(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)", requirement)
-        if match and not _distribution_matches(match.group(1)):
+        if match and not _distribution_matches(match.group(1), installed_distributions):
             raise PluginDistributionError(f"plugin dependency is missing: {match.group(1)}")
 
     module_file = _module_file(dist, module_name)

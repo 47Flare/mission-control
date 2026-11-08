@@ -1,0 +1,166 @@
+{
+  "mission": "47Flare G41.1-I",
+  "created_date": "2026-11-08",
+  "core_api": "1.1.0",
+  "base": {
+    "branch": "integration/g41-verifiable-distributions",
+    "commit": "cf04e2a4f08ec351acb83ef1d510ad697bc4383b",
+    "parent_base_g40": "d2f737e88ef21c46a0b9629672db662ffa6199f0"
+  },
+  "source_commits_integrated_into_core": [],
+  "core_changes": [
+    {
+      "path": "core/plugin_distributions.py",
+      "git_blob": "8677b64d6a9eef0ab2b990ee76f1b2ca71260e4a",
+      "sha256": "18867ab571caa8e54827a6c17756afc643367240a5cf1634e4874150c5c6daec"
+    },
+    {
+      "path": "tests/test_plugin_distributions.py",
+      "git_blob": "bf4ab00cfff74d9ffd8ea4ac2a4b8462fd25393b",
+      "sha256": "6c86a35362520591da047fcfa12e43b23a9f1f1659f67c8bef842793364136ed"
+    },
+    {
+      "path": "docs/core/DISTRIBUTION_CONTRACT_V1.md",
+      "git_blob": "df5a3242824473d722959cd040a9fba37d82b8c1",
+      "sha256": "e081b85bee9b97b674a440105413fb72f081f6c7a7fed1092e6d8469e41d8756"
+    },
+    {
+      "path": "docs/core/G41.1-I-REPORT.md",
+      "git_blob": "5ee36efacca3bfd50342e0e35bb29518699b671e",
+      "sha256": "12182f838f01c7f33a06c52f69090770e74b0c906d35bf78edc8c615ecb288c6"
+    }
+  ],
+  "loader_adaptation": [
+    "A distribuição candidata tem de declarar exatamente um entry point em 47flare.core.plugins, igual ao catálogo Core.",
+    "Entry points adicionais dentro da distribuição candidata são recusados antes de carregar o módulo.",
+    "Distribuições distintas podem declarar IDs distintos; uma segunda distribuição a reclamar o mesmo ID é recusada.",
+    "A enumeração de distribuições é mantida como snapshot durante a resolução.",
+    "RECORD é tratado como verificação de integridade local, não como autenticação do publicador."
+  ],
+  "agent_deliveries": [
+    {
+      "plugin": "filer",
+      "branch": "agent/filer",
+      "branch_head_observed": "854aa79e08188dedff512f1332bc4fb6885a5422",
+      "wheel_source_commit": "9e673acd70badc2392effde969372ab1fc66b7ff",
+      "source_path": "worktrees/agents/filer",
+      "source_merged_into_core": false,
+      "delivery_classification": "wheel externa verificada pelo loader Core; código não copiado para a branch central"
+    },
+    {
+      "plugin": "maily",
+      "branch": "agent/maily",
+      "branch_head_observed": "70fe0462f20608c08d0b6a15dacd960b2bedc9f5",
+      "wheel_source_commit_declared": "70fe0462f20608c08d0b6a15dacd960b2bedc9f5",
+      "source_path": "worktrees/agents/maily",
+      "source_merged_into_core": false,
+      "delivery_classification": "wheel externa verificada pelo loader Core; código não copiado para a branch central"
+    }
+  ],
+  "distributions": [
+    {
+      "plugin": "legacy-activity",
+      "distribution": "47flare-legacy-activity-plugin",
+      "version": "1.0.2",
+      "core_api": "1.1.0",
+      "source_commit": "cf04e2a4f08ec351acb83ef1d510ad697bc4383b",
+      "wheel_path": "release-lab/g41-activity-dist/47flare_legacy_activity_plugin-1.0.2-py3-none-any.whl",
+      "wheel_sha256": "64dba6e4d97c6518cfe4033ef9a9f4658167d15abebfbb29cf82b631395bdc53",
+      "entrypoint": "legacy-activity = activity_plugin:create_plugin"
+    },
+    {
+      "plugin": "filer",
+      "distribution": "47flare-filer-plugin",
+      "version": "1.0.0",
+      "core_api": "1.1.0",
+      "source_commit": "9e673acd70badc2392effde969372ab1fc66b7ff",
+      "wheel_path": "release-lab/g41.1-filer-9e673ac/wheels/47flare_filer_plugin-1.0.0-py3-none-any.whl",
+      "wheel_sha256": "014728baa9139c4ca7204d1389883ae28abd528a6ebb7238d81a34da379eaa5c",
+      "entrypoint": "filer = filer_plugin:create_plugin"
+    },
+    {
+      "plugin": "maily",
+      "distribution": "47flare-maily-plugin",
+      "version": "1.2.0",
+      "core_api": "1.1.0",
+      "source_commit_declared": "70fe0462f20608c08d0b6a15dacd960b2bedc9f5",
+      "wheel_path": "worktrees/agents/maily/dist/g41/47flare_maily_plugin-1.2.0-py3-none-any.whl",
+      "wheel_sha256": "4c3b9a22e42ff796a7224e50c5b4b865cf8ac45858918773668a0450a59f7630",
+      "entrypoint": "maily = maily.plugin:create_plugin"
+    },
+    {
+      "plugin": "sql-eler",
+      "distribution": "47flare-database-manager",
+      "version": "1.0.0",
+      "core_api": "1.1.0",
+      "source_commit": null,
+      "source_commit_status": "não registado no manifesto do wheel consultado",
+      "wheel_path": "release-lab/g41-plugin-dist/sql/47flare_database_manager-1.0.0-py3-none-any.whl",
+      "wheel_sha256": "1540e2857e33352ffb0a8abf64e3f51ba21675fb2ac0e465156f8b1114ac77cf",
+      "entrypoint": "sql-eler = sql_eler:create_plugin"
+    },
+    {
+      "plugin": "ticker",
+      "distribution": "47flare-ticker-plugin",
+      "version": "1.0.1",
+      "core_api": "1.1.0",
+      "source_commit": null,
+      "source_commit_status": "não registado no manifesto do wheel consultado",
+      "wheel_path": "release-lab/g41-plugin-dist/ticker/47flare_ticker_plugin-1.0.1-py3-none-any.whl",
+      "wheel_sha256": "e9f02502810ca9d21e32e13a6d9e7b5ce869f88522a214abdd6ae41ad0e81a9e",
+      "entrypoint": "ticker = ticker_gateway:create_plugin"
+    }
+  ],
+  "update_rollback_artifacts": [
+    {
+      "plugin": "filer",
+      "version": "1.0.1",
+      "wheel_path": "release-lab/g41.1-filer-9e673ac/update-wheels/47flare_filer_plugin-1.0.1-py3-none-any.whl",
+      "wheel_sha256": "4f5f7d42ca02328a92007ad64f32cbfe76453b5f778821ba363f169fe888bee7",
+      "source_commit": null
+    },
+    {
+      "plugin": "maily",
+      "version": "1.1.0",
+      "wheel_path": "worktrees/agents/maily/devdata/g41-package-2c704edf2365434e96365e46e52affe8/baseline-wheel/47flare_maily_plugin-1.1.0-py3-none-any.whl",
+      "wheel_sha256": "352b2ba764cee99caa5b209a6b7b1fab47fa4572103d36c4e0fc227bc6eb5b48",
+      "source_commit": null
+    }
+  ],
+  "validation": {
+    "python": "3.12.14 Windows AMD64",
+    "uv": "0.13.5",
+    "offline_wheel_install": true,
+    "all_five_factories_loaded_from_installed_distributions": true,
+    "core_api_metadata_all_1_1_0": true,
+    "uv_pip_check": "passed",
+    "empty_environment_after_uninstall": "zero optional sources and Activity absent",
+    "entrypoint_specific_tests": {
+      "run": 14,
+      "passed": 14,
+      "failed": 0
+    },
+    "full_suite": {
+      "run": 624,
+      "passed": 607,
+      "skipped": 17,
+      "failed": 0,
+      "expected_failures": 0
+    },
+    "activity_update_rollback": "validated in G41; not repeated in G41.1",
+    "filer_update_rollback": "1.0.0 -> 1.0.1 -> 1.0.0 -> 1.0.1; loader verified each stage",
+    "maily_update_rollback": "1.1.0 -> 1.2.0 -> 1.1.0 -> 1.2.0; loader verified each stage",
+    "ticker_sql_update_rollback": "not run; no alternative verified wheel version available",
+    "linux_filer_skips": 10,
+    "email_skips": 7,
+    "external_services_contacted": false,
+    "operational_lifecycle_activated": false,
+    "final_probe_after_entrypoint_fix": true
+  },
+  "trust_limits": {
+    "record_hashes_prove_local_integrity_only": true,
+    "publisher_authenticity_proven": false,
+    "signature_scheme_introduced": false
+  },
+  "artifacts_are_outside_git": true
+}
