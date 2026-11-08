@@ -35,7 +35,7 @@ def _guard_factory(sandbox: Path):
             raise OSError("G40 update lab blocks external processes")
         if event == "sqlite3.connect":
             target = os.fsdecode(args[0])
-            if target != ":memory:" and not target.startswith("file:ticker_lab_"):
+            if target != ":memory:":
                 path = Path(target).resolve()
                 if not path.is_relative_to(resolved):
                     raise OSError("G40 update lab blocks external SQLite")
