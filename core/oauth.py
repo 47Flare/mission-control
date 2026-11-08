@@ -1,0 +1,228 @@
+"""Provider-neutral OAuth callback orchestration for Core hosts.
+
+The provider adapter owns protocol details and secret retrieval. This module
+owns one-time state, identity handoff, session transitions, and safe audit
+events. It never performs network I/O or stores provider tokens itself.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from hashlib import sha256
+import secrets
+from hmac import compare_digest
+from typing import Protocol
+from urllib.parse import urlsplit
+
+from flask import session
+
+from .contracts import Identity
+
+
+class OAuthProvider(Protocol):
+    """Trusted adapter; callback must validate signature, audience, issuer and nonce."""
+
+    def authorization_url(self, configuration, state: str, nonce: str) -> str: ...
+    def exchange_and_validate(self, code: str, configuration, nonce: str): ...
+
+
+class OAuthStateStore(Protocol):
+    def store(self, state: str, nonce: str) -> None: ...
+    def consume(self, state: str) -> str | None: ...
+
+
+class OAuthIdentityResolver(Protocol):
+    def __call__(self, provider_identity: "VerifiedOAuthIdentity") -> Identity | None: ...
+
+
+class OAuthFlowError(RuntimeError):
+    """Sanitized OAuth outcome; contains no provider exception or token data."""
+
+    def __init__(self, code):
+        self.code = code
+        super().__init__(code)
+
+
+@dataclass(frozen=True)
+class OAuthConfiguration:
+    issuer: str
+    client_id: str
+    redirect_uri: str
+    scopes: tuple[str, ...] = ("openid", "email", "profile")
+
+    def __post_init__(self):
+        for name, value in (("issuer", self.issuer), ("redirect_uri", self.redirect_uri)):
+            parsed = urlsplit(value) if isinstance(value, str) else None
+            if (parsed is None or parsed.scheme != "https" or not parsed.netloc
+                    or parsed.username is not None or parsed.password is not None
+                    or parsed.fragment):
+                raise ValueError("OAuth URLs must be absolute HTTPS URLs")
+        if not isinstance(self.client_id, str) or not self.client_id.strip():
+            raise ValueError("OAuth client_id is required")
+        if (not isinstance(self.scopes, tuple) or not self.scopes
+                or any(not isinstance(scope, str) or not scope for scope in self.scopes)):
+            raise ValueError("OAuth scopes must be a non-empty tuple")
+
+
+@dataclass(frozen=True)
+class VerifiedOAuthIdentity:
+    issuer: str
+    subject_id: str
+    nonce: str
+    email_verified: bool
+
+
+class SessionOAuthStateStore:
+    """Single-use state/nonce storage in the host's signed Flask session."""
+
+    KEY = "_core_oauth_pending"
+
+    def __init__(self, *, clock=None, max_age_seconds=300):
+        if type(max_age_seconds) is not int or not 30 <= max_age_seconds <= 900:
+            raise ValueError("OAuth state lifetime must be between 30 and 900 seconds")
+        self._clock = clock or (lambda: datetime.now(timezone.utc).timestamp())
+        self.max_age_seconds = max_age_seconds
+
+    def store(self, state, nonce):
+        if (not isinstance(state, str) or not 32 <= len(state) <= 512
+                or not isinstance(nonce, str) or not 32 <= len(nonce) <= 512):
+            raise ValueError("OAuth state and nonce must be bounded random strings")
+        session[self.KEY] = {
+            "state_hash": sha256(state.encode("utf-8")).hexdigest(),
+            "nonce": nonce,
+            "issued_at": self._clock(),
+        }
+
+    def consume(self, state):
+        record = session.pop(self.KEY, None)
+        if (not isinstance(record, dict) or not isinstance(state, str)
+                or not 32 <= len(state) <= 512):
+            return None
+        expected = record.get("state_hash")
+        nonce = record.get("nonce")
+        issued_at = record.get("issued_at")
+        supplied = sha256(state.encode("utf-8")).hexdigest()
+        age = self._clock() - issued_at if type(issued_at) in (int, float) else None
+        if (not isinstance(expected, str) or not compare_digest(expected, supplied)
+                or not isinstance(nonce, str) or not 32 <= len(nonce) <= 512 or age is None
+                or age < 0 or age > self.max_age_seconds):
+            return None
+        return nonce
+
+
+class CoreOAuthFlow:
+    """Coordinate an injected provider, Core identity resolver, sessions and audit."""
+
+    def __init__(self, *, configuration, provider, identity_resolver,
+                 state_store, sessions, identity_service, audit):
+        self.configuration = configuration
+        self.provider = provider
+        self.identity_resolver = identity_resolver
+        self.state_store = state_store
+        self.sessions = sessions
+        self.identity_service = identity_service
+        self.audit = audit
+
+    def _audit(self, event, fields):
+        self.audit.emit(event, fields)
+
+    @staticmethod
+    def _actor_hash(identity):
+        if identity is None or not getattr(identity, "subject_id", None):
+            return "anonymous"
+        return sha256(identity.subject_id.encode("utf-8")).hexdigest()
+
+    def start(self):
+        state = secrets.token_urlsafe(32)
+        nonce = secrets.token_urlsafe(32)
+        self.state_store.store(state, nonce)
+        try:
+            url = self.provider.authorization_url(self.configuration, state, nonce)
+            parsed = urlsplit(url) if isinstance(url, str) else None
+            if parsed is None or parsed.scheme != "https" or not parsed.netloc:
+                raise OAuthFlowError("invalid_authorization_url")
+        except OAuthFlowError as exc:
+            session.pop(self.state_store.KEY, None)
+            self._audit("auth.oauth_failed", {"stage": "start", "reason": exc.code})
+            raise
+        except Exception as exc:
+            session.pop(self.state_store.KEY, None)
+            self._audit("auth.oauth_failed", {
+                "stage": "start", "reason": "provider_error",
+                "error_type": type(exc).__name__,
+            })
+            raise OAuthFlowError("provider_error") from None
+        self._audit("auth.oauth_started", {"result": "pending"})
+        return url
+
+    def callback(self, *, state, code):
+        nonce = self.state_store.consume(state)
+        if nonce is None:
+            self._audit("auth.oauth_failed", {"stage": "callback", "reason": "invalid_state"})
+            raise OAuthFlowError("invalid_state")
+        if not isinstance(code, str) or not code or len(code) > 4096:
+            self._audit("auth.oauth_failed", {"stage": "callback", "reason": "invalid_code"})
+            raise OAuthFlowError("invalid_code")
+        try:
+            provider_identity = self.provider.exchange_and_validate(
+                code, self.configuration, nonce)
+        except Exception as exc:
+            self._audit("auth.oauth_failed", {
+                "stage": "provider", "reason": "provider_error",
+                "error_type": type(exc).__name__,
+            })
+            raise OAuthFlowError("provider_error") from None
+        if (not isinstance(provider_identity, VerifiedOAuthIdentity)
+                or provider_identity.issuer != self.configuration.issuer
+                or provider_identity.email_verified is not True
+                or not isinstance(provider_identity.subject_id, str)
+                or not provider_identity.subject_id
+                or not isinstance(provider_identity.nonce, str)
+                or not compare_digest(provider_identity.nonce, nonce)):
+            self._audit("auth.oauth_failed", {
+                "stage": "identity_validation", "reason": "invalid_identity"})
+            raise OAuthFlowError("invalid_identity")
+        try:
+            identity = self.identity_resolver(provider_identity)
+        except Exception:
+            identity = None
+        if (not isinstance(identity, Identity) or identity.authenticated is not True
+                or identity.subject_id != provider_identity.subject_id
+                or identity.role not in {"superadmin", "client"}):
+            self._audit("auth.oauth_failed", {
+                "stage": "identity_resolution", "reason": "identity_not_authorized"})
+            raise OAuthFlowError("identity_not_authorized")
+        try:
+            self.sessions.establish(identity)
+            self._audit("auth.login", {
+                "actor_hash": self._actor_hash(identity),
+                "role": identity.role,
+                "result": "authenticated",
+            })
+        except Exception:
+            self.sessions.invalidate()
+            self._audit("auth.oauth_failed", {
+                "stage": "session", "reason": "session_unavailable"})
+            raise OAuthFlowError("session_unavailable") from None
+        return identity
+
+    def logout(self):
+        identity = self.identity_service.current_identity()
+        self.sessions.invalidate()
+        self._audit("auth.logout", {
+            "actor_hash": self._actor_hash(identity), "result": "logged_out"})
+
+    def renew(self):
+        identity = self.identity_service.current_identity()
+        renewed = self.sessions.renew()
+        self._audit("auth.session_renewed", {
+            "actor_hash": self._actor_hash(identity),
+            "result": "renewed" if renewed else "denied",
+        })
+        return renewed
+
+    def expire(self):
+        identity = self.identity_service.current_identity()
+        self.sessions.expire()
+        self._audit("auth.session_expired", {
+            "actor_hash": self._actor_hash(identity), "result": "expired"})

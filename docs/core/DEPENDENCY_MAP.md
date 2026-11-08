@@ -2,6 +2,8 @@
 
 Estado de referência G30: `7ab100d026b4a6576bb443a9a97c5f41b5a67d53`. G33-I montou Support/Tickets através do Plugin Manager em laboratório. G34 acrescenta `core.dashboard.create_modular_dashboard_app`, um composition root reutilizável com ativação explícita, e extrai as pontes legadas para `core.legacy_adapters`; não substitui o bootstrap publicado.
 
+Atualização G36-I: contratos reutilizáveis de sessão e uma orquestração OAuth neutra de fornecedor foram acrescentados ao Core. Só a implementação sintética é exercitada; `auth.py` e o fluxo Google legado permanecem a autoridade operacional e não foram alterados.
+
 ## Grafo funcional observado
 
 | Área | Dependências principais | Entrada/rotas | Inicialização e efeitos |
@@ -27,6 +29,38 @@ Estado de referência G30: `7ab100d026b4a6576bb443a9a97c5f41b5a67d53`. G33-I mon
 - `IdentityService`, `AuthorizationService`, `ClientContextResolver`, `HostingContextResolver` e `DelegationService` compõem as portas reutilizáveis. Os adapters transitórios continuam a chamar `clients.py` e `support.py`, que são as autoridades atuais. Revogações são reconhecidas por revalidação das políticas/contextos atuais; não existe uma store Core paralela.
 - `AuditSink` é o contrato desacoplado. `SQLiteLabAuditSink` oferece persistência append-only somente quando explicitamente criado com uma raiz laboratorial existente, limita caminhos e recusa campos sensíveis; não é ligado pela factory, não migra a SQLite real e não substitui `LegacyAudit` operacional.
 - `auth.py` permanece o composition root legado e importa `clients`, `hosting`, `activity`, `databases`, `email_manager`, `settings`, `servers`, `php_manager`, `resources`, `domain_manager`, `file_manager`, `support` e a ponte `maily.legacy_host`, além de configurar OAuth e inicializadores. Nenhum novo import de plugin foi adicionado. Desacoplamento completo requer migração explícita de grupos de rotas, navegação, OAuth e inicialização, sem dupla montagem.
+
+## Atualização G36-I — sessão, identidade e OAuth sintéticos
+
+- `SessionLifecycleService` expõe `establish`, `rotate_csrf`, `renew`, `expire` e `invalidate`. O `LegacySessionLifecycle` continua a delegar a escrita da identidade e a renovação a callbacks opcionais do host; sem eles, falha fechada. Não inventa um formato de sessão de cliente nem altera `auth.py`.
+- `core.session_lab.SyntheticSessionLifecycle` implementa identidade autenticada, validade, renovação, rotação CSRF, invalidação e revogação apenas em cookie Flask assinado e estado de processo sintético. Não é durável, distribuído nem selecionado por qualquer bootstrap.
+- `core.oauth` separa configuração, provider adapter confiável, estado/nonce de uso único, resolução de identidade, ciclo de sessão e auditoria. A factory modular aceita um `oauth_flow` somente quando fornecido explicitamente e valida a interface antes de inicializar plugins. Não cria rotas OAuth, não importa Authlib, não executa rede e não lê segredos.
+- O provider adapter é responsável pela troca e validação criptográfica real (assinatura, audience, issuer e nonce). Os testes usam apenas provider falso e identidade sintética; não demonstram OAuth Google funcional.
+- `SQLiteLabAuditSink` é injetado explicitamente no teste de fluxo. Eventos de início, falha, login, logout, renovação e expiração são registados com hash do ator e sem código, token, nonce ou subject bruto. Isto valida integração laboratorial, não auditoria operacional ou transacional global.
+- A factory modular permanece sem plugins por omissão e sem `auth.py`. `FLAREBO_BOOTSTRAP=legacy|modular` permanece inalterado e `legacy` continua predefinido. A app modular não tem ainda endpoints de login/callback/logout/renew; o fluxo é uma porta host-owned testada no contexto Flask.
+
+## Matriz de responsabilidades após G36
+
+| Responsabilidade de `auth.py` | Componente de destino | Estado G36 |
+|---|---|---|
+| Criação Flask e composição | `core.dashboard.create_modular_dashboard_app` | Factory reutilizável; não substitui o bootstrap real, que continua legado por omissão. |
+| Configuração e segredos | `CoreConfig`, `SecretProvider` e host composition | Contratos existentes; leitura operacional continua em `auth.py`. |
+| Identidade e contexto | `IdentityService`, `ClientContextResolver`, `HostingContextResolver` | Portas Core existentes; adapters ainda delegam em `clients.py`. |
+| Autorização, memberships e delegações | `AuthorizationService`, `DelegationService` | Portas existentes; autoridade e revogação atuais continuam em `clients.py`/`support.py`. |
+| Sessões, login, logout, renovação, expiração e revogação | `SessionLifecycleService`; flow OAuth chama transições do host | Interface completa e adapter sintético; transições legadas de estabelecimento/renovação exigem callbacks explícitos. |
+| Provider OAuth, state, callback e validação de identidade | `core.oauth` + provider adapter confiável | Orquestração genérica e provas sintéticas; Google legado não migrado, sem rotas nem validação criptográfica implementada no Core. |
+| CSRF | `SessionCSRF` + guards do Plugin Manager | Proteção central das rotas Core/plug-in continua; novos endpoints de autenticação requerem desenho explícito antes de registo. |
+| Auditoria | `AuditSink` + `SQLiteLabAuditSink` | Fluxos OAuth sintéticos escrevem no sink por injeção; não há persistência operacional nem garantia de atomicidade com sessão. |
+| Rotas/navegação e inicializadores | Plugin Manager e plugins | Composição modular explícita; catálogo legado, rotas restantes e chamadas `initialise()` mantêm-se em `auth.py`. |
+
+### Limites e trabalho seguinte
+
+1. Extrair adapters reais de identidade/sessão sem duplicar sessions, memberships ou revocation state; o Core não deve inventar o mapeamento de sessões de clientes.
+2. Implementar provider Google no host com armazenamento seguro de segredos e validação criptográfica/audience/issuer/nonce; só depois criar endpoints protegidos por CSRF e testes de callback.
+3. Instrumentar eventos Core de autorização, alteração de permissões e revogação na fonte de autoridade atual, definindo garantias transacionais e retenção antes de uma auditoria operacional.
+4. Migrar grupos concretos de rotas e inicialização de `auth.py` com matriz de consumidores e verificação de ausência de registos duplicados. O bootstrap legado mantém-se como fallback.
+
+**Conclusão G36:** foi criado um contrato e fluxo de identidade/sessão utilizável em laboratório, sem alteração do bootstrap ou OAuth real. O Dashboard modular não está independente do Core/host para autenticação operacional e não se declara completamente modularizado nem equivalente à publicação.
 
 ## Plugins G30 (commits revistos na G31)
 

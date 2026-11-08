@@ -1,0 +1,201 @@
+"""Synthetic identity, session and OAuth contracts for the modular Core."""
+from contextlib import closing
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+import unittest
+from urllib.parse import parse_qs, urlsplit
+
+from core.audit_sqlite_lab import SQLiteLabAuditSink
+from core.contracts import (AuthorizationDecision, CoreServices, Identity)
+from core.dashboard import create_modular_dashboard_app
+from core.oauth import (CoreOAuthFlow, OAuthConfiguration, OAuthFlowError,
+                        SessionOAuthStateStore, VerifiedOAuthIdentity)
+from core.session_lab import SyntheticSessionLifecycle
+
+
+class _Authorization:
+    def authorize(self, _request):
+        return AuthorizationDecision(False, "synthetic_denied")
+
+
+class _Provider:
+    def __init__(self):
+        self.identity = None
+        self.last_nonce = None
+        self.calls = []
+
+    def authorization_url(self, _configuration, state, nonce):
+        self.last_nonce = nonce
+        self.calls.append("authorization_url")
+        return "https://oauth.example.invalid/authorize?state=" + state
+
+    def exchange_and_validate(self, code, _configuration, nonce):
+        self.calls.append(("exchange", code))
+        if self.identity is None:
+            return VerifiedOAuthIdentity("https://issuer.example.invalid", "user-1",
+                                          nonce, True)
+        return self.identity(nonce)
+
+
+class CoreIdentityOAuthTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="core-oauth-lab-")
+        self.root = Path(self.temp.name)
+        self.clock_value = [datetime(2026, 11, 8, tzinfo=timezone.utc).timestamp()]
+        self.sessions = SyntheticSessionLifecycle(
+            ttl_seconds=60, clock=lambda: self.clock_value[0])
+        self.provider = _Provider()
+        self.sink = SQLiteLabAuditSink("audit.sqlite", lab_root=self.root)
+        config = OAuthConfiguration(
+            issuer="https://issuer.example.invalid",
+            client_id="synthetic-client-id",
+            redirect_uri="https://dashboard.example.invalid/auth/callback",
+        )
+        self.flow = CoreOAuthFlow(
+            configuration=config,
+            provider=self.provider,
+            identity_resolver=lambda verified: Identity(
+                verified.subject_id, "synthetic-account", "client", True),
+            state_store=SessionOAuthStateStore(clock=lambda: self.clock_value[0]),
+            sessions=self.sessions,
+            identity_service=self.sessions,
+            audit=self.sink,
+        )
+        services = CoreServices(
+            identity=self.sessions, authorization=_Authorization(), audit=self.sink,
+            sessions=self.sessions,
+        )
+        self.app = create_modular_dashboard_app(
+            secret_key="synthetic-oauth-session-key-32-bytes-minimum",
+            services=services, enabled_plugins=(), oauth_flow=self.flow,
+        )
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def _audit_rows(self):
+        with closing(sqlite3.connect(self.root / "audit.sqlite")) as db:
+            return db.execute(
+                "SELECT event, fields_json FROM core_lab_audit ORDER BY id"
+            ).fetchall()
+
+    def test_modular_app_exposes_injected_flow_without_auth_import_or_routes(self):
+        self.assertIs(self.app.extensions["47flare.identity.oauth_flow"], self.flow)
+        self.assertNotIn("/auth/google/login", {rule.rule for rule in self.app.url_map.iter_rules()})
+        self.assertEqual(self.app.extensions["47flare.dashboard.bootstrap"], "modular-core")
+        previous_auth = sys.modules.pop("auth", None)
+        try:
+            services = self.app.extensions["47flare.plugin_manager"].services
+            create_modular_dashboard_app(
+                secret_key="synthetic-oauth-session-key-32-bytes-minimum",
+                services=services, enabled_plugins=(),
+            )
+            self.assertNotIn("auth", sys.modules)
+        finally:
+            if previous_auth is not None:
+                sys.modules["auth"] = previous_auth
+
+    def test_synthetic_login_renew_expire_logout_and_revocation(self):
+        with self.app.test_request_context("/"):
+            csrf_before = self.app.extensions["47flare.csrf"].token()
+            url = self.flow.start()
+            state = parse_qs(urlsplit(url).query)["state"][0]
+            identity = self.flow.callback(state=state, code="synthetic-code")
+            self.assertEqual(identity.subject_id, "user-1")
+            self.assertEqual(self.sessions.current_identity(), identity)
+            csrf_login = self.app.extensions["47flare.csrf"].token()
+            self.assertNotEqual(csrf_before, csrf_login)
+
+            expiry_before = __import__("flask").session[self.sessions.EXPIRY_KEY]
+            self.clock_value[0] += 20
+            self.assertTrue(self.flow.renew())
+            self.assertGreater(__import__("flask").session[self.sessions.EXPIRY_KEY], expiry_before)
+            self.assertNotEqual(self.app.extensions["47flare.csrf"].token(), csrf_login)
+
+            self.sessions.revoke("user-1")
+            self.assertIsNone(self.sessions.current_identity())
+            self.assertFalse(self.flow.renew())
+            self.flow.logout()
+            self.assertIsNone(self.sessions.current_identity())
+
+            # A new synthetic login expires strictly at the configured deadline.
+            identity = Identity("user-2", "synthetic-account", "client", True)
+            self.sessions.establish(identity)
+            self.clock_value[0] = __import__("flask").session[self.sessions.EXPIRY_KEY]
+            self.assertIsNone(self.sessions.current_identity())
+
+    def test_state_is_single_use_and_bad_provider_identity_is_rejected(self):
+        with self.app.test_request_context("/"):
+            url = self.flow.start()
+            state = parse_qs(urlsplit(url).query)["state"][0]
+            self.flow.callback(state=state, code="synthetic-code")
+            with self.assertRaisesRegex(OAuthFlowError, "invalid_state"):
+                self.flow.callback(state=state, code="replay")
+
+        cases = (
+            lambda nonce: VerifiedOAuthIdentity("https://wrong.invalid", "user-2", nonce, True),
+            lambda nonce: VerifiedOAuthIdentity("https://issuer.example.invalid", "user-2", "wrong", True),
+            lambda nonce: VerifiedOAuthIdentity("https://issuer.example.invalid", "user-2", nonce, False),
+        )
+        for invalid_identity in cases:
+            with self.subTest(invalid_identity=invalid_identity), self.app.test_request_context("/"):
+                self.provider.identity = invalid_identity
+                url = self.flow.start()
+                state = parse_qs(urlsplit(url).query)["state"][0]
+                with self.assertRaisesRegex(OAuthFlowError, "invalid_identity"):
+                    self.flow.callback(state=state, code="synthetic-code")
+                self.assertIsNone(self.sessions.current_identity())
+        self.provider.identity = None
+
+    def test_expired_state_and_provider_failures_are_sanitized_and_audited(self):
+        with self.app.test_request_context("/"):
+            url = self.flow.start()
+            state = parse_qs(urlsplit(url).query)["state"][0]
+            self.clock_value[0] += 301
+            with self.assertRaisesRegex(OAuthFlowError, "invalid_state"):
+                self.flow.callback(state=state, code="secret-looking-code")
+
+            url = self.flow.start()
+            state = parse_qs(urlsplit(url).query)["state"][0]
+            self.provider.exchange_and_validate = lambda *_args: (_ for _ in ()).throw(
+                RuntimeError("provider failure with synthetic secret"))
+            with self.assertRaisesRegex(OAuthFlowError, "provider_error") as error:
+                self.flow.callback(state=state, code="another-code")
+            self.assertNotIn("synthetic secret", str(error.exception))
+
+        rows = self._audit_rows()
+        serialized = json.dumps(rows)
+        self.assertIn("auth.oauth_started", serialized)
+        self.assertIn("auth.oauth_failed", serialized)
+        self.assertNotIn("secret-looking-code", serialized)
+        self.assertNotIn("synthetic secret", serialized)
+
+    def test_configuration_and_authorization_url_fail_closed(self):
+        with self.assertRaisesRegex(ValueError, "HTTPS"):
+            OAuthConfiguration("http://issuer.invalid", "client", "https://app.invalid/cb")
+        with self.app.test_request_context("/"):
+            self.provider.authorization_url = lambda *_args: "http://provider.invalid/"
+            with self.assertRaisesRegex(OAuthFlowError, "invalid_authorization_url"):
+                self.flow.start()
+            self.assertIsNone(self.sessions.current_identity())
+
+    def test_audit_records_no_raw_identity_or_provider_material(self):
+        with self.app.test_request_context("/"):
+            url = self.flow.start()
+            state = parse_qs(urlsplit(url).query)["state"][0]
+            self.flow.callback(state=state, code="synthetic-code")
+            self.flow.logout()
+        rows = self._audit_rows()
+        payload = json.dumps(rows)
+        self.assertIn("actor_hash", payload)
+        self.assertNotIn("user-1", payload)
+        self.assertNotIn("synthetic-code", payload)
+        self.assertNotIn("nonce", payload)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

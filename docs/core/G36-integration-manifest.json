@@ -1,0 +1,95 @@
+{
+  "mission": "G36-I",
+  "title": "Desacoplamento do bootstrap",
+  "branch": "integration/bo-g4",
+  "base_commit": "59269e6727e880cb0698c107f1f19d221ce21f50",
+  "core_api": "1.1.0",
+  "integration_method": "alterações locais explícitas sobre a base G35; sem merge de branches de agentes",
+  "oauth_status": "orquestração testada apenas com provider falso; sem provider Google, endpoints HTTP ou chamadas externas",
+  "test_result": {
+    "command": "dev/test.ps1",
+    "runner": "dev/run_tests.py / G9.3",
+    "executed": 578,
+    "passed": 561,
+    "skipped": 17,
+    "failed": 0,
+    "ignored_notes": [
+      "10 testes Filer dependentes de Linux",
+      "7 testes Email suspensos para reconciliação"
+    ]
+  },
+  "files": [
+    {
+      "path": "core/contracts.py",
+      "classification": "contrato Core de lifecycle de sessão",
+      "method": "alterado localmente",
+      "git_blob": "7b9e6a4e602cb50603c6536f192bdf7b720091e8",
+      "sha256": "1db9a1c5fff104e3cc7b464adf6e78420bce6b11d31a9c51ebb12c1f0ee4b5f8"
+    },
+    {
+      "path": "core/dashboard.py",
+      "classification": "factory modular Core",
+      "method": "alterado localmente; flow opcional validado antes da inicialização dos plugins",
+      "git_blob": "92e702822f0fdcb181afa1f8a0c0c9e38364fae9",
+      "sha256": "2b25de0f2192f6120ef11059d909e3e9c1c02d0f45cf840889a1c1f1c9fd682f"
+    },
+    {
+      "path": "core/legacy_adapters.py",
+      "classification": "adapter de compatibilidade de sessão",
+      "method": "alterado localmente; callbacks host-owned opcionais e fail-closed",
+      "git_blob": "8fd8181b1fb48677e9b8914f1c02839589c6928c",
+      "sha256": "b8f412a648d10d85dfe1251078c926d6f4f5f1747b4ac45be106bcf3484652f0"
+    },
+    {
+      "path": "core/oauth.py",
+      "classification": "contratos e orquestração OAuth sintética",
+      "method": "novo ficheiro local",
+      "git_blob": "333e1077939670c2debe016a4353e74ac619b69d",
+      "sha256": "af206c916fd44670594e5d572164d3586548fa29ccfb3160fd20669535a779af"
+    },
+    {
+      "path": "core/session_lab.py",
+      "classification": "adapter laboratorial de identidade/sessão",
+      "method": "novo ficheiro local",
+      "git_blob": "25d81e6a4ae3f60e0dcdff3cee2dadc923dba4a0",
+      "sha256": "fe73565730da643c1d620b982535dd303f2c1c4ab4c4bf19cc3608df215ddff0"
+    },
+    {
+      "path": "tests/test_core_identity_oauth.py",
+      "classification": "testes sintéticos Core/OAuth",
+      "method": "novo ficheiro local",
+      "git_blob": "5698b8db02e1ce9ac60836e406826a3726b6c7c1",
+      "sha256": "fa319079425b939997ad18927af46c7105c17943f05963d4dc910aa2cbaba770"
+    },
+    {
+      "path": "docs/core/DEPENDENCY_MAP.md",
+      "classification": "documentação e matriz de dependências",
+      "method": "aditamento G36",
+      "git_blob": "15e9c673f1b785ddf2b092ad56bfaed6654c0059",
+      "sha256": "6748b22b22859da1ee78ae9eca16f463f6d0aa7853186d792d7396f6d4e6b3cc"
+    },
+    {
+      "path": "docs/core/G36-I-REPORT.md",
+      "classification": "relatório de missão",
+      "method": "novo documento",
+      "git_blob": "d344c99215b56f3f68a89e4acaddef25ff55aa28",
+      "sha256": "260352495822a0a178e4dea217256fd60dd9b92987db4bff8d433aac061d6b9f"
+    }
+  ],
+  "safety": {
+    "auth_py_modified": false,
+    "plugin_implementations_modified": false,
+    "real_oauth_or_credentials_used": false,
+    "services_or_cts_contacted": false,
+    "operational_migrations_run": false,
+    "push_or_publication": false
+  },
+  "limitations": [
+    "auth.py continua composition root operacional e o bootstrap legacy permanece predefinido",
+    "provider real tem de verificar assinatura, audience, issuer e nonce; G36 só testa adapter falso",
+    "não foram criados endpoints HTTP de autenticação; OAuth flow é injetado explicitamente",
+    "revogação de SyntheticSessionLifecycle é apenas process-local",
+    "SQLiteLabAuditSink foi usado apenas com dados sintéticos e não é auditoria operacional",
+    "10 testes Linux Filer e 7 testes Email continuam ignorados"
+  ]
+}

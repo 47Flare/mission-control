@@ -44,6 +44,28 @@ class LegacySessionLifecycle:
     transition and ``invalidate`` on logout or revocation.
     """
 
+    def __init__(self, *, identity_writer=None, renewer=None):
+        # These are host-owned callbacks. No new session format is inferred.
+        self._identity_writer = identity_writer
+        self._renewer = renewer
+
+    def establish(self, identity):
+        if not callable(self._identity_writer):
+            raise RuntimeError("legacy identity establishment remains owned by auth.py")
+        self._identity_writer(identity)
+        self.rotate_csrf()
+
+    def renew(self):
+        if not callable(self._renewer):
+            raise RuntimeError("legacy session renewal remains owned by auth.py")
+        renewed = self._renewer()
+        if renewed is True:
+            self.rotate_csrf()
+        return renewed is True
+
+    def expire(self):
+        self.invalidate()
+
     def rotate_csrf(self):
         protector = current_app.extensions.get("47flare.csrf")
         rotate = getattr(protector, "rotate", None)
