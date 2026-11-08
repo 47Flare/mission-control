@@ -2,7 +2,7 @@
 
 ## Âmbito e estado
 
-O pacote `ticker_gateway` define uma camada de aplicação independente de Flask e transportes concretos. Não é registado pela aplicação, não contém cliente IMAP/SMTP e não arranca workers. `automatic_processing` e `automatic_delivery` estão desligados por omissão. Os testes usam armazenamento SQLite sintético e adaptadores falsos.
+O pacote `ticker_gateway` define uma camada de aplicação independente de Flask e transportes concretos. `TickerPlugin` inicializa sem adapters e expõe capacidades disponíveis. Não é registado pela aplicação, não contém cliente IMAP/SMTP e não arranca workers. `TickerConfig` desliga plugin, processamento, entrega e workers por omissão; workers ainda não estão implementados e a tentativa de os ativar é recusada. Os testes usam armazenamento SQLite sintético e adaptadores falsos.
 
 O pacote destina-se a revisão e futura integração; não é uma ativação operacional. As migrations v1–v10 continuam sob `tests/fixtures/ticker_gateway/` e o runner em `tests/ticker_gateway_lab_migrations.py` permanece limitado ao laboratório. A correção de snapshot do ledger G16.2 é mantida.
 
@@ -16,6 +16,7 @@ O pacote destina-se a revisão e futura integração; não é uma ativação ope
 | Tickets/histórico/triagem | `SupportCenterPort` | Adaptador Support usa a transação fornecida; o Support continua dono das regras e projeções de cliente. |
 | Persistência/fila/auditoria | `GatewayStorePort` / `GatewayUnitOfWork` | Implementação futura deve garantir reservas e gravações atómicas e duráveis. A implementação de produção não está incluída. |
 | Caixa/remetente/envio | `MailServicePort` | Maily fornece identidade de envio canónica e operação de submissão; Ticker não configura caixas nem guarda credenciais. |
+| Rotas/UI | `CoreRouteAuthorization` / `TickerAdminInterface` | Contratos públicos para futura montagem pelo host. Não há rotas, páginas nem blueprints montados nesta entrega. |
 
 O Core atualmente centraliza as permissões no Support Center (`support._permission_in_db()` e verificações das rotas). O adaptador real deve reutilizar esse contrato, não implementar utilizadores ou permissões paralelas. A integração Flask futura deve receber a identidade autenticada do Core e revalidar autorização no momento da escrita.
 
@@ -63,3 +64,9 @@ O runner usa Python isolado e guardas de laboratório. Testes que requerem Linux
 - Executar auditoria independente, plano de migrations/backups/rollback e autorização operacional específica.
 
 Até esses pontos, o gateway está preparado ao nível de contratos e ensaios sintéticos, mas não está funcionalmente integrado ou pronto para processar clientes.
+
+## Comunicação entre módulos
+
+O gateway usa chamadas tipadas através de ports e uma transação Unit of Work partilhada com o adaptador Support. Não foi introduzido um barramento de eventos: a ingestão precisa de atomicidade entre reserva, associação/criação, mensagem e auditoria; eventos assíncronos exigiriam uma transactional outbox no Core e não trazem benefício demonstrado nesta fase. Nenhum módulo Ticker importa implementações internas de Core, Maily ou Support.
+
+O mapa de dependências e o grafo de imports estão em `ticker-email-gateway-dependencies.md`.

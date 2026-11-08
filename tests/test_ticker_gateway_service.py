@@ -211,7 +211,7 @@ class ModularGatewayTests(unittest.TestCase):
         self.mail = FakeMailService()
         self.gateway = EmailGateway(store=self.store, core=self.core, support=self.support,
                                     mail_service=self.mail, automatic_processing=True,
-                                    automatic_delivery=True)
+                                    automatic_delivery=True, enabled=True)
 
     def tearDown(self):
         self.db.close()
@@ -226,7 +226,7 @@ class ModularGatewayTests(unittest.TestCase):
 
     def test_default_policy_stores_for_triage_without_processing_or_delivery(self):
         default_gateway = EmailGateway(store=self.store, core=self.core, support=self.support,
-                                       mail_service=self.mail)
+                                       mail_service=self.mail, enabled=True)
         result = default_gateway.ingest(self.envelope())
         self.assertEqual((result.status, result.reason), ('triage', 'automatic_processing_disabled'))
         self.assertEqual(self.support.created, [])
@@ -322,7 +322,8 @@ class ModularGatewayTests(unittest.TestCase):
                 db.execute('PRAGMA journal_mode=WAL')
             store = SQLiteStore(lab)
             core, support = FakeCore(), FakeSupport()
-            gateway = EmailGateway(store=store, core=core, support=support, automatic_processing=True)
+            gateway = EmailGateway(store=store, core=core, support=support,
+                                   automatic_processing=True, enabled=True)
             barrier = threading.Barrier(2)
             def ingest_one():
                 barrier.wait()

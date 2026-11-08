@@ -2,7 +2,7 @@
 import hashlib
 from dataclasses import replace
 
-from .models import DeliveryAttempt, IngestResult, SubmissionResult
+from .models import IngestResult, SubmissionResult
 from .parsing import MAX_RAW_BYTES, MalformedEmail, parse_email
 
 
@@ -12,19 +12,22 @@ class _EnqueueFailure(Exception):
 
 
 class EmailGateway:
-    def __init__(self, *, store, core, support, mail_service=None,
-                 automatic_processing=False, automatic_delivery=False):
-        if store is None or core is None or support is None:
-            raise TypeError('store, Core authorization and Support adapters are required')
+    def __init__(self, *, store=None, core=None, support=None, mail_service=None,
+                 automatic_processing=False, automatic_delivery=False, enabled=False):
         self.store = store
         self.core = core
         self.support = support
         self.mail_service = mail_service
         self.automatic_processing = bool(automatic_processing)
         self.automatic_delivery = bool(automatic_delivery)
+        self.enabled = bool(enabled)
 
     def ingest(self, envelope):
         source_key = envelope.origin.source_key
+        if not self.enabled:
+            return IngestResult('disabled', source_key, reason='ticker_disabled')
+        if self.store is None:
+            return IngestResult('unavailable', source_key, reason='store_unavailable')
         bounded_raw = envelope.raw[:MAX_RAW_BYTES] if isinstance(envelope.raw, bytes) else b''
         raw_digest = hashlib.sha256(bounded_raw + str(len(envelope.raw) if isinstance(envelope.raw, bytes) else 0).encode()).hexdigest()
         try:
@@ -45,6 +48,10 @@ class EmailGateway:
                 return self._triage(uow, source_key, parsed, raw_digest, 'automatic_processing_disabled')
             if parsed.auto_submitted:
                 return self._triage(uow, source_key, parsed, raw_digest, 'automatic_message')
+            if self.core is None:
+                return self._triage(uow, source_key, parsed, raw_digest, 'core_unavailable')
+            if self.support is None:
+                return self._triage(uow, source_key, parsed, raw_digest, 'support_unavailable')
             identity = self.core.authenticate_inbound(parsed, envelope, uow)
             if identity is None:
                 return self._triage(uow, source_key, parsed, raw_digest, 'identity_unverified')
@@ -76,6 +83,10 @@ class EmailGateway:
 
     def prepare_public_reply(self, message_id):
         """Queue a committed Support reply separately; enqueue failure cannot erase it."""
+        if not self.enabled:
+            return 'disabled'
+        if self.store is None or self.core is None or self.support is None:
+            return 'unavailable'
         try:
             with self.store.transaction() as uow:
                 message = self.support.public_reply_for_delivery(message_id, uow)
@@ -102,8 +113,12 @@ class EmailGateway:
 
     def dispatch_one(self, outbox_id):
         """Reserve once; no retry after unknown/uncertain submission results."""
-        if not self.automatic_delivery or self.mail_service is None:
+        if not self.enabled:
             return 'disabled'
+        if not self.automatic_delivery or self.mail_service is None:
+            return 'disabled' if not self.automatic_delivery else 'unavailable'
+        if self.store is None or self.core is None:
+            return 'unavailable'
         with self.store.transaction() as uow:
             candidates = [item for item in self.store.pending_outbound(uow) if item.outbox_id == outbox_id]
             if len(candidates) != 1:
@@ -145,6 +160,10 @@ class EmailGateway:
 
     def reconcile_uncertain(self, administrator, attempt_id, decision, evidence):
         """Audit a human decision; reconciliation never submits or retries a message."""
+        if not self.enabled:
+            return 'disabled'
+        if self.store is None or self.core is None:
+            return 'unavailable'
         if decision not in ('accepted', 'rejected', 'unknown') or not evidence.strip() or len(evidence) > 500:
             raise ValueError('invalid reconciliation decision')
         authorized = False

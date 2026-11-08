@@ -1,7 +1,8 @@
 """Immutable domain values shared by the Ticker ports and application service."""
 from dataclasses import dataclass
 from enum import Enum
-import hashlib
+
+from .idempotency import source_key_for
 
 
 class DeliveryState(str, Enum):
@@ -33,13 +34,11 @@ class EmailOrigin:
     uid: int
 
     def __post_init__(self):
-        if not self.mailbox.strip() or not self.uidvalidity.strip() or self.uid <= 0:
-            raise ValueError('invalid mailbox origin')
+        source_key_for(self.mailbox, self.uidvalidity, self.uid)
 
     @property
     def source_key(self):
-        stable = f'{self.mailbox}\0{self.uidvalidity}\0{self.uid}'.encode('utf-8')
-        return hashlib.sha256(stable).hexdigest()
+        return source_key_for(self.mailbox, self.uidvalidity, self.uid)
 
 
 @dataclass(frozen=True)

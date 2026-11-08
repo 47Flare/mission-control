@@ -12,13 +12,53 @@
       "owner": "Ticker"
     },
     {
+      "path": "ticker_gateway/audit.py",
+      "role": "transactional audit sink contract",
+      "owner": "Ticker"
+    },
+    {
+      "path": "ticker_gateway/errors.py",
+      "role": "allow-listed safe adapter availability errors",
+      "owner": "Ticker"
+    },
+    {
+      "path": "ticker_gateway/idempotency.py",
+      "role": "stable mailbox UID source identity and transactional ledger contract",
+      "owner": "Ticker"
+    },
+    {
+      "path": "ticker_gateway/queue.py",
+      "role": "transactional outbound queue and reservation contract",
+      "owner": "Ticker"
+    },
+    {
+      "path": "ticker_gateway/workers.py",
+      "role": "explicit stopped worker lifecycle placeholder; no worker implementation",
+      "owner": "Ticker"
+    },
+    {
       "path": "ticker_gateway/models.py",
       "role": "immutable domain values and state vocabulary",
       "owner": "Ticker"
     },
     {
       "path": "ticker_gateway/ports.py",
-      "role": "Core, Support, Maily, persistence and future inbound transport contracts",
+      "role": "public adapter and persistence contract facade",
+      "owner": "Ticker"
+    },
+    {
+      "path": "ticker_gateway/plugin.py",
+      "role": "standalone plugin entry point and capability reporting for absent peers",
+      "owner": "Ticker"
+    },
+    {
+      "path": "ticker_gateway/configuration.py",
+      "role": "inert-by-default feature and worker configuration",
+      "owner": "Ticker"
+    },
+    {
+      "path": "ticker_gateway/web_contracts.py",
+      "role": "host-supplied authorization, route and admin-interface contracts; no mounted routes",
       "owner": "Ticker"
     },
     {
@@ -37,8 +77,18 @@
       "owner": "Ticker"
     },
     {
+      "path": "tests/test_ticker_gateway_plugin.py",
+      "role": "synthetic tests for isolated startup, absent peers, failure handling and no side effects",
+      "owner": "Ticker"
+    },
+    {
       "path": "docs/ticker-email-gateway-architecture.md",
       "role": "architecture, contracts, operations limits and integration conditions",
+      "owner": "Ticker"
+    },
+    {
+      "path": "docs/ticker-email-gateway-dependencies.md",
+      "role": "external dependency map, import graph, component map and event decision",
       "owner": "Ticker"
     }
   ],
