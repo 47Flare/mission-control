@@ -2,7 +2,7 @@
 
 **Branch:** `integration/g42-dashboard-liberation`
 **Base:** `217a9cbd70e449c8339006debc2a592a04796cf9` (`integration/g41-verifiable-distributions`)
-**HEAD final desta entrega:** `436737d506a5dc6e80e8a142b0ef1d0f2054be23`
+**Commit de código G42.3:** `436737d506a5dc6e80e8a142b0ef1d0f2054be23`
 **Validação:** ambiente Windows, Python 3.12.14, dependências instaladas offline da wheelhouse autorizada.
 
 ## Resumo executivo
