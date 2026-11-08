@@ -24,6 +24,7 @@ from pathlib import Path
 from flask import Flask, abort, redirect, request, session, render_template, send_from_directory
 from werkzeug.exceptions import HTTPException
 from authlib.integrations.flask_client import OAuth
+from core.dashboard import mount_legacy_support
 
 ROOT = Path('/var/lib/47flare-bo')
 config = json.loads((ROOT / 'google-oauth.json').read_text())['web']
@@ -41,7 +42,6 @@ app.register_blueprint(php_manager.bp)
 app.register_blueprint(resources.bp)
 app.register_blueprint(domain_manager.bp)
 app.register_blueprint(file_manager.bp)
-app.register_blueprint(support.bp)
 app.config['HOSTING_INVENTORY'] = hosting.inventory
 # Explicitly inject Maily's host ports for the legacy bootstrap while the
 # Dashboard migration is staged. This does not register or enable a plugin.
@@ -432,3 +432,7 @@ def logout():
         abort(403)
     session.clear()
     return redirect('/',code=303)
+
+# Mount the unchanged Support blueprint through the shared Core Plugin Manager.
+# This runs during composition, before the WSGI application can serve requests.
+mount_legacy_support(app)

@@ -1,0 +1,34 @@
+{
+  "mission": "G37-I",
+  "base_commit": "ec5b5f495ced1c8df9b7a3d8eecadd1a0ac44272",
+  "scope": "Functional modular composition of existing legacy Support/Tickets handlers through the common Core Plugin Manager; no operational activation or publication.",
+  "validation": {
+    "command": "dev/test.ps1",
+    "result": "passed",
+    "tests": 580,
+    "passed": 563,
+    "failed_or_errors": 0,
+    "skipped": 17,
+    "expected_failures": 0,
+    "skip_note": "17 skips remain classified separately: 10 Linux Filer tests and 7 legacy Email tests under the existing runner classification.",
+    "git_diff_check": "passed"
+  },
+  "files": [
+    {"path": "auth.py", "sha256": "802b500f7d82fc9782d40b4c5b137a45f6410a82a4f1dfb4971be27b2b88a6b4", "git_blob": "0c07ed795d511f92bcd9c8e608f950359feb911a", "classification": "legacy composition adapter; replaces direct Support blueprint registration"},
+    {"path": "core/app.py", "sha256": "27100ef45a26c7a414fc1500f191d3dcaafcb743a0156593211315ef93fad731", "git_blob": "5628a2a35a1ce8b4cfec4794bde3a49548676937", "classification": "Core host mounting through existing Plugin Manager"},
+    {"path": "core/dashboard.py", "sha256": "b4fb507f439f276758b227d4c43e2df256accb95b22df86bc5f22ec0bfb11e81", "git_blob": "72cc84cc9627590a2c8033b7b7c3fa70da613b00", "classification": "legacy Support composition adapter"},
+    {"path": "core/legacy_adapters.py", "sha256": "e7b0ec15c92e392d496dbbeab21eb9fcf8f15a541009b6191043eac100bec545", "git_blob": "3c9bef60769d0a1d925420af1ce3e9a9c1042105", "classification": "compatibility adapters for existing identity, authorization and CSRF contracts"},
+    {"path": "tests/test_modular_dashboard_lab.py", "sha256": "930e82b00fa0c148dd298764a41dd7511cfc9a7435b097f327bfbbedb2850ec3", "git_blob": "b7b23dcf7ac3115ee4507dbf34c47084b7288220", "classification": "synthetic conformance and regression tests"},
+    {"path": "docs/core/DEPENDENCY_MAP.md", "sha256": "3ea0fb445defc27d758994ec5bd2a8a28f20e9b4230ead04e61edeb9af09da3e", "git_blob": "a21d6a87ff9c7e3ff935c0de334e56021947ee35", "classification": "dependency map update"},
+    {"path": "docs/core/G37-I-REPORT.md", "sha256": "a19bc15d52ac02867c2baddcc4d0624cea3a15f980a9e4e3e910a6e758d83ce1", "git_blob": "80dd0dfb936b9952faffca9add321e4b78e58aa5", "classification": "G37 execution report"}
+  ],
+  "operational_boundary": {
+    "legacy_bootstrap_default_preserved": true,
+    "google_oauth_migrated": false,
+    "support_handlers_modified": false,
+    "schema_initialization_moved": false,
+    "external_services_used": false,
+    "ct_access_or_publication": false,
+    "atomic_blueprint_rollback_claimed": false
+  }
+}

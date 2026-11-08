@@ -101,3 +101,10 @@ Os detalhes de permissões, versões e requisitos de adaptação estão em [G31_
 - `core.dashboard_lab` continua a preparar explicitamente SQLite descartável e a montar apenas Support por omissão. Não inicializa schemas na factory Core.
 - Dois clientes sintéticos foram exercitados na app modular: listagem e detalhe de Tickets respeitam `owner_client_id`; um cliente recebe 404 ao pedir o Ticket do outro.
 - `auth.py` e a sua criação da aplicação não foram alterados. O runner continua com `legacy` predefinido. A publicação não foi consultada.
+
+## Atualização G37-I — composição modular do Support legado
+
+- `auth.py` já não regista diretamente `support.bp`; durante a composição do Dashboard legado chama `core.dashboard.mount_legacy_support(app)`. O helper monta os handlers existentes de `support.py` através do Plugin Manager comum, com a fonte `legacy-support` e apenas esse plugin ativado.
+- A ponte reutiliza `clients.py` e `support.py` como autoridades de identidade/contexto/autorização e mantém CSRF compatível com `clients.csrf_required()`. Os handlers e a lógica de Tickets não foram alterados. A suite demonstra rotas e regras existentes, incluindo isolamento e revogação, no harness sintético.
+- `core.app.mount_core_plugins` permite montar o mesmo manager numa app host durante a composição. A falha de descoberta/ativação exige descartar a app host: Flask não fornece rollback geral dos blueprints já registados. A função deve ser chamada antes de servir pedidos.
+- Âmbito deliberadamente estreito: continuam em `auth.py` o bootstrap Flask, login e OAuth Google, sessões, navegação, inicializadores e registo das restantes áreas. O default `FLAREBO_BOOTSTRAP=legacy` não mudou. Esta etapa não declara o Dashboard completamente modularizado nem altera o fluxo operacional de autenticação.

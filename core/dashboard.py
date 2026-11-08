@@ -6,9 +6,12 @@ or enable plugins implicitly.
 """
 from __future__ import annotations
 
-from .app import create_core_app
+from .app import create_core_app, mount_core_plugins
+from .contracts import CoreServices
 from .csrf import SessionCSRF
-from .legacy_adapters import legacy_support_source
+from .legacy_adapters import (LegacyAudit, LegacyAuthorization, LegacyCSRFGuard,
+                              LegacySessionIdentity, LegacySessionLifecycle, legacy_client_context,
+                              legacy_hosting_context, legacy_support_source)
 from .plugin_sources import TRUSTED_CORE_PLUGINS, core_plugin_sources
 
 
@@ -51,3 +54,28 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
     if oauth_flow is not None:
         app.extensions["47flare.identity.oauth_flow"] = oauth_flow
     return app
+
+
+def mount_legacy_support(app, *, csrf_protector=None):
+    """Register the existing Support handlers through Core on a composing host app.
+
+    This compatibility composition delegates to the same ``clients.py`` and
+    ``support.py`` authorities as the legacy Dashboard. Call before serving the
+    host; callers must discard the app if plugin composition fails.
+    """
+    services = CoreServices(
+        identity=LegacySessionIdentity(),
+        authorization=LegacyAuthorization(),
+        audit=LegacyAudit(),
+        sessions=LegacySessionLifecycle(),
+        client_context=legacy_client_context,
+        hosting_context=legacy_hosting_context,
+    )
+    return mount_core_plugins(
+        app,
+        services=services,
+        sources=(legacy_support_source(),),
+        enabled_plugins={"legacy-support"},
+        trusted_plugins={"legacy-support"},
+        csrf_protector=csrf_protector or LegacyCSRFGuard(),
+    )

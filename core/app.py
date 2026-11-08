@@ -18,15 +18,32 @@ def create_core_app(*, secret_key, services, sources=(), enabled_plugins=(), tru
     app.secret_key = secret_key
     app.config.update(TESTING=False, SESSION_COOKIE_HTTPONLY=True,
                       SESSION_COOKIE_SAMESITE="Lax")
+    app.add_url_rule("/core/health", "core_health", lambda: jsonify({"status": "ok"}))
+    mount_core_plugins(
+        app, services=services, sources=sources, enabled_plugins=enabled_plugins,
+        trusted_plugins=trusted_plugins, config=config, csrf_protector=csrf_protector,
+    )
+    return app
+
+
+def mount_core_plugins(app, *, services, sources=(), enabled_plugins=(), trusted_plugins=(),
+                       config=None, csrf_protector=None):
+    """Mount the existing Plugin Manager into a host app that is not yet serving.
+
+    Flask cannot roll back blueprint registrations. If discovery/activation fails,
+    the host must discard this app instance; callers must mount during composition,
+    before exposing the application to requests.
+    """
+    if "47flare.plugin_manager" in app.extensions:
+        raise ValueError("a Core Plugin Manager is already mounted")
     csrf = csrf_protector or SessionCSRF()
     if not callable(getattr(csrf, "validate_current_request", None)):
         raise ValueError("Core requires a valid CSRF protector")
     app.jinja_env.globals["core_csrf_token"] = csrf.token
     app.extensions["47flare.csrf"] = csrf
-    app.add_url_rule("/core/health", "core_health", lambda: jsonify({"status": "ok"}))
     manager = PluginManager(app, services, config or CoreConfig(),
                             trusted_plugins=trusted_plugins, csrf_protector=csrf)
     manager.discover(sources)
     manager.activate(enabled_plugins)
     app.extensions["47flare.plugin_manager"] = manager
-    return app
+    return manager

@@ -29,8 +29,12 @@ class LegacySessionIdentity:
             import clients
             user = clients.current_user()
             context = clients.current_account_context(required=False)
-            if not user or not context:
+            if not user:
                 return None
+            if not context:
+                # Keep the authenticated actor distinguishable from an absent
+                # session; authorization then denies the missing/revoked scope.
+                return Identity(str(user["id"]), None, "client")
             return Identity(str(user["id"]), str(context["client"]["id"]), "client")
         except HTTPException:
             return None
@@ -78,6 +82,28 @@ class LegacySessionLifecycle:
     def invalidate(self):
         session.clear()
         self.rotate_csrf()
+
+
+class LegacyCSRFGuard:
+    """Expose the host's existing CSRF decision to the Core route guard."""
+
+    def token(self):
+        value = session.get("csrf")
+        if not isinstance(value, str) or not value:
+            value = secrets.token_urlsafe(32)
+            session["csrf"] = value
+        return value
+
+    def rotate(self):
+        value = secrets.token_urlsafe(32)
+        session["csrf"] = value
+        return value
+
+    def validate_current_request(self):
+        # Reuse the canonical legacy host check, including its status semantics.
+        import clients
+        clients.csrf_required()
+        return True
 
 
 class LegacyAuthorization:

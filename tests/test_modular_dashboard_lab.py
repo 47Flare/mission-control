@@ -48,6 +48,27 @@ class ModularDashboardLabTests(unittest.TestCase):
         self.assertEqual(sum("GET" in r.methods for r in matching), 1)
         self.assertEqual(sum("POST" in r.methods for r in matching), 1)
 
+    def test_legacy_bootstrap_delegates_support_registration_to_core(self):
+        root = Path(__file__).resolve().parents[1]
+        source = (root / "auth.py").read_text(encoding="utf-8")
+        self.assertNotIn("app.register_blueprint(support.bp)", source)
+        self.assertIn("mount_legacy_support(app)", source)
+
+    def test_legacy_support_mount_uses_shared_manager_on_host_app(self):
+        from flask import Flask
+        from core.dashboard import mount_legacy_support
+
+        app = Flask("synthetic-legacy-host")
+        manager = mount_legacy_support(app)
+        self.assertIs(app.extensions["47flare.plugin_manager"], manager)
+        self.assertEqual(manager.states["legacy-support"], "enabled")
+        self.assertIn("support", app.blueprints)
+        self.assertEqual(sum(
+            rule.rule == "/dashboard/tickets" and "GET" in rule.methods
+            for rule in app.url_map.iter_rules()), 1)
+        with self.assertRaisesRegex(ValueError, "already mounted"):
+            mount_legacy_support(app)
+
     def test_modular_factory_does_not_import_auth_bootstrap(self):
         from core.dashboard_lab import create_modular_dashboard_lab_app
         import builtins
