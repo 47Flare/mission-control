@@ -1,6 +1,7 @@
 """Explicit, lazy plugin discovery and staged registration for Core API v1."""
 from dataclasses import dataclass, field
 from collections.abc import Mapping
+from types import MappingProxyType
 import re
 import importlib
 from flask import Blueprint, abort, request
@@ -30,10 +31,50 @@ class PluginFatalError(PluginError):
     """The app must not start with a partially trusted plugin surface."""
 
 
+def _freeze_value(value):
+    if isinstance(value, Mapping):
+        return MappingProxyType({key: _freeze_value(item) for key, item in value.items()})
+    if isinstance(value, list):
+        return tuple(_freeze_value(item) for item in value)
+    if isinstance(value, set):
+        return frozenset(_freeze_value(item) for item in value)
+    if isinstance(value, tuple):
+        return tuple(_freeze_value(item) for item in value)
+    return value
+
+
+def _freeze_mapping(value):
+    if not isinstance(value, Mapping):
+        raise TypeError("plugin_ports must be a mapping")
+    return MappingProxyType({key: _freeze_value(item) for key, item in value.items()})
+
+
+class _PluginServicesView:
+    """Delegate common Core services while exposing only scoped feature ports."""
+    __slots__ = ("_base", "plugin_ports")
+
+    def __init__(self, base, plugin_ports):
+        object.__setattr__(self, "_base", base)
+        object.__setattr__(self, "plugin_ports", plugin_ports)
+
+    def __getattr__(self, name):
+        if name == "plugin_ports":
+            return object.__getattribute__(self, name)
+        return getattr(object.__getattribute__(self, "_base"), name)
+
+    def __setattr__(self, name, _value):
+        raise AttributeError("plugin Core services view is read-only")
+
+
 @dataclass(frozen=True)
 class PluginSource:
     manifest: PluginManifest
     loader: object
+    # Host-owned allowlist of capability bundles visible to this plugin only.
+    port_keys: tuple[str, ...] = ()
+    # Some plugins have host-owned schema preparation; never run that as a
+    # startup side effect. Such lifecycle initialization needs explicit host action.
+    initialize_on_startup: bool = True
 
 
 def lazy_module_factory(module_name, factory_name="create_plugin"):
@@ -47,7 +88,7 @@ def lazy_module_factory(module_name, factory_name="create_plugin"):
 
 @dataclass
 class _Staged:
-    blueprints: list[tuple[Blueprint, dict, str]] = field(default_factory=list)
+    blueprints: list[tuple[Blueprint, dict, str | None, dict]] = field(default_factory=list)
     menus: list[dict] = field(default_factory=list)
     permissions: list[str] = field(default_factory=list)
 
@@ -65,8 +106,32 @@ class PluginContext:
         if not isinstance(blueprint, Blueprint):
             raise TypeError("plugin route registration requires a Flask Blueprint")
         permission = options.pop("permission", None)
-        self.add_permission(permission)
-        self._stage.blueprints.append((blueprint, dict(options), permission))
+        policies = options.pop("policies", {})
+        if permission is not None:
+            self.add_permission(permission)
+        if not isinstance(policies, Mapping):
+            raise ValueError("blueprint policies must be a mapping")
+        normalized = {}
+        for endpoint, policy in policies.items():
+            if not isinstance(endpoint, str) or not endpoint:
+                raise ValueError("policy endpoint must be a non-empty string")
+            if isinstance(policy, str):
+                self.add_permission(policy)
+                normalized[endpoint] = policy
+                continue
+            if not isinstance(policy, Mapping) or not policy:
+                raise ValueError("endpoint policy must be a permission or method map")
+            methods = {}
+            for method, method_permission in policy.items():
+                method = str(method).upper()
+                if not re.fullmatch(r"[A-Z]+", method):
+                    raise ValueError("policy method is invalid")
+                self.add_permission(method_permission)
+                methods[method] = method_permission
+            normalized[endpoint] = methods
+        if permission is None and not normalized:
+            raise ValueError("every plugin blueprint requires an explicit route policy")
+        self._stage.blueprints.append((blueprint, dict(options), permission, normalized))
 
     def add_menu_item(self, item):
         if not isinstance(item, Mapping) or not all(
@@ -89,7 +154,10 @@ class PluginContext:
 class PluginManager:
     def __init__(self, app, services, config=None, *, trusted_plugins=(), csrf_protector=None):
         self.app = app
+        # The manager owns a detached immutable snapshot. Plugins only receive
+        # the named bundles explicitly granted by their trusted PluginSource.
         self.services = services
+        self._plugin_ports = _freeze_mapping(getattr(services, "plugin_ports", {}))
         self.config = config or CoreConfig()
         self.trusted_plugins = frozenset(trusted_plugins)
         self.sources = {}
@@ -104,14 +172,17 @@ class PluginManager:
             raise ValueError("Core requires a CSRF protector")
         self.csrf = csrf_protector
         self._route_policies = {}
+        self._plugin_endpoints = set()
         # Registered before plugins: a plugin blueprint hook cannot short-circuit
         # this host-level authorization and CSRF guard.
         app.before_request(self._guard_plugin_request)
 
     def _guard_plugin_request(self):
-        permission = self._route_policies.get(request.endpoint)
-        if permission is None:
+        if request.endpoint not in self._plugin_endpoints:
             return None
+        permission = self._route_policies.get((request.endpoint, request.method))
+        if permission is None:
+            abort(403)
         requires_csrf = request.method in MUTATING_METHODS or request.method not in SAFE_METHODS
         if requires_csrf and not self.csrf.validate_current_request():
             abort(400, description="CSRF validation failed")
@@ -188,7 +259,7 @@ class PluginManager:
                 raise PluginCompatibilityError(f"invalid dependency identifier for {manifest.name}")
 
     def _validate_stage(self, name, stage):
-        names = [blueprint.name for blueprint, _, _ in stage.blueprints]
+        names = [blueprint.name for blueprint, _, _, _ in stage.blueprints]
         if len(set(names)) != len(names) or any(item in self.app.blueprints for item in names):
             raise PluginFatalError(f"duplicate blueprint name in plugin {name}")
         keys = [item["key"] for item in stage.menus]
@@ -202,8 +273,68 @@ class PluginManager:
             if not isinstance(item["endpoint"], str) or "." not in item["endpoint"]:
                 raise PluginFatalError(f"invalid menu endpoint in plugin {name}")
             if not any(item["endpoint"].startswith(blueprint.name + ".")
-                       for blueprint, _, _ in stage.blueprints):
+                       for blueprint, _, _, _ in stage.blueprints):
                 raise PluginFatalError(f"menu endpoint is outside plugin blueprints for {name}")
+
+    def _scoped_services(self, source):
+        ports = self._plugin_ports
+        allowed = {}
+        self._validate_port_keys(source)
+        for key in source.port_keys:
+            if key in ports:
+                allowed[key] = ports[key]
+        return _PluginServicesView(self.services, MappingProxyType(allowed))
+
+    @staticmethod
+    def _validate_port_keys(source):
+        keys = source.port_keys
+        if (not isinstance(keys, tuple)
+                or any(not isinstance(key, str) or not key for key in keys)
+                or len(set(keys)) != len(keys)):
+            raise PluginFatalError(
+                f"invalid capability allowlist for {source.manifest.name}")
+
+    @staticmethod
+    def _relative_endpoint(blueprint, endpoint):
+        prefix = blueprint.name + "."
+        return endpoint[len(prefix):] if endpoint.startswith(prefix) else endpoint
+
+    def _policies_for_blueprint(self, blueprint, permission, policies, stage):
+        matching = {}
+        for endpoint, policy in policies.items():
+            full = endpoint if endpoint.startswith(blueprint.name + ".") else None
+            relative = self._relative_endpoint(blueprint, endpoint)
+            matching[full or relative] = policy
+        used = set()
+        resolved = {}
+        for rule in self.app.url_map.iter_rules():
+            if not rule.endpoint.startswith(blueprint.name + "."):
+                continue
+            relative = self._relative_endpoint(blueprint, rule.endpoint)
+            policy = matching.get(rule.endpoint, matching.get(relative))
+            if policy is None:
+                policy = permission
+            else:
+                used.add(rule.endpoint if rule.endpoint in matching else relative)
+            method_map = policy if isinstance(policy, Mapping) else {}
+            default = policy if isinstance(policy, str) else permission
+            for method in rule.methods:
+                selected = method_map.get(method)
+                if selected is None and method == "HEAD":
+                    selected = method_map.get("GET")
+                if selected is None and method == "OPTIONS":
+                    selected = method_map.get("GET") or next(iter(method_map.values()), None)
+                if selected is None:
+                    selected = default
+                if selected is None or selected not in stage.permissions:
+                    raise PluginFatalError(
+                        f"route {rule.endpoint} {method} has no explicit registered permission")
+                resolved[(rule.endpoint, method)] = selected
+        unknown = set(matching) - used
+        if unknown:
+            raise PluginFatalError(
+                f"unknown route policy endpoint(s) for {blueprint.name}: {', '.join(sorted(unknown))}")
+        return resolved
 
     def _order(self, enabled):
         enabled = set(enabled)
@@ -244,8 +375,9 @@ class PluginManager:
         return ordered
 
     def activate(self, enabled=()):
-        """Load enabled plugins only, isolate initialization failures per plugin."""
+        """Stage all routes, validate the composition, then initialize a new app."""
         failed = set()
+        candidates = []
         enabled = set(enabled)
         for name, state in tuple(self.states.items()):
             if name not in enabled and state == "discovered":
@@ -255,7 +387,11 @@ class PluginManager:
             if self.states.get(name) != "untrusted":
                 self.states[name] = "missing"
                 self.diagnostics[name] = {"code": "plugin_not_found"}
-        for name in self._order(enabled):
+        ordered_names = self._order(enabled)
+        # Reject malformed host allowlists before calling any plugin loader.
+        for name in ordered_names:
+            self._validate_port_keys(self.sources[name])
+        for name in ordered_names:
             if name in self._instances:
                 self.states[name] = "enabled"
                 continue
@@ -266,17 +402,17 @@ class PluginManager:
                 failed.add(name)
                 continue
             stage = _Staged()
-            context = PluginContext(name, self.services, self.config, stage)
+            source = self.sources[name]
+            context = PluginContext(name, self._scoped_services(source), self.config, stage)
             plugin = None
             try:
-                loader = self.sources[name].loader
+                loader = source.loader
                 plugin = loader() if callable(loader) else loader.load()
                 if not all(callable(getattr(plugin, method, None))
                            for method in ("register", "initialize", "shutdown")):
                     raise PluginInitializationError("plugin lifecycle is incomplete")
                 plugin.register(context)
                 self._validate_stage(name, stage)
-                plugin.initialize(context)
             except PluginFatalError:
                 self._shutdown_plugin(plugin, context)
                 raise
@@ -290,39 +426,110 @@ class PluginManager:
                 except Exception:
                     pass
                 continue
-            # Flask blueprint commit errors abort Core construction instead of
-            # returning an app with an unknowable partially registered surface.
-            for blueprint, options, permission in stage.blueprints:
+            candidates.append((name, plugin, context, stage))
+
+        # Validate collisions across the complete staged composition before any
+        # plugin lifecycle initialization can run.
+        staged_blueprint_names = set(self.app.blueprints)
+        staged_menu_keys = {item["key"] for item in self.menus}
+        for name, _plugin, _context, stage in candidates:
+            self._validate_stage(name, stage)
+            for blueprint, _options, _permission, _policies in stage.blueprints:
+                if blueprint.name in staged_blueprint_names:
+                    raise PluginFatalError(f"duplicate blueprint name in plugin composition: {blueprint.name}")
+                staged_blueprint_names.add(blueprint.name)
+            for item in stage.menus:
+                if item["key"] in staged_menu_keys:
+                    raise PluginFatalError(f"duplicate menu key in plugin composition: {item['key']}")
+                staged_menu_keys.add(item["key"])
+
+        # Route registration is performed on the new, not-yet-returned Flask
+        # instance. Any failure aborts the factory; Flask has no general route
+        # rollback API, so this object must never be published.
+        route_pairs = {
+            (rule.rule, method): rule.endpoint
+            for rule in self.app.url_map.iter_rules()
+            for method in rule.methods
+        }
+        for name, plugin, context, stage in candidates:
+            for blueprint, options, _permission, _policies in stage.blueprints:
                 try:
                     self.app.register_blueprint(blueprint, **options)
                 except Exception as exc:
-                    try:
-                        shutdown = getattr(plugin, "shutdown", None)
-                        if shutdown:
-                            shutdown(context)
-                    except Exception:
-                        pass
+                    for _n, candidate, candidate_context, _s in reversed(candidates):
+                        self._shutdown_plugin(candidate, candidate_context)
                     raise PluginFatalError(
                         f"unsafe route registration for trusted plugin {name}"
                     ) from exc
                 endpoints = [endpoint for endpoint in self.app.view_functions
                              if endpoint.startswith(blueprint.name + ".")]
                 if not endpoints:
+                    for _n, candidate, candidate_context, _s in reversed(candidates):
+                        self._shutdown_plugin(candidate, candidate_context)
                     raise PluginFatalError(f"plugin {name} registered an empty blueprint")
-                for endpoint in endpoints:
-                    if endpoint in self._route_policies:
-                        raise PluginFatalError(f"duplicate plugin route policy for {endpoint}")
-                    self._route_policies[endpoint] = permission
-            registered_endpoints = set(self.app.view_functions)
+                policy_map = self._policies_for_blueprint(
+                    blueprint, _permission, _policies, stage)
+                for rule in self.app.url_map.iter_rules():
+                    if not rule.endpoint.startswith(blueprint.name + "."):
+                        continue
+                    for method in rule.methods:
+                        key = (rule.rule, method)
+                        # Flask gives every rule an automatic OPTIONS method.
+                        # Multiple endpoint functions may safely share that
+                        # non-mutating method on one URL; Werkzeug dispatches
+                        # the concrete operation by its requested method.
+                        if method != "OPTIONS" and key in route_pairs:
+                            for _n, candidate, candidate_context, _s in reversed(candidates):
+                                self._shutdown_plugin(candidate, candidate_context)
+                            raise PluginFatalError(
+                                f"route collision for {rule.rule} {method}: "
+                                f"{route_pairs[key]} and {rule.endpoint}")
+                        route_pairs.setdefault(key, rule.endpoint)
+                        policy = policy_map.get((rule.endpoint, method))
+                        if policy is None:
+                            for _n, candidate, candidate_context, _s in reversed(candidates):
+                                self._shutdown_plugin(candidate, candidate_context)
+                            raise PluginFatalError(f"missing policy for {rule.endpoint} {method}")
+                        self._plugin_endpoints.add(rule.endpoint)
+                        self._route_policies[(rule.endpoint, method)] = policy
+
+        registered_endpoints = set(self.app.view_functions)
+        for name, plugin, context, stage in candidates:
             for item in stage.menus:
                 if item["endpoint"] not in registered_endpoints:
-                    self._shutdown_plugin(plugin, context)
+                    for _n, candidate, candidate_context, _s in reversed(candidates):
+                        self._shutdown_plugin(candidate, candidate_context)
                     raise PluginFatalError(f"menu endpoint not registered for plugin {name}")
+
+        initialized = []
+        try:
+            for name, plugin, context, _stage in candidates:
+                if not self.sources[name].initialize_on_startup:
+                    continue
+                plugin.initialize(context)
+                initialized.append((name, plugin, context))
+        except Exception as exc:
+            for _candidate_name, candidate, candidate_context, _candidate_stage in reversed(candidates):
+                self._shutdown_plugin(candidate, candidate_context)
+            try:
+                self.services.audit.emit("plugin_initialization_failed", {
+                    "plugin": name, "error_type": type(exc).__name__})
+            except Exception:
+                pass
+            raise PluginFatalError(
+                f"plugin initialization failed; Core app construction aborted for {name}"
+            ) from exc
+
+        for name, plugin, context, stage in candidates:
             self.menus.extend(stage.menus)
             self.permissions.update(stage.permissions)
             self._instances[name] = (plugin, context)
             self.states[name] = "enabled"
-            self.diagnostics[name] = {"code": "enabled"}
+            self.diagnostics[name] = {
+                "code": "enabled",
+                "initialization": ("deferred" if not self.sources[name].initialize_on_startup
+                                  else "complete"),
+            }
         return dict(self.states)
 
     @staticmethod

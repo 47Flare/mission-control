@@ -38,7 +38,7 @@ As definições normativas estão em `core/contracts.py`:
 - `Identity(subject_id, account_id, role, authenticated)` — identidade derivada da sessão autenticada pelo host.
 - `ClientContext(owner_account_id, access_account_id, delegated)` e `HostingContext(hosting_id, owner_account_id)` — resolvidos no servidor; IDs enviados pelo browser não são autoridade.
 - `AuthorizationRequest(identity, permission, client, hosting, resource_id)` e `AuthorizationDecision(allowed, reason, delegation_id)`.
-- `CoreServices(identity, authorization, audit, secrets, delegation, client_context, hosting_context, plugin_ports)` — portas tipadas fornecidas pelo host. `secrets` é opcional e separado da configuração normal. `plugin_ports` é um mapa opcional de capacidades funcionais nomeadas pelo ID canónico do plugin; contém apenas serviços injetados pelo composition root confiável, nunca valores fornecidos pelo browser nem configuração/secrets.
+- `CoreServices(identity, authorization, audit, secrets, delegation, client_context, hosting_context, plugin_ports)` — portas tipadas fornecidas pelo host. `secrets` é opcional e separado da configuração normal. `plugin_ports` contém capacidades injetadas pelo composition root confiável, nunca valores do browser nem configuração/secrets. Cada `PluginSource` declara `port_keys`; o manager entrega somente os bundles autorizados ao plugin num mapa recursivamente imutável. Isto limita capacidades acidentais, mas não constitui sandbox contra código Python malicioso no mesmo processo.
 - `AuditSink.emit(event, fields)` — campos estruturados, sanitizados e sem segredos, tokens, cookies ou payloads desnecessários.
 - `CoreConfig.for_plugin(name)` — mapa namespaced para valores não secretos. Credenciais só podem vir de `CoreServices.secrets.get_secret(name)`.
 - `PluginContext` — único ponto de registo permitido ao plugin.
@@ -92,9 +92,8 @@ O exemplo completo com factory, services sintéticos, manifesto, blueprint, menu
 
 `register(context)` é síncrona e só prepara blueprints, permissões e navegação através de `PluginContext`. Não recebe `Flask`, não altera `app.extensions`, registry global, filesystem, schema, rede, serviços ou workers. O manager valida os dados staged antes de `initialize`.
 
-- Cada blueprint declara a permissão Core obrigatória com `context.add_blueprint(bp, permission="module:action")`.
-- O Core valida identidade, resolve contexto cliente e `hosting_id` server-side quando presente, e chama `AuthorizationService.authorize` em todas as rotas desse blueprint.
-- Blueprints com políticas diferentes devem ser separados por permissão. A granularidade por endpoint não está disponível nesta versão.
+- Cada rota tem política explícita: `permission="module:action"` define o valor-base ou `policies={"view": "module:view", "mutate": {"POST": "module:manage"}}` define por endpoint/método. Sem política aplicável, a composição falha. `HEAD` herda `GET`; `OPTIONS` herda `GET` ou a primeira política explícita do endpoint.
+- O Core valida identidade, resolve contexto cliente e `hosting_id` server-side quando presente, e chama `AuthorizationService.authorize` em cada pedido de rota plugin. Autorização nunca substitui CSRF: o guard central valida primeiro todos os métodos mutáveis.
 - Permissões usam `module:action`, por exemplo `email:view`, `email:manage`, `databases:view`, `files:view`, `tickets:manage`.
 - Menu exige `key`, labels PT/EN, endpoint Flask namespaced e permissão. A permissão tem de estar registada. Menu é apresentação, nunca autorização.
 - Não registar rotas por `app.route`, nem chamar `app.register_blueprint` diretamente.
@@ -119,11 +118,11 @@ O manager não afirma rollback universal de Flask. A estratégia é:
 
 1. Validar manifesto, allowlist, compatibilidade e dependências antes do loader.
 2. Chamar factory e `register`, recolhendo num staging local.
-3. Validar nomes de blueprints/menu/permissões antes de `initialize`.
-4. Chamar `initialize` e então registar blueprints numa app Flask nova ainda não disponibilizada.
-5. Publicar menu/permissões apenas depois do registo de rotas; confirmar endpoints do menu.
-6. Se falha normal de init, chamar `shutdown` best-effort, descartar staging, marcar `failed` e permitir plugins independentes.
-7. Se o registo efetivo de blueprint falha após começar a montagem, chamar cleanup best-effort e abortar `create_core_app`. A factory não devolve nem serve uma app parcialmente montada. Não se promete rollback do objeto Flask interno nem de efeitos externos arbitrários do plugin; por isso `initialize` não pode executar tais efeitos.
+3. Validar nomes de blueprints/menu/permissões antes da montagem.
+4. Registar blueprints na app Flask nova ainda não devolvida; validar endpoints, colisões URL/método e política explícita para cada método.
+5. Executar `initialize` só após a composição de rotas validada. Inicializadores não aplicam migrations nem fazem efeitos externos irreversíveis.
+6. Publicar menu/permissões e devolver a app depois da inicialização concluída.
+7. Falhas de registo/política/inicialização chamam `shutdown` best-effort e abortam a factory. Flask não oferece rollback geral de blueprints; a app incompleta nunca é devolvida. Também não se promete rollback de efeitos externos arbitrários já iniciados.
 
 Estados e diagnósticos estão em `PluginManager.states`/`diagnostics`: `discovered`, `disabled`, `untrusted`, `incompatible`, `missing`, `dependency_failed`, `failed`, `enabled`, `stopped`. Diagnósticos não guardam texto de exceção nem segredos.
 
@@ -159,4 +158,6 @@ Não registar o valor secreto nem colocá-lo em menus, logs ou exceções.
 
 ## 9. Migração de `auth.py`
 
-`auth.py` continua a criar o Dashboard legado, importar módulos concretos, carregar configuração de sessão/OAuth e inicializar schemas. A migração começa extraindo identity/session/CSRF adapters, depois composição e inicialização explícita, e por fim blueprints legados agrupados em adapters. Cada etapa preserva endpoint, método, CSRF, CSP, sessão, OAuth, autorização, delegações e revogação com testes de compatibilidade. Até essa validação, `auth.py` permanece o bootstrap corrente e não é substituído por `create_core_app`.
+`auth.py` continua a criar o Dashboard legado, importar módulos concretos, carregar configuração de sessão/OAuth e inicializar schemas. `core.dashboard_lab.create_modular_dashboard_lab_app` é uma composição laboratorial separada: adapta a sessão e autorização existentes, regista o blueprint Support por `PluginContext` e não importa `auth.py` nem executa inicializadores. O runner seleciona `legacy` (predefinido) ou `modular` por `FLAREBO_BOOTSTRAP`; o modo modular atual cobre Support/Tickets e não substitui as restantes rotas.
+
+O adapter ainda delega em `clients.py` para identidade/contexto/permissões e em `support.py` para políticas e rotas. OAuth, callbacks, clientes, alojamentos, delegações, revogações, inventário, auditoria geral, navegação completa, Email, Filer, SQL, Ticker, monitorização, CSP de produção e inicialização operacional continuam legados ou fora da composição. Antes de promover: extrair adapter de sessão/CSRF que preserve cookies e rotação, inventariar endpoints/consumidores, migrar grupos de blueprints sem duplicação e provar paridade por fixtures sintéticas. O bootstrap publicado permanece inalterado.

@@ -1,57 +1,202 @@
-"""Local-only synthetic panel. Never deploy this runner."""
-import os,sys,socket,subprocess
+"""Local-only synthetic Dashboard preview. Never deploy this runner."""
+import atexit
+import os
+import socket
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
-if os.environ.get('FLAREBO_LAB') != '1':
-    raise SystemExit('Set FLAREBO_LAB=1 to start the isolated preview.')
-root=Path(__file__).resolve().parents[1]
-sys.path[:0]=[str(root/'tests'),str(root)]
-os.environ['FLAREBO_ADMIN_EMAIL']='admin@example.test'
-import test_panel as f
-import databases
-import email_manager
-from flask import redirect,session,send_from_directory,Response
 
-def blocked(*args,**kwargs): raise OSError('External connections disabled in the lab')
-socket.create_connection=blocked
-socket.socket.connect=blocked
-socket.socket.connect_ex=blocked
-class BlockedPopen(subprocess.Popen):
- def __init__(self,*args,**kwargs): blocked()
-subprocess.Popen=BlockedPopen
-f.hosting.inventory=lambda:f.SNAP
-# OAuth routes are intentionally replaced in this process: no Google contact.
-f.app.view_functions['login']=lambda: '<p>Laboratório: <a href="/__fixture/admin">entrar como administrador fictício</a></p>'
-f.app.view_functions['client_login']=lambda: '<p>Laboratório: <a href="/__fixture/client">entrar como cliente fictício</a></p>'
-f.app.view_functions['callback']=lambda: ('OAuth real desativado no laboratório.',403)
-f.app.view_functions['preferences_js']=lambda:send_from_directory(str(root/'static'),'preferences.js',mimetype='application/javascript')
-@f.app.get('/favicon.svg')
-def fixture_logo(): return Response('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="13" fill="#16b8a4"/></svg>',mimetype='image/svg+xml')
-f.prepare()
-f.app.config['MAIL_LAB_UI']=True
-with f.app.app_context():
- f.app.config['EMAIL_ADAPTER']=email_manager.SimulatedStalwartAdapter()
- with f.clients.connect() as db:
-  db.execute('INSERT INTO assignments VALUES(?,?,?)',('mail.example.test',f.CA,'local'))
-  db.execute("INSERT INTO assignment_services VALUES(?,'email')",('mail.example.test',))
-  db.execute("INSERT INTO email_domains VALUES(?,?, 'active',1073741824,0,?)",('mail.example.test',f.CA,f.NOW))
-  db.execute("INSERT INTO email_accounts VALUES(?,?,?,?,'active',104857600,123456,?)",
-             ('c'*32,'info@mail.example.test','mail.example.test',f.CA,f.NOW))
- f.set_client_permission(f.CA,'email',True,True)
- import mail_lab_engine
- mail_lab_engine.set_limits(f.CA,2,10,1073741824)
- databases.import_metadata(f.servers.SHARED,{'observed_at':f.NOW,'databases':[{'name':'example_store','engine':'MariaDB','version':'10.11','size_bytes':123456,'technical_user':None}]})
- with f.clients.connect() as db:
-  ident=db.execute('SELECT id FROM database_catalog').fetchone()['id']
-  db.execute('INSERT INTO database_hostings VALUES(?,?,1)',(ident,f.ONE))
-@f.app.get('/__fixture/<role>')
-def fixture(role):
- session.clear()
- if role=='admin':session.update({'admin_sub':'synthetic-admin','csrf':'fixture-csrf'});return redirect('/bo/')
- if role=='client':session.update({'client_id':f.CA,'client_sub':'subject-a','client_version':1,'csrf':'fixture-csrf'});return redirect('/bo/client/')
- return 'not found',404
-original=f.app.wsgi_app
-def proxy(environ,start_response):
- environ['HTTP_X_FLAREBO_PROXY']='fixture-proxy'
- return original(environ,start_response)
-f.app.wsgi_app=proxy
-if __name__=='__main__': f.app.run(host='127.0.0.1',port=18769,debug=False,use_reloader=False)
+if os.environ.get("FLAREBO_LAB") != "1":
+    raise SystemExit("Set FLAREBO_LAB=1 to start the isolated preview.")
+
+root = Path(__file__).resolve().parents[1]
+bootstrap = os.environ.get("FLAREBO_BOOTSTRAP", "legacy").strip().lower()
+if bootstrap not in {"legacy", "modular"}:
+    raise SystemExit("FLAREBO_BOOTSTRAP must be legacy or modular.")
+sys.path[:0] = [str(root / "tests"), str(root)]
+os.environ["FLAREBO_ADMIN_EMAIL"] = "admin@example.test"
+
+
+def _blocked(*_args, **_kwargs):
+    raise OSError("External connections disabled in the lab")
+
+
+socket.create_connection = _blocked
+socket.socket.connect = _blocked
+socket.socket.connect_ex = _blocked
+
+
+class _BlockedPopen(subprocess.Popen):
+    def __init__(self, *_args, **_kwargs):
+        _blocked()
+
+
+subprocess.Popen = _BlockedPopen
+
+
+def _proxy_header(app):
+    original = app.wsgi_app
+
+    def proxy(environ, start_response):
+        environ["HTTP_X_FLAREBO_PROXY"] = "fixture-proxy"
+        return original(environ, start_response)
+
+    app.wsgi_app = proxy
+
+
+def _legacy_app():
+    import test_panel as fixture
+    import databases
+    import email_manager
+    from flask import redirect, session, send_from_directory, Response
+
+    fixture.hosting.inventory = lambda: fixture.SNAP
+    app = fixture.app
+    # The legacy fixture deliberately replaces OAuth and operational probes.
+    app.view_functions["login"] = lambda: (
+        '<p>Laboratório: <a href="/__fixture/admin">entrar como administrador fictício</a></p>')
+    app.view_functions["client_login"] = lambda: (
+        '<p>Laboratório: <a href="/__fixture/client">entrar como cliente fictício</a></p>')
+    app.view_functions["callback"] = lambda: ("OAuth real desativado no laboratório.", 403)
+    app.view_functions["preferences_js"] = lambda: send_from_directory(
+        str(root / "static"), "preferences.js", mimetype="application/javascript")
+
+    @app.get("/favicon.svg")
+    def fixture_logo():
+        return Response(
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+            '<circle cx="16" cy="16" r="13" fill="#16b8a4"/></svg>',
+            mimetype="image/svg+xml")
+
+    fixture.prepare()
+    app.config["MAIL_LAB_UI"] = True
+    with app.app_context():
+        app.config["EMAIL_ADAPTER"] = email_manager.SimulatedStalwartAdapter()
+        with fixture.clients.connect() as db:
+            db.execute("INSERT INTO assignments VALUES(?,?,?)",
+                       ("mail.example.test", fixture.CA, "local"))
+            db.execute("INSERT INTO assignment_services VALUES(?,'email')",
+                       ("mail.example.test",))
+            db.execute("INSERT INTO email_domains VALUES(?,?, 'active',1073741824,0,?)",
+                       ("mail.example.test", fixture.CA, fixture.NOW))
+            db.execute(
+                "INSERT INTO email_accounts VALUES(?,?,?,?,'active',104857600,123456,?)",
+                ("c" * 32, "info@mail.example.test", "mail.example.test", fixture.CA,
+                 fixture.NOW))
+        fixture.set_client_permission(fixture.CA, "email", True, True)
+        import mail_lab_engine
+        mail_lab_engine.set_limits(fixture.CA, 2, 10, 1073741824)
+        databases.import_metadata(fixture.servers.SHARED, {
+            "observed_at": fixture.NOW,
+            "databases": [{"name": "example_store", "engine": "MariaDB",
+                           "version": "10.11", "size_bytes": 123456,
+                           "technical_user": None}],
+        })
+        with fixture.clients.connect() as db:
+            ident = db.execute("SELECT id FROM database_catalog").fetchone()["id"]
+            db.execute("INSERT INTO database_hostings VALUES(?,?,1)",
+                       (ident, fixture.ONE))
+
+    @app.get("/__fixture/<role>")
+    def fixture_login(role):
+        session.clear()
+        if role == "admin":
+            session.update({"admin_sub": "synthetic-admin", "csrf": "fixture-csrf"})
+            return redirect("/bo/")
+        if role == "client":
+            session.update({"client_id": fixture.CA, "client_sub": "subject-a",
+                            "client_version": 1, "csrf": "fixture-csrf"})
+            return redirect("/bo/client/")
+        return "not found", 404
+
+    _proxy_header(app)
+    return app
+
+
+def _modular_app():
+    from datetime import datetime, timezone
+    from flask import Flask, Response, redirect, send_from_directory, session
+    import clients
+    import support
+    from core.dashboard_lab import create_modular_dashboard_lab_app
+
+    temp = tempfile.TemporaryDirectory(prefix="47flare-modular-lab-")
+    atexit.register(temp.cleanup)
+    database = str(Path(temp.name) / "clients.sqlite")
+    setup = Flask("47flare_modular_lab_setup")
+    setup.config.update(CLIENTS_DB=database, FLAREBO_LAB="1")
+    now = datetime.now(timezone.utc).isoformat()
+    client_id = "a" * 32
+    with setup.app_context():
+        # Explicit synthetic-only schema preparation, separate from Core startup.
+        clients.initialise()
+        support.initialise()
+        with clients.connect() as db:
+            db.execute(
+                "INSERT INTO clients(id,name,email,google_sub,active,session_version,created_at) "
+                "VALUES(?,?,?,?,1,1,?)",
+                (client_id, "Conta sintética", "client@example.test",
+                 "synthetic-client-subject", now),
+            )
+        clients.migrate_user_accounts()
+        with clients.connect() as db:
+            user = db.execute(
+                "SELECT user_id FROM user_identities WHERE provider='google' "
+                "AND subject='synthetic-client-subject'"
+            ).fetchone()
+            db.execute(
+                "INSERT INTO user_client_ticket_permissions "
+                "(user_id,client_id,can_view,can_manage,updated_at,updated_by) "
+                "VALUES(?,?,1,1,?,'synthetic-fixture')",
+                (user["user_id"], client_id, now),
+            )
+
+    app = create_modular_dashboard_lab_app(
+        secret_key="synthetic-modular-dashboard-key-32-bytes",
+        clients_db=database,
+        template_folder=str((root / "templates").resolve()),
+        enabled_plugins={"legacy-support"},
+    )
+    app.config["TESTING"] = True
+    app.add_url_rule(
+        "/login", "login",
+        lambda: '<p>Laboratório: <a href="/__fixture/admin">entrar como administrador fictício</a></p>')
+    app.add_url_rule(
+        "/client/login", "client_login",
+        lambda: '<p>Laboratório: <a href="/__fixture/client">entrar como cliente fictício</a></p>')
+    app.add_url_rule("/auth/google/callback", "callback",
+                     lambda: ("OAuth real desativado no laboratório.", 403))
+    app.add_url_rule(
+        "/preferences.js", "preferences_js",
+        lambda: send_from_directory(str(root / "static"), "preferences.js",
+                                    mimetype="application/javascript"))
+    app.add_url_rule(
+        "/favicon.svg", "fixture_logo",
+        lambda: Response(
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+            '<circle cx="16" cy="16" r="13" fill="#16b8a4"/></svg>',
+            mimetype="image/svg+xml"))
+
+    @app.get("/__fixture/<role>")
+    def fixture_login(role):
+        session.clear()
+        token = "fixture-csrf-token-for-modular-lab-0001"
+        if role == "admin":
+            session.update({"admin_sub": "synthetic-admin", "csrf": token})
+            return redirect("/dashboard/tickets")
+        if role == "client":
+            session.update({"client_id": client_id,
+                            "client_sub": "synthetic-client-subject",
+                            "client_version": 1, "csrf": token})
+            return redirect("/dashboard/tickets")
+        return "not found", 404
+
+    _proxy_header(app)
+    return app
+
+
+app = _legacy_app() if bootstrap == "legacy" else _modular_app()
+
+if __name__ == "__main__":
+    app.run(host="127.0.0.1", port=18769, debug=False, use_reloader=False)

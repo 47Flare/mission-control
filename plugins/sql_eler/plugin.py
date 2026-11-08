@@ -1,5 +1,6 @@
 """Core API v1 plugin entry point. Imports and registration have no side effects."""
 from dataclasses import dataclass
+from collections.abc import Mapping
 import json
 from pathlib import Path
 import re
@@ -71,7 +72,7 @@ class SqlElerCorePlugin:
         sql_ports = ports.get("sql-eler") if hasattr(ports, "get") else None
         if sql_ports is not None:
             def port(name, fallback):
-                if isinstance(sql_ports, dict):
+                if isinstance(sql_ports, Mapping):
                     return sql_ports.get(name, fallback)
                 return getattr(sql_ports, name, fallback)
             self._catalog_resolver = port("catalog_resolver", self._catalog_resolver)

@@ -203,17 +203,12 @@ class CorePluginCatalogTests(unittest.TestCase):
         self.assertEqual(app.extensions["47flare.plugin_manager"].states["ticker"], "incompatible")
         self.assertEqual(app.test_client().get("/core/health").status_code, 200)
 
-        class BrokenRepository(_Repository):
-            def initialize_plugin(self, _plugin):
-                raise RuntimeError("synthetic repository failure")
-
-        ports = {"maily": _maily_ports()}
-        ports["maily"].repository = BrokenRepository()
-        broken_services = _services(maily=False)
-        broken_services.plugin_ports["maily"] = ports["maily"]
-        app = self.make_app({"maily", "ticker"}, services=broken_services)
+        # Maily schema preparation is deliberately deferred by the host and
+        # must not run as a side effect of composing the application.
+        app = self.make_app({"maily", "ticker"}, services=_services(maily=True))
         manager = app.extensions["47flare.plugin_manager"]
-        self.assertEqual(manager.states["maily"], "failed")
+        self.assertEqual(manager.states["maily"], "enabled")
+        self.assertEqual(manager.diagnostics["maily"]["initialization"], "deferred")
         self.assertEqual(manager.states["ticker"], "enabled")
         self.assertEqual(app.test_client().get("/core/health").status_code, 200)
 

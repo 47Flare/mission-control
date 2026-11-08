@@ -29,6 +29,8 @@ def core_plugin_sources():
                 dependencies=(),
             ),
             loader=lazy_module_factory(module_name),
+            port_keys=(name,),
+            initialize_on_startup=name != "maily",
         )
         for name, version, entrypoint, module_name in _CATALOG
     )

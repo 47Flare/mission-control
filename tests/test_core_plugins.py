@@ -128,6 +128,101 @@ class PluginManagerTests(unittest.TestCase):
         service.allowed = False
         self.assertEqual(app.test_client().get("/sample").status_code, 403)
 
+    def test_plugin_receives_only_immutable_allowlisted_capabilities(self):
+        from core.plugins import PluginSource
+
+        host_ports = {"sample": {"nested": {"value": "owned"}},
+                      "peer": {"secret_capability": object()}}
+        service = services()
+        service.plugin_ports = host_ports
+        observed = {}
+
+        class PortProbe(FakePlugin):
+            def register(self, context):
+                ports = context.services.plugin_ports
+                observed["keys"] = tuple(ports)
+                observed["sample"] = ports["sample"]["nested"]["value"]
+                with unittest.TestCase().assertRaises(KeyError):
+                    ports["peer"]
+                with unittest.TestCase().assertRaises(TypeError):
+                    ports["sample"]["nested"]["value"] = "replaced"
+                with unittest.TestCase().assertRaises(TypeError):
+                    ports["peer"] = {}
+                super().register(context)
+
+        app = make_app(services=service, sources=[PluginSource(
+            manifest("sample"), PortProbe, port_keys=("sample",))],
+            enabled_plugins=["sample"], trusted_plugins=["sample"])
+        self.assertEqual(observed, {"keys": ("sample",), "sample": "owned"})
+        self.assertEqual(host_ports["sample"]["nested"]["value"], "owned")
+        self.assertIn("peer", service.plugin_ports)
+
+    def test_invalid_capability_allowlist_fails_before_any_plugin_loader(self):
+        from core.plugins import PluginFatalError, PluginSource
+
+        calls = []
+        app = __import__("flask").Flask("test")
+        manager = PluginManager(app, services(), trusted_plugins=["first", "second"],
+                                csrf_protector=SessionCSRF())
+        manager.discover([
+            PluginSource(manifest("first"), lambda: calls.append("first")),
+            PluginSource(manifest("second"), lambda: calls.append("second"),
+                         port_keys=["mutable-not-a-tuple"]),
+        ])
+        with self.assertRaises(PluginFatalError):
+            manager.activate(["first", "second"])
+        self.assertEqual(calls, [])
+
+    def test_method_specific_authorization_and_core_csrf_guard(self):
+        from core.plugins import PluginSource
+        from flask import Blueprint
+
+        class Granular:
+            def register(self, context):
+                bp = Blueprint("granular", __name__)
+                bp.add_url_rule("/granular", "view", lambda: "view", methods=["GET"])
+                bp.add_url_rule("/granular", "mutate", lambda: "changed", methods=["POST"])
+                context.add_blueprint(bp, policies={
+                    "view": {"GET": "sample:view"},
+                    "mutate": {"POST": "sample:manage"},
+                })
+
+            def initialize(self, _context): pass
+            def shutdown(self, _context): pass
+
+        service = services()
+        app = make_app(services=service, sources=[PluginSource(
+            manifest("sample"), Granular)], enabled_plugins=["sample"],
+            trusted_plugins=["sample"])
+        client = app.test_client()
+        self.assertEqual(client.get("/granular").status_code, 200)
+        self.assertEqual(client.post("/granular").status_code, 400)
+        with client.session_transaction() as session:
+            session["_core_csrf_token"] = "g" * 48
+        self.assertEqual(client.post("/granular", headers={"X-CSRF-Token": "g" * 48}).status_code, 200)
+        service.allowed = False
+        self.assertEqual(client.post("/granular", headers={"X-CSRF-Token": "g" * 48}).status_code, 403)
+
+    def test_missing_method_policy_fails_before_initialize(self):
+        from core.plugins import PluginFatalError, PluginSource
+        from flask import Blueprint
+
+        called = []
+        class Incomplete:
+            def register(self, context):
+                bp = Blueprint("incomplete", __name__)
+                bp.add_url_rule("/incomplete", "view", lambda: "view", methods=["GET"])
+                bp.add_url_rule("/incomplete", "mutate", lambda: "changed", methods=["POST"])
+                context.add_blueprint(bp, policies={"view": {"GET": "sample:view"}})
+            def initialize(self, _context): called.append("initialize")
+            def shutdown(self, _context): called.append("shutdown")
+
+        with self.assertRaises(PluginFatalError):
+            make_app(services=services(), sources=[PluginSource(
+                manifest("sample"), Incomplete)], enabled_plugins=["sample"],
+                trusted_plugins=["sample"])
+        self.assertNotIn("initialize", called)
+
     def test_mutating_methods_require_csrf_even_when_authorized(self):
         app = make_app(services=services(), sources=[PluginSource(
             manifest("sample"), FakePlugin)], enabled_plugins=["sample"],
@@ -231,29 +326,39 @@ class PluginManagerTests(unittest.TestCase):
         self.assertEqual(calls, [])
 
     def test_independent_plugins_load_even_when_another_initialization_fails(self):
+        from core.plugins import PluginFatalError
+
         class Broken(FakePlugin):
             def initialize(self, context):
                 raise RuntimeError("synthetic")
-        manager = PluginManager(__import__("flask").Flask("test"), services(), trusted_plugins=["bad", "good"], csrf_protector=SessionCSRF())
+        app = __import__("flask").Flask("test")
+        manager = PluginManager(app, services(), trusted_plugins=["bad", "good"], csrf_protector=SessionCSRF())
         manager.discover([
             PluginSource(manifest("bad"), lambda: Broken("/bad")),
             PluginSource(manifest("good"), lambda: FakePlugin("/good")),
         ])
-        states = manager.activate(["bad", "good"])
-        self.assertEqual(states["bad"], "failed")
-        self.assertEqual(states["good"], "enabled")
-        self.assertEqual(manager.app.test_client().get("/good").status_code, 200)
-        self.assertEqual(manager.app.test_client().get("/bad").status_code, 404)
+        with self.assertRaises(PluginFatalError):
+            manager.activate(["bad", "good"])
+        # Flask cannot roll back routes; the factory must raise and callers
+        # must discard this app rather than serve a partial composition.
+        self.assertIn("bad.index", app.view_functions)
+        self.assertIn("good.index", app.view_functions)
+        self.assertEqual(manager._instances, {})
 
     def test_failed_plugin_registration_is_discarded(self):
+        from core.plugins import PluginFatalError
+
         class FailsAfterRegister(FakePlugin):
             def initialize(self, context):
                 raise RuntimeError("synthetic")
-        manager = PluginManager(__import__("flask").Flask("test"), services(), trusted_plugins=["bad"], csrf_protector=SessionCSRF())
+        app = __import__("flask").Flask("test")
+        manager = PluginManager(app, services(), trusted_plugins=["bad"], csrf_protector=SessionCSRF())
         manager.discover([PluginSource(manifest("bad"), FailsAfterRegister)])
-        manager.activate(["bad"])
+        with self.assertRaises(PluginFatalError):
+            manager.activate(["bad"])
         self.assertEqual(manager.menus, [])
         self.assertEqual(manager.permissions, set())
+        self.assertIn("bad.index", app.view_functions)
 
     def test_plugin_can_only_be_disabled_by_restart(self):
         manager = PluginManager(__import__("flask").Flask("test"), services(), trusted_plugins=["x"], csrf_protector=SessionCSRF())
