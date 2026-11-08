@@ -10,7 +10,10 @@ from pathlib import Path
 
 from flask import Blueprint, abort, current_app, redirect, render_template, request, session
 
-bp = Blueprint('clients', __name__)
+bp = Blueprint('client_admin', __name__)
+# Client identity/context routes are required by the existing login flow. Keep
+# them separately mountable from the optional Superadmin client-management UI.
+portal_bp = Blueprint('clients', __name__)
 SERVICES = {'monitoring': 'Monitorização', 'hosting': 'Alojamento', 'email': 'Email', 'maintenance': 'Manutenção'}
 CLIENT_MODULES = {
     'monitoring': 'Monitorização', 'hosting': 'Alojamento', 'php': 'PHP Manager',
@@ -893,7 +896,7 @@ def client_history_page(allowed, domain='', status='all', start='', end='', page
         raise ValueError('Unauthorised history response')
     return result
 
-@bp.get('/dashboard/client/')
+@portal_bp.get('/dashboard/client/')
 def client_dashboard():
     if not (session.get('user_id') or session.get('client_id')):
         return redirect('/dashboard/client/login')
@@ -929,7 +932,7 @@ def client_dashboard():
     current_visible_rows=[row for row in current_rows if current_visible_services.get(row['domain'])]
     return render_template('client_portal.html', client=client, rows=current_visible_rows, services=current_visible_services, service_names=SERVICES, live=live, history=history, history_unavailable=history_unavailable, summary=summary, csrf=session['csrf'])
 
-@bp.get('/dashboard/select-account')
+@portal_bp.get('/dashboard/select-account')
 def select_account_page():
     if session.get('admin_sub'):
         return redirect('/dashboard/')
@@ -940,7 +943,7 @@ def select_account_page():
     return render_template('client_select_account.html',contexts=contexts,
                            selected=current_account_context(required=False),csrf=session['csrf'])
 
-@bp.post('/dashboard/select-account')
+@portal_bp.post('/dashboard/select-account')
 def select_account():
     if session.get('admin_sub'):
         abort(403)
@@ -954,7 +957,7 @@ def select_account():
         target='/dashboard/client/'
     return redirect(target,code=303)
 
-@bp.get('/dashboard/client/history')
+@portal_bp.get('/dashboard/client/history')
 def client_history():
     client=current_client()
     rows,services=client_resources(client)
@@ -977,7 +980,7 @@ def client_history():
         result={'total':0,'items':[]}; error=True
     return render_template('client_history.html',client=client,allowed=sorted(allowed),data=result,page=page,domain=domain,status=status,start=start,end=end,error=error,csrf=session['csrf']), (503 if error else 200)
 
-@bp.get('/dashboard/client/incidents/<incident_id>')
+@portal_bp.get('/dashboard/client/incidents/<incident_id>')
 def client_incident(incident_id):
     if not re.fullmatch(r'[0-9a-f]{32}',incident_id): abort(404)
     if not session.get('client_id'):

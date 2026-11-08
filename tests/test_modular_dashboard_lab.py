@@ -115,7 +115,8 @@ class ModularDashboardLabTests(unittest.TestCase):
         import test_panel as fixture
         manager = fixture.app.extensions["47flare.plugin_manager"]
         expected = {
-            "legacy-clients", "legacy-activity", "legacy-hosting", "legacy-servers",
+            "legacy-core-foundation", "legacy-clients", "legacy-client-portal",
+            "legacy-activity", "legacy-hosting", "legacy-servers",
             "legacy-databases", "legacy-email", "legacy-settings", "legacy-php",
             "legacy-resources", "legacy-domains", "legacy-files", "legacy-support",
             "legacy-dashboard-state", "legacy-account-backfills",
@@ -127,6 +128,7 @@ class ModularDashboardLabTests(unittest.TestCase):
         self.assertEqual(sum(
             rule.rule == "/dashboard/tickets" and "GET" in rule.methods
             for rule in fixture.app.url_map.iter_rules()), 1)
+        self.assertIn("clients", fixture.app.blueprints)
 
     def test_legacy_backfills_run_after_schemas_only_in_synthetic_mode(self):
         from flask import Flask

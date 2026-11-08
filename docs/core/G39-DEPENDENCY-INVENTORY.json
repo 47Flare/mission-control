@@ -1,0 +1,1230 @@
+{
+  "audit": "G39-I",
+  "baseline_commit": "5c46bf4d30d3ce552c3eb08fe153d8189cf8f8cd",
+  "core_api": "1.1.0",
+  "source_commit": "5c46bf4d30d3ce552c3eb08fe153d8189cf8f8cd",
+  "observed_default": "LEGACY_DASHBOARD_MODULES unset: all 12 administrative components selected; mandatory client portal and Core foundation remain active",
+  "configuration": "LEGACY_DASHBOARD_MODULES: trusted host config/environment; comma-separated IDs; empty string selects no administrative modules; unknown IDs, duplicate IDs, and missing dependencies fail before imports/initialization",
+  "areas": {
+    "A_core_services": [
+      "clients.py identity/account context, memberships, authorization, delegation and revocation authority",
+      "Core Plugin Manager, session/CSRF host guards; mandatory legacy-core-foundation"
+    ],
+    "B_administrative_interfaces": [
+      "legacy-clients",
+      "legacy-activity",
+      "legacy-hosting",
+      "legacy-servers",
+      "legacy-databases",
+      "legacy-email",
+      "legacy-settings",
+      "legacy-php",
+      "legacy-resources",
+      "legacy-domains",
+      "legacy-files",
+      "legacy-support"
+    ],
+    "C_specialized_plugins": [
+      "filer",
+      "maily",
+      "sql-eler",
+      "ticker (kept in their existing Core source catalogue; not edited by G39)"
+    ],
+    "D_compatibility_adapters": [
+      "legacy-client-portal",
+      "legacy-core-foundation",
+      "legacy-dashboard-state",
+      "legacy-account-backfills",
+      "LegacyAuthorization/LegacySessionIdentity/LegacyCSRFGuard"
+    ]
+  },
+  "components": [
+    {
+      "id": "legacy-clients",
+      "version": "1.0.0",
+      "core_api": {
+        "min": "1.1.0",
+        "max": "1.1.0"
+      },
+      "classification": "Administrative interface (client management; identity remains Core-owned)",
+      "module": "clients",
+      "blueprint": "client_admin",
+      "dependencies": [
+        "legacy-core-foundation"
+      ],
+      "initializer": "none",
+      "configuration_namespace": "legacy-clients",
+      "configuration_source": "LEGACY_DASHBOARD_PLUGIN_CONFIG via CoreConfig; no plugin-specific runtime values are currently consumed",
+      "core_services": [
+        "identity",
+        "authorization",
+        "audit",
+        "sessions",
+        "client_context",
+        "hosting_context"
+      ],
+      "concrete_dependencies": [
+        "clients identity/account service"
+      ],
+      "effects": "No network on import/register. Lifecycle may perform local additive SQLite schema initialization; clients core foundation is mandatory. See report for backfill gate.",
+      "activation_state": "enabled",
+      "routes": [
+        {
+          "path": "/dashboard/clients",
+          "endpoint": "client_admin.admin_clients",
+          "methods": {
+            "GET": "admin:view",
+            "HEAD": "admin:view",
+            "OPTIONS": "admin:view"
+          }
+        },
+        {
+          "path": "/dashboard/clients",
+          "endpoint": "client_admin.create_client",
+          "methods": {
+            "OPTIONS": "admin:manage",
+            "POST": "admin:manage"
+          }
+        },
+        {
+          "path": "/dashboard/clients/<client_id>",
+          "endpoint": "client_admin.edit_client_page",
+          "methods": {
+            "GET": "admin:view",
+            "HEAD": "admin:view",
+            "OPTIONS": "admin:view"
+          }
+        },
+        {
+          "path": "/dashboard/clients/<client_id>",
+          "endpoint": "client_admin.update_client",
+          "methods": {
+            "OPTIONS": "admin:manage",
+            "POST": "admin:manage"
+          }
+        },
+        {
+          "path": "/dashboard/clients/<client_id>/assign",
+          "endpoint": "client_admin.assign_domain",
+          "methods": {
+            "OPTIONS": "admin:manage",
+            "POST": "admin:manage"
+          }
+        },
+        {
+          "path": "/dashboard/clients/<client_id>/delegations",
+          "endpoint": "client_admin.update_client_delegation",
+          "methods": {
+            "OPTIONS": "admin:manage",
+            "POST": "admin:manage"
+          }
+        },
+        {
+          "path": "/dashboard/clients/<client_id>/delegations/<delegate_id>",
+          "endpoint": "client_admin.update_client_delegation",
+          "methods": {
+            "OPTIONS": "admin:manage",
+            "POST": "admin:manage"
+          }
+        },
+        {
+          "path": "/dashboard/clients/<client_id>/domains/<domain>",
+          "endpoint": "client_admin.change_domain",
+          "methods": {
+            "OPTIONS": "admin:manage",
+            "POST": "admin:manage"
+          }
+        },
+        {
+          "path": "/dashboard/clients/<client_id>/memberships",
+          "endpoint": "client_admin.add_client_membership",
+          "methods": {
+            "OPTIONS": "admin:manage",
+            "POST": "admin:manage"
+          }
+        },
+        {
+          "path": "/dashboard/clients/<client_id>/memberships/<user_id>/permissions",
+          "endpoint": "client_admin.set_user_client_permissions",
+          "methods": {
+            "OPTIONS": "admin:manage",
+            "POST": "admin:manage"
+          }
+        },
+        {
+          "path": "/dashboard/clients/<client_id>/memberships/<user_id>/revoke",
+          "endpoint": "client_admin.revoke_client_membership",
+          "methods": {
+            "OPTIONS": "admin:manage",
+            "POST": "admin:manage"
+          }
+        },
+        {
+          "path": "/dashboard/clients/<client_id>/permissions",
+          "endpoint": "client_admin.update_client_permissions",
+          "methods": {
+            "OPTIONS": "admin:manage",
+            "POST": "admin:manage"
+          }
+        },
+        {
+          "path": "/dashboard/domains/assign",
+          "endpoint": "client_admin.quick_assign_domain",
+          "methods": {
+            "OPTIONS": "admin:manage",
+            "POST": "admin:manage"
+          }
+        }
+      ],
+      "entrypoint": "legacy_dashboard_composition:_BlueprintAdapter"
+    },
+    {
+      "id": "legacy-client-portal",
+      "version": "1.0.0",
+      "core_api": {
+        "min": "1.1.0",
+        "max": "1.1.0"
+      },
+      "classification": "Mandatory client login/account-context interface",
+      "module": "clients",
+      "blueprint": "clients",
+      "dependencies": [
+        "legacy-core-foundation"
+      ],
+      "initializer": "none",
+      "configuration_namespace": "legacy-client-portal",
+      "configuration_source": "LEGACY_DASHBOARD_PLUGIN_CONFIG via CoreConfig; no plugin-specific runtime values are currently consumed",
+      "core_services": [
+        "identity",
+        "authorization",
+        "audit",
+        "sessions",
+        "client_context",
+        "hosting_context"
+      ],
+      "concrete_dependencies": [
+        "clients identity/account service"
+      ],
+      "effects": "No network on import/register. Lifecycle may perform local additive SQLite schema initialization; clients core foundation is mandatory. See report for backfill gate.",
+      "activation_state": "enabled",
+      "routes": [
+        {
+          "path": "/dashboard/client/",
+          "endpoint": "clients.client_dashboard",
+          "methods": {
+            "GET": "account:access",
+            "HEAD": "account:access",
+            "OPTIONS": "account:access"
+          }
+        },
+        {
+          "path": "/dashboard/client/history",
+          "endpoint": "clients.client_history",
+          "methods": {
+            "GET": "monitoring:view",
+            "HEAD": "monitoring:view",
+            "OPTIONS": "monitoring:view"
+          }
+        },
+        {
+          "path": "/dashboard/client/incidents/<incident_id>",
+          "endpoint": "clients.client_incident",
+          "methods": {
+            "GET": "monitoring:view",
+            "HEAD": "monitoring:view",
+            "OPTIONS": "monitoring:view"
+          }
+        },
+        {
+          "path": "/dashboard/select-account",
+          "endpoint": "clients.select_account",
+          "methods": {
+            "OPTIONS": "account:select",
+            "POST": "account:select"
+          }
+        },
+        {
+          "path": "/dashboard/select-account",
+          "endpoint": "clients.select_account_page",
+          "methods": {
+            "GET": "account:select",
+            "HEAD": "account:select",
+            "OPTIONS": "account:select"
+          }
+        }
+      ],
+      "entrypoint": "legacy_dashboard_composition:_BlueprintAdapter"
+    },
+    {
+      "id": "legacy-activity",
+      "version": "1.0.0",
+      "core_api": {
+        "min": "1.1.0",
+        "max": "1.1.0"
+      },
+      "classification": "Administrative interface",
+      "module": "activity",
+      "blueprint": "activity",
+      "dependencies": [
+        "legacy-core-foundation"
+      ],
+      "initializer": "none",
+      "configuration_namespace": "legacy-activity",
+      "configuration_source": "LEGACY_DASHBOARD_PLUGIN_CONFIG via CoreConfig; no plugin-specific runtime values are currently consumed",
+      "core_services": [
+        "identity",
+        "authorization",
+        "audit",
+        "sessions",
+        "client_context",
+        "hosting_context"
+      ],
+      "concrete_dependencies": [
+        "clients"
+      ],
+      "effects": "No network on import/register. Lifecycle may perform local additive SQLite schema initialization; clients core foundation is mandatory. See report for backfill gate.",
+      "activation_state": "enabled",
+      "routes": [
+        {
+          "path": "/dashboard/activity",
+          "endpoint": "activity.index",
+          "methods": {
+            "GET": "admin:view",
+            "HEAD": "admin:view",
+            "OPTIONS": "admin:view"
+          }
+        }
+      ],
+      "entrypoint": "legacy_dashboard_composition:_BlueprintAdapter"
+    },
+    {
+      "id": "legacy-hosting",
+      "version": "1.0.0",
+      "core_api": {
+        "min": "1.1.0",
+        "max": "1.1.0"
+      },
+      "classification": "Administrative interface",
+      "module": "hosting",
+      "blueprint": "hosting",
+      "dependencies": [
+        "legacy-core-foundation"
+      ],
+      "initializer": "initialise",
+      "configuration_namespace": "legacy-hosting",
+      "configuration_source": "LEGACY_DASHBOARD_PLUGIN_CONFIG via CoreConfig; no plugin-specific runtime values are currently consumed",
+      "core_services": [
+        "identity",
+        "authorization",
+        "audit",
+        "sessions",
+        "client_context",
+        "hosting_context"
+      ],
+      "concrete_dependencies": [
+        "clients"
+      ],
+      "effects": "No network on import/register. Lifecycle may perform local additive SQLite schema initialization; clients core foundation is mandatory. See report for backfill gate.",
+      "activation_state": "enabled",
+      "routes": [
+        {
+          "path": "/dashboard/client/hosting",
+          "endpoint": "hosting.client_list",
+          "methods": {
+            "GET": "hosting:view",
+            "HEAD": "hosting:view",
+            "OPTIONS": "hosting:view"
+          }
+        },
+        {
+          "path": "/dashboard/client/hosting/<ident>",
+          "endpoint": "hosting.client_detail",
+          "methods": {
+            "GET": "hosting:view",
+            "HEAD": "hosting:view",
+            "OPTIONS": "hosting:view"
+          }
+        },
+        {
+          "path": "/dashboard/hosting",
+          "endpoint": "hosting.admin_list",
+          "methods": {
+            "GET": "hosting:view",
+            "HEAD": "hosting:view",
+            "OPTIONS": "hosting:view"
+          }
+        },
+        {
+          "path": "/dashboard/hosting/<ident>",
+          "endpoint": "hosting.admin_detail",
+          "methods": {
+            "GET": "hosting:view",
+            "HEAD": "hosting:view",
+            "OPTIONS": "hosting:view"
+          }
+        },
+        {
+          "path": "/dashboard/hosting/<ident>/assign",
+          "endpoint": "hosting.assign",
+          "methods": {
+            "OPTIONS": "hosting:manage",
+            "POST": "hosting:manage"
+          }
+        }
+      ],
+      "entrypoint": "legacy_dashboard_composition:_BlueprintAdapter"
+    },
+    {
+      "id": "legacy-servers",
+      "version": "1.0.0",
+      "core_api": {
+        "min": "1.1.0",
+        "max": "1.1.0"
+      },
+      "classification": "Administrative interface",
+      "module": "servers",
+      "blueprint": "servers",
+      "dependencies": [
+        "legacy-core-foundation",
+        "legacy-hosting"
+      ],
+      "initializer": "servers.initialise; creates local server seed row",
+      "configuration_namespace": "legacy-servers",
+      "configuration_source": "LEGACY_DASHBOARD_PLUGIN_CONFIG via CoreConfig; no plugin-specific runtime values are currently consumed",
+      "core_services": [
+        "identity",
+        "authorization",
+        "audit",
+        "sessions",
+        "client_context",
+        "hosting_context"
+      ],
+      "concrete_dependencies": [
+        "clients",
+        "hosting"
+      ],
+      "effects": "No network on import/register. Lifecycle may perform local additive SQLite schema initialization; clients core foundation is mandatory. See report for backfill gate.",
+      "activation_state": "enabled",
+      "routes": [
+        {
+          "path": "/dashboard/client/hosting/<ident>/backups",
+          "endpoint": "servers.client_backups",
+          "methods": {
+            "GET": "hosting:view",
+            "HEAD": "hosting:view",
+            "OPTIONS": "hosting:view"
+          }
+        },
+        {
+          "path": "/dashboard/client/servers",
+          "endpoint": "servers.client_servers",
+          "methods": {
+            "GET": "servers:view",
+            "HEAD": "servers:view",
+            "OPTIONS": "servers:view"
+          }
+        },
+        {
+          "path": "/dashboard/servers",
+          "endpoint": "servers.create",
+          "methods": {
+            "OPTIONS": "servers:manage",
+            "POST": "servers:manage"
+          }
+        },
+        {
+          "path": "/dashboard/servers",
+          "endpoint": "servers.index",
+          "methods": {
+            "GET": "servers:view",
+            "HEAD": "servers:view",
+            "OPTIONS": "servers:view"
+          }
+        },
+        {
+          "path": "/dashboard/servers/<ident>",
+          "endpoint": "servers.detail",
+          "methods": {
+            "GET": "servers:view",
+            "HEAD": "servers:view",
+            "OPTIONS": "servers:view"
+          }
+        },
+        {
+          "path": "/dashboard/servers/<ident>/domain",
+          "endpoint": "servers.domain",
+          "methods": {
+            "OPTIONS": "servers:manage",
+            "POST": "servers:manage"
+          }
+        },
+        {
+          "path": "/dashboard/servers/<ident>/edit",
+          "endpoint": "servers.edit",
+          "methods": {
+            "OPTIONS": "servers:manage",
+            "POST": "servers:manage"
+          }
+        },
+        {
+          "path": "/dashboard/servers/<ident>/sync",
+          "endpoint": "servers.sync",
+          "methods": {
+            "OPTIONS": "servers:manage",
+            "POST": "servers:manage"
+          }
+        }
+      ],
+      "entrypoint": "legacy_dashboard_composition:_BlueprintAdapter"
+    },
+    {
+      "id": "legacy-databases",
+      "version": "1.0.0",
+      "core_api": {
+        "min": "1.1.0",
+        "max": "1.1.0"
+      },
+      "classification": "Administrative interface",
+      "module": "databases",
+      "blueprint": "databases",
+      "dependencies": [
+        "legacy-core-foundation",
+        "legacy-hosting",
+        "legacy-servers"
+      ],
+      "initializer": "initialise",
+      "configuration_namespace": "legacy-databases",
+      "configuration_source": "LEGACY_DASHBOARD_PLUGIN_CONFIG via CoreConfig; no plugin-specific runtime values are currently consumed",
+      "core_services": [
+        "identity",
+        "authorization",
+        "audit",
+        "sessions",
+        "client_context",
+        "hosting_context"
+      ],
+      "concrete_dependencies": [
+        "clients",
+        "hosting",
+        "servers"
+      ],
+      "effects": "No network on import/register. Lifecycle may perform local additive SQLite schema initialization; clients core foundation is mandatory. See report for backfill gate.",
+      "activation_state": "enabled",
+      "routes": [
+        {
+          "path": "/dashboard/client/databases",
+          "endpoint": "databases.client_list",
+          "methods": {
+            "GET": "databases:view",
+            "HEAD": "databases:view",
+            "OPTIONS": "databases:view"
+          }
+        },
+        {
+          "path": "/dashboard/databases",
+          "endpoint": "databases.admin_list",
+          "methods": {
+            "GET": "databases:view",
+            "HEAD": "databases:view",
+            "OPTIONS": "databases:view"
+          }
+        },
+        {
+          "path": "/dashboard/databases/<ident>",
+          "endpoint": "databases.detail",
+          "methods": {
+            "GET": "databases:view",
+            "HEAD": "databases:view",
+            "OPTIONS": "databases:view"
+          }
+        },
+        {
+          "path": "/dashboard/databases/<ident>/hosting",
+          "endpoint": "databases.assign",
+          "methods": {
+            "OPTIONS": "databases:manage",
+            "POST": "databases:manage"
+          }
+        },
+        {
+          "path": "/dashboard/databases/<ident>/operations",
+          "endpoint": "databases.operation",
+          "methods": {
+            "OPTIONS": "databases:manage",
+            "POST": "databases:manage"
+          }
+        },
+        {
+          "path": "/dashboard/databases/provision",
+          "endpoint": "databases.provision",
+          "methods": {
+            "OPTIONS": "databases:manage",
+            "POST": "databases:manage"
+          }
+        }
+      ],
+      "entrypoint": "legacy_dashboard_composition:_BlueprintAdapter"
+    },
+    {
+      "id": "legacy-email",
+      "version": "1.0.0",
+      "core_api": {
+        "min": "1.1.0",
+        "max": "1.1.0"
+      },
+      "classification": "Administrative interface",
+      "module": "email_manager",
+      "blueprint": "email_manager",
+      "dependencies": [
+        "legacy-core-foundation"
+      ],
+      "initializer": "email_manager.initialise; legacy Maily adapter is provisioned only when selected",
+      "configuration_namespace": "legacy-email",
+      "configuration_source": "LEGACY_DASHBOARD_PLUGIN_CONFIG via CoreConfig; no plugin-specific runtime values are currently consumed",
+      "core_services": [
+        "identity",
+        "authorization",
+        "audit",
+        "sessions",
+        "client_context",
+        "hosting_context"
+      ],
+      "concrete_dependencies": [
+        "clients",
+        "Maily legacy service adapter"
+      ],
+      "effects": "No network on import/register. Lifecycle may perform local additive SQLite schema initialization; clients core foundation is mandatory. See report for backfill gate.",
+      "activation_state": "enabled",
+      "routes": [
+        {
+          "path": "/dashboard/client/email",
+          "endpoint": "email_manager.client_list",
+          "methods": {
+            "GET": "email:view",
+            "HEAD": "email:view",
+            "OPTIONS": "email:view"
+          }
+        },
+        {
+          "path": "/dashboard/client/email/<domain>/accounts",
+          "endpoint": "email_manager.client_create_account",
+          "methods": {
+            "OPTIONS": "email:manage",
+            "POST": "email:manage"
+          }
+        },
+        {
+          "path": "/dashboard/client/email/lab",
+          "endpoint": "email_manager.client_lab",
+          "methods": {
+            "GET": "email:view",
+            "HEAD": "email:view",
+            "OPTIONS": "email:view"
+          }
+        },
+        {
+          "path": "/dashboard/client/email/lab/operations",
+          "endpoint": "email_manager.lab_operation",
+          "methods": {
+            "OPTIONS": "email:manage",
+            "POST": "email:manage"
+          }
+        },
+        {
+          "path": "/dashboard/email",
+          "endpoint": "email_manager.admin_list",
+          "methods": {
+            "GET": "email:view",
+            "HEAD": "email:view",
+            "OPTIONS": "email:view"
+          }
+        },
+        {
+          "path": "/dashboard/email/<domain>",
+          "endpoint": "email_manager.admin_domain",
+          "methods": {
+            "GET": "email:view",
+            "HEAD": "email:view",
+            "OPTIONS": "email:view"
+          }
+        },
+        {
+          "path": "/dashboard/email/<domain>/accounts",
+          "endpoint": "email_manager.create_account",
+          "methods": {
+            "OPTIONS": "email:manage",
+            "POST": "email:manage"
+          }
+        },
+        {
+          "path": "/dashboard/email/accounts/<ident>",
+          "endpoint": "email_manager.account_operation",
+          "methods": {
+            "OPTIONS": "email:manage",
+            "POST": "email:manage"
+          }
+        },
+        {
+          "path": "/dashboard/email/accounts/<ident>/aliases",
+          "endpoint": "email_manager.add_alias",
+          "methods": {
+            "OPTIONS": "email:manage",
+            "POST": "email:manage"
+          }
+        },
+        {
+          "path": "/dashboard/email/create-account",
+          "endpoint": "email_manager.create_account_request",
+          "methods": {
+            "OPTIONS": "email:manage",
+            "POST": "email:manage"
+          }
+        },
+        {
+          "path": "/dashboard/email/domains",
+          "endpoint": "email_manager.create_domain",
+          "methods": {
+            "OPTIONS": "email:manage",
+            "POST": "email:manage"
+          }
+        },
+        {
+          "path": "/dashboard/email/lab",
+          "endpoint": "email_manager.admin_lab",
+          "methods": {
+            "GET": "email:view",
+            "HEAD": "email:view",
+            "OPTIONS": "email:view"
+          }
+        },
+        {
+          "path": "/dashboard/email/lab/operations",
+          "endpoint": "email_manager.lab_operation",
+          "methods": {
+            "OPTIONS": "email:manage",
+            "POST": "email:manage"
+          }
+        }
+      ],
+      "entrypoint": "legacy_dashboard_composition:_BlueprintAdapter"
+    },
+    {
+      "id": "legacy-settings",
+      "version": "1.0.0",
+      "core_api": {
+        "min": "1.1.0",
+        "max": "1.1.0"
+      },
+      "classification": "Administrative interface",
+      "module": "settings",
+      "blueprint": "settings",
+      "dependencies": [
+        "legacy-core-foundation",
+        "legacy-email"
+      ],
+      "initializer": "initialise",
+      "configuration_namespace": "legacy-settings",
+      "configuration_source": "LEGACY_DASHBOARD_PLUGIN_CONFIG via CoreConfig; no plugin-specific runtime values are currently consumed",
+      "core_services": [
+        "identity",
+        "authorization",
+        "audit",
+        "sessions",
+        "client_context",
+        "hosting_context"
+      ],
+      "concrete_dependencies": [
+        "clients",
+        "email_manager/Maily"
+      ],
+      "effects": "No network on import/register. Lifecycle may perform local additive SQLite schema initialization; clients core foundation is mandatory. See report for backfill gate.",
+      "activation_state": "enabled",
+      "routes": [
+        {
+          "path": "/dashboard/settings",
+          "endpoint": "settings.index",
+          "methods": {
+            "GET": "settings:infrastructure-view",
+            "HEAD": "settings:infrastructure-view",
+            "OPTIONS": "settings:infrastructure-view"
+          }
+        },
+        {
+          "path": "/dashboard/settings/infrastructure/mail",
+          "endpoint": "settings.mail_server",
+          "methods": {
+            "GET": "settings:infrastructure-view",
+            "HEAD": "settings:infrastructure-view",
+            "OPTIONS": "settings:infrastructure-view"
+          }
+        },
+        {
+          "path": "/dashboard/settings/infrastructure/mail/test",
+          "endpoint": "settings.test_mail_server",
+          "methods": {
+            "OPTIONS": "settings:infrastructure-manage",
+            "POST": "settings:infrastructure-manage"
+          }
+        }
+      ],
+      "entrypoint": "legacy_dashboard_composition:_BlueprintAdapter"
+    },
+    {
+      "id": "legacy-php",
+      "version": "1.0.0",
+      "core_api": {
+        "min": "1.1.0",
+        "max": "1.1.0"
+      },
+      "classification": "Administrative interface",
+      "module": "php_manager",
+      "blueprint": "php_manager",
+      "dependencies": [
+        "legacy-core-foundation",
+        "legacy-hosting"
+      ],
+      "initializer": "initialise",
+      "configuration_namespace": "legacy-php",
+      "configuration_source": "LEGACY_DASHBOARD_PLUGIN_CONFIG via CoreConfig; no plugin-specific runtime values are currently consumed",
+      "core_services": [
+        "identity",
+        "authorization",
+        "audit",
+        "sessions",
+        "client_context",
+        "hosting_context"
+      ],
+      "concrete_dependencies": [
+        "clients",
+        "hosting"
+      ],
+      "effects": "No network on import/register. Lifecycle may perform local additive SQLite schema initialization; clients core foundation is mandatory. See report for backfill gate.",
+      "activation_state": "enabled",
+      "routes": [
+        {
+          "path": "/dashboard/client/php",
+          "endpoint": "php_manager.client_list",
+          "methods": {
+            "GET": "php:view",
+            "HEAD": "php:view",
+            "OPTIONS": "php:view"
+          }
+        },
+        {
+          "path": "/dashboard/client/php/<ident>",
+          "endpoint": "php_manager.client_detail",
+          "methods": {
+            "GET": "php:view",
+            "HEAD": "php:view",
+            "OPTIONS": "php:view",
+            "POST": "php:manage"
+          }
+        },
+        {
+          "path": "/dashboard/php",
+          "endpoint": "php_manager.admin_list",
+          "methods": {
+            "GET": "php:view",
+            "HEAD": "php:view",
+            "OPTIONS": "php:view"
+          }
+        },
+        {
+          "path": "/dashboard/php/<ident>",
+          "endpoint": "php_manager.admin_detail",
+          "methods": {
+            "GET": "php:view",
+            "HEAD": "php:view",
+            "OPTIONS": "php:view",
+            "POST": "php:manage"
+          }
+        }
+      ],
+      "entrypoint": "legacy_dashboard_composition:_BlueprintAdapter"
+    },
+    {
+      "id": "legacy-resources",
+      "version": "1.0.0",
+      "core_api": {
+        "min": "1.1.0",
+        "max": "1.1.0"
+      },
+      "classification": "Administrative interface",
+      "module": "resources",
+      "blueprint": "resources",
+      "dependencies": [
+        "legacy-core-foundation",
+        "legacy-hosting"
+      ],
+      "initializer": "initialise",
+      "configuration_namespace": "legacy-resources",
+      "configuration_source": "LEGACY_DASHBOARD_PLUGIN_CONFIG via CoreConfig; no plugin-specific runtime values are currently consumed",
+      "core_services": [
+        "identity",
+        "authorization",
+        "audit",
+        "sessions",
+        "client_context",
+        "hosting_context"
+      ],
+      "concrete_dependencies": [
+        "clients",
+        "hosting"
+      ],
+      "effects": "No network on import/register. Lifecycle may perform local additive SQLite schema initialization; clients core foundation is mandatory. See report for backfill gate.",
+      "activation_state": "enabled",
+      "routes": [
+        {
+          "path": "/dashboard/client/resources",
+          "endpoint": "resources.client_list",
+          "methods": {
+            "GET": "resources:view",
+            "HEAD": "resources:view",
+            "OPTIONS": "resources:view"
+          }
+        },
+        {
+          "path": "/dashboard/resources",
+          "endpoint": "resources.admin_list",
+          "methods": {
+            "GET": "resources:view",
+            "HEAD": "resources:view",
+            "OPTIONS": "resources:view"
+          }
+        },
+        {
+          "path": "/dashboard/resources/<ident>",
+          "endpoint": "resources.update",
+          "methods": {
+            "OPTIONS": "resources:manage",
+            "POST": "resources:manage"
+          }
+        }
+      ],
+      "entrypoint": "legacy_dashboard_composition:_BlueprintAdapter"
+    },
+    {
+      "id": "legacy-domains",
+      "version": "1.0.0",
+      "core_api": {
+        "min": "1.1.0",
+        "max": "1.1.0"
+      },
+      "classification": "Administrative interface",
+      "module": "domain_manager",
+      "blueprint": "domain_manager",
+      "dependencies": [
+        "legacy-core-foundation",
+        "legacy-hosting"
+      ],
+      "initializer": "initialise",
+      "configuration_namespace": "legacy-domains",
+      "configuration_source": "LEGACY_DASHBOARD_PLUGIN_CONFIG via CoreConfig; no plugin-specific runtime values are currently consumed",
+      "core_services": [
+        "identity",
+        "authorization",
+        "audit",
+        "sessions",
+        "client_context",
+        "hosting_context"
+      ],
+      "concrete_dependencies": [
+        "clients",
+        "hosting"
+      ],
+      "effects": "No network on import/register. Lifecycle may perform local additive SQLite schema initialization; clients core foundation is mandatory. See report for backfill gate.",
+      "activation_state": "enabled",
+      "routes": [
+        {
+          "path": "/dashboard/client/domains",
+          "endpoint": "domain_manager.client_list",
+          "methods": {
+            "GET": "domains:view",
+            "HEAD": "domains:view",
+            "OPTIONS": "domains:view"
+          }
+        },
+        {
+          "path": "/dashboard/domain-config",
+          "endpoint": "domain_manager.admin_list",
+          "methods": {
+            "GET": "domains:view",
+            "HEAD": "domains:view",
+            "OPTIONS": "domains:view"
+          }
+        },
+        {
+          "path": "/dashboard/domain-config/<ident>",
+          "endpoint": "domain_manager.update",
+          "methods": {
+            "OPTIONS": "domains:manage",
+            "POST": "domains:manage"
+          }
+        }
+      ],
+      "entrypoint": "legacy_dashboard_composition:_BlueprintAdapter"
+    },
+    {
+      "id": "legacy-files",
+      "version": "1.0.0",
+      "core_api": {
+        "min": "1.1.0",
+        "max": "1.1.0"
+      },
+      "classification": "Administrative interface",
+      "module": "file_manager",
+      "blueprint": "file_manager",
+      "dependencies": [
+        "legacy-core-foundation",
+        "legacy-hosting"
+      ],
+      "initializer": "none",
+      "configuration_namespace": "legacy-files",
+      "configuration_source": "LEGACY_DASHBOARD_PLUGIN_CONFIG via CoreConfig; no plugin-specific runtime values are currently consumed",
+      "core_services": [
+        "identity",
+        "authorization",
+        "audit",
+        "sessions",
+        "client_context",
+        "hosting_context"
+      ],
+      "concrete_dependencies": [
+        "clients",
+        "hosting"
+      ],
+      "effects": "No network on import/register. Lifecycle may perform local additive SQLite schema initialization; clients core foundation is mandatory. See report for backfill gate.",
+      "activation_state": "enabled",
+      "routes": [
+        {
+          "path": "/dashboard/client/files/<ident>",
+          "endpoint": "file_manager.client_files",
+          "methods": {
+            "GET": "files:view",
+            "HEAD": "files:view",
+            "OPTIONS": "files:view"
+          }
+        },
+        {
+          "path": "/dashboard/client/files/<ident>/content",
+          "endpoint": "file_manager.client_content",
+          "methods": {
+            "GET": "files:view",
+            "HEAD": "files:view",
+            "OPTIONS": "files:view"
+          }
+        },
+        {
+          "path": "/dashboard/files/<ident>",
+          "endpoint": "file_manager.admin_files",
+          "methods": {
+            "GET": "files:view",
+            "HEAD": "files:view",
+            "OPTIONS": "files:view"
+          }
+        },
+        {
+          "path": "/dashboard/files/<ident>/content",
+          "endpoint": "file_manager.admin_content",
+          "methods": {
+            "GET": "files:view",
+            "HEAD": "files:view",
+            "OPTIONS": "files:view"
+          }
+        }
+      ],
+      "entrypoint": "legacy_dashboard_composition:_BlueprintAdapter"
+    },
+    {
+      "id": "legacy-support",
+      "version": "1.0.0",
+      "core_api": {
+        "min": "1.1.0",
+        "max": "1.1.0"
+      },
+      "classification": "Administrative interface",
+      "module": "support",
+      "blueprint": "support",
+      "dependencies": [
+        "legacy-core-foundation"
+      ],
+      "initializer": "initialise",
+      "configuration_namespace": "legacy-support",
+      "configuration_source": "LEGACY_DASHBOARD_PLUGIN_CONFIG via CoreConfig; no plugin-specific runtime values are currently consumed",
+      "core_services": [
+        "identity",
+        "authorization",
+        "audit",
+        "sessions",
+        "client_context",
+        "hosting_context"
+      ],
+      "concrete_dependencies": [
+        "clients",
+        "support"
+      ],
+      "effects": "No network on import/register. Lifecycle may perform local additive SQLite schema initialization; clients core foundation is mandatory. See report for backfill gate.",
+      "activation_state": "enabled",
+      "routes": [
+        {
+          "path": "/dashboard/tickets",
+          "endpoint": "support.ticket_create",
+          "methods": {
+            "OPTIONS": "support:manage",
+            "POST": "support:manage"
+          }
+        },
+        {
+          "path": "/dashboard/tickets",
+          "endpoint": "support.ticket_list",
+          "methods": {
+            "GET": "support:view",
+            "HEAD": "support:view",
+            "OPTIONS": "support:view"
+          }
+        },
+        {
+          "path": "/dashboard/tickets/<ticket_id>",
+          "endpoint": "support.ticket_detail",
+          "methods": {
+            "GET": "support:view",
+            "HEAD": "support:view",
+            "OPTIONS": "support:view"
+          }
+        },
+        {
+          "path": "/dashboard/tickets/<ticket_id>/reply",
+          "endpoint": "support.ticket_reply",
+          "methods": {
+            "OPTIONS": "support:manage",
+            "POST": "support:manage"
+          }
+        },
+        {
+          "path": "/dashboard/tickets/<ticket_id>/update",
+          "endpoint": "support.ticket_update",
+          "methods": {
+            "OPTIONS": "support:manage",
+            "POST": "support:manage"
+          }
+        },
+        {
+          "path": "/dashboard/tickets/new",
+          "endpoint": "support.ticket_new",
+          "methods": {
+            "GET": "support:manage",
+            "HEAD": "support:manage",
+            "OPTIONS": "support:manage"
+          }
+        },
+        {
+          "path": "/dashboard/tickets/notifications/read",
+          "endpoint": "support.mark_notifications_read",
+          "methods": {
+            "OPTIONS": "support:view",
+            "POST": "support:view"
+          }
+        }
+      ],
+      "entrypoint": "legacy_dashboard_composition:_BlueprintAdapter"
+    },
+    {
+      "id": "legacy-core-foundation",
+      "version": "1.0.0",
+      "core_api": {
+        "min": "1.1.0",
+        "max": "1.1.0"
+      },
+      "classification": "A: Core/identity compatibility service",
+      "module": "legacy_dashboard_composition",
+      "blueprint": null,
+      "dependencies": [],
+      "initializer": "clients.initialise (local CREATE TABLE IF NOT EXISTS)",
+      "configuration_namespace": "legacy-core-foundation",
+      "configuration_source": "LEGACY_DASHBOARD_PLUGIN_CONFIG via CoreConfig",
+      "core_services": [
+        "identity",
+        "authorization",
+        "audit",
+        "sessions",
+        "client_context",
+        "hosting_context"
+      ],
+      "concrete_dependencies": [
+        "clients"
+      ],
+      "effects": "Local SQLite lifecycle only.",
+      "activation_state": "enabled",
+      "routes": [],
+      "entrypoint": "legacy_dashboard_composition:_LegacyCoreFoundation"
+    },
+    {
+      "id": "legacy-dashboard-state",
+      "version": "1.0.0",
+      "core_api": {
+        "min": "1.1.0",
+        "max": "1.1.0"
+      },
+      "classification": "D: host compatibility adapter",
+      "module": "legacy_dashboard_composition",
+      "blueprint": null,
+      "dependencies": [
+        "legacy-core-foundation"
+      ],
+      "initializer": "CREATE TABLE IF NOT EXISTS dashboard_pins and dashboard_pin_preferences",
+      "configuration_namespace": "legacy-dashboard-state",
+      "configuration_source": "LEGACY_DASHBOARD_PLUGIN_CONFIG via CoreConfig",
+      "core_services": [
+        "identity",
+        "authorization",
+        "audit",
+        "sessions",
+        "client_context",
+        "hosting_context"
+      ],
+      "concrete_dependencies": [
+        "clients"
+      ],
+      "effects": "Local SQLite lifecycle only.",
+      "activation_state": "enabled",
+      "routes": [],
+      "entrypoint": "legacy_dashboard_composition:_DashboardState"
+    },
+    {
+      "id": "legacy-account-backfills",
+      "version": "1.0.0",
+      "core_api": {
+        "min": "1.1.0",
+        "max": "1.1.0"
+      },
+      "classification": "D: host compatibility adapter",
+      "module": "legacy_dashboard_composition",
+      "blueprint": null,
+      "dependencies": [
+        "legacy-core-foundation",
+        "legacy-hosting",
+        "legacy-servers",
+        "legacy-databases",
+        "legacy-email"
+      ],
+      "initializer": "clients.migrate_client_permissions and clients.migrate_user_accounts only when FLAREBO_LAB=1",
+      "configuration_namespace": "legacy-account-backfills",
+      "configuration_source": "LEGACY_DASHBOARD_PLUGIN_CONFIG via CoreConfig",
+      "core_services": [
+        "identity",
+        "authorization",
+        "audit",
+        "sessions",
+        "client_context",
+        "hosting_context"
+      ],
+      "concrete_dependencies": [
+        "clients"
+      ],
+      "effects": "Local SQLite only; no external service calls. Backfills are synthetic-only and closed by default.",
+      "activation_state": "enabled",
+      "routes": [],
+      "entrypoint": "legacy_dashboard_composition:_LegacyAccountBackfills"
+    }
+  ]
+}

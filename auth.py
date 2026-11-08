@@ -26,6 +26,7 @@ config = json.loads((ROOT / 'google-oauth.json').read_text())['web']
 app = create_core_host_app(secret_key=(ROOT / 'session.key').read_bytes(),
                            import_name=__name__)
 app.config['CLIENTS_DB'] = os.environ.get('FLAREBO_CLIENTS_DB', str(ROOT / 'clients.sqlite3'))
+app.config['LEGACY_DASHBOARD_MODULES'] = os.environ.get('FLAREBO_LEGACY_MODULES')
 if os.environ.get('FLAREBO_LAB') == '1':
     app.config['FLAREBO_LAB'] = '1'
 app.config.update(
@@ -64,12 +65,15 @@ app.add_template_filter(legacy_support_event_label, 'event_label')
 def navigation_context():
     if session.get('admin_sub'):
         return {'client_module_links': [], 'client_module_paths': set(),
-                'ticket_module_access': True,
-                'ticket_unread_count': legacy_support_unread_count(admin=True)}
+                'ticket_module_access': dashboard_path_available('/dashboard/tickets'),
+                'ticket_unread_count': (legacy_support_unread_count(admin=True)
+                                        if dashboard_path_available('/dashboard/tickets') else 0)}
     if session.get('user_id') or session.get('client_id'):
         context=clients.current_account_context(required=False)
         links = clients.client_module_links(context['client']['id']) if context else []
-        ticket_access = legacy_support_context_permission(context, 'view')
+        links = [(label, path) for label, path in links if dashboard_path_available(path)]
+        ticket_access = (dashboard_path_available('/dashboard/tickets')
+                         and legacy_support_context_permission(context, 'view'))
         if ticket_access:
             links = links + [('Tickets', '/dashboard/tickets')]
         return {'client_module_links': links,
@@ -85,15 +89,32 @@ def navigation_context():
 def dashboard_catalog_context():
     from tool_catalog import visible_tools
     if session.get('admin_sub'):
-        return {'dashboard_tools': visible_tools(True), 'dashboard_can_create_ticket': True}
+        return {'dashboard_tools': visible_tools(True, path_available=dashboard_path_available),
+                'dashboard_can_create_ticket': dashboard_path_available('/dashboard/tickets')}
     if session.get('user_id') or session.get('client_id'):
         context = clients.current_account_context(required=False)
         links = clients.client_module_links(context['client']['id']) if context else []
-        if legacy_support_context_permission(context, 'view'):
+        links = [(label, path) for label, path in links if dashboard_path_available(path)]
+        if (dashboard_path_available('/dashboard/tickets')
+                and legacy_support_context_permission(context, 'view')):
             links.append(('Tickets', '/dashboard/tickets'))
-        return {'dashboard_tools': visible_tools(False, {path for _, path in links}),
-                'dashboard_can_create_ticket': legacy_support_context_permission(context, 'manage')}
+        return {'dashboard_tools': visible_tools(
+                    False, {path for _, path in links}, path_available=dashboard_path_available),
+                'dashboard_can_create_ticket': (
+                    dashboard_path_available('/dashboard/tickets')
+                    and legacy_support_context_permission(context, 'manage'))}
     return {'dashboard_tools': [], 'dashboard_can_create_ticket': False}
+
+
+def dashboard_path_available(path):
+    """Hide navigation entries whose optional blueprint is not mounted."""
+    if not isinstance(path, str) or not path.startswith('/dashboard/'):
+        return False
+    try:
+        app.url_map.bind('localhost').match(path, method='GET')
+        return True
+    except HTTPException:
+        return False
 
 def dashboard_pin_identity():
     """Identify the authenticated actor and selected account context."""

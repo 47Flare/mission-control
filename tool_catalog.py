@@ -15,12 +15,14 @@ TOOLS = (
  ('Infraestrutura|Infrastructure','Settings|Settings','Configurações de infraestrutura do Mission Control.|Mission Control infrastructure settings.','/dashboard/settings/infrastructure/mail',None,'partial','⚙'),
 )
 
-def visible_tools(admin, client_paths=()):
+def visible_tools(admin, client_paths=(), *, path_available=None):
     """Client paths come from effective permissions and available resources."""
     result=[]
     for category,name,description,admin_path,client_path,state,icon in TOOLS:
         path=admin_path if admin else client_path
         if not path or (not admin and path not in client_paths):
+            continue
+        if path_available is not None and not path_available(path):
             continue
         result.append(dict(category=category.split('|'), name=name.split('|'), description=description.split('|'), path=path, state=state, icon=icon))
     return result

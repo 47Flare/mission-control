@@ -1,0 +1,144 @@
+{
+  "mission": "G39-I",
+  "branch": "integration/g39-modular-admin",
+  "base_commit": "5c46bf4d30d3ce552c3eb08fe153d8189cf8f8cd",
+  "core_api": "1.1.0",
+  "method": "Local implementation in dedicated worktree and branch; existing Plugin Manager; no merge, push or publication.",
+  "worktree": "C:\\Users\\Montas\\Documents\\47flare\\worktrees\\integration-bo-g4-g39",
+  "files": [
+    {
+      "path": "auth.py",
+      "status": "modified",
+      "classification": "runtime",
+      "base_git_blob": "374b9c2bb256a75aaeaa79bf6e84e80659bb21eb",
+      "integrated_git_blob": "c9ab4147d24feb6f15bb443b1b4cd24f06c56668",
+      "sha256": "eb702b454cb3b057a0f5164b8e74b4147cbefa1a4aacb40ef790fb4055533036",
+      "reason": "Obtém seleção de módulos a partir de configuração host confiável e oculta navegação de rotas desativadas."
+    },
+    {
+      "path": "clients.py",
+      "status": "modified",
+      "classification": "runtime",
+      "base_git_blob": "6acbcce066e5ce2908861edf411b0777cf9c803d",
+      "integrated_git_blob": "a3bb70134cd668a57cf81b764334730515f276b2",
+      "sha256": "1a1269e0a44ab4d709e03fca25559b0bb92d85ff3c0c2fffc46a29ed47b54b1e",
+      "reason": "Separa blueprint Superadmin de gestão de clientes do portal obrigatório, mantendo serviço de identidade."
+    },
+    {
+      "path": "legacy_dashboard_composition.py",
+      "status": "modified",
+      "classification": "runtime",
+      "base_git_blob": "d8442a3cddc568c9398612fa3284d581505af8a8",
+      "integrated_git_blob": "61814fd2a41256cdc5f5d0a469df6944b01e49f1",
+      "sha256": "2efab5ca346430ab6e7c763d751ca1aac5109561b810299dee89a70c9f4ade33",
+      "reason": "Regista fontes individuais, dependências, seleção validada e lifecycle no Plugin Manager existente."
+    },
+    {
+      "path": "tool_catalog.py",
+      "status": "modified",
+      "classification": "runtime",
+      "base_git_blob": "a59c0bce983e61e2b80a02a5bafad5ac3601874b",
+      "integrated_git_blob": "3f5af6a292156f5d44a731e37b2dbd90d4388af8",
+      "sha256": "95e399aaa47fe0a07481bd26a8a33250b34ff1ef7cf50bac91f2ba6d4ad46b33",
+      "reason": "Oculta itens de catálogo sem rota GET montada."
+    },
+    {
+      "path": "tests/test_modular_dashboard_lab.py",
+      "status": "modified",
+      "classification": "test",
+      "base_git_blob": "1f15c921c65ed1d06df8084af98700d59937770d",
+      "integrated_git_blob": "7e088ea8b39713d423b65d6bddf774e679738be8",
+      "sha256": "c5b5452a0c653d88468f706b38987a53ea179d37fb4a8943b4cc67f1e72db4aa",
+      "reason": "Atualiza verificação da composição legacy com foundation e portal obrigatório."
+    },
+    {
+      "path": "tests/test_legacy_dashboard_composition.py",
+      "status": "added",
+      "classification": "test",
+      "base_git_blob": null,
+      "integrated_git_blob": "fc45d715c8aad76f85265cf3c5b2d80535d4496b",
+      "sha256": "68e15cbde60cba55db8034c0f7e8f8d00f8797d42c540a80c04c1f102450045c",
+      "reason": "Testes sintéticos de seleção, dependências, ausências, falha isolada, CSRF e paridade."
+    },
+    {
+      "path": "docs/core/DEPENDENCY_MAP.md",
+      "status": "modified",
+      "classification": "documentation",
+      "base_git_blob": "2841dbe42660ba7be28f9ea8ab94320f57b291dc",
+      "integrated_git_blob": "9c6086f0977ab41212e069e735b58b20ef7b6fc8",
+      "sha256": "e0cfc752207b69bf55576ec9a2d6d99737096a2c736084e9011a42e82bd0bb37",
+      "reason": "Regista fronteiras, dependências e limites da G39."
+    },
+    {
+      "path": "docs/core/G39-I-REPORT.md",
+      "status": "added",
+      "classification": "documentation",
+      "base_git_blob": null,
+      "integrated_git_blob": "9b22d6285ea2888b6931815d712ef38ee1ad2e5b",
+      "sha256": "82aa9cd96eab5d7dc84a108cc00050c9b6bd44949fdb1e331e8fcb124792fd6d",
+      "reason": "Relatório de arquitetura, métricas, testes e pareceres."
+    },
+    {
+      "path": "docs/core/G39-DEPENDENCY-INVENTORY.json",
+      "status": "added",
+      "classification": "documentation",
+      "base_git_blob": null,
+      "integrated_git_blob": "a3a8632267b1ed792b6dfa3f744c415de3d22d29",
+      "sha256": "db76dd203a8a185ad38a5d3731c7a6513c5017ccadfb8951c76753c73b36a837",
+      "reason": "Inventário de 16 fontes, 12 interfaces administrativas, rotas, métodos e políticas."
+    }
+  ],
+  "manifest_self_hash": "Excluded to avoid self-reference; final Git blob is verified after commit.",
+  "validation": {
+    "python": "3.12.14",
+    "environment": "Local venv and 17 offline cp312 wheels from G9.3",
+    "pip_check": "passed",
+    "command": "dev/test.ps1",
+    "tests_counted": 598,
+    "passed": 581,
+    "skipped": 17,
+    "failed": 0,
+    "errors": 0,
+    "expected_failures": 0,
+    "skipped_breakdown": [
+      "10 Linux Filer tests: pending, not approved",
+      "7 legacy Email tests: skipped, not approved"
+    ],
+    "diff_check": "passed",
+    "synthetic_only": true,
+    "runner": "G9.3 network, subprocess and external SQLite guards enabled"
+  },
+  "route_parity": {
+    "g38_path_method_pairs": 225,
+    "g39_path_method_pairs": 225,
+    "difference": 0,
+    "g38_plugin_path_method_policy_pairs": 192,
+    "g39_plugin_path_method_policy_pairs": 192,
+    "policy_difference": 0
+  },
+  "metrics": {
+    "admin_interfaces_selectable": 12,
+    "legacy_route_blueprints_default": 13,
+    "lifecycle_sources": 3,
+    "manager_sources": 16,
+    "direct_blueprint_registration_in_auth": 0,
+    "direct_optional_blueprint_imports_in_auth": 0,
+    "mandatory_clients_authority_imports": 1,
+    "dependency_cycles": 0
+  },
+  "operational": {
+    "ct_or_services_contacted": false,
+    "real_data_used": false,
+    "external_features_activated": false,
+    "specialized_plugins_modified": false,
+    "publication": "not performed"
+  },
+  "known_limits": [
+    "When selection is unset, all administrative modules stay enabled for compatibility.",
+    "Client identity authority and client portal routes remain mandatory.",
+    "Some interfaces require explicitly selected schema/service dependencies.",
+    "No hot reload or separate module release; modules share process and repository.",
+    "Google OAuth, host routes, sessions and other host responsibilities remain in auth.py.",
+    "SQLite schema initialization has no general rollback when a later initializer fails."
+  ]
+}

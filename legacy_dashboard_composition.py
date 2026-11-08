@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib
 import secrets
+from collections.abc import Mapping
 
 from flask import abort, redirect, request, session
 from werkzeug.exceptions import HTTPException
@@ -15,7 +16,7 @@ from werkzeug.exceptions import HTTPException
 from core.app import mount_core_plugins
 from core.contracts import (CORE_API_VERSION, AuthorizationDecision,
                             AuthorizationRequest, CoreServices, Identity,
-                            PluginManifest)
+                            PluginManifest, CoreConfig)
 from core.csrf import SessionCSRF
 from core.legacy_adapters import (LegacyAudit, LegacyAuthorization,
                                   LegacyCSRFGuard, LegacySessionIdentity,
@@ -32,19 +33,21 @@ _ROUTES = {
         "add_client_membership": {"POST": "admin:manage"},
         "assign_domain": {"POST": "admin:manage"},
         "change_domain": {"POST": "admin:manage"},
-        "client_dashboard": {"GET": "account:access"},
-        "client_history": {"GET": "monitoring:view"},
-        "client_incident": {"GET": "monitoring:view"},
         "create_client": {"POST": "admin:manage"},
         "edit_client_page": {"GET": "admin:view"},
         "quick_assign_domain": {"POST": "admin:manage"},
         "revoke_client_membership": {"POST": "admin:manage"},
-        "select_account": {"POST": "account:select"},
-        "select_account_page": {"GET": "account:select"},
         "set_user_client_permissions": {"POST": "admin:manage"},
         "update_client": {"POST": "admin:manage"},
         "update_client_delegation": {"POST": "admin:manage"},
         "update_client_permissions": {"POST": "admin:manage"},
+    },
+    "client_portal": {
+        "client_dashboard": {"GET": "account:access"},
+        "client_history": {"GET": "monitoring:view"},
+        "client_incident": {"GET": "monitoring:view"},
+        "select_account": {"POST": "account:select"},
+        "select_account_page": {"GET": "account:select"},
     },
     "activity": {"index": {"GET": "admin:view"}},
     "hosting": {
@@ -127,47 +130,133 @@ _ROUTES = {
 }
 
 _MODULES = (
-    # id, import module, blueprint, initializer callbacks, dependencies
-    ("legacy-clients", "clients", "bp", ("initialise",), ()),
-    ("legacy-activity", "activity", "bp", (), ("legacy-clients",)),
-    ("legacy-hosting", "hosting", "bp", ("initialise",), ("legacy-clients",)),
-    ("legacy-servers", "servers", "bp", ("initialise",), ("legacy-clients",)),
-    ("legacy-databases", "databases", "bp", ("initialise",),
-     ("legacy-clients", "legacy-hosting", "legacy-servers")),
-    ("legacy-email", "email_manager", "bp", ("initialise",), ("legacy-clients",)),
-    ("legacy-settings", "settings", "bp", ("initialise",), ("legacy-email",)),
-    ("legacy-php", "php_manager", "bp", ("initialise",), ("legacy-clients",)),
-    ("legacy-resources", "resources", "bp", ("initialise",), ("legacy-clients",)),
-    ("legacy-domains", "domain_manager", "bp", ("initialise",), ("legacy-clients",)),
-    ("legacy-files", "file_manager", "bp", (), ("legacy-clients", "legacy-hosting")),
-    ("legacy-support", "support", "bp", ("initialise",), ("legacy-clients",)),
+    # id, module, blueprint, policy key, initializers, plugin dependencies
+    ("legacy-clients", "clients", "bp", "clients", (), ("legacy-core-foundation",)),
+    ("legacy-client-portal", "clients", "portal_bp", "client_portal", (),
+     ("legacy-core-foundation",)),
+    ("legacy-activity", "activity", "bp", "activity", (), ("legacy-core-foundation",)),
+    ("legacy-hosting", "hosting", "bp", "hosting", ("initialise",),
+     ("legacy-core-foundation",)),
+    ("legacy-servers", "servers", "bp", "servers", ("initialise",),
+     ("legacy-core-foundation", "legacy-hosting")),
+    ("legacy-databases", "databases", "bp", "databases", ("initialise",),
+     ("legacy-core-foundation", "legacy-hosting", "legacy-servers")),
+    ("legacy-email", "email_manager", "bp", "email_manager", ("initialise",),
+     ("legacy-core-foundation",)),
+    ("legacy-settings", "settings", "bp", "settings", ("initialise",),
+     ("legacy-core-foundation", "legacy-email")),
+    ("legacy-php", "php_manager", "bp", "php_manager", ("initialise",),
+     ("legacy-core-foundation", "legacy-hosting")),
+    ("legacy-resources", "resources", "bp", "resources", ("initialise",),
+     ("legacy-core-foundation", "legacy-hosting")),
+    ("legacy-domains", "domain_manager", "bp", "domain_manager", ("initialise",),
+     ("legacy-core-foundation", "legacy-hosting")),
+    ("legacy-files", "file_manager", "bp", "file_manager", (),
+     ("legacy-core-foundation", "legacy-hosting")),
+    ("legacy-support", "support", "bp", "support", ("initialise",),
+     ("legacy-core-foundation",)),
 )
+_CORE_SOURCES = frozenset({"legacy-core-foundation", "legacy-dashboard-state"})
+_MANDATORY_SOURCES = _CORE_SOURCES | frozenset({"legacy-client-portal"})
+_ROUTE_MODULE_IDS = frozenset(item[0] for item in _MODULES if item[0] != "legacy-client-portal")
+_MODULE_DEPENDENCIES = {item[0]: item[5] for item in _MODULES}
+_MODULE_DEPENDENCIES.update({
+    "legacy-core-foundation": (),
+    "legacy-dashboard-state": ("legacy-core-foundation",),
+    "legacy-account-backfills": (
+        "legacy-core-foundation", "legacy-hosting", "legacy-servers",
+        "legacy-databases", "legacy-email"),
+})
+
+
+def _configured_modules(raw):
+    """Validate host-owned selection before importing optional legacy modules."""
+    if raw is None:
+        return frozenset(_ROUTE_MODULE_IDS)
+    if isinstance(raw, str):
+        values = [] if not raw.strip() else [part.strip() for part in raw.split(",")]
+    elif isinstance(raw, (tuple, list, set, frozenset)):
+        values = list(raw)
+    else:
+        raise ValueError("LEGACY_DASHBOARD_MODULES must be a comma-separated string or collection")
+    if any(not isinstance(value, str) or not value for value in values):
+        raise ValueError("LEGACY_DASHBOARD_MODULES contains an invalid module id")
+    if len(values) != len(set(values)):
+        raise ValueError("LEGACY_DASHBOARD_MODULES contains duplicate module ids")
+    selected = frozenset(values)
+    unknown = selected - _ROUTE_MODULE_IDS
+    if unknown:
+        raise ValueError("LEGACY_DASHBOARD_MODULES contains unknown or Core-owned ids")
+    return selected
+
+
+def _validate_selection(selected):
+    enabled = set(selected) | set(_MANDATORY_SOURCES)
+    # Backfills are a separate, lab-gated lifecycle component and are only
+    # present when the selected application includes all required source schemas.
+    if set(_MODULE_DEPENDENCIES["legacy-account-backfills"]).issubset(enabled):
+        enabled.add("legacy-account-backfills")
+    for plugin_id in selected:
+        missing = set(_MODULE_DEPENDENCIES[plugin_id]) - enabled
+        if missing:
+            raise ValueError(
+                f"legacy module {plugin_id} requires explicit module(s): "
+                + ", ".join(sorted(missing)))
+    return frozenset(enabled)
 
 
 class _BlueprintAdapter:
-    def __init__(self, app, module_name, blueprint_name, callbacks):
+    def __init__(self, app, module_name, blueprint_name, policy_key, callbacks):
         self.app = app
         self.module_name = module_name
         self.blueprint_name = blueprint_name
+        self.policy_key = policy_key
         self.callbacks = callbacks
 
     def register(self, context):
         module = importlib.import_module(self.module_name)
         context.add_blueprint(
             getattr(module, self.blueprint_name),
-            policies=_ROUTES[self.module_name],
+            policies=_ROUTES[self.policy_key],
         )
 
     def initialize(self, _context):
         if not self.callbacks:
+            if self.module_name == "hosting":
+                module = importlib.import_module(self.module_name)
+                self.app.config["HOSTING_INVENTORY"] = module.inventory
             return
         module = importlib.import_module(self.module_name)
+        if self.module_name == "hosting":
+            self.app.config["HOSTING_INVENTORY"] = module.inventory
+        if (self.module_name == "email_manager"
+                and "maily.core" not in self.app.extensions):
+            from maily.legacy_host import create_legacy_maily_services
+            self.app.extensions["maily.core"] = create_legacy_maily_services()
         with self.app.app_context():
             for callback in self.callbacks:
                 if (callback in {"migrate_client_permissions", "migrate_user_accounts"}
                         and self.app.config.get("FLAREBO_LAB") != "1"):
                     continue
                 getattr(module, callback)()
+
+    def shutdown(self, _context):
+        return None
+
+
+class _LegacyCoreFoundation:
+    """Mandatory legacy-backed identity database service, not an optional UI."""
+
+    def register(self, _context):
+        return None
+
+    def initialize(self, _context):
+        import clients
+        with self.app.app_context():
+            clients.initialise()
+
+    def __init__(self, app):
+        self.app = app
 
     def shutdown(self, _context):
         return None
@@ -274,27 +363,35 @@ def _renew_legacy_session():
 
 
 def legacy_dashboard_sources(app):
-    """Return fixed, trusted compatibility sources; no directory discovery."""
+    """Return the trusted source catalogue; activation is selected by the host."""
     sources = []
-    for name, module_name, blueprint_name, callbacks, dependencies in _MODULES:
+    sources.append(PluginSource(
+        manifest=PluginManifest(
+            name="legacy-core-foundation", version="1.0.0",
+            entrypoint="legacy_dashboard_composition:_LegacyCoreFoundation",
+            api_min=CORE_API_VERSION, api_max=CORE_API_VERSION,
+        ),
+        loader=lambda: _LegacyCoreFoundation(app),
+    ))
+
+    for name, module_name, blueprint_name, policy_key, callbacks, dependencies in _MODULES:
         sources.append(PluginSource(
             manifest=PluginManifest(
                 name=name, version="1.0.0",
-                entrypoint="legacy_dashboard_composition:create_plugin",
+                entrypoint="legacy_dashboard_composition:_BlueprintAdapter",
                 api_min=CORE_API_VERSION, api_max=CORE_API_VERSION,
                 dependencies=dependencies,
             ),
-            loader=lambda m=module_name, b=blueprint_name, c=callbacks:
-                _BlueprintAdapter(app, m, b, c),
+            loader=lambda m=module_name, b=blueprint_name, p=policy_key, c=callbacks:
+                _BlueprintAdapter(app, m, b, p, c),
         ))
 
     sources.append(PluginSource(
         manifest=PluginManifest(
             name="legacy-account-backfills", version="1.0.0",
-            entrypoint="legacy_dashboard_composition:create_plugin",
+            entrypoint="legacy_dashboard_composition:_LegacyAccountBackfills",
             api_min=CORE_API_VERSION, api_max=CORE_API_VERSION,
-            dependencies=("legacy-clients", "legacy-hosting", "legacy-servers",
-                          "legacy-databases", "legacy-email"),
+            dependencies=_MODULE_DEPENDENCIES["legacy-account-backfills"],
         ),
         loader=lambda: _LegacyAccountBackfills(app),
     ))
@@ -302,9 +399,9 @@ def legacy_dashboard_sources(app):
     sources.append(PluginSource(
         manifest=PluginManifest(
             name="legacy-dashboard-state", version="1.0.0",
-            entrypoint="legacy_dashboard_composition:create_plugin",
+            entrypoint="legacy_dashboard_composition:_DashboardState",
             api_min=CORE_API_VERSION, api_max=CORE_API_VERSION,
-            dependencies=("legacy-clients",),
+            dependencies=_MODULE_DEPENDENCIES["legacy-dashboard-state"],
         ),
         loader=lambda: _DashboardState(app),
     ))
@@ -312,13 +409,12 @@ def legacy_dashboard_sources(app):
 
 
 def mount_legacy_dashboard(app, *, csrf_protector=None):
-    """Mount all retained legacy blueprints through one Core Plugin Manager."""
-    import hosting
-    app.config["HOSTING_INVENTORY"] = hosting.inventory
-    if "maily.core" not in app.extensions:
-        from maily.legacy_host import create_legacy_maily_services
-        app.extensions["maily.core"] = create_legacy_maily_services()
-
+    """Mount the mandatory host foundation and configured legacy modules."""
+    selected = _configured_modules(app.config.get("LEGACY_DASHBOARD_MODULES"))
+    enabled = _validate_selection(selected)
+    plugin_config = app.config.get("LEGACY_DASHBOARD_PLUGIN_CONFIG", {})
+    if not isinstance(plugin_config, Mapping):
+        raise ValueError("LEGACY_DASHBOARD_PLUGIN_CONFIG must be a mapping")
     sessions = LegacySessionLifecycle(
         identity_writer=_write_legacy_identity,
         renewer=_renew_legacy_session,
@@ -333,7 +429,11 @@ def mount_legacy_dashboard(app, *, csrf_protector=None):
     )
     sources = legacy_dashboard_sources(app)
     trusted = frozenset(source.manifest.name for source in sources)
-    enabled = trusted
+    module_names = {"clients"}  # mandatory client identity/session routes
+    for item in _MODULES:
+        if item[0] in enabled:
+            module_names.add("client_admin" if item[0] == "legacy-clients"
+                             else item[1].split(".")[0])
 
     # The old Dashboard consistently answers anonymous blueprint requests with
     # 403. Keep that external contract before the Core guard's general 401.
@@ -342,7 +442,7 @@ def mount_legacy_dashboard(app, *, csrf_protector=None):
     @app.before_request
     def legacy_blueprint_anonymous_status():
         endpoint = request.endpoint or ""
-        if endpoint.partition(".")[0] not in blueprint_names:
+        if endpoint.partition(".")[0] not in module_names:
             return None
         if (endpoint == "clients.client_dashboard"
                 and not (session.get("user_id") or session.get("client_id"))):
@@ -352,11 +452,14 @@ def mount_legacy_dashboard(app, *, csrf_protector=None):
         return None
 
     app.extensions["47flare.core.sessions"] = sessions
-    return mount_core_plugins(
+    manager = mount_core_plugins(
         app, services=services, sources=sources, enabled_plugins=enabled,
         trusted_plugins=trusted,
+        config=CoreConfig(values=dict(plugin_config)),
         csrf_protector=csrf_protector or _LegacyDashboardCSRFGuard(),
     )
+    app.extensions["47flare.dashboard.enabled_legacy_modules"] = selected
+    return manager
 
 
 def legacy_support_event_label(*args, **kwargs):
