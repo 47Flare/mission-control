@@ -2,7 +2,7 @@
 
 ## Estado
 
-Foi introduzida uma app Core mínima e um Plugin Manager opt-in, sem reescrever nem importar o bootstrap legado. Os módulos existentes e as suas worktrees permanecem intactos. A app mínima expõe apenas `/core/health` e plugins explicitamente ativados. A G31 estabilizou a allowlist de fontes confiáveis e o diagnóstico por plugin. A matriz [G31](G31_COMPATIBILITY.md) regista os quatro contratos reais e as adaptações bloqueantes.
+Foi introduzida uma app Core mínima e um Plugin Manager opt-in, sem reescrever nem importar o bootstrap legado. Os módulos existentes e as suas worktrees permanecem intactos. A app mínima expõe apenas `/core/health` e plugins explicitamente ativados. A G31.1 congela [Core Plugin Contract v1](PLUGIN_CONTRACT_V1.md), Core API `1.1.0`, com CSRF host-level obrigatório. A matriz [G31](G31_COMPATIBILITY.md) regista os quatro contratos reais e as adaptações bloqueantes.
 
 ## Ordem de migração recomendada
 

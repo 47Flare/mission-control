@@ -1,0 +1,44 @@
+{
+  "mission": "G31.1-I",
+  "base": "a1f39921d7d43324233fe6872884ba39c4a98b95",
+  "core_api_version": "1.1.0",
+  "result": "contract-frozen-csrf-enforced-plugin-deliveries-pending-adaptation",
+  "plugin_code_integrated": [],
+  "plugin_refs_reviewed": {
+    "filer": "45e88bab43712c0f48aa5ed93a560616ac5ba347",
+    "maily": "9545522a9f5137d29493e836f95b2ba367ca8677",
+    "sql-eler": "6bad19e0fb561313241b7d91dbdd6e4e1e83a668",
+    "ticker": "d09b5c43e35d5a62c69f772218d7a1a250acb877"
+  },
+  "files": [
+    "core/app.py",
+    "core/contracts.py",
+    "core/csrf.py",
+    "core/plugins.py",
+    "tests/test_core_plugins.py",
+    "tests/core_contract/__init__.py",
+    "tests/core_contract/example_plugin.py",
+    "tests/test_core_contract_example.py",
+    "docs/core/PLUGIN_CONTRACT_V1.md",
+    "docs/core/PLUGIN_CONTRACTS.md",
+    "docs/core/INTEGRATION.md",
+    "docs/core/G31_COMPATIBILITY.md",
+    "docs/core/G31.1-REPORT.md",
+    "docs/core/G31.1-integration-manifest.json"
+  ],
+  "csrf": {
+    "protected_methods": "all except GET, HEAD, OPTIONS",
+    "token_sources": ["session-bound form csrf_token", "X-CSRF-Token"],
+    "plugin_exemptions": [],
+    "authorization_is_independent": true
+  },
+  "tests": {
+    "core_contract": {"run": 18, "passed": 18, "failed": 0},
+    "example_plugin": {"run": 1, "passed": 1, "failed": 0},
+    "full_suite": {"run": 476, "passed": 459, "skipped": 17, "failed": 0}
+  },
+  "auth_py_dashboard_replaced": false,
+  "integrated_plugins_activated": false,
+  "external_services_contacted": false,
+  "publication_authorized": false
+}

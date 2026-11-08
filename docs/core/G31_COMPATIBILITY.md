@@ -1,5 +1,7 @@
 # G31 — Compatibilidade dos plugins com o Core API v1
 
+> Relatório histórico de compatibilidade da G31-I. O contrato foi posteriormente congelado como Core API `1.1.0` em [PLUGIN_CONTRACT_V1.md](PLUGIN_CONTRACT_V1.md). A análise e a decisão abaixo permanecem a evidência dos commits de origem revistos; a G31.1 não adaptou nem copiou os plugins.
+
 ## Referências verificadas
 
 HEAD central antes da missão: `3791d0eefb755c1c2e70450e806595683073e4cd`. Os quatro commits indicados existem e são os HEADs das respetivas worktrees, que estavam limpas nesta verificação. Esta análise foi feita diretamente nos objetos Git aprovados; não pressupõe que os documentos dos agentes descrevem integralmente a implementação.

@@ -2,7 +2,7 @@
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Protocol
 
-CORE_API_VERSION = "1.0.0"
+CORE_API_VERSION = "1.1.0"
 
 
 @dataclass(frozen=True)
@@ -58,11 +58,16 @@ class AuditSink(Protocol):
     def emit(self, event: str, fields: Mapping[str, Any]) -> None: ...
 
 
+class SecretProvider(Protocol):
+    def get_secret(self, name: str) -> str | None: ...
+
+
 @dataclass(frozen=True)
 class CoreServices:
     identity: IdentityService
     authorization: AuthorizationService
     audit: AuditSink
+    secrets: SecretProvider | None = None
     delegation: DelegationService | None = None
     client_context: Callable[[], ClientContext | None] | None = None
     hosting_context: Callable[[str], HostingContext | None] | None = None
@@ -72,6 +77,7 @@ class CoreServices:
 class PluginManifest:
     name: str
     version: str
+    entrypoint: str
     api_min: str = CORE_API_VERSION
     api_max: str = CORE_API_VERSION
     dependencies: tuple[str, ...] = ()
