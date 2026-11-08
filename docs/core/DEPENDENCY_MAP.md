@@ -16,6 +16,17 @@ Estado observado na base `7ab100d026b4a6576bb443a9a97c5f41b5a67d53`. Este mapa d
 | Ticker | pacote `ticker_gateway` e portas tipadas | sem blueprint Flask/worker ligado | Orquestração transport-neutral; processamento e entrega automáticos falsos por omissão. |
 | Monitoring | rotas e funções embutidas em `auth.py`, mais `servers.py` | endpoints legados | Há caminhos com SSH/subprocesso/rede; manter fora do import e lifecycle do Core novo. |
 
+## Plugins G30 (commits revistos na G31)
+
+| Plugin | Entry point observado | Fronteira atual |
+|---|---|---|
+| Filer | `filer_plugin.register(registry, core_api, config)` | PluginRegistry e File API próprios, writes de registo diretos; ainda não `CorePlugin`. |
+| Maily | `maily.register(app, plugin, core_services, ...)` | Regista diretamente Flask/extensions e tem fallback `legacy_core_services`; ainda não `CorePlugin`. |
+| SQL-Eler | `plugins.sql_eler.load_plugin(core_api, config, ...)` | Factory sem registo automático; Core API próprio e factory de rotas laboratorial separada. |
+| Ticker | `TickerPlugin(...)` | Serviço sem routes/lifecycle de host; adapters Core/Support/Maily são injetados no construtor. |
+
+Os detalhes de permissões, versões e requisitos de adaptação estão em [G31_COMPATIBILITY.md](G31_COMPATIBILITY.md). Nenhum desses commits foi carregado pelo novo Manager na G31.
+
 ## Fronteiras e riscos confirmados
 
 - **Confirmado:** `auth.py` é composição e domínio ao mesmo tempo: cria app, sessões/OAuth, navegação, filtros, permissões, registo de rotas e inicialização de tabelas.

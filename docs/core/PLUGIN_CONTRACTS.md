@@ -4,7 +4,7 @@ Versão inicial: **1.0.0**. Implementação em `core/contracts.py` e `core/plugi
 
 ## Compatibilidade
 
-Cada fonte declara `PluginManifest(name, version, api_min, api_max, dependencies)`. O manager valida o intervalo SemVer `major.minor.patch` contra `CORE_API_VERSION` antes de chamar o loader. Names têm de ser únicos. A descoberta só regista metadados; não importa código. Plugins opcionais só são carregados quando aparecem em `enabled_plugins`.
+Cada fonte declara `PluginManifest(name, version, api_min, api_max, dependencies)`. `name` é o ID canónico estável; `version`, `api_min` e `api_max` usam `major.minor.patch`. O manager valida a compatibilidade antes de chamar o loader. Names têm de ser únicos. A descoberta só regista metadados; não importa código. Só IDs passados na allowlist `trusted_plugins` são retidos como fontes carregáveis. Plugins opcionais só são carregados quando aparecem em `enabled_plugins`.
 
 ## Contratos de segurança
 
@@ -18,7 +18,7 @@ Cada fonte declara `PluginManifest(name, version, api_min, api_max, dependencies
 
 ## Lifecycle
 
-`discover(sources)` → valida metadados sem executar loaders. `activate(enabled)` calcula dependências e carrega apenas o conjunto explicitamente ativado. Dependência ausente/desativada e ciclo são erros de configuração. Falha de inicialização marca o plugin como `failed`, audita apenas o tipo da exceção e descarta os registos staged; plugins independentes continuam. `shutdown()` percorre instâncias em ordem inversa. Desativação dinâmica não é suportada: reiniciar sem o plugin.
+`discover(sources)` → valida metadados sem executar loaders; fontes fora da allowlist ficam `untrusted`, versões incompatíveis `incompatible`. `activate(enabled)` calcula dependências e carrega apenas o conjunto explicitamente ativado. Dependência ausente/desativada e ciclo deixam diagnósticos por plugin; não bloqueiam plugins independentes. Falha de inicialização marca o plugin como `failed`, tenta `shutdown` best-effort, audita apenas o tipo da exceção e descarta registos staged; plugins independentes continuam. Erro ao registar uma blueprint na aplicação é fatal e impede a factory de devolver uma app parcialmente montada. `shutdown()` percorre instâncias em ordem inversa. Desativação antes da ativação é suportada; desativação dinâmica após montagem não é segura em Flask e requer restart sem o plugin.
 
 ## Regras de compatibilidade para agentes
 
@@ -26,9 +26,9 @@ Cada fonte declara `PluginManifest(name, version, api_min, api_max, dependencies
 2. Declarar dependências e intervalo da API no manifesto; o loader/factory deve ser lazy.
 3. Obter identidade, contextos e decisões do Core; não criar checks paralelos nem confiar em IDs vindos do browser.
 4. Registar blueprints, menu e permissões em `register`; inicializar recursos explicitamente em `initialize` e libertá-los em `shutdown`.
-5. Falha de serviço ou configuração deve manter o módulo desligado e não bloquear o Core.
+5. Falha de serviço ou configuração deve manter o módulo desligado e não bloquear o Core; erro fatal de composição de rotas impede o arranque.
 6. Testar plugin isolado com fakes e testar ausência/incompatibilidade sem importar o plugin.
 
 ## Limites da v1
 
-O manager é infraestrutura inicial, não adaptador do dashboard existente. Blueprints Flask são registados no app na ativação; não se oferece isolamento de processo, rollback de side effects arbitrários de `initialize`, hot reload ou hot disable. A composição deve correr em processo controlado e os plugins devem manter `initialize` sem efeitos externos não autorizados. Registo em blueprint deve usar endpoint namespaced para evitar colisões. Alterações incompatíveis exigem nova versão major.
+O manager é infraestrutura inicial, não adaptador do dashboard existente. Blueprints Flask são registados no app na ativação; não se oferece isolamento de processo, rollback de side effects arbitrários de `initialize`, hot reload ou hot disable. A composição deve correr em processo controlado e os plugins devem manter `initialize` sem efeitos externos não autorizados. Registo em blueprint deve usar endpoint namespaced para evitar colisões. O loader é uma factory explícita fornecida pelo composition root; não há descoberta por varrimento de diretórios. Alterações incompatíveis exigem nova versão major.

@@ -24,6 +24,10 @@ class PluginInitializationError(PluginError):
     pass
 
 
+class PluginFatalError(PluginError):
+    """The app must not start with a partially trusted plugin surface."""
+
+
 @dataclass(frozen=True)
 class PluginSource:
     manifest: PluginManifest
@@ -90,28 +94,39 @@ class PluginContext:
 
 
 class PluginManager:
-    def __init__(self, app, services, config=None):
+    def __init__(self, app, services, config=None, *, trusted_plugins=()):
         self.app = app
         self.services = services
         self.config = config or CoreConfig()
+        self.trusted_plugins = frozenset(trusted_plugins)
         self.sources = {}
+        self._seen = set()
         self.states = {}
+        self.diagnostics = {}
         self.menus = []
         self.permissions = set()
         self._instances = {}
+        self._disabled = set()
 
     def discover(self, sources):
         """Register metadata only. Does not invoke loaders or import plugin code."""
         for source in sources:
             manifest = source.manifest
-            if manifest.name in self.sources:
+            if manifest.name in self._seen:
                 raise PluginError(f"duplicate plugin: {manifest.name}")
+            self._seen.add(manifest.name)
+            if manifest.name not in self.trusted_plugins:
+                self.states[manifest.name] = "untrusted"
+                self.diagnostics[manifest.name] = {"code": "plugin_not_allowlisted"}
+                continue
             self.sources[manifest.name] = source
             try:
                 self._check_compatibility(manifest)
                 self.states[manifest.name] = "discovered"
+                self.diagnostics[manifest.name] = {"code": "compatible"}
             except PluginCompatibilityError:
                 self.states[manifest.name] = "incompatible"
+                self.diagnostics[manifest.name] = {"code": "core_api_incompatible"}
 
     @staticmethod
     def _check_compatibility(manifest):
@@ -135,7 +150,9 @@ class PluginManager:
             if name in visited:
                 return self.states.get(name) not in {"dependency_failed", "incompatible"}
             if name not in self.sources:
-                self.states[name] = "missing"
+                if self.states.get(name) != "untrusted":
+                    self.states[name] = "missing"
+                    self.diagnostics[name] = {"code": "plugin_not_found"}
                 return False
             if self.states.get(name) == "incompatible":
                 return False
@@ -144,12 +161,14 @@ class PluginManager:
             for dep in self.sources[name].manifest.dependencies:
                 if dep not in enabled:
                     dependencies_ok = False
+                    self.diagnostics[name] = {"code": "dependency_not_enabled", "dependency": dep}
                 elif not visit(dep):
                     dependencies_ok = False
             visiting.remove(name)
             visited.add(name)
             if not dependencies_ok:
                 self.states[name] = "dependency_failed"
+                self.diagnostics.setdefault(name, {"code": "dependency_unavailable"})
                 return False
             ordered.append(name)
             return True
@@ -165,12 +184,19 @@ class PluginManager:
         for name, state in tuple(self.states.items()):
             if name not in enabled and state == "discovered":
                 self.states[name] = "disabled"
+        enabled -= self._disabled
         for name in set(enabled) - self.sources.keys():
-            self.states[name] = "missing"
+            if self.states.get(name) != "untrusted":
+                self.states[name] = "missing"
+                self.diagnostics[name] = {"code": "plugin_not_found"}
         for name in self._order(enabled):
+            if name in self._instances:
+                self.states[name] = "enabled"
+                continue
             manifest = self.sources[name].manifest
             if set(manifest.dependencies) & failed:
                 self.states[name] = "dependency_failed"
+                self.diagnostics[name] = {"code": "dependency_failed"}
                 failed.add(name)
                 continue
             stage = _Staged()
@@ -181,8 +207,11 @@ class PluginManager:
                 plugin = loader() if callable(loader) else loader.load()
                 plugin.register(context)
                 plugin.initialize(context)
+            except PluginFatalError:
+                raise
             except Exception as exc:
                 self.states[name] = "failed"
+                self.diagnostics[name] = {"code": "initialization_failed", "error_type": type(exc).__name__}
                 failed.add(name)
                 if plugin is not None:
                     try:
@@ -199,18 +228,32 @@ class PluginManager:
             # Flask blueprint commit errors abort Core construction instead of
             # returning an app with an unknowable partially registered surface.
             for blueprint, options in stage.blueprints:
-                self.app.register_blueprint(blueprint, **options)
+                try:
+                    self.app.register_blueprint(blueprint, **options)
+                except Exception as exc:
+                    try:
+                        shutdown = getattr(plugin, "shutdown", None)
+                        if shutdown:
+                            shutdown(context)
+                    except Exception:
+                        pass
+                    raise PluginFatalError(
+                        f"unsafe route registration for trusted plugin {name}"
+                    ) from exc
             self.menus.extend(stage.menus)
             self.permissions.update(stage.permissions)
             self._instances[name] = (plugin, context)
             self.states[name] = "enabled"
+            self.diagnostics[name] = {"code": "enabled"}
         return dict(self.states)
 
     def disable(self, name):
         """Disable at runtime is deliberately unsupported; restart with it omitted."""
         if name in self._instances:
             raise PluginError("runtime disable is not supported; restart Core without the plugin")
+        self._disabled.add(name)
         self.states[name] = "disabled"
+        self.diagnostics[name] = {"code": "disabled_by_configuration"}
 
     def shutdown(self):
         for name, (plugin, context) in reversed(tuple(self._instances.items())):

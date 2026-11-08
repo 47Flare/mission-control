@@ -2,7 +2,7 @@
 
 ## Estado
 
-Foi introduzida uma app Core mínima e um Plugin Manager opt-in, sem reescrever nem importar o bootstrap legado. Os módulos existentes e as suas worktrees permanecem intactos. A app mínima expõe apenas `/core/health` e plugins explicitamente ativados.
+Foi introduzida uma app Core mínima e um Plugin Manager opt-in, sem reescrever nem importar o bootstrap legado. Os módulos existentes e as suas worktrees permanecem intactos. A app mínima expõe apenas `/core/health` e plugins explicitamente ativados. A G31 estabilizou a allowlist de fontes confiáveis e o diagnóstico por plugin. A matriz [G31](G31_COMPATIBILITY.md) regista os quatro contratos reais e as adaptações bloqueantes.
 
 ## Ordem de migração recomendada
 
@@ -27,6 +27,7 @@ Foi introduzida uma app Core mínima e um Plugin Manager opt-in, sem reescrever 
 ## Incompatibilidades e adaptação pendentes
 
 - `auth.py` importa módulos e inicializa schema em composição; não está ligado a `create_core_app`.
+- Os quatro commits G30 têm entrypoints/lifecycles incompatíveis com `CorePlugin`. Não se introduziram loaders especiais. A integração funcional aguarda adapters dos agentes segundo a especificação consolidada.
 - `clients.py` e `support.py` são fronteiras de autorização parcialmente sobrepostas.
 - Settings importa Maily diretamente; registos de endpoint e CSP do Filer estão codificados no bootstrap.
 - Catálogo `tool_catalog.py` é lista estática e não consome o novo registo de menus.

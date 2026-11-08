@@ -5,8 +5,7 @@ from flask import Blueprint
 from core import CORE_API_VERSION, PluginManager, create_core_app
 from core.contracts import (AuthorizationDecision, CoreConfig, Identity,
                             PluginManifest)
-from core.plugins import (PluginCompatibilityError, PluginDependencyError,
-                          PluginSource)
+from core.plugins import PluginError, PluginSource
 
 
 class Services:
@@ -64,14 +63,33 @@ class PluginManagerTests(unittest.TestCase):
         calls = []
         app = create_core_app(services=services(), sources=[PluginSource(
             PluginManifest("x", "1.0.0", CORE_API_VERSION, CORE_API_VERSION),
-            lambda: calls.append("loaded"))])
+            lambda: calls.append("loaded"))], trusted_plugins=["x"])
         self.assertEqual(calls, [])
         self.assertEqual(app.extensions["47flare.plugin_manager"].states["x"], "disabled")
+
+    def test_untrusted_source_is_not_retained_or_loaded(self):
+        calls = []
+        app = create_core_app(services=services(), sources=[PluginSource(
+            PluginManifest("third-party", "1.0.0"), lambda: calls.append("loaded"))],
+            enabled_plugins=["third-party"])
+        manager = app.extensions["47flare.plugin_manager"]
+        self.assertEqual(manager.states["third-party"], "untrusted")
+        self.assertEqual(manager.diagnostics["third-party"]["code"], "plugin_not_allowlisted")
+        self.assertEqual(calls, [])
+
+    def test_disable_before_activation_is_safe(self):
+        calls = []
+        manager = PluginManager(__import__("flask").Flask("test"), services(), trusted_plugins=["x"])
+        manager.discover([PluginSource(PluginManifest("x", "1.0.0"), lambda: calls.append("loaded"))])
+        manager.disable("x")
+        self.assertEqual(manager.activate(["x"])["x"], "disabled")
+        self.assertEqual(calls, [])
 
     def test_explicitly_loaded_plugin_registers_route_menu_and_permission(self):
         plugin = FakePlugin()
         source = PluginSource(PluginManifest("sample", "1.0.0"), lambda: plugin)
         app = create_core_app(services=services(), sources=[source], enabled_plugins=["sample"],
+                              trusted_plugins=["sample"],
                               config=CoreConfig({"sample": {"mode": "synthetic"}}))
         self.assertEqual(app.test_client().get("/sample").data, b"sample")
         manager = app.extensions["47flare.plugin_manager"]
@@ -82,7 +100,8 @@ class PluginManagerTests(unittest.TestCase):
     def test_plugin_route_uses_core_authorization(self):
         service = services()
         app = create_core_app(services=service, sources=[PluginSource(
-            PluginManifest("sample", "1.0.0"), lambda: FakePlugin())], enabled_plugins=["sample"])
+            PluginManifest("sample", "1.0.0"), lambda: FakePlugin())], enabled_plugins=["sample"],
+            trusted_plugins=["sample"])
         service.allowed = False
         self.assertEqual(app.test_client().get("/sample").status_code, 403)
 
@@ -92,7 +111,7 @@ class PluginManagerTests(unittest.TestCase):
 
     def test_incompatible_api_rejected_during_discovery(self):
         calls = []
-        manager = PluginManager(__import__("flask").Flask("test"), services())
+        manager = PluginManager(__import__("flask").Flask("test"), services(), trusted_plugins=["future"])
         manager.discover([PluginSource(PluginManifest("future", "1.0.0", "9.0.0", "10.0.0"),
                                        lambda: calls.append("loaded"))])
         self.assertEqual(manager.activate(["future"])["future"], "incompatible")
@@ -100,7 +119,7 @@ class PluginManagerTests(unittest.TestCase):
 
     def test_missing_dependency_fails_before_loader(self):
         calls = []
-        manager = PluginManager(__import__("flask").Flask("test"), services())
+        manager = PluginManager(__import__("flask").Flask("test"), services(), trusted_plugins=["x"])
         manager.discover([PluginSource(PluginManifest("x", "1.0.0", dependencies=("absent",)),
                                        lambda: calls.append(1))])
         self.assertEqual(manager.activate(["x"])["x"], "dependency_failed")
@@ -110,7 +129,7 @@ class PluginManagerTests(unittest.TestCase):
         class Broken(FakePlugin):
             def initialize(self, context):
                 raise RuntimeError("synthetic")
-        manager = PluginManager(__import__("flask").Flask("test"), services())
+        manager = PluginManager(__import__("flask").Flask("test"), services(), trusted_plugins=["bad", "good"])
         manager.discover([
             PluginSource(PluginManifest("bad", "1.0.0"), lambda: Broken("/bad")),
             PluginSource(PluginManifest("good", "1.0.0"), lambda: FakePlugin("/good")),
@@ -125,17 +144,17 @@ class PluginManagerTests(unittest.TestCase):
         class FailsAfterRegister(FakePlugin):
             def initialize(self, context):
                 raise RuntimeError("synthetic")
-        manager = PluginManager(__import__("flask").Flask("test"), services())
+        manager = PluginManager(__import__("flask").Flask("test"), services(), trusted_plugins=["bad"])
         manager.discover([PluginSource(PluginManifest("bad", "1.0.0"), FailsAfterRegister)])
         manager.activate(["bad"])
         self.assertEqual(manager.menus, [])
         self.assertEqual(manager.permissions, set())
 
     def test_plugin_can_only_be_disabled_by_restart(self):
-        manager = PluginManager(__import__("flask").Flask("test"), services())
+        manager = PluginManager(__import__("flask").Flask("test"), services(), trusted_plugins=["x"])
         manager.discover([PluginSource(PluginManifest("x", "1.0.0"), FakePlugin)])
         manager.activate(["x"])
-        with self.assertRaises(Exception):
+        with self.assertRaises(PluginError):
             manager.disable("x")
 
 

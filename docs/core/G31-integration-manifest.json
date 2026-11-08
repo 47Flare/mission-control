@@ -1,0 +1,25 @@
+{
+  "mission": "G31-I",
+  "central_base": "3791d0eefb755c1c2e70450e806595683073e4cd",
+  "result": "core-contract-consolidated-plugin-integration-blocked-pending-agent-adaptation",
+  "plugin_code_integrated": [],
+  "plugins_reviewed": [
+    {"id": "filer", "branch": "agent/filer", "commit": "45e88bab43712c0f48aa5ed93a560616ac5ba347", "status": "blocked-contract-mismatch"},
+    {"id": "maily", "branch": "agent/maily", "commit": "9545522a9f5137d29493e836f95b2ba367ca8677", "status": "blocked-contract-mismatch"},
+    {"id": "sql-eler", "branch": "agent/sql-eler", "commit": "6bad19e0fb561313241b7d91dbdd6e4e1e83a668", "status": "blocked-contract-mismatch"},
+    {"id": "ticker", "branch": "agent/ticker", "commit": "d09b5c43e35d5a62c69f772218d7a1a250acb877", "status": "blocked-contract-mismatch"}
+  ],
+  "files_changed": [
+    "core/app.py",
+    "core/plugins.py",
+    "tests/test_core_plugins.py",
+    "docs/core/DEPENDENCY_MAP.md",
+    "docs/core/G31_COMPATIBILITY.md",
+    "docs/core/G31-integration-manifest.json",
+    "docs/core/PLUGIN_CONTRACTS.md",
+    "docs/core/INTEGRATION.md"
+  ],
+  "runtime_plugins_activated": false,
+  "legacy_auth_refactor": "not-performed; requires Core route/session adapters and compatibility review",
+  "publication_authorized": false
+}
