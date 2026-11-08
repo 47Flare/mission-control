@@ -13,23 +13,28 @@ from .contracts import PluginManifest
 from .plugins import PluginSource, lazy_module_factory
 
 
-# name, distribution, source manifest path, entry point, module, port keys,
-# startup initialization. These are trusted package locations, not discovery.
+# name, distribution, installed manifest path, source manifest path,
+# entry point, module, port keys, startup initialization. These are trusted
+# package locations, not discovery.
 _CATALOG = (
     ("filer", "47flare-filer-plugin", "filer_plugin/plugin.json",
+     "filer_plugin/plugin.json",
      "filer_plugin:create_plugin", "filer_plugin", ("filer",), True),
     ("maily", "47flare-maily-plugin", "maily/plugin-manifest.json",
+     "maily/plugin-manifest.json",
      "maily.plugin:create_plugin", "maily.plugin", ("maily",), False),
-    ("sql-eler", "47flare-sql-eler-plugin", "plugins/sql_eler/manifest.json",
+    ("sql-eler", "47flare-database-manager", "sql_eler/manifest.json",
+     "plugins/sql_eler/manifest.json",
      "plugins.sql_eler:create_plugin", "plugins.sql_eler", ("sql-eler",), True),
     ("ticker", "47flare-ticker-plugin", "ticker_gateway/manifest.json",
+     "ticker_gateway/manifest.json",
      "ticker_gateway:create_plugin", "ticker_gateway", ("ticker",), True),
 )
 
 _SOURCE_ROOT = Path(__file__).resolve().parent.parent
 
 
-def _read_manifest(distribution_name, relative_path, *, package_root=None):
+def _read_manifest(distribution_name, installed_path, source_path, *, package_root=None):
     """Read package metadata without importing its Python package.
 
     ``package_root`` is a test/development override. In an installed
@@ -38,7 +43,7 @@ def _read_manifest(distribution_name, relative_path, *, package_root=None):
     trusted catalogue.
     """
     if package_root is not None:
-        path = Path(package_root).joinpath(*relative_path.split("/"))
+        path = Path(package_root).joinpath(*source_path.split("/"))
         try:
             return json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
@@ -49,12 +54,12 @@ def _read_manifest(distribution_name, relative_path, *, package_root=None):
     except PackageNotFoundError:
         installed = None
     if installed is not None:
-        raw = installed.read_text(relative_path)
+        raw = installed.read_text(installed_path)
         if raw is None:
             return None
         return json.loads(raw)
 
-    path = _SOURCE_ROOT.joinpath(*relative_path.split("/"))
+    path = _SOURCE_ROOT.joinpath(*source_path.split("/"))
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -69,10 +74,14 @@ def core_plugin_sources(*, package_root=None):
     plugin is reported by the existing Plugin Manager as ``missing``.
     """
     sources = []
-    for (name, dist_name, manifest_path, entrypoint, module_name,
+    for (name, dist_name, installed_manifest_path, source_manifest_path,
+         entrypoint, module_name,
          port_keys, initialize_on_startup) in _CATALOG:
         try:
-            data = _read_manifest(dist_name, manifest_path, package_root=package_root)
+            data = _read_manifest(
+                dist_name, installed_manifest_path, source_manifest_path,
+                package_root=package_root,
+            )
         except (OSError, ValueError, json.JSONDecodeError):
             # A broken optional artifact is unavailable; never let its metadata
             # prevent the host from composing unrelated plugins.

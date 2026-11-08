@@ -62,6 +62,25 @@ class PluginSourceCatalogTests(unittest.TestCase):
             }), encoding="utf-8")
             self.assertEqual(core_plugin_sources(package_root=root), ())
 
+    def test_sql_installed_manifest_uses_distribution_package_path(self):
+        class SyntheticDistribution:
+            def __init__(self):
+                self.paths = []
+
+            def read_text(self, path):
+                self.paths.append(path)
+                if path == "sql_eler/manifest.json":
+                    return (Path(__file__).parents[1]
+                            .joinpath("plugins/sql_eler/manifest.json")
+                            .read_text(encoding="utf-8"))
+                return None
+
+        installed = SyntheticDistribution()
+        with patch("core.plugin_sources.distribution", return_value=installed):
+            sources = core_plugin_sources()
+        self.assertEqual([source.manifest.name for source in sources], ["sql-eler"])
+        self.assertIn("sql_eler/manifest.json", installed.paths)
+
     def test_absent_specialized_packages_do_not_prevent_core_start(self):
         with tempfile.TemporaryDirectory(prefix="core-without-plugins-") as root:
             sources = core_plugin_sources(package_root=root)
