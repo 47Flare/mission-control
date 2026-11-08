@@ -51,7 +51,9 @@ class PinTests(unittest.TestCase):
   grant={'csrf':'admin-csrf','delegate_client_id':f.CA,'php_view':'1'}
   self.assertEqual(self.admin.post('/dashboard/clients/'+f.CB+'/delegations',headers=f.H,data=grant).status_code,303)
   self.assertEqual(self.client.post('/dashboard/select-account',headers=f.H,data={'csrf':'client-csrf','context_client_id':f.CB,'access_client_id':f.CA}).status_code,303)
-  self.assertEqual(self.client.post('/dashboard/quick-actions',headers=f.H,data={'csrf':'client-csrf','tool':'/dashboard/client/php','action':'pin'}).status_code,303)
+  with self.client.session_transaction() as session: context_csrf=session['csrf']
+  self.assertNotEqual(context_csrf,'client-csrf')
+  self.assertEqual(self.client.post('/dashboard/quick-actions',headers=f.H,data={'csrf':context_csrf,'tool':'/dashboard/client/php','action':'pin'}).status_code,303)
   self.admin.post('/dashboard/clients/'+f.CB+'/delegations/'+f.CA,headers=f.H,data={'csrf':'admin-csrf'})
-  self.assertNotEqual(self.client.post('/dashboard/quick-actions',headers=f.H,data={'csrf':'client-csrf','tool':'/dashboard/client/php','action':'pin'}).status_code,303)
+  self.assertNotEqual(self.client.post('/dashboard/quick-actions',headers=f.H,data={'csrf':context_csrf,'tool':'/dashboard/client/php','action':'pin'}).status_code,303)
   with f.app.app_context(),f.clients.connect() as db:self.assertEqual(db.execute("SELECT COUNT(*) FROM dashboard_pins WHERE context_id=? AND tool_path='/dashboard/client/php'",(f.CB,)).fetchone()[0],1)

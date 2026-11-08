@@ -241,11 +241,14 @@ class SupportCenterTests(unittest.TestCase):
         selected = self.a.post('/dashboard/select-account',headers=f.H,
             data={'csrf':'client-csrf','context_client_id':f.CB,'access_client_id':f.CA})
         self.assertEqual(selected.status_code,303)
+        with self.a.session_transaction() as session:
+            context_csrf = session['csrf']
+        self.assertNotEqual(context_csrf, 'client-csrf')
         page = self.a.get('/dashboard/tickets',headers=f.H)
         self.assertIn(b'Owner account issue',page.data)
         self.assertNotIn(b'Delegate account issue',page.data)
         self.assertEqual(self.a.post('/dashboard/tickets/'+owner_ticket+'/reply',headers=f.H,
-            data={'csrf':'client-csrf','body':'Delegated response'}).status_code,303)
+            data={'csrf':context_csrf,'body':'Delegated response'}).status_code,303)
         with f.app.app_context(), clients.connect() as db:
             self.assertEqual(db.execute('SELECT owner_client_id FROM tickets WHERE id=?',(owner_ticket,)).fetchone()['owner_client_id'],f.CB)
         with f.app.app_context(), clients.connect() as db:

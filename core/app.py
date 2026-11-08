@@ -6,18 +6,29 @@ from .csrf import SessionCSRF
 from .plugins import PluginManager
 
 
-def create_core_app(*, secret_key, services, sources=(), enabled_plugins=(), trusted_plugins=(),
-                    config=None, csrf_protector=None, template_folder=None):
+def create_core_host_app(*, secret_key, config=None, import_name=None, template_folder=None):
+    """Create the shared Flask host foundation without discovering plugins."""
     if not isinstance(secret_key, (str, bytes)):
         raise ValueError("Core requires a session signing key")
     key_size = len(secret_key.encode("utf-8")) if isinstance(secret_key, str) else len(secret_key)
     if key_size < 32:
         raise ValueError("Core session signing key must contain at least 32 bytes")
-    app = Flask(__name__) if template_folder is None else Flask(
-        __name__, template_folder=template_folder)
+    import_name = import_name or __name__
+    app = Flask(import_name) if template_folder is None else Flask(
+        import_name, template_folder=template_folder)
     app.secret_key = secret_key
     app.config.update(TESTING=False, SESSION_COOKIE_HTTPONLY=True,
                       SESSION_COOKIE_SAMESITE="Lax")
+    if config is not None:
+        if not isinstance(config, dict):
+            raise ValueError("Core host config must be a dictionary")
+        app.config.update(config)
+    return app
+
+
+def create_core_app(*, secret_key, services, sources=(), enabled_plugins=(), trusted_plugins=(),
+                    config=None, csrf_protector=None, template_folder=None):
+    app = create_core_host_app(secret_key=secret_key, template_folder=template_folder)
     app.add_url_rule("/core/health", "core_health", lambda: jsonify({"status": "ok"}))
     mount_core_plugins(
         app, services=services, sources=sources, enabled_plugins=enabled_plugins,

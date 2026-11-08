@@ -6,6 +6,8 @@ from pathlib import Path
 import sqlite3
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 import unittest
 from urllib.parse import parse_qs, urlsplit
 
@@ -14,6 +16,7 @@ from core.contracts import (AuthorizationDecision, CoreServices, Identity)
 from core.dashboard import create_modular_dashboard_app
 from core.oauth import (CoreOAuthFlow, OAuthConfiguration, OAuthFlowError,
                         SessionOAuthStateStore, VerifiedOAuthIdentity)
+from core.oauth_lab import SQLiteLabOAuthStateStore
 from core.session_lab import SyntheticSessionLifecycle
 
 
@@ -196,6 +199,89 @@ class CoreIdentityOAuthTests(unittest.TestCase):
         self.assertNotIn("synthetic-code", payload)
         self.assertNotIn("nonce", payload)
 
+    def test_sqlite_lab_state_consumption_is_atomic_across_concurrent_connections(self):
+        store = SQLiteLabOAuthStateStore("oauth-state.sqlite", lab_root=self.root,
+                                         clock=lambda: self.clock_value[0])
+        state, nonce = "s" * 48, "n" * 48
+        store.store(state, nonce)
+        barrier = Barrier(12)
+
+        def consume_once():
+            independent_store = SQLiteLabOAuthStateStore(
+                "oauth-state.sqlite", lab_root=self.root,
+                clock=lambda: self.clock_value[0])
+            barrier.wait(timeout=5)
+            return independent_store.consume(state)
+
+        with ThreadPoolExecutor(max_workers=12) as pool:
+            results = list(pool.map(lambda _index: consume_once(), range(12)))
+        self.assertEqual(results.count(nonce), 1)
+        self.assertEqual(results.count(None), 11)
+        self.assertIsNone(store.consume(state))
+
+    def test_sqlite_lab_state_expires_and_survives_store_reconstruction(self):
+        store = SQLiteLabOAuthStateStore("oauth-expiry.sqlite", lab_root=self.root,
+                                         clock=lambda: self.clock_value[0],
+                                         max_age_seconds=30)
+        store.store("x" * 48, "y" * 48)
+        reopened = SQLiteLabOAuthStateStore("oauth-expiry.sqlite", lab_root=self.root,
+                                            clock=lambda: self.clock_value[0],
+                                            max_age_seconds=30)
+        self.assertEqual(reopened.consume("x" * 48), "y" * 48)
+        reopened.store("z" * 48, "w" * 48)
+        self.clock_value[0] += 31
+        self.assertIsNone(reopened.consume("z" * 48))
+        self.assertIsNone(reopened.consume("z" * 48))
+
+    def test_core_oauth_callback_rejects_concurrent_replay_before_provider_call(self):
+        store = SQLiteLabOAuthStateStore("oauth-callback.sqlite", lab_root=self.root,
+                                         clock=lambda: self.clock_value[0])
+        state, nonce = "q" * 48, "r" * 48
+        store.store(state, nonce)
+        flow = CoreOAuthFlow(
+            configuration=self.flow.configuration,
+            provider=self.provider,
+            identity_resolver=self.flow.identity_resolver,
+            state_store=store,
+            sessions=self.sessions,
+            identity_service=self.sessions,
+            audit=self.sink,
+        )
+        barrier = Barrier(2)
+
+        def callback():
+            with self.app.test_request_context("/auth/callback"):
+                barrier.wait(timeout=5)
+                try:
+                    return flow.callback(state=state, code="synthetic-one-time-code").subject_id
+                except OAuthFlowError as exc:
+                    return exc.code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _index: callback(), range(2)))
+        self.assertCountEqual(results, ["user-1", "invalid_state"])
+        self.assertEqual(self.provider.calls.count(("exchange", "synthetic-one-time-code")), 1)
+
+    def test_sqlite_lab_oauth_state_is_discarded_if_provider_start_fails(self):
+        store = SQLiteLabOAuthStateStore("oauth-start.sqlite", lab_root=self.root,
+                                         clock=lambda: self.clock_value[0])
+        flow = CoreOAuthFlow(
+            configuration=self.flow.configuration,
+            provider=self.provider,
+            identity_resolver=self.flow.identity_resolver,
+            state_store=store,
+            sessions=self.sessions,
+            identity_service=self.sessions,
+            audit=self.sink,
+        )
+        self.provider.authorization_url = lambda *_args: (_ for _ in ()).throw(
+            RuntimeError("synthetic provider failure"))
+        with self.app.test_request_context("/auth/start"):
+            with self.assertRaisesRegex(OAuthFlowError, "provider_error"):
+                flow.start()
+        with closing(sqlite3.connect(store.path)) as db:
+            self.assertEqual(db.execute(
+                "SELECT COUNT(*) FROM core_lab_oauth_state").fetchone()[0], 0)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

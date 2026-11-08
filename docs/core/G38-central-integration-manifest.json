@@ -1,0 +1,260 @@
+{
+  "mission": "G38-INTEGRATION",
+  "base_commit": "186a786372e60c86565b07c59eb1184eb14a43fe",
+  "central_branch": "integration/bo-g4",
+  "source_branch": "agent/seth-g38-modular-dashboard",
+  "source_commits": [
+    "be29e7047b40bae03d1cfabe48f56d6f0b50e70d",
+    "ac8f6618e7a191b549aef1af476fac598b26e5e8"
+  ],
+  "source_manifest": "docs/core/G38-integration-manifest.json",
+  "source_manifest_entries": 17,
+  "integration_method": "Aplicacao seletiva dos dois commits aprovados numa worktree central isolada, com adaptacoes revistas; sem merge integral.",
+  "files": [
+    {
+      "path": "auth.py",
+      "classification": "application code",
+      "source_commit": "ac8f6618e7a191b549aef1af476fac598b26e5e8",
+      "source_git_blob": "1a9b9227a9ede0b1e4769c395a934e8e52b019ba",
+      "source_sha256": "2f14858a627aa21c36a3f1ffdee5bd067f865c0a0430c5cf157983c2ba6ee508",
+      "integrated_git_blob": "374b9c2bb256a75aaeaa79bf6e84e80659bb21eb",
+      "integrated_sha256": "8e5c64f4b1f5ff9747dc05865a8b8b2327e51ba49556b717ffbb31b754b16afa",
+      "strategy": "adapted after review",
+      "justification": "Propaga FLAREBO_LAB=1 apenas quando explicitamente definido."
+    },
+    {
+      "path": "clients.py",
+      "classification": "application code",
+      "source_commit": "ac8f6618e7a191b549aef1af476fac598b26e5e8",
+      "source_git_blob": "6acbcce066e5ce2908861edf411b0777cf9c803d",
+      "source_sha256": "66b72c469df6f3fdc84be1883089db9714a8e9401f008f33e406144e16adf077",
+      "integrated_git_blob": "6acbcce066e5ce2908861edf411b0777cf9c803d",
+      "integrated_sha256": "66b72c469df6f3fdc84be1883089db9714a8e9401f008f33e406144e16adf077",
+      "strategy": "selective, byte-identical",
+      "justification": "Conteudo da origem aprovado preservado sem adaptacao."
+    },
+    {
+      "path": "core/app.py",
+      "classification": "core/bootstrap/tooling",
+      "source_commit": "ac8f6618e7a191b549aef1af476fac598b26e5e8",
+      "source_git_blob": "17ba25efb07ab670798ca302944586b5943a8c60",
+      "source_sha256": "abb91395b9a0a6fb39509ac7940614eb99892d9626ee560d2acf1224a6791d4e",
+      "integrated_git_blob": "17ba25efb07ab670798ca302944586b5943a8c60",
+      "integrated_sha256": "abb91395b9a0a6fb39509ac7940614eb99892d9626ee560d2acf1224a6791d4e",
+      "strategy": "selective, byte-identical",
+      "justification": "Conteudo da origem aprovado preservado sem adaptacao."
+    },
+    {
+      "path": "core/dashboard_lab.py",
+      "classification": "core/bootstrap/tooling",
+      "source_commit": "ac8f6618e7a191b549aef1af476fac598b26e5e8",
+      "source_git_blob": "32ab372b61fe8e04061ec7b9d7c0f87f931c6d92",
+      "source_sha256": "e76d57e2555c571071aea9207e1e7fe690f4a3171fea4dd287e6db733891560f",
+      "integrated_git_blob": "32ab372b61fe8e04061ec7b9d7c0f87f931c6d92",
+      "integrated_sha256": "e76d57e2555c571071aea9207e1e7fe690f4a3171fea4dd287e6db733891560f",
+      "strategy": "selective, byte-identical",
+      "justification": "Conteudo da origem aprovado preservado sem adaptacao."
+    },
+    {
+      "path": "core/legacy_adapters.py",
+      "classification": "core/bootstrap/tooling",
+      "source_commit": "ac8f6618e7a191b549aef1af476fac598b26e5e8",
+      "source_git_blob": "efda6fea214d76196c89afd91f05d40f650f396d",
+      "source_sha256": "103ebc88dbe461336a605a5cea0d5e347c6d429a1547e2f694db6fa26eb7e5cd",
+      "integrated_git_blob": "efda6fea214d76196c89afd91f05d40f650f396d",
+      "integrated_sha256": "103ebc88dbe461336a605a5cea0d5e347c6d429a1547e2f694db6fa26eb7e5cd",
+      "strategy": "selective, byte-identical",
+      "justification": "Conteudo da origem aprovado preservado sem adaptacao."
+    },
+    {
+      "path": "core/oauth.py",
+      "classification": "core/bootstrap/tooling",
+      "source_commit": "ac8f6618e7a191b549aef1af476fac598b26e5e8",
+      "source_git_blob": "0b99e3d8c269e6441051671d86a0696eb9d9e1c1",
+      "source_sha256": "aaa24da7cc9ff2e26da3e7b53d3e7c272d1ff06f362f82edd2f5b7b25bae14b2",
+      "integrated_git_blob": "0b99e3d8c269e6441051671d86a0696eb9d9e1c1",
+      "integrated_sha256": "aaa24da7cc9ff2e26da3e7b53d3e7c272d1ff06f362f82edd2f5b7b25bae14b2",
+      "strategy": "selective, byte-identical",
+      "justification": "Conteudo da origem aprovado preservado sem adaptacao."
+    },
+    {
+      "path": "core/oauth_lab.py",
+      "classification": "core/bootstrap/tooling",
+      "source_commit": "ac8f6618e7a191b549aef1af476fac598b26e5e8",
+      "source_git_blob": "329bf9bb2271a95309089309caf0cf1f489838b2",
+      "source_sha256": "0e41f9d7f9a39f5510e21605493917ef6060dd91acd3ac9b700cd934b71e4c18",
+      "integrated_git_blob": "329bf9bb2271a95309089309caf0cf1f489838b2",
+      "integrated_sha256": "0e41f9d7f9a39f5510e21605493917ef6060dd91acd3ac9b700cd934b71e4c18",
+      "strategy": "selective, byte-identical",
+      "justification": "Conteudo da origem aprovado preservado sem adaptacao."
+    },
+    {
+      "path": "core/plugins.py",
+      "classification": "core/bootstrap/tooling",
+      "source_commit": "ac8f6618e7a191b549aef1af476fac598b26e5e8",
+      "source_git_blob": "775d2e6c69082e34c4b8ee26c21ea9abc31fb489",
+      "source_sha256": "3bfd4ac362718b4d5573e796a5cd2fb90b2d4b462361f0f266d5831f3708c108",
+      "integrated_git_blob": "775d2e6c69082e34c4b8ee26c21ea9abc31fb489",
+      "integrated_sha256": "3bfd4ac362718b4d5573e796a5cd2fb90b2d4b462361f0f266d5831f3708c108",
+      "strategy": "selective, byte-identical",
+      "justification": "Conteudo da origem aprovado preservado sem adaptacao."
+    },
+    {
+      "path": "dev/run_local.py",
+      "classification": "core/bootstrap/tooling",
+      "source_commit": "ac8f6618e7a191b549aef1af476fac598b26e5e8",
+      "source_git_blob": "984a19e6d476859f898cc19ecfd26b25a8b843f8",
+      "source_sha256": "167c1087364bb3e6bae2ec384236a3afb3d5f276ddc83077224dfc8113852f21",
+      "integrated_git_blob": "984a19e6d476859f898cc19ecfd26b25a8b843f8",
+      "integrated_sha256": "167c1087364bb3e6bae2ec384236a3afb3d5f276ddc83077224dfc8113852f21",
+      "strategy": "selective, byte-identical",
+      "justification": "Conteudo da origem aprovado preservado sem adaptacao."
+    },
+    {
+      "path": "docs/core/DEPENDENCY_MAP.md",
+      "classification": "documentation",
+      "source_commit": "ac8f6618e7a191b549aef1af476fac598b26e5e8",
+      "source_git_blob": "a7db12d99bc569b01be32495c15b779d4d86ee1f",
+      "source_sha256": "640cc03114b23bdda560d0f61a2dae999b9f1b337860261c4492bb7985774c2f",
+      "integrated_git_blob": "2841dbe42660ba7be28f9ea8ab94320f57b291dc",
+      "integrated_sha256": "814e37215e249bc5221bf6f40084007cb7953f1b2c07eb1262787b3790af5c05",
+      "strategy": "adapted after review",
+      "justification": "Documenta conclusoes e acoplamentos residuais da revisao."
+    },
+    {
+      "path": "docs/core/G38-I-REPORT.md",
+      "classification": "documentation",
+      "source_commit": "ac8f6618e7a191b549aef1af476fac598b26e5e8",
+      "source_git_blob": "3785b4a7bce5252cfaa4cd78de94406d3413e469",
+      "source_sha256": "77bd39e78319677684d1885f264f310379f54bed8926f8eb51b11be173589578",
+      "integrated_git_blob": "40af2c31f93dffc4ee3176b1b78c7bed148dcdc9",
+      "integrated_sha256": "5a3a61f9d81b4cd144851516b6293cfa3587d01a7cf9fb5d2de7165c3939ec4e",
+      "strategy": "adapted after review",
+      "justification": "Remove linha vazia final sinalizada pelo diff-check."
+    },
+    {
+      "path": "legacy_dashboard_composition.py",
+      "classification": "application code",
+      "source_commit": "ac8f6618e7a191b549aef1af476fac598b26e5e8",
+      "source_git_blob": "98720fe7aa1eb9ce5a901123d9a0d19a165f47f8",
+      "source_sha256": "924453c493048d60a5dbbaf9a01994f6b53b09d5c62b579898f37b083fd72d4a",
+      "integrated_git_blob": "d8442a3cddc568c9398612fa3284d581505af8a8",
+      "integrated_sha256": "e1d6d1e8fdcd82ac3401764b21728af3bfd06b1098cad47dc05a9fb0d7a72562",
+      "strategy": "adapted after review",
+      "justification": "Corrige policy client_backups para hosting:view e ordena backfills depois dos schemas requeridos."
+    },
+    {
+      "path": "tests/test_client_permissions.py",
+      "classification": "test",
+      "source_commit": "ac8f6618e7a191b549aef1af476fac598b26e5e8",
+      "source_git_blob": "fcca8e4efb6fdcc3cb9396a396ab0115c1c67a43",
+      "source_sha256": "272783793d2c72fc1df0da75a6f2c1305679343c27d89c9467ec0b670dcf161b",
+      "integrated_git_blob": "9514c57a4e0b3b702ccc6818cd8f8dec1883ab82",
+      "integrated_sha256": "ef57327d69ea89d279cea955d799a869151016bc4ff0e6e7449f0436f0453c9d",
+      "strategy": "adapted after review",
+      "justification": "Acrescenta regressao para hosting:view sem servers:view."
+    },
+    {
+      "path": "tests/test_core_identity_oauth.py",
+      "classification": "test",
+      "source_commit": "ac8f6618e7a191b549aef1af476fac598b26e5e8",
+      "source_git_blob": "f2763023931b33dd1b998e14fc27cc5153a3f552",
+      "source_sha256": "8e27e424310ae838921a8361d094d33b144bddd875f436667283780e900ab77f",
+      "integrated_git_blob": "f2763023931b33dd1b998e14fc27cc5153a3f552",
+      "integrated_sha256": "8e27e424310ae838921a8361d094d33b144bddd875f436667283780e900ab77f",
+      "strategy": "selective, byte-identical",
+      "justification": "Conteudo da origem aprovado preservado sem adaptacao."
+    },
+    {
+      "path": "tests/test_dashboard_pins.py",
+      "classification": "test",
+      "source_commit": "ac8f6618e7a191b549aef1af476fac598b26e5e8",
+      "source_git_blob": "2096755d8cef70fa2a12a19105a107f1af738c51",
+      "source_sha256": "65453bbf0374a0e677264a1acb72ddbd198ed1e77a03be9a217c8420f5f14190",
+      "integrated_git_blob": "2096755d8cef70fa2a12a19105a107f1af738c51",
+      "integrated_sha256": "65453bbf0374a0e677264a1acb72ddbd198ed1e77a03be9a217c8420f5f14190",
+      "strategy": "selective, byte-identical",
+      "justification": "Conteudo da origem aprovado preservado sem adaptacao."
+    },
+    {
+      "path": "tests/test_modular_dashboard_lab.py",
+      "classification": "test",
+      "source_commit": "ac8f6618e7a191b549aef1af476fac598b26e5e8",
+      "source_git_blob": "1fc344c6aa6343fbfa3af025620b4c2209003ae4",
+      "source_sha256": "79fe99699233ed09e86cf46e5b2b09a5af64d7c250cec3376d3ddc2af8e75c75",
+      "integrated_git_blob": "1f15c921c65ed1d06df8084af98700d59937770d",
+      "integrated_sha256": "d2ebe03684d70ef97a0765a1fad99125926fb31ac0493ffeab32f90fa87d5f88",
+      "strategy": "adapted after review",
+      "justification": "Testa ordenacao de backfills em laboratorio e modo fechado."
+    },
+    {
+      "path": "tests/test_tickets.py",
+      "classification": "test",
+      "source_commit": "ac8f6618e7a191b549aef1af476fac598b26e5e8",
+      "source_git_blob": "67f9a5a4ad7a95357a937b34b262c35ca523771f",
+      "source_sha256": "7bd37e2fb7cb13d3e2629b0bc00f5f3c217d01ad7dba82565e6dafe58a67db54",
+      "integrated_git_blob": "67f9a5a4ad7a95357a937b34b262c35ca523771f",
+      "integrated_sha256": "7bd37e2fb7cb13d3e2629b0bc00f5f3c217d01ad7dba82565e6dafe58a67db54",
+      "strategy": "selective, byte-identical",
+      "justification": "Conteudo da origem aprovado preservado sem adaptacao."
+    },
+    {
+      "path": "docs/core/G38-integration-manifest.json",
+      "classification": "documentation",
+      "source_commit": "ac8f6618e7a191b549aef1af476fac598b26e5e8",
+      "source_git_blob": "1b3545ab540f9dae0e8d815c873f135e856ff01d",
+      "source_sha256": "d478b6ad281d0e992e6bea4d95bd690c3ed71f735968440867002afcdfd46e88",
+      "integrated_git_blob": "1b3545ab540f9dae0e8d815c873f135e856ff01d",
+      "integrated_sha256": "d478b6ad281d0e992e6bea4d95bd690c3ed71f735968440867002afcdfd46e88",
+      "strategy": "selective, byte-identical",
+      "justification": "Conteudo da origem aprovado preservado sem adaptacao."
+    },
+    {
+      "path": "docs/core/G38-CENTRAL-REVIEW.md",
+      "classification": "integration review documentation",
+      "source_commit": null,
+      "source_git_blob": null,
+      "source_sha256": null,
+      "integrated_git_blob": "a6bcf70048701f0efadfca901e0218ea0fb66fec",
+      "integrated_sha256": "6d9da66310a857aad9fb336848809f1838a56cbd74c1d4fe04e3ffc7e0c51cf2",
+      "strategy": "new central review",
+      "justification": "Regista revisao, adaptacoes, resultados e limites."
+    }
+  ],
+  "manifest_self_hash": "Excluido: validar o blob do manifesto no commit Git final.",
+  "validation": {
+    "python": "3.12.14",
+    "install": "Wheels offline G9.3 em .venv independente",
+    "pip_check": "passou",
+    "full_suite_command": "dev/test.ps1",
+    "tests_counted": 588,
+    "passed": 571,
+    "skipped": 17,
+    "failed": 0,
+    "errors": 0,
+    "expected_failures": 0,
+    "skipped_note": "10 testes Linux Filer e 7 testes Email legados; ignorados nao contam como aprovados.",
+    "diff_check": "passou",
+    "external_services": "nao utilizados",
+    "real_data": "nao utilizados"
+  },
+  "source_validation": {
+    "source_manifest_entries_verified": 17,
+    "sha256_and_git_blob_mismatches": 0,
+    "source_worktree_clean": true
+  },
+  "review_adaptations": [
+    "auth.py",
+    "docs/core/DEPENDENCY_MAP.md",
+    "docs/core/G38-I-REPORT.md",
+    "legacy_dashboard_composition.py",
+    "tests/test_client_permissions.py",
+    "tests/test_modular_dashboard_lab.py"
+  ],
+  "operational_limits": [
+    "Sem push, publicacao, CT ou servicos reais.",
+    "Sem alegacao de independencia completa ou paridade operacional.",
+    "Dashboard legado ativa conjunto fixo; auth.py conserva responsabilidades OAuth e composition.",
+    "Backfills apenas em modo sintetico explicito; adocao operacional requer plano de migracao aprovado."
+  ]
+}

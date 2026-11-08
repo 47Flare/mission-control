@@ -73,7 +73,11 @@ class VerifiedOAuthIdentity:
 
 
 class SessionOAuthStateStore:
-    """Single-use state/nonce storage in the host's signed Flask session."""
+    """Legacy session store; sequential replay only, not concurrent consumption safe.
+
+    Keep this adapter for compatibility tests only. Operational callback flows
+    must inject a server-side store whose consume operation is atomic.
+    """
 
     KEY = "_core_oauth_pending"
 
@@ -92,6 +96,17 @@ class SessionOAuthStateStore:
             "nonce": nonce,
             "issued_at": self._clock(),
         }
+
+    def discard(self, state):
+        record = session.get(self.KEY)
+        if not isinstance(record, dict) or not isinstance(state, str):
+            return False
+        expected = record.get("state_hash")
+        supplied = sha256(state.encode("utf-8")).hexdigest()
+        if isinstance(expected, str) and compare_digest(expected, supplied):
+            session.pop(self.KEY, None)
+            return True
+        return False
 
     def consume(self, state):
         record = session.pop(self.KEY, None)
@@ -142,11 +157,11 @@ class CoreOAuthFlow:
             if parsed is None or parsed.scheme != "https" or not parsed.netloc:
                 raise OAuthFlowError("invalid_authorization_url")
         except OAuthFlowError as exc:
-            session.pop(self.state_store.KEY, None)
+            self._discard_state(state)
             self._audit("auth.oauth_failed", {"stage": "start", "reason": exc.code})
             raise
         except Exception as exc:
-            session.pop(self.state_store.KEY, None)
+            self._discard_state(state)
             self._audit("auth.oauth_failed", {
                 "stage": "start", "reason": "provider_error",
                 "error_type": type(exc).__name__,
@@ -154,6 +169,18 @@ class CoreOAuthFlow:
             raise OAuthFlowError("provider_error") from None
         self._audit("auth.oauth_started", {"result": "pending"})
         return url
+
+    def _discard_state(self, state):
+        discard = getattr(self.state_store, "discard", None)
+        if callable(discard):
+            try:
+                discard(state)
+            except Exception:
+                pass
+            return
+        key = getattr(self.state_store, "KEY", None)
+        if isinstance(key, str):
+            session.pop(key, None)
 
     def callback(self, *, state, code):
         nonce = self.state_store.consume(state)

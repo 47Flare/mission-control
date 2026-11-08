@@ -181,6 +181,10 @@ class PluginManager:
         if request.endpoint not in self._plugin_endpoints:
             return None
         permission = self._route_policies.get((request.endpoint, request.method))
+        if permission is None and request.method == "HEAD":
+            # Flask dispatches HEAD through GET handlers by default. Keep the
+            # route's GET authorization policy for that safe HTTP method.
+            permission = self._route_policies.get((request.endpoint, "GET"))
         if permission is None:
             abort(403)
         requires_csrf = request.method in MUTATING_METHODS or request.method not in SAFE_METHODS

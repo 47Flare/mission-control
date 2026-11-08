@@ -3,9 +3,12 @@ import os
 from pathlib import Path
 import runpy
 import socket
+import sqlite3
 import subprocess
 import sys
+import tempfile
 import unittest
+from contextlib import closing
 from unittest.mock import patch
 
 
@@ -48,11 +51,50 @@ class ModularDashboardLabTests(unittest.TestCase):
         self.assertEqual(sum("GET" in r.methods for r in matching), 1)
         self.assertEqual(sum("POST" in r.methods for r in matching), 1)
 
-    def test_legacy_bootstrap_delegates_support_registration_to_core(self):
+    def test_modular_lab_accepts_durable_synthetic_audit_sink(self):
+        from core.audit_sqlite_lab import SQLiteLabAuditSink
+        from core.dashboard_lab import create_modular_dashboard_lab_app
+
+        with tempfile.TemporaryDirectory(prefix="modular-audit-lab-") as root:
+            sink = SQLiteLabAuditSink("audit.sqlite", lab_root=root)
+            app = create_modular_dashboard_lab_app(
+                secret_key="synthetic-modular-dashboard-key-32-bytes",
+                clients_db=self.database,
+                template_folder=str((Path(self.legacy_app.root_path) /
+                                     self.legacy_app.template_folder).resolve()),
+                enabled_plugins={"legacy-support"}, audit_sink=sink,
+            )
+            self.assertIs(app.extensions["47flare.audit"], sink)
+            self.assertIs(app.extensions["47flare.plugin_manager"].services.audit, sink)
+            sink.emit("auth.synthetic_test", {"result": "ok", "account": "synthetic"})
+            reopened = SQLiteLabAuditSink("audit.sqlite", lab_root=root)
+            with closing(sqlite3.connect(reopened.path)) as db:
+                event, fields = db.execute(
+                    "SELECT event,fields_json FROM core_lab_audit"
+                ).fetchone()
+            self.assertEqual(event, "auth.synthetic_test")
+            self.assertIn('"account":"synthetic"', fields)
+
+    def test_legacy_bootstrap_delegates_blueprint_registration_to_core(self):
         root = Path(__file__).resolve().parents[1]
         source = (root / "auth.py").read_text(encoding="utf-8")
+        self.assertNotIn("Flask(", source)
+        self.assertIn("create_core_host_app(", source)
         self.assertNotIn("app.register_blueprint(support.bp)", source)
-        self.assertIn("mount_legacy_support(app)", source)
+        for direct in (
+                "app.register_blueprint(clients.bp)",
+                "app.register_blueprint(hosting.bp)",
+                "app.register_blueprint(activity.bp)",
+                "app.register_blueprint(databases.bp)",
+                "app.register_blueprint(email_manager.bp)",
+                "app.register_blueprint(settings.bp)",
+                "app.register_blueprint(servers.bp)",
+                "app.register_blueprint(php_manager.bp)",
+                "app.register_blueprint(resources.bp)",
+                "app.register_blueprint(domain_manager.bp)",
+                "app.register_blueprint(file_manager.bp)"):
+            self.assertNotIn(direct, source)
+        self.assertIn("mount_legacy_dashboard(app)", source)
 
     def test_legacy_support_mount_uses_shared_manager_on_host_app(self):
         from flask import Flask
@@ -68,6 +110,54 @@ class ModularDashboardLabTests(unittest.TestCase):
             for rule in app.url_map.iter_rules()), 1)
         with self.assertRaisesRegex(ValueError, "already mounted"):
             mount_legacy_support(app)
+
+    def test_legacy_bootstrap_uses_shared_manager_and_session_lifecycle(self):
+        import test_panel as fixture
+        manager = fixture.app.extensions["47flare.plugin_manager"]
+        expected = {
+            "legacy-clients", "legacy-activity", "legacy-hosting", "legacy-servers",
+            "legacy-databases", "legacy-email", "legacy-settings", "legacy-php",
+            "legacy-resources", "legacy-domains", "legacy-files", "legacy-support",
+            "legacy-dashboard-state", "legacy-account-backfills",
+        }
+        self.assertEqual(set(manager.states), expected)
+        self.assertTrue(all(state == "enabled" for state in manager.states.values()))
+        self.assertIs(manager.services.sessions,
+                      fixture.app.extensions["47flare.core.sessions"])
+        self.assertEqual(sum(
+            rule.rule == "/dashboard/tickets" and "GET" in rule.methods
+            for rule in fixture.app.url_map.iter_rules()), 1)
+
+    def test_legacy_backfills_run_after_schemas_only_in_synthetic_mode(self):
+        from flask import Flask
+        from legacy_dashboard_composition import mount_legacy_dashboard
+
+        with tempfile.TemporaryDirectory(prefix="legacy-backfills-lab-") as root:
+            app = Flask("synthetic-legacy-backfills")
+            app.secret_key = "synthetic-legacy-host-key-long-enough"
+            app.config.update(CLIENTS_DB=str(Path(root) / "clients.sqlite"),
+                              FLAREBO_LAB="1")
+            manager = mount_legacy_dashboard(app)
+            self.assertEqual(manager.states["legacy-account-backfills"], "enabled")
+            with app.app_context(), self.clients.connect() as db:
+                self.assertTrue(db.execute(
+                    "SELECT 1 FROM client_permission_migrations "
+                    "WHERE version='individual-client-permissions-v1'").fetchone())
+                self.assertTrue(db.execute(
+                    "SELECT 1 FROM user_access_migrations "
+                    "WHERE version='multiuser-identities-v1'").fetchone())
+
+        with tempfile.TemporaryDirectory(prefix="legacy-backfills-closed-") as root:
+            app = Flask("synthetic-legacy-backfills-closed")
+            app.secret_key = "synthetic-legacy-host-key-long-enough"
+            app.config["CLIENTS_DB"] = str(Path(root) / "clients.sqlite")
+            manager = mount_legacy_dashboard(app)
+            self.assertEqual(manager.states["legacy-account-backfills"], "enabled")
+            with app.app_context(), self.clients.connect() as db:
+                self.assertEqual(db.execute(
+                    "SELECT COUNT(*) FROM client_permission_migrations").fetchone()[0], 0)
+                self.assertEqual(db.execute(
+                    "SELECT COUNT(*) FROM user_access_migrations").fetchone()[0], 0)
 
     def test_modular_factory_does_not_import_auth_bootstrap(self):
         from core.dashboard_lab import create_modular_dashboard_lab_app
@@ -96,6 +186,9 @@ class ModularDashboardLabTests(unittest.TestCase):
         response = client.get("/dashboard/tickets")
         self.assertEqual(response.status_code, 200)
         self.assertIn("Tickets", response.get_data(as_text=True))
+        head = client.head("/dashboard/tickets")
+        self.assertEqual(head.status_code, 200)
+        self.assertEqual(head.data, b"")
 
     def test_core_csrf_guard_blocks_mutation_before_legacy_handler(self):
         client = self.app.test_client()

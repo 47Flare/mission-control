@@ -441,6 +441,8 @@ def current_client():
 def set_user_context(user_id, context_client_id, access_client_id):
     if session.get('user_id') != user_id:
         abort(403)
+    previous_context = (session.get('context_client_id') or session.get('client_id'),
+                        session.get('access_client_id') or session.get('client_id'))
     match=next((item for item in user_contexts(user_id)
                 if item['context_client_id']==context_client_id and item['access_client_id']==access_client_id),None)
     if not match:
@@ -452,6 +454,11 @@ def set_user_context(user_id, context_client_id, access_client_id):
     session['access_client_id']=access_client_id
     session['client_id']=context_client_id
     session['client_version']=owner['session_version']
+    if previous_context != (context_client_id, access_client_id):
+        lifecycle = current_app.extensions.get('47flare.core.sessions')
+        rotate = getattr(lifecycle, 'rotate_csrf', None)
+        if callable(rotate):
+            rotate()
     return match
 
 def bind_google(user):

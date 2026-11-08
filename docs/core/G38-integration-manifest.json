@@ -1,0 +1,116 @@
+{
+  "mission": "G38-I",
+  "base_commit": "186a786372e60c86565b07c59eb1184eb14a43fe",
+  "implementation_commit": "be29e7047b40bae03d1cfabe48f56d6f0b50e70d",
+  "branch": "agent/seth-g38-modular-dashboard",
+  "scope": "Move retained legacy Dashboard blueprint registration and initialization behind the shared Core Plugin Manager; session lifecycle bridge and lab-only OAuth/audit test improvements. No merge, push, deployment or operational service use.",
+  "validation": {
+    "command": "dev/test.ps1",
+    "result": "passed",
+    "tests": 586,
+    "passed": 569,
+    "failed_or_errors": 0,
+    "skipped": 17,
+    "expected_failures": 0,
+    "skip_note": "17 runner skips (10 Linux Filer and 7 legacy Email) are not considered passed.",
+    "compileall": "passed",
+    "git_diff_check": "passed",
+    "credential_pattern_scan": "0 high-confidence matches in changed files"
+  },
+  "operational_boundary": {
+    "legacy_bootstrap_remains_default": true,
+    "google_oauth_migrated": false,
+    "real_oauth_state_store_added": false,
+    "legacy_modules_individually_optional_in_dashboard": false,
+    "external_services_used": false,
+    "real_data_used": false,
+    "deployment_or_publication": false
+  },
+  "files": [
+    {
+      "path": "auth.py",
+      "sha256": "2f14858a627aa21c36a3f1ffdee5bd067f865c0a0430c5cf157983c2ba6ee508",
+      "git_blob": "1a9b9227a9ede0b1e4769c395a934e8e52b019ba"
+    },
+    {
+      "path": "clients.py",
+      "sha256": "66b72c469df6f3fdc84be1883089db9714a8e9401f008f33e406144e16adf077",
+      "git_blob": "6acbcce066e5ce2908861edf411b0777cf9c803d"
+    },
+    {
+      "path": "core/app.py",
+      "sha256": "abb91395b9a0a6fb39509ac7940614eb99892d9626ee560d2acf1224a6791d4e",
+      "git_blob": "17ba25efb07ab670798ca302944586b5943a8c60"
+    },
+    {
+      "path": "core/dashboard_lab.py",
+      "sha256": "e76d57e2555c571071aea9207e1e7fe690f4a3171fea4dd287e6db733891560f",
+      "git_blob": "32ab372b61fe8e04061ec7b9d7c0f87f931c6d92"
+    },
+    {
+      "path": "core/legacy_adapters.py",
+      "sha256": "103ebc88dbe461336a605a5cea0d5e347c6d429a1547e2f694db6fa26eb7e5cd",
+      "git_blob": "efda6fea214d76196c89afd91f05d40f650f396d"
+    },
+    {
+      "path": "core/oauth.py",
+      "sha256": "aaa24da7cc9ff2e26da3e7b53d3e7c272d1ff06f362f82edd2f5b7b25bae14b2",
+      "git_blob": "0b99e3d8c269e6441051671d86a0696eb9d9e1c1"
+    },
+    {
+      "path": "core/oauth_lab.py",
+      "sha256": "0e41f9d7f9a39f5510e21605493917ef6060dd91acd3ac9b700cd934b71e4c18",
+      "git_blob": "329bf9bb2271a95309089309caf0cf1f489838b2"
+    },
+    {
+      "path": "core/plugins.py",
+      "sha256": "3bfd4ac362718b4d5573e796a5cd2fb90b2d4b462361f0f266d5831f3708c108",
+      "git_blob": "775d2e6c69082e34c4b8ee26c21ea9abc31fb489"
+    },
+    {
+      "path": "dev/run_local.py",
+      "sha256": "167c1087364bb3e6bae2ec384236a3afb3d5f276ddc83077224dfc8113852f21",
+      "git_blob": "984a19e6d476859f898cc19ecfd26b25a8b843f8"
+    },
+    {
+      "path": "docs/core/DEPENDENCY_MAP.md",
+      "sha256": "640cc03114b23bdda560d0f61a2dae999b9f1b337860261c4492bb7985774c2f",
+      "git_blob": "a7db12d99bc569b01be32495c15b779d4d86ee1f"
+    },
+    {
+      "path": "docs/core/G38-I-REPORT.md",
+      "sha256": "77bd39e78319677684d1885f264f310379f54bed8926f8eb51b11be173589578",
+      "git_blob": "3785b4a7bce5252cfaa4cd78de94406d3413e469"
+    },
+    {
+      "path": "legacy_dashboard_composition.py",
+      "sha256": "924453c493048d60a5dbbaf9a01994f6b53b09d5c62b579898f37b083fd72d4a",
+      "git_blob": "98720fe7aa1eb9ce5a901123d9a0d19a165f47f8"
+    },
+    {
+      "path": "tests/test_client_permissions.py",
+      "sha256": "272783793d2c72fc1df0da75a6f2c1305679343c27d89c9467ec0b670dcf161b",
+      "git_blob": "fcca8e4efb6fdcc3cb9396a396ab0115c1c67a43"
+    },
+    {
+      "path": "tests/test_core_identity_oauth.py",
+      "sha256": "8e27e424310ae838921a8361d094d33b144bddd875f436667283780e900ab77f",
+      "git_blob": "f2763023931b33dd1b998e14fc27cc5153a3f552"
+    },
+    {
+      "path": "tests/test_dashboard_pins.py",
+      "sha256": "65453bbf0374a0e677264a1acb72ddbd198ed1e77a03be9a217c8420f5f14190",
+      "git_blob": "2096755d8cef70fa2a12a19105a107f1af738c51"
+    },
+    {
+      "path": "tests/test_modular_dashboard_lab.py",
+      "sha256": "79fe99699233ed09e86cf46e5b2b09a5af64d7c250cec3376d3ddc2af8e75c75",
+      "git_blob": "1fc344c6aa6343fbfa3af025620b4c2209003ae4"
+    },
+    {
+      "path": "tests/test_tickets.py",
+      "sha256": "7bd37e2fb7cb13d3e2629b0bc00f5f3c217d01ad7dba82565e6dafe58a67db54",
+      "git_blob": "67f9a5a4ad7a95357a937b34b262c35ca523771f"
+    }
+  ]
+}

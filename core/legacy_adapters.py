@@ -116,6 +116,15 @@ class LegacyAuthorization:
             return AuthorizationDecision(True)
         try:
             module, operation = request.permission.split(":", 1)
+            if module == "admin":
+                return AuthorizationDecision(False, "superadmin_required")
+            if module == "account":
+                import clients
+                clients.current_user()
+                # The destination is still resolved and membership-checked by
+                # the existing select-account handler. Core only gates the
+                # authenticated actor, never trusts a submitted account ID.
+                return AuthorizationDecision(True)
             if module == "support":
                 import clients
                 import support

@@ -22,7 +22,7 @@ from .legacy_adapters import (LegacyAudit, LegacyAuthorization, LegacySessionIde
 
 def create_modular_dashboard_lab_app(*, secret_key, clients_db, template_folder,
                                      plugin_ports=None, enabled_plugins=None,
-                                     config=None):
+                                     config=None, audit_sink=None):
     """Build a lab-only Core app while reusing the Dashboard's signed sessions.
 
     The caller must prepare ``clients_db`` explicitly with synthetic data and
@@ -35,10 +35,13 @@ def create_modular_dashboard_lab_app(*, secret_key, clients_db, template_folder,
     ports = dict(plugin_ports or {})
     if "maily" in enabled and "maily" not in ports:
         raise ValueError("modular Dashboard lab requires explicit synthetic Maily ports")
+    audit = audit_sink or LegacyAudit()
+    if not callable(getattr(audit, "emit", None)):
+        raise ValueError("modular Dashboard lab requires an AuditSink")
     services = CoreServices(
         identity=LegacySessionIdentity(),
         authorization=LegacyAuthorization(),
-        audit=LegacyAudit(),
+        audit=audit,
         sessions=LegacySessionLifecycle(),
         client_context=legacy_client_context,
         hosting_context=legacy_hosting_context,
@@ -63,6 +66,7 @@ def create_modular_dashboard_lab_app(*, secret_key, clients_db, template_folder,
         SESSION_COOKIE_SAMESITE="Lax",
     )
     app.extensions["47flare.dashboard.bootstrap"] = "modular-lab"
+    app.extensions["47flare.audit"] = audit
 
     def local_time(value):
         if not value:

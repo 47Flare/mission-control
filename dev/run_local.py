@@ -119,11 +119,13 @@ def _modular_app():
     from flask import Flask, Response, redirect, send_from_directory, session
     import clients
     import support
+    from core.audit_sqlite_lab import SQLiteLabAuditSink
     from core.dashboard_lab import create_modular_dashboard_lab_app
 
     temp = tempfile.TemporaryDirectory(prefix="47flare-modular-lab-")
     atexit.register(temp.cleanup)
     database = str(Path(temp.name) / "clients.sqlite")
+    audit_sink = SQLiteLabAuditSink("core-audit.sqlite", lab_root=temp.name)
     setup = Flask("47flare_modular_lab_setup")
     setup.config.update(CLIENTS_DB=database, FLAREBO_LAB="1")
     now = datetime.now(timezone.utc).isoformat()
@@ -157,6 +159,7 @@ def _modular_app():
         clients_db=database,
         template_folder=str((root / "templates").resolve()),
         enabled_plugins={"legacy-support"},
+        audit_sink=audit_sink,
     )
     app.config["TESTING"] = True
     app.add_url_rule(

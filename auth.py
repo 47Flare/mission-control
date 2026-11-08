@@ -1,18 +1,6 @@
 import json
 import os
 import clients
-import hosting
-import activity
-import databases
-import email_manager
-import settings
-import servers
-import php_manager
-import resources
-import domain_manager
-import file_manager
-import support
-from maily.legacy_host import create_legacy_maily_services
 import re
 import secrets
 import socket
@@ -21,52 +9,25 @@ from datetime import datetime, timezone
 from datetime import timedelta
 from zoneinfo import ZoneInfo
 from pathlib import Path
-from flask import Flask, abort, redirect, request, session, render_template, send_from_directory
+from flask import abort, redirect, request, session, render_template, send_from_directory
 from werkzeug.exceptions import HTTPException
 from authlib.integrations.flask_client import OAuth
-from core.dashboard import mount_legacy_support
+from core.contracts import Identity
+from core.app import create_core_host_app
+from legacy_dashboard_composition import (
+    legacy_support_context_permission,
+    legacy_support_event_label,
+    legacy_support_unread_count,
+    mount_legacy_dashboard,
+)
 
 ROOT = Path('/var/lib/47flare-bo')
 config = json.loads((ROOT / 'google-oauth.json').read_text())['web']
-app = Flask(__name__)
-app.secret_key = (ROOT / 'session.key').read_bytes()
+app = create_core_host_app(secret_key=(ROOT / 'session.key').read_bytes(),
+                           import_name=__name__)
 app.config['CLIENTS_DB'] = os.environ.get('FLAREBO_CLIENTS_DB', str(ROOT / 'clients.sqlite3'))
-app.register_blueprint(clients.bp)
-app.register_blueprint(hosting.bp)
-app.register_blueprint(activity.bp)
-app.register_blueprint(databases.bp)
-app.register_blueprint(email_manager.bp)
-app.register_blueprint(settings.bp)
-app.register_blueprint(servers.bp)
-app.register_blueprint(php_manager.bp)
-app.register_blueprint(resources.bp)
-app.register_blueprint(domain_manager.bp)
-app.register_blueprint(file_manager.bp)
-app.config['HOSTING_INVENTORY'] = hosting.inventory
-# Explicitly inject Maily's host ports for the legacy bootstrap while the
-# Dashboard migration is staged. This does not register or enable a plugin.
-app.extensions['maily.core'] = create_legacy_maily_services()
-with app.app_context():
-    clients.initialise()
-    hosting.initialise()
-    servers.initialise()
-    databases.initialise()
-    php_manager.initialise()
-    resources.initialise()
-    domain_manager.initialise()
-    email_manager.initialise()
-    settings.initialise()
-    support.initialise()
-    clients.migrate_client_permissions()
-    clients.migrate_user_accounts()
-    with clients.connect() as db:
-        db.execute("""CREATE TABLE IF NOT EXISTS dashboard_pins (
-            principal TEXT NOT NULL, context_id TEXT NOT NULL, access_id TEXT NOT NULL,
-            tool_path TEXT NOT NULL, position INTEGER NOT NULL,
-            PRIMARY KEY(principal,context_id,access_id,tool_path))""")
-        db.execute("""CREATE TABLE IF NOT EXISTS dashboard_pin_preferences (
-            principal TEXT NOT NULL, context_id TEXT NOT NULL, access_id TEXT NOT NULL,
-            PRIMARY KEY(principal,context_id,access_id))""")
+if os.environ.get('FLAREBO_LAB') == '1':
+    app.config['FLAREBO_LAB'] = '1'
 app.config.update(
     SESSION_COOKIE_NAME='__Host-flarebo',
     SESSION_COOKIE_SECURE=True,
@@ -97,17 +58,18 @@ def local_time(value):
     except (ValueError, AttributeError):
         return value
 
-app.add_template_filter(support.event_label, 'event_label')
+app.add_template_filter(legacy_support_event_label, 'event_label')
 
 @app.context_processor
 def navigation_context():
     if session.get('admin_sub'):
         return {'client_module_links': [], 'client_module_paths': set(),
-                'ticket_module_access': True, 'ticket_unread_count': support.unread_count(admin=True)}
+                'ticket_module_access': True,
+                'ticket_unread_count': legacy_support_unread_count(admin=True)}
     if session.get('user_id') or session.get('client_id'):
         context=clients.current_account_context(required=False)
         links = clients.client_module_links(context['client']['id']) if context else []
-        ticket_access = support.context_permission(context, 'view')
+        ticket_access = legacy_support_context_permission(context, 'view')
         if ticket_access:
             links = links + [('Tickets', '/dashboard/tickets')]
         return {'client_module_links': links,
@@ -115,7 +77,7 @@ def navigation_context():
                 'client_context': context,
                 'client_context_count': len(clients.user_contexts(session['user_id'])) if session.get('user_id') else 1,
                 'ticket_module_access': ticket_access,
-                'ticket_unread_count': support.unread_count(context=context) if ticket_access else 0}
+                'ticket_unread_count': legacy_support_unread_count(context=context) if ticket_access else 0}
     return {'client_module_links': [], 'client_module_paths': set(),
             'ticket_module_access': False, 'ticket_unread_count': 0}
 
@@ -127,10 +89,10 @@ def dashboard_catalog_context():
     if session.get('user_id') or session.get('client_id'):
         context = clients.current_account_context(required=False)
         links = clients.client_module_links(context['client']['id']) if context else []
-        if support.context_permission(context, 'view'):
+        if legacy_support_context_permission(context, 'view'):
             links.append(('Tickets', '/dashboard/tickets'))
         return {'dashboard_tools': visible_tools(False, {path for _, path in links}),
-                'dashboard_can_create_ticket': support.context_permission(context, 'manage')}
+                'dashboard_can_create_ticket': legacy_support_context_permission(context, 'manage')}
     return {'dashboard_tools': [], 'dashboard_can_create_ticket': False}
 
 def dashboard_pin_identity():
@@ -383,14 +345,11 @@ def callback():
             target = session.get('client_target','/dashboard/client/')
             if not re.fullmatch(r'/dashboard/client/incidents/[0-9a-f]{32}', target):
                 target = '/dashboard/client/'
-            session.clear()
-            session.permanent = True
-            session['user_id'] = identity['user_id']
-            session['identity_id'] = identity['identity_id']
-            session['csrf'] = secrets.token_urlsafe(32)
+            lifecycle = app.extensions['47flare.core.sessions']
+            lifecycle.establish(Identity(str(user['sub']), None, 'client'))
             contexts=clients.user_contexts(identity['user_id'])
             if not contexts:
-                session.clear()
+                lifecycle.invalidate()
                 return 'Conta não autorizada.',403
             if len(contexts)==1:
                 clients.set_user_context(identity['user_id'],contexts[0]['context_client_id'],contexts[0]['access_client_id'])
@@ -416,10 +375,8 @@ def callback():
         target=session.get('login_target','/dashboard/')
         if not re.fullmatch(r'/dashboard/incidents/[0-9a-f]{32}',target):
             target='/dashboard/'
-        session.clear()
-        session.permanent=True
-        session['admin_sub']=subject
-        session['csrf']=secrets.token_urlsafe(32)
+        app.extensions['47flare.core.sessions'].establish(
+            Identity(subject, None, 'superadmin'))
         return redirect(target,code=303)
     except Exception as exc:
         app.logger.warning('Authentication callback failed (%s)', type(exc).__name__)
@@ -430,9 +387,9 @@ def callback():
 def logout():
     if not (session.get('admin_sub') or session.get('user_id') or session.get('client_id')) or not session.get('csrf') or not secrets.compare_digest(session.get('csrf',''),request.form.get('csrf','')):
         abort(403)
-    session.clear()
+    app.extensions['47flare.core.sessions'].invalidate()
     return redirect('/',code=303)
 
-# Mount the unchanged Support blueprint through the shared Core Plugin Manager.
-# This runs during composition, before the WSGI application can serve requests.
-mount_legacy_support(app)
+# Mount retained legacy blueprints and their local initializers through the
+# shared Core Plugin Manager before the WSGI application can serve requests.
+mount_legacy_dashboard(app)

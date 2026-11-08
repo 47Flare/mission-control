@@ -174,6 +174,13 @@ class ClientPermissionTests(unittest.TestCase):
         self.assertEqual(self.b.post('/dashboard/client/php/' + f.ONE, headers=f.H,
                                      data={'csrf': 'client-csrf'}).status_code, 404)
 
+    def test_client_backups_use_hosting_permission_not_servers_permission(self):
+        f.set_client_permission(f.CA, 'hosting', can_view=True)
+        f.set_client_permission(f.CA, 'servers', can_view=False)
+        response = self.a.get('/dashboard/client/hosting/' + f.ONE + '/backups',
+                              headers=f.H)
+        self.assertEqual(response.status_code, 200, response.data[:300])
+
     def test_user_can_select_multiple_direct_accounts_and_each_grant_is_independent(self):
         user_id = f.user_for_client(f.CA)
         response = self.admin.post('/dashboard/clients/' + f.CB + '/memberships', headers=f.H,
@@ -190,11 +197,13 @@ class ClientPermissionTests(unittest.TestCase):
             self.assertTrue(f.clients.user_module_allowed(db,user_id,f.CB,f.CB,'php','manage'), 'CB grant missing')
         with self.a.session_transaction() as s:
             self.assertEqual((s.get('context_client_id'),s.get('access_client_id')),(f.CB,f.CB))
+            selected_csrf = s.get('csrf')
+        self.assertNotEqual(selected_csrf, 'client-csrf')
         saved=self.a.post('/dashboard/client/php/' + f.TWO, headers=f.H,
-            data={'csrf':'client-csrf','version':'8.3','memory_limit':'512','max_execution_time':'120','upload_max_filesize':'128','extensions':'curl'})
+            data={'csrf':selected_csrf,'version':'8.3','memory_limit':'512','max_execution_time':'120','upload_max_filesize':'128','extensions':'curl'})
         self.assertEqual(saved.status_code,303,saved.data[:300])
         self.assertEqual(self.a.post('/dashboard/client/php/' + f.ONE, headers=f.H,
-            data={'csrf':'client-csrf','version':'8.3','memory_limit':'512','max_execution_time':'120','upload_max_filesize':'128'}).status_code,404)
+            data={'csrf':selected_csrf,'version':'8.3','memory_limit':'512','max_execution_time':'120','upload_max_filesize':'128'}).status_code,404)
 
     def test_context_switch_requires_an_existing_membership(self):
         denied=self.a.post('/dashboard/select-account',headers=f.H,
