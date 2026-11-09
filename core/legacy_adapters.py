@@ -7,6 +7,7 @@ The audit sink in this module is explicitly laboratory-only.
 from __future__ import annotations
 
 import logging
+import re
 import secrets
 
 from flask import current_app, session
@@ -81,6 +82,13 @@ class LegacyAuthorization:
     def authorize(self, request: AuthorizationRequest) -> AuthorizationDecision:
         if not request.identity.authenticated:
             return AuthorizationDecision(False, "identity_not_authenticated")
+        # Core services are also callable outside PluginManager's registration
+        # guard (for example, by host composed menu/context code). Keep the
+        # canonical permission contract at this shared policy boundary.
+        if (not isinstance(request.permission, str)
+                or not re.fullmatch(
+                    r"[a-z][a-z0-9_-]*:[a-z][a-z0-9_-]*", request.permission)):
+            return AuthorizationDecision(False, "invalid_permission")
         if request.identity.role == "superadmin":
             return AuthorizationDecision(True)
         try:
