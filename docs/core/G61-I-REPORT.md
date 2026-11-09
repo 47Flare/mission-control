@@ -38,16 +38,17 @@ O harness executado foi `dev/g61_hosting_command_center_journey.py`; ficou fora 
 - As composições usam catálogo, loader verificado, identidade de versão e Plugin Manager já existentes.
 - Revisão Aegis read-only: findings de CAS obsoleto, defaults de dependências, estado aplicado e estados não terminais foram tratados nos commits Nexus/Forge e cobertos por testes de composição/estado.
 - Auditoria Seth read-only ao candidato congelado `672dbbc8f00a280cb44bf141940b6645336b8249`: **GO condicionado para laboratório; NO-GO operacional**. Não alterou a worktree. Identificou dois P2: a UI bloqueava desativação quando o plugin estava problemático, e o histórico filtrava plugin depois de um limite global de 500.
-- Ambos os P2 foram corrigidos em commit posterior ao SHA auditado: a UI agora deixa pedir desativação mesmo quando ativar seria inseguro; o store filtra por plugin antes do limite. Foram acrescentados testes de regressão. A revisão read-only de confirmação destas correções está pendente; o SHA auditado original permanece imutável.
+- Ambos os P2 foram corrigidos em commits posteriores ao SHA auditado: a UI permite pedir desativação mesmo com estado pendente/problemático, enquanto continua a bloquear ativação insegura; o filtro de histórico é aplicado por plugin antes do limite. O Seth confirmou read-only o follow-up no SHA `4da04dbf3b44bf8c3786e986745a6351337b89bb`: os dois fixes estão corretos e os 22 testes dirigidos passam. A regra da UI é coberta por asserção do código JavaScript, sem teste DOM do botão. O SHA `672dbbc8` auditado inicialmente permanece imutável.
 
 ## Testes
 
-- `dev/test.ps1` antes das correções do Seth: **932 executados; 915 aprovados; 0 falhas/erros; 17 ignorados**. Os 17 correspondem aos testes que exigem Linux Engine e continuam pendentes neste Windows.
-- Depois das correções: suite dirigida de estado, composição e HTTP: **22 passaram**. Repetição completa da suite após as correções pendente.
+- `dev/test.ps1` antes das correções do Seth: **932 executados; 915 aprovados; 0 falhas/erros; 17 ignorados**.
+- Suite dirigida de estado, composição e HTTP após correções: **22 passaram**.
+- Suite integral no HEAD `4da04db`: **935 executados; 918 aprovados; 0 falhas/erros; 17 ignorados**. Os 17 requerem Linux Engine e continuam pendentes neste Windows.
 - Harness da wheel Hosting: **1 jornada passou** numa venv separada com instalação offline; `pip check` sem dependências quebradas.
 - `git diff --check`, `py_compile` dos ficheiros Python alterados e `node --check static/admin_plugins.js`: validações finais registadas no manifesto.
 
-Uma execução inicial da suite teve quatro erros porque o fixture Prism guardava SQLite em `devdata`, fora da raiz temporária permitida pelo runner G9.3. Os fixtures passaram a usar a `TEMP` isolada fornecida pelo runner; a repetição integral concluiu sem erros. A suite deve ser repetida após os dois follow-ups Seth antes do fecho da G61.
+Uma execução inicial da suite teve quatro erros porque o fixture Prism guardava SQLite em `devdata`, fora da raiz temporária permitida pelo runner G9.3. Os fixtures passaram a usar a `TEMP` isolada fornecida pelo runner; a repetição integral no HEAD `4da04db` terminou sem erros.
 
 ## Estado e limites
 

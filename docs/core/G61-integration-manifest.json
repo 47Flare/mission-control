@@ -137,8 +137,8 @@
       "path": "docs/core/G61-I-REPORT.md",
       "kind": "integration report",
       "origin": "Inter",
-      "sha256": "81b4930255ff1e4facf0573691cfc6b53e1af75a2c44aba76b3d253f62dc45ad",
-      "git_blob": "650b4a3ce8d8e690a6c337f062aacb18d625e570"
+      "sha256": "7132d5459ccad33bdde5c9807fdc4cf08fc4274d55bfffdb2a2cf2a9e42f6d0a",
+      "git_blob": "138f8566be42da9bfa94596c5286c25967756799"
     }
   ],
   "hosting_wheel": {
@@ -161,7 +161,12 @@
       "failed": 0
     },
     "full_suite_after_audit_fixes": {
-      "status": "pending"
+      "command": "dev/test.ps1",
+      "head": "4da04dbf3b44bf8c3786e986745a6351337b89bb",
+      "tests": 935,
+      "passed": 918,
+      "failed": 0,
+      "skipped": 17
     },
     "hosting_http_journey": {
       "harness": "dev/g61_hosting_command_center_journey.py",
@@ -179,19 +184,25 @@
     "mode": "read-only",
     "candidate_sha": "672dbbc8f00a280cb44bf141940b6645336b8249",
     "result": "GO condicionado para laboratório; NO-GO operacional",
+    "audit_fix_commits": [
+      "89f137e15d5fe6664de2b72f3af839420ae3786b",
+      "4da04dbf3b44bf8c3786e986745a6351337b89bb"
+    ],
     "findings": [
       {
         "severity": "P2",
         "issue": "A UI impedia desativar plugin em estado problemático",
-        "status": "corrigido em follow-up posterior ao SHA auditado"
+        "status": "corrigido; confirmado no follow-up Seth"
       },
       {
         "severity": "P2",
         "issue": "Histórico filtrava por plugin depois do limite global",
-        "status": "corrigido em follow-up posterior ao SHA auditado"
+        "status": "corrigido; confirmado no follow-up Seth"
       }
     ],
-    "followup_review": "pending"
+    "followup_candidate_sha": "4da04dbf3b44bf8c3786e986745a6351337b89bb",
+    "followup_result": "GO condicionado para laboratório; NO-GO operacional",
+    "followup_review": "complete; 22 targeted tests passed"
   },
   "operational_status": "NO-GO operational; laboratory only",
   "limitations": [
