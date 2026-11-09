@@ -14,8 +14,11 @@
 </head>
 <body>
   <main>
-    <div class="brand">47Flare Mission Control <span class="description">/ Administração modular</span></div>
-    <section class="intro"><h1>O teu centro de operações</h1><p>Interfaces disponíveis nesta composição. O estado operacional não é consultado por esta página.</p></section>
+    <div class="brand">47Flare Mission Control <span class="description">/ {{ dashboard_role_label }}</span></div>
+    <section class="intro"><h1>{{ dashboard_title }}</h1><p>{{ dashboard_intro }}</p>
+      {% if client_context_count > 1 %}<a href="/dashboard/select-account">Mudar de conta</a>{% endif %}
+      {% if not client_context and not dashboard_tools and dashboard_role_label == 'Área de cliente' and core_path_available('/dashboard/select-account') %}<a href="/dashboard/select-account">Selecionar uma conta</a>{% endif %}
+    </section>
     {% for category, tools in dashboard_tools|groupby('category') %}
     <section class="group"><h2>{{ category[0] }}</h2><div class="cards">
       {% for tool in tools %}<a class="card" href="{{ tool.path }}"><span class="name">{{ tool.name[0] }}</span><span class="description">{{ tool.description[0] }}</span><span class="description">{{ 'Inventário' if tool.state == 'inventory' else 'Integração parcial' if tool.state == 'partial' else 'Disponível' }}</span></a>{% endfor %}

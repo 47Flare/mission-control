@@ -40,16 +40,29 @@ class ModularDashboardLabTests(unittest.TestCase):
             enabled_plugins={"legacy-support"},
         )
 
-    def test_factory_registers_support_only_through_core_manager(self):
+    def test_lab_factory_registers_dashboard_and_support_through_core_manager(self):
         app = self.app
         manager = app.extensions["47flare.plugin_manager"]
         self.assertEqual(manager.states["legacy-support"], "enabled")
         self.assertIn("support", app.blueprints)
         self.assertEqual(app.extensions["47flare.dashboard.bootstrap"], "modular-lab")
+        self.assertEqual(app.extensions["47flare.dashboard.shell"], "core-host")
+        self.assertIn("clients", app.blueprints)
+        self.assertIn("legacy-core-foundation", manager.states)
+        self.assertIn("legacy-hosting", manager.states)
+        self.assertIn("legacy-domains", manager.states)
         matching = [r for r in app.url_map.iter_rules()
                     if r.rule == "/dashboard/tickets"]
         self.assertEqual(sum("GET" in r.methods for r in matching), 1)
         self.assertEqual(sum("POST" in r.methods for r in matching), 1)
+        with app.test_client() as client:
+            with client.session_transaction() as session:
+                session.update(admin_sub="synthetic-admin", csrf="x" * 40)
+            response = client.get("/dashboard/")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("O teu centro de operações", response.get_data(as_text=True))
+        self.assertIn("Administração", response.get_data(as_text=True))
+        self.assertIn("/dashboard/clients", response.get_data(as_text=True))
 
     def test_modular_lab_accepts_durable_synthetic_audit_sink(self):
         from core.audit_sqlite_lab import SQLiteLabAuditSink
@@ -406,7 +419,7 @@ class ModularDashboardLabTests(unittest.TestCase):
             anonymous_preferences = client.get("/dashboard/preferences.js")
             anonymous = client.get("/dashboard/")
         self.assertEqual(response.status_code, 200)
-        self.assertIn("Administração modular", response.get_data(as_text=True))
+        self.assertIn("/ Administração", response.get_data(as_text=True))
         self.assertIn("command-input", response.get_data(as_text=True))
         self.assertEqual(preferences.status_code, 200)
         self.assertEqual(anonymous_preferences.status_code, 401)
@@ -444,6 +457,13 @@ class ModularDashboardLabTests(unittest.TestCase):
             namespace = runpy.run_path(str(root / "dev" / "run_local.py"))
             app = namespace["app"]
             self.assertEqual(app.extensions["47flare.dashboard.bootstrap"], "modular-lab")
+            self.assertEqual(app.extensions["47flare.dashboard.shell"], "core-host")
+            runner_client = app.test_client()
+            runner_client.get("/__fixture/admin")
+            home = runner_client.get("/dashboard/")
+            self.assertEqual(home.status_code, 200)
+            self.assertIn("Administração", home.get_data(as_text=True))
+            self.assertIn("/dashboard/clients", home.get_data(as_text=True))
             response = app.test_client().get("/auth/google/callback")
             self.assertEqual(response.status_code, 403)
             self.assertIn("OAuth real desativado", response.get_data(as_text=True))

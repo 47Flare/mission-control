@@ -35,9 +35,10 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
         raise ValueError("allow_source_tree must be an explicit boolean")
     sources = core_plugin_sources(allow_source_tree=allow_source_tree)
     trusted = set(TRUSTED_CORE_PLUGINS)
-    if include_legacy_support and not include_legacy_dashboard:
-        sources += (legacy_support_source(),)
+    if include_legacy_support:
         trusted.add("legacy-support")
+        if not include_legacy_dashboard:
+            sources += (legacy_support_source(),)
     if "maily" in enabled and "maily" not in services.plugin_ports:
         raise ValueError("Maily activation requires an explicit host service bundle")
     if oauth_flow is not None and not all(
