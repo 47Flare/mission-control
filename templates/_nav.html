@@ -13,7 +13,6 @@
       <div class="pref-row"><button type="button" data-lang-choice="pt">PT</button><button type="button" data-lang-choice="en">EN</button></div>
       <a href="/dashboard/"><span class="command-pt">Visão geral</span><span class="command-en">Overview</span></a>
       {% for tool in dashboard_tools %}<a href="{{ tool.path }}"><span class="command-pt">{{ tool.name[0] }}</span><span class="command-en">{{ tool.name[1] }}</span>{% if tool.path=='/dashboard/tickets' and ticket_unread_count %}<span class="ticket-badge" aria-label="Notificações de tickets por ler">{{ ticket_unread_count }}</span>{% endif %}</a>{% endfor %}
-      {% for item in dashboard_plugin_admin_menu|default([]) %}<a href="{{ item.href }}"><span class="command-pt">{{ item.label.pt }}</span><span class="command-en">{{ item.label.en }}</span></a>{% endfor %}
     </div>
   </details>
   <a class="mark" href="/dashboard/" aria-label="Início do Mission Control"><img src="/favicon.svg" alt=""></a>

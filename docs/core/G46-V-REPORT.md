@@ -2,9 +2,9 @@
 
 ## Commits e dependências
 
-- G45-V preservado como dependência anterior: `2a3b07eb7deb23935535c63476cfb97f8af724b0` (`G45-V: report admin dashboard parity states`).
-- G46-V é apenas o delta dos commits novos desta branch, sem reescrever G45. O SHA final de G46-V é o commit de topo desta entrega.
-- Base de trabalho confirmada: `feature/g45-admin-parity`, HEAD G45 `2a3b07e`; sem reset, merge ou alteração da worktree antiga.
+- Base consolidada G45: `87be179dfcf3fb9c5d36c712ebe0eb8b2791eabe`. O delta G45 inclui o inventário, os handlers e a correção do import opcional Maily.
+- Delta original G46-V: `c1b623fd7c6d0f5afed0029d2f78b2328f21e0b5`; portado sem conflitos para a base consolidada como `9d92532` e validado nesta worktree.
+- Branch/worktree desta frente: `feature/g46-dashboard-parity` / `integration-bo-g46-vega`, criada limpa sobre a base indicada.
 
 ## Diferenças exclusivas da G46-V
 
@@ -13,6 +13,7 @@
 - `dashboard_unavailable.html`: título passa a ser neutro; o conteúdo PT/EN existente descreve a indisponibilidade sem mostrar detalhes internos.
 - `tests/test_g46_localization_http.py`: testes HTTP do runner modular verificam PT/EN, preferência e fallback por idioma do browser, Superadmin/cliente/delegado, escopo de navegação, estado 503 e escaping de texto dinâmico.
 - Não foi necessária alteração de `tool_catalog.py`: nomes, categorias e descrições já transportam variantes PT/EN. Também não foi alterada a store ou o mecanismo de preferência existente.
+- A revisão detetou que itens de menu de plugins ficavam fora do catálogo comum. A shell agora acrescenta rotas de plugin autorizadas à mesma lista usada no menu, pesquisa, cartões e pins; mantém a autorização Core e remove do catálogo rotas de menu cuja decisão central nega acesso.
 
 ## Localização
 
@@ -30,14 +31,14 @@ Strings cobertas: Overview, Visit website, Switch account, Access through, Sign 
 - **Sem permissão** continua a ser filtrado pelo catálogo/guards centrais e não é apresentado como “plugin não instalado”. A shell não revela estados administrativos a clientes/delegados.
 - **Plugin desactivado** não é verificável no runner actual: não há plugin opcional descoberto e desactivado. Não foi simulada uma distinção que o backend não fornece.
 
-Menu, pesquisa, pins e acções rápidas continuam a consumir a lista `dashboard_tools` produzida pela autorização/contexto existentes. Não foram alteradas permissões, handlers, autenticação, sessão, plugin manager ou operações reais.
+Menu, pesquisa, pins e acções rápidas consomem a lista unificada `dashboard_tools`. Os itens administrativos de plugin são acrescentados apenas depois da decisão Core existente; a ausência de rota GET ou uma decisão negada mantém o item fora de todas estas superfícies. Não foram alterados os handlers de negócio, autenticação, sessão, loader ou operações reais.
 
 ## Testes
 
 Execução em laboratório com `FLAREBO_LAB=1`, `FLAREBO_BOOTSTRAP=modular`, dados sintéticos e `%TEMP%`/`%TMP%` dentro de `devdata`.
 
-- Novos testes G46: **5**, via `dev/run_local.py`.
-- Suite combinada G46 + G45 + G44 + catálogo + pins + composição Core: **49 testes passaram**.
+- Novos testes G46: **6**, via `dev/run_local.py`; incluem uma rota/plugin sintético para coerência entre navegação, pesquisa, cartões e pins, com visibilidade negada ao cliente.
+- Suite combinada G46 + G45 + G44 + catálogo + pins + composição Core: **50 testes passaram**.
 - Casos novos cobrem conteúdo PT/EN, fallback válido/inválido do idioma guardado pela expressão do cliente, Superadmin/cliente/delegado, 503 bilingue, escaping de nome dinâmico e ausência de links administrativos para cliente.
 - Sem chamadas a serviços externos ou dados reais.
 
@@ -45,7 +46,7 @@ Execução em laboratório com `FLAREBO_LAB=1`, `FLAREBO_BOOTSTRAP=modular`, dad
 
 | Área | Estado G46 | Nota |
 |---|---|---|
-| Shell/navigation | IMPLEMENTADA | PT/EN explícito nos rótulos pedidos; catálogo continua a filtrar rotas/permissões. |
+| Shell/navigation | IMPLEMENTADA | PT/EN nos rótulos; menu, pesquisa, catálogo e pins usam a lista unificada de rotas autorizadas. |
 | Pesquisa/catálogo | IMPLEMENTADOS | Nomes, categorias e descrições bilingues; resultados permanecem limitados ao contexto autorizado. |
 | Pins/acções rápidas | IMPLEMENTADOS | Labels existentes são bilingues; CSRF e handlers mantidos. |
 | Estados dos cards | PARCIAIS | Interface, inventário e integração parcial distintos; disponibilidade em runtime é confirmada na página/HTTP, não inferida da factory. |
@@ -56,4 +57,4 @@ Execução em laboratório com `FLAREBO_LAB=1`, `FLAREBO_BOOTSTRAP=modular`, dad
 
 ## Integração futura
 
-Inter pode integrar apenas o delta G46 sobre G45 `2a3b07e`; o commit G45 é pré-requisito e permanece intacto. Preservar os pares PT/EN e o vocabulário “interface disponível” para não dar a entender que o fornecedor foi verificado. Para distinguir plugin desactivado de não instalado será necessário um estado de ciclo de vida fornecido pelo host/loader e testável pelo entrypoint modular; não inferir essa diferença a partir da ausência de rota.
+Inter pode integrar o delta G46 sobre a base consolidada `87be179`; o histórico G45 permanece intacto. Preservar os pares PT/EN e o vocabulário “interface disponível” para não dar a entender que o fornecedor foi verificado. Para distinguir plugin desactivado de não instalado será necessário um estado de ciclo de vida fornecido pelo host/loader e testável pelo entrypoint modular; não inferir essa diferença a partir da ausência de rota.

@@ -84,20 +84,38 @@ def install_modular_dashboard_shell(app):
         data = _dashboard_data(identity)
         admin = data["admin"]
         tools = data["tools"]
-        plugin_menu = []
+        plugin_route_paths = set()
+        authorized_plugin_tools = {}
         for item in manager.menus:
             if item["endpoint"] not in current_app.view_functions:
                 continue
+            from flask import url_for
+            try:
+                href = url_for(item["endpoint"])
+            except BuildError:
+                # Parameterized resource endpoints are not global navigation.
+                continue
+            if not _path_available(current_app, href):
+                continue
+            plugin_route_paths.add(href)
             decision = manager.services.authorization.authorize(AuthorizationRequest(
                 identity=identity, permission=item["permission"]))
-            if decision.allowed is True:
-                from flask import url_for
-                try:
-                    href = url_for(item["endpoint"])
-                except BuildError:
-                    # Parameterized resource endpoints are not global navigation.
-                    continue
-                plugin_menu.append({**item, "href": href})
+            if decision.allowed is not True:
+                continue
+            existing = next((tool for tool in tools if tool["path"] == href), None)
+            authorized_plugin_tools[href] = existing or {
+                "category": ["Extensões", "Extensions"],
+                "name": [item["label"]["pt"], item["label"]["en"]],
+                "description": ["Interface administrativa do plugin.",
+                                "Plugin administration interface."],
+                "path": href, "state": "operational", "icon": "◇",
+            }
+
+        # One authorized catalog drives the menu, search, cards, pins and quick
+        # actions. A plugin route cannot fall back to the broader admin catalog
+        # if its own Core permission decision denied access.
+        tools = [tool for tool in tools if tool["path"] not in plugin_route_paths]
+        tools.extend(authorized_plugin_tools.values())
 
         csrf = current_app.extensions["47flare.csrf"].token()
         from .dashboard_preferences import enabled as pins_enabled, read_pins
@@ -117,7 +135,6 @@ def install_modular_dashboard_shell(app):
             dashboard_pins_enabled=pins_ready,
             dashboard_logout_enabled=(
                 "47flare.lab.oauth_flow" in current_app.extensions),
-            dashboard_plugin_admin_menu=plugin_menu,
             client_module_links=data["client_links"],
             ticket_module_access=data["ticket_access"],
             ticket_unread_count=data["unread"], client_context=data["client_context"],

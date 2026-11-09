@@ -3,6 +3,7 @@ import os
 import runpy
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 class G46LocalizationHTTPTests(unittest.TestCase):
@@ -71,6 +72,37 @@ class G46LocalizationHTTPTests(unittest.TestCase):
         self.assertIn("delegated access", delegate_body)
         self.assertIn("Tickets", delegate_body)
         self.assertNotIn("Clientes e permissões", delegate_body)
+
+    def test_authorized_plugin_menu_uses_catalog_for_search_cards_and_pins(self):
+        manager = self.app.extensions["47flare.plugin_manager"]
+        path = "/dashboard/g46-synthetic-plugin-tool"
+        endpoint = "g46_synthetic_plugin_tool"
+        self.app.add_url_rule(path, endpoint=endpoint, view_func=lambda: "synthetic")
+        item = {
+            "key": "g46.synthetic-tool",
+            "label": {"pt": "Ferramenta sintética", "en": "Synthetic tool"},
+            "endpoint": endpoint,
+            "permission": "admin:g46-synthetic-view",
+        }
+        manager.menus.append(item)
+        try:
+            admin = self.browser("admin")
+            with patch("core.dashboard_preferences.enabled", return_value=True), \
+                    patch("core.dashboard_preferences.read_pins", return_value=[path]):
+                response = admin.get("/dashboard/")
+            self.assertEqual(response.status_code, 200)
+            body = response.get_data(as_text=True)
+            self.assertGreaterEqual(body.count('href="' + path + '"'), 4)
+            self.assertIn('data-search="ferramenta sintética synthetic tool', body)
+            self.assertIn('name="tool" value="' + path + '"', body)
+            self.assertIn("Ferramenta sintética", body)
+            self.assertIn("Synthetic tool", body)
+
+            client = self.browser("client")
+            client_body = client.get("/dashboard/").get_data(as_text=True)
+            self.assertNotIn('href="' + path + '"', client_body)
+        finally:
+            manager.menus.remove(item)
 
     def test_language_preference_keeps_safe_browser_fallback(self):
         browser = self.browser("admin")
