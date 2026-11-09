@@ -52,10 +52,14 @@ class PluginStateStoreTests(unittest.TestCase):
             self.store.request_state(plugin_id="base", enabled=False, expected_revision=1,
                                      idempotency_key="same-key", actor_id="synthetic-superadmin",
                                      request_id="request-synthetic-1", dependencies=CATALOG)
+        self.request("base", False, 1, "disable-base")
+        replay_after_later_change = self.request("base", True, 0, "same-key")
+        self.assertTrue(replay_after_later_change.state.enabled)
+        self.assertEqual(replay_after_later_change.state.revision, 1)
         with self.assertRaises(PluginStateConflict):
-            self.request("base", False, 0, "stale-key")
-        self.assertEqual(self.store.get("base").revision, 1)
-        self.assertEqual(len(self.store.history()), 1)
+            self.request("base", True, 1, "stale-key")
+        self.assertEqual(self.store.get("base").revision, 2)
+        self.assertEqual(len(self.store.history()), 2)
 
     def test_competing_compare_and_set_has_one_winner(self):
         barrier = threading.Barrier(3)
@@ -79,14 +83,14 @@ class PluginStateStoreTests(unittest.TestCase):
         self.assertEqual(len(self.store.history()), 1)
 
     def test_composition_snapshot_marks_applied_only_when_current(self):
-        first = self.store.snapshot(list(CATALOG))
-        self.assertEqual(dict(first.desired), {"base": False, "reports": False, "unused": False})
+        first = self.store.snapshot(list(CATALOG), default_enabled={"base"})
+        self.assertEqual(dict(first.desired), {"base": True, "reports": False, "unused": False})
         self.assertTrue(self.store.record_applied_snapshot(
-            first, {"base": "disabled", "reports": "disabled", "unused": "missing"},
+            first, {"base": "enabled", "reports": "disabled", "unused": "missing"},
             "compose-synthetic-1"))
         self.request("base", True, 0, "enable-base")
         stale = self.store.record_applied_snapshot(
-            first, {"base": "disabled", "reports": "disabled", "unused": "missing"},
+            first, {"base": "enabled", "reports": "disabled", "unused": "missing"},
             "compose-stale")
         self.assertFalse(stale)
         self.assertEqual(self.store.applied("base")["revision"], 0)

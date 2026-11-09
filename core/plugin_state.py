@@ -137,11 +137,21 @@ class SQLitePluginStateStore:
                                         row["revision"], row["updated_at"])
                      for row in rows)
 
-    def snapshot(self, catalog_ids: tuple[str, ...] | list[str]) -> PluginStateSnapshot:
-        """Capture desired state and its global revision for fresh app composition."""
+    def snapshot(self, catalog_ids: tuple[str, ...] | list[str], *, default_enabled=()) -> PluginStateSnapshot:
+        """Capture desired state and its global revision for fresh app composition.
+
+        Defaults preserve host-configured enabled plugins until an administrator
+        has persisted an explicit desired-state row for that plugin.
+        """
         catalog = tuple(_identifier(name, "plugin ID", 63) for name in catalog_ids)
         if len(set(catalog)) != len(catalog):
             raise PluginStateValidationError("host catalog contains duplicate plugin IDs")
+        if isinstance(default_enabled, (str, bytes)):
+            raise PluginStateValidationError("default enabled plugins must be a collection of IDs")
+        defaults = frozenset(_identifier(name, "default plugin ID", 63)
+                             for name in default_enabled)
+        if not defaults.issubset(catalog):
+            raise PluginStateValidationError("default enabled plugins must belong to the host catalog")
         with self._database() as db:
             db.execute("BEGIN")
             revision = db.execute("SELECT revision FROM plugin_state_meta WHERE singleton=1").fetchone()[0]
@@ -150,7 +160,7 @@ class SQLitePluginStateStore:
         stored = {row["plugin_id"]: bool(row["enabled"])
                   for row in rows if row["plugin_id"] in known}
         return PluginStateSnapshot(revision, MappingProxyType(
-            {name: stored.get(name, False) for name in catalog}), catalog)
+            {name: stored.get(name, name in defaults) for name in catalog}), catalog)
 
     def applied(self, plugin_id: str):
         plugin_id = _identifier(plugin_id, "plugin ID", 63)
@@ -254,10 +264,8 @@ class SQLitePluginStateStore:
                         and prior["actor_id"] == actor_id and prior["request_id"] == request_id)
                 if not same:
                     raise PluginStateConflict("idempotency key was used for another request")
-                row = db.execute("SELECT * FROM plugin_desired_state WHERE plugin_id = ?",
-                                 (plugin_id,)).fetchone()
-                state = PluginDesiredState(plugin_id, bool(row["enabled"]), row["revision"],
-                                           row["updated_at"])
+                state = PluginDesiredState(plugin_id, bool(prior["enabled"]), prior["revision"],
+                                           prior["created_at"])
                 return PluginStateChange(state, False, prior["event_id"])
 
             row = db.execute("SELECT * FROM plugin_desired_state WHERE plugin_id = ?",
