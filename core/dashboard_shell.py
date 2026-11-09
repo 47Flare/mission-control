@@ -138,16 +138,19 @@ def install_modular_dashboard_shell(app):
             return render_template("dashboard_unavailable.html"), 503
         raise error
 
-    try:
-        from maily.core_adapter import MailyHostUnavailable
-    except ImportError:
-        MailyHostUnavailable = None
-    if MailyHostUnavailable is not None:
-        @app.errorhandler(MailyHostUnavailable)
-        def modular_missing_lab_plugin_service(error):
-            if app.config.get("FLAREBO_LAB") == "1":
-                return render_template("dashboard_unavailable.html"), 503
-            raise error
+    @app.errorhandler(Exception)
+    def modular_missing_lab_plugin_service(error):
+        # Match the optional plugin's public exception by metadata so installing
+        # the host shell never imports plugin code outside the verified loader.
+        error_type = type(error)
+        is_maily_unavailable = (
+            error_type.__module__ == "maily.core_adapter"
+            and error_type.__name__ == "MailyHostUnavailable")
+        if is_maily_unavailable and app.config.get("FLAREBO_LAB") == "1":
+            return render_template("dashboard_unavailable.html"), 503
+        if isinstance(error, HTTPException):
+            return error
+        raise error
 
     @app.post("/dashboard/quick-actions", endpoint="core_dashboard_quick_actions")
     def modular_quick_actions():
