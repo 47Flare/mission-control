@@ -12,10 +12,30 @@
     "code_base": "ae6043d7d64a4b2db6088fd42251f64acf50bf3c"
   },
   "g52_audit": {
-    "review_requested": true,
-    "auditor": "Seth",
+    "reviewer": "Seth",
+    "commit": "ae6043d7d64a4b2db6088fd42251f64acf50bf3c",
     "mode": "read_only",
-    "candidate_commit": "ae6043d7d64a4b2db6088fd42251f64acf50bf3c"
+    "status": "conditional_go_synthetic_development",
+    "manifest_artifacts_verified": 11,
+    "blob_or_sha256_mismatches": 0,
+    "auditor_suite_confirmed": false,
+    "central_suite": {
+      "executed": 820,
+      "passed": 803,
+      "skipped": 17,
+      "failures": 0,
+      "errors": 0
+    },
+    "no_go": [
+      "operational OAuth",
+      "full parity/dashboard replacement",
+      "publication"
+    ],
+    "findings": [
+      "Core-only client selection remains opt-in; normal Dashboard does not auto-inject the port.",
+      "OAuth state store remains laboratory only.",
+      "17 tests remain skipped."
+    ]
   },
   "artifacts": [
     {
@@ -23,8 +43,8 @@
       "classification": "documentation",
       "owner": "Inter",
       "source_commit": null,
-      "git_blob": "b562296d6cd491ea9454c8605319d7a5068878b5",
-      "sha256": "e8b10914ce60c59e85171ec93026f946248261e9429291964e784b54ea0264a2",
+      "git_blob": "3f3cf6d1b00f0e23bde16264b82d99589a4dd440",
+      "sha256": "7b6ecb1e70e0548086cfa09517bcd82c563e968acce5ba17b92ac33f789c9566",
       "method": "G53 initial coordination checkpoint"
     },
     {

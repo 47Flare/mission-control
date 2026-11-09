@@ -7,6 +7,10 @@
 - G52 permanece preservada e foi enviada a Seth para auditoria read-only.
 - Este commit estabelece ownership e critérios; não integra alterações funcionais.
 
+## Auditoria independente G52
+
+Seth confirmou branch, SHA exacto `ae6043d7d64a4b2db6088fd42251f64acf50bf3c`, worktree limpa e 11/11 artefactos do manifesto sem divergências Git blob/SHA-256. Parecer: GO condicionado para desenvolvimento local/sintético; NO-GO OAuth operacional, paridade total/substituição e publicação. Não executou a suite; os 820/803/17/0 são resultado central do Inter. Findings relevantes: (P1) OAuth operacional continua fora do âmbito, e store Aegis permanece só de laboratório; (P1) journeys Prism não provam equivalência de providers/handlers OAuth nativos; (P2) seleção continua opt-in e o Dashboard habitual não injeta automaticamente o adapter; (P2) 17 testes continuam ignorados. G53 trata a lacuna de landing/composição, não altera OAuth operacional.
+
 ## Lacuna concreta
 
 O modo `core_only_auth` G52 exercita callback/seleção através do blueprint Core, mas a factory não instala o shell modular no modo `include_legacy_dashboard=False`. Depois de selecionar conta, o POST redirecciona para `/dashboard/client/`, que não está montado nesta composição. G53 investiga e fecha este percurso de UI em modo Core-only/lab sem montar o portal legacy.
