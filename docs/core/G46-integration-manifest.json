@@ -1,0 +1,270 @@
+{
+  "mission": "G46 — Operação Maestro",
+  "branch": "integration/g46-continuum",
+  "base_commit": "87be179dfcf3fb9c5d36c712ebe0eb8b2791eabe",
+  "code_integration_head": "55fd1baa375cfc27dbba5ad985cc36f9c4114b78",
+  "audit": {
+    "G45-A": "Seth independent read-only audit in Codex thread; GO condicionado para validação laboratorial, not a versioned report",
+    "G46-A": "not yet performed"
+  },
+  "agent_deliveries": [
+    {
+      "agent": "Inter",
+      "branch": "integration/g46-continuum",
+      "source_commit": "c978b6b39a7c5ec625ed395fb7cf5b170d3a5338",
+      "integrated_commit": "c978b6b39a7c5ec625ed395fb7cf5b170d3a5338",
+      "scope": "sanitized composition configuration comparison and installed-disabled distribution test"
+    },
+    {
+      "agent": "Forge",
+      "branch": "feature/g46-core-identity",
+      "source_commit": "b3c9d3ffd5a84b9a24cf32de7ba6c602a11fc939",
+      "integrated_commit": "d2c8e84dd5c90738b3152fed40eb4a5a93111010",
+      "scope": "canonical Core permission validation in LegacyAuthorization"
+    },
+    {
+      "agent": "Vega",
+      "branch": "feature/g46-dashboard-parity",
+      "existing_G46_source_commit": "c1b623fd7c6d0f5afed0029d2f78b2328f21e0b5",
+      "port_commit": "9d92532ec1b2c49d65e4e30208bce0da998693f6",
+      "additional_source_commit": "d473e7bb567b52d47a0e9912e037d2d1d0e50a88",
+      "integrated_commits": [
+        "b95b3028e38daeca5bb92a84300fa3f7e7112826",
+        "55fd1baa375cfc27dbba5ad985cc36f9c4114b78"
+      ],
+      "scope": "PT/EN localization, neutral tool states, unified authorized plugin tool catalog"
+    }
+  ],
+  "commits": [
+    {
+      "sha": "c978b6b39a7c5ec625ed395fb7cf5b170d3a5338",
+      "agent": "Inter",
+      "role": "composition and installed-disabled checks"
+    },
+    {
+      "source_sha": "b3c9d3ffd5a84b9a24cf32de7ba6c602a11fc939",
+      "integrated_sha": "d2c8e84dd5c90738b3152fed40eb4a5a93111010",
+      "agent": "Forge",
+      "role": "Core authorization validation"
+    },
+    {
+      "source_sha": "c1b623fd7c6d0f5afed0029d2f78b2328f21e0b5",
+      "port_sha": "9d92532ec1b2c49d65e4e30208bce0da998693f6",
+      "integrated_sha": "b95b3028e38daeca5bb92a84300fa3f7e7112826",
+      "agent": "Vega",
+      "role": "localization port"
+    },
+    {
+      "source_sha": "d473e7bb567b52d47a0e9912e037d2d1d0e50a88",
+      "integrated_sha": "55fd1baa375cfc27dbba5ad985cc36f9c4114b78",
+      "agent": "Vega",
+      "role": "catalog consistency follow-up"
+    }
+  ],
+  "validation": {
+    "runner": "dev/test.ps1",
+    "python": "3.12.14",
+    "result": {
+      "run": 678,
+      "passed": 661,
+      "skipped": 17,
+      "failures": 0,
+      "errors": 0
+    },
+    "skipped": [
+      "10 Linux Filer tests pending",
+      "7 legacy Email tests disabled"
+    ],
+    "focused": {
+      "test_composition_parity.py": "6 passed",
+      "test_core_plugin_catalog.py": "13 passed",
+      "test_installed_disabled_plugin_composition.py": "1 passed"
+    },
+    "composition_comparison": {
+      "routes_methods_endpoints": 52,
+      "plugin_manager_policy_differences": 0,
+      "module_initialization_differences": 16,
+      "safe_host_configuration_differences": 3,
+      "navigation_roles_with_differences": 2,
+      "equal": false,
+      "safe_configuration_details": [
+        "CORE_LAB_AUTH_ENABLED",
+        "MAIL_LAB_UI",
+        "SESSION_REFRESH_EACH_REQUEST"
+      ]
+    }
+  },
+  "evidence_and_limits": {
+    "G45_A": "GO condicionado for laboratory validation; no parity or operational approval",
+    "G46_source_blobs": "all 14 selected source blobs equal integrated blobs and SHA256 values",
+    "real_services_contacted": false,
+    "real_customer_data_used": false,
+    "loader_modified": false,
+    "five_wheel_install_repeated_in_G46": false,
+    "disabled_plugin": "synthetic installed distribution metadata/RECORD discovered; loader not invoked and package code not imported",
+    "oauth_google_operational": false,
+    "push_or_publication": false,
+    "dashboard_full_parity": false
+  },
+  "files": [
+    {
+      "path": "core/composition_parity.py",
+      "agent": "Inter",
+      "category": "Core/composition",
+      "source_commit": "c978b6b39a7c5ec625ed395fb7cf5b170d3a5338",
+      "source_git_blob": "ee6ec5a3452d772bca3fb45574654833beadaef3",
+      "source_sha256": "ad04c24dc3ac28e1943974e7ce0ddb1db2174caa1f87db6e41b83b18aaf15b62",
+      "integrated_git_blob": "ee6ec5a3452d772bca3fb45574654833beadaef3",
+      "integrated_sha256": "ad04c24dc3ac28e1943974e7ce0ddb1db2174caa1f87db6e41b83b18aaf15b62",
+      "integration": "selective cherry-pick; byte-identical to approved source"
+    },
+    {
+      "path": "dev/compare_compositions.py",
+      "agent": "Inter",
+      "category": "Core/composition",
+      "source_commit": "c978b6b39a7c5ec625ed395fb7cf5b170d3a5338",
+      "source_git_blob": "04776d2578988ae071af881007b5ae72b41cf766",
+      "source_sha256": "9c481bf7d36f70e27a794f2cd62f5ef0c2d7a82f013a928b615cadb7c0294e13",
+      "integrated_git_blob": "04776d2578988ae071af881007b5ae72b41cf766",
+      "integrated_sha256": "9c481bf7d36f70e27a794f2cd62f5ef0c2d7a82f013a928b615cadb7c0294e13",
+      "integration": "selective cherry-pick; byte-identical to approved source"
+    },
+    {
+      "path": "tests/test_composition_parity.py",
+      "agent": "Inter",
+      "category": "test",
+      "source_commit": "c978b6b39a7c5ec625ed395fb7cf5b170d3a5338",
+      "source_git_blob": "40c0c05cd41e181afba22eeae16405ba3690cc9d",
+      "source_sha256": "47254dff287ef423c20cf9d08d65ba82cdfec8b9a9c89c37d022fe4733c5f328",
+      "integrated_git_blob": "40c0c05cd41e181afba22eeae16405ba3690cc9d",
+      "integrated_sha256": "47254dff287ef423c20cf9d08d65ba82cdfec8b9a9c89c37d022fe4733c5f328",
+      "integration": "selective cherry-pick; byte-identical to approved source"
+    },
+    {
+      "path": "tests/test_installed_disabled_plugin_composition.py",
+      "agent": "Inter",
+      "category": "test",
+      "source_commit": "c978b6b39a7c5ec625ed395fb7cf5b170d3a5338",
+      "source_git_blob": "ac856c9576a81d3918704971171e5326f2cb5b0c",
+      "source_sha256": "894be10cfebdad9eeb40af966d305b2b5329c323abb8d383f36b1001e42a17c5",
+      "integrated_git_blob": "ac856c9576a81d3918704971171e5326f2cb5b0c",
+      "integrated_sha256": "894be10cfebdad9eeb40af966d305b2b5329c323abb8d383f36b1001e42a17c5",
+      "integration": "selective cherry-pick; byte-identical to approved source"
+    },
+    {
+      "path": "core/legacy_adapters.py",
+      "agent": "Forge",
+      "category": "Core/composition",
+      "source_commit": "b3c9d3ffd5a84b9a24cf32de7ba6c602a11fc939",
+      "source_git_blob": "dc507e4539284b79f381ed6c3ad027c63890d884",
+      "source_sha256": "5289011b4c34b755b21f66a585810506275b8f12dbb1dcdcdf84f2f19ca79ee9",
+      "integrated_git_blob": "dc507e4539284b79f381ed6c3ad027c63890d884",
+      "integrated_sha256": "5289011b4c34b755b21f66a585810506275b8f12dbb1dcdcdf84f2f19ca79ee9",
+      "integration": "selective cherry-pick; byte-identical to approved source"
+    },
+    {
+      "path": "docs/core/G46-F-REPORT.md",
+      "agent": "Forge",
+      "category": "documentation",
+      "source_commit": "b3c9d3ffd5a84b9a24cf32de7ba6c602a11fc939",
+      "source_git_blob": "f74bb7548f8d04bb4366d6fe736ba928ca6f7709",
+      "source_sha256": "63d78e08caa1aa124d1c51d8f4dbaa874e45e0a6df9343a52e74c9c05525deba",
+      "integrated_git_blob": "f74bb7548f8d04bb4366d6fe736ba928ca6f7709",
+      "integrated_sha256": "63d78e08caa1aa124d1c51d8f4dbaa874e45e0a6df9343a52e74c9c05525deba",
+      "integration": "selective cherry-pick; byte-identical to approved source"
+    },
+    {
+      "path": "tests/test_core_legacy_authorization.py",
+      "agent": "Forge",
+      "category": "test",
+      "source_commit": "b3c9d3ffd5a84b9a24cf32de7ba6c602a11fc939",
+      "source_git_blob": "2c3f8df09cf7102ff35da959b1fa8a9c720277de",
+      "source_sha256": "a8bbeff856d467ba6c5b9a28e0b80c289472d38e73f4664f0acded8e2b0da336",
+      "integrated_git_blob": "2c3f8df09cf7102ff35da959b1fa8a9c720277de",
+      "integrated_sha256": "a8bbeff856d467ba6c5b9a28e0b80c289472d38e73f4664f0acded8e2b0da336",
+      "integration": "selective cherry-pick; byte-identical to approved source"
+    },
+    {
+      "path": "core/dashboard_shell.py",
+      "agent": "Vega",
+      "category": "Core/composition",
+      "source_commit": "d473e7bb567b52d47a0e9912e037d2d1d0e50a88",
+      "source_git_blob": "e8141dae329cf38d6f900da0be89a3fe888ae17b",
+      "source_sha256": "13bc2c208b0a469841d5c89453dd15dac99d0a7b09712710c986dcf301feae4c",
+      "integrated_git_blob": "e8141dae329cf38d6f900da0be89a3fe888ae17b",
+      "integrated_sha256": "13bc2c208b0a469841d5c89453dd15dac99d0a7b09712710c986dcf301feae4c",
+      "integration": "selective cherry-pick; byte-identical to approved source"
+    },
+    {
+      "path": "docs/core/G46-V-REPORT.md",
+      "agent": "Vega",
+      "category": "documentation",
+      "source_commit": "d473e7bb567b52d47a0e9912e037d2d1d0e50a88",
+      "source_git_blob": "578c6d36ab1195516ec0eeeddc65678833ddf32a",
+      "source_sha256": "61085e980c598f87b4b9c805c1100295b6faa09d0aaabbb3896b9012ef8dd62c",
+      "integrated_git_blob": "578c6d36ab1195516ec0eeeddc65678833ddf32a",
+      "integrated_sha256": "61085e980c598f87b4b9c805c1100295b6faa09d0aaabbb3896b9012ef8dd62c",
+      "integration": "selective cherry-pick; byte-identical to approved source"
+    },
+    {
+      "path": "templates/_nav.html",
+      "agent": "Vega",
+      "category": "template",
+      "source_commit": "d473e7bb567b52d47a0e9912e037d2d1d0e50a88",
+      "source_git_blob": "5428424167af617afb97e6aa28e7aaa9cda16b82",
+      "source_sha256": "2c3f09f560e03e19e16e254de174b845302625b82deb6fbd52072d29c82e22cd",
+      "integrated_git_blob": "5428424167af617afb97e6aa28e7aaa9cda16b82",
+      "integrated_sha256": "2c3f09f560e03e19e16e254de174b845302625b82deb6fbd52072d29c82e22cd",
+      "integration": "selective cherry-pick; byte-identical to approved source"
+    },
+    {
+      "path": "templates/_tool_hub.html",
+      "agent": "Vega",
+      "category": "template",
+      "source_commit": "c1b623fd7c6d0f5afed0029d2f78b2328f21e0b5",
+      "source_git_blob": "d3888ae739efbd26ae988c3222ba5c4f83a9f8e8",
+      "source_sha256": "7cfcb9de1c52a562e82bd9da865603133974866fd9455e4ec31d140047b60215",
+      "integrated_git_blob": "d3888ae739efbd26ae988c3222ba5c4f83a9f8e8",
+      "integrated_sha256": "7cfcb9de1c52a562e82bd9da865603133974866fd9455e4ec31d140047b60215",
+      "integration": "selective cherry-pick; byte-identical to approved source"
+    },
+    {
+      "path": "templates/dashboard_modular.html",
+      "agent": "Vega",
+      "category": "template",
+      "source_commit": "c1b623fd7c6d0f5afed0029d2f78b2328f21e0b5",
+      "source_git_blob": "6f014f111821065089a8054133462a1523609c70",
+      "source_sha256": "f35a202cd4fe323a69ee9c675918cf4e2180d3cdfff778669763b7d60a04fa0b",
+      "integrated_git_blob": "6f014f111821065089a8054133462a1523609c70",
+      "integrated_sha256": "f35a202cd4fe323a69ee9c675918cf4e2180d3cdfff778669763b7d60a04fa0b",
+      "integration": "selective cherry-pick; byte-identical to approved source"
+    },
+    {
+      "path": "templates/dashboard_unavailable.html",
+      "agent": "Vega",
+      "category": "template",
+      "source_commit": "c1b623fd7c6d0f5afed0029d2f78b2328f21e0b5",
+      "source_git_blob": "f352de9023077e4c21b21f11403a5ff4b9ff6275",
+      "source_sha256": "385dad1c0f573bfc97d5781986d3c3285658c0eeee08ce2cf262dc860d7ab7e4",
+      "integrated_git_blob": "f352de9023077e4c21b21f11403a5ff4b9ff6275",
+      "integrated_sha256": "385dad1c0f573bfc97d5781986d3c3285658c0eeee08ce2cf262dc860d7ab7e4",
+      "integration": "selective cherry-pick; byte-identical to approved source"
+    },
+    {
+      "path": "tests/test_g46_localization_http.py",
+      "agent": "Vega",
+      "category": "test",
+      "source_commit": "d473e7bb567b52d47a0e9912e037d2d1d0e50a88",
+      "source_git_blob": "5f3dded15e8d185caf3acfc5752de8400cc3fd89",
+      "source_sha256": "4d064856ada3de55e8997b57c8e523771a87020c61749313390a83c99014461c",
+      "integrated_git_blob": "5f3dded15e8d185caf3acfc5752de8400cc3fd89",
+      "integrated_sha256": "4d064856ada3de55e8997b57c8e523771a87020c61749313390a83c99014461c",
+      "integration": "selective cherry-pick; byte-identical to approved source"
+    }
+  ],
+  "delivery_documents": [
+    "docs/core/G46-I-REPORT.md",
+    "docs/coordination/AGENT_WORKFLOW.md",
+    "docs/coordination/ACTIVE_MISSIONS.md"
+  ]
+}
