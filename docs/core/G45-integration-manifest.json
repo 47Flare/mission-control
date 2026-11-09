@@ -1,0 +1,338 @@
+{
+  "mission": "G45-I Continuous Modular Integration",
+  "branch": "integration/g45-continuum",
+  "base_commit": "67ed73b2ad04d74a37f0a752ff9585bd24207788",
+  "code_integration_head": "8aeaa3cdad7b212e317d0f7dd510a5141a13c176",
+  "audit": {
+    "G44-A": "Seth independent audit, report recovered from Codex thread; not versioned in repository",
+    "scope": "conditional laboratory GO; not operational approval"
+  },
+  "source_commits": [
+    {
+      "commit": "2bc831ecbedf3488d70e1a3a7c834d36fe41c839",
+      "role": "Inter G45 composition/parity"
+    },
+    {
+      "commit": "88dde4096bb9cd0a46293bf8df3752c691d3531e",
+      "role": "Forge G45-F source"
+    },
+    {
+      "commit": "535d11140d6b877f859a867fd30869a047829cd2",
+      "role": "Inter parity duplicate-route fix"
+    },
+    {
+      "commit": "2a3b07eb7deb23935535c63476cfb97f8af724b0",
+      "role": "Vega G45-V source"
+    },
+    {
+      "commit": "34f4228b09165e3d537a3f4afdd255947aac7d5f",
+      "role": "Vega G45-V Maily import correction"
+    },
+    {
+      "commit": "8aeaa3cdad7b212e317d0f7dd510a5141a13c176",
+      "role": "Inter G9 synthetic-runner test adaptation"
+    }
+  ],
+  "excluded": {
+    "G46_V": "c1b623f... excluded; outside G45 scope",
+    "other_worktrees": "not modified by integrator"
+  },
+  "validation": {
+    "command": "dev/test.ps1",
+    "result": {
+      "run": 666,
+      "passed": 649,
+      "skipped": 17,
+      "failures": 0,
+      "errors": 0
+    },
+    "skipped_breakdown": [
+      "10 Linux Filer tests pending",
+      "7 legacy Email tests disabled"
+    ],
+    "parity_snapshot": "devdata/g45-composition-parity/ (ignored synthetic output)",
+    "parity_result": {
+      "route_method_endpoint_differences": 52,
+      "plugin_manager_policy_differences": 0,
+      "module_dependency_differences": 16,
+      "plugin_manager_csrf_gaps": 0,
+      "equal": false,
+      "note": "16 module differences are initialize_on_startup legacy=true vs modular laboratory=false; intentional."
+    }
+  },
+  "files": [
+    {
+      "path": "core/composition_parity.py",
+      "classification": "runtime Core",
+      "source_commit": "535d11140d6b877f859a867fd30869a047829cd2",
+      "source_git_blob": "56ea2aa5b69efcb32d9b7abe649711786ee9aaef",
+      "source_sha256": "72570f536935b616d0a1b3909e524747e46eb31b5987b1b61ac461c6f02a591e",
+      "integrated_git_blob": "56ea2aa5b69efcb32d9b7abe649711786ee9aaef",
+      "integrated_sha256": "72570f536935b616d0a1b3909e524747e46eb31b5987b1b61ac461c6f02a591e",
+      "content_relation": "idêntico à origem commitada",
+      "integration_method": "cherry-pick seletivo do commit de origem",
+      "summary": "composition diagnostics; amended duplicate route handling"
+    },
+    {
+      "path": "core/plugins.py",
+      "classification": "runtime Core",
+      "source_commit": "2bc831ecbedf3488d70e1a3a7c834d36fe41c839",
+      "source_git_blob": "7a8873b4b9dd295e067e77fab7e4bafcefe7f280",
+      "source_sha256": "b452cd3197b59f41018af257f94cf83553b6713a448c919bee10247eff62541d",
+      "integrated_git_blob": "7a8873b4b9dd295e067e77fab7e4bafcefe7f280",
+      "integrated_sha256": "b452cd3197b59f41018af257f94cf83553b6713a448c919bee10247eff62541d",
+      "content_relation": "idêntico à origem commitada",
+      "integration_method": "cherry-pick seletivo do commit de origem",
+      "summary": "disabled optional plugin diagnosis"
+    },
+    {
+      "path": "dev/compare-compositions.ps1",
+      "classification": "runner/teste",
+      "source_commit": "2bc831ecbedf3488d70e1a3a7c834d36fe41c839",
+      "source_git_blob": "8f5310a63c5e1e7319de7a5bd3026d096bf2c5d5",
+      "source_sha256": "77304b998845d1613b059d4ca1de17461effb7e345343232f1f00fddbfeac2a3",
+      "integrated_git_blob": "8f5310a63c5e1e7319de7a5bd3026d096bf2c5d5",
+      "integrated_sha256": "77304b998845d1613b059d4ca1de17461effb7e345343232f1f00fddbfeac2a3",
+      "content_relation": "idêntico à origem commitada",
+      "integration_method": "cherry-pick seletivo do commit de origem",
+      "summary": "composition comparison runner"
+    },
+    {
+      "path": "dev/compare_compositions.py",
+      "classification": "runner/teste",
+      "source_commit": "2bc831ecbedf3488d70e1a3a7c834d36fe41c839",
+      "source_git_blob": "33710471cd716d0264ff8ea0fb3987f3aa6cb817",
+      "source_sha256": "ce17df3f2d9a67372a9ac0ace133dda52969b637238643203ac9be549cc57e25",
+      "integrated_git_blob": "33710471cd716d0264ff8ea0fb3987f3aa6cb817",
+      "integrated_sha256": "ce17df3f2d9a67372a9ac0ace133dda52969b637238643203ac9be549cc57e25",
+      "content_relation": "idêntico à origem commitada",
+      "integration_method": "cherry-pick seletivo do commit de origem",
+      "summary": "composition comparison runner"
+    },
+    {
+      "path": "dev/composition_snapshot.py",
+      "classification": "runner/teste",
+      "source_commit": "2bc831ecbedf3488d70e1a3a7c834d36fe41c839",
+      "source_git_blob": "baa905d19db01da64075eac2a41cbb9ec0463c77",
+      "source_sha256": "7ec83e3574ac0d8add95bcd3e468563b09b23f94a08986817748f12b0795ee49",
+      "integrated_git_blob": "baa905d19db01da64075eac2a41cbb9ec0463c77",
+      "integrated_sha256": "7ec83e3574ac0d8add95bcd3e468563b09b23f94a08986817748f12b0795ee49",
+      "content_relation": "idêntico à origem commitada",
+      "integration_method": "cherry-pick seletivo do commit de origem",
+      "summary": "composition snapshot runner"
+    },
+    {
+      "path": "tests/test_composition_parity.py",
+      "classification": "runner/teste",
+      "source_commit": "535d11140d6b877f859a867fd30869a047829cd2",
+      "source_git_blob": "22ccaadf3557c83d34707302ab224412fb920edf",
+      "source_sha256": "8240420ff6c904eb52c7f712301ab26c5bc339484cb55e32491abf80ecf8530d",
+      "integrated_git_blob": "22ccaadf3557c83d34707302ab224412fb920edf",
+      "integrated_sha256": "8240420ff6c904eb52c7f712301ab26c5bc339484cb55e32491abf80ecf8530d",
+      "content_relation": "idêntico à origem commitada",
+      "integration_method": "cherry-pick seletivo do commit de origem",
+      "summary": "parity tests; duplicate route case"
+    },
+    {
+      "path": "tests/test_core_plugin_catalog.py",
+      "classification": "runner/teste",
+      "source_commit": "2bc831ecbedf3488d70e1a3a7c834d36fe41c839",
+      "source_git_blob": "5e82a008489637dffb0ffa29f5db6adbc6bb2862",
+      "source_sha256": "e2bf4e5f90102d18d2f314d1562c4940699410c895f4cbb7133fffabdaeaf894",
+      "integrated_git_blob": "5e82a008489637dffb0ffa29f5db6adbc6bb2862",
+      "integrated_sha256": "e2bf4e5f90102d18d2f314d1562c4940699410c895f4cbb7133fffabdaeaf894",
+      "content_relation": "idêntico à origem commitada",
+      "integration_method": "cherry-pick seletivo do commit de origem",
+      "summary": "disabled optional plugin tests"
+    },
+    {
+      "path": "auth.py",
+      "classification": "runtime Core",
+      "source_commit": "88dde4096bb9cd0a46293bf8df3752c691d3531e",
+      "source_git_blob": "4bce0e2c1d7689fadee552972d9b26f5ec38188e",
+      "source_sha256": "a3643af22ae1e352a1df4127aaeca0c8ec7112b2685f5f7c418ea4d6047a50ae",
+      "integrated_git_blob": "4bce0e2c1d7689fadee552972d9b26f5ec38188e",
+      "integrated_sha256": "a3643af22ae1e352a1df4127aaeca0c8ec7112b2685f5f7c418ea4d6047a50ae",
+      "content_relation": "idêntico à origem commitada",
+      "integration_method": "cherry-pick seletivo do commit de origem",
+      "summary": "Forge shared Core OAuth/session routing"
+    },
+    {
+      "path": "core/authlib_google.py",
+      "classification": "runtime Core",
+      "source_commit": "88dde4096bb9cd0a46293bf8df3752c691d3531e",
+      "source_git_blob": "77ce96b7fb5dacc021d28ea30c10e389754e0b1e",
+      "source_sha256": "fb46e377a288c29ae0517c10fcb1294a9e1703ca1a84eb85bff480a56a822053",
+      "integrated_git_blob": "77ce96b7fb5dacc021d28ea30c10e389754e0b1e",
+      "integrated_sha256": "fb46e377a288c29ae0517c10fcb1294a9e1703ca1a84eb85bff480a56a822053",
+      "content_relation": "idêntico à origem commitada",
+      "integration_method": "cherry-pick seletivo do commit de origem",
+      "summary": "Forge Authlib provider adapter"
+    },
+    {
+      "path": "core/lab_auth.py",
+      "classification": "runtime Core",
+      "source_commit": "88dde4096bb9cd0a46293bf8df3752c691d3531e",
+      "source_git_blob": "03629ed6f41ada4539eeb98c4b7dfcfe61ced29d",
+      "source_sha256": "1b417b20f134c4dbc432306bec258bcb2feb1e0a838cf6237653eb739479ee63",
+      "integrated_git_blob": "03629ed6f41ada4539eeb98c4b7dfcfe61ced29d",
+      "integrated_sha256": "1b417b20f134c4dbc432306bec258bcb2feb1e0a838cf6237653eb739479ee63",
+      "content_relation": "idêntico à origem commitada",
+      "integration_method": "cherry-pick seletivo do commit de origem",
+      "summary": "Forge synthetic auth composition"
+    },
+    {
+      "path": "core/legacy_identity.py",
+      "classification": "runtime Core",
+      "source_commit": "88dde4096bb9cd0a46293bf8df3752c691d3531e",
+      "source_git_blob": "bb522233f9eddfa22c70039189fd68ee43819e2c",
+      "source_sha256": "2d0c3343dc2af59c2a28d4ae7454dcf6463bd6751532b19f21a00cd4a6009aea",
+      "integrated_git_blob": "bb522233f9eddfa22c70039189fd68ee43819e2c",
+      "integrated_sha256": "2d0c3343dc2af59c2a28d4ae7454dcf6463bd6751532b19f21a00cd4a6009aea",
+      "content_relation": "idêntico à origem commitada",
+      "integration_method": "cherry-pick seletivo do commit de origem",
+      "summary": "Forge legacy identity resolver"
+    },
+    {
+      "path": "core/oauth.py",
+      "classification": "runtime Core",
+      "source_commit": "88dde4096bb9cd0a46293bf8df3752c691d3531e",
+      "source_git_blob": "0b3a3c1389e8810a9dd4889770db7d46e2181478",
+      "source_sha256": "e607846c0153e72025b5db09bec8f8cf777379a9867e377cf5576c67c3b2ebd8",
+      "integrated_git_blob": "0b3a3c1389e8810a9dd4889770db7d46e2181478",
+      "integrated_sha256": "e607846c0153e72025b5db09bec8f8cf777379a9867e377cf5576c67c3b2ebd8",
+      "content_relation": "idêntico à origem commitada",
+      "integration_method": "cherry-pick seletivo do commit de origem",
+      "summary": "Forge Core OAuth flow"
+    },
+    {
+      "path": "tests/test_callback.py",
+      "classification": "runner/teste",
+      "source_commit": "88dde4096bb9cd0a46293bf8df3752c691d3531e",
+      "source_git_blob": "1aa1cbe4912a3addae221339a4d84a7275efa6f4",
+      "source_sha256": "6523852dae174326b2891c92ed6bb51c5e94fcabed67335e72e10bcfb80354f7",
+      "integrated_git_blob": "1aa1cbe4912a3addae221339a4d84a7275efa6f4",
+      "integrated_sha256": "6523852dae174326b2891c92ed6bb51c5e94fcabed67335e72e10bcfb80354f7",
+      "content_relation": "idêntico à origem commitada",
+      "integration_method": "cherry-pick seletivo do commit de origem",
+      "summary": "Forge callback regression tests"
+    },
+    {
+      "path": "tests/test_core_host_adapters.py",
+      "classification": "runner/teste",
+      "source_commit": "88dde4096bb9cd0a46293bf8df3752c691d3531e",
+      "source_git_blob": "5e252a65e671cb96730d77ae65869da0a9caff7f",
+      "source_sha256": "a45615d4e24c36e639fff5ec963e343b427d639bfac437d2cd1ce400ed3b6771",
+      "integrated_git_blob": "5e252a65e671cb96730d77ae65869da0a9caff7f",
+      "integrated_sha256": "a45615d4e24c36e639fff5ec963e343b427d639bfac437d2cd1ce400ed3b6771",
+      "content_relation": "idêntico à origem commitada",
+      "integration_method": "cherry-pick seletivo do commit de origem",
+      "summary": "Forge Core host adapters tests"
+    },
+    {
+      "path": "tests/test_core_identity_oauth.py",
+      "classification": "runner/teste",
+      "source_commit": "88dde4096bb9cd0a46293bf8df3752c691d3531e",
+      "source_git_blob": "74451af61af54863d9db34a7b6062cd6ceda6ee1",
+      "source_sha256": "88ddce57ce986d819f2a481f4f31ea9f36f34c127a4b2e133ca97cebc76d49cf",
+      "integrated_git_blob": "74451af61af54863d9db34a7b6062cd6ceda6ee1",
+      "integrated_sha256": "88ddce57ce986d819f2a481f4f31ea9f36f34c127a4b2e133ca97cebc76d49cf",
+      "content_relation": "idêntico à origem commitada",
+      "integration_method": "cherry-pick seletivo do commit de origem",
+      "summary": "Forge identity/OAuth tests"
+    },
+    {
+      "path": "docs/core/G45-F-REPORT.md",
+      "classification": "documentação",
+      "source_commit": "88dde4096bb9cd0a46293bf8df3752c691d3531e",
+      "source_git_blob": "4b8c466cd0e907fc834e1b9b00977e67b6a2627d",
+      "source_sha256": "d588f10f37a810986a0f7b64a44f5064f55b24f438505264c8634c24542eacfa",
+      "integrated_git_blob": "4b8c466cd0e907fc834e1b9b00977e67b6a2627d",
+      "integrated_sha256": "d588f10f37a810986a0f7b64a44f5064f55b24f438505264c8634c24542eacfa",
+      "content_relation": "idêntico à origem commitada",
+      "integration_method": "cherry-pick seletivo do commit de origem",
+      "summary": "Forge G45-F report"
+    },
+    {
+      "path": "core/dashboard_shell.py",
+      "classification": "runtime Core",
+      "source_commit": "34f4228b09165e3d537a3f4afdd255947aac7d5f",
+      "source_git_blob": "d0416c1aaaf50ae95c2dec5e250d76eb80b759d1",
+      "source_sha256": "c3ae9df76c425b7919b8c385d87f1cf79ee4c6c7a5c1ff2fdbd7372be699501b",
+      "integrated_git_blob": "d0416c1aaaf50ae95c2dec5e250d76eb80b759d1",
+      "integrated_sha256": "c3ae9df76c425b7919b8c385d87f1cf79ee4c6c7a5c1ff2fdbd7372be699501b",
+      "content_relation": "idêntico à origem commitada",
+      "integration_method": "cherry-pick seletivo do commit de origem",
+      "summary": "Vega shell status handling; avoids importing optional Maily"
+    },
+    {
+      "path": "templates/dashboard_unavailable.html",
+      "classification": "template",
+      "source_commit": "2a3b07eb7deb23935535c63476cfb97f8af724b0",
+      "source_git_blob": "1d6ce2ef69dd3f4da57e4e564b821cb49bf96110",
+      "source_sha256": "9354933f8a413336b348f39b9c2097749c9c2427f2f63a7b1dc048ecb7da6541",
+      "integrated_git_blob": "1d6ce2ef69dd3f4da57e4e564b821cb49bf96110",
+      "integrated_sha256": "9354933f8a413336b348f39b9c2097749c9c2427f2f63a7b1dc048ecb7da6541",
+      "content_relation": "idêntico à origem commitada",
+      "integration_method": "cherry-pick seletivo do commit de origem",
+      "summary": "Vega neutral unavailable UI"
+    },
+    {
+      "path": "tests/test_dashboard_shell_optional_plugin.py",
+      "classification": "runner/teste",
+      "source_commit": "34f4228b09165e3d537a3f4afdd255947aac7d5f",
+      "source_git_blob": "fcd3ee97ba7e55c6e8bf91a65b10d92e7722445e",
+      "source_sha256": "7f573f1b7959108e517442ac1a4d4a3af2c846d164d8a1080d16adc1db174638",
+      "integrated_git_blob": "fcd3ee97ba7e55c6e8bf91a65b10d92e7722445e",
+      "integrated_sha256": "7f573f1b7959108e517442ac1a4d4a3af2c846d164d8a1080d16adc1db174638",
+      "content_relation": "idêntico à origem commitada",
+      "integration_method": "cherry-pick seletivo do commit de origem",
+      "summary": "Vega optional plugin import/disabled tests"
+    },
+    {
+      "path": "tests/test_g45_admin_parity_http.py",
+      "classification": "runner/teste",
+      "source_commit": "8aeaa3cdad7b212e317d0f7dd510a5141a13c176",
+      "source_git_blob": "1e5130dca427ce0b7c32ba60b1eff203ac523dc8",
+      "source_sha256": "b6879959074319f95405d2ac2666c892dd4be253ccbdb15c1c2790f3d5ec11d1",
+      "integrated_git_blob": "1e5130dca427ce0b7c32ba60b1eff203ac523dc8",
+      "integrated_sha256": "b6879959074319f95405d2ac2666c892dd4be253ccbdb15c1c2790f3d5ec11d1",
+      "content_relation": "adaptado para isolamento G9; difere byte a byte da origem Vega",
+      "integration_method": "adaptação local de teste",
+      "summary": "Vega HTTP parity test adapted for G9 synthetic SQLite runner"
+    },
+    {
+      "path": "docs/core/G45-V-REPORT.md",
+      "classification": "documentação",
+      "source_commit": "2a3b07eb7deb23935535c63476cfb97f8af724b0",
+      "source_git_blob": "3fd32452ba58d37110cd7411af1daea03ed29829",
+      "source_sha256": "0442acc65724f100e29eb113073dc64678d5ae5a14b30038f2bdf3ad55712334",
+      "integrated_git_blob": "3fd32452ba58d37110cd7411af1daea03ed29829",
+      "integrated_sha256": "0442acc65724f100e29eb113073dc64678d5ae5a14b30038f2bdf3ad55712334",
+      "content_relation": "idêntico à origem commitada",
+      "integration_method": "cherry-pick seletivo do commit de origem",
+      "summary": "Vega G45-V report"
+    },
+    {
+      "path": "docs/core/G45-V-MAILY-IMPORT-FIX.md",
+      "classification": "documentação",
+      "source_commit": "34f4228b09165e3d537a3f4afdd255947aac7d5f",
+      "source_git_blob": "22800f15f1992841e41aa3851d1ebaddbc2d11a5",
+      "source_sha256": "2137f825cc12bbc8f74c5725e6b01249d0c336197beb1c56f95fee69b69a0413",
+      "integrated_git_blob": "22800f15f1992841e41aa3851d1ebaddbc2d11a5",
+      "integrated_sha256": "2137f825cc12bbc8f74c5725e6b01249d0c336197beb1c56f95fee69b69a0413",
+      "content_relation": "idêntico à origem commitada",
+      "integration_method": "cherry-pick seletivo do commit de origem",
+      "summary": "Vega Maily import correction note"
+    }
+  ],
+  "security_and_scope": {
+    "real_services_contacted": false,
+    "real_customer_data_used": false,
+    "push_or_publication": false,
+    "operational_parity_claimed": false,
+    "maily_direct_import_from_shell": "removed in Vega follow-up; verified by tests",
+    "oauth_google_real_validation": "not performed",
+    "loader": "G44 loader retained; no plugin manager/loader rewrite in G45"
+  }
+}
