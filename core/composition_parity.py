@@ -25,6 +25,87 @@ SAFE_HOST_CONFIG_KEYS = (
 )
 
 
+# G47's reviewed mapping of the G46 bootstrap delta. This labels observed
+# route records; it does not claim behavioral parity. Unknown paths remain
+# explicitly unverified instead of being silently treated as intentional.
+_G47_ROUTE_CLASSES = {
+    "/dashboard/": (
+        "intentional_endpoint_alias",
+        "Same landing URL; endpoint name differs between compositions.",
+    ),
+    "/dashboard/preferences.js": (
+        "intentional_endpoint_alias",
+        "Same static asset URL; endpoint name differs between compositions.",
+    ),
+    "/dashboard/quick-actions": (
+        "authorization_divergence",
+        "Same action path, but invalid CSRF is rejected as 403 by legacy and 400 by modular; valid admin actions and client denial are tested.",
+    ),
+    "/dashboard/logout": (
+        "lab_auth_substitution",
+        "The modular runner substitutes its synthetic lifecycle for legacy logout.",
+    ),
+    "/dashboard/login": (
+        "auth_migration_gap",
+        "Legacy admin login route has no same-path modular route; real OAuth is not migrated.",
+    ),
+    "/dashboard/login/google": (
+        "auth_migration_gap",
+        "Legacy Google login route has no same-path modular route; provider flow is unverified.",
+    ),
+    "/dashboard/client/login": (
+        "auth_migration_gap",
+        "Legacy client login route has no same-path modular route.",
+    ),
+    "/dashboard/client/login/google": (
+        "auth_migration_gap",
+        "Legacy client Google login route has no same-path modular route.",
+    ),
+    "/dashboard/domains": (
+        "missing_feature",
+        "Legacy monitoring overview is not mounted by the modular composition.",
+    ),
+    "/dashboard/domains/alerts": (
+        "missing_feature",
+        "Legacy alert-management action is not mounted by the modular composition.",
+    ),
+    "/dashboard/domains/recipients": (
+        "missing_feature",
+        "Legacy notification-recipient action is not mounted by the modular composition.",
+    ),
+    "/dashboard/incidents/<incident_id>": (
+        "missing_feature",
+        "Legacy incident detail is not mounted by the modular composition.",
+    ),
+}
+
+
+def _g47_route_classification(path):
+    known = _G47_ROUTE_CLASSES.get(path)
+    if known:
+        return known
+    if (path.startswith("/__lab/") or path in {
+            "/auth/session/renew", "/client/login", "/core/health",
+            "/login", "/preferences.js", "/__fixture/<role>",
+            "/favicon.svg"}):
+        return (
+            "harness_dependency",
+            "Modular-only laboratory/helper route; it is not an equivalent legacy Dashboard route.",
+        )
+    return (
+        "not_verified",
+        "No G47 contract classification or behavioral evidence is recorded for this route.",
+    )
+
+
+def _route_matrix(route_differences):
+    rows = []
+    for difference in route_differences:
+        classification, reason = _g47_route_classification(difference["path"])
+        rows.append({**difference, "classification": classification, "reason": reason})
+    return rows
+
+
 def _safe_host_configuration(app):
     result = {}
     for key in SAFE_HOST_CONFIG_KEYS:
@@ -176,10 +257,18 @@ def compare_compositions(left: dict, right: dict) -> dict:
         if left_config.get(key) != right_config.get(key)
     ]
 
+    matrix = _route_matrix(route_differences)
+    matrix_summary = {}
+    for item in matrix:
+        matrix_summary[item["classification"]] = (
+            matrix_summary.get(item["classification"], 0) + 1)
+
     return {
         "left_bootstrap": left.get("bootstrap"),
         "right_bootstrap": right.get("bootstrap"),
         "routes_and_methods": route_differences,
+        "route_matrix": matrix,
+        "route_matrix_summary": matrix_summary,
         "policies": policy_differences,
         "modules_and_dependencies": module_differences,
         "safe_host_configuration": configuration_differences,
