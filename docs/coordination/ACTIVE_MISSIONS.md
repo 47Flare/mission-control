@@ -7,11 +7,11 @@ As cinco worktrees especializadas foram criadas no mesmo SHA. O Inter é o únic
 | Frente | Responsável | Branch/worktree | Estado | Fronteira e dependências |
 |---|---|---|---|---|
 | G47 Inter — composição e integração | Inter | `integration/g47-sinfonia` / `integration-bo-g47-inter` | Ativa | Contratos, coordenação, integração seletiva, manifesto e relatório; aguarda entregas especializadas e auditoria G46-A. |
-| G47 Core/identidade | Forge | `feature/g47-core-identity` / `integration-bo-g47-forge` | Iniciada | `auth.py`, adapters/identidade Core e testes Forge; depende do contrato de state Aegis, sem editar ficheiros Aegis. |
-| G47 Dashboard | Vega | `feature/g47-dashboard-functional` / `integration-bo-g47-vega` | Iniciada | Shell, templates, catálogo visual e testes HTTP; sem Core auth ou composição Nexus. |
-| G47 OAuth state | Aegis | `feature/g47-oauth-state` / `integration-bo-g47-aegis` | Iniciada | Store laboratorial, testes concorrentes e contrato; Forge consome a API atual/injetada. |
-| G47 extração modular | Nexus | `feature/g47-module-extraction` / `integration-bo-g47-nexus` | Iniciada | `legacy_dashboard_composition.py` e pacote de extração/testes próprios; sem auth, shell ou comparador. |
-| G47 paridade | Prism | `feature/g47-parity` / `integration-bo-g47-prism` | Iniciada | Comparador, matriz e testes HTTP/paridade; não edita auth, composição, handlers ou shell. |
+| G47 Core/identidade | Forge | `feature/g47-core-identity` / `integration-bo-g47-forge` | Concluída e integrada | Origem `cefb346`; integração `cbbbd77`; factory OAuth Core injetável, sem mudança operacional de Authlib. |
+| G47 Dashboard | Vega | `feature/g47-dashboard-functional` / `integration-bo-g47-vega` | Concluída e integrada | Origem `df943d2`; integração `85622ed`; conteúdo HTTP validado; monitorização continua ausente por handler SSH/mutável. |
+| G47 OAuth state | Aegis | `feature/g47-oauth-state` / `integration-bo-g47-aegis` | Concluída e integrada | Origem `371c0e1`; integração `c4d9165`; consumo SQLite laboratorial atómico e contrato versionado. |
+| G47 extração modular | Nexus | `feature/g47-module-extraction` / `integration-bo-g47-nexus` | Concluída e integrada | Origem `ec28886`; integração `16de28f`; Resources/Domains extraídos para adapters partilhados. |
+| G47 paridade | Prism | `feature/g47-parity` / `integration-bo-g47-prism` | Em curso | Comparador, matriz e testes HTTP/paridade; divergência observada: CSRF inválido retorna 403 legacy e 400 modular. |
 | G46-A — auditoria independente | Seth | Thread Codex Seth; worktree G46 independente | Concluída, read-only | GO condicionado para laboratório; autorização Core GO; OAuth, identidade/sessões, bootstrap e segurança condicionados; paridade total NO-GO; publicação não avaliada/não aprovada. Reporte completo está no thread Seth. |
 
 **Base comum confirmada:** os seis HEADs iniciais são `b4c6623bed18eb088c853282b6bdc628d2f58705`; as seis worktrees estavam limpas na criação. Sem push, publicação, CTs ou serviços reais.
