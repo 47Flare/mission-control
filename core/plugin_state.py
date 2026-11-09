@@ -232,14 +232,21 @@ class SQLitePluginStateStore:
                                (result, int(enabled), error_code, plugin_id, plugin_revision))
             return True
 
-    def history(self, *, limit=100) -> tuple[dict, ...]:
+    def history(self, *, limit=100, plugin_id=None) -> tuple[dict, ...]:
         if type(limit) is not int or not 1 <= limit <= 500:
             raise ValueError("history limit must be between 1 and 500")
+        if plugin_id is not None:
+            plugin_id = _identifier(plugin_id, "plugin ID", 63)
         with self._database() as db:
-            rows = db.execute("""SELECT event_id, plugin_id, action, previous_enabled,
+            query = """SELECT event_id, plugin_id, action, previous_enabled,
                 enabled, revision, actor_id, request_id, created_at, plugin_version,
-                result, applied_enabled, error_code
-                FROM plugin_state_events ORDER BY event_id DESC LIMIT ?""", (limit,)).fetchall()
+                result, applied_enabled, error_code FROM plugin_state_events"""
+            parameters = (limit,)
+            if plugin_id is not None:
+                query += " WHERE plugin_id = ?"
+                parameters = (plugin_id, limit)
+            query += " ORDER BY event_id DESC LIMIT ?"
+            rows = db.execute(query, parameters).fetchall()
         return tuple({"event_id": row["event_id"], "plugin_id": row["plugin_id"],
                       "action": row["action"], "previous_enabled": bool(row["previous_enabled"]),
                       "enabled": bool(row["enabled"]), "revision": row["revision"],

@@ -115,6 +115,22 @@ class PluginStateStoreTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.history(limit=501)
 
+    def test_history_filters_by_plugin_before_applying_limit(self):
+        self.request("base", True, 0, "history-base-enable")
+        self.request("reports", True, 0, "history-reports-enable")
+        self.request("reports", False, 1, "history-reports-disable")
+        enabled = True
+        revision = 1
+        for index in range(500):
+            enabled = not enabled
+            self.request("base", enabled, revision,
+                         f"history-base-toggle-{index:03d}")
+            revision += 1
+
+        reports = self.store.history(limit=2, plugin_id="reports")
+        self.assertEqual([event["action"] for event in reports], ["disable", "enable"])
+        self.assertTrue(all(event["plugin_id"] == "reports" for event in reports))
+
     def test_host_defaults_protect_dependencies_and_can_be_explicitly_disabled(self):
         defaults = {"base", "reports"}
         with self.assertRaises(PluginStateValidationError):

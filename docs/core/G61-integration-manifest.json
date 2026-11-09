@@ -60,15 +60,15 @@
       "path": "core/plugin_state.py",
       "kind": "laboratory persistent store",
       "origin": "Forge",
-      "sha256": "ad75e4f44ec039369c38e58579c0d76ad99749a3c17573640b8c6fd09813fe48",
-      "git_blob": "503454340465f4ed3d3fde79ea4873328b5f2ac9"
+      "sha256": "0230d17fbeea9a2c834f4694762e9ed4487ddb1242ac678320adcaa84368c5bb",
+      "git_blob": "3088905e92dbe5ba8b75c9cd9025c21279e793b9"
     },
     {
       "path": "tests/test_core_plugin_state.py",
       "kind": "store tests",
       "origin": "Forge",
-      "sha256": "ec105ad19de70a4e89da43a989179b3e6b5f0c652ec9c73aa459831eba351783",
-      "git_blob": "d747adcb30e1090d0f8494dfce11da8d1f6daae0"
+      "sha256": "9f2386308dfa9438b16a97faf9b10c5752e1772c8baf6bafccf2652065a7f712",
+      "git_blob": "d2868a5eb4a467146117231f664fca8e3c036ef4"
     },
     {
       "path": "core/dashboard.py",
@@ -88,8 +88,8 @@
       "path": "static/admin_plugins.js",
       "kind": "bilingual administration UI",
       "origin": "Vega",
-      "sha256": "48bba970d52beb7e365cb625c5ad9a350f8dae2d1e04f93c4a388e69713e71a4",
-      "git_blob": "b4d45c6d67a3213d7ec3525aafb0475d3ea333bb"
+      "sha256": "90e6fc05663352e1bce1b0dd21a0420a4d9a3de14ec7b2b50219d48332545b78",
+      "git_blob": "55d84b7c4c3556685fd4c74ecbe0a11354c16511"
     },
     {
       "path": "templates/admin_plugins.html",
@@ -102,8 +102,8 @@
       "path": "tests/test_g61_plugin_command_center_e2e.py",
       "kind": "HTTP state and security tests",
       "origin": "Prism/Inter",
-      "sha256": "83928553541598b3d37cf995d5e7153decacb54b7c7678c9d54a3a3b03fc07f3",
-      "git_blob": "c42695ae03bef02bb28cc44e9ff08428d953cea2"
+      "sha256": "7ea49bed6c72055222ab1c34e96f32b308f8977965fb7d300a1742b38bba78f2",
+      "git_blob": "ac4a8e05573763274f01cfa3fc774bbc21cb97f9"
     },
     {
       "path": "core/app.py",
@@ -116,8 +116,8 @@
       "path": "core/plugin_admin.py",
       "kind": "Core-owned authenticated admin routes",
       "origin": "Inter",
-      "sha256": "6e0c4d301d902d021f413872e6fcaa95b7ac3a13eac9714e82043965330eed9e",
-      "git_blob": "1226b9a06c3d229a01d0a64f8367d3100764c9cd"
+      "sha256": "bde2605fd75a7500af091e96e819e6ab0ee64e6225bcb4a2630b0532974576a6",
+      "git_blob": "41f62cc069ed55baa523988119e980a33b2d6c70"
     },
     {
       "path": "dev/g61_hosting_command_center_journey.py",
@@ -137,8 +137,8 @@
       "path": "docs/core/G61-I-REPORT.md",
       "kind": "integration report",
       "origin": "Inter",
-      "sha256": "4fe4c27a198da3466844f6cea88ff844203da6f67d2227b1d862de6439ffdc42",
-      "git_blob": "8ed0cec8af2bed8ade6bfa5f044458340e1d392f"
+      "sha256": "81b4930255ff1e4facf0573691cfc6b53e1af75a2c44aba76b3d253f62dc45ad",
+      "git_blob": "650b4a3ce8d8e690a6c337f062aacb18d625e570"
     }
   ],
   "hosting_wheel": {
@@ -148,17 +148,20 @@
     "installation": "offline in disposable G61 proof venv"
   },
   "validation": {
-    "full_suite": {
+    "full_suite_before_audit_fixes": {
       "command": "dev/test.ps1",
       "tests": 932,
       "passed": 915,
       "failed": 0,
       "skipped": 17
     },
-    "g61_targeted": {
-      "tests": 19,
-      "passed": 19,
+    "g61_targeted_after_audit_fixes": {
+      "tests": 22,
+      "passed": 22,
       "failed": 0
+    },
+    "full_suite_after_audit_fixes": {
+      "status": "pending"
     },
     "hosting_http_journey": {
       "harness": "dev/g61_hosting_command_center_journey.py",
@@ -174,8 +177,21 @@
   "independent_audit": {
     "reviewer": "Seth",
     "mode": "read-only",
-    "candidate_sha": "pending freeze",
-    "result": "pending"
+    "candidate_sha": "672dbbc8f00a280cb44bf141940b6645336b8249",
+    "result": "GO condicionado para laboratório; NO-GO operacional",
+    "findings": [
+      {
+        "severity": "P2",
+        "issue": "A UI impedia desativar plugin em estado problemático",
+        "status": "corrigido em follow-up posterior ao SHA auditado"
+      },
+      {
+        "severity": "P2",
+        "issue": "Histórico filtrava por plugin depois do limite global",
+        "status": "corrigido em follow-up posterior ao SHA auditado"
+      }
+    ],
+    "followup_review": "pending"
   },
   "operational_status": "NO-GO operational; laboratory only",
   "limitations": [

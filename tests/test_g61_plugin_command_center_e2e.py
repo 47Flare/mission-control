@@ -226,6 +226,44 @@ class G61PluginCommandCenterE2ETests(unittest.TestCase):
         self.assertNotEqual(events[0]["actor_id"], "synthetic-superadmin")
         self.assertNotIn("synthetic-superadmin", events[0]["actor_id"])
 
+    def test_admin_ui_keeps_disable_available_for_problem_states(self):
+        source = (Path(core_dashboard.__file__).resolve().parents[1]
+                  / "static" / "admin_plugins.js").read_text(encoding="utf-8")
+        self.assertIn("const requestingEnable = desiredState !== 'enabled';", source)
+        self.assertIn("requestingEnable && (", source)
+
+    def test_history_endpoint_filters_by_plugin_before_limit(self):
+        catalog = {"base": (), "reports": ("base",)}
+        base_state = self.store.request_state(
+            plugin_id="base", enabled=True, expected_revision=0,
+            idempotency_key="history-test-base-on", actor_id="synthetic-admin",
+            request_id="history-test-base-on", dependencies=catalog)
+        self.store.request_state(
+            plugin_id="reports", enabled=True, expected_revision=0,
+            idempotency_key="history-test-reports-on", actor_id="synthetic-admin",
+            request_id="history-test-reports-on", dependencies=catalog)
+        self.store.request_state(
+            plugin_id="reports", enabled=False, expected_revision=1,
+            idempotency_key="history-test-reports-off", actor_id="synthetic-admin",
+            request_id="history-test-reports-off", dependencies=catalog)
+        state = True
+        revision = base_state.state.revision
+        for index in range(500):
+            state = not state
+            key = f"history-test-base-{index:03d}"
+            self.store.request_state(
+                plugin_id="base", enabled=state, expected_revision=revision,
+                idempotency_key=key, actor_id="synthetic-admin",
+                request_id=key, dependencies=catalog)
+            revision += 1
+
+        app = self.compose_with_synthetic_reports()
+        admin = self.admin_client(app)
+        response = admin.get("/dashboard/admin/plugins/reports/history?limit=2")
+        self.assertEqual(response.status_code, 200)
+        events = response.get_json()["entries"]
+        self.assertEqual([entry["action"] for entry in events], ["disable", "enable"])
+
     def test_dependency_blocks_desired_change_without_mutating_revision(self):
         app = self.compose_with_synthetic_reports()
         admin = self.admin_client(app)

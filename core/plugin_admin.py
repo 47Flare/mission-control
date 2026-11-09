@@ -277,13 +277,11 @@ def register_core_plugin_admin_routes(app, *, state_store):
         if limit > 500:
             return _error("invalid_limit", 400)
         try:
-            events = _store().history(limit=500)
+            events = _store().history(limit=limit, plugin_id=plugin_id)
         except Exception:
             return _error("plugin_state_unavailable", 503)
         entries = []
         for event in events:
-            if event.get("plugin_id") != plugin_id:
-                continue
             entries.append({
                 "plugin_id": plugin_id,
                 "created_at": event.get("created_at"),
@@ -300,7 +298,7 @@ def register_core_plugin_admin_routes(app, *, state_store):
                 "revision": event.get("revision"),
                 "version": event.get("plugin_version"),
             })
-        return _no_store(jsonify({"entries": entries[:limit]}))
+        return _no_store(jsonify({"entries": entries}))
 
     @blueprint.post("/plugins/<plugin_id>/state")
     def request_plugin_state(plugin_id):

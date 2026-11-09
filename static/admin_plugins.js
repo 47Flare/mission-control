@@ -74,9 +74,11 @@
     const actions = element('div','plugin-actions');
     const button = element('button','',desiredState === 'enabled' ? tr('disable') : tr('enable'));
     button.type = 'button';
-    const unavailable = !plugin.installed || plugin.compatibility === 'incompatible'
+    const requestingEnable = desiredState !== 'enabled';
+    const unavailable = !csrf || (requestingEnable && (
+      !plugin.installed || plugin.compatibility === 'incompatible'
       || currentState === 'dependency_missing' || currentState === 'dependency-missing'
-      || currentState === 'incompatible' || currentState === 'missing' || currentState === 'error' || !csrf;
+      || currentState === 'incompatible' || currentState === 'missing' || currentState === 'error'));
     button.disabled = unavailable || plugin.pending === true || !Number.isInteger(revision);
     button.setAttribute('aria-label', `${button.textContent}: ${plugin.display_name || plugin.id || ''}`);
     button.addEventListener('click', () => changeState(plugin, button));

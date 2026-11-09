@@ -37,16 +37,17 @@ O harness executado foi `dev/g61_hosting_command_center_journey.py`; ficou fora 
 - Dependências são validadas antes de persistir; não há ativação automática de dependências.
 - As composições usam catálogo, loader verificado, identidade de versão e Plugin Manager já existentes.
 - Revisão Aegis read-only: findings de CAS obsoleto, defaults de dependências, estado aplicado e estados não terminais foram tratados nos commits Nexus/Forge e cobertos por testes de composição/estado.
-- Auditoria independente final Seth: **pendente** para o SHA congelado indicado no manifesto; não se declara GO antes desse parecer.
+- Auditoria Seth read-only ao candidato congelado `672dbbc8f00a280cb44bf141940b6645336b8249`: **GO condicionado para laboratório; NO-GO operacional**. Não alterou a worktree. Identificou dois P2: a UI bloqueava desativação quando o plugin estava problemático, e o histórico filtrava plugin depois de um limite global de 500.
+- Ambos os P2 foram corrigidos em commit posterior ao SHA auditado: a UI agora deixa pedir desativação mesmo quando ativar seria inseguro; o store filtra por plugin antes do limite. Foram acrescentados testes de regressão. A revisão read-only de confirmação destas correções está pendente; o SHA auditado original permanece imutável.
 
 ## Testes
 
-- `dev/test.ps1`: **932 executados; 915 aprovados; 0 falhas/erros; 17 ignorados**. Os 17 correspondem aos testes que exigem Linux Engine e continuam pendentes neste Windows.
-- `tests.test_g61_plugin_command_center_e2e`, store e composição: **19 passaram** em execução direcionada.
+- `dev/test.ps1` antes das correções do Seth: **932 executados; 915 aprovados; 0 falhas/erros; 17 ignorados**. Os 17 correspondem aos testes que exigem Linux Engine e continuam pendentes neste Windows.
+- Depois das correções: suite dirigida de estado, composição e HTTP: **22 passaram**. Repetição completa da suite após as correções pendente.
 - Harness da wheel Hosting: **1 jornada passou** numa venv separada com instalação offline; `pip check` sem dependências quebradas.
 - `git diff --check`, `py_compile` dos ficheiros Python alterados e `node --check static/admin_plugins.js`: validações finais registadas no manifesto.
 
-Uma execução inicial da suite teve quatro erros porque o fixture Prism guardava SQLite em `devdata`, fora da raiz temporária permitida pelo runner G9.3. Os fixtures passaram a usar a `TEMP` isolada fornecida pelo runner; a repetição integral acima terminou sem erros.
+Uma execução inicial da suite teve quatro erros porque o fixture Prism guardava SQLite em `devdata`, fora da raiz temporária permitida pelo runner G9.3. Os fixtures passaram a usar a `TEMP` isolada fornecida pelo runner; a repetição integral concluiu sem erros. A suite deve ser repetida após os dois follow-ups Seth antes do fecho da G61.
 
 ## Estado e limites
 
