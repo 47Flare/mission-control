@@ -95,6 +95,38 @@ class CorePluginCatalogTests(unittest.TestCase):
         self.assertEqual(set(manager.states.values()), {"disabled"})
         self.assertEqual(app.test_client().get("/core/health").status_code, 200)
 
+    def test_verified_installed_source_can_remain_disabled_without_import(self):
+        from unittest.mock import patch
+        from core.plugin_distributions import PluginDistributionError
+
+        verified_distribution = object()
+        manifest = {
+            "name": "ticker", "version": "1.0.1",
+            "entrypoint": "ticker_gateway:create_plugin",
+            "api_min": "1.1.0", "api_max": "1.1.0", "dependencies": [],
+        }
+
+        def resolve(**kwargs):
+            if kwargs["distribution_name"] == "47flare-ticker-plugin":
+                return verified_distribution
+            raise PluginDistributionError("plugin distribution is missing: synthetic")
+
+        with (patch("core.plugin_sources.resolve_installed_plugin", side_effect=resolve),
+              patch("core.plugin_sources.read_verified_manifest", return_value=manifest),
+              patch("core.plugin_sources.load_verified_plugin",
+                    side_effect=AssertionError("disabled distribution code was loaded")) as load):
+            sources = core_plugin_sources(allow_source_tree=False)
+            self.assertEqual([source.manifest.name for source in sources], ["ticker"])
+            app = self.make_app((), sources=sources)
+
+        manager = app.extensions["47flare.plugin_manager"]
+        self.assertIn("ticker", manager.sources)  # verified distribution was discovered
+        self.assertEqual(manager.states["ticker"], "disabled")
+        self.assertEqual(manager.diagnostics["ticker"]["code"], "disabled_by_configuration")
+        self.assertNotIn("ticker", manager._instances)
+        self.assertEqual(app.test_client().get("/ticker/health").status_code, 404)
+        load.assert_not_called()
+
     def test_one_missing_package_does_not_prevent_independent_plugins(self):
         from dataclasses import replace
 

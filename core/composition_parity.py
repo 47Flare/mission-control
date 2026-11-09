@@ -1,0 +1,150 @@
+"""Read-only structural snapshots and comparisons for Core compositions.
+
+This module does not activate plugins or impose equality between legacy and
+modular hosts. It reports concrete differences for an integrator to review.
+"""
+from __future__ import annotations
+
+from collections import defaultdict
+
+from .csrf import MUTATING_METHODS, SAFE_METHODS
+
+
+def snapshot_composition(app, *, navigation=None) -> dict:
+    """Return route, plugin, policy, dependency and optional navigation facts."""
+    routes = []
+    endpoint_routes = defaultdict(list)
+    for rule in app.url_map.iter_rules():
+        methods = sorted(rule.methods or ())
+        routes.append({"path": rule.rule, "endpoint": rule.endpoint,
+                       "methods": methods})
+        for method in methods:
+            endpoint_routes[rule.endpoint].append((rule.rule, method))
+    routes.sort(key=lambda item: (item["path"], item["endpoint"], item["methods"]))
+
+    manager = app.extensions.get("47flare.plugin_manager")
+    modules = []
+    policies = []
+    csrf_gaps = []
+    csrf_guard_registered = False
+    if manager is not None:
+        for name in sorted(set(manager.sources) | set(manager.states)):
+            source = manager.sources.get(name)
+            diagnostic = manager.diagnostics.get(name, {})
+            modules.append({
+                "name": name,
+                "source_discovered": source is not None,
+                "state": manager.states.get(name, "missing"),
+                "diagnostic": diagnostic.get("code"),
+                "version": source.manifest.version if source else None,
+                "entrypoint": source.manifest.entrypoint if source else None,
+                "dependencies": sorted(source.manifest.dependencies) if source else [],
+                "initialize_on_startup": source.initialize_on_startup if source else None,
+                "active": name in manager._instances,
+            })
+        for (endpoint, method), permission in sorted(manager._route_policies.items()):
+            for path, _registered_method in endpoint_routes.get(endpoint, ()):
+                if _registered_method == method:
+                    policies.append({"path": path, "endpoint": endpoint,
+                                     "method": method, "permission": permission})
+        csrf_guard_registered = any(
+            getattr(callback, "__self__", None) is manager
+            and getattr(callback, "__func__", None) is type(manager)._guard_plugin_request
+            for callbacks in app.before_request_funcs.values()
+            for callback in callbacks
+        )
+        for rule in app.url_map.iter_rules():
+            if rule.endpoint not in manager._plugin_endpoints:
+                continue
+            for method in sorted(rule.methods or ()):
+                requires_policy = method not in SAFE_METHODS or method in MUTATING_METHODS
+                if requires_policy and (rule.endpoint, method) not in manager._route_policies:
+                    csrf_gaps.append({"path": rule.rule, "endpoint": rule.endpoint,
+                                      "method": method, "reason": "missing_method_policy"})
+                if requires_policy and not csrf_guard_registered:
+                    csrf_gaps.append({"path": rule.rule, "endpoint": rule.endpoint,
+                                      "method": method, "reason": "core_guard_not_registered"})
+
+    blueprints = sorted(app.blueprints)
+    return {
+        "schema_version": 1,
+        "bootstrap": app.extensions.get("47flare.dashboard.bootstrap", "unlabelled"),
+        "routes": routes,
+        "blueprints": blueprints,
+        "modules": modules,
+        "route_policies": sorted(policies, key=lambda item: (
+            item["path"], item["method"], item["endpoint"], item["permission"])),
+        "plugin_csrf": {"guard_registered": csrf_guard_registered,
+                        "uncovered_mutations": csrf_gaps},
+        "navigation": navigation or {},
+    }
+
+
+def compare_compositions(left: dict, right: dict) -> dict:
+    """Report differences; never treats differing route counts as a failure."""
+    def route_map(snapshot):
+        return {(route["path"], method): route["endpoint"]
+                for route in snapshot.get("routes", [])
+                for method in route.get("methods", [])}
+
+    left_routes = route_map(left)
+    right_routes = route_map(right)
+    route_keys = set(left_routes) | set(right_routes)
+    route_differences = [
+        {"path": path, "method": method,
+         "left_endpoint": left_routes.get((path, method)),
+         "right_endpoint": right_routes.get((path, method))}
+        for path, method in sorted(route_keys)
+        if left_routes.get((path, method)) != right_routes.get((path, method))
+    ]
+
+    def policy_map(snapshot):
+        return {(item["path"], item["method"]): item["permission"]
+                for item in snapshot.get("route_policies", [])}
+
+    left_policies, right_policies = policy_map(left), policy_map(right)
+    policy_keys = set(left_policies) | set(right_policies)
+    policy_differences = [
+        {"path": path, "method": method,
+         "left_permission": left_policies.get((path, method)),
+         "right_permission": right_policies.get((path, method))}
+        for path, method in sorted(policy_keys)
+        if left_policies.get((path, method)) != right_policies.get((path, method))
+    ]
+
+    def module_map(snapshot):
+        return {item["name"]: item for item in snapshot.get("modules", [])}
+
+    left_modules, right_modules = module_map(left), module_map(right)
+    module_names = set(left_modules) | set(right_modules)
+    module_differences = [
+        {"name": name, "left": left_modules.get(name), "right": right_modules.get(name)}
+        for name in sorted(module_names)
+        if left_modules.get(name) != right_modules.get(name)
+    ]
+    navigation_differences = {}
+    for role in sorted(set(left.get("navigation", {})) | set(right.get("navigation", {}))):
+        left_paths = set(left.get("navigation", {}).get(role, []))
+        right_paths = set(right.get("navigation", {}).get(role, []))
+        if left_paths != right_paths:
+            navigation_differences[role] = {
+                "left_only": sorted(left_paths - right_paths),
+                "right_only": sorted(right_paths - left_paths),
+            }
+
+    return {
+        "left_bootstrap": left.get("bootstrap"),
+        "right_bootstrap": right.get("bootstrap"),
+        "routes_and_methods": route_differences,
+        "policies": policy_differences,
+        "modules_and_dependencies": module_differences,
+        "navigation": navigation_differences,
+        "csrf_gaps": {
+            "left": left.get("plugin_csrf", {}).get("uncovered_mutations", []),
+            "right": right.get("plugin_csrf", {}).get("uncovered_mutations", []),
+        },
+        "equal": not any((route_differences, policy_differences,
+                           module_differences, navigation_differences,
+                           left.get("plugin_csrf", {}).get("uncovered_mutations"),
+                           right.get("plugin_csrf", {}).get("uncovered_mutations"))),
+    }

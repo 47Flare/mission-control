@@ -386,6 +386,10 @@ class PluginManager:
         for name, state in tuple(self.states.items()):
             if name not in enabled and state == "discovered":
                 self.states[name] = "disabled"
+                self.diagnostics[name] = {
+                    "code": "disabled_by_configuration",
+                    "source_available": True,
+                }
         enabled -= self._disabled
         for name in set(enabled) - self.sources.keys():
             if self.states.get(name) != "untrusted":
