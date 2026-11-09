@@ -4,7 +4,7 @@ Atualizado pelo Inter. Base consolidada da missão: `87be179dfcf3fb9c5d36c712ebe
 
 | Missão/frente | Responsável | Branch/worktree | Estado | Entrega/dependência |
 |---|---|---|---|---|
-| G46 Inter — composição e integração | Inter | `integration/g46-continuum` / `integration-bo-g46-inter` | Integrado e validado; documentação/manifesto em fecho | Commit próprio `c978b6b`; G46 pronta para auditoria independente |
+| G46 Inter — composição e integração | Inter | `integration/g46-continuum` / `integration-bo-g46-inter` | Concluída, pronta para auditoria independente G46-A | Commit próprio `c978b6b`; G46 pronta para auditoria independente |
 | G46-F — validação de autorização Core | Forge | `feature/g46-core-identity` / `integration-bo-g46-forge` | Concluída, worktree limpa | Origem `b3c9d3f`; integrado seletivamente como `d2c8e84` |
 | G46-V — localização PT/EN | Vega | `feature/g46-dashboard-parity` / `integration-bo-g46-vega` | Concluída, worktree limpa | Origem `c1b623f`; port exato `9d92532`; integrado como `b95b302` |
 | G46-V — catálogo comum de ferramentas de plugin | Vega | mesma worktree Vega | Concluída, worktree limpa | Origem `d473e7b`; integrado seletivamente como `55fd1ba` |
@@ -28,3 +28,4 @@ Atualizado pelo Inter. Base consolidada da missão: `87be179dfcf3fb9c5d36c712ebe
 3. Tratar separadamente persistência/uso único do state OAuth e auditoria durável antes de alegações operacionais.
 4. Executar Linux Filer e reativar testes Email apenas em ambientes sintéticos/revistos.
 5. Não concluir paridade do Dashboard sem decisão e validação das rotas legacy que continuam ausentes.
+
