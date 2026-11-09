@@ -1,0 +1,111 @@
+{
+  "mission": "G58 — primeira jornada funcional completa",
+  "schema_version": 1,
+  "base_commit": "eaedbfaf3c5b73fb7e3e30e81d3a5cf9cb44607e",
+  "branch": "integration/g58-client-journey",
+  "candidate_head_before_manifest": "5e210cfcf130587bac5a5b3143d4b5ec5cb8bcfa",
+  "integration_commits": [
+    "483d9ce6b96eff6c97e4bf197b36595fb8c58fa8",
+    "e4aeaffd5010d457b333e002e01467440067750c",
+    "7a1143323a474d1565d591940f51e310b632030e",
+    "5e210cfcf130587bac5a5b3143d4b5ec5cb8bcfa"
+  ],
+  "specialist_sources": {
+    "Nexus": {
+      "branch": "feature/g58-dashboard-composition",
+      "commits": [
+        "7be88b8005a71d42f1a013a98ed45e5565ddeb49",
+        "1939166963dc63c2be819241a587e030873f11d0",
+        "9e50a2a6ac9f4736a7d2b446414cf1f528b5eee2"
+      ],
+      "integrated_selectively": true
+    },
+    "Prism": {
+      "branch": "feature/g58-journey-parity",
+      "commit": "6b135fac4b2300e42c77d54d3ac6305684040016",
+      "integrated_selectively": true
+    },
+    "Forge": {
+      "branch": "feature/g58-core-auth",
+      "commit": "eaedbfaf3c5b73fb7e3e30e81d3a5cf9cb44607e",
+      "result": "read-only review; no additional implementation required"
+    },
+    "Vega": {
+      "branch": "feature/g58-client-ui",
+      "commit": "eaedbfaf3c5b73fb7e3e30e81d3a5cf9cb44607e",
+      "result": "no UI change required for the tested journey"
+    },
+    "Aegis": {
+      "result": "read-only adversarial review; no blocking finding or separate code commit"
+    }
+  },
+  "files": [
+    {
+      "path": "core/dashboard.py",
+      "category": "runtime_composition",
+      "change": "modified",
+      "git_blob": "a3e025daf3d02d13d9bd59c52703b740a4a8517e",
+      "sha256": "d4bda6c4db5a9c17b59629dc0d5f68849bd7bdb65af231d3649ecb179bc7ef8b",
+      "purpose": "opt-in laboratory composition of Core client identity/account routes with selected legacy hosting handlers"
+    },
+    {
+      "path": "legacy_dashboard_composition.py",
+      "category": "runtime_composition",
+      "change": "modified",
+      "git_blob": "37cc32da1ad582db11fa86ba377d3d8a73a01b7e",
+      "sha256": "4fe39ab7ff90233197bd7f0df0c5603567b977b3e34458e950a54b8d5445f481",
+      "purpose": "mount only the legacy hosting module required by the journey, preserving existing handlers and guards"
+    },
+    {
+      "path": "tests/test_g58_dashboard_composition.py",
+      "category": "test",
+      "change": "added",
+      "git_blob": "3b42eadc36e83b1d8d072bc7c3cbb3d37cdbdd8a",
+      "sha256": "bd250916387fdc4180013dd839a9d5a1f05a0f06343f2687c0a41493c95297e0",
+      "purpose": "composition and route collision coverage"
+    },
+    {
+      "path": "tests/test_g58_modular_client_hosting_journey.py",
+      "category": "end_to_end_synthetic_test",
+      "change": "added",
+      "git_blob": "81b687c25aafbe2f5555e6eaaea36548920cbe71",
+      "sha256": "f75635ddcf32b3a8980aad8aab3c813d1fc2fc51f7592a76fb9d13f32e8421ad",
+      "purpose": "single-app HTTP journey through synthetic login, account selection, client landing, hosting list/detail, cross-account denial and membership revocation"
+    }
+  ],
+  "validation": {
+    "runner": "dev/test.ps1 (G9.3)",
+    "python": "3.12.14",
+    "dependency_setup": "17 authorized Windows cp312 wheels installed into this worktree's own .venv; pip check clean",
+    "tests_run": 893,
+    "passed": 876,
+    "skipped": 17,
+    "failed": 0,
+    "errors": 0,
+    "diff_check": "passed",
+    "synthetic_only": true
+  },
+  "journey_evidence": [
+    "synthetic client login and callback in the same Flask application",
+    "authorized account selection; invalid CSRF leaves session unchanged and valid CSRF selects the account",
+    "client landing and hosting list/detail use the composed routes and injected fake inventory",
+    "foreign-account hosting detail is denied",
+    "revoked membership denies detail and returns the client to account selection",
+    "route count/collision assertions cover the composed application"
+  ],
+  "security_and_scope": {
+    "no_google_oauth_or_external_services": true,
+    "no_operational_migrations_or_customer_data": true,
+    "no_push_or_publication": true,
+    "hosting_inventory": "a callable is injected by trusted host configuration; synthetic nature is guaranteed by the test fixture/configuration, not inferred from callability alone"
+  },
+  "limitations": [
+    "The composition is an explicit laboratory opt-in and does not replace the legacy Dashboard bootstrap.",
+    "Only the account/client-home and hosting journey is composed; other client portal routes remain outside this slice.",
+    "Hosting handlers remain legacy implementations behind the selected legacy-hosting adapter, with their existing authorization and revocation checks.",
+    "17 tests remain skipped by the suite: 10 Linux Engine/Filer tests and 7 legacy Email tests; they are not counted as passed.",
+    "No operational parity, production readiness, or publication authorization is claimed.",
+    "Independent Seth audit of the frozen final candidate is pending."
+  ],
+  "manifest_self_hash": "omitted to avoid self-reference"
+}
