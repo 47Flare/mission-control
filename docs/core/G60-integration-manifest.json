@@ -1,0 +1,216 @@
+{
+  "mission": "G60 — Marco B: Hosting distribuível e SDK funcional",
+  "schema_version": 1,
+  "base_g59": "bfcf6fb4521d51fc216f5194472774f74413624d",
+  "branch": "integration/g60-hosting-distribution",
+  "code_candidate_head": "d7812d9b14ac6a1926bfc6b2f673ccb7fec6aa09",
+  "runtime": {
+    "os": "Windows AMD64",
+    "python": "3.12.14",
+    "lock_sha256": "fc08a06181e872e0297c544e93843ff6dba40296f2db57989f84a88841b94b23"
+  },
+  "integration_commits": [
+    "8b3264edc85b4e9ed18504c23bf5374b205f1174",
+    "586b4607fedfb7310671eac7cfff5983e6f10e6f",
+    "a884371ac19a1f92dcf2f8743db7c72a8597baf7",
+    "78ae6d77fc8cf0efa984fa0e014ea62a6d0447cf",
+    "bd662fcf47208c1f47fea5d7759b1406b0d3ca5b",
+    "d7812d9b14ac6a1926bfc6b2f673ccb7fec6aa09"
+  ],
+  "specialist_sources": {
+    "Nexus": {
+      "branch": "feature/g60-hosting-nexus",
+      "commit": "6560a1df37226791d8b64b0083edddabc4c058d3",
+      "integrated_selectively": true
+    },
+    "Forge": {
+      "branch": "feature/g60-sdk-forge",
+      "commits": [
+        "221b176315f1a6b83a62948db794c0c0ff78a730",
+        "244ba35784cff9d804d7d681a52eb2eb8e98a4b5"
+      ],
+      "integrated_selectively": true
+    },
+    "Prism": {
+      "branch": "feature/g60-distribution-prism",
+      "commit": "d337da3222bd92c717ca183f771ecb15662d2595",
+      "integrated_selectively": true
+    },
+    "Aegis": {
+      "branch": "feature/g60-distribution-aegis",
+      "base_review": "read-only initial G60 trust review; final candidate review pending"
+    }
+  },
+  "wheels": [
+    {
+      "distribution": "47flare-hosting-plugin",
+      "version": "1.0.0",
+      "source_commit": "6560a1df37226791d8b64b0083edddabc4c058d3",
+      "path": "C:/Users/Montas/Documents/47flare/release-lab/g60-hosting-artifacts/47flare_hosting_plugin-1.0.0-py3-none-any.whl",
+      "sha256": "cc398a34cfd9cd8078ab90f1bdeac0572ba5fcdfff142fdd01aca76120cfde71",
+      "build": "pip wheel --no-index --no-deps --no-build-isolation; setuptools 84.2.1 / wheel 0.48.0 via pre-existing builder environment",
+      "pip_check": "passed with dependencies complete; expected tzdata missing probe kept Hosting unavailable"
+    },
+    {
+      "distribution": "47flare-example-plugin",
+      "version": "1.0.0",
+      "source_commit": "221b176315f1a6b83a62948db794c0c0ff78a730",
+      "path": "C:/Users/Montas/Documents/47flare/release-lab/g60-forge-repro-e/47flare_example_plugin-1.0.0-py3-none-any.whl",
+      "sha256": "70369f073eed59dc29a9e261ecac8ee44c6c67a3187cc7337b59072b1a6e6c10",
+      "reproducible_builds": 2,
+      "identical_sha256": true,
+      "pip_check": "passed"
+    }
+  ],
+  "validation": {
+    "core_distribution_spec_tests": "5 passed",
+    "hosting_plugin_tests": "10 passed",
+    "core_plugin_catalog_tests": "14 passed",
+    "installed_example_tests": "6 passed",
+    "installed_g59_hosting_journey": "1 passed",
+    "full_suite": {
+      "runner": "dev/test.ps1 (G9.3)",
+      "executed": 913,
+      "passed": 896,
+      "skipped": 17,
+      "failed": 0,
+      "expected_failures": 0
+    },
+    "diff_check": "passed; verified after documentation generation"
+  },
+  "security_and_limitations": [
+    "The host owns PluginDistributionSpec; installed entry points are not scanned and installation does not approve or activate plugins.",
+    "The verified loader and RECORD check integrity of locally installed bytes, not publisher authenticity.",
+    "Hosting isolation relies on trusted HostingReadPort filtering/revalidating current account for each read; this has no operational adapter proof.",
+    "Revocation during an in-flight HostingReadPort operation is not demonstrated.",
+    "Python plugins share the Core process; no process sandbox or persistent administration/hot-unload/operational rollback is provided.",
+    "17 ignored tests remain pending and are not counted as passed."
+  ],
+  "independent_audit": {
+    "Prism": "GO condicionado para distribuição offline e funcionalidade sintética; NO-GO operacional.",
+    "Aegis": "final candidate review pending",
+    "Seth": "pending read-only review of frozen candidate SHA"
+  },
+  "files": [
+    {
+      "path": "core/__init__.py",
+      "git_blob": "38a3b63ca8131a7227ac33fdb9605d12cff29fe0",
+      "sha256": "617fa86aa71c1142460a104c09eb161fe399e9e09d49b1abb316586a356b36bf",
+      "category": "core_distribution_composition"
+    },
+    {
+      "path": "core/dashboard.py",
+      "git_blob": "c11455bfa49636ae4c422dd2b0be4b0911bf4a54",
+      "sha256": "4e26a12ec7c6b4f3b56beea989047232eac067d5f9d40088108915e7cfa01afb",
+      "category": "core_distribution_composition"
+    },
+    {
+      "path": "core/plugin_sources.py",
+      "git_blob": "8a09bc50893e4977a7914f9a8f2e3a68f30d1520",
+      "sha256": "d91cc5034dce4b3fad090467daeae5aebc7ed6da7212f82ca3fcdfee7f52754d",
+      "category": "core_distribution_composition"
+    },
+    {
+      "path": "docs/core/DISTRIBUTION_CONTRACT_V1.md",
+      "git_blob": "8778ecc371a9d90e34452c97932644f9daedbfd2",
+      "sha256": "2524a6d33f9537c0764d111a3bcb5395995fff157dd2bd1cf6387210350d4f17",
+      "category": "documentation_or_validation_report"
+    },
+    {
+      "path": "docs/core/G60-I-REPORT.md",
+      "git_blob": "e67b7f2aa3f36a334141a76090da409b8220b675",
+      "sha256": "db0ef7629d467947feef320c1db7bf20c2c89df14df3d17a0628bd6a7da91cee",
+      "category": "documentation_or_validation_report"
+    },
+    {
+      "path": "docs/core/G60-PRISM-REPORT.md",
+      "git_blob": "81d816d39b654afc415527b3055b38f2e418c6ec",
+      "sha256": "fe69376dc533ad5ae5111d44f220cfdcd94f717473966b42305dc376f52d88ca",
+      "category": "documentation_or_validation_report"
+    },
+    {
+      "path": "docs/core/PLUGIN_SDK_V1.md",
+      "git_blob": "d72415b11827e070a1ed518a3e49506f705b959e",
+      "sha256": "ca1d28ab450585cbe5b172e8664593bf8ad58c1373f0c9c7340e0331a7f92c99",
+      "category": "documentation_or_validation_report"
+    },
+    {
+      "path": "hosting_plugin/plugin.py",
+      "git_blob": "28cbbe173adef643a3ad3a291fc5277f11a2527d",
+      "sha256": "4b0efa6a80aa505b8bb29c627fef4c52dba6292cc06f30240bfeb8eaccd0dbfe",
+      "category": "hosting_distribution"
+    },
+    {
+      "path": "hosting_plugin/pyproject.toml",
+      "git_blob": "9b5017c04b529821d107c7fd1e7293a7a553a2a9",
+      "sha256": "d04e165257b933ef47bc7a9978fa1d0d79bb506a65e5f369d191253639d12694",
+      "category": "hosting_distribution"
+    },
+    {
+      "path": "sdk/.gitignore",
+      "git_blob": "df54664549f02fbf21c6fbd38b20bd08b5940e0c",
+      "sha256": "9e6e1f4580a754bf0d38e95fcd76048aa49745ed4257b8c0f4ed6e79d6d6fdf0",
+      "category": "sdk_example"
+    },
+    {
+      "path": "sdk/build_example.ps1",
+      "git_blob": "9870a355fff4c6f6c170cd8701d036a7a1551ae0",
+      "sha256": "8bd991bab44d8744282840f6f3735347507d5ef8a52e0b1610c8f2cae4faad3c",
+      "category": "sdk_example"
+    },
+    {
+      "path": "sdk/examples/47flare_example_plugin/README.md",
+      "git_blob": "ebb22249302bafe8353c5417478fb35b2c4eee1e",
+      "sha256": "d18277af2c2a609ecf285e8ecbed402d5379e327d13eaac3e49fdd360d7a3421",
+      "category": "sdk_example"
+    },
+    {
+      "path": "sdk/examples/47flare_example_plugin/flare_example_plugin/__init__.py",
+      "git_blob": "e16ec218d5e5ae69f96ac0802d7286c075148923",
+      "sha256": "b0a1c656c115d6519ee99f54a5ab702202a241d946509aa837c66b55d211d98d",
+      "category": "sdk_example"
+    },
+    {
+      "path": "sdk/examples/47flare_example_plugin/flare_example_plugin/manifest.json",
+      "git_blob": "e7c2932eafbe95d4beb167a1d4e59d982dbd6045",
+      "sha256": "caa864a2d310e1b48f9570eef88232e93ed1303f3a8dcd95a64ecfbb95762e16",
+      "category": "sdk_example"
+    },
+    {
+      "path": "sdk/examples/47flare_example_plugin/pyproject.toml",
+      "git_blob": "b7d4d30fc6a9fd7594421f0ad985af8332a5eee0",
+      "sha256": "8a98d5f8173c94e223053d4649fdbae091152b095118f6b18e0415f5b3fb4965",
+      "category": "sdk_example"
+    },
+    {
+      "path": "sdk/requirements-build.txt",
+      "git_blob": "487697a65cfecdfd24925ea890ab331ddf64790f",
+      "sha256": "2d644d0798c6cb45998e36406d2129041fe5fc00a7f31a35ce844a2038f687eb",
+      "category": "sdk_example"
+    },
+    {
+      "path": "sdk/tests/test_example_core_absent.py",
+      "git_blob": "7302d6343946882c46bd9e82772cc55e8243103d",
+      "sha256": "2fa390ec8a2cfe624cf98ae41cc12f854b06fa999fb13707143782425362d0b8",
+      "category": "sdk_example"
+    },
+    {
+      "path": "sdk/tests/test_installed_example_plugin.py",
+      "git_blob": "9d4cc2829a8764e483a5486de24a120ed7ed26b9",
+      "sha256": "d07ed54b91b89415031415b9b36fd8dc205af38846aeb81ec522783b7277a422",
+      "category": "sdk_example"
+    },
+    {
+      "path": "tests/test_g59_hosting_plugin.py",
+      "git_blob": "7034654ac818e2b57c79f7709997240818abc188",
+      "sha256": "a7fc64f52af0c760caf455ff633fa27813308026cd12e876180a90d07d568ab5",
+      "category": "tests"
+    },
+    {
+      "path": "tests/test_g60_plugin_distribution_specs.py",
+      "git_blob": "67ed877a7cdfc25aff77c54ae835388578380d4a",
+      "sha256": "c1266fed8fb8b8054b76ff05b58f051dc1ac73c29b7491369ebe1e2b722fbc86",
+      "category": "tests"
+    }
+  ]
+}
