@@ -1,19 +1,20 @@
-# Estado atual — G47 Operação Sinfonia
+# Estado atual — Operação Libertação Total
 
 ## Overlay actual — G53 jornada de cliente Core-only
 
-- Base: candidata G52 `ae6043d7d64a4b2db6088fd42251f64acf50bf3c`, preservada e em auditoria Seth read-only.
+- Base: candidata G52 `ae6043d7d64a4b2db6088fd42251f64acf50bf3c`, preservada; auditoria Seth read-only concluída.
 - Central G53: `integration/g53-client-journey`, worktree `integration-bo-g53-inter`, criada nesse SHA.
 - Nexus implementa shell/landing Core-only opt-in; Prism recolhe evidência HTTP; Aegis verifica isolamento e revogação de contexto. Ownership/path registado em `docs/core/G53-I-REPORT.md`.
 - Lacuna: escolha de conta G52 redirecciona para `/dashboard/client/`, mas a composição Core-only ainda não monta esta landing route.
 - Sem alterações ao default legacy/OAuth; só dados sintéticos, sem Google, serviços, CTs, credentials, dados reais, migrations operacionais, push ou publicação.
 
-## Overlay actual — G52 candidata consolidada; auditoria pendente
+## Overlay actual — G52 candidata consolidada; auditoria concluída
 
 - Candidata central: `integration/g52-continuum`; base G51 congelada e preservada em `817402c89d7f33c8f9c6f05ba83d272259642e6`.
 - Entregas finais integradas selectivamente: Aegis `a6f8abc376b03c89f75e6dd8ef8942d29d992fe0`, Prism `ac56b615988f0647c7bd3b05ee6186bb80769f41`, Nexus `8d761586d4d2cf06e0f8f172dfc5f3ac8d9edab9`. O commit Nexus intermédio com rotas manuais foi revisto e não integrado.
 - Suite G52 central: 820 executados, 803 aprovados, 17 ignorados, zero falhas/erros. Os 17 ignorados permanecem pendentes: 10 Linux Filer e 7 Email legacy.
-- `git diff --check` G51→G52 passou. Relatório e manifesto finais estão a ser fechados antes do commit de checkpoint e auditoria Seth read-only.
+- Seth confirmou o SHA exato, worktree limpa e 11/11 artefactos do manifesto sem divergências Git blob/SHA-256. Parecer condicionado: GO para desenvolvimento sintético; NO-GO OAuth operacional, paridade total/substituição do Dashboard e publicação. O Seth não repetiu a suite.
+- `git diff --check` G51→G52 passou. G52 permanece preservada; G53 decorre noutra worktree.
 - Sem OAuth/Google operacional, serviços/CTs, credenciais/dados reais, migrations operacionais, workers, push, publicação ou deploy.
 
 ## Overlay atual — G51 consolidada; auditoria pendente
