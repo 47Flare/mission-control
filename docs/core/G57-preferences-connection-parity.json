@@ -1,0 +1,55 @@
+{
+  "audit": "G57 Prism — SQLite connection contract",
+  "base_commit": "642c2649ff36954d08b04645a34697b77b66c29c",
+  "branch": "feature/g57-preferences-comparison",
+  "scope": "Read-only comparison tests and evidence only; no functional source changes.",
+  "synthetic_fixture": {
+    "database": "test_panel CLIENTS_DB under a disposable temporary directory",
+    "schema": ["existing fixture schema", "g57_connection_probe", "g57_connection_parent", "g57_connection_child"],
+    "data": "synthetic baseline marker and synthetic parent row only",
+    "external_services": false
+  },
+  "target_factory": {
+    "expected_api_from_Nexus": "core.legacy_modules.dashboard_preferences_store.flask_clients_connection_factory()",
+    "present_in_G57_base": false,
+    "observed_module_api": ["clients_connection_factory()", "SQLiteDashboardPreferencesStore(connection_factory)"],
+    "host_binding_in_base": "core/dashboard.py composes SQLiteDashboardPreferencesStore(clients.connect)",
+    "result": "not compared; focused test is skipped until Nexus API is integrated"
+  },
+  "clients_connect_baseline": {
+    "path": "equals app.config['CLIENTS_DB'] (asserted at runtime; randomized temp path omitted)",
+    "row_factory": "sqlite3.Row",
+    "foreign_keys": 1,
+    "busy_timeout_ms": 10000,
+    "commit": "synthetic write is visible to a subsequent connection",
+    "rollback": "exception rolls back synthetic write",
+    "close": "captured connection raises sqlite3.ProgrammingError after context exit",
+    "schema_and_data": "synthetic existing schema and baseline row are visible"
+  },
+  "comparison_test_when_factory_is_available": {
+    "assertions": [
+      "Core and clients.connect resolve to the same synthetic CLIENTS_DB path",
+      "row_factory, foreign_keys and busy_timeout match and meet expected values",
+      "existing synthetic schema and marker data are identical through both factories",
+      "Core and legacy context managers both commit successful writes",
+      "Core and legacy context managers both roll back on an exception",
+      "both close connections on normal and exceptional exit",
+      "foreign-key enforcement is active"
+    ],
+    "physical_independence_claim": false
+  },
+  "execution": {
+    "python": "3.12.14",
+    "command": "python -m unittest tests.test_g57_preferences_connection_parity -v",
+    "run": 2,
+    "passed": 1,
+    "skipped": 1,
+    "failed": 0,
+    "skip_reason": "flask_clients_connection_factory is absent from the frozen G57 base"
+  },
+  "interpretation": [
+    "Matching connection configuration and targeting the same file do not prove physical storage independence.",
+    "No equivalence result for the proposed factory is claimed until the API exists and the skipped test executes.",
+    "Opening both factories against one CLIENTS_DB is a compatibility/connection-contract check, not an isolation test."
+  ]
+}
