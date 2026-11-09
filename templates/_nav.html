@@ -11,7 +11,7 @@
       <div class="pref-row"><button type="button" data-theme-choice="auto">Automático</button><button type="button" data-theme-choice="light">Claro</button><button type="button" data-theme-choice="dark">Escuro</button></div>
       <div class="pref-label">Idioma / Language</div>
       <div class="pref-row"><button type="button" data-lang-choice="pt">PT</button><button type="button" data-lang-choice="en">EN</button></div>
-      <a href="/dashboard/">Visão geral</a>
+      <a href="/dashboard/"><span class="command-pt">Visão geral</span><span class="command-en">Overview</span></a>
       {% for tool in dashboard_tools %}<a href="{{ tool.path }}"><span class="command-pt">{{ tool.name[0] }}</span><span class="command-en">{{ tool.name[1] }}</span>{% if tool.path=='/dashboard/tickets' and ticket_unread_count %}<span class="ticket-badge" aria-label="Notificações de tickets por ler">{{ ticket_unread_count }}</span>{% endif %}</a>{% endfor %}
       {% for item in dashboard_plugin_admin_menu|default([]) %}<a href="{{ item.href }}"><span class="command-pt">{{ item.label.pt }}</span><span class="command-en">{{ item.label.en }}</span></a>{% endfor %}
     </div>
@@ -19,6 +19,6 @@
   <a class="mark" href="/dashboard/" aria-label="Início do Mission Control"><img src="/favicon.svg" alt=""></a>
   <details>
     <summary aria-label="Conta"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-5 3.6-7 8-7s8 2 8 7"/></svg></summary>
-    <div class="popup account">{% if session.get('admin_sub') %}<a href="https://47flare.com/">Visitar o site</a>{% elif session.get('user_id') %}<a href="/dashboard/select-account">Mudar de conta</a>{% if client_context and client_context.delegated %}<small>Acesso através de {{ client_context.access_client.name }}</small>{% endif %}{% endif %}{% if dashboard_logout_enabled|default(true) %}<form action="/dashboard/logout" method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">Terminar sessão</button></form>{% endif %}</div>
+    <div class="popup account">{% if session.get('admin_sub') %}<a href="https://47flare.com/"><span class="command-pt">Visitar o site</span><span class="command-en">Visit website</span></a>{% elif session.get('user_id') %}<a href="/dashboard/select-account"><span class="command-pt">Mudar de conta</span><span class="command-en">Switch account</span></a>{% if client_context and client_context.delegated %}<small><span class="command-pt">Acesso através de</span><span class="command-en">Access through</span> {{ client_context.access_client.name }}</small>{% endif %}{% endif %}{% if dashboard_logout_enabled|default(true) %}<form action="/dashboard/logout" method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit"><span class="command-pt">Terminar sessão</span><span class="command-en">Sign out</span></button></form>{% endif %}</div>
   </details>
 </nav>
