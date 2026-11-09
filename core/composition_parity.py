@@ -79,6 +79,21 @@ _G47_ROUTE_CLASSES = {
     ),
 }
 
+_G48_ROUTE_GROUPS = {
+    "/dashboard/": "endpoint_alias",
+    "/dashboard/preferences.js": "endpoint_alias",
+    "/dashboard/quick-actions": "quick_actions_csrf",
+    "/dashboard/logout": "lab_logout_substitution",
+    "/dashboard/login": "legacy_auth_routes",
+    "/dashboard/login/google": "legacy_auth_routes",
+    "/dashboard/client/login": "legacy_auth_routes",
+    "/dashboard/client/login/google": "legacy_auth_routes",
+    "/dashboard/domains": "domains_read",
+    "/dashboard/domains/alerts": "domains_alerts",
+    "/dashboard/domains/recipients": "domains_recipients",
+    "/dashboard/incidents/<incident_id>": "incident_read",
+}
+
 
 def _g47_route_classification(path):
     known = _G47_ROUTE_CLASSES.get(path)
@@ -102,8 +117,202 @@ def _route_matrix(route_differences):
     rows = []
     for difference in route_differences:
         classification, reason = _g47_route_classification(difference["path"])
-        rows.append({**difference, "classification": classification, "reason": reason})
+        group = _G48_ROUTE_GROUPS.get(difference["path"])
+        if group is None and classification == "harness_dependency":
+            group = "modular_test_harness"
+        rows.append({**difference, "classification": classification,
+                     "group": group or "unmapped", "reason": reason})
     return rows
+
+
+def compare_http_evidence(baseline: dict, candidate: dict) -> dict:
+    """Compare sanitized black-box cases under identical fixture identities.
+
+    Each case is keyed by bootstrap, profile, permissions, context, services,
+    method, path and probe. A missing or changed key is unverified; fixtures
+    are never silently treated as equivalent when their security context differs.
+    """
+    key_fields = ("bootstrap", "profile", "permissions", "context",
+                  "services", "method", "path", "probe")
+    compared_fields = ("status", "endpoint", "content", "authorization",
+                       "csrf", "isolation", "navigation")
+
+    def index(document):
+        output = {}
+        for case in document.get("cases", []):
+            key = tuple(case.get(field) for field in key_fields)
+            try:
+                hash(key)
+            except TypeError:
+                # Context/permission declarations may be structured values;
+                # compare them canonically without serializing HTTP bodies.
+                import json
+                key = tuple(json.dumps(case.get(field), sort_keys=True,
+                                       separators=(",", ":"))
+                            if isinstance(case.get(field), (dict, list)) else
+                            case.get(field) for field in key_fields)
+            output[key] = case
+        return output
+
+    before, after = index(baseline), index(candidate)
+    case_keys = sorted(set(before) | set(after), key=repr)
+    rows = []
+    for key in case_keys:
+        left, right = before.get(key), after.get(key)
+        context = {field: (left or right).get(field) for field in key_fields}
+        if left is None or right is None:
+            rows.append({**context, "result": "not_verified",
+                         "reason": "The same profile, permissions, context, services, method and path were not observed in both captures."})
+            continue
+        changes = {field: {"before": left.get(field), "after": right.get(field)}
+                   for field in compared_fields
+                   if left.get(field) != right.get(field)}
+        group = right.get("group") or left.get("group")
+        context["group"] = group
+        if not changes:
+            result = "unchanged"
+        elif group in {"modular_test_harness", "endpoint_alias",
+                       "lab_logout_substitution"}:
+            result = "intentional_difference"
+        elif (right.get("status") == 200 and right.get("content")
+              and left.get("status") in (404, 503)
+              and right.get("authorization") == "allow"):
+            result = "resolved"
+        elif (left.get("endpoint") is None
+              and right.get("authorization") == "deny"
+              and right.get("status") in (401, 403)):
+            result = "policy_enforced"
+        elif (left.get("endpoint") is None and right.get("endpoint")
+              and right.get("status") == 200
+              and not right.get("content")
+              and right.get("method") in {"HEAD", "OPTIONS"}):
+            result = "method_mounted_unverified"
+        elif ((left.get("authorization") in {"allow", "deny"}
+               and left.get("authorization") != right.get("authorization"))
+              or (left.get("csrf") in {"accepted", "rejected"}
+                  and left.get("csrf") != right.get("csrf"))
+              or (left.get("isolation") is not None
+                  and left.get("isolation") != right.get("isolation"))):
+            result = "policy_divergence"
+        elif (left.get("status") != right.get("status")
+              and left.get("authorization") == right.get("authorization") == "deny"
+              and left.get("csrf") == right.get("csrf") == "rejected"):
+            result = "policy_response_difference"
+        elif (group in {"domains_read", "incident_read", "domains_alerts",
+                        "domains_recipients", "legacy_auth_routes"}
+              and right.get("status") in (404, 503)):
+            result = "real_gap"
+        elif changes.get("navigation"):
+            result = "navigation_change"
+        else:
+            result = "behavior_change_review"
+        rows.append({**context, "result": result, "changes": changes})
+
+    summary = {}
+    for row in rows:
+        summary[row["result"]] = summary.get(row["result"], 0) + 1
+    return {"cases": rows, "summary": summary}
+
+
+def compare_route_baseline(baseline_legacy: dict, baseline_modular: dict,
+                           after_legacy: dict, after_modular: dict,
+                           http_parity: dict | None = None) -> dict:
+    """Compare the frozen G47 delta groups with a later composition pair.
+
+    This intentionally reports route presence separately from HTTP content and
+    authorization evidence. A mounted path alone never marks a feature done.
+    """
+    before = compare_compositions(baseline_legacy, baseline_modular)
+    after = compare_compositions(after_legacy, after_modular)
+
+    def endpoint_map(snapshot):
+        result = defaultdict(set)
+        for route in snapshot.get("routes", []):
+            for method in route.get("methods", []):
+                result[(route["path"], method)].add(route["endpoint"])
+        return result
+
+    legacy_now = endpoint_map(after_legacy)
+    modular_now = endpoint_map(after_modular)
+    after_delta_keys = {(item["path"], item["method"])
+                        for item in after["routes_and_methods"]}
+    rows = []
+    baseline_keys = set()
+    excluded = {"harness_dependency", "intentional_endpoint_alias",
+                "lab_auth_substitution"}
+    functional = {"missing_feature", "auth_migration_gap"}
+
+    def path_matches(template, observed):
+        import re
+        pattern = re.sub(r"<[^/]+>", r"[^/]+", template)
+        return re.fullmatch(pattern, observed) is not None
+
+    for original in before["route_matrix"]:
+        key = (original["path"], original["method"])
+        baseline_keys.add(key)
+        group = original["group"]
+        if original["classification"] in excluded:
+            result = "intentional"
+        elif original["classification"] == "authorization_divergence":
+            result = "policy_review"
+        elif original["classification"] in functional:
+            if key in modular_now:
+                result = "content_unverified"
+            else:
+                result = "real_gap"
+        else:
+            result = "not_verified"
+        row = {
+            "path": key[0], "method": key[1],
+            "group": group, "baseline_classification": original["classification"],
+            "result": result,
+            "baseline_legacy_endpoints": original["left_endpoints"],
+            "baseline_modular_endpoints": original["right_endpoints"],
+            "after_legacy_endpoints": sorted(legacy_now.get(key, ())),
+            "after_modular_endpoints": sorted(modular_now.get(key, ())),
+            "remaining_composition_difference": key in after_delta_keys,
+        }
+        if http_parity and original["classification"] in functional:
+            admin_cases = [case for case in http_parity.get("cases", [])
+                           if case.get("bootstrap") == "modular"
+                           and case.get("profile") == "admin"
+                           and case.get("method") == key[1]
+                           and path_matches(key[0], case.get("path", ""))
+                           and case.get("probe") == "read"]
+            if admin_cases:
+                observed = admin_cases[0]
+                changes = observed.get("changes", {})
+                row["admin_http_status"] = changes.get("status", {}).get("after")
+                row["admin_http_result"] = observed.get("result")
+                row["admin_content_markers"] = changes.get("content", {}).get("after", [])
+                if observed.get("result") == "resolved":
+                    row["result"] = "resolved"
+                elif observed.get("result") == "method_mounted_unverified":
+                    row["result"] = "method_mounted_unverified"
+        rows.append(row)
+
+    new_keys = after_delta_keys - baseline_keys
+    for path, method in sorted(new_keys):
+        rows.append({
+            "path": path, "method": method, "group": "unmapped",
+            "baseline_classification": "new_difference",
+            "result": "not_verified",
+            "baseline_legacy_endpoints": [], "baseline_modular_endpoints": [],
+            "after_legacy_endpoints": sorted(legacy_now.get((path, method), ())),
+            "after_modular_endpoints": sorted(modular_now.get((path, method), ())),
+            "remaining_composition_difference": True,
+        })
+
+    summary = {}
+    for row in rows:
+        summary[row["result"]] = summary.get(row["result"], 0) + 1
+    return {"baseline_head_facts": {
+                "route_differences": len(before["routes_and_methods"]),
+                "policies": len(before["policies"])},
+            "after_head_facts": {
+                "route_differences": len(after["routes_and_methods"]),
+                "policies": len(after["policies"])},
+            "rows": rows, "summary": summary}
 
 
 def _safe_host_configuration(app):
@@ -262,6 +471,9 @@ def compare_compositions(left: dict, right: dict) -> dict:
     for item in matrix:
         matrix_summary[item["classification"]] = (
             matrix_summary.get(item["classification"], 0) + 1)
+    group_summary = {}
+    for item in matrix:
+        group_summary[item["group"]] = group_summary.get(item["group"], 0) + 1
 
     return {
         "left_bootstrap": left.get("bootstrap"),
@@ -269,6 +481,7 @@ def compare_compositions(left: dict, right: dict) -> dict:
         "routes_and_methods": route_differences,
         "route_matrix": matrix,
         "route_matrix_summary": matrix_summary,
+        "route_group_summary": group_summary,
         "policies": policy_differences,
         "modules_and_dependencies": module_differences,
         "safe_host_configuration": configuration_differences,

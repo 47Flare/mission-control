@@ -1,0 +1,2222 @@
+{
+  "schema_version": 1,
+  "source": "G47 synthetic HTTP baseline",
+  "cases": [
+    {
+      "bootstrap": "legacy",
+      "profile": "admin",
+      "permissions": [
+        "superadmin"
+      ],
+      "context": "global",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/",
+      "probe": "read",
+      "group": "navigation",
+      "status": 200,
+      "endpoint": "dashboard",
+      "content": [
+        "admin_navigation"
+      ],
+      "authorization": "allow",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": [
+        "/dashboard/",
+        "/dashboard/activity",
+        "/dashboard/clients",
+        "/dashboard/databases",
+        "/dashboard/domain-config",
+        "/dashboard/domains",
+        "/dashboard/email",
+        "/dashboard/hosting",
+        "/dashboard/php",
+        "/dashboard/resources",
+        "/dashboard/servers",
+        "/dashboard/settings/infrastructure/mail",
+        "/dashboard/tickets",
+        "/dashboard/tickets/new"
+      ]
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "admin",
+      "permissions": [
+        "superadmin"
+      ],
+      "context": "global",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/clients",
+      "probe": "read",
+      "group": "clients_page",
+      "status": 200,
+      "endpoint": "client_admin.admin_clients",
+      "content": [
+        "account_a",
+        "account_b",
+        "admin_navigation"
+      ],
+      "authorization": "allow",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": [
+        "/dashboard/",
+        "/dashboard/activity",
+        "/dashboard/clients",
+        "/dashboard/clients/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "/dashboard/clients/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "/dashboard/clients/dddddddddddddddddddddddddddddddd",
+        "/dashboard/databases",
+        "/dashboard/domain-config",
+        "/dashboard/domains",
+        "/dashboard/email",
+        "/dashboard/hosting",
+        "/dashboard/php",
+        "/dashboard/resources",
+        "/dashboard/servers",
+        "/dashboard/settings/infrastructure/mail",
+        "/dashboard/tickets"
+      ]
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "admin",
+      "permissions": [
+        "superadmin"
+      ],
+      "context": "global",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/tickets/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "probe": "read",
+      "group": "tickets_isolation",
+      "status": 200,
+      "endpoint": "support.ticket_detail",
+      "content": [
+        "account_a",
+        "admin_navigation",
+        "ticket_a"
+      ],
+      "authorization": "allow",
+      "csrf": "not_applicable",
+      "isolation": true,
+      "navigation": [
+        "/dashboard/",
+        "/dashboard/activity",
+        "/dashboard/clients",
+        "/dashboard/databases",
+        "/dashboard/domain-config",
+        "/dashboard/domains",
+        "/dashboard/email",
+        "/dashboard/hosting",
+        "/dashboard/php",
+        "/dashboard/resources",
+        "/dashboard/servers",
+        "/dashboard/settings/infrastructure/mail",
+        "/dashboard/tickets"
+      ]
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "admin",
+      "permissions": [
+        "superadmin"
+      ],
+      "context": "global",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/domains",
+      "probe": "read",
+      "group": "domains_read",
+      "status": 200,
+      "endpoint": "domains",
+      "content": [
+        "account_a",
+        "admin_navigation",
+        "domain_a"
+      ],
+      "authorization": "allow",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": [
+        "/dashboard/",
+        "/dashboard/activity",
+        "/dashboard/clients",
+        "/dashboard/clients/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "/dashboard/databases",
+        "/dashboard/domain-config",
+        "/dashboard/domains",
+        "/dashboard/email",
+        "/dashboard/hosting",
+        "/dashboard/php",
+        "/dashboard/resources",
+        "/dashboard/servers",
+        "/dashboard/settings/infrastructure/mail",
+        "/dashboard/tickets"
+      ]
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "admin",
+      "permissions": [
+        "superadmin"
+      ],
+      "context": "global",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/incidents/cccccccccccccccccccccccccccccccc",
+      "probe": "read",
+      "group": "incident_read",
+      "status": 200,
+      "endpoint": "incident",
+      "content": [
+        "admin_navigation",
+        "domain_a"
+      ],
+      "authorization": "allow",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": [
+        "/dashboard/",
+        "/dashboard/activity",
+        "/dashboard/clients",
+        "/dashboard/databases",
+        "/dashboard/domain-config",
+        "/dashboard/domains",
+        "/dashboard/email",
+        "/dashboard/hosting",
+        "/dashboard/php",
+        "/dashboard/resources",
+        "/dashboard/servers",
+        "/dashboard/settings/infrastructure/mail",
+        "/dashboard/tickets"
+      ]
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "admin",
+      "permissions": [
+        "superadmin"
+      ],
+      "context": "global",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "HEAD",
+      "path": "/dashboard/domains",
+      "probe": "read",
+      "group": "domains_read",
+      "status": 200,
+      "endpoint": "domains",
+      "content": [],
+      "authorization": "allow",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "admin",
+      "permissions": [
+        "superadmin"
+      ],
+      "context": "global",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "OPTIONS",
+      "path": "/dashboard/domains",
+      "probe": "read",
+      "group": "domains_read",
+      "status": 200,
+      "endpoint": "domains",
+      "content": [],
+      "authorization": "not_applicable",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "admin",
+      "permissions": [
+        "superadmin"
+      ],
+      "context": "global",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "HEAD",
+      "path": "/dashboard/incidents/cccccccccccccccccccccccccccccccc",
+      "probe": "read",
+      "group": "incident_read",
+      "status": 200,
+      "endpoint": "incident",
+      "content": [],
+      "authorization": "allow",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "admin",
+      "permissions": [
+        "superadmin"
+      ],
+      "context": "global",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "OPTIONS",
+      "path": "/dashboard/incidents/cccccccccccccccccccccccccccccccc",
+      "probe": "read",
+      "group": "incident_read",
+      "status": 200,
+      "endpoint": "incident",
+      "content": [],
+      "authorization": "not_applicable",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "admin",
+      "permissions": [
+        "superadmin"
+      ],
+      "context": "global",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "POST",
+      "path": "/dashboard/quick-actions",
+      "probe": "csrf-invalid",
+      "group": "quick_actions_csrf",
+      "status": 403,
+      "endpoint": "update_dashboard_pins",
+      "content": [],
+      "authorization": "deny",
+      "csrf": "rejected",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "admin",
+      "permissions": [
+        "superadmin"
+      ],
+      "context": "global",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "POST",
+      "path": "/dashboard/domains/alerts",
+      "probe": "csrf-invalid",
+      "group": "domains_alerts",
+      "status": 403,
+      "endpoint": "domain_alerts",
+      "content": [],
+      "authorization": "deny",
+      "csrf": "rejected",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "admin",
+      "permissions": [
+        "superadmin"
+      ],
+      "context": "global",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "POST",
+      "path": "/dashboard/domains/recipients",
+      "probe": "csrf-invalid",
+      "group": "domains_recipients",
+      "status": 403,
+      "endpoint": "domain_recipients",
+      "content": [],
+      "authorization": "deny",
+      "csrf": "rejected",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "admin",
+      "permissions": [
+        "superadmin"
+      ],
+      "context": "global",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "POST",
+      "path": "/dashboard/quick-actions",
+      "probe": "valid-admin-action",
+      "group": "quick_actions_csrf",
+      "status": 303,
+      "endpoint": "update_dashboard_pins",
+      "content": [],
+      "authorization": "allow",
+      "csrf": "accepted",
+      "isolation": null,
+      "navigation": [
+        "/dashboard/"
+      ]
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "admin",
+      "permissions": [
+        "superadmin"
+      ],
+      "context": "global",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "POST",
+      "path": "/dashboard/domains/alerts",
+      "probe": "valid-admin-action",
+      "group": "domains_alerts",
+      "status": 303,
+      "endpoint": "domain_alerts",
+      "content": [],
+      "authorization": "allow",
+      "csrf": "accepted",
+      "isolation": null,
+      "navigation": [
+        "/dashboard/domains"
+      ]
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "admin",
+      "permissions": [
+        "superadmin"
+      ],
+      "context": "global",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "POST",
+      "path": "/dashboard/domains/recipients",
+      "probe": "valid-admin-action",
+      "group": "domains_recipients",
+      "status": 303,
+      "endpoint": "domain_recipients",
+      "content": [],
+      "authorization": "allow",
+      "csrf": "accepted",
+      "isolation": null,
+      "navigation": [
+        "/dashboard/domains"
+      ]
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "client_a",
+      "permissions": [
+        "tickets:view"
+      ],
+      "context": "account-a",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/",
+      "probe": "read",
+      "group": "navigation",
+      "status": 303,
+      "endpoint": "dashboard",
+      "content": [
+        "client_navigation"
+      ],
+      "authorization": "allow",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": [
+        "/dashboard/client/"
+      ]
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "client_a",
+      "permissions": [
+        "tickets:view"
+      ],
+      "context": "account-a",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/clients",
+      "probe": "read",
+      "group": "clients_page",
+      "status": 403,
+      "endpoint": "client_admin.admin_clients",
+      "content": [],
+      "authorization": "deny",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "client_a",
+      "permissions": [
+        "tickets:view"
+      ],
+      "context": "account-a",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/tickets/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "probe": "read",
+      "group": "tickets_isolation",
+      "status": 200,
+      "endpoint": "support.ticket_detail",
+      "content": [
+        "client_navigation",
+        "ticket_a"
+      ],
+      "authorization": "allow",
+      "csrf": "not_applicable",
+      "isolation": true,
+      "navigation": [
+        "/dashboard/",
+        "/dashboard/client/domains",
+        "/dashboard/client/history",
+        "/dashboard/client/hosting",
+        "/dashboard/client/php",
+        "/dashboard/client/resources",
+        "/dashboard/client/servers",
+        "/dashboard/select-account",
+        "/dashboard/tickets"
+      ]
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "client_a",
+      "permissions": [
+        "tickets:view"
+      ],
+      "context": "account-a",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/domains",
+      "probe": "read",
+      "group": "domains_read",
+      "status": 302,
+      "endpoint": "domains",
+      "content": [],
+      "authorization": "deny",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": [
+        "/dashboard/login"
+      ]
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "client_a",
+      "permissions": [
+        "tickets:view"
+      ],
+      "context": "account-a",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/incidents/cccccccccccccccccccccccccccccccc",
+      "probe": "read",
+      "group": "incident_read",
+      "status": 302,
+      "endpoint": "incident",
+      "content": [],
+      "authorization": "deny",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": [
+        "/dashboard/login?next=/dashboard/incidents/cccccccccccccccccccccccccccccccc"
+      ]
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "client_a",
+      "permissions": [
+        "tickets:view"
+      ],
+      "context": "account-a",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "HEAD",
+      "path": "/dashboard/domains",
+      "probe": "read",
+      "group": "domains_read",
+      "status": 302,
+      "endpoint": "domains",
+      "content": [],
+      "authorization": "deny",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "client_a",
+      "permissions": [
+        "tickets:view"
+      ],
+      "context": "account-a",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "OPTIONS",
+      "path": "/dashboard/domains",
+      "probe": "read",
+      "group": "domains_read",
+      "status": 200,
+      "endpoint": "domains",
+      "content": [],
+      "authorization": "not_applicable",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "client_a",
+      "permissions": [
+        "tickets:view"
+      ],
+      "context": "account-a",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "HEAD",
+      "path": "/dashboard/incidents/cccccccccccccccccccccccccccccccc",
+      "probe": "read",
+      "group": "incident_read",
+      "status": 302,
+      "endpoint": "incident",
+      "content": [],
+      "authorization": "deny",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "client_a",
+      "permissions": [
+        "tickets:view"
+      ],
+      "context": "account-a",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "OPTIONS",
+      "path": "/dashboard/incidents/cccccccccccccccccccccccccccccccc",
+      "probe": "read",
+      "group": "incident_read",
+      "status": 200,
+      "endpoint": "incident",
+      "content": [],
+      "authorization": "not_applicable",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "client_a",
+      "permissions": [
+        "tickets:view"
+      ],
+      "context": "account-a",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "POST",
+      "path": "/dashboard/quick-actions",
+      "probe": "csrf-invalid",
+      "group": "quick_actions_csrf",
+      "status": 403,
+      "endpoint": "update_dashboard_pins",
+      "content": [],
+      "authorization": "deny",
+      "csrf": "rejected",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "client_a",
+      "permissions": [
+        "tickets:view"
+      ],
+      "context": "account-a",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "POST",
+      "path": "/dashboard/domains/alerts",
+      "probe": "csrf-invalid",
+      "group": "domains_alerts",
+      "status": 403,
+      "endpoint": "domain_alerts",
+      "content": [],
+      "authorization": "deny",
+      "csrf": "rejected",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "client_a",
+      "permissions": [
+        "tickets:view"
+      ],
+      "context": "account-a",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "POST",
+      "path": "/dashboard/domains/recipients",
+      "probe": "csrf-invalid",
+      "group": "domains_recipients",
+      "status": 403,
+      "endpoint": "domain_recipients",
+      "content": [],
+      "authorization": "deny",
+      "csrf": "rejected",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "client_b",
+      "permissions": [],
+      "context": "account-b",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/",
+      "probe": "read",
+      "group": "navigation",
+      "status": 303,
+      "endpoint": "dashboard",
+      "content": [
+        "client_navigation"
+      ],
+      "authorization": "allow",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": [
+        "/dashboard/client/"
+      ]
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "client_b",
+      "permissions": [],
+      "context": "account-b",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/clients",
+      "probe": "read",
+      "group": "clients_page",
+      "status": 403,
+      "endpoint": "client_admin.admin_clients",
+      "content": [],
+      "authorization": "deny",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "client_b",
+      "permissions": [],
+      "context": "account-b",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/tickets/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "probe": "read",
+      "group": "tickets_isolation",
+      "status": 403,
+      "endpoint": "support.ticket_detail",
+      "content": [],
+      "authorization": "deny",
+      "csrf": "not_applicable",
+      "isolation": true,
+      "navigation": []
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "client_b",
+      "permissions": [],
+      "context": "account-b",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/domains",
+      "probe": "read",
+      "group": "domains_read",
+      "status": 302,
+      "endpoint": "domains",
+      "content": [],
+      "authorization": "deny",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": [
+        "/dashboard/login"
+      ]
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "client_b",
+      "permissions": [],
+      "context": "account-b",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/incidents/cccccccccccccccccccccccccccccccc",
+      "probe": "read",
+      "group": "incident_read",
+      "status": 302,
+      "endpoint": "incident",
+      "content": [],
+      "authorization": "deny",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": [
+        "/dashboard/login?next=/dashboard/incidents/cccccccccccccccccccccccccccccccc"
+      ]
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "client_b",
+      "permissions": [],
+      "context": "account-b",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "HEAD",
+      "path": "/dashboard/domains",
+      "probe": "read",
+      "group": "domains_read",
+      "status": 302,
+      "endpoint": "domains",
+      "content": [],
+      "authorization": "deny",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "client_b",
+      "permissions": [],
+      "context": "account-b",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "OPTIONS",
+      "path": "/dashboard/domains",
+      "probe": "read",
+      "group": "domains_read",
+      "status": 200,
+      "endpoint": "domains",
+      "content": [],
+      "authorization": "not_applicable",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "client_b",
+      "permissions": [],
+      "context": "account-b",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "HEAD",
+      "path": "/dashboard/incidents/cccccccccccccccccccccccccccccccc",
+      "probe": "read",
+      "group": "incident_read",
+      "status": 302,
+      "endpoint": "incident",
+      "content": [],
+      "authorization": "deny",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "client_b",
+      "permissions": [],
+      "context": "account-b",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "OPTIONS",
+      "path": "/dashboard/incidents/cccccccccccccccccccccccccccccccc",
+      "probe": "read",
+      "group": "incident_read",
+      "status": 200,
+      "endpoint": "incident",
+      "content": [],
+      "authorization": "not_applicable",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "client_b",
+      "permissions": [],
+      "context": "account-b",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "POST",
+      "path": "/dashboard/quick-actions",
+      "probe": "csrf-invalid",
+      "group": "quick_actions_csrf",
+      "status": 403,
+      "endpoint": "update_dashboard_pins",
+      "content": [],
+      "authorization": "deny",
+      "csrf": "rejected",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "client_b",
+      "permissions": [],
+      "context": "account-b",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "POST",
+      "path": "/dashboard/domains/alerts",
+      "probe": "csrf-invalid",
+      "group": "domains_alerts",
+      "status": 403,
+      "endpoint": "domain_alerts",
+      "content": [],
+      "authorization": "deny",
+      "csrf": "rejected",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "client_b",
+      "permissions": [],
+      "context": "account-b",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "POST",
+      "path": "/dashboard/domains/recipients",
+      "probe": "csrf-invalid",
+      "group": "domains_recipients",
+      "status": 403,
+      "endpoint": "domain_recipients",
+      "content": [],
+      "authorization": "deny",
+      "csrf": "rejected",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "delegate",
+      "permissions": [
+        "tickets:view",
+        "delegation:account-a"
+      ],
+      "context": "owner-a/access-delegate",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/",
+      "probe": "read",
+      "group": "navigation",
+      "status": 303,
+      "endpoint": "dashboard",
+      "content": [
+        "client_navigation"
+      ],
+      "authorization": "allow",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": [
+        "/dashboard/client/"
+      ]
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "delegate",
+      "permissions": [
+        "tickets:view",
+        "delegation:account-a"
+      ],
+      "context": "owner-a/access-delegate",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/clients",
+      "probe": "read",
+      "group": "clients_page",
+      "status": 403,
+      "endpoint": "client_admin.admin_clients",
+      "content": [],
+      "authorization": "deny",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "delegate",
+      "permissions": [
+        "tickets:view",
+        "delegation:account-a"
+      ],
+      "context": "owner-a/access-delegate",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/tickets/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "probe": "read",
+      "group": "tickets_isolation",
+      "status": 200,
+      "endpoint": "support.ticket_detail",
+      "content": [
+        "ticket_a"
+      ],
+      "authorization": "allow",
+      "csrf": "not_applicable",
+      "isolation": true,
+      "navigation": [
+        "/dashboard/",
+        "/dashboard/select-account",
+        "/dashboard/tickets"
+      ]
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "delegate",
+      "permissions": [
+        "tickets:view",
+        "delegation:account-a"
+      ],
+      "context": "owner-a/access-delegate",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/domains",
+      "probe": "read",
+      "group": "domains_read",
+      "status": 302,
+      "endpoint": "domains",
+      "content": [],
+      "authorization": "deny",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": [
+        "/dashboard/login"
+      ]
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "delegate",
+      "permissions": [
+        "tickets:view",
+        "delegation:account-a"
+      ],
+      "context": "owner-a/access-delegate",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/incidents/cccccccccccccccccccccccccccccccc",
+      "probe": "read",
+      "group": "incident_read",
+      "status": 302,
+      "endpoint": "incident",
+      "content": [],
+      "authorization": "deny",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": [
+        "/dashboard/login?next=/dashboard/incidents/cccccccccccccccccccccccccccccccc"
+      ]
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "delegate",
+      "permissions": [
+        "tickets:view",
+        "delegation:account-a"
+      ],
+      "context": "owner-a/access-delegate",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "HEAD",
+      "path": "/dashboard/domains",
+      "probe": "read",
+      "group": "domains_read",
+      "status": 302,
+      "endpoint": "domains",
+      "content": [],
+      "authorization": "deny",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "delegate",
+      "permissions": [
+        "tickets:view",
+        "delegation:account-a"
+      ],
+      "context": "owner-a/access-delegate",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "OPTIONS",
+      "path": "/dashboard/domains",
+      "probe": "read",
+      "group": "domains_read",
+      "status": 200,
+      "endpoint": "domains",
+      "content": [],
+      "authorization": "not_applicable",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "delegate",
+      "permissions": [
+        "tickets:view",
+        "delegation:account-a"
+      ],
+      "context": "owner-a/access-delegate",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "HEAD",
+      "path": "/dashboard/incidents/cccccccccccccccccccccccccccccccc",
+      "probe": "read",
+      "group": "incident_read",
+      "status": 302,
+      "endpoint": "incident",
+      "content": [],
+      "authorization": "deny",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "delegate",
+      "permissions": [
+        "tickets:view",
+        "delegation:account-a"
+      ],
+      "context": "owner-a/access-delegate",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "OPTIONS",
+      "path": "/dashboard/incidents/cccccccccccccccccccccccccccccccc",
+      "probe": "read",
+      "group": "incident_read",
+      "status": 200,
+      "endpoint": "incident",
+      "content": [],
+      "authorization": "not_applicable",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "delegate",
+      "permissions": [
+        "tickets:view",
+        "delegation:account-a"
+      ],
+      "context": "owner-a/access-delegate",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "POST",
+      "path": "/dashboard/quick-actions",
+      "probe": "csrf-invalid",
+      "group": "quick_actions_csrf",
+      "status": 403,
+      "endpoint": "update_dashboard_pins",
+      "content": [],
+      "authorization": "deny",
+      "csrf": "rejected",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "delegate",
+      "permissions": [
+        "tickets:view",
+        "delegation:account-a"
+      ],
+      "context": "owner-a/access-delegate",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "POST",
+      "path": "/dashboard/domains/alerts",
+      "probe": "csrf-invalid",
+      "group": "domains_alerts",
+      "status": 403,
+      "endpoint": "domain_alerts",
+      "content": [],
+      "authorization": "deny",
+      "csrf": "rejected",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "legacy",
+      "profile": "delegate",
+      "permissions": [
+        "tickets:view",
+        "delegation:account-a"
+      ],
+      "context": "owner-a/access-delegate",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "POST",
+      "path": "/dashboard/domains/recipients",
+      "probe": "csrf-invalid",
+      "group": "domains_recipients",
+      "status": 403,
+      "endpoint": "domain_recipients",
+      "content": [],
+      "authorization": "deny",
+      "csrf": "rejected",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "admin",
+      "permissions": [
+        "superadmin"
+      ],
+      "context": "global",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/",
+      "probe": "read",
+      "group": "navigation",
+      "status": 200,
+      "endpoint": "core_dashboard_home",
+      "content": [
+        "admin_navigation"
+      ],
+      "authorization": "allow",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": [
+        "/dashboard/",
+        "/dashboard/activity",
+        "/dashboard/clients",
+        "/dashboard/databases",
+        "/dashboard/domain-config",
+        "/dashboard/email",
+        "/dashboard/hosting",
+        "/dashboard/php",
+        "/dashboard/resources",
+        "/dashboard/servers",
+        "/dashboard/settings/infrastructure/mail",
+        "/dashboard/tickets",
+        "/dashboard/tickets/new"
+      ]
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "admin",
+      "permissions": [
+        "superadmin"
+      ],
+      "context": "global",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/clients",
+      "probe": "read",
+      "group": "clients_page",
+      "status": 200,
+      "endpoint": "client_admin.admin_clients",
+      "content": [
+        "account_a",
+        "account_b"
+      ],
+      "authorization": "allow",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": [
+        "/dashboard/",
+        "/dashboard/clients/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "/dashboard/clients/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "/dashboard/clients/dddddddddddddddddddddddddddddddd"
+      ]
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "admin",
+      "permissions": [
+        "superadmin"
+      ],
+      "context": "global",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/tickets/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "probe": "read",
+      "group": "tickets_isolation",
+      "status": 200,
+      "endpoint": "support.ticket_detail",
+      "content": [
+        "account_a",
+        "ticket_a"
+      ],
+      "authorization": "allow",
+      "csrf": "not_applicable",
+      "isolation": true,
+      "navigation": [
+        "/dashboard/",
+        "/dashboard/tickets"
+      ]
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "admin",
+      "permissions": [
+        "superadmin"
+      ],
+      "context": "global",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/domains",
+      "probe": "read",
+      "group": "domains_read",
+      "status": 404,
+      "endpoint": null,
+      "content": [],
+      "authorization": "not_mounted",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "admin",
+      "permissions": [
+        "superadmin"
+      ],
+      "context": "global",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/incidents/cccccccccccccccccccccccccccccccc",
+      "probe": "read",
+      "group": "incident_read",
+      "status": 404,
+      "endpoint": null,
+      "content": [],
+      "authorization": "not_mounted",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "admin",
+      "permissions": [
+        "superadmin"
+      ],
+      "context": "global",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "HEAD",
+      "path": "/dashboard/domains",
+      "probe": "read",
+      "group": "domains_read",
+      "status": 404,
+      "endpoint": null,
+      "content": [],
+      "authorization": "not_mounted",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "admin",
+      "permissions": [
+        "superadmin"
+      ],
+      "context": "global",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "OPTIONS",
+      "path": "/dashboard/domains",
+      "probe": "read",
+      "group": "domains_read",
+      "status": 404,
+      "endpoint": null,
+      "content": [],
+      "authorization": "not_applicable",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "admin",
+      "permissions": [
+        "superadmin"
+      ],
+      "context": "global",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "HEAD",
+      "path": "/dashboard/incidents/cccccccccccccccccccccccccccccccc",
+      "probe": "read",
+      "group": "incident_read",
+      "status": 404,
+      "endpoint": null,
+      "content": [],
+      "authorization": "not_mounted",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "admin",
+      "permissions": [
+        "superadmin"
+      ],
+      "context": "global",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "OPTIONS",
+      "path": "/dashboard/incidents/cccccccccccccccccccccccccccccccc",
+      "probe": "read",
+      "group": "incident_read",
+      "status": 404,
+      "endpoint": null,
+      "content": [],
+      "authorization": "not_applicable",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "admin",
+      "permissions": [
+        "superadmin"
+      ],
+      "context": "global",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "POST",
+      "path": "/dashboard/quick-actions",
+      "probe": "csrf-invalid",
+      "group": "quick_actions_csrf",
+      "status": 400,
+      "endpoint": "core_dashboard_quick_actions",
+      "content": [],
+      "authorization": "unverified",
+      "csrf": "rejected",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "admin",
+      "permissions": [
+        "superadmin"
+      ],
+      "context": "global",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "POST",
+      "path": "/dashboard/domains/alerts",
+      "probe": "csrf-invalid",
+      "group": "domains_alerts",
+      "status": 404,
+      "endpoint": null,
+      "content": [],
+      "authorization": "not_mounted",
+      "csrf": "not_mounted",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "admin",
+      "permissions": [
+        "superadmin"
+      ],
+      "context": "global",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "POST",
+      "path": "/dashboard/domains/recipients",
+      "probe": "csrf-invalid",
+      "group": "domains_recipients",
+      "status": 404,
+      "endpoint": null,
+      "content": [],
+      "authorization": "not_mounted",
+      "csrf": "not_mounted",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "admin",
+      "permissions": [
+        "superadmin"
+      ],
+      "context": "global",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "POST",
+      "path": "/dashboard/quick-actions",
+      "probe": "valid-admin-action",
+      "group": "quick_actions_csrf",
+      "status": 400,
+      "endpoint": "core_dashboard_quick_actions",
+      "content": [],
+      "authorization": "unverified",
+      "csrf": "unverified",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "admin",
+      "permissions": [
+        "superadmin"
+      ],
+      "context": "global",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "POST",
+      "path": "/dashboard/domains/alerts",
+      "probe": "valid-admin-action",
+      "group": "domains_alerts",
+      "status": 404,
+      "endpoint": null,
+      "content": [],
+      "authorization": "not_mounted",
+      "csrf": "not_mounted",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "admin",
+      "permissions": [
+        "superadmin"
+      ],
+      "context": "global",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "POST",
+      "path": "/dashboard/domains/recipients",
+      "probe": "valid-admin-action",
+      "group": "domains_recipients",
+      "status": 404,
+      "endpoint": null,
+      "content": [],
+      "authorization": "not_mounted",
+      "csrf": "not_mounted",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "client_a",
+      "permissions": [
+        "tickets:view"
+      ],
+      "context": "account-a",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/",
+      "probe": "read",
+      "group": "navigation",
+      "status": 200,
+      "endpoint": "core_dashboard_home",
+      "content": [
+        "account_a"
+      ],
+      "authorization": "allow",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": [
+        "/dashboard/",
+        "/dashboard/select-account",
+        "/dashboard/tickets"
+      ]
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "client_a",
+      "permissions": [
+        "tickets:view"
+      ],
+      "context": "account-a",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/clients",
+      "probe": "read",
+      "group": "clients_page",
+      "status": 403,
+      "endpoint": "client_admin.admin_clients",
+      "content": [],
+      "authorization": "deny",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "client_a",
+      "permissions": [
+        "tickets:view"
+      ],
+      "context": "account-a",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/tickets/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "probe": "read",
+      "group": "tickets_isolation",
+      "status": 200,
+      "endpoint": "support.ticket_detail",
+      "content": [
+        "ticket_a"
+      ],
+      "authorization": "allow",
+      "csrf": "not_applicable",
+      "isolation": true,
+      "navigation": [
+        "/dashboard/",
+        "/dashboard/select-account",
+        "/dashboard/tickets"
+      ]
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "client_a",
+      "permissions": [
+        "tickets:view"
+      ],
+      "context": "account-a",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/domains",
+      "probe": "read",
+      "group": "domains_read",
+      "status": 404,
+      "endpoint": null,
+      "content": [],
+      "authorization": "not_mounted",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "client_a",
+      "permissions": [
+        "tickets:view"
+      ],
+      "context": "account-a",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/incidents/cccccccccccccccccccccccccccccccc",
+      "probe": "read",
+      "group": "incident_read",
+      "status": 404,
+      "endpoint": null,
+      "content": [],
+      "authorization": "not_mounted",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "client_a",
+      "permissions": [
+        "tickets:view"
+      ],
+      "context": "account-a",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "HEAD",
+      "path": "/dashboard/domains",
+      "probe": "read",
+      "group": "domains_read",
+      "status": 404,
+      "endpoint": null,
+      "content": [],
+      "authorization": "not_mounted",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "client_a",
+      "permissions": [
+        "tickets:view"
+      ],
+      "context": "account-a",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "OPTIONS",
+      "path": "/dashboard/domains",
+      "probe": "read",
+      "group": "domains_read",
+      "status": 404,
+      "endpoint": null,
+      "content": [],
+      "authorization": "not_applicable",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "client_a",
+      "permissions": [
+        "tickets:view"
+      ],
+      "context": "account-a",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "HEAD",
+      "path": "/dashboard/incidents/cccccccccccccccccccccccccccccccc",
+      "probe": "read",
+      "group": "incident_read",
+      "status": 404,
+      "endpoint": null,
+      "content": [],
+      "authorization": "not_mounted",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "client_a",
+      "permissions": [
+        "tickets:view"
+      ],
+      "context": "account-a",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "OPTIONS",
+      "path": "/dashboard/incidents/cccccccccccccccccccccccccccccccc",
+      "probe": "read",
+      "group": "incident_read",
+      "status": 404,
+      "endpoint": null,
+      "content": [],
+      "authorization": "not_applicable",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "client_a",
+      "permissions": [
+        "tickets:view"
+      ],
+      "context": "account-a",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "POST",
+      "path": "/dashboard/quick-actions",
+      "probe": "csrf-invalid",
+      "group": "quick_actions_csrf",
+      "status": 400,
+      "endpoint": "core_dashboard_quick_actions",
+      "content": [],
+      "authorization": "unverified",
+      "csrf": "rejected",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "client_a",
+      "permissions": [
+        "tickets:view"
+      ],
+      "context": "account-a",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "POST",
+      "path": "/dashboard/domains/alerts",
+      "probe": "csrf-invalid",
+      "group": "domains_alerts",
+      "status": 404,
+      "endpoint": null,
+      "content": [],
+      "authorization": "not_mounted",
+      "csrf": "not_mounted",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "client_a",
+      "permissions": [
+        "tickets:view"
+      ],
+      "context": "account-a",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "POST",
+      "path": "/dashboard/domains/recipients",
+      "probe": "csrf-invalid",
+      "group": "domains_recipients",
+      "status": 404,
+      "endpoint": null,
+      "content": [],
+      "authorization": "not_mounted",
+      "csrf": "not_mounted",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "client_b",
+      "permissions": [],
+      "context": "account-b",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/",
+      "probe": "read",
+      "group": "navigation",
+      "status": 200,
+      "endpoint": "core_dashboard_home",
+      "content": [
+        "account_b"
+      ],
+      "authorization": "allow",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": [
+        "/dashboard/",
+        "/dashboard/select-account"
+      ]
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "client_b",
+      "permissions": [],
+      "context": "account-b",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/clients",
+      "probe": "read",
+      "group": "clients_page",
+      "status": 403,
+      "endpoint": "client_admin.admin_clients",
+      "content": [],
+      "authorization": "deny",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "client_b",
+      "permissions": [],
+      "context": "account-b",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/tickets/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "probe": "read",
+      "group": "tickets_isolation",
+      "status": 403,
+      "endpoint": "support.ticket_detail",
+      "content": [],
+      "authorization": "deny",
+      "csrf": "not_applicable",
+      "isolation": true,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "client_b",
+      "permissions": [],
+      "context": "account-b",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/domains",
+      "probe": "read",
+      "group": "domains_read",
+      "status": 404,
+      "endpoint": null,
+      "content": [],
+      "authorization": "not_mounted",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "client_b",
+      "permissions": [],
+      "context": "account-b",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/incidents/cccccccccccccccccccccccccccccccc",
+      "probe": "read",
+      "group": "incident_read",
+      "status": 404,
+      "endpoint": null,
+      "content": [],
+      "authorization": "not_mounted",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "client_b",
+      "permissions": [],
+      "context": "account-b",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "HEAD",
+      "path": "/dashboard/domains",
+      "probe": "read",
+      "group": "domains_read",
+      "status": 404,
+      "endpoint": null,
+      "content": [],
+      "authorization": "not_mounted",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "client_b",
+      "permissions": [],
+      "context": "account-b",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "OPTIONS",
+      "path": "/dashboard/domains",
+      "probe": "read",
+      "group": "domains_read",
+      "status": 404,
+      "endpoint": null,
+      "content": [],
+      "authorization": "not_applicable",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "client_b",
+      "permissions": [],
+      "context": "account-b",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "HEAD",
+      "path": "/dashboard/incidents/cccccccccccccccccccccccccccccccc",
+      "probe": "read",
+      "group": "incident_read",
+      "status": 404,
+      "endpoint": null,
+      "content": [],
+      "authorization": "not_mounted",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "client_b",
+      "permissions": [],
+      "context": "account-b",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "OPTIONS",
+      "path": "/dashboard/incidents/cccccccccccccccccccccccccccccccc",
+      "probe": "read",
+      "group": "incident_read",
+      "status": 404,
+      "endpoint": null,
+      "content": [],
+      "authorization": "not_applicable",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "client_b",
+      "permissions": [],
+      "context": "account-b",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "POST",
+      "path": "/dashboard/quick-actions",
+      "probe": "csrf-invalid",
+      "group": "quick_actions_csrf",
+      "status": 400,
+      "endpoint": "core_dashboard_quick_actions",
+      "content": [],
+      "authorization": "unverified",
+      "csrf": "rejected",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "client_b",
+      "permissions": [],
+      "context": "account-b",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "POST",
+      "path": "/dashboard/domains/alerts",
+      "probe": "csrf-invalid",
+      "group": "domains_alerts",
+      "status": 404,
+      "endpoint": null,
+      "content": [],
+      "authorization": "not_mounted",
+      "csrf": "not_mounted",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "client_b",
+      "permissions": [],
+      "context": "account-b",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "POST",
+      "path": "/dashboard/domains/recipients",
+      "probe": "csrf-invalid",
+      "group": "domains_recipients",
+      "status": 404,
+      "endpoint": null,
+      "content": [],
+      "authorization": "not_mounted",
+      "csrf": "not_mounted",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "delegate",
+      "permissions": [
+        "tickets:view",
+        "delegation:account-a"
+      ],
+      "context": "owner-a/access-delegate",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/",
+      "probe": "read",
+      "group": "navigation",
+      "status": 200,
+      "endpoint": "core_dashboard_home",
+      "content": [
+        "account_a"
+      ],
+      "authorization": "allow",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": [
+        "/dashboard/",
+        "/dashboard/select-account",
+        "/dashboard/tickets"
+      ]
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "delegate",
+      "permissions": [
+        "tickets:view",
+        "delegation:account-a"
+      ],
+      "context": "owner-a/access-delegate",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/clients",
+      "probe": "read",
+      "group": "clients_page",
+      "status": 403,
+      "endpoint": "client_admin.admin_clients",
+      "content": [],
+      "authorization": "deny",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "delegate",
+      "permissions": [
+        "tickets:view",
+        "delegation:account-a"
+      ],
+      "context": "owner-a/access-delegate",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/tickets/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "probe": "read",
+      "group": "tickets_isolation",
+      "status": 200,
+      "endpoint": "support.ticket_detail",
+      "content": [
+        "ticket_a"
+      ],
+      "authorization": "allow",
+      "csrf": "not_applicable",
+      "isolation": true,
+      "navigation": [
+        "/dashboard/",
+        "/dashboard/select-account",
+        "/dashboard/tickets"
+      ]
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "delegate",
+      "permissions": [
+        "tickets:view",
+        "delegation:account-a"
+      ],
+      "context": "owner-a/access-delegate",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/domains",
+      "probe": "read",
+      "group": "domains_read",
+      "status": 404,
+      "endpoint": null,
+      "content": [],
+      "authorization": "not_mounted",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "delegate",
+      "permissions": [
+        "tickets:view",
+        "delegation:account-a"
+      ],
+      "context": "owner-a/access-delegate",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "GET",
+      "path": "/dashboard/incidents/cccccccccccccccccccccccccccccccc",
+      "probe": "read",
+      "group": "incident_read",
+      "status": 404,
+      "endpoint": null,
+      "content": [],
+      "authorization": "not_mounted",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "delegate",
+      "permissions": [
+        "tickets:view",
+        "delegation:account-a"
+      ],
+      "context": "owner-a/access-delegate",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "HEAD",
+      "path": "/dashboard/domains",
+      "probe": "read",
+      "group": "domains_read",
+      "status": 404,
+      "endpoint": null,
+      "content": [],
+      "authorization": "not_mounted",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "delegate",
+      "permissions": [
+        "tickets:view",
+        "delegation:account-a"
+      ],
+      "context": "owner-a/access-delegate",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "OPTIONS",
+      "path": "/dashboard/domains",
+      "probe": "read",
+      "group": "domains_read",
+      "status": 404,
+      "endpoint": null,
+      "content": [],
+      "authorization": "not_applicable",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "delegate",
+      "permissions": [
+        "tickets:view",
+        "delegation:account-a"
+      ],
+      "context": "owner-a/access-delegate",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "HEAD",
+      "path": "/dashboard/incidents/cccccccccccccccccccccccccccccccc",
+      "probe": "read",
+      "group": "incident_read",
+      "status": 404,
+      "endpoint": null,
+      "content": [],
+      "authorization": "not_mounted",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "delegate",
+      "permissions": [
+        "tickets:view",
+        "delegation:account-a"
+      ],
+      "context": "owner-a/access-delegate",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "OPTIONS",
+      "path": "/dashboard/incidents/cccccccccccccccccccccccccccccccc",
+      "probe": "read",
+      "group": "incident_read",
+      "status": 404,
+      "endpoint": null,
+      "content": [],
+      "authorization": "not_applicable",
+      "csrf": "not_applicable",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "delegate",
+      "permissions": [
+        "tickets:view",
+        "delegation:account-a"
+      ],
+      "context": "owner-a/access-delegate",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "POST",
+      "path": "/dashboard/quick-actions",
+      "probe": "csrf-invalid",
+      "group": "quick_actions_csrf",
+      "status": 400,
+      "endpoint": "core_dashboard_quick_actions",
+      "content": [],
+      "authorization": "unverified",
+      "csrf": "rejected",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "delegate",
+      "permissions": [
+        "tickets:view",
+        "delegation:account-a"
+      ],
+      "context": "owner-a/access-delegate",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "POST",
+      "path": "/dashboard/domains/alerts",
+      "probe": "csrf-invalid",
+      "group": "domains_alerts",
+      "status": 404,
+      "endpoint": null,
+      "content": [],
+      "authorization": "not_mounted",
+      "csrf": "not_mounted",
+      "isolation": null,
+      "navigation": []
+    },
+    {
+      "bootstrap": "modular",
+      "profile": "delegate",
+      "permissions": [
+        "tickets:view",
+        "delegation:account-a"
+      ],
+      "context": "owner-a/access-delegate",
+      "services": "g48-synthetic-monitor-hosting-tickets-v1",
+      "method": "POST",
+      "path": "/dashboard/domains/recipients",
+      "probe": "csrf-invalid",
+      "group": "domains_recipients",
+      "status": 404,
+      "endpoint": null,
+      "content": [],
+      "authorization": "not_mounted",
+      "csrf": "not_mounted",
+      "isolation": null,
+      "navigation": []
+    }
+  ]
+}
