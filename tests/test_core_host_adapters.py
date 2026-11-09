@@ -6,7 +6,7 @@ from flask import Flask, redirect, session
 
 from core.authlib_google import AuthlibGoogleProvider
 from core.contracts import Identity
-from core.oauth import (CoreOAuthFlow, OAuthConfiguration, OAuthFlowError, SessionOAuthStateStore,
+from core.oauth import (CoreOAuthFlow, OAuthConfiguration, SessionOAuthStateStore,
                         VerifiedOAuthIdentity)
 from core.session_lifecycle import HostSessionLifecycle
 
@@ -21,17 +21,9 @@ class _Remote:
 
     def authorize_access_token(self, **kwargs):
         self.calls.append(("callback", kwargs))
-        return {"userinfo": {"iss": "https://issuer.invalid", "sub": "synthetic-user",
-                              "nonce": self.nonce, "email_verified": True}}
-
-
-class _UntrustedMappingProvider:
-    def authorization_url(self, _configuration, state, _nonce):
-        return "https://provider.invalid/auth?state=" + state
-
-    def exchange_and_validate(self, _code, _configuration, _nonce):
-        return {"iss": "https://issuer.invalid", "sub": "synthetic-user",
-                "nonce": "synthetic-nonce", "email_verified": True}
+        return {"id_token": "synthetic-signed-id-token",
+                "userinfo": {"iss": "https://issuer.invalid", "sub": "synthetic-user",
+                             "nonce": self.nonce, "email_verified": True}}
 
 
 class CoreHostAdapterTests(unittest.TestCase):
@@ -65,6 +57,23 @@ class CoreHostAdapterTests(unittest.TestCase):
             self.assertEqual(session.get("user_id"), "before")
             self.assertEqual(session.get("csrf"), "synthetic-csrf")
 
+    def test_renew_restores_session_if_csrf_rotation_fails(self):
+        app = Flask("synthetic-host-renew-failure")
+        app.secret_key = "synthetic-host-lifecycle-key-at-least-32-bytes"
+
+        class BrokenCSRF:
+            def rotate(self):
+                raise RuntimeError("synthetic csrf failure")
+
+        app.extensions["47flare.csrf"] = BrokenCSRF()
+        lifecycle = HostSessionLifecycle(identity_writer=lambda _identity: None,
+                                         renewer=lambda: session.update(renewed=True) or True)
+        with app.test_request_context("/"):
+            session.update(user_id="before", csrf="old")
+            with self.assertRaises(RuntimeError):
+                lifecycle.renew()
+            self.assertEqual(dict(session), {"user_id": "before", "csrf": "old"})
+
     def test_injected_authlib_adapter_runs_only_synthetic_protocol_calls(self):
         remote = _Remote()
         provider = AuthlibGoogleProvider(remote)
@@ -97,26 +106,27 @@ class CoreHostAdapterTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "authorize_redirect"):
             AuthlibGoogleProvider(object())
 
-    def test_core_rejects_untyped_provider_mapping_as_unverified_identity(self):
-        app = Flask("synthetic-untrusted-provider")
-        app.secret_key = "synthetic-host-lifecycle-key-at-least-32-bytes"
-        resolved = []
-        flow = CoreOAuthFlow(
-            configuration=OAuthConfiguration("https://issuer.invalid", "synthetic-client",
-                                             "https://dashboard.invalid/callback"),
-            provider=_UntrustedMappingProvider(),
-            identity_resolver=lambda identity: resolved.append(identity),
-            state_store=SessionOAuthStateStore(),
-            sessions=HostSessionLifecycle(identity_writer=lambda _identity: None),
-            identity_service=type("IdentityService", (), {"current_identity": lambda _self: None})(),
-            audit=type("Audit", (), {"emit": lambda *_args: None})(),
-        )
-        with app.test_request_context("/"):
-            url = flow.start()
-            state = parse_qs(urlsplit(url).query)["state"][0]
-            with self.assertRaisesRegex(OAuthFlowError, "invalid_identity"):
-                flow.callback(state=state, code="synthetic-code")
-        self.assertEqual(resolved, [])
+    def test_authlib_adapter_rejects_unverified_claims_without_id_token(self):
+        class UnverifiedRemote(_Remote):
+            def authorize_access_token(self, **kwargs):
+                return {"userinfo": {"iss": "https://issuer.invalid",
+                                      "sub": "attacker", "nonce": "n" * 32,
+                                      "email_verified": True}}
+
+        provider = AuthlibGoogleProvider(UnverifiedRemote())
+        config = OAuthConfiguration("https://issuer.invalid", "synthetic-client",
+                                    "https://dashboard.invalid/callback")
+        with self.assertRaisesRegex(ValueError, "validated identity claims"):
+            provider.exchange_and_validate("synthetic-code", config, "n" * 32)
+
+    def test_legacy_and_lab_lifecycles_reuse_the_shared_transition_methods(self):
+        from core.lab_auth import LabSessionLifecycle
+        from core.legacy_adapters import LegacySessionLifecycle
+
+        self.assertIs(LegacySessionLifecycle.establish, HostSessionLifecycle.establish)
+        self.assertIs(LabSessionLifecycle.establish, HostSessionLifecycle.establish)
+        self.assertIs(LegacySessionLifecycle.invalidate, HostSessionLifecycle.invalidate)
+        self.assertIs(LabSessionLifecycle.invalidate, HostSessionLifecycle.invalidate)
 
 
 if __name__ == "__main__":

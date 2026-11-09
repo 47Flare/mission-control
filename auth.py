@@ -15,7 +15,6 @@ from authlib.integrations.flask_client import OAuth
 from core.contracts import AuthorizationRequest, Identity
 from core.app import create_core_host_app
 from core.authlib_google import AuthlibGoogleProvider
-from core.session_lifecycle import HostSessionLifecycle
 from legacy_dashboard_composition import (
     legacy_support_context_permission,
     legacy_support_event_label,
@@ -436,22 +435,6 @@ def callback():
         app.logger.warning('Authentication callback failed (%s)', type(exc).__name__)
         session.clear()
         return 'Não foi possível validar a autenticação. Tenta novamente.', 503
-
-
-def _write_core_identity(identity):
-    """Persist the existing legacy session fields; never creates a new identity."""
-    session.clear()
-    session.permanent = True
-    if identity.role == 'superadmin':
-        session['admin_sub'] = identity.subject_id
-    elif identity.role == 'client':
-        session['user_id'] = identity.subject_id
-    else:
-        raise ValueError('unsupported legacy session role')
-
-
-app.extensions['47flare.core.sessions'] = HostSessionLifecycle(
-    identity_writer=_write_core_identity)
 
 
 @app.post('/dashboard/logout')

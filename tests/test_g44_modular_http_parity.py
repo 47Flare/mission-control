@@ -66,6 +66,57 @@ class ModularHTTPParityTests(unittest.TestCase):
                                              "tool": "/dashboard/clients",
                                              "action": "pin"})
         self.assertEqual(denied.status_code, 403)
+        unpinned = self.admin.post(url, data={"csrf": self.csrf(self.admin),
+                                              "tool": "/dashboard/tickets",
+                                              "action": "unpin"})
+        self.assertEqual(unpinned.status_code, 303)
+        self.assertNotIn('href="/dashboard/tickets"',
+                         self.admin.get("/dashboard/").get_data(as_text=True).split(
+                             '<div class="mc-quick">', 1)[1].split("</div>", 1)[0])
+
+    def test_ticket_quick_action_runs_only_with_manage_permission(self):
+        created = self.client.post("/dashboard/tickets", data={
+            "csrf": self.csrf(self.client), "subject": "Ticket sintético G44",
+            "body": "Teste HTTP local", "priority": "normal", "service": "other"})
+        self.assertEqual(created.status_code, 303)
+        self.assertTrue(created.headers["Location"].startswith("/dashboard/tickets/"))
+        self.assertEqual(self.admin.get(created.headers["Location"]).status_code, 200)
+        wrong_method = self.admin.post("/dashboard/hosting")
+        self.assertEqual(wrong_method.status_code, 405)
+
+    def test_default_pins_and_preferences_are_scoped_by_account(self):
+        import clients
+        browser = self.app.test_client()
+        browser.get("/__fixture/delegate", follow_redirects=True)
+        with browser.session_transaction() as sess:
+            user_id = sess["user_id"]
+        with self.app.app_context():
+            contexts = clients.user_contexts(user_id)
+        delegated = next(context for context in contexts if context.get("delegated"))
+        browser.post("/dashboard/select-account", data={
+            "csrf": self.csrf(browser),
+            "context_client_id": delegated["context_client_id"],
+            "access_client_id": delegated["access_client_id"],
+        })
+        initial = browser.get("/dashboard/").get_data(as_text=True)
+        self.assertIn('aria-pressed="true"', initial)
+        browser.post("/dashboard/quick-actions", data={
+            "csrf": self.csrf(browser), "tool": "/dashboard/tickets", "action": "pin"})
+        import sqlite3
+        with sqlite3.connect(self.app.config["CLIENTS_DB"]) as db:
+            scopes = db.execute("SELECT context_id,access_id,tool_path FROM dashboard_pins "
+                                "WHERE principal=?", (user_id,)).fetchall()
+        self.assertIn((delegated["context_client_id"], delegated["access_client_id"],
+                       "/dashboard/tickets"), scopes)
+        direct = next(context for context in contexts if not context.get("delegated"))
+        switched = browser.post("/dashboard/select-account", data={
+            "csrf": self.csrf(browser),
+            "context_client_id": direct["context_client_id"],
+            "access_client_id": direct["access_client_id"],
+        })
+        self.assertEqual(switched.status_code, 303)
+        direct_page = browser.get("/dashboard/").get_data(as_text=True)
+        self.assertIn(direct["name"], direct_page)
 
     def test_selection_route_methods_and_anonymous_access(self):
         self.assertEqual(self.client.get("/dashboard/select-account").status_code, 200)
@@ -82,8 +133,32 @@ class ModularHTTPParityTests(unittest.TestCase):
             "access_client_id": selected["access_client_id"],
         })
         self.assertEqual(response.status_code, 303)
+        refused = self.client.post("/dashboard/select-account", data={
+            "csrf": self.csrf(self.client), "context_client_id": "f" * 32,
+            "access_client_id": "f" * 32,
+        })
+        self.assertIn(refused.status_code, (400, 403))
         anonymous = self.app.test_client()
         self.assertEqual(anonymous.get("/dashboard/").status_code, 401)
+
+    def test_pins_are_isolated_between_customers(self):
+        owner = self.client
+        other = self.app.test_client()
+        other.get("/__fixture/client-b", follow_redirects=True)
+        pinned = owner.post("/dashboard/quick-actions", data={
+            "csrf": self.csrf(owner), "tool": "/dashboard/tickets", "action": "pin"})
+        self.assertEqual(pinned.status_code, 303)
+        unpinned = other.post("/dashboard/quick-actions", data={
+            "csrf": self.csrf(other), "tool": "/dashboard/tickets", "action": "unpin"})
+        self.assertEqual(unpinned.status_code, 303)
+        owner_html = owner.get("/dashboard/").get_data(as_text=True)
+        other_html = other.get("/dashboard/").get_data(as_text=True)
+        owner_quick = owner_html.split('<div class="mc-quick">', 1)[1].split(
+            "</div>", 1)[0]
+        other_quick = other_html.split('<div class="mc-quick">', 1)[1].split(
+            "</div>", 1)[0]
+        self.assertIn('href="/dashboard/tickets"', owner_quick)
+        self.assertNotIn('href="/dashboard/tickets"', other_quick)
 
     def test_delegate_visibility_pin_and_server_side_revocation(self):
         delegate = self.app.test_client()
@@ -102,7 +177,12 @@ class ModularHTTPParityTests(unittest.TestCase):
         self.assertEqual(selected.status_code, 303)
         page = delegate.get("/dashboard/").get_data(as_text=True)
         self.assertIn('href="/dashboard/tickets"', page)
+        self.assertNotIn('href="/dashboard/tickets/new"', page)
         self.assertNotIn('href="/dashboard/clients"', page)
+        denied_action = delegate.post("/dashboard/tickets", data={
+            "csrf": self.csrf(delegate), "subject": "Sem permissão",
+            "body": "Deve ser recusado", "priority": "normal", "service": "other"})
+        self.assertEqual(denied_action.status_code, 403)
         pin = delegate.post("/dashboard/quick-actions", data={
             "csrf": self.csrf(delegate), "tool": "/dashboard/tickets", "action": "pin"})
         self.assertEqual(pin.status_code, 303)
@@ -113,6 +193,8 @@ class ModularHTTPParityTests(unittest.TestCase):
         self.assertEqual(delegate.get("/dashboard/tickets").status_code, 403)
         after_revoke = delegate.get("/dashboard/").get_data(as_text=True)
         self.assertNotIn('href="/dashboard/tickets"', after_revoke)
+        self.assertNotIn('href="/dashboard/tickets"', after_revoke.split(
+            'id="command-results"', 1)[1].split("</div>", 1)[0])
         self.assertEqual(self.client.get("/dashboard/").status_code, 200)
 
     def test_absent_plugin_route_is_not_advertised_or_operational(self):

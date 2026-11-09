@@ -174,6 +174,8 @@ class CoreIdentityOAuthTests(unittest.TestCase):
             lambda nonce: VerifiedOAuthIdentity("https://wrong.invalid", "user-2", nonce, True),
             lambda nonce: VerifiedOAuthIdentity("https://issuer.example.invalid", "user-2", "wrong", True),
             lambda nonce: VerifiedOAuthIdentity("https://issuer.example.invalid", "user-2", nonce, False),
+            lambda nonce: {"iss": "https://issuer.example.invalid", "sub": "user-2",
+                           "nonce": nonce, "email_verified": True},
         )
         for invalid_identity in cases:
             with self.subTest(invalid_identity=invalid_identity), self.app.test_request_context("/"):

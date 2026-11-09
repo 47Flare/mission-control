@@ -20,6 +20,7 @@ from .contracts import Identity
 from .oauth import (CoreOAuthFlow, OAuthConfiguration, OAuthFlowError,
                     VerifiedOAuthIdentity)
 from .oauth_lab import SQLiteLabOAuthStateStore
+from .session_lifecycle import HostSessionLifecycle
 
 
 class LabIdentityService:
@@ -57,7 +58,7 @@ class LabIdentityService:
         return Identity(row["subject"], identity.account_id, "client")
 
 
-class LabSessionLifecycle:
+class LabSessionLifecycle(HostSessionLifecycle):
     """Short-lived signed Flask sessions backed by current client identity rows."""
 
     def __init__(self, *, max_age_seconds=3600, clock=None):
@@ -65,15 +66,9 @@ class LabSessionLifecycle:
             raise ValueError("lab session lifetime must be between 60 and 86400 seconds")
         self.max_age_seconds = max_age_seconds
         self._clock = clock or (lambda: datetime.now(timezone.utc).timestamp())
+        super().__init__(identity_writer=self._write_identity, renewer=self._renew_identity)
 
-    @staticmethod
-    def _session():
-        from flask import session
-        return session
-
-    def establish(self, identity):
-        session = self._session()
-        session.clear()
+    def _write_identity(self, identity):
         if identity.role == "superadmin" and identity.subject_id == "synthetic-admin":
             session["admin_sub"] = "synthetic-admin"
         elif identity.role == "client":
@@ -81,8 +76,7 @@ class LabSessionLifecycle:
             with clients.connect() as db:
                 row = db.execute(
                     "SELECT id,user_id FROM user_identities "
-                    "WHERE provider='google' AND subject=?",
-                    (identity.subject_id,),
+                    "WHERE provider='google' AND subject=?", (identity.subject_id,),
                 ).fetchone()
                 user = (db.execute("SELECT active FROM users WHERE id=?", (row["user_id"],)).fetchone()
                         if row else None)
@@ -92,42 +86,23 @@ class LabSessionLifecycle:
             session["identity_id"] = row["id"]
             contexts = clients.user_contexts(row["user_id"])
             if not contexts:
-                session.clear()
                 raise ValueError("synthetic identity has no active account context")
             if len(contexts) == 1:
                 selected = contexts[0]
-                clients.set_user_context(
-                    row["user_id"], selected["context_client_id"],
-                    selected["access_client_id"])
+                clients.set_user_context(row["user_id"], selected["context_client_id"],
+                                         selected["access_client_id"])
         else:
             raise ValueError("unsupported synthetic identity role")
         session["_lab_auth_expires_at"] = self._clock() + self.max_age_seconds
         session.permanent = True
-        self.rotate_csrf()
 
-    def rotate_csrf(self):
-        import secrets
-        value = secrets.token_urlsafe(32)
-        self._session()["csrf"] = value
-        return value
-
-    def renew(self):
-        session = self._session()
-        identity = current_app.extensions["47flare.plugin_manager"].services.identity.current_identity()
+    def _renew_identity(self):
         expiry = session.get("_lab_auth_expires_at")
+        identity = current_app.extensions["47flare.plugin_manager"].services.identity.current_identity()
         if identity is None or type(expiry) not in (int, float) or expiry <= self._clock():
             return False
         session["_lab_auth_expires_at"] = self._clock() + self.max_age_seconds
-        self.rotate_csrf()
         return True
-
-    def expire(self):
-        self.invalidate()
-
-    def invalidate(self):
-        session = self._session()
-        session.clear()
-        self.rotate_csrf()
 
 
 class _SyntheticProvider:

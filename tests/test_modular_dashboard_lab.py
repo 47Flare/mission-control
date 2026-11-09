@@ -126,6 +126,7 @@ class ModularDashboardLabTests(unittest.TestCase):
 
     def test_legacy_bootstrap_uses_shared_manager_and_session_lifecycle(self):
         import test_panel as fixture
+        from core.session_lifecycle import HostSessionLifecycle
         manager = fixture.app.extensions["47flare.plugin_manager"]
         expected = {
             "legacy-core-foundation", "legacy-clients", "legacy-client-portal",
@@ -138,10 +139,35 @@ class ModularDashboardLabTests(unittest.TestCase):
         self.assertTrue(all(state == "enabled" for state in manager.states.values()))
         self.assertIs(manager.services.sessions,
                       fixture.app.extensions["47flare.core.sessions"])
+        self.assertIsInstance(manager.services.sessions, HostSessionLifecycle)
+        self.assertTrue(callable(manager.services.sessions._identity_writer))
+        self.assertTrue(callable(manager.services.sessions._renewer))
         self.assertEqual(sum(
             rule.rule == "/dashboard/tickets" and "GET" in rule.methods
             for rule in fixture.app.url_map.iter_rules()), 1)
         self.assertIn("clients", fixture.app.blueprints)
+
+    def test_modular_lab_uses_shared_transition_engine_with_synthetic_writer(self):
+        from core.lab_auth import LabSessionLifecycle
+        from core.session_lifecycle import HostSessionLifecycle
+        app = self._create_app()
+        lifecycle = app.extensions["47flare.plugin_manager"].services.sessions
+        self.assertIsInstance(lifecycle, HostSessionLifecycle)
+        self.assertNotIsInstance(lifecycle, LabSessionLifecycle)
+
+        from core.dashboard_lab import create_modular_dashboard_lab_app
+        synthetic = create_modular_dashboard_lab_app(
+            secret_key="synthetic-modular-dashboard-key-32-bytes",
+            clients_db=self.database,
+            template_folder=str((Path(self.legacy_app.root_path) /
+                                 self.legacy_app.template_folder).resolve()),
+            enabled_plugins={"legacy-support"}, enable_synthetic_auth=True,
+            synthetic_auth_fixtures={"admin": "synthetic-admin"},
+        )
+        synthetic_lifecycle = synthetic.extensions["47flare.plugin_manager"].services.sessions
+        self.assertIsInstance(synthetic_lifecycle, HostSessionLifecycle)
+        self.assertIsInstance(synthetic_lifecycle, LabSessionLifecycle)
+        self.assertIs(type(synthetic_lifecycle).establish, HostSessionLifecycle.establish)
 
     def test_legacy_backfills_run_after_schemas_only_in_synthetic_mode(self):
         from flask import Flask

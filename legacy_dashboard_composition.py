@@ -21,6 +21,7 @@ from core.contracts import (CORE_API_VERSION, AuthorizationDecision,
                             AuthorizationRequest, CoreServices, Identity,
                             PluginManifest, CoreConfig)
 from core.csrf import SessionCSRF
+from core.session_lifecycle import legacy_session_lifecycle
 from core.legacy_adapters import (LegacyAudit, LegacyAuthorization,
                                   LegacyActivityReadService,
                                   LegacyCSRFGuard, LegacySessionIdentity,
@@ -347,44 +348,6 @@ class _LegacyDashboardCSRFGuard(LegacyCSRFGuard):
             raise
 
 
-def _write_legacy_identity(identity):
-    """Write the existing legacy cookie fields through the shared lifecycle."""
-    if not isinstance(identity, Identity) or identity.authenticated is not True:
-        raise ValueError("authenticated Core identity is required")
-    if identity.role == "superadmin":
-        if not isinstance(identity.subject_id, str) or not identity.subject_id:
-            raise ValueError("administrator subject is required")
-        session.clear()
-        session.permanent = True
-        session["admin_sub"] = identity.subject_id
-        return
-    if identity.role != "client":
-        raise ValueError("unsupported legacy session role")
-
-    import clients
-    with clients.connect() as db:
-        row = db.execute(
-            "SELECT i.id AS identity_id,i.user_id FROM user_identities i "
-            "JOIN users u ON u.id=i.user_id AND u.active=1 "
-            "WHERE i.provider='google' AND i.subject=?",
-            (identity.subject_id,),
-        ).fetchone()
-    if not row:
-        raise ValueError("authorized Google identity is unavailable")
-    session.clear()
-    session.permanent = True
-    session["user_id"] = row["user_id"]
-    session["identity_id"] = row["identity_id"]
-
-
-def _renew_legacy_session():
-    if LegacySessionIdentity().current_identity() is None:
-        return False
-    session.permanent = True
-    session.modified = True
-    return True
-
-
 def _activity_source(app, *, package_root=None):
     """Create Activity from an installed distribution or checked source tree."""
     return activity_plugin_source(
@@ -471,10 +434,7 @@ def mount_legacy_dashboard(app, *, csrf_protector=None, _package_root=None,
     if plugin_config is not None and not isinstance(plugin_config, CoreConfig):
         raise ValueError("plugin_config must be a CoreConfig")
     if services is None:
-        sessions = LegacySessionLifecycle(
-            identity_writer=_write_legacy_identity,
-            renewer=_renew_legacy_session,
-        )
+        sessions = legacy_session_lifecycle()
         services = CoreServices(
             identity=LegacySessionIdentity(),
             authorization=LegacyAuthorization(),
