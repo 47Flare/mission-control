@@ -1,0 +1,58 @@
+{
+  "audit": "G56 Prism",
+  "base_commit": "29c5b5cd7a100f9d0bd5f4c3baf8270f6589808b",
+  "branch": "feature/g56-preferences-parity",
+  "scope": {
+    "comparison": "legacy portal using SQLite preferences versus G55 Core shell with an explicitly injected synthetic in-memory DashboardPreferencesPort",
+    "identity": "synthetic subject-a; synthetic account CA and delegated context CB accessed through CA",
+    "external_services": false,
+    "operational_data": false,
+    "runtime_changes": false
+  },
+  "routes": {
+    "legacy": {
+      "landing": {"path": "/dashboard/client/", "endpoint": "clients.client_dashboard", "methods": ["GET"], "plugin_policy": "account:access"},
+      "preferences": {"path": "/dashboard/quick-actions", "endpoint": "update_dashboard_pins", "methods": ["POST"], "plugin_policy": null, "csrf_invalid_status": 403}
+    },
+    "core": {
+      "landing": {"path": "/dashboard/client/", "endpoint": "core_dashboard_client_home", "methods": ["GET"], "plugin_policy": null},
+      "preferences": {"path": "/dashboard/quick-actions", "endpoint": "core_dashboard_quick_actions", "methods": ["POST"], "plugin_policy": null, "csrf_invalid_status": 400}
+    },
+    "interpretation": "Compared route shapes and methods match. Null plugin policy metadata on host-owned Core routes is not treated as missing authorization. Invalid CSRF status differs and remains unnormalized."
+  },
+  "observed": {
+    "initial_default_pins": {
+      "legacy": ["/dashboard/client/domains", "/dashboard/client/hosting", "/dashboard/client/php", "/dashboard/client/resources"],
+      "core": ["/dashboard/tickets"]
+    },
+    "pin_unpin": {"legacy_valid_post_status": 303, "core_valid_post_status": 303},
+    "explicit_empty": {
+      "legacy": "Visible defaults removed through HTTP; explicit empty preference remains empty on the next read and renders 'Sem ações afixadas.'",
+      "core": "Visible defaults removed through HTTP; independent injected port returns an empty pinned_paths snapshot and renders the same empty state."
+    },
+    "context_scope": {
+      "legacy": "SQLite preference for (user, context CA, access CA) does not leak into delegated context (CB, access CA). A distinct preference row is created after a CB mutation.",
+      "core": "Injected memory port scopes by (subject, identity account/context, signed-session access account); CA empty selection does not leak into CB. Core mutation leaves legacy preference tables unchanged."
+    },
+    "revocation": {
+      "legacy": "Removing synthetic support:view grant hides the Tickets link while its dashboard_pins row remains.",
+      "core": "Same permission removal hides the Tickets link; the independent port retains its saved path but the current visible-tools filter excludes it."
+    },
+    "delegation_revocation": {
+      "legacy": "Revoking the synthetic CB-through-CA ticket and hosting delegations redirects the selected-context landing to /dashboard/select-account and clears the selected context; the SQLite preference/pin record remains.",
+      "core": "The same revocation redirects and clears the selected context; the independent memory-port record remains stored under the old synthetic scope and is no longer rendered."
+    },
+    "storage_boundary": {
+      "core_injected_port": "HTTP updates mutate only in-memory synthetic rows; measured dashboard_pin_preferences/dashboard_pins SQLite counts do not change.",
+      "legacy": "HTTP updates mutate the synthetic SQLite preference and pin tables."
+    },
+    "test_run": {"focused_tests": 5, "passed": 5, "failed": 0, "ignored": 0}
+  },
+  "limitations": [
+    "The Core port used for the independent-storage proof is a test-only fake injected into the G55 Core composition. It is not a production storage implementation.",
+    "The Core default host adapter in this branch remains LegacyDashboardPreferences and currently delegates to the legacy SQLite repository; this report does not claim the default host is physically independent.",
+    "Legacy and Core catalogues differ: the four legacy defaults and one Core default reflect distinct visible tool lists, not a numeric parity target.",
+    "Only synthetic CA/CB contexts, one synthetic user, one delegated relationship, Tickets permission revocation, and the two compared routes are covered.",
+    "No full suite, OAuth provider, operational service, CT, production database, or real user was exercised."
+  ]
+}
