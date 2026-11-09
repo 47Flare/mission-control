@@ -11,7 +11,9 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from .app import (create_core_app, create_core_host_app, finalize_core_plugin_state,
-                  mount_core_plugins, register_core_plugin_admin_routes)
+                  mount_core_plugins, register_core_plugin_admin_routes,
+                  prepare_core_plugin_lifecycle_admin,
+                  register_core_plugin_lifecycle_admin_routes)
 from .contracts import CoreServices
 from .csrf import SessionCSRF
 from .legacy_adapters import (LegacyAudit, LegacyAuthorization, LegacyCSRFGuard,
@@ -48,7 +50,10 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
                                  dashboard_read_model=None,
                                  dashboard_preferences_port=None,
                                  dashboard_preferences_store=None,
-                                 plugin_state_store=None):
+                                 plugin_state_store=None,
+                                 plugin_lifecycle_store=None,
+                                 approved_plugin_artifacts=(),
+                                 lifecycle_installed_provider=None):
     """Compose an unpublished Dashboard app; activation is explicit and fail-closed.
 
     Plugin sources come from the static Core catalog plus any explicit,
@@ -158,6 +163,10 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
             else modular_default_legacy_modules(enabled))
         app = create_core_host_app(
             secret_key=secret_key, config=host_values, template_folder=template_folder)
+        prepare_core_plugin_lifecycle_admin(
+            app, store=plugin_lifecycle_store,
+            approved_artifacts=approved_plugin_artifacts,
+            installed_provider=lifecycle_installed_provider)
         if plugin_state_store is not None:
             app.extensions["47flare.plugin_state.store"] = plugin_state_store
             app.extensions["47flare.plugin_state.defer"] = True
@@ -200,6 +209,7 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
         if oauth_flow is not None:
             app.extensions["47flare.identity.oauth_flow"] = oauth_flow
         register_core_plugin_admin_routes(app, plugin_state_store)
+        register_core_plugin_lifecycle_admin_routes(app)
         finalize_core_plugin_state(app)
         return app
     app = create_core_app(
@@ -213,6 +223,9 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
         csrf_protector=csrf_guard,
         template_folder=template_folder,
         plugin_state_store=plugin_state_store,
+        plugin_lifecycle_store=plugin_lifecycle_store,
+        approved_plugin_artifacts=approved_plugin_artifacts,
+        lifecycle_installed_provider=lifecycle_installed_provider,
         _defer_plugin_state_apply=True,
     )
     if auth_blueprint is not None:

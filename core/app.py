@@ -41,7 +41,9 @@ def create_core_host_app(*, secret_key, config=None, import_name=None, template_
 
 def create_core_app(*, secret_key, services, sources=(), enabled_plugins=(), trusted_plugins=(),
                     config=None, host_config=None, csrf_protector=None, template_folder=None,
-                    plugin_state_store=None, _defer_plugin_state_apply=False):
+                    plugin_state_store=None, plugin_lifecycle_store=None,
+                    approved_plugin_artifacts=(), lifecycle_installed_provider=None,
+                    _defer_plugin_state_apply=False):
     """Build a fresh host app and mount its plugins before returning it.
 
     ``host_config`` is Flask/application configuration. ``config`` remains the
@@ -51,6 +53,10 @@ def create_core_app(*, secret_key, services, sources=(), enabled_plugins=(), tru
     app = create_core_host_app(secret_key=secret_key, config=host_config,
                                template_folder=template_folder)
     app.add_url_rule("/core/health", "core_health", lambda: jsonify({"status": "ok"}))
+    prepare_core_plugin_lifecycle_admin(
+        app, store=plugin_lifecycle_store,
+        approved_artifacts=approved_plugin_artifacts,
+        installed_provider=lifecycle_installed_provider)
     mount_core_plugins(
         app, services=services, sources=sources, enabled_plugins=enabled_plugins,
         trusted_plugins=trusted_plugins, config=config, csrf_protector=csrf_protector,
@@ -60,6 +66,7 @@ def create_core_app(*, secret_key, services, sources=(), enabled_plugins=(), tru
     if not _defer_plugin_state_apply:
         register_core_plugin_admin_routes(app, plugin_state_store)
         finalize_core_plugin_state(app)
+    register_core_plugin_lifecycle_admin_routes(app)
     return app
 
 
@@ -139,3 +146,25 @@ def register_core_plugin_admin_routes(app, plugin_state_store):
     from .plugin_admin import register_core_plugin_admin_routes as register_routes
     register_routes(app, state_store=plugin_state_store)
     return True
+
+
+def register_core_plugin_lifecycle_admin_routes(
+        app):
+    """Register the opt-in, lab-only lifecycle request API after Core setup."""
+    if "47flare.plugin_lifecycle.store" not in app.extensions:
+        return False
+    from .plugin_lifecycle_admin import register_core_plugin_lifecycle_routes
+    return register_core_plugin_lifecycle_routes(app)
+
+
+def prepare_core_plugin_lifecycle_admin(
+        app, *, store=None, approved_artifacts=(), installed_provider=None):
+    """Validate optional lifecycle setup before any plugin factory is loaded."""
+    if store is None:
+        if approved_artifacts or installed_provider is not None:
+            raise ValueError("plugin lifecycle inputs require an explicit host-owned journal")
+        return False
+    from .plugin_lifecycle_admin import prepare_core_plugin_lifecycle_admin as prepare
+    return prepare(
+        app, store=store, approved_artifacts=approved_artifacts,
+        installed_provider=installed_provider)
