@@ -65,8 +65,13 @@ Inventário inicial: `docs/core/G48-BASELINE-INVENTORY.json` e `.md` — 52 dife
 | Aegis | `feature/g48-oauth-state` / `integration-bo-g48-aegis` | `core/oauth.py`, `core/oauth_lab.py`, contrato OAuth state e testes Aegis | por iniciar; Forge aguarda API antes de integrar o fluxo legacy |
 | Nexus | `feature/g48-module-composition` / `integration-bo-g48-nexus` | `legacy_dashboard_composition.py`, `core/legacy_modules/**`, testes de extração | por iniciar; não altera shell nem `auth.py` |
 | Prism | `feature/g48-http-parity` / `integration-bo-g48-prism` | `core/composition_parity.py`, `dev/compare_compositions.py`, testes/matriz de paridade G48 | por iniciar; não altera handlers nem fixtures para forçar igualdade |
-| Seth | thread independente | auditoria read-only do G47 congelado | ativa em paralelo; sem assumir parecer prévio |
+| Seth | thread independente | auditoria read-only do G47 congelado | concluída: GO condicionado para laboratório; NO-GO para paridade/substituição; OAuth operacional e publicação sem aprovação |
 
 Contrato entre frentes: Nexus documenta o factory/port de leitura sintética antes do consumo por Vega; Aegis publica primeiro o contrato `store/consume` de OAuth com binding de sessão e expiração antes de Forge o ligar ao fluxo legacy. Interfaces e ficheiros partilhados têm um único autor por janela. Todas as mudanças só são integradas pela worktree Inter após commit e revisão.
 
 Sem push, publicação, CTs, serviços externos, credenciais ou dados reais. Os 10 testes Linux Filer e 7 Email legacy mantêm-se pendentes até execução específica.
+
+
+### Parecer G47-A recebido
+
+Seth confirmou integridade e proveniência (20 registos sem divergências), repetiu a suite (701/684/17/0) e reproduziu a paridade (52 rotas, 16 módulos, 3 configurações, `equal=false`). O probe multiprocesso SQLite sintético teve um consumidor vencedor e uma recusa, mas o callback legacy continua a injetar `SessionOAuthStateStore`; portanto OAuth state atómico ainda não está integrado operacionalmente. A extração de Resources/Domains continua dependente dos handlers legacy. Paridade total e publicação: NO-GO. Os bloqueios de OAuth ficam com Aegis (contrato/store) e Forge (ligação posterior); as rotas domínios/incidentes ficam Nexus/Vega, com providers sintéticos.

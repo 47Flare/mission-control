@@ -77,3 +77,8 @@ Cada entrega comunica: nome do agente, branch, caminho da worktree, SHA-base, HE
 - Integração incremental só a partir de commits revistos. Nenhuma mensagem significa conclusão sem confirmação por Git e testes.
 - Seth audita G47 congelada em thread independente; resultados serão tratados como evidência quando disponíveis, sem suspender trabalho independente.
 - Limites: sem push/publicação/CTs/serviços reais/Google/Stalwart/MariaDB/migrations reais/credenciais. Testes Linux Filer (10) e Email legacy (7) continuam pendentes.
+
+
+### Parecer G47-A recebido
+
+Seth confirmou integridade e proveniência (20 registos sem divergências), repetiu a suite (701/684/17/0) e reproduziu a paridade (52 rotas, 16 módulos, 3 configurações, `equal=false`). O probe multiprocesso SQLite sintético teve um consumidor vencedor e uma recusa, mas o callback legacy continua a injetar `SessionOAuthStateStore`; portanto OAuth state atómico ainda não está integrado operacionalmente. A extração de Resources/Domains continua dependente dos handlers legacy. Paridade total e publicação: NO-GO. Os bloqueios de OAuth ficam com Aegis (contrato/store) e Forge (ligação posterior); as rotas domínios/incidentes ficam Nexus/Vega, com providers sintéticos.

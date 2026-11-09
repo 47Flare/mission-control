@@ -597,5 +597,23 @@
       "group": "modular_test_harness",
       "reason": "Modular-only laboratory/helper route; it is not an equivalent legacy Dashboard route."
     }
-  ]
+  ],
+  "baseline_validation": {
+    "suite_command": "dev/test.ps1",
+    "tests_run": 701,
+    "passed": 684,
+    "failed_or_errors": 0,
+    "skipped": 17,
+    "skipped_details": [
+      "10 Linux Filer tests",
+      "7 legacy Email tests"
+    ],
+    "comparison_command": "dev/compare-compositions.ps1",
+    "route_method_endpoint_differences": 52,
+    "policy_differences": 0,
+    "module_dependency_differences": 16,
+    "safe_configuration_differences": 3,
+    "equal": false,
+    "evidence": "G48 integration worktree at documentation-only commit 0fe794ffe29ea7cbf56235b48545a33144658eeb; snapshots stored under ignored devdata/g48-baseline-parity."
+  }
 }

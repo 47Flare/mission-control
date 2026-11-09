@@ -5,6 +5,8 @@
 - Diferenças HTTP caminho/método/endpoint: **52**.
 - Diferenças de composição: **16** (métrica separada).
 - Diferenças de configuração: **3** (métrica separada).
+- Suite de referência na worktree G48: **701 executados, 684 aprovados, 17 ignorados, 0 falhas/erros**.
+- Comparador de referência: **52 rotas/métodos, 0 divergências de policy, 16 composição, 3 configuração segura, `equal=false`**.
 
 ## Classificação individual das 52 linhas
 
@@ -71,4 +73,4 @@
 - **6 linhas** são aliases de endpoint com URL igual.
 - **22 linhas** pertencem ao harness/laboratório, incluindo logout sintético.
 
-As contagens são linhas método/endpoint, não funcionalidades distintas. A redução funcional será reportada por grupo.
+As contagens são linhas método/endpoint, não funcionalidades distintas. A redução funcional será reportada por grupo. Os 17 ignorados permanecem pendentes: 10 testes Linux Filer e 7 Email legacy. Os snapshots comparativos estão em `devdata/g48-baseline-parity` (ignorado pelo Git).
