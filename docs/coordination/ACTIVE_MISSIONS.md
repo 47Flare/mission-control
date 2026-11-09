@@ -1,5 +1,13 @@
 # Estado atual — G47 Operação Sinfonia
 
+## Overlay atual — G51 evidência HTTP auth
+
+- Base funcional comum: G50 `4ef013bd65a9d59baf96711f03ad020fab8db18a`; branch central `integration/g51-continuum`; G50 preservada.
+- Três frentes úteis e sem paths concorrentes: Nexus (HTTP account-selection), Prism (captura HTTP/paridade auth) e Aegis (OAuth lab entre sessões/replay). Forge e Vega sem tarefas artificiais nesta fatia.
+- Todas as worktrees G51 foram criadas limpas no mesmo SHA-base. O Inter é o único escritor da central.
+- Seth recebeu auditoria read-only G50 exacta; o resultado ainda está pendente.
+- Limites mantidos: testes sintéticos, sem Google, CTs, serviços, dados reais, credenciais, migrations operacionais, push, publicação ou deploy.
+
 ## Overlay atual — G50 Composição segura de autenticação
 
 - Candidata congelada a partir da G49 `02a30ebe63f267c4b0e40c5dbcfd2000d489cafe`; branch `integration/g50-continuum`, worktree `integration-bo-g50-inter`. G48/G49 permanecem imutáveis.

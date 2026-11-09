@@ -81,3 +81,12 @@ Não modificar G48/G49, serviços reais, CTs, dados, rede ou configurações ope
 - Validação final local: 802 executados, 785 aprovados, 17 ignorados, 0 falhas/erros; `git diff --check` passou. Os 10 testes Linux Filer e 7 Email legacy continuam pendentes.
 - Seth verificou a candidata G49 anterior em read-only: manifesto 29/29 blobs/hashes válidos após usar `artifacts`; GO condicionado para desenvolvimento sintético, NO-GO operacional/paridade. G50 aguarda auditoria independente do SHA congelado.
 - Próximo foco: integrar o account-selection adapter apenas por opção explícita de host e provar rota, CSRF, sessão, revogação e conteúdo via clientes Flask sintéticos; reforçar evidência de paridade baseada em HTTP real sem mexer nas policies para nivelar métricas.
+
+## G51 em curso — auth por HTTP sintético
+
+- Base funcional: G50 `4ef013bd65a9d59baf96711f03ad020fab8db18a`; branch `integration/g51-continuum`.
+- Nexus testa o contrato AccountSelectionPort através das rotas Flask Core com sessões e autoridade `clients.py` sintéticas.
+- Prism converte evidência de auth declarada em observações de test clients, mantendo as lacunas e diferenças reais explícitas.
+- Aegis testa binding entre sessões, fluxos OAuth simultâneos e replay no bootstrap sintético, sem alterar runtime.
+- A auditoria Seth da G50 está em curso. Nenhuma conclusão G50 será revista sem o parecer no SHA exacto.
+- Sem OAuth operacional, Google, serviços/CTs, dados reais, credenciais, migrations operacionais, push ou publicação.

@@ -1,5 +1,16 @@
 # Fluxo de trabalho dos agentes — G47
 
+## Overlay G51 — evidência HTTP auth
+
+- Base funcional comum congelada: G50 `4ef013bd65a9d59baf96711f03ad020fab8db18a`; G50 não se altera.
+- Integração: `integration/g51-continuum`, worktree `integration-bo-g51-inter`; Inter é o único escritor central.
+- Nexus (`feature/g51-account-context-http`) testa rotas Core por Flask test client com `LegacyAccountSelection` explicitamente injectada; não altera `clients.py` nem composição.
+- Prism (`feature/g51-auth-http-evidence`) recolhe evidência sintética de test clients e actualiza comparator; não altera handlers/policies nem paths de Nexus.
+- Aegis (`feature/g51-oauth-lab-boundaries`) testa multi-state, binding e replay apenas no bootstrap OAuth laboratorial; não altera runtime.
+- Worktrees especializadas partem do mesmo SHA G50 e têm ownership disjunto. Cada entrega exige commit, relatório, testes e worktree limpa; integração selectiva após revisão.
+- Seth audita G50 read-only enquanto a G51 avança; parecer pendente não equivale a aprovação.
+- Sem Google, serviços reais, CTs, dados/credenciais, migrations operacionais, push, publicação ou deploy.
+
 ## Overlay G50 — composição auth e redução legacy
 
 - Base congelada: G49 `02a30ebe63f267c4b0e40c5dbcfd2000d489cafe`; worktree central `integration-bo-g50-inter`; apenas Inter escreve na central.

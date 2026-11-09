@@ -1,0 +1,92 @@
+{
+  "mission": "47Flare Mission Control G51 — Evidência HTTP de autenticação modular",
+  "status": "in_progress",
+  "base": {
+    "branch": "integration/g50-continuum",
+    "commit": "4ef013bd65a9d59baf96711f03ad020fab8db18a",
+    "preserved": true
+  },
+  "integration": {
+    "branch": "integration/g51-continuum",
+    "worktree": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g51-inter",
+    "code_base": "4ef013bd65a9d59baf96711f03ad020fab8db18a"
+  },
+  "g50_audit": {
+    "reviewer": "Seth",
+    "commit": "4ef013bd65a9d59baf96711f03ad020fab8db18a",
+    "mode": "read_only",
+    "status": "requested_pending"
+  },
+  "specialist_worktrees": [
+    {
+      "role": "Nexus",
+      "branch": "feature/g51-account-context-http",
+      "path": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g51-nexus",
+      "base": "4ef013bd65a9d59baf96711f03ad020fab8db18a",
+      "ownership": [
+        "tests/test_g51_account_context_http.py",
+        "docs/core/G51-NEXUS.md"
+      ]
+    },
+    {
+      "role": "Prism",
+      "branch": "feature/g51-auth-http-evidence",
+      "path": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g51-prism",
+      "base": "4ef013bd65a9d59baf96711f03ad020fab8db18a",
+      "ownership": [
+        "core/composition_parity.py",
+        "tests/test_g51_auth_http_parity.py",
+        "docs/core/G51-PRISM.md"
+      ]
+    },
+    {
+      "role": "Aegis",
+      "branch": "feature/g51-oauth-lab-boundaries",
+      "path": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g51-aegis",
+      "base": "4ef013bd65a9d59baf96711f03ad020fab8db18a",
+      "ownership": [
+        "tests/test_g51_oauth_lab_isolation.py",
+        "docs/core/G51-AEGIS.md"
+      ]
+    }
+  ],
+  "artifacts": [
+    {
+      "path": "docs/core/G51-I-REPORT.md",
+      "classification": "documentation",
+      "owner": "Inter",
+      "source_commit": null,
+      "git_blob": "8757951870b87279b9527708385896599095d475",
+      "sha256": "010a49af487ff072e86055abde3f89eb4bfc05dd33998abaabf8b2c864823efe",
+      "method": "integration-authored planning checkpoint"
+    },
+    {
+      "path": "docs/architecture/MIGRATION_PROGRESS.md",
+      "classification": "documentation",
+      "owner": "Inter",
+      "source_commit": null,
+      "git_blob": "4581385411621635db0031d7e0ca3fdfaa76bebb",
+      "sha256": "27f91f62e00c2397b4635f7688a8e0e8ba8bc060aa1bb20931affad2500d337e",
+      "method": "integration-authored planning checkpoint"
+    },
+    {
+      "path": "docs/coordination/ACTIVE_MISSIONS.md",
+      "classification": "documentation",
+      "owner": "Inter",
+      "source_commit": null,
+      "git_blob": "d72e42710cac4d1e19a4fc494992faff9d191375",
+      "sha256": "af10e00f0609c2b3bb2732c83d5d1305ea788613e257840788a29c3185924d47",
+      "method": "integration-authored planning checkpoint"
+    },
+    {
+      "path": "docs/coordination/AGENT_WORKFLOW.md",
+      "classification": "documentation",
+      "owner": "Inter",
+      "source_commit": null,
+      "git_blob": "9772db82b81027b06b804626bb76a54cd384428c",
+      "sha256": "a8159289ae65d29c57d27bc10cecfba37c917cae2d879b611f7f153277ecd205",
+      "method": "integration-authored planning checkpoint"
+    }
+  ],
+  "self_exclusion": "The manifest excludes its own hash/blob to avoid recursive self-reference. Hashes will represent local integrity only, not publisher authenticity."
+}
