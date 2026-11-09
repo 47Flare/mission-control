@@ -4,6 +4,7 @@
 
 - Branch central: `integration/g53-client-journey`.
 - Base congelada: G52 `ae6043d7d64a4b2db6088fd42251f64acf50bf3c`.
+- Commit funcional de integração selectiva: `5d00714aee6b2b0cadbd46cb4175006daae538db`.
 - G52 permanece preservada; a auditoria Seth read-only concluiu GO condicionado para desenvolvimento sintético e NO-GO operacional, de paridade total/substituição e publicação.
 - G53 integra seletivamente a landing de cliente no Core-only lab, mais testes e relatórios independentes. O default legacy e as rotas existentes não foram alterados.
 - Worktrees Nexus, Prism e Aegis partiram da mesma base G52 e ficaram limpas após entrega.

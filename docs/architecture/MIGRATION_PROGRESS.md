@@ -5,6 +5,7 @@
 - Base G52 congelada: `ae6043d7d64a4b2db6088fd42251f64acf50bf3c`, sem alterações posteriores.
 - Lacuna fechada no modo sintético: a factory Core-only pode instalar explicitamente o shell e a landing `/dashboard/client/`, reutilizando `clients.py` e o template modular existente. O portal legacy permanece default e isolado.
 - Entregas Nexus, Prism e Aegis integradas selectivamente; suite central: 827 executados, 810 aprovados, 17 ignorados, zero falhas/erros. Os ignorados (10 Linux Engine/Filer e 7 Email legacy) continuam pendentes.
+- Commit funcional da candidata: `5d00714aee6b2b0cadbd46cb4175006daae538db`; os documentos de integração fixam proveniência e resultados antes da auditoria Seth.
 - G53 não declara OAuth operacional, módulos independentes adicionais ou paridade total. Próximo passo: auditoria Seth read-only da candidata congelada; iniciar G54 em worktree separada durante a auditoria.
 
 ## G52 — jornadas autenticadas de laboratório integradas

@@ -10,7 +10,7 @@
     "branch": "integration/g53-client-journey",
     "worktree": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g53-inter",
     "pre_integration_head": "49b118909e7bb8c9f7dd71ffe1c7abf0b574e83f",
-    "candidate_checkpoint_commit": "to_be_recorded_after_commit"
+    "functional_checkpoint_commit": "5d00714aee6b2b0cadbd46cb4175006daae538db"
   },
   "g52_audit": {
     "reviewer": "Seth",
@@ -109,7 +109,7 @@
     "reviewer": "Seth",
     "mode": "read_only",
     "status": "pending",
-    "target": "final G53 checkpoint SHA"
+    "target": "final integration branch tip after documentation finalization; exact SHA recorded in delivery"
   },
   "artifacts": [
     {
@@ -227,8 +227,8 @@
       "path": "docs/core/G53-I-REPORT.md",
       "classification": "integration_report",
       "owner": "Inter",
-      "central_git_blob": "88085ed8d2ef10865e33fff0813bf9a057ed7cf8",
-      "sha256": "67f514b9f3ab7b2a5b99c66b0dd06fb606d6bb468e41030ca1f91921969dbab7",
+      "central_git_blob": "919aef589f3c9ed371e7cc5786cffb7e40115feb",
+      "sha256": "b81c324b02215c3aec7d828890ea816a01ffdddd8c10ecfcad7de8a130da471d",
       "source_branch": null,
       "source_commit": null,
       "source_git_blob": null,
@@ -238,8 +238,8 @@
       "path": "docs/coordination/ACTIVE_MISSIONS.md",
       "classification": "coordination",
       "owner": "Inter",
-      "central_git_blob": "1b4a2700d379df1bdf1f67213e94e55c09931ad2",
-      "sha256": "2697bc284176666693d535f0dfc367fb0b972fb99681d82ed4a3832555bf81f1",
+      "central_git_blob": "ad5e209824f6a41d3f5ce2b5ec22059f3745eca9",
+      "sha256": "3a81cd1bf3e9df0de8199993146d85f43171b980f8e54f5e09d6bf199a1c3a03",
       "source_branch": null,
       "source_commit": null,
       "source_git_blob": null,
@@ -249,8 +249,8 @@
       "path": "docs/coordination/AGENT_WORKFLOW.md",
       "classification": "coordination",
       "owner": "Inter",
-      "central_git_blob": "d4cc15ce3f42a513d275cc65315ba139e1c33352",
-      "sha256": "53b420d2373837a534c5935b5cc965f61e11a9444879e074ed2c3823bcf4503e",
+      "central_git_blob": "25fb47306069982e6330028063932cbe8afb0d98",
+      "sha256": "dfc35b3f8eb019f5efadc8524fff9714828220c33cc1146b490a47d8e809b3d1",
       "source_branch": null,
       "source_commit": null,
       "source_git_blob": null,
@@ -260,8 +260,8 @@
       "path": "docs/architecture/MIGRATION_PROGRESS.md",
       "classification": "architecture_progress",
       "owner": "Inter",
-      "central_git_blob": "c64adfd131c48387391e0bbf27f1d55676a0a5b7",
-      "sha256": "64789afbed4c6b60fc848f55d8f1bf64caf3661951a407b426b9454da5695ad0",
+      "central_git_blob": "98bdd74ae9ab9650b9c0c32b3e62f467e7eae361",
+      "sha256": "f8f12a0b8743d8a1f1eb89d3b6fe7ed369512a6725afb42b4a04e218a34cd670",
       "source_branch": null,
       "source_commit": null,
       "source_git_blob": null,

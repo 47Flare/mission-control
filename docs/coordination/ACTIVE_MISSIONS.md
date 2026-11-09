@@ -4,6 +4,7 @@
 
 - Base: candidata G52 `ae6043d7d64a4b2db6088fd42251f64acf50bf3c`, preservada; auditoria Seth read-only concluída.
 - Central G53: `integration/g53-client-journey`, worktree `integration-bo-g53-inter`, criada no SHA G52 congelado.
+- Commit funcional G53: `5d00714aee6b2b0cadbd46cb4175006daae538db`; segue-se apenas a finalização documental antes de congelar o tip para Seth.
 - Integradas selectivamente as entregas Nexus `e2bd28af4ea218614633441aa9108ba7806518e5`, Prism `2810129770e07e1d0d5aaa6a7b94d24a2df4b1d7` e Aegis `4b849635c4fd61736d7302f1cf3fb4c23c517d79`. Os três ramos de origem ficaram limpos; o manifesto regista blobs e SHA-256.
 - A landing `/dashboard/client/` existe apenas quando a factory Core recebe opt-in explícito em `FLAREBO_LAB=1`, com Core auth e account-selection; o default e o portal legacy não mudam.
 - Suite central: 827 executados, 810 aprovados, 17 ignorados, zero falhas/erros. Os 17 continuam pendentes: 10 Linux Engine/Filer e 7 Email legacy.
