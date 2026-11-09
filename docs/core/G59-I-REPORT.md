@@ -31,7 +31,7 @@ Runner G9.3, com rede, subprocessos e SQLite fora da raiz temporária bloqueados
 
 - Suite completa: **908 executados; 891 aprovados; 17 ignorados; 0 falhas/erros**.
 - Testes dirigidos: catálogo Core 14/14; catálogo de fontes 9/9; instalado-desativado 2/2; composição modular 18/18.
-- `git diff --check`: a confirmar após finalizar este relatório e o manifesto.
+- `git diff --check`: passou na integração inicial; repetir após esta atualização documental.
 
 Os 17 ignorados permanecem pendentes e não contam como aprovados. Não houve contacto com serviços externos nem utilização de dados reais.
 
@@ -41,10 +41,10 @@ Os 17 ignorados permanecem pendentes e não contam como aprovados. Não houve co
 
 **Não demonstrado:** instalação e descoberta a partir de wheel isolada; estado persistente e operações administrativas de ciclo de vida; atualização/rollback independente; execução sem o checkout no `sys.path` para a prova ponta a ponta; revogação concorrente durante uma leitura do provider.
 
-O isolamento por alojamento depende da implementação confiável de `HostingReadPort`: tem de filtrar pelo contexto de conta autenticado e revalidá-lo em cada chamada, inclusive depois da leitura antes de devolver o resultado. A autorização Core de `hosting:view` não substitui esse contrato por recurso. O parecer Aegis é, por isso, **GO condicionado para a composição sintética e NO-GO para ligar qualquer adaptador operacional** até essa propriedade ser demonstrada. A revisão Prism também assinala que a jornada ponta a ponta usa source tree, não uma wheel instalada.
+O isolamento por alojamento depende da implementação confiável de `HostingReadPort`: tem de filtrar pelo contexto de conta autenticado e revalidá-lo em cada chamada, inclusive depois da leitura antes de devolver o resultado. A autorização Core de `hosting:view` não substitui esse contrato por recurso. A revisão Aegis e a auditoria independente final mantêm **GO condicionado para composição sintética e NO-GO operacional** até essa propriedade e a revogação durante uma leitura serem demonstradas. A revisão Prism também assinala que a jornada ponta a ponta usa source tree, não uma wheel instalada.
 
 Este marco não conclui o SDK de terceiros, o ciclo administrativo do Plugin Manager nem a migração de outros módulos legacy. Não declara paridade operacional ou independência completa da plataforma.
 
 ## Parecer do Marco A
 
-**GO condicionado para desenvolvimento sintético e revisão independente.** A jornada de cliente G58 foi preservada e executada com Hosting como package opcional via Core. Antes de congelar o marco, atualizar os campos finais de commit no manifesto, executar `git diff --check`, confirmar worktree limpa após commit e solicitar auditoria Seth sobre o SHA congelado.
+**GO condicionado para desenvolvimento sintético; NO-GO operacional.** A auditoria independente do SHA `7050c8491d43636d9a662e4c95df220e09ab37a9` confirmou o fluxo sintético e apontou os limites P2 descritos acima. O auditor também detetou a enumeração incompleta do manifesto e o estado documental pendente; esta revisão corrige ambos. Repetir `git diff --check` e validar os hashes do manifesto antes do commit documental final.

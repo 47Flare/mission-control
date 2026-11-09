@@ -4,6 +4,12 @@
   "base_commit": "d7b9e0de3bcb9bfd8c9ad1e436d59c11512ef816",
   "branch": "integration/g59-hosting-plugin",
   "worktree": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g59-inter",
+  "integration_commits": [
+    "4227bcdf4d73f74ca661e00d623d2eed5e64292a",
+    "9669e6ff4873e362b7f52f35924d0b4bd301edb6",
+    "e0367ab8cf3b551138905da317c2bbb5c9c97573",
+    "7050c8491d43636d9a662e4c95df220e09ab37a9"
+  ],
   "source_commits": {
     "Forge": {
       "branch": "feature/g59-manager-forge",
@@ -33,10 +39,19 @@
       ]
     }
   },
-  "inter_commit_for_this_manifest": "the commit that adds this manifest and report",
   "audit": {
     "Prism": "Read-only review of active journey; source-tree composition only; no installed-wheel proof.",
-    "Aegis": "Conditional GO for synthetic composition. Operational read adapter remains blocked pending account isolation validation per read and in-flight revocation behavior."
+    "Aegis": "Conditional GO for synthetic composition. Operational read adapter remains blocked pending account isolation validation per read and in-flight revocation behavior.",
+    "Independent final review": {
+      "commit": "7050c8491d43636d9a662e4c95df220e09ab37a9",
+      "verdict": "GO condicionado para laboratório sintético; NO-GO operacional",
+      "findings": [
+        "P2: account/resource isolation relies on the trusted HostingReadPort filtering and revalidating the active account.",
+        "P2: revocation during an in-flight provider read is not demonstrated.",
+        "P3: the first manifest draft omitted package resources; corrected in this follow-up.",
+        "P3: the first report draft contained stale pending statements; corrected in this follow-up."
+      ]
+    }
   },
   "files": [
     {
@@ -60,6 +75,46 @@
       "category": "plugin_manifest",
       "git_blob": "8ee3d438db7344a80c34cec53ef1e3bf56dab28f",
       "sha256": "e9936c9103203c85cea5ea16daf0906587b8266462d7ad899ca253828f164ed9",
+      "origin_commit": "fb37b1940bd79bfc47d37163967e4297ba6a344b",
+      "integration": "cherry-pick"
+    },
+    {
+      "path": "hosting_plugin/__init__.py",
+      "category": "plugin_package",
+      "git_blob": "fd338180f2c02ef10c4be201fe469360537ff050",
+      "sha256": "f13179af5748558d1e5d1b24ce5d2a633445dee630e7270276650d0d726641f8",
+      "origin_commit": "fb37b1940bd79bfc47d37163967e4297ba6a344b",
+      "integration": "cherry-pick"
+    },
+    {
+      "path": "hosting_plugin/contracts.py",
+      "category": "plugin_contracts",
+      "git_blob": "696f0b913e911420236d41bdee797f95c979a5cd",
+      "sha256": "e5e7e4e5d0fed295ac13040c595e2b15f3dfe714875850815a0ffc7f579f11f3",
+      "origin_commit": "fb37b1940bd79bfc47d37163967e4297ba6a344b",
+      "integration": "cherry-pick"
+    },
+    {
+      "path": "hosting_plugin/pyproject.toml",
+      "category": "plugin_packaging",
+      "git_blob": "59df65d7a1f7acc5447600b55dba8c0d460aa71e",
+      "sha256": "8ac0ebc681e50774bdcf26256fb425e94f4cce34b795bbb72f728a51b8e8412d",
+      "origin_commit": "fb37b1940bd79bfc47d37163967e4297ba6a344b",
+      "integration": "cherry-pick"
+    },
+    {
+      "path": "hosting_plugin/templates/hosting_plugin/client_hosting_detail.html",
+      "category": "plugin_template",
+      "git_blob": "61c9e3bbbbdcf886655f836e2b35fb3bd7d588ca",
+      "sha256": "bd4425dc437ecd5d6fd8f31bb3246042d7aadb049c6213a465cd26a29183c7f5",
+      "origin_commit": "fb37b1940bd79bfc47d37163967e4297ba6a344b",
+      "integration": "cherry-pick"
+    },
+    {
+      "path": "hosting_plugin/templates/hosting_plugin/client_hosting_list.html",
+      "category": "plugin_template",
+      "git_blob": "65f33a1db52303739185c3a5798dafb3355523ee",
+      "sha256": "06fa8e3017151b7267005fe537f9cac74760a2c732e2eba0e4b911391bb8e177",
       "origin_commit": "fb37b1940bd79bfc47d37163967e4297ba6a344b",
       "integration": "cherry-pick"
     },
@@ -118,6 +173,14 @@
       "sha256": "a44cd69afab39e5722a056bd362a549b5bb98a57857cfb742cb1e445fa880dd8",
       "origin_commit": "local G59 test compatibility changes",
       "integration": "expects five source-tree sources and asserts a disabled source loader is not invoked instead of relying on global sys.modules state"
+    },
+    {
+      "path": "docs/core/G59-I-REPORT.md",
+      "category": "integration_report",
+      "git_blob": "3d5e9f41d3f06457523fa07537357ca9cc8356d9",
+      "sha256": "f3a1b0894696c3d1c1feb76414686bea5e5549c36544f68d8a752bd3ef8e8bb3",
+      "origin_commit": "7050c8491d43636d9a662e4c95df220e09ab37a9",
+      "integration": "local G59 report; this file excludes its own manifest entry to avoid recursive hashing"
     }
   ],
   "validation": {
@@ -135,7 +198,7 @@
       "failed": 0,
       "expected_failures": 0
     },
-    "diff_check": "passed"
+    "diff_check": "passed after the audit follow-up"
   },
   "limitations": [
     "Synthetic source-tree composition is validated; isolated wheel installation of Hosting is not yet demonstrated.",
