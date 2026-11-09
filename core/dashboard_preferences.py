@@ -9,11 +9,11 @@ from hashlib import sha256
 
 from core.contracts import DashboardPreferenceScope
 from core.legacy_modules.dashboard_preferences_store import (
-    SQLiteDashboardPreferencesStore, clients_connection_factory)
+    SQLiteDashboardPreferencesStore, flask_clients_connection_factory)
 
 
 def _default_store():
-    return SQLiteDashboardPreferencesStore(clients_connection_factory)
+    return SQLiteDashboardPreferencesStore(flask_clients_connection_factory)
 
 
 def _scope(identity):

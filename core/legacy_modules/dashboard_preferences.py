@@ -16,7 +16,7 @@ from core.contracts import (DashboardPreferenceScope, DashboardPreferenceState,
                              DashboardPreferencesSnapshot, DashboardPreferencesStore,
                              Identity)
 from core.legacy_modules.dashboard_preferences_store import (
-    SQLiteDashboardPreferencesStore, clients_connection_factory)
+    SQLiteDashboardPreferencesStore, flask_clients_connection_factory)
 
 
 class LegacyDashboardPreferences:
@@ -24,7 +24,7 @@ class LegacyDashboardPreferences:
 
     def __init__(self, *, store: DashboardPreferencesStore | None = None):
         self.store = (store if store is not None else
-                      SQLiteDashboardPreferencesStore(clients_connection_factory))
+                      SQLiteDashboardPreferencesStore(flask_clients_connection_factory))
 
     @staticmethod
     def _current_identity():

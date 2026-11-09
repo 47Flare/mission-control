@@ -7,16 +7,52 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Sequence
+from contextlib import contextmanager
+from os import PathLike
+from pathlib import Path
 from typing import Callable, ContextManager, Literal
+
+from flask import current_app
 
 from core.contracts import DashboardPreferenceScope, DashboardPreferenceState
 
 
-def clients_connection_factory():
-    """Resolve the current legacy clients connection context lazily."""
-    import clients
+@contextmanager
+def flask_clients_connection_factory():
+    """Open the configured legacy clients DB with its connection policy.
 
-    return clients.connect()
+    The path is resolved from Flask configuration on each call so hosts can
+    inject a different store connection without importing ``clients.py``.
+    The URI ``mode=rw`` prevents SQLite from creating a replacement database.
+    """
+    try:
+        configured_path = current_app.config.get("CLIENTS_DB")
+    except RuntimeError:
+        raise RuntimeError("dashboard_preferences_unavailable") from None
+    if (not isinstance(configured_path, (str, PathLike))
+            or not str(configured_path).strip()):
+        raise RuntimeError("dashboard_preferences_unavailable")
+
+    connection = None
+    try:
+        path = Path(configured_path)
+        if not path.is_file():
+            raise RuntimeError("dashboard_preferences_unavailable")
+        uri = path.resolve(strict=True).as_uri() + "?mode=rw"
+        connection = sqlite3.connect(uri, timeout=10, uri=True)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys=ON")
+        connection.execute("PRAGMA busy_timeout=10000")
+    except (OSError, sqlite3.Error, TypeError, ValueError, RuntimeError):
+        if connection is not None:
+            connection.close()
+        raise RuntimeError("dashboard_preferences_unavailable") from None
+
+    try:
+        with connection:
+            yield connection
+    finally:
+        connection.close()
 
 
 class SQLiteDashboardPreferencesStore:
