@@ -104,7 +104,13 @@ class SQLitePluginStateStore:
                     actor_id TEXT NOT NULL,
                     request_id TEXT NOT NULL,
                     idempotency_key TEXT NOT NULL UNIQUE,
-                    created_at TEXT NOT NULL
+                    created_at TEXT NOT NULL,
+                    plugin_version TEXT NOT NULL DEFAULT '',
+                    result TEXT NOT NULL DEFAULT 'pending'
+                        CHECK (result IN ('pending', 'applied', 'failed')),
+                    applied_enabled INTEGER CHECK (applied_enabled IN (0, 1)),
+                    error_code TEXT CHECK (error_code IS NULL OR error_code IN
+                        ('plugin_not_enabled', 'plugin_still_enabled'))
                 );
                 CREATE TABLE IF NOT EXISTS plugin_state_meta (
                     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -119,6 +125,17 @@ class SQLitePluginStateStore:
                     updated_at TEXT NOT NULL
                 );
             """)
+            columns = {row["name"] for row in db.execute(
+                "PRAGMA table_info(plugin_state_events)")}
+            migrations = {
+                "plugin_version": "TEXT NOT NULL DEFAULT ''",
+                "result": "TEXT NOT NULL DEFAULT 'pending' CHECK (result IN ('pending', 'applied', 'failed'))",
+                "applied_enabled": "INTEGER CHECK (applied_enabled IN (0, 1))",
+                "error_code": "TEXT CHECK (error_code IS NULL OR error_code IN ('plugin_not_enabled', 'plugin_still_enabled'))",
+            }
+            for name, definition in migrations.items():
+                if name not in columns:
+                    db.execute(f"ALTER TABLE plugin_state_events ADD COLUMN {name} {definition}")
 
     def get(self, plugin_id: str) -> PluginDesiredState:
         plugin_id = _identifier(plugin_id, "plugin ID", 63)
@@ -195,12 +212,24 @@ class SQLitePluginStateStore:
                 return False
             for plugin_id in catalog:
                 enabled = actual_manager_states[plugin_id] == "enabled"
+                desired_enabled = snapshot.desired[plugin_id]
+                result = "applied" if enabled == desired_enabled else "failed"
+                error_code = None if result == "applied" else (
+                    "plugin_not_enabled" if desired_enabled else "plugin_still_enabled")
+                state_row = db.execute(
+                    "SELECT revision FROM plugin_desired_state WHERE plugin_id = ?",
+                    (plugin_id,)).fetchone()
+                plugin_revision = state_row["revision"] if state_row else 0
                 db.execute(f"""INSERT INTO plugin_applied_state(plugin_id, enabled, applied_revision,
                     composition_id, updated_at) VALUES (?, ?, ?, ?, {now_sql})
                     ON CONFLICT(plugin_id) DO UPDATE SET enabled=excluded.enabled,
                     applied_revision=excluded.applied_revision,
                     composition_id=excluded.composition_id, updated_at=excluded.updated_at""",
-                           (plugin_id, int(enabled), snapshot.revision, composition_id))
+                           (plugin_id, int(enabled), plugin_revision, composition_id))
+                if plugin_revision:
+                    db.execute("""UPDATE plugin_state_events SET result = ?, applied_enabled = ?,
+                        error_code = ? WHERE plugin_id = ? AND revision = ?""",
+                               (result, int(enabled), error_code, plugin_id, plugin_revision))
             return True
 
     def history(self, *, limit=100) -> tuple[dict, ...]:
@@ -208,17 +237,23 @@ class SQLitePluginStateStore:
             raise ValueError("history limit must be between 1 and 500")
         with self._database() as db:
             rows = db.execute("""SELECT event_id, plugin_id, action, previous_enabled,
-                enabled, revision, actor_id, request_id, created_at
+                enabled, revision, actor_id, request_id, created_at, plugin_version,
+                result, applied_enabled, error_code
                 FROM plugin_state_events ORDER BY event_id DESC LIMIT ?""", (limit,)).fetchall()
         return tuple({"event_id": row["event_id"], "plugin_id": row["plugin_id"],
                       "action": row["action"], "previous_enabled": bool(row["previous_enabled"]),
                       "enabled": bool(row["enabled"]), "revision": row["revision"],
                       "actor_id": row["actor_id"], "request_id": row["request_id"],
-                      "created_at": row["created_at"]} for row in rows)
+                      "created_at": row["created_at"], "plugin_version": row["plugin_version"],
+                      "result": row["result"],
+                      "applied_enabled": (None if row["applied_enabled"] is None
+                                          else bool(row["applied_enabled"])),
+                      "error_code": row["error_code"]} for row in rows)
 
     def request_state(self, *, plugin_id: str, enabled: bool, expected_revision: int,
                       idempotency_key: str, actor_id: str, request_id: str,
-                      dependencies: Mapping[str, tuple[str, ...]]):
+                      dependencies: Mapping[str, tuple[str, ...]], default_enabled=(),
+                      plugin_version=""):
         """Atomically validate dependencies, compare revision, update and audit."""
         plugin_id = _identifier(plugin_id, "plugin ID", 63)
         actor_id = _identifier(actor_id, "actor ID")
@@ -226,6 +261,10 @@ class SQLitePluginStateStore:
         idempotency_key = _identifier(idempotency_key, "idempotency key")
         if type(enabled) is not bool or type(expected_revision) is not int or expected_revision < 0:
             raise PluginStateValidationError("invalid desired state or revision")
+        if (not isinstance(plugin_version, str) or len(plugin_version) > 64
+                or (plugin_version and not re.fullmatch(
+                    r"[A-Za-z0-9][A-Za-z0-9.+_-]{0,63}", plugin_version))):
+            raise PluginStateValidationError("invalid plugin version")
         if not isinstance(dependencies, Mapping) or plugin_id not in dependencies:
             raise PluginStateValidationError("plugin is not in the host catalog")
         catalog = {}
@@ -239,6 +278,12 @@ class SQLitePluginStateStore:
             catalog[name] = normalized
         if any(dep not in catalog for deps in catalog.values() for dep in deps):
             raise PluginStateValidationError("host catalog contains an unknown dependency")
+        if isinstance(default_enabled, (str, bytes)):
+            raise PluginStateValidationError("default enabled plugins must be a collection of IDs")
+        defaults = frozenset(_identifier(name, "default plugin ID", 63)
+                             for name in default_enabled)
+        if not defaults.issubset(catalog):
+            raise PluginStateValidationError("default enabled plugins must belong to the host catalog")
         visiting, visited = set(), set()
 
         def visit(name):
@@ -261,6 +306,8 @@ class SQLitePluginStateStore:
                                (idempotency_key,)).fetchone()
             if prior is not None:
                 same = (prior["plugin_id"] == plugin_id and bool(prior["enabled"]) == enabled
+                        and prior["revision"] - 1 == expected_revision
+                        and prior["plugin_version"] == plugin_version
                         and prior["actor_id"] == actor_id and prior["request_id"] == request_id)
                 if not same:
                     raise PluginStateConflict("idempotency key was used for another request")
@@ -270,11 +317,14 @@ class SQLitePluginStateStore:
 
             row = db.execute("SELECT * FROM plugin_desired_state WHERE plugin_id = ?",
                              (plugin_id,)).fetchone()
-            old_enabled, revision = (bool(row["enabled"]), row["revision"]) if row else (False, 0)
+            old_enabled, revision = ((bool(row["enabled"]), row["revision"]) if row
+                                     else (plugin_id in defaults, 0))
             if revision != expected_revision:
                 raise PluginStateConflict("plugin desired-state revision changed")
-            current = {item["plugin_id"]: bool(item["enabled"])
-                       for item in db.execute("SELECT plugin_id, enabled FROM plugin_desired_state")}
+            current = {name: name in defaults for name in catalog}
+            current.update({item["plugin_id"]: bool(item["enabled"])
+                            for item in db.execute(
+                                "SELECT plugin_id, enabled FROM plugin_desired_state")})
             if enabled:
                 missing = [dep for dep in catalog[plugin_id] if not current.get(dep, False)]
                 if missing:
@@ -285,7 +335,7 @@ class SQLitePluginStateStore:
                               and plugin_id in deps]
                 if dependents:
                     raise PluginStateValidationError("enabled dependent plugins must be disabled first")
-            if old_enabled == enabled:
+            if old_enabled == enabled and row is not None:
                 return PluginStateChange(PluginDesiredState(plugin_id, enabled, revision,
                                                              row["updated_at"] if row else None), False)
             next_revision = revision + 1
@@ -295,10 +345,11 @@ class SQLitePluginStateStore:
                        (plugin_id, int(enabled), next_revision))
             db.execute("UPDATE plugin_state_meta SET revision = revision + 1 WHERE singleton = 1")
             db.execute(f"""INSERT INTO plugin_state_events(plugin_id, action, previous_enabled,
-                enabled, revision, actor_id, request_id, idempotency_key, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, {now_sql})""",
+                enabled, revision, actor_id, request_id, idempotency_key, created_at, plugin_version)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, {now_sql}, ?)""",
                        (plugin_id, "enable" if enabled else "disable", int(old_enabled),
-                        int(enabled), next_revision, actor_id, request_id, idempotency_key))
+                        int(enabled), next_revision, actor_id, request_id, idempotency_key,
+                        plugin_version))
             event_id = db.execute("SELECT last_insert_rowid()").fetchone()[0]
             state_row = db.execute("SELECT * FROM plugin_desired_state WHERE plugin_id = ?",
                                    (plugin_id,)).fetchone()

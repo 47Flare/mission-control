@@ -2,6 +2,7 @@
 import tempfile
 import threading
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from core.plugin_state import (PluginStateConflict, PluginStateValidationError,
@@ -20,12 +21,13 @@ class PluginStateStoreTests(unittest.TestCase):
         self.assertFalse(self.path.exists())
         self.store.initialize_schema()
 
-    def request(self, plugin, enabled, revision, key):
+    def request(self, plugin, enabled, revision, key, *, default_enabled=(), plugin_version="1.2.3"):
         return self.store.request_state(plugin_id=plugin, enabled=enabled,
                                         expected_revision=revision, idempotency_key=key,
                                         actor_id="synthetic-superadmin",
                                         request_id="request-synthetic-1",
-                                        dependencies=CATALOG)
+                                        dependencies=CATALOG, default_enabled=default_enabled,
+                                        plugin_version=plugin_version)
 
     def test_explicit_path_and_schema_initialization(self):
         with self.assertRaises(ValueError):
@@ -105,9 +107,62 @@ class PluginStateStoreTests(unittest.TestCase):
         self.request("base", True, 0, "enable-base")
         event = self.store.history()[0]
         self.assertEqual(set(event), {"event_id", "plugin_id", "action", "previous_enabled",
-                                      "enabled", "revision", "actor_id", "request_id", "created_at"})
+                                      "enabled", "revision", "actor_id", "request_id", "created_at",
+                                      "plugin_version", "result", "applied_enabled", "error_code"})
+        self.assertEqual(event["plugin_version"], "1.2.3")
+        self.assertEqual(event["result"], "pending")
+        self.assertIsNone(event["applied_enabled"])
         with self.assertRaises(ValueError):
             self.store.history(limit=501)
+
+    def test_host_defaults_protect_dependencies_and_can_be_explicitly_disabled(self):
+        defaults = {"base", "reports"}
+        with self.assertRaises(PluginStateValidationError):
+            self.request("base", False, 0, "disable-default-base", default_enabled=defaults)
+        changed = self.request("reports", False, 0, "disable-default-reports",
+                               default_enabled=defaults)
+        self.assertTrue(changed.changed)
+        self.assertTrue(changed.state.enabled is False)
+        disabled_base = self.request("base", False, 0, "disable-default-base-now",
+                                     default_enabled=defaults)
+        self.assertTrue(disabled_base.changed)
+        self.assertTrue(self.store.history(limit=1)[0]["previous_enabled"])
+
+    def test_composition_updates_event_outcome_and_uses_sanitized_failure(self):
+        self.request("base", True, 0, "enable-base", plugin_version="2.4.0")
+        snapshot = self.store.snapshot(list(CATALOG))
+        self.assertTrue(self.store.record_applied_snapshot(
+            snapshot, {"base": "enabled", "reports": "disabled", "unused": "missing"},
+            "compose-applied"))
+        event = next(item for item in self.store.history() if item["plugin_id"] == "base")
+        self.assertEqual(event["result"], "applied")
+        self.assertTrue(event["applied_enabled"])
+        self.assertIsNone(event["error_code"])
+
+        self.request("reports", True, 0, "enable-reports", default_enabled={"base"})
+        snapshot = self.store.snapshot(list(CATALOG), default_enabled={"base"})
+        self.assertTrue(self.store.record_applied_snapshot(
+            snapshot, {"base": "enabled", "reports": "missing", "unused": "missing"},
+            "compose-failed-plugin"))
+        event = next(item for item in self.store.history() if item["plugin_id"] == "reports")
+        self.assertEqual(event["result"], "failed")
+        self.assertFalse(event["applied_enabled"])
+        self.assertEqual(event["error_code"], "plugin_not_enabled")
+
+    def test_initialize_schema_migrates_legacy_event_table(self):
+        import sqlite3
+        legacy_path = Path(self.temp.name) / "legacy-plugin-state.sqlite3"
+        with closing(sqlite3.connect(legacy_path)) as db, db:
+            db.execute("""CREATE TABLE plugin_state_events (
+                event_id INTEGER PRIMARY KEY AUTOINCREMENT, plugin_id TEXT NOT NULL,
+                action TEXT NOT NULL, previous_enabled INTEGER NOT NULL, enabled INTEGER NOT NULL,
+                revision INTEGER NOT NULL, actor_id TEXT NOT NULL, request_id TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL)""")
+        legacy_store = SQLitePluginStateStore(legacy_path)
+        legacy_store.initialize_schema()
+        with closing(sqlite3.connect(legacy_path)) as db:
+            columns = {row[1] for row in db.execute("PRAGMA table_info(plugin_state_events)")}
+        self.assertTrue({"plugin_version", "result", "applied_enabled", "error_code"}.issubset(columns))
 
 
 if __name__ == "__main__":
