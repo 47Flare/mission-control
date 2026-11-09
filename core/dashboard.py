@@ -10,7 +10,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from .app import create_core_app, create_core_host_app, mount_core_plugins
+from .app import (create_core_app, create_core_host_app, finalize_core_plugin_state,
+                  mount_core_plugins, register_core_plugin_admin_routes)
 from .contracts import CoreServices
 from .csrf import SessionCSRF
 from .legacy_adapters import (LegacyAudit, LegacyAuthorization, LegacyCSRFGuard,
@@ -46,7 +47,8 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
                                  include_core_client_auth_routes=False,
                                  dashboard_read_model=None,
                                  dashboard_preferences_port=None,
-                                 dashboard_preferences_store=None):
+                                 dashboard_preferences_store=None,
+                                 plugin_state_store=None):
     """Compose an unpublished Dashboard app; activation is explicit and fail-closed.
 
     Plugin sources come from the static Core catalog plus any explicit,
@@ -156,6 +158,9 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
             else modular_default_legacy_modules(enabled))
         app = create_core_host_app(
             secret_key=secret_key, config=host_values, template_folder=template_folder)
+        if plugin_state_store is not None:
+            app.extensions["47flare.plugin_state.store"] = plugin_state_store
+            app.extensions["47flare.plugin_state.defer"] = True
         from flask import jsonify
         app.add_url_rule("/core/health", "core_health",
                          lambda: jsonify({"status": "ok"}))
@@ -194,6 +199,8 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
             else "modular-core-dashboard")
         if oauth_flow is not None:
             app.extensions["47flare.identity.oauth_flow"] = oauth_flow
+        register_core_plugin_admin_routes(app, plugin_state_store)
+        finalize_core_plugin_state(app)
         return app
     app = create_core_app(
         secret_key=secret_key,
@@ -205,6 +212,8 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
         host_config=host_values,
         csrf_protector=csrf_guard,
         template_folder=template_folder,
+        plugin_state_store=plugin_state_store,
+        _defer_plugin_state_apply=True,
     )
     if auth_blueprint is not None:
         _register_core_auth_blueprint(
@@ -226,6 +235,8 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
     app.extensions["47flare.dashboard.bootstrap"] = "modular-core"
     if oauth_flow is not None:
         app.extensions["47flare.identity.oauth_flow"] = oauth_flow
+    register_core_plugin_admin_routes(app, plugin_state_store)
+    finalize_core_plugin_state(app)
     return app
 
 

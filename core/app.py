@@ -1,6 +1,7 @@
 """Side-effect-free Core app factory; legacy dashboard bootstrap is not imported."""
 from flask import Flask, jsonify, current_app
 from werkzeug.exceptions import HTTPException
+from uuid import uuid4
 
 from .contracts import CoreConfig
 from .csrf import SessionCSRF
@@ -39,7 +40,8 @@ def create_core_host_app(*, secret_key, config=None, import_name=None, template_
 
 
 def create_core_app(*, secret_key, services, sources=(), enabled_plugins=(), trusted_plugins=(),
-                    config=None, host_config=None, csrf_protector=None, template_folder=None):
+                    config=None, host_config=None, csrf_protector=None, template_folder=None,
+                    plugin_state_store=None, _defer_plugin_state_apply=False):
     """Build a fresh host app and mount its plugins before returning it.
 
     ``host_config`` is Flask/application configuration. ``config`` remains the
@@ -52,12 +54,18 @@ def create_core_app(*, secret_key, services, sources=(), enabled_plugins=(), tru
     mount_core_plugins(
         app, services=services, sources=sources, enabled_plugins=enabled_plugins,
         trusted_plugins=trusted_plugins, config=config, csrf_protector=csrf_protector,
+        plugin_state_store=plugin_state_store,
+        _defer_plugin_state_apply=_defer_plugin_state_apply,
     )
+    if not _defer_plugin_state_apply:
+        register_core_plugin_admin_routes(app, plugin_state_store)
+        finalize_core_plugin_state(app)
     return app
 
 
 def mount_core_plugins(app, *, services, sources=(), enabled_plugins=(), trusted_plugins=(),
-                       config=None, csrf_protector=None):
+                       config=None, csrf_protector=None, plugin_state_store=None,
+                       _defer_plugin_state_apply=False):
     """Mount the existing Plugin Manager into a host app that is not yet serving.
 
     Flask cannot roll back blueprint registrations. If discovery/activation fails,
@@ -74,9 +82,49 @@ def mount_core_plugins(app, *, services, sources=(), enabled_plugins=(), trusted
     # optional route packages. It answers only from this app's route map.
     app.jinja_env.globals["core_path_available"] = _core_path_available
     app.extensions["47flare.csrf"] = csrf
+    plugin_state_store = (plugin_state_store or
+                          app.extensions.get("47flare.plugin_state.store"))
+    _defer_plugin_state_apply = (_defer_plugin_state_apply or
+                                 app.extensions.get("47flare.plugin_state.defer", False))
+    sources = tuple(sources)
+    snapshot = None
+    if plugin_state_store is not None:
+        catalog_ids = tuple(sorted(
+            set(trusted_plugins) | {source.manifest.name for source in sources}))
+        snapshot = plugin_state_store.snapshot(
+            catalog_ids, default_enabled=enabled_plugins)
+        enabled_plugins = {name for name, desired in snapshot.desired.items() if desired}
     manager = PluginManager(app, services, config or CoreConfig(),
                             trusted_plugins=trusted_plugins, csrf_protector=csrf)
     manager.discover(sources)
     manager.activate(enabled_plugins)
     app.extensions["47flare.plugin_manager"] = manager
+    if snapshot is not None:
+        actual_states = dict(manager.states)
+        for plugin_id in catalog_ids:
+            actual_states.setdefault(plugin_id, "missing")
+        app.extensions["47flare.plugin_state.pending"] = (
+            plugin_state_store, snapshot, catalog_ids, actual_states, uuid4().hex)
+        if not _defer_plugin_state_apply:
+            finalize_core_plugin_state(app)
     return manager
+
+
+def finalize_core_plugin_state(app):
+    """CAS-acknowledge a desired snapshot after the complete app composition."""
+    pending = app.extensions.pop("47flare.plugin_state.pending", None)
+    if pending is None:
+        return None
+    store, snapshot, _catalog_ids, actual_states, composition_id = pending
+    # A failed/partial manager composition never reaches this function. Keep
+    # only terminal manager states; the state store validates coverage and CAS.
+    return store.record_applied_snapshot(snapshot, actual_states, composition_id)
+
+
+def register_core_plugin_admin_routes(app, plugin_state_store):
+    """Expose synthetic plugin administration only in an explicit lab host."""
+    if plugin_state_store is None or app.config.get("FLAREBO_LAB") != "1":
+        return False
+    from .plugin_admin import register_core_plugin_admin_routes as register_routes
+    register_routes(app, state_store=plugin_state_store)
+    return True
