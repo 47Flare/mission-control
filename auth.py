@@ -15,8 +15,8 @@ from authlib.integrations.flask_client import OAuth
 from core.contracts import AuthorizationRequest, Identity
 from core.app import create_core_host_app
 from core.authlib_google import AuthlibGoogleProvider
-from core.legacy_identity import LegacyGoogleIdentityResolver
-from core.oauth import CoreOAuthFlow, OAuthConfiguration, OAuthFlowError, SessionOAuthStateStore
+from core.oauth import OAuthFlowError, SessionOAuthStateStore
+from core.legacy_identity import build_legacy_oauth_flow
 from legacy_dashboard_composition import (
     legacy_support_context_permission,
     legacy_support_event_label,
@@ -53,24 +53,18 @@ google_provider = AuthlibGoogleProvider(google)
 GOOGLE_CALLBACK_URL = 'https://47flare.com/auth/google/callback'
 
 
-def _build_oauth_flow():
+def _build_oauth_flow(*, state_store):
     manager = app.extensions['47flare.plugin_manager']
-    return CoreOAuthFlow(
-        configuration=OAuthConfiguration(
-            issuer='https://accounts.google.com',
-            client_id=config['client_id'],
-            redirect_uri=GOOGLE_CALLBACK_URL,
-            scopes=('openid', 'email'),
-        ),
+    return build_legacy_oauth_flow(
+        core_services=manager.services,
         provider=google_provider,
-        identity_resolver=LegacyGoogleIdentityResolver(
-            admin_email=lambda: os.environ.get('FLAREBO_ADMIN_EMAIL'),
-            admin_subject_path=lambda: ROOT / 'admin-subject',
-        ),
-        state_store=SessionOAuthStateStore(max_age_seconds=3600),
-        sessions=manager.services.sessions,
-        identity_service=manager.services.identity,
-        audit=manager.services.audit,
+        client_id=config['client_id'],
+        redirect_uri=GOOGLE_CALLBACK_URL,
+        issuer='https://accounts.google.com',
+        scopes=('openid', 'email'),
+        admin_email=lambda: os.environ.get('FLAREBO_ADMIN_EMAIL'),
+        admin_subject_path=lambda: ROOT / 'admin-subject',
+        state_store=state_store,
     )
 
 
@@ -472,4 +466,5 @@ def logout():
 # shared Core Plugin Manager before the WSGI application can serve requests.
 mount_legacy_dashboard(app)
 app.extensions['47flare.identity.oauth_provider'] = google_provider
-app.extensions['47flare.identity.oauth_flow'] = _build_oauth_flow()
+app.extensions['47flare.identity.oauth_flow'] = _build_oauth_flow(
+    state_store=SessionOAuthStateStore(max_age_seconds=3600))
