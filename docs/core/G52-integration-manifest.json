@@ -10,8 +10,8 @@
       "classification": "documentation",
       "owner": "Inter",
       "source_commit": null,
-      "git_blob": "0196077e65738638d929feb422de3b54a7d36702",
-      "sha256": "4921a69958599f24a32e1be7e80709123788b51dd2cc913a119f6dc18230db4d",
+      "git_blob": "c9158a0e0c8bd435eaf78b086b51dcbfc7d656fd",
+      "sha256": "77a6df2f7390a40dc2753c3ed56dfa660322b1c4c458aaf781824b8e35d0be1e",
       "method": "G52 initial planning checkpoint"
     },
     {
@@ -42,5 +42,31 @@
       "method": "G52 initial planning checkpoint"
     }
   ],
-  "self_exclusion": "The manifest excludes its own hash/blob. Hashes prove local content integrity, not publisher authenticity."
+  "self_exclusion": "The manifest excludes its own hash/blob. Hashes prove local content integrity, not publisher authenticity.",
+  "g51_audit": {
+    "reviewer": "Seth",
+    "commit": "817402c89d7f33c8f9c6f05ba83d272259642e6b",
+    "mode": "read_only",
+    "status": "conditional_go_synthetic_development",
+    "artifacts_verified": 10,
+    "blob_or_sha256_mismatches": 0,
+    "auditor_suite_executed": false,
+    "central_suite_result": {
+      "executed": 814,
+      "passed": 797,
+      "skipped": 17,
+      "failures": 0,
+      "errors": 0
+    },
+    "no_go": [
+      "operational OAuth",
+      "full parity/dashboard substitution",
+      "publication"
+    ],
+    "findings": [
+      "No valid OAuth callback compared across both bootstraps.",
+      "Account selection port not automatically wired into Dashboard composition.",
+      "10 Linux Filer and 7 legacy Email tests remain skipped."
+    ]
+  }
 }

@@ -7,6 +7,12 @@
 - A G51 permanece preservada e foi encaminhada a Seth para auditoria independente read-only.
 - G52 começa com um checkpoint de coordenação; as entregas especializadas ainda estão em curso.
 
+## Auditoria independente G51
+
+Seth confirmou read-only a branch e o SHA exacto `817402c89d7f33c8f9c6f05ba83d272259642e6b`, a worktree limpa e os 10 artefactos do manifesto sem divergências Git blob/SHA-256. Parecer: GO condicionado para desenvolvimento local e sintético; NO-GO para OAuth operacional, paridade total, substituição do Dashboard ou publicação. O auditor não executou `dev/test.ps1`; os 814/797/17/0 são resultado central do Inter, não do Seth.
+
+Findings relevantes para G52: (P1, fora do âmbito autorizado) OAuth operacional continua sem ligação da store atómica ao callback Google; (P1 de evidência) Prism/Nexus cobrem jornadas sintéticas mas a selecção de conta não é injectada na composição Dashboard e não há callback válido comparado entre bootstraps; (P2) 10 testes Linux Filer e 7 Email legacy continuam ignorados. G52 aborda apenas as lacunas de laboratório/composição explicitamente planeadas; não altera o fluxo OAuth operacional.
+
 ## Lacunas concretas herdadas
 
 G51 provou por HTTP seleção de conta Core com porta explicitamente injectada, mas não ligou a porta `LegacyAccountSelection` ao bootstrap Dashboard laboratorial. A evidência de auth observa callbacks rejeitados sem state; não cobre callback OAuth sintético válido nem compara a transição de identidade resultante entre os bootstraps. Estas são lacunas de evidência/composição de laboratório, não autorização para ligar OAuth operacional.
