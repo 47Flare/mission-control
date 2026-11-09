@@ -28,4 +28,3 @@ Atualizado pelo Inter. Base consolidada da missão: `87be179dfcf3fb9c5d36c712ebe
 3. Tratar separadamente persistência/uso único do state OAuth e auditoria durável antes de alegações operacionais.
 4. Executar Linux Filer e reativar testes Email apenas em ambientes sintéticos/revistos.
 5. Não concluir paridade do Dashboard sem decisão e validação das rotas legacy que continuam ausentes.
-
