@@ -7,7 +7,7 @@
 - Base G43: `d17633d964aefbadf0c75bff5ea1c653a69689c3`.
 - Candidata anterior: `134b7a03ec3a776e91ff61b056a6192a18d26b31`.
 - Commits incluídos: Inter G44-A `a06fa3f816569fe05b678bd573f376d3358a4b26`; Forge F `0b1ad93229f64e76a05e6c3ea66163ba2d0d22a8`; Forge F2 `bad93f8bbe06dab460168d698810e639baa5ec42`; Vega V `0a929424ab37c4dec1189755105ca0153f4e31e0`; Vega V2 `8133f8f0ac8f5d49daba2a627da0b8b814606853`.
-- O SHA do commit de integração do delta F2/V2 será registado após a criação desse commit. O HEAD final também consta da resposta de entrega; o relatório segue num commit documental subsequente.
+- Commit de integração do delta F2/V2: `fdffcbb9c35f625cdefbff04cdfe4566ef5b95d6`. O relatório e manifesto finais seguem num commit documental posterior; o HEAD de entrega consta da resposta final e pode ser confirmado com `git rev-parse HEAD`.
 - Proveniência por caminho, blob e SHA-256: `G44-integration-manifest.json`.
 
 Foram usadas apenas as versões commitadas identificadas acima. Alterações locais não commitadas observadas nas worktrees de origem foram excluídas e não inspecionadas. As worktrees Forge e Vega não foram alteradas.

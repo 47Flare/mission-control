@@ -2,6 +2,7 @@
   "mission": "G44-FINAL",
   "base_commit": "d17633d964aefbadf0c75bff5ea1c653a69689c3",
   "candidate_before_deltas": "134b7a03ec3a776e91ff61b056a6192a18d26b31",
+  "integration_commit": "fdffcbb9c35f625cdefbff04cdfe4566ef5b95d6",
   "deliveries": [
     {
       "owner": "Inter",
@@ -368,7 +369,7 @@
       "source_commit": null,
       "source_blob": null,
       "source_sha256": null,
-      "integrated_sha256": "0af72739ff73c7f78f66b59ae2a6b5e462e767d29246f4283b9cfa8b9ce51180",
+      "integrated_sha256": "310d31d9486e780b09bc454a9cf855c23961b53e74840d67d553098edd86be83",
       "method": "authored-for-this-mission",
       "matches_source": null
     }
