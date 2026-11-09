@@ -88,6 +88,9 @@ def mount_core_plugins(app, *, services, sources=(), enabled_plugins=(), trusted
                                  app.extensions.get("47flare.plugin_state.defer", False))
     if plugin_state_store is not None and app.config.get("FLAREBO_LAB") != "1":
         raise ValueError("plugin state store is restricted to an explicit lab host")
+    if plugin_state_store is not None:
+        from .plugin_admin import validate_plugin_state_lab_path
+        validate_plugin_state_lab_path(app, plugin_state_store)
     sources = tuple(sources)
     snapshot = None
     if plugin_state_store is not None:

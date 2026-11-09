@@ -3,6 +3,7 @@ import sys
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
+from pathlib import Path
 
 from flask import Blueprint
 
@@ -42,18 +43,35 @@ class _Store:
     def __init__(self, desired, stale=False):
         self.desired = desired
         self.stale = stale
-        self.applied = []
+        self.applied_calls = []
         self.results = []
         self.persisted_states = {"example": "disabled"}
+        self.path = Path(__file__).resolve().parents[1] / "devdata" / "g61-core-test" / "plugin-state.sqlite"
+        self.path.parent.mkdir(parents=True, exist_ok=True)
 
     def snapshot(self, catalog_ids, default_enabled=()):
         self.catalog_ids = tuple(catalog_ids)
         self.default_enabled = set(default_enabled)
         return SimpleNamespace(revision=3, desired={"example": self.desired})
 
+    def get(self, _plugin_id):
+        return SimpleNamespace(enabled=self.desired, revision=0)
+
+    def list(self):
+        return ()
+
+    def applied(self, _plugin_id):
+        return None
+
+    def history(self, *, limit=100):
+        return ()
+
+    def request_state(self, **_kwargs):
+        raise AssertionError("store HTTP mutation is not part of this composition test")
+
     def record_applied_snapshot(self, snapshot, actual_manager_states, composition_id):
         self.assert_terminal_states(actual_manager_states)
-        self.applied.append((snapshot, dict(actual_manager_states), composition_id))
+        self.applied_calls.append((snapshot, dict(actual_manager_states), composition_id))
         result = not self.stale
         self.results.append(result)
         if result:
@@ -105,27 +123,28 @@ class G61PluginStateCompositionTests(unittest.TestCase):
             secret_key="synthetic-g61-session-signing-key",
             services=_services(), sources=(_source(),), trusted_plugins={"example"},
             enabled_plugins={"example"}, plugin_state_store=store,
-            host_config={"FLAREBO_LAB": "1"})
+            host_config={"FLAREBO_LAB": "1",
+                         "FLAREBO_PLUGIN_STATE_ROOT": str(store.path.parent)})
 
     def test_desired_enabled_plugin_is_effectively_mounted_and_acknowledged(self):
         store = _Store(True)
         app = self._compose(store)
         self.assertEqual(app.test_client().get("/g61-example").status_code, 200)
-        self.assertEqual(store.applied[0][1], {"example": "enabled"})
+        self.assertEqual(store.applied_calls[0][1], {"example": "enabled"})
         self.assertEqual(store.catalog_ids, ("example",))
-        self.assertTrue(store.applied[0][2])
+        self.assertTrue(store.applied_calls[0][2])
 
     def test_desired_disabled_plugin_is_effectively_absent_and_acknowledged(self):
         store = _Store(False)
         app = self._compose(store)
         self.assertEqual(app.test_client().get("/g61-example").status_code, 404)
-        self.assertEqual(store.applied[0][1], {"example": "disabled"})
+        self.assertEqual(store.applied_calls[0][1], {"example": "disabled"})
 
     def test_stale_snapshot_cas_does_not_claim_applied(self):
         store = _Store(True, stale=True)
         with self.assertRaisesRegex(RuntimeError, "changed during composition"):
             self._compose(store)
-        self.assertEqual(len(store.applied), 1)
+        self.assertEqual(len(store.applied_calls), 1)
         self.assertEqual(store.results, [False])
         self.assertEqual(store.persisted_states, {"example": "disabled"})
 
@@ -136,24 +155,26 @@ class G61PluginStateCompositionTests(unittest.TestCase):
                 secret_key="synthetic-g61-session-signing-key",
                 services=_services(), sources=(_source(),),
                 trusted_plugins={"example"}, plugin_state_store=store,
-                host_config={"FLAREBO_LAB": "0"})
-        self.assertEqual(store.applied, [])
+                host_config={"FLAREBO_LAB": "0",
+                             "FLAREBO_PLUGIN_STATE_ROOT": str(store.path.parent)})
+        self.assertEqual(store.applied_calls, [])
 
     def test_composition_id_is_exposed_only_after_successful_cas(self):
         store = _Store(True)
         app = self._compose(store)
         self.assertEqual(app.extensions["47flare.plugin_state.composition_id"],
-                         store.applied[0][2])
+                         store.applied_calls[0][2])
 
     def test_modular_dashboard_passes_store_opt_in_through_composition(self):
         store = _Store(False)
         app = create_modular_dashboard_app(
             secret_key="synthetic-g61-session-signing-key",
             services=_services(), plugin_state_store=store,
-            host_config={"FLAREBO_LAB": "1"})
+            host_config={"FLAREBO_LAB": "1",
+                         "FLAREBO_PLUGIN_STATE_ROOT": str(store.path.parent)})
         self.assertEqual(app.test_client().get("/core/health").status_code, 200)
         self.assertTrue(store.catalog_ids)
-        self.assertEqual(len(store.applied), 1)
+        self.assertEqual(len(store.applied_calls), 1)
 
 
 if __name__ == "__main__":

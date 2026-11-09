@@ -85,6 +85,10 @@ REPORTS_MANIFEST = {
 class G61PluginCommandCenterE2ETests(unittest.TestCase):
     def setUp(self):
         temp_root = Path(__file__).resolve().parents[1] / "devdata"
+        # dev/test.ps1 installs a process-local TEMP root inside its ignored
+        # .venv sandbox. Keep the SQLite file under that active runner root.
+        import tempfile
+        temp_root = Path(tempfile.gettempdir()).resolve()
         temp_root.mkdir(parents=True, exist_ok=True)
         self._tmp = tempfile.TemporaryDirectory(
             prefix="g61-plugin-http-", dir=temp_root)

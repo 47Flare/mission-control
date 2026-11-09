@@ -1,0 +1,188 @@
+{
+  "mission": "G61",
+  "branch": "integration/g61-plugin-command-center",
+  "base": {
+    "g60_documented_commit": "fdd3b6bf5c908ce5c2ac8c335b9c3876656788d2",
+    "g60_code_commit": "93f951d396bff37535888b265046662c8c142314",
+    "core_api": "1.1.0"
+  },
+  "specialist_sources": [
+    {
+      "agent": "Forge",
+      "branch": "feature/g61-forge-state",
+      "commits": [
+        "8e786d0d48ad276a6cbada1b163a00db9fa36b35",
+        "8de58af50efc371497bcc68696213d327879995b",
+        "2af615123b0109c2f9b89be51f7b80b27e2f77e6"
+      ],
+      "integration_commits": [
+        "caf58ea18746a17368c47d9362efbfce6e5e0068",
+        "efa702b273fbb719de20b561dc6f9d1a20818ec0",
+        "6e0024cc9937a04c71e72c84ed4d3eee2c352e96"
+      ]
+    },
+    {
+      "agent": "Vega",
+      "branch": "feature/g61-vega-admin",
+      "commits": [
+        "d97c314b57a737ad0b71ecad03495d861bde4338"
+      ],
+      "integration_commits": [
+        "1437be804f9752e34d9745b7a0b45a7e43027709"
+      ]
+    },
+    {
+      "agent": "Nexus",
+      "branch": "feature/g61-nexus-composition",
+      "commits": [
+        "23bb7ece3d385c20fb6bfd2b504e2c4a94ee9b48",
+        "5c16b44a1bf22abe19cc0afe6aaf1c9b807c71e3"
+      ],
+      "integration_commits": [
+        "67273e131935aee5382e06e89ea62937adfd6374",
+        "d51f31b287d9a8f6f91ca2b36364f42655dbc063"
+      ]
+    },
+    {
+      "agent": "Prism",
+      "branch": "feature/g61-prism-e2e",
+      "commits": [
+        "0ec25ccb176994ea09c532daf11e1d889164c731",
+        "1c3a8d7a301537bce7e7813dc3fa5272050fe8f0"
+      ],
+      "integration_commits": [
+        "bb19d6c82b1acb9d91807714bc1c7af5c9627b37"
+      ]
+    }
+  ],
+  "changes": [
+    {
+      "path": "core/plugin_state.py",
+      "kind": "laboratory persistent store",
+      "origin": "Forge",
+      "sha256": "ad75e4f44ec039369c38e58579c0d76ad99749a3c17573640b8c6fd09813fe48",
+      "git_blob": "503454340465f4ed3d3fde79ea4873328b5f2ac9"
+    },
+    {
+      "path": "tests/test_core_plugin_state.py",
+      "kind": "store tests",
+      "origin": "Forge",
+      "sha256": "ec105ad19de70a4e89da43a989179b3e6b5f0c652ec9c73aa459831eba351783",
+      "git_blob": "d747adcb30e1090d0f8494dfce11da8d1f6daae0"
+    },
+    {
+      "path": "core/dashboard.py",
+      "kind": "composition snapshot and apply wiring",
+      "origin": "Nexus",
+      "sha256": "6107473a716970911debc4aa48c9b813656b356b071b2539944cf38bc6e99b56",
+      "git_blob": "8eaafbb9b5eaf59b9b1bea42592564bf79fe383d"
+    },
+    {
+      "path": "tests/test_g61_plugin_state_composition.py",
+      "kind": "composition and fail-closed tests",
+      "origin": "Nexus/Inter",
+      "sha256": "9ef9fce51b8a399c25219885bf685c0ed5fcbe15b5437c36754a61c5adbca68a",
+      "git_blob": "c823b16d34b4e8c091b6597aff9d17c48d0756fc"
+    },
+    {
+      "path": "static/admin_plugins.js",
+      "kind": "bilingual administration UI",
+      "origin": "Vega",
+      "sha256": "48bba970d52beb7e365cb625c5ad9a350f8dae2d1e04f93c4a388e69713e71a4",
+      "git_blob": "b4d45c6d67a3213d7ec3525aafb0475d3ea333bb"
+    },
+    {
+      "path": "templates/admin_plugins.html",
+      "kind": "bilingual administration UI",
+      "origin": "Vega",
+      "sha256": "d36cad82fb15ba267f051a828dac2cb0dbb40f34c1c1476ae9befd5fb245440f",
+      "git_blob": "8e50d74d9841e079c062191fb673bdc51240a4a2"
+    },
+    {
+      "path": "tests/test_g61_plugin_command_center_e2e.py",
+      "kind": "HTTP state and security tests",
+      "origin": "Prism/Inter",
+      "sha256": "83928553541598b3d37cf995d5e7153decacb54b7c7678c9d54a3a3b03fc07f3",
+      "git_blob": "c42695ae03bef02bb28cc44e9ff08428d953cea2"
+    },
+    {
+      "path": "core/app.py",
+      "kind": "explicit lab store-root validation",
+      "origin": "Inter",
+      "sha256": "6e15cbd2efd4b2e4682dcf15c119477df9a4125e951393a2b8db16c4e68a8a76",
+      "git_blob": "c669b467d10bc37cc6e55aa1dc4388e6e7e03b52"
+    },
+    {
+      "path": "core/plugin_admin.py",
+      "kind": "Core-owned authenticated admin routes",
+      "origin": "Inter",
+      "sha256": "6e0c4d301d902d021f413872e6fcaa95b7ac3a13eac9714e82043965330eed9e",
+      "git_blob": "1226b9a06c3d229a01d0a64f8367d3100764c9cd"
+    },
+    {
+      "path": "dev/g61_hosting_command_center_journey.py",
+      "kind": "installed-wheel Hosting proof",
+      "origin": "Inter",
+      "sha256": "28a1804d1d647d1d7076e6069aa5c1fe4eba313ac9d934e6a0bedd8250fb1ef4",
+      "git_blob": "5c2bb50edcc36f8be9b6d0e4f9af521fa102df22"
+    },
+    {
+      "path": "docs/core/PLUGIN_SDK_V1.md",
+      "kind": "lifecycle contract and limitations",
+      "origin": "Inter",
+      "sha256": "a8b54857d68df34516b96e0818982028f5c5bfb56be92c446933bdd766b2c4a7",
+      "git_blob": "5d96ef3703020478cede20da0054c1671559dd17"
+    },
+    {
+      "path": "docs/core/G61-I-REPORT.md",
+      "kind": "integration report",
+      "origin": "Inter",
+      "sha256": "4fe4c27a198da3466844f6cea88ff844203da6f67d2227b1d862de6439ffdc42",
+      "git_blob": "8ed0cec8af2bed8ade6bfa5f044458340e1d392f"
+    }
+  ],
+  "hosting_wheel": {
+    "file": "47flare_hosting_plugin-1.0.0-py3-none-any.whl",
+    "sha256": "cc398a34cfd9cd8078ab90f1bdeac0572ba5fcdfff142fdd01aca76120cfde71",
+    "source": "G60 approved local artifact",
+    "installation": "offline in disposable G61 proof venv"
+  },
+  "validation": {
+    "full_suite": {
+      "command": "dev/test.ps1",
+      "tests": 932,
+      "passed": 915,
+      "failed": 0,
+      "skipped": 17
+    },
+    "g61_targeted": {
+      "tests": 19,
+      "passed": 19,
+      "failed": 0
+    },
+    "hosting_http_journey": {
+      "harness": "dev/g61_hosting_command_center_journey.py",
+      "tests": 1,
+      "passed": 1,
+      "failed": 0
+    },
+    "hosting_dependency_check": "pip check passed in disposable proof venv",
+    "python_compile": "passed",
+    "javascript_syntax": "passed: node --check static/admin_plugins.js",
+    "diff_check": "passed: git diff --check"
+  },
+  "independent_audit": {
+    "reviewer": "Seth",
+    "mode": "read-only",
+    "candidate_sha": "pending freeze",
+    "result": "pending"
+  },
+  "operational_status": "NO-GO operational; laboratory only",
+  "limitations": [
+    "No hot-unload or HTTP-triggered process restart; applying state requires a fresh host composition.",
+    "The state database is only accepted in an explicit synthetic laboratory root.",
+    "17 Linux Engine tests remain skipped on Windows.",
+    "Plugin installation, update, removal, and operational activation are not implemented or authorized.",
+    "A local wheel hash verifies local integrity evidence, not publisher authenticity."
+  ]
+}

@@ -1,6 +1,6 @@
 # SDK mínimo de plugins 47Flare — v1
 
-Estado desta base: **PARCIAL**. O contrato de execução é Core API `1.1.0`; os contratos de manifesto, rota, política, CSRF e lifecycle estão implementados em `core/contracts.py` e `core/plugins.py`. O loader instalado verifica distribuição, entry point, RECORD, localização e imports. A composição confiável continua com catálogo de distribuição fechado. Não existe instalação administrativa, descoberta automática de qualquer package instalado, hot-unload ou sandbox de processo.
+Estado desta base: **PARCIAL**. O contrato de execução é Core API `1.1.0`; os contratos de manifesto, rota, política, CSRF e lifecycle estão implementados em `core/contracts.py` e `core/plugins.py`. O loader instalado verifica distribuição, entry point, RECORD, localização e imports. A composição confiável continua com catálogo de distribuição fechado. A G61 acrescenta gestão laboratorial do estado pretendido e a sua confirmação numa composição Core nova. Não existe instalação administrativa de código, descoberta automática de qualquer package instalado, hot-unload ou sandbox de processo.
 
 ## Estrutura mínima
 
@@ -88,7 +88,12 @@ O exemplo demonstra a API e o teste de distribuição usa `PluginDistributionSpe
 - Só instalar wheels adquiridas e revistas por canal aprovado; fixar hash no lock.
 - A desativação é aplicada numa nova composição antes do arranque. Depois do registo de blueprints não há hot-disable seguro; reiniciar/criar uma aplicação nova sem o plugin.
 - O Core não instala packages por upload nem executa resolver de dependências na aplicação.
-- Gestão persistente de instalação/atualização/remoção, auditoria durável e recuperação operacional permanecem **PLANEADAS**.
+- A página `/dashboard/admin/plugins` e o store SQLite G61 são **laboratoriais**. O host tem de fornecer explicitamente o store e um `FLAREBO_PLUGIN_STATE_ROOT` absoluto, isolado e dedicado; a fábrica exige `FLAREBO_LAB="1"`, e o esquema só é criado por chamada explícita do host. O store não usa a base de dados de clientes nem as bases operacionais.
+- Só uma identidade autenticada com papel `superadmin` e autorização Core positiva `admin:plugins` pode consultar ou alterar o estado. Todos os POST validam o token CSRF do host. Cliente, delegado, ausência de identidade, autorização recusada e token inválido são recusados no backend.
+- O catálogo administrável vem apenas de IDs confiáveis do host e de fontes aprovadas; cada linha distingue instalação, compatibilidade, dependências, estado atual, estado desejado, estado aplicado e alteração pendente. Uma distribuição ausente ou incompatível não pode ser ativada por esta interface. Nenhum pedido HTTP instala, atualiza, remove ou executa wheels/código.
+- Uma alteração valida revisão concorrente, chave de idempotência, dependências e ator; persiste o estado desejado e um evento durável. A identidade do administrador é guardada como pseudónimo HMAC, não como subject em claro; erros são códigos sanitizados. A operação fica pendente até uma composição nova verificar o snapshot e o confirmar por compare-and-set. Uma composição obsoleta falha fechada e não é devolvida como utilizável.
+- A composição em curso nunca é alterada. Não há hot-unload, reinício de serviço nem promessa de preservação de requests além do ciclo normal do host. A desativação/reativação demonstrada nesta candidata é por criação explícita de uma nova aplicação sintética, utilizando as distribuições já instaladas e aprovadas pelo host.
+- A gestão administrativa operacional, instalação/atualização/remoção de packages, reinício de processos e recuperação operacional permanecem **PLANEADAS/BLOQUEADAS**. A presença de um plugin no catálogo ou o seu estado aplicado em laboratório não prova capacidade operacional, paridade com publicação ou autorização para ativação real.
 
 ## Exemplo
 
