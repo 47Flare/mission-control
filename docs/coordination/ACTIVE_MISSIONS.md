@@ -1,5 +1,18 @@
 # Estado atual — Operação Libertação Total
 
+## Overlay atual — G55 DashboardPreferencesPort (candidata local; auditoria pendente)
+
+- Base congelada G54: `a71ee1a60f530024e327a3c15df6adce53bd3033`; branch `integration/g55-continuum`, worktree `integration-bo-g55-inter`. G54 permanece preservada após auditoria Seth read-only: GO condicionado a validação sintética; um P2 de hash stale no manifesto `ACTIVE_MISSIONS.md`, sem alteração da candidata congelada.
+- Inter é dono da composição e shell (`core/dashboard.py`, `core/dashboard_shell.py`), integração, regressões e documentação central.
+- Nexus (`feature/g55-dashboard-preferences`, `integration-bo-g55-nexus`) é dono do contrato/adapter de preferências e respetivos testes.
+- Aegis (`feature/g55-preferences-security`, `integration-bo-g55-aegis`) é dono de provas sintéticas de identidade, escopo, CSRF e revogação.
+- Prism (`feature/g55-preferences-parity`, `integration-bo-g55-prism`) é dono da evidência de paridade de pins e preferências. Todas as quatro worktrees partiram do SHA G54 exato.
+- Entregas commitadas e revistas: Nexus `d9d231674d98b8c51375ab36cf4b2405dc326ff4` + correcção `9e6186b36753a8ff9e201e43d99c78f55d9cc92c`; Aegis `628ddf0962b2ab10dde1e2d8de0f83d8610a4e93`; Prism `3f1e656315f0a2310fcfc5ce138abbe3c765bf25`.
+- Suite final G9.3: 861 executados, 844 aprovados, 17 ignorados, zero falhas/erros. Mantêm-se pendentes 10 testes Linux Engine/Filer e 7 Email legacy. A primeira execução encontrou quatro recusas de cliente sem contexto; a porta foi corrigida para permitir apenas leitura vazia sem conta e manter mutações bloqueadas.
+- Âmbito: remover a dependência direta da shell de `clients.py` através de um port host-owned para pins; manter persistência transitória sobre as tabelas existentes, sem migrations nem alterações aos handlers legacy.
+- Não alterar G54 ou os ramos dos especialistas. Sem serviços reais, CTs, credenciais/dados reais, migrations operacionais, push ou publicação.
+- Próximo: solicitar a Seth auditoria read-only da candidata G55 congelada e iniciar G56 noutra branch/worktree a partir do mesmo SHA enquanto a auditoria decorre.
+
 ## Overlay atual — G54 porta de leitura do Dashboard (concluída; auditoria pendente)
 
 - Base exacta: G53 congelada `9a190e54f9bcf9c1bdf503d0c96d49b3faa5f88c`; branch `integration/g54-continuum`, worktree `integration-bo-g54-inter`; integração funcional `0f184dfb848a8da2c9851eadd9ce6517aa6156b9`.

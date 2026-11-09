@@ -1,4 +1,17 @@
-# Decomposição do legacy — estado G54 e inventário histórico G49
+# Decomposição do legacy — estado G55 e inventário histórico G49
+
+## Overlay actual — G55 preferências do Dashboard
+
+Base G54 congelada: `a71ee1a60f530024e327a3c15df6adce53bd3033`.
+
+- `core/dashboard.py` injecta `DashboardPreferencesPort` no limite host antes de instalar a shell. `core/dashboard_shell.py` usa a porta para ler/alterar pins e já não importa `core.dashboard_preferences` nem `clients.py`.
+- A implementação fornecida por omissão é `LegacyDashboardPreferences`: valida subject/função/conta contra a authority do Plugin Manager, obtém o contexto activo no servidor, revalida membership/delegação por operação e chama o repositório transitório existente.
+- Uma sessão autenticada sem conta seleccionada pode ler uma lista de pins vazia; a mutação permanece recusada até existir contexto. A shell volta a filtrar rotas por políticas Core antes de disponibilizar ferramentas à operação de pins.
+- A persistência continua fisicamente dependente de `core.dashboard_preferences` e `clients.py`; G55 estabelece uma fronteira e não uma extração física completa. Não cria tabela, migração ou store paralela.
+- Suite final: 861 executados, 844 aprovados, 17 ignorados, zero falhas/erros. Os 10 testes Linux Engine/Filer e 7 Email legacy continuam pendentes.
+- Evidência detalhada e limites: [relatório G55](../core/G55-I-REPORT.md). A auditoria Seth G54 assinalou um hash stale no manifesto histórico `ACTIVE_MISSIONS.md`; G54 ficou intacta e a proveniência G55 é calculada de novo.
+
+**Próxima fronteira candidata:** extrair o repositório de preferências para uma porta de armazenamento host-owned, preservando as chaves `principal/context_id/access_id`, os defaults e a selecção vazia explícita. A mudança deve preservar o SQLite sintético e ser auditada por concorrência e revogação antes de remover o adapter sobre `clients.py`.
 
 ## Overlay actual — G54 Dashboard read model
 

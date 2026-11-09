@@ -1,6 +1,6 @@
 """Public Core API v1. Contracts contain no application imports or side effects."""
 from dataclasses import dataclass, field
-from typing import Any, Callable, Mapping, Protocol
+from typing import Any, Callable, Literal, Mapping, Protocol, Sequence
 
 CORE_API_VERSION = "1.1.0"
 
@@ -92,6 +92,25 @@ class DashboardReadModel(Protocol):
     """Host-owned, request-scoped read port for Dashboard landing data."""
 
     def read(self, identity: Identity) -> DashboardReadData: ...
+
+
+@dataclass(frozen=True)
+class DashboardPreferencesSnapshot:
+    """One account-scoped read of Dashboard pins and storage availability."""
+
+    enabled: bool
+    pinned_paths: tuple[str, ...]
+
+
+class DashboardPreferencesPort(Protocol):
+    """Host-owned, request-scoped Dashboard pin preferences."""
+
+    def read(self, identity: Identity,
+             visible_tools: Sequence[Mapping[str, Any]]) -> DashboardPreferencesSnapshot: ...
+
+    def update(self, identity: Identity, path: str,
+               action: Literal["pin", "unpin"],
+               visible_tools: Sequence[Mapping[str, Any]]) -> DashboardPreferencesSnapshot: ...
 
 
 class AuditSink(Protocol):

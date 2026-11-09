@@ -1,0 +1,61 @@
+{
+  "audit": "G55 Prism",
+  "base_commit": "a71ee1a60f530024e327a3c15df6adce53bd3033",
+  "scope": {
+    "comparison": "legacy portal and Core-only G54 composition using the same synthetic SQLite fixture",
+    "paths": ["/dashboard/quick-actions", "/dashboard/client/"],
+    "identities": "synthetic user subject-a; synthetic CA account and delegated CB context",
+    "external_services": false,
+    "runtime_changes": false
+  },
+  "routes": {
+    "legacy": {
+      "quick_actions": {"endpoint": "update_dashboard_pins", "methods": ["POST"], "plugin_policy": null, "csrf": "clients.csrf_required; observed invalid token response 403"},
+      "client_home": {"endpoint": "clients.client_dashboard", "methods": ["GET"], "policy": "account:access"}
+    },
+    "core_only_g54_snapshot": {
+      "quick_actions": {"endpoint": "core_dashboard_quick_actions", "methods": ["POST"], "plugin_policy": null, "csrf": "SessionCSRF.validate_current_request; observed invalid token response 400"},
+      "client_home": {"endpoint": "core_dashboard_client_home", "methods": ["GET"], "policy": "host Core handler; no Plugin Manager policy metadata"}
+    },
+    "interpretation": "Route/method shapes match for the compared operations. The host-owned handlers have no plugin policy metadata; authorization/data visibility are evaluated separately. Invalid-CSRF status differs (403 legacy, 400 Core) and is recorded without normalization."
+  },
+  "expected_checks": {
+    "default_pins": "Each UI renders its own first-four-visible-tools default; tool catalogues differ, so exact default pin equality is not asserted.",
+    "explicit_empty": "Unpinning the visible defaults creates a preference row and renders 'Sem ações afixadas.' in both paths.",
+    "pin_unpin": "An authorized POST pin/unpin returns 303 and changes rendered pressed/pinned state.",
+    "scope": "Preferences are scoped by principal, context account and access account; cross-context rows must not be inherited.",
+    "revocation": "Removing a ticket view grant hides the ticket link while preserving the saved pin row.",
+    "csrf": "Invalid CSRF is refused; status remains intentionally observed per bootstrap, not normalized."
+  },
+  "observed": {
+    "default_pins": {
+      "legacy": ["/dashboard/client/domains", "/dashboard/client/hosting", "/dashboard/client/php", "/dashboard/client/resources"],
+      "core_only_g54": ["/dashboard/tickets"]
+    },
+    "http": {
+      "legacy": {
+        "GET /dashboard/client/": 200,
+        "POST /dashboard/quick-actions invalid CSRF": 403,
+        "POST /dashboard/quick-actions pin/unpin": 303
+      },
+      "core_only_g54": {
+        "GET /dashboard/client/": 200,
+        "POST /dashboard/quick-actions invalid CSRF": 400,
+        "POST /dashboard/quick-actions pin/unpin": 303
+      }
+    },
+    "data_side_effects": {
+      "explicit_empty": "Unpinning the visible default pins by HTTP creates a preference row and the UI reports 'Sem ações afixadas.' in both compositions.",
+      "context_scope": "After clearing CA preferences, selecting delegated context CB (access CA) shows CB defaults in both compositions; CA's explicit empty preference does not leak. The synthetic database contains the CA preference row; CB remains unconfigured until a mutation.",
+      "grant_revocation": "Revoking ticket view removes the ticket link from both rendered shells; the synthetic dashboard_pins row remains stored.",
+      "catalogue_difference": "Legacy defaults are four module links; Core-only G54 defaults to the sole available Tickets tool. This reflects composition/catalogue scope, not a pin algorithm discrepancy."
+    },
+    "test_run": {"focused_tests": 4, "passed": 4, "failed": 0, "ignored": 0}
+  },
+  "limitations": [
+    "This is a source snapshot at G54 SHA, not a test of unmerged G55 preference-port work.",
+    "The Core-only G54 composition still uses the existing dashboard_preferences adapter over clients.py; no independent host preference port is present in this base.",
+    "Only synthetic CA/CB contexts, one synthetic user and one synthetic delegated relationship are covered; no operational database, OAuth provider, service, CT or customer data is used.",
+    "No claim of full catalog, route-policy or functional parity is made."
+  ]
+}

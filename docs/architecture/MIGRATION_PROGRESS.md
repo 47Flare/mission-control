@@ -1,4 +1,21 @@
-# Progresso da migração — G49
+# Progresso da migração — G55 e histórico G49+
+
+## G55 — preferências do Dashboard através de port host-owned
+
+- Base congelada G54: `a71ee1a60f530024e327a3c15df6adce53bd3033`.
+- Nexus definiu `DashboardPreferencesPort`; o Core host injecta o adapter transitório e a shell usa apenas o port. Os pins são lidos em cada pedido, restringidos às ferramentas visíveis e só podem ser alterados após CSRF e autorização de rota.
+- Identidade, membership e contexto delegado são revalidados na operação. Sem conta seleccionada, a leitura não mostra pins e as escritas são recusadas; revogação mantém os dados guardados mas retira a visibilidade.
+- Suite final: 861 executados, 844 aprovados, 17 ignorados, zero falhas/erros. Os ignorados (10 Linux Engine/Filer, 7 Email legacy) não contam como aprovados.
+- O storage ainda delega em `core.dashboard_preferences`/`clients.py`; a independência física fica para uma fatia posterior. CSRF inválido continua 403 no legacy e 400 no Core; ambos recusam.
+- Seth concluiu auditoria G54 com GO condicionado sintético e apontou um hash stale no manifesto G54. G54 não foi alterada; G55 volta a calcular hashes/blob dos ficheiros integrados.
+- Próximo: congelar G55, pedir auditoria Seth read-only e iniciar uma geração seguinte em worktree distinta, sem alterar este checkpoint.
+
+## G54 — porta de leitura para landing do Dashboard
+
+- G53 congelada em `9a190e54f9bcf9c1bdf503d0c96d49b3faa5f88c`; integração funcional G54 `0f184dfb848a8da2c9851eadd9ce6517aa6156b9`, candidata documental congelada `a71ee1a60f530024e327a3c15df6adce53bd3033`.
+- A shell recebe `DashboardReadModel`; o adapter verifica identidade e reavalia contexto/permissões, mas continua a delegar em `clients.py`, `support.py` e `tool_catalog.py`. `dashboard_preferences.py` continuava ligado directamente a `clients.py` e foi o âmbito G55.
+- Suite: 840 executados, 823 aprovados, 17 ignorados, zero falhas/erros. Ignorados Linux Engine/Filer e Email legacy mantiveram-se pendentes.
+- Seth auditou o SHA congelado read-only: GO condicionado para desenvolvimento sintético; NO-GO operacional, paridade total, substituição e publicação. Encontrou um P2 de divergência do hash de `ACTIVE_MISSIONS.md` no manifesto; G54 foi preservada sem alterações.
 
 ## G53 — landing cliente na composição Core-only
 

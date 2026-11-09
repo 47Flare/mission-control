@@ -1,0 +1,285 @@
+{
+  "mission": "G55",
+  "base_commit": "a71ee1a60f530024e327a3c15df6adce53bd3033",
+  "integration_branch": "integration/g55-continuum",
+  "integration_worktree": "C:\\Users\\Montas\\Documents\\47flare\\worktrees\\integration-bo-g55-inter",
+  "scope": "DashboardPreferencesPort, legacy adapter, host composition, security tests and pin/preferences parity. Synthetic development only.",
+  "source_commits": {
+    "nexus": [
+      "d9d231674d98b8c51375ab36cf4b2405dc326ff4",
+      "9e6186b36753a8ff9e201e43d99c78f55d9cc92c"
+    ],
+    "aegis": [
+      "628ddf0962b2ab10dde1e2d8de0f83d8610a4e93"
+    ],
+    "prism": [
+      "3f1e656315f0a2310fcfc5ce138abbe3c765bf25"
+    ]
+  },
+  "independent_audit": {
+    "candidate_g54": "a71ee1a60f530024e327a3c15df6adce53bd3033",
+    "auditor": "Seth",
+    "result": "GO condicionado a desenvolvimento e validação sintética; NO-GO operacional/paridade total/substituição/publicação.",
+    "finding": "P2: hash de docs/coordination/ACTIVE_MISSIONS.md em G54 manifest não coincide com o blob congelado; G54 permaneceu inalterada."
+  },
+  "files": [
+    {
+      "path": "core/contracts.py",
+      "category": "contract",
+      "source": {
+        "branch": "feature/g55-dashboard-preferences",
+        "commit": "9e6186b36753a8ff9e201e43d99c78f55d9cc92c",
+        "git_blob": "cdd59f28beaf19f4049c08e1cd8899ee601ad257",
+        "sha256": "f5e99b46f1d2c18b9907f85ab885de9ae8bc381944941770e3914410b167da1d",
+        "matches_integrated_bytes": true
+      },
+      "integrated": {
+        "git_blob": "cdd59f28beaf19f4049c08e1cd8899ee601ad257",
+        "sha256": "f5e99b46f1d2c18b9907f85ab885de9ae8bc381944941770e3914410b167da1d"
+      },
+      "note": "DashboardPreferencesSnapshot and DashboardPreferencesPort Core contract."
+    },
+    {
+      "path": "core/legacy_modules/dashboard_preferences.py",
+      "category": "adapter",
+      "source": {
+        "branch": "feature/g55-dashboard-preferences",
+        "commit": "9e6186b36753a8ff9e201e43d99c78f55d9cc92c",
+        "git_blob": "4e33979c136eed79671f5cfac9f202767c56017a",
+        "sha256": "d2b15427ace09c964d07f21c6dd8fb2441bcd4c4f2cfb1063996efcb2c33bfed",
+        "matches_integrated_bytes": true
+      },
+      "integrated": {
+        "git_blob": "4e33979c136eed79671f5cfac9f202767c56017a",
+        "sha256": "d2b15427ace09c964d07f21c6dd8fb2441bcd4c4f2cfb1063996efcb2c33bfed"
+      },
+      "note": "Transitional adapter with per-operation Core identity/context checks; delegates to existing preferences repository."
+    },
+    {
+      "path": "docs/core/G55-NEXUS.md",
+      "category": "documentation",
+      "source": {
+        "branch": "feature/g55-dashboard-preferences",
+        "commit": "9e6186b36753a8ff9e201e43d99c78f55d9cc92c",
+        "git_blob": "779f85202fc99de86cf5dd8af83097fc1485921a",
+        "sha256": "0130990f86b16dfb097e82caa191cc4e6a221be4d41acc7a7ad61ac06fd0b448",
+        "matches_integrated_bytes": true
+      },
+      "integrated": {
+        "git_blob": "779f85202fc99de86cf5dd8af83097fc1485921a",
+        "sha256": "0130990f86b16dfb097e82caa191cc4e6a221be4d41acc7a7ad61ac06fd0b448"
+      },
+      "note": "Nexus contract, limits and test evidence."
+    },
+    {
+      "path": "tests/test_dashboard_preferences_port.py",
+      "category": "test",
+      "source": {
+        "branch": "feature/g55-dashboard-preferences",
+        "commit": "9e6186b36753a8ff9e201e43d99c78f55d9cc92c",
+        "git_blob": "047f4e43dabc505eae681bee52af2bb4022b688a",
+        "sha256": "914e29add3cfc838b4fac81e677245359d7c6f6bfcfb5e12fba0df2b631a10a8",
+        "matches_integrated_bytes": true
+      },
+      "integrated": {
+        "git_blob": "047f4e43dabc505eae681bee52af2bb4022b688a",
+        "sha256": "914e29add3cfc838b4fac81e677245359d7c6f6bfcfb5e12fba0df2b631a10a8"
+      },
+      "note": "Synthetic adapter scope, no-selection, revocation, defaults and write guard tests."
+    },
+    {
+      "path": "docs/core/G55-AEGIS-REVIEW.md",
+      "category": "documentation",
+      "source": {
+        "branch": "feature/g55-preferences-security",
+        "commit": "628ddf0962b2ab10dde1e2d8de0f83d8610a4e93",
+        "git_blob": "bfafbe1d8b32fec8df73dd397c43e2be7b807d6c",
+        "sha256": "76642c850ab2eabe7f5345bdf964bfe73b141102453fba4687bd36ad5ef19c31",
+        "matches_integrated_bytes": true
+      },
+      "integrated": {
+        "git_blob": "bfafbe1d8b32fec8df73dd397c43e2be7b807d6c",
+        "sha256": "76642c850ab2eabe7f5345bdf964bfe73b141102453fba4687bd36ad5ef19c31"
+      },
+      "note": "Security contract review; fake-port evidence distinguished from live adapter tests."
+    },
+    {
+      "path": "tests/test_g55_preferences_security.py",
+      "category": "test",
+      "source": {
+        "branch": "feature/g55-preferences-security",
+        "commit": "628ddf0962b2ab10dde1e2d8de0f83d8610a4e93",
+        "git_blob": "bfdf2b87dd4d167e4833692e04ab7e408bfc16dc",
+        "sha256": "9ae1a998bbf0c654b52522032934c866135be5598d222a485e2018ba02a1d198",
+        "matches_integrated_bytes": true
+      },
+      "integrated": {
+        "git_blob": "bfdf2b87dd4d167e4833692e04ab7e408bfc16dc",
+        "sha256": "9ae1a998bbf0c654b52522032934c866135be5598d222a485e2018ba02a1d198"
+      },
+      "note": "Synthetic identity/scope/revocation/CSRF contract tests."
+    },
+    {
+      "path": "docs/core/G55-PRISM.md",
+      "category": "documentation",
+      "source": {
+        "branch": "feature/g55-preferences-parity",
+        "commit": "3f1e656315f0a2310fcfc5ce138abbe3c765bf25",
+        "git_blob": "5862f7bb6b732ad9d3e293a461522a0e9d13b019",
+        "sha256": "54cb63aff742965743d286bf2efa6ff88a3c9adad35580b3138fe5ef77952d53",
+        "matches_integrated_bytes": true
+      },
+      "integrated": {
+        "git_blob": "5862f7bb6b732ad9d3e293a461522a0e9d13b019",
+        "sha256": "54cb63aff742965743d286bf2efa6ff88a3c9adad35580b3138fe5ef77952d53"
+      },
+      "note": "Synthetic route and data-side-effect parity evidence."
+    },
+    {
+      "path": "docs/core/G55-client-preferences-parity.json",
+      "category": "evidence",
+      "source": {
+        "branch": "feature/g55-preferences-parity",
+        "commit": "3f1e656315f0a2310fcfc5ce138abbe3c765bf25",
+        "git_blob": "f36cac85877295073260289b1e7e82c245c233ec",
+        "sha256": "59f99900b741d2d507ce52a4d21e9a9256d8c31bc20c755929cfdf488541c6d1",
+        "matches_integrated_bytes": true
+      },
+      "integrated": {
+        "git_blob": "f36cac85877295073260289b1e7e82c245c233ec",
+        "sha256": "59f99900b741d2d507ce52a4d21e9a9256d8c31bc20c755929cfdf488541c6d1"
+      },
+      "note": "Machine-readable synthetic pin/preferences parity matrix."
+    },
+    {
+      "path": "tests/test_g55_preferences_parity.py",
+      "category": "test",
+      "source": {
+        "branch": "feature/g55-preferences-parity",
+        "commit": "3f1e656315f0a2310fcfc5ce138abbe3c765bf25",
+        "git_blob": "6cd5f3ac1504944e43ee1dd4e1f35ae2361cf30d",
+        "sha256": "ced719df889757831aa894ee92698739d3b372bb6ee070d9af8503ae0a6fa024",
+        "matches_integrated_bytes": true
+      },
+      "integrated": {
+        "git_blob": "6cd5f3ac1504944e43ee1dd4e1f35ae2361cf30d",
+        "sha256": "ced719df889757831aa894ee92698739d3b372bb6ee070d9af8503ae0a6fa024"
+      },
+      "note": "HTTP parity, context scoping, revocation and CSRF status tests."
+    },
+    {
+      "path": "core/dashboard.py",
+      "category": "integration",
+      "source": {
+        "branch": "integration/g55-continuum",
+        "base_commit": "a71ee1a60f530024e327a3c15df6adce53bd3033",
+        "git_blob": "c85a180b369c3ae50db389a486efc3468e0470a5",
+        "sha256": "802ea2c4174535006b9cad35741e1f79765329c5495cba700bafb690ff5175e5",
+        "matches_integrated_bytes": false
+      },
+      "integrated": {
+        "git_blob": "4676b5f67a90fb950325c0bc8a0d7ba6f8d2032b",
+        "sha256": "727cf1414074429a8700270edea79731b5af679120e1d8683efdbe70f9d0f46c"
+      },
+      "note": "Host-injected optional preferences port at the composition boundary; transitional adapter default."
+    },
+    {
+      "path": "core/dashboard_shell.py",
+      "category": "integration",
+      "source": {
+        "branch": "integration/g55-continuum",
+        "base_commit": "a71ee1a60f530024e327a3c15df6adce53bd3033",
+        "git_blob": "007ceaa44d5c5c8e342589fd1c9f519d081d1011",
+        "sha256": "108221eb9467e5b61a5bacf053807f1ed0707798ee0d696568768657a53847f3",
+        "matches_integrated_bytes": false
+      },
+      "integrated": {
+        "git_blob": "07b151eb97544f73d2efbadcb56be07147c037eb",
+        "sha256": "f59847a026b9016e37e77afa5579885cfbb6438ffe5033fab9abd220a01e00c0"
+      },
+      "note": "Shell consumes only injected preferences port, filters visible tools by GET route policy before pin updates."
+    },
+    {
+      "path": "tests/test_g55_dashboard_preferences_host.py",
+      "category": "test",
+      "source": {
+        "branch": "integration/g55-continuum",
+        "base_commit": "a71ee1a60f530024e327a3c15df6adce53bd3033",
+        "git_blob": null,
+        "sha256": null,
+        "matches_integrated_bytes": false
+      },
+      "integrated": {
+        "git_blob": "28893f7ea905a2f768469fc63071bae7b4bc9750",
+        "sha256": "5faa3d64bd4064c35adf845f7188b5afada8f0e0e69c204e53735c3e71a517b6"
+      },
+      "note": "Host wiring, missing/malformed port, visible path filtering, real Core shell and CSRF order."
+    },
+    {
+      "path": "docs/coordination/ACTIVE_MISSIONS.md",
+      "category": "coordination",
+      "source": {
+        "branch": "integration/g55-continuum",
+        "base_commit": "a71ee1a60f530024e327a3c15df6adce53bd3033",
+        "git_blob": "e5740ba853674d668b2019117d33f1c796e81012",
+        "sha256": "72c16c79e2cab1ddff80b4c558bed97f81fef838ae9d7d7c911d941572643560",
+        "matches_integrated_bytes": false
+      },
+      "integrated": {
+        "git_blob": "f3b75b68e06e7d47bd7197b147f185889aff2d20",
+        "sha256": "50cdbd3c6d952de43b32e37f9b74a05665b0a5d3c6ef55a73c29c990cf092b17"
+      },
+      "note": "G55 ownership, base, audit and validation checkpoint overlay."
+    },
+    {
+      "path": "docs/architecture/LEGACY_DECOMPOSITION.md",
+      "category": "documentation",
+      "source": {
+        "branch": "integration/g55-continuum",
+        "base_commit": "a71ee1a60f530024e327a3c15df6adce53bd3033",
+        "git_blob": "d023e60e1e682a7097bd3d6e7b910022af7043f3",
+        "sha256": "a898d3db4a0bf567d79eded373c9f0cc55336d5e8879fc32e21fbcf3deb65318",
+        "matches_integrated_bytes": false
+      },
+      "integrated": {
+        "git_blob": "39a32febe08006787dd13af961b715c415b1dc91",
+        "sha256": "560f00011cd042c37ad43b02b42fe92344e9bfd8b47ebe02f9e188a1af947b4f"
+      },
+      "note": "Current G55/G54 decomposition overlays; historic G49 inventory preserved."
+    },
+    {
+      "path": "docs/architecture/MIGRATION_PROGRESS.md",
+      "category": "documentation",
+      "source": {
+        "branch": "integration/g55-continuum",
+        "base_commit": "a71ee1a60f530024e327a3c15df6adce53bd3033",
+        "git_blob": "98bdd74ae9ab9650b9c0c32b3e62f467e7eae361",
+        "sha256": "f8f12a0b8743d8a1f1eb89d3b6fe7ed369512a6725afb42b4a04e218a34cd670",
+        "matches_integrated_bytes": false
+      },
+      "integrated": {
+        "git_blob": "1c5ae5dd09a919d1e402c1840ac8dcbdaf07047b",
+        "sha256": "5902414663fca9a481e8e9d990d2616a46257c66eb8cad7e0f7b6ab493676576"
+      },
+      "note": "G55 and G54 migration progress plus historical checkpoints."
+    }
+  ],
+  "validation": {
+    "python": "CPython 3.12.14; dependências da wheelhouse instalada offline em .venv própria; pip check limpo.",
+    "full_suite": "861 executados; 844 aprovados; 17 ignorados; zero falhas/erros.",
+    "focused": "57 testes dirigidos passaram após a correcção Nexus, incluindo host/shell (9), Aegis (5), Prism (4), Nexus e regressões G44/G46/G47/modular (39).",
+    "skipped": "10 Linux Engine/Filer e 7 Email legacy; não contam como aprovados."
+  },
+  "decisions": [
+    "Leitura autenticada sem conta seleccionada devolve snapshot vazio; mutações sem contexto são recusadas.",
+    "CSRF é verificado antes do port. O Core mantém resposta 400; o legado observado devolve 403, ambos recusam.",
+    "Ferramentas dadas ao port são filtradas por autorização de rota Core GET e os caminhos devolvidos ficam limitados ao catálogo visível."
+  ],
+  "limitations": [
+    "LegacyDashboardPreferences ainda delega no módulo core.dashboard_preferences e em clients.py para persistência; independência física por concluir.",
+    "Sem conta seleccionada, pins não são mostrados; a escrita exige contexto activo.",
+    "Sem Google, serviços externos, CTs, credenciais/dados reais, migrations operacionais, push ou publicação.",
+    "17 testes permanecem ignorados, incluindo 10 Linux Engine/Filer e 7 Email legacy."
+  ],
+  "artifact_note": "G55-I-REPORT.md e este manifesto são artefactos de relatório. O relatório é excluído de files e o manifesto não se auto-hasha; blobs/SHA integrados listados são dos outros 15 ficheiros."
+}

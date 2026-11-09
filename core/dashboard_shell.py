@@ -63,6 +63,36 @@ def _tool_route_authorized(app, manager, identity, tool, route_policies):
     return decision.allowed is True
 
 
+def _authorized_dashboard_tools(app, manager, identity, tools):
+    route_policies = {endpoint: permission for (endpoint, method), permission
+                      in manager._route_policies.items() if method == "GET"}
+    return [tool for tool in tools if _tool_route_authorized(
+        app, manager, identity, tool, route_policies)]
+
+
+def _dashboard_preferences(identity, tools):
+    """Read optional pins through the host port, filtering to visible tools."""
+    port = current_app.extensions.get("47flare.dashboard.preferences")
+    reader = getattr(port, "read", None)
+    if not callable(reader):
+        return {"enabled": False, "pinned_paths": []}
+    try:
+        snapshot = reader(identity, tuple(tools))
+    except PermissionError:
+        abort(403)
+    except RuntimeError:
+        abort(503)
+    enabled = getattr(snapshot, "enabled", None)
+    pinned_paths = getattr(snapshot, "pinned_paths", None)
+    if (type(enabled) is not bool or not isinstance(pinned_paths, (tuple, list))
+            or any(not isinstance(path, str) for path in pinned_paths)):
+        abort(503)
+    visible = {tool["path"] for tool in tools}
+    return {"enabled": enabled,
+            "pinned_paths": list(dict.fromkeys(
+                path for path in pinned_paths if path in visible))}
+
+
 def install_modular_dashboard_shell(app, *, include_client_home=False):
     """Install the shared landing page without importing the legacy bootstrap."""
     if type(include_client_home) is not bool:
@@ -85,10 +115,8 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
         from flask import url_for
         plugin_paths = set()
         authorized = {}
-        route_policies = {endpoint: permission for (endpoint, method), permission
-                          in manager._route_policies.items() if method == "GET"}
-        tools = [tool for tool in tools if _tool_route_authorized(
-            current_app, manager, identity, tool, route_policies)]
+        tools = _authorized_dashboard_tools(
+            current_app, manager, identity, tools)
         for item in manager.menus:
             if item["endpoint"] not in current_app.view_functions:
                 continue
@@ -127,10 +155,8 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
         data = _dashboard_data(identity)
         admin = data["admin"]
         tools = data["tools"]
-        route_policies = {endpoint: permission for (endpoint, method), permission
-                          in manager._route_policies.items() if method == "GET"}
-        tools = [tool for tool in tools if _tool_route_authorized(
-            current_app, manager, identity, tool, route_policies)]
+        tools = _authorized_dashboard_tools(
+            current_app, manager, identity, tools)
         plugin_route_paths = set()
         authorized_plugin_tools = {}
         for item in manager.menus:
@@ -165,8 +191,7 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
         tools.extend(authorized_plugin_tools.values())
 
         csrf = current_app.extensions["47flare.csrf"].token()
-        from .dashboard_preferences import enabled as pins_enabled, read_pins
-        pins_ready = pins_enabled()
+        preferences = _dashboard_preferences(identity, tools)
         return render_template(
             "dashboard_modular.html",
             csrf=csrf, dashboard_tools=tools,
@@ -178,8 +203,8 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
             dashboard_can_create_ticket=bool(
                 (_path_available(current_app, "/dashboard/tickets") and admin)
                 or (data["client_context"] and data["ticket_manage"])),
-            dashboard_pinned_paths=(read_pins(identity, tools) if pins_ready else []),
-            dashboard_pins_enabled=pins_ready,
+            dashboard_pinned_paths=preferences["pinned_paths"],
+            dashboard_pins_enabled=preferences["enabled"],
             dashboard_logout_enabled=(
                 "47flare.lab.oauth_flow" in current_app.extensions
                 or "47flare.identity.oauth_flow" in current_app.extensions),
@@ -220,19 +245,19 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
 
             # Reuse the same client catalogue and policies as the shared shell.
             data = _dashboard_data(identity)
+            tools = _authorized_dashboard_tools(
+                current_app, manager, identity, data["tools"])
             csrf = current_app.extensions["47flare.csrf"].token()
-            from .dashboard_preferences import enabled as pins_enabled, read_pins
-            pins_ready = pins_enabled()
+            preferences = _dashboard_preferences(identity, tools)
             return render_template(
-                "dashboard_modular.html", csrf=csrf, dashboard_tools=data["tools"],
+                "dashboard_modular.html", csrf=csrf, dashboard_tools=tools,
                 dashboard_role_label="Área de cliente",
                 dashboard_title="A tua conta 47Flare",
                 dashboard_intro="Recursos disponíveis para o contexto de conta selecionado.",
                 dashboard_can_create_ticket=bool(
                     data["client_context"] and data["ticket_manage"]),
-                dashboard_pinned_paths=(read_pins(identity, data["tools"])
-                                        if pins_ready else []),
-                dashboard_pins_enabled=pins_ready,
+                dashboard_pinned_paths=preferences["pinned_paths"],
+                dashboard_pins_enabled=preferences["enabled"],
                 dashboard_logout_enabled=(
                     "47flare.lab.oauth_flow" in current_app.extensions
                     or "47flare.identity.oauth_flow" in current_app.extensions),
@@ -280,10 +305,15 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
         if identity is None:
             abort(401)
         data = _dashboard_data(identity)
-        from .dashboard_preferences import update_pin
+        tools = _authorized_dashboard_tools(
+            current_app, manager, identity, data["tools"])
+        port = current_app.extensions.get("47flare.dashboard.preferences")
+        updater = getattr(port, "update", None)
+        if not callable(updater):
+            abort(503)
         try:
-            update_pin(identity, request.form.get("tool", ""),
-                       request.form.get("action", ""), data["tools"])
+            updater(identity, request.form.get("tool", ""),
+                    request.form.get("action", ""), tuple(tools))
         except ValueError:
             abort(400)
         except PermissionError:
