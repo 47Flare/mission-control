@@ -9,6 +9,6 @@
 - **Compatibilidade/proveniência:** não alterados `core/oauth.py`, `core/oauth_lab.py`, `auth.py`, configuração, migrations ou a store `SQLiteLabOAuthStateStore` G48.
 - **Testes:** venv CPython 3.12.14 criada nesta worktree com a wheelhouse G9.3 local e instalação sem Internet. `dev/test.ps1`: 760 executados, 743 aprovados, 17 ignorados, zero falhas/erros. Inclui dez testes novos de G49; oito casos funcionais abrangem concorrência em threads/processos, duas abas, sessão errada, binding, expiração, replay, indisponibilidade, logs e persistência de hashes.
 - **Limitações:** sem integração em `auth.py`, migrações reais, acesso a SQLite operacional, Google, serviços partilhados, push ou publicação. Persistência e rotação da chave de sessão dependem do host. SQLite local não dá garantias de coordenação multi-máquina/HA.
-- **Commit local:** a preencher após commit.
-- **Estado final:** a confirmar após commit.
+- **Commit local de implementação:** `ea214b13129c2c384215207db67eae4c6e9be2c8`.
+- **Estado final:** worktree limpa após o commit documental local.
 - **Próximo passo:** revisão e integração selectiva pelo Inter; eventual integração operacional requer escolha explícita da connection factory e lifecycle de schema.
