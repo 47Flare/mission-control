@@ -50,7 +50,7 @@ class SQLiteLabOAuthStateStore:
         state_hash = self._state_hash(state)
         if not isinstance(nonce, str) or not 32 <= len(nonce) <= 512:
             raise ValueError("OAuth nonce must be a bounded random string")
-        now = self._clock()
+        now = self._now()
         with closing(sqlite3.connect(self.path, timeout=5)) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
@@ -85,8 +85,8 @@ class SQLiteLabOAuthStateStore:
         if row is None:
             return None
         nonce, issued_at = row
-        age = self._clock() - issued_at
-        if age < 0 or age > self.max_age_seconds:
+        now = self._now()
+        if now < issued_at or now - issued_at >= self.max_age_seconds:
             return None
         # Validate the stored value after consuming the record; malformed rows
         # cannot be replayed even if laboratory data was manually corrupted.
@@ -95,6 +95,12 @@ class SQLiteLabOAuthStateStore:
         if not compare_digest(state_hash, sha256(state.encode("utf-8")).hexdigest()):
             return None
         return nonce
+
+    def _now(self):
+        now = self._clock()
+        if type(now) not in (int, float):
+            raise ValueError("OAuth state clock must return a timestamp")
+        return now
 
     def discard(self, state):
         try:
