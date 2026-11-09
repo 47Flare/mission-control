@@ -61,7 +61,8 @@ class InstalledIndependentPluginTests(unittest.TestCase):
         client = app.test_client()
         response = client.get("/independent-demo")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.get_json(), {"plugin": "independent-demo", "status": "ok"})
+        self.assertEqual(response.get_json(), {
+            "plugin": "independent-demo", "version": "1.0.0", "status": "ok"})
         self.assertIn("independent-demo:view", host.permissions)
         self.assertEqual(client.post("/independent-demo/action").status_code, 400)
         token = "synthetic-independent-csrf-token-012345"

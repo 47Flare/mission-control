@@ -13,6 +13,7 @@ from core.contracts import (AuthorizationDecision, AuthorizationRequest,
 from core.app import create_core_app
 from core.plugin_lifecycle import ApprovedArtifact, SQLitePluginLifecycleStore
 from core.plugin_lifecycle_admin import register_core_plugin_lifecycle_routes
+from core.plugin_state import SQLitePluginStateStore
 
 
 CSRF_TOKEN = "synthetic-g62-csrf-token-with-sufficient-length"
@@ -195,6 +196,42 @@ class G62PluginLifecycleAdminTests(unittest.TestCase):
         self.login(client)
         response = client.get("/dashboard/admin/plugin-lifecycle/status")
         self.assertEqual(response.status_code, 200)
+        self.assertEqual(client.get("/core/health").status_code, 200)
+
+    def test_g61_plugins_page_and_g62_lifecycle_api_compose_together(self):
+        state_store = SQLitePluginStateStore(self.root / "plugin-state.sqlite")
+        state_store.initialize_schema()
+        services = CoreServices(
+            identity=_SyntheticIdentity(),
+            authorization=_SyntheticAuthorization(),
+            audit=SimpleNamespace(emit=lambda *_args, **_kwargs: None),
+        )
+        app = create_core_app(
+            secret_key=SECRET,
+            services=services,
+            host_config={
+                "FLAREBO_LAB": "1",
+                "FLAREBO_PLUGIN_STATE_ROOT": str(self.root),
+                "FLAREBO_PLUGIN_LIFECYCLE_ROOT": str(self.root),
+                "TESTING": True,
+            },
+            plugin_state_store=state_store,
+            plugin_lifecycle_store=self.store,
+            approved_plugin_artifacts=(self.artifact,),
+            lifecycle_installed_provider=lambda: {},
+        )
+        client = app.test_client()
+        self.login(client)
+        page = client.get("/dashboard/admin/plugins")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b'id="plugin-lifecycle"', page.data)
+        status = client.get("/dashboard/admin/plugin-lifecycle/status")
+        self.assertEqual(status.status_code, 200)
+        self.assertEqual(status.get_json()["catalog"][0]["artifact_id"],
+                         self.artifact.artifact_id)
+        script = client.get("/dashboard/admin/plugins.js")
+        self.assertEqual(script.status_code, 200)
+        self.assertIn(b"plugin-lifecycle", script.data)
         self.assertEqual(client.get("/core/health").status_code, 200)
 
 

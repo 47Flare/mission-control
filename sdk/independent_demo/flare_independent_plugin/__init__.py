@@ -1,5 +1,6 @@
 """Independent example package; imports no 47Flare Core modules."""
 from importlib.resources import files
+from importlib.metadata import version
 
 from flask import Blueprint, jsonify
 
@@ -13,7 +14,11 @@ class IndependentDemoPlugin:
 
         @blueprint.get("/independent-demo")
         def index():
-            return jsonify({"plugin": "independent-demo", "status": "ok"})
+            return jsonify({
+                "plugin": "independent-demo",
+                "version": version("47flare-independent-demo"),
+                "status": "ok",
+            })
 
         @blueprint.post("/independent-demo/action")
         def action():

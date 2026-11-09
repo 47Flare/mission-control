@@ -22,8 +22,14 @@ harness based on the public SDK installed-example harness.
 Build into a directory outside the checkout:
 
 ```powershell
-& .\sdk\build_independent_demo.ps1 -PythonPath C:\path\python.exe -WheelOutputDirectory C:\path\g62-wheels
+& .\sdk\build_independent_demo.ps1 -PythonPath C:\path\python.exe -WheelOutputDirectory C:\path\g62-wheels -Version 1.0.0
 ```
+
+For the isolated G62 A→B→A lifecycle exercise, build version `1.1.0` into a
+different empty output directory with `-Version 1.1.0`. The builder copies the
+public demo into that external directory and changes only the project and
+plugin-manifest versions before the deterministic offline wheel build. Never
+reuse an existing staging directory or install over the active interpreter.
 
 Create a disposable venv, install Flask only from an approved local wheelhouse,
 then install the generated plugin wheel with `--no-index --no-deps`. Run
