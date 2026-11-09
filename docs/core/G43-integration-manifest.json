@@ -66,8 +66,8 @@
     {
       "path": "docs/core/G43-I-REPORT.md",
       "category": "documentation",
-      "git_blob": "2cd5873b68f315caa38a3a394ed3857b4d69c201",
-      "sha256": "facc303eebf73aa7760fa917cb9daf6b316b731d67c84288927aa8a7c085b8d7"
+      "git_blob": "f63976f2746b0687df90bd865ff1c46c1399f389",
+      "sha256": "e3aae51fbb38fc829b0ef62f849b510f4ac4fedf9a0deeab984ce0bbc3266381"
     },
     {
       "path": "legacy_dashboard_composition.py",
@@ -152,7 +152,14 @@
     },
     "focused": "29 testes em tests.test_modular_dashboard_lab e tests.test_core_identity_oauth; todos passaram",
     "installed_plugins": "5 wheels SHA-256 conferidos, instaladas sem rede numa venv descartável e factories carregadas com PYTHONDONTWRITEBYTECODE=1/-B após remoção de pycache",
-    "git_diff_check": "passou"
+    "git_diff_check": "passou",
+    "oauth_process_restart": {
+      "processes": 2,
+      "sqlite": "synthetic disposable",
+      "second_process_consumed_state": true,
+      "replay_rejected": true,
+      "integrity_check": "ok"
+    }
   },
   "adaptations": [
     "G43.1: runner modular usa a composition root e shell Core, sem mudar o default legacy.",
@@ -168,10 +175,10 @@
   ],
   "limitations": [
     "OAuth Google real, arranque operacional e paridade da publicação não foram verificados.",
-    "Restart real de processo da OAuth store não foi executado.",
     "A resolução das distribuições recusa pyc sem hash RECORD produzidos por instalação normal; carga demonstrada apenas sem bytecode.",
     "17 testes permanecem ignorados: Linux Filer (10) e Email legacy (7).",
-    "Nenhum CT, serviço, base de dados real ou credencial foi usado."
+    "Nenhum CT, serviço, base de dados real ou credencial foi usado.",
+    "A store foi validada entre dois processos sintéticos; persistência multi-instância operacional não foi demonstrada."
   ],
   "self_integrity": "Manifesto omite o seu próprio hash para evitar autorreferência; o blob Git do commit documental identifica os bytes finais."
 }

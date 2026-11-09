@@ -12,6 +12,7 @@
 
 - **CONFIRMADO** — `FLAREBO_BOOTSTRAP=modular` no runner local usa a composition root modular e a shell Core; o modo `legacy` continua predefinido.
 - **CONFIRMADO** — Fluxos HTTP sintéticos cobrem login/callback, sessão, renovação, logout, CSRF, expiração, replay, seleção de contexto e revogação.
+- **CONFIRMADO** — A store OAuth também foi verificada em dois processos Python distintos, com consumo único e `integrity_check` da SQLite sintética.
 - **CONFIRMADO** — Superadmin, cliente e delegado usam a mesma rota inicial `/dashboard/`; o cliente não é redirecionado para o portal legado.
 - **CONFIRMADO** — O caminho modular não importa `auth.py`; o teste instala um guard de importação durante a seleção real do runner.
 - **CONFIRMADO** — As cinco wheels G41.1 foram verificadas por SHA-256, instaladas sem rede numa venv descartável e as cinco factories foram carregadas pelo loader com bytecode desativado e caches removidas.
@@ -32,7 +33,7 @@ O bootstrap modular não importa `auth.py`. O teste do runner executa o mesmo se
 
 O fluxo de callback conserva state de utilização única e binding ao fixture autorizado. Um HMAC interno de laboratório impede trocar o código de cliente por um código de administrador. A camada de sessão estabelece identidade através dos registos existentes de utilizadores/clientes, verifica contextos e delegações atuais, aplica TTL finito, roda CSRF na renovação e invalida identidade no logout. Os testes cobrem state inválido/repetido, expiração, falha da store, renovação e logout com CSRF.
 
-A store demonstrou consumo atómico concorrente e reconstrução do objeto store sobre a mesma SQLite sintética. **Não** foi executado um restart real de processo. A store não é declarada adequada a múltiplas instâncias operacionais. O provider Google real e o callback Authlib de produção continuam em `auth.py`, não foram ligados nem testados nesta missão.
+A store demonstrou consumo atómico concorrente, reconstrução do objeto store e persistência entre dois processos Python distintos, sobre a mesma SQLite sintética; o segundo processo consumiu o state uma vez, recusou a repetição e obteve `PRAGMA integrity_check = ok`. A store não é declarada adequada a múltiplas instâncias operacionais ou a uma infraestrutura de sessão partilhada. O provider Google real e o callback Authlib de produção continuam em `auth.py`, não foram ligados nem testados nesta missão.
 
 ## D — Dashboard
 
@@ -76,6 +77,7 @@ Ambiente: Windows, venv local da worktree, CPython 3.12.14, dependências BO ins
 - Os 17 ignorados mantêm-se separados: 10 testes Linux Filer e 7 testes Email legacy. Não contam como aprovados.
 - `tests.test_modular_dashboard_lab` + `tests.test_core_identity_oauth`: **29 aprovados** após configuração de laboratório/PYTHONPATH do harness.
 - Instalação/discovery de wheels: cinco distribuições verificadas e cinco factories carregadas na venv descartável, com bytecode/cache controlados. Não é um teste de endpoints operacionais de cada plugin.
+- Reinício OAuth: duas execuções separadas do Python partilharam a SQLite sintética; o segundo processo consumiu o state, a repetição foi recusada e `integrity_check` devolveu `ok`.
 - `git diff --check`: passou após as alterações de código.
 - Linux, restart real do processo OAuth e execução contra Google/publicação: não executados.
 
@@ -116,7 +118,7 @@ Não foi contactado o URL publicado. Não se declara equivalência de rotas ou c
 | 2 | Login HTTP modular | SIM | `GET /__lab/login/<fixture>` e callback provider falso. |
 | 3 | Logout HTTP modular | SIM | POST protegido por CSRF e sessão invalidada. |
 | 4 | Callback OAuth simulado HTTP | SIM | State, replay e adulteração testados por pedidos HTTP. |
-| 5 | Store OAuth atómica | SIM, parcial | Teste concorrente e reconstrução store passam; restart de processo não executado. |
+| 5 | Store OAuth atómica | SIM | Concorrência, expiração, consumo único e probe em dois processos com SQLite sintética; não valida serviço partilhado multi-instância. |
 | 6 | Dashboard Superadmin | SIM | Login fixture e página/links autorizados. |
 | 7 | Dashboard cliente | SIM | `/dashboard/` serve shell de cliente e Tickets autorizado. |
 | 8 | Cliente sem redireção legado | SIM | O teste confirma a rota `/dashboard/` como destino final. |
