@@ -6,7 +6,7 @@ As cinco worktrees especializadas foram criadas no mesmo SHA. O Inter é o únic
 
 | Frente | Responsável | Branch/worktree | Estado | Fronteira e dependências |
 |---|---|---|---|---|
-| G47 Inter — composição e integração | Inter | `integration/g47-sinfonia` / `integration-bo-g47-inter` | Integração especializada concluída; a fechar relatório/manifesto | Cinco entregas revistas e integradas; suite consolidada aprovada; sem push/publicação. |
+| G47 Inter — composição e integração | Inter | `integration/g47-sinfonia` / `integration-bo-g47-inter` | Concluída, candidata local pronta para auditoria | Cinco entregas revistas e integradas; suite consolidada aprovada; relatório e manifesto G47 versionados; sem push/publicação. |
 | G47 Core/identidade | Forge | `feature/g47-core-identity` / `integration-bo-g47-forge` | Concluída e integrada | Origem `cefb346`; integração `cbbbd77`; factory OAuth Core injetável, sem mudança operacional de Authlib. |
 | G47 Dashboard | Vega | `feature/g47-dashboard-functional` / `integration-bo-g47-vega` | Concluída e integrada | Origem `df943d2`; integração `85622ed`; conteúdo HTTP validado; monitorização continua ausente por handler SSH/mutável. |
 | G47 OAuth state | Aegis | `feature/g47-oauth-state` / `integration-bo-g47-aegis` | Concluída e integrada | Origem `371c0e1`; integração `c4d9165`; consumo SQLite laboratorial atómico e contrato versionado. |
