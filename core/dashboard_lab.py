@@ -28,7 +28,9 @@ def create_modular_dashboard_lab_app(*, secret_key, clients_db, template_folder,
                                      synthetic_auth_fixtures=None,
                                      oauth_state_store=None,
                                      initialize_dashboard_preferences=False,
-                                     allow_source_tree=False):
+                                     allow_source_tree=False,
+                                     core_only_auth=False,
+                                     synthetic_oauth_flow_factory=None):
     """Build a lab-only Core app while reusing the Dashboard's signed sessions.
 
     The caller must prepare ``clients_db`` explicitly with synthetic data and
@@ -50,12 +52,37 @@ def create_modular_dashboard_lab_app(*, secret_key, clients_db, template_folder,
         raise ValueError("initialize_dashboard_preferences must be an explicit boolean")
     if type(allow_source_tree) is not bool:
         raise ValueError("allow_source_tree must be an explicit boolean")
+    if type(core_only_auth) is not bool:
+        raise ValueError("core_only_auth must be an explicit boolean")
+    if core_only_auth and not enable_synthetic_auth:
+        raise ValueError("Core-only Dashboard auth requires explicit synthetic auth")
+    if core_only_auth and not callable(synthetic_oauth_flow_factory):
+        raise ValueError(
+            "Core-only Dashboard auth requires an explicit synthetic OAuth flow factory")
+    if core_only_auth and (
+            not isinstance(synthetic_auth_fixtures, dict)
+            or not synthetic_auth_fixtures
+            or set(synthetic_auth_fixtures) - {
+                "admin", "client", "client-a", "client-b", "delegate",
+                "revoked-delegate"}
+            or any(not isinstance(subject, str) or not subject
+                   for subject in synthetic_auth_fixtures.values())):
+        raise ValueError("Core-only Dashboard auth requires finite synthetic fixtures")
     lifecycle = LegacySessionLifecycle()
     identity_service = LegacySessionIdentity()
+    account_selection = None
     if enable_synthetic_auth:
         from .lab_auth import LabIdentityService, LabSessionLifecycle
         lifecycle = LabSessionLifecycle()
         identity_service = LabIdentityService()
+    if core_only_auth:
+        from .legacy_modules.account_selection import LegacyAccountSelection
+        account_selection = LegacyAccountSelection()
+        oauth_flow = synthetic_oauth_flow_factory(
+            identity_service=identity_service, sessions=lifecycle,
+            fixtures=dict(synthetic_auth_fixtures))
+    else:
+        oauth_flow = None
     services = CoreServices(
         identity=identity_service,
         authorization=LegacyAuthorization(),
@@ -76,7 +103,9 @@ def create_modular_dashboard_lab_app(*, secret_key, clients_db, template_folder,
         config=config,
         template_folder=template_folder,
         include_legacy_support=True,
-        include_legacy_dashboard=True,
+        include_legacy_dashboard=not core_only_auth,
+        oauth_flow=oauth_flow,
+        account_selection=account_selection,
         initialize_legacy_modules=False,
         host_config=host_config,
         allow_source_tree=allow_source_tree,
@@ -98,12 +127,16 @@ def create_modular_dashboard_lab_app(*, secret_key, clients_db, template_folder,
             raise ValueError("dashboard preference schema is restricted to the lab")
         from legacy_dashboard_composition import initialize_dashboard_state
         initialize_dashboard_state(app)
-    if enable_synthetic_auth:
+    if enable_synthetic_auth and not core_only_auth:
         from .lab_auth import install_synthetic_lab_auth
         install_synthetic_lab_auth(
             app, fixtures=synthetic_auth_fixtures or {},
             state_store=oauth_state_store, audit=audit,
             sessions=lifecycle, identity_service=identity_service)
+    if core_only_auth:
+        app.extensions["47flare.dashboard.bootstrap"] = "modular-lab-core-only"
+        app.extensions["47flare.account_selection"] = account_selection
+        app.extensions["47flare.core.sessions"] = lifecycle
 
     def local_time(value):
         if not value:
