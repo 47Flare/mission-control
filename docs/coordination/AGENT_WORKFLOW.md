@@ -108,3 +108,16 @@ Seth confirmou integridade e proveniência (20 registos sem divergências), repe
 - Paridade total permanece `equal=false`; 16 lacunas reais, duas revisões de quick-actions/CSRF e três callback routes adicionais continuam pendentes/não verificadas. OAuth operational não recebe a store atómica e nenhuma funcionalidade operacional foi ativada.
 - A primeira medição Prism com raiz duplicada em `PYTHONPATH` provocou rejeição segura da origem duplicada de `activity_plugin`; medição corrigida e reproduzida com 75 inalterados, 3 mudanças de navegação, 2 resolvidos, 4 métodos sem conteúdo verificado e 18 recusas esperadas.
 - Commit funcional central: `f37f6c71ccd98f09bccaccac49821173e9b6e908`; relatório/manifesto/coordenação são commit documental posterior. Sem push, publicação, CTs ou serviços reais.
+
+## Overlay G50 — trabalho em paralelo
+
+- Base comum: 02a30ebe63f267c4b0e40c5dbcfd2000d489cafe. G48 e G49 permanecem imutáveis.
+- O Inter mantém a worktree integration-bo-g50-inter como único escritor central.
+- Forge trabalha apenas nas rotas Core e testes de sessão/autenticação.
+- Aegis trabalha apenas no bootstrap Core lab e store OAuth sintética.
+- Nexus trabalha apenas na nova port de seleção de conta e respetivos testes.
+- Vega trabalha apenas na shell/template modular e respetivos testes.
+- Prism trabalha apenas no comparador/evidência de paridade e respetivos testes.
+- Seth recebe exclusivamente o SHA congelado G49 para auditoria read-only; não altera a candidata.
+- Nenhum agente altera a worktree de outro; cada entrega exige commit, paths, testes e worktree limpa. Integração seletiva apenas após revisão.
+- Bloqueios operacionais: sem Google, serviços, CTs, dados reais, migrations operacionais, push ou publicação.

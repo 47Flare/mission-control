@@ -105,3 +105,13 @@ Seth confirmou integridade e proveniência (20 registos sem divergências), repe
 Integração funcional G48: `f37f6c71ccd98f09bccaccac49821173e9b6e908`. Suite final `dev/test.ps1`: 750 executados, 733 aprovados, 17 ignorados, zero falhas/erros. Captura HTTP: 75 inalterados, 3 mudanças de navegação, 2 resolvidos por conteúdo, 4 métodos montados sem conteúdo verificado e 18 recusas esperadas. Da matriz congelada de 52, ficam 16 lacunas reais, 2 revisões quick-actions/CSRF e 3 linhas de callback fora do inventário por verificar. Monitoring permanece desligado no runner normal; OAuth operacional permanece sem integração atómica.
 
 Um primeiro resultado Prism de navegação ficou inválido devido a raiz duplicada em `PYTHONPATH`, que fazia o loader rejeitar `activity_plugin`. A causa foi corrigida sem enfraquecer o loader; o comparator final usa somente a raiz de testes Prism e a worktree central como aplicação e reproduz 75/3. Os 10 testes Linux Filer e 7 Email legacy continuam ignorados, não aprovados. Nenhum serviço, CT, conta real, Google, Stalwart, MariaDB, push ou publicação foi usado.
+
+## Overlay G50 — Composição segura de autenticação e redução legacy
+
+- Base congelada: candidata G49, SHA 02a30ebe63f267c4b0e40c5dbcfd2000d489cafe, branch integration/g49-continuum; não alterar G49.
+- Integração G50: branch integration/g50-continuum, worktree integration-bo-g50-inter; Inter é o único escritor central.
+- Worktrees de especialistas partem todas do SHA G49: Forge feature/g50-core-auth; Aegis feature/g50-oauth-state; Nexus feature/g50-client-context; Vega feature/g50-dashboard-login; Prism feature/g50-parity.
+- Seth recebeu pedido read-only para auditar o SHA G49 congelado. O parecer está pendente e não equivale a GO.
+- Ownership G50: Forge protege transições e preservação de sessão nas rotas Core; Aegis liga a store apenas ao fluxo lab sintético; Nexus implementa a port Core que delega para clients.py; Vega melhora o encaminhamento guest; Prism amplia a matriz de paridade auth. Não há alteração de ficheiros comuns concorrentes.
+- Estado inicial G50: worktrees limpas na base comum; nenhum delta funcional integrado. Baseline herdada G49: 788 executados, 771 aprovados, 17 ignorados, zero falhas/erros.
+- Sem push/deploy/publicação, CTs, serviços reais, Google, credenciais ou dados de clientes. A integração operacional do OAuth continua não autorizada.

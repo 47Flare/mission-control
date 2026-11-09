@@ -60,3 +60,13 @@ A integração inclui: catálogo legacy extraído sem remover handlers; comparad
 Validação G9.3 final: 788 executados, 771 aprovados, 17 ignorados, 0 falhas/erros, em Windows com Python 3.12.14 e dependências offline. Os 10 testes Linux Filer e 7 testes legacy Email permanecem pendentes. Não houve ligação a Google, serviços, CTs, dados reais ou migrations operacionais.
 
 Próximo marco: fixar o SHA final documental, solicitar auditoria Seth read-only desse SHA e iniciar G50 em branch/worktree separada. A store atómica ainda precisa de wiring seguro no callback operacional; não declarar paridade total, modularização completa ou prontidão de publicação.
+
+## G50 — checkpoint de arranque
+
+G50 parte exatamente da candidata G49 02a30ebe63f267c4b0e40c5dbcfd2000d489cafe numa nova branch/worktree. A G49 permanece preservada e foi entregue a Seth para auditoria independente read-only.
+
+Frentes paralelas atribuídas: preservação de sessão nas rotas Core (Forge); store OAuth apenas no bootstrap sintético lab (Aegis); adapter Core de seleção de conta sobre clients.py (Nexus); encaminhamento guest para login modular (Vega); paridade auth por HTTP com evidência separada (Prism). Ownership e caminhos estão registados em G50-I-REPORT.md.
+
+A geração está no checkpoint inicial, sem alterações funcionais integradas. A suite G49 herdada passou 788/771/17/0 em Windows; G50 voltará a executar os testes consolidados depois da integração. Continuam sem prova os 10 testes Linux Filer e 7 Email legacy; nenhum é contado como aprovado.
+
+Não modificar G48/G49, serviços reais, CTs, dados, rede ou configurações operacionais. Sem push ou publicação.

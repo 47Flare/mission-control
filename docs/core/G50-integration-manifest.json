@@ -1,0 +1,115 @@
+{
+  "mission": "47Flare Mission Control G50 — Composição segura de autenticação e redução legacy",
+  "status": "initial_checkpoint_in_progress",
+  "base": {
+    "branch": "integration/g49-continuum",
+    "commit": "02a30ebe63f267c4b0e40c5dbcfd2000d489cafe",
+    "preserved": true
+  },
+  "integration": {
+    "branch": "integration/g50-continuum",
+    "worktree": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g50-inter",
+    "head_before_checkpoint_commit": "02a30ebe63f267c4b0e40c5dbcfd2000d489cafe"
+  },
+  "g49_audit": {
+    "reviewer": "Seth",
+    "commit": "02a30ebe63f267c4b0e40c5dbcfd2000d489cafe",
+    "mode": "read_only",
+    "status": "requested_pending"
+  },
+  "baseline": {
+    "source": "G49",
+    "runner": "dev/test.ps1",
+    "executed": 788,
+    "passed": 771,
+    "skipped": 17,
+    "failed": 0,
+    "errors": 0
+  },
+  "specialist_worktrees": [
+    {
+      "role": "Forge",
+      "branch": "feature/g50-core-auth",
+      "path": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g50-forge",
+      "base": "02a30ebe63f267c4b0e40c5dbcfd2000d489cafe",
+      "ownership": [
+        "core/auth_routes.py",
+        "tests/test_core_auth_routes.py",
+        "docs/core/G50-FORGE.md"
+      ]
+    },
+    {
+      "role": "Aegis",
+      "branch": "feature/g50-oauth-state",
+      "path": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g50-aegis",
+      "base": "02a30ebe63f267c4b0e40c5dbcfd2000d489cafe",
+      "ownership": [
+        "core/dashboard_lab.py",
+        "core/lab_auth.py",
+        "tests/test_g50_oauth_lab_state.py",
+        "docs/core/G50-AEGIS.md"
+      ]
+    },
+    {
+      "role": "Nexus",
+      "branch": "feature/g50-client-context",
+      "path": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g50-nexus",
+      "base": "02a30ebe63f267c4b0e40c5dbcfd2000d489cafe",
+      "ownership": [
+        "core/legacy_modules/account_selection.py",
+        "tests/test_g50_legacy_account_selection.py",
+        "docs/core/G50-NEXUS.md"
+      ]
+    },
+    {
+      "role": "Vega",
+      "branch": "feature/g50-dashboard-login",
+      "path": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g50-vega",
+      "base": "02a30ebe63f267c4b0e40c5dbcfd2000d489cafe",
+      "ownership": [
+        "core/dashboard_shell.py",
+        "templates/dashboard_modular.html",
+        "tests/test_g50_dashboard_login.py",
+        "docs/core/G50-VEGA.md"
+      ]
+    },
+    {
+      "role": "Prism",
+      "branch": "feature/g50-parity",
+      "path": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g50-prism",
+      "base": "02a30ebe63f267c4b0e40c5dbcfd2000d489cafe",
+      "ownership": [
+        "core/composition_parity.py",
+        "tests/test_g50_auth_parity.py",
+        "docs/core/G50-PRISM.md"
+      ]
+    }
+  ],
+  "artifacts": [
+    {
+      "path": "docs/architecture/MIGRATION_PROGRESS.md",
+      "git_blob": "a464f67f649e7f3b7e96b54dd85dfa8727cadae2",
+      "sha256": "9b449fccb26f90b98e7ce413201f6017055b1724ceb04849160c9cb66ff3c105",
+      "owner": "Inter"
+    },
+    {
+      "path": "docs/coordination/ACTIVE_MISSIONS.md",
+      "git_blob": "d8c9727c35c0bfc83df4d5dcb514fb6e6a7006b3",
+      "sha256": "75766111b93c4d09b64b5e74fe758c368bdd833f1dfa5fd6c13ab9165131f89c",
+      "owner": "Inter"
+    },
+    {
+      "path": "docs/coordination/AGENT_WORKFLOW.md",
+      "git_blob": "f4d2ccf83754eb4dc3a96b0b748cc5662e855170",
+      "sha256": "26487961a846905a5d39d97894a69804190cee33fff0f18705a4e82d4b3461e1",
+      "owner": "Inter"
+    },
+    {
+      "path": "docs/core/G50-I-REPORT.md",
+      "git_blob": "cb155036cf58853e483a441f493359d2d55bf89f",
+      "sha256": "21e2f0d6fda2f652f8fd83de7db2bc4e9703a98cf0c62ac761885d3ac8e1507f",
+      "owner": "Inter"
+    }
+  ],
+  "scope_note": "Initial G50 documentation checkpoint only. Artifact hashes cover exact bytes; manifest excludes its own hash. No operational authenticity or publication claim."
+}
