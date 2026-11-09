@@ -1,14 +1,12 @@
 # Fluxo de trabalho dos agentes — G47
 
-## Overlay G51 — evidência HTTP auth
+## Overlay G51 — consolidada; auditoria Seth pendente
 
-- Base funcional comum congelada: G50 `4ef013bd65a9d59baf96711f03ad020fab8db18a`; G50 não se altera.
-- Integração: `integration/g51-continuum`, worktree `integration-bo-g51-inter`; Inter é o único escritor central.
-- Nexus (`feature/g51-account-context-http`) testa rotas Core por Flask test client com `LegacyAccountSelection` explicitamente injectada; não altera `clients.py` nem composição.
-- Prism (`feature/g51-auth-http-evidence`) recolhe evidência sintética de test clients e actualiza comparator; não altera handlers/policies nem paths de Nexus.
-- Aegis (`feature/g51-oauth-lab-boundaries`) testa multi-state, binding e replay apenas no bootstrap OAuth laboratorial; não altera runtime.
-- Worktrees especializadas partem do mesmo SHA G50 e têm ownership disjunto. Cada entrega exige commit, relatório, testes e worktree limpa; integração selectiva após revisão.
-- Seth concluiu auditoria read-only da G50: manifesto 22/22 blobs/hashes válidos; GO condicionado para desenvolvimento sintético e NO-GO operacional/paridade/publicação. O auditor não confirmou o fim da sua suite; os resultados centralizados 802/785/17/0 são evidência separada.
+- Candidata central `integration/g51-continuum`, baseada em G50 `4ef013bd65a9d59baf96711f03ad020fab8db18a`; G50 não se altera.
+- Nexus, Prism e Aegis foram integrados por commits/path aprovados e byte-compare com as origens; commits de origem e integração constam em `docs/core/G51-integration-manifest.json`.
+- Evidência: account selection Core por HTTP com autoridade sintética, observações HTTP de auth e OAuth state apenas no bootstrap laboratorial. Nenhum runtime/handler/policy operacional foi alterado.
+- Suite consolidada `dev/test.ps1`: 814 executados, 797 aprovados, 17 ignorados, zero falhas/erros. Os 10 testes Linux Filer e 7 Email legacy permanecem não executados.
+- Após congelar o SHA, Seth recebe apenas leitura independente. G52 parte desse SHA noutra worktree; nenhuma alteração posterior será feita na candidata G51.
 - Sem Google, serviços reais, CTs, dados/credenciais, migrations operacionais, push, publicação ou deploy.
 
 ## Overlay G50 — composição auth e redução legacy

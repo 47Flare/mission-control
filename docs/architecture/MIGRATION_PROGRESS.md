@@ -1,5 +1,13 @@
 # Progresso da migração — G49
 
+## G51 — evidência HTTP sintética de autenticação
+
+- Candidata `integration/g51-continuum`, baseada no SHA congelado G50 `4ef013bd65a9d59baf96711f03ad020fab8db18a`; G50 permanece preservada.
+- Integradas selectivamente as entregas Prism (`aa2719237d24be815019f252a28769ba97b6d6ba`), Aegis (`c0954c9154932c664a8e920c35adcf9eba7e0261`) e Nexus (`dcdcda816f3f566af9d036a393d00ab39d7be75a`). Só testes e documentação foram acrescentados; aplicação e configuração operacional não mudaram.
+- `dev/test.ps1`: 814 executados, 797 aprovados, 17 ignorados, 0 falhas/erros. Ignorados: 10 testes Linux Filer e 7 testes Email legacy; continuam pendentes.
+- Cobertura nova verifica selecção de conta Core por HTTP, observações de auth via Flask test clients e isolamento/replay de OAuth state apenas no bootstrap sintético. Não demonstra callback Google válido, wiring automático da port na composição, membership operacional, paridade completa ou prontidão de publicação.
+- Próximos passos: congelar commit final e manifesto verificável; auditoria Seth read-only do SHA exacto; iniciar G52 noutro worktree sem alterar G51.
+
 ## Identidade do checkpoint
 
 - Base congelada: `integration/g48-convergencia` @ `3ef09db72bc3d8255c83a051ff1b9d51a9bed243`.

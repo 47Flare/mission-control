@@ -1,12 +1,13 @@
 # Estado atual — G47 Operação Sinfonia
 
-## Overlay atual — G51 evidência HTTP auth
+## Overlay atual — G51 consolidada; auditoria pendente
 
-- Base funcional comum: G50 `4ef013bd65a9d59baf96711f03ad020fab8db18a`; branch central `integration/g51-continuum`; G50 preservada.
-- Três frentes úteis e sem paths concorrentes: Nexus (HTTP account-selection), Prism (captura HTTP/paridade auth) e Aegis (OAuth lab entre sessões/replay). Forge e Vega sem tarefas artificiais nesta fatia.
-- Todas as worktrees G51 foram criadas limpas no mesmo SHA-base. O Inter é o único escritor da central.
-- Seth confirmou manifesto G50 22/22 por blob/SHA-256 e deu GO condicionado para desenvolvimento sintético; manteve NO-GO OAuth operacional, paridade/substituição e publicação. A sua execução da suite ficou sem resultado completo; a central já tinha passado 802/785/17/0.
-- Limites mantidos: testes sintéticos, sem Google, CTs, serviços, dados reais, credenciais, migrations operacionais, push, publicação ou deploy.
+- Candidata: branch `integration/g51-continuum`, a congelar após o commit final documental; base funcional G50 `4ef013bd65a9d59baf96711f03ad020fab8db18a`, preservada.
+- Entregas integradas selectivamente: Prism `aa2719237d24be815019f252a28769ba97b6d6ba`, Aegis `c0954c9154932c664a8e920c35adcf9eba7e0261`, Nexus `dcdcda816f3f566af9d036a393d00ab39d7be75a`. Worktrees especializadas limpas; Inter único escritor central.
+- Commits centrais: `770276b5f6f37745ee1dba783922e2ed81790372`, `361c7ae650302b1121b355e62db58af8516acba0`, `8cfc76bd5077ec695dd0ff6acc9a59f3817c0274`.
+- Suite central: 814 executados, 797 aprovados, 17 ignorados, zero falhas/erros. Ignorados continuam pendentes: 10 Linux Filer e 7 Email legacy.
+- Evidência permanece sintética: sem Google/serviços/CTs, credenciais ou dados reais, migrations operacionais, workers, push, publicação ou deploy. OAuth operacional, paridade integral e substituição continuam NO-GO.
+- Próximo: congelar SHA e manifesto G51, solicitar auditoria Seth read-only; iniciar G52 em branch/worktree nova a partir do SHA congelado, sem aguardar a auditoria para trabalho independente.
 
 ## Overlay atual — G50 Composição segura de autenticação
 
