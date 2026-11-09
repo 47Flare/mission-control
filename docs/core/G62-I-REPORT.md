@@ -7,7 +7,7 @@
 - Base G61: 267eb5991906bd2eb63f11a8e0e8428f10dec79c
 - Core API: 1.1.0
 - Estado: candidata laboratorial; não publicar nem ativar em serviços reais.
-- Auditoria independente: pendente sobre o SHA congelado após este commit.
+- Auditoria independente read-only: concluída no SHA a2758811d088bd0720a70370c5218e30d22c0eae; parecer GO laboratorial condicionado, sem finding crítico/alto confirmado. A auditoria não executou testes.
 
 ## Resumo
 
@@ -97,7 +97,7 @@ Durante a integração foram corrigidos três problemas de preparação: o parse
 - Demonstrado em laboratório: pedido autorizado, CSRF, journal persistente, instalação offline aprovada, update, rollback, composição nova, confirmação do aplicado e retirada lógica.
 - Não demonstrado/operacional: produção, execução com privilégios reduzidos, sandbox, autenticação do publicador, gestão concorrente multi-host, continuidade de serviço, instalação em CTs, Linux, rollback de dados e eliminação física segura dos slots.
 - Remoção física: a prova SDK demonstra pip uninstall numa venv descartável. O executor G62 não apaga slots/wheels; a remoção pelo executor é lógica para evitar apagar código ou dados ainda referenciados.
-- Auditoria Seth: pendente de auditoria read-only ao SHA congelado após este commit.
+- Auditoria independente read-only (SHA a2758811d088bd0720a70370c5218e30d22c0eae): GO laboratorial condicionado; nenhum defeito confirmado crítico/alto que impeça este âmbito. O auditor confirmou branch/HEAD/worktree limpa, reviu API, journal, worker, executor, loader, UI e manifestos; não executou testes nem alterou o estado.
 
 ## Parecer Inter
 

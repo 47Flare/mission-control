@@ -4,8 +4,7 @@
   "generated_at": "2026-11-09",
   "branch": "integration/g62-plugin-lifecycle",
   "base_sha": "267eb5991906bd2eb63f11a8e0e8428f10dec79c",
-  "source_head_before_report_manifest": "3b6c167026c670e235db13264425b2a8c5363dc4",
-  "scope_note": "File hashes and Git blob IDs are computed from the exact working-tree bytes at generation; commit the reviewed state without changing those bytes.",
+  "scope_note": "The code candidate was read-only audited at audited_candidate_sha. Documentation in the follow-up commit records the auditor result; the underlying code tree was unchanged.",
   "source_commits": [
     {
       "agent": "Forge",
@@ -201,8 +200,8 @@
     {
       "path": "docs/core/G62-I-REPORT.md",
       "classification": "documentation",
-      "git_blob": "194735c4d959fb42c8142fcd53600d226e0949da",
-      "sha256": "cf2dc9a60a86045bcd869d3f2a2b556dee080a16dd1b7c42bb91c50289cd4d74",
+      "git_blob": "b07e18fe87cf73d6a88c7eca04429879d4a8373b",
+      "sha256": "c72f54f656739f71013662f3d03e61ca17c826e3d0a612f21d59cbeae2223ed7",
       "commits_touching_path_after_base": [],
       "content_basis": "working_tree_bytes_at_manifest_generation"
     },
@@ -516,12 +515,18 @@
     "No data rollback; only code selection/composition was reverted."
   ],
   "audit": {
-    "status": "pending",
-    "audited_sha": null
+    "status": "complete",
+    "audited_sha": "a2758811d088bd0720a70370c5218e30d22c0eae",
+    "result": "GO laboratorial condicionado; NO-GO operacional",
+    "critical_or_high_findings_confirmed": 0,
+    "tests_executed_by_auditor": false,
+    "worktree_clean_at_audit": true,
+    "auditor_changes": false
   },
   "manifest_self": {
     "path": "docs/core/G62-integration-manifest.json",
     "excluded_from_files": true,
     "reason": "Self-referential hash; verify its Git blob in the committed tree."
-  }
+  },
+  "audited_candidate_sha": "a2758811d088bd0720a70370c5218e30d22c0eae"
 }
