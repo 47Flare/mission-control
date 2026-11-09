@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="{{ 'en' if language == 'en' else 'pt-PT' }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>47Flare Mission Control — {{ 'Sign in' if language == 'en' else 'Iniciar sessão' }}</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      font: 16px/1.5 system-ui, sans-serif;
+      --page: #f2f7f5;
+      --surface: #fff;
+      --text: #132c27;
+      --muted: #526e67;
+      --accent: #087e76;
+      --button: #086f66;
+      --button-text: #fff;
+      --border: #b4cbc4;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --page: #071210;
+        --surface: #13221e;
+        --text: #eff6f4;
+        --muted: #a8bbb7;
+        --accent: #8bded2;
+        --button: #90dfd2;
+        --button-text: #06251f;
+        --border: #29453e;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      min-height: 100vh;
+      margin: 0;
+      padding: 24px;
+      display: grid;
+      place-items: center;
+      color: var(--text);
+      background: radial-gradient(ellipse at top left, #d2efe6, var(--page) 60%);
+    }
+    @media (prefers-color-scheme: dark) {
+      body { background: radial-gradient(ellipse at top left, #0b4239, var(--page) 60%); }
+    }
+    .panel {
+      width: min(100%, 480px);
+      padding: clamp(24px, 7vw, 36px);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      background: var(--surface);
+    }
+    .brand { color: var(--accent); font-weight: 700; }
+    h1 { margin: 24px 0 12px; font-size: 2rem; line-height: 1.15; }
+    p { color: var(--muted); }
+    .target { overflow-wrap: anywhere; }
+    .button {
+      display: inline-block;
+      margin-top: 12px;
+      padding: 13px 18px;
+      border-radius: 10px;
+      background: var(--button);
+      color: var(--button-text);
+      font-weight: 700;
+      text-decoration: none;
+    }
+    .back { display: block; width: fit-content; margin-top: 24px; color: var(--accent); }
+    a:focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; }
+  </style>
+</head>
+<body>
+  <main class="panel" aria-labelledby="login-title">
+    <div class="brand">47Flare Mission Control</div>
+    <h1 id="login-title">{{ 'Sign in' if language == 'en' else 'Iniciar sessão' }}</h1>
+    {% if role == 'client' %}
+      <p>{{ 'Access your customer area.' if language == 'en' else 'Acede à tua área de cliente.' }}</p>
+    {% else %}
+      <p>{{ 'Access the administration area.' if language == 'en' else 'Acede à área de administração.' }}</p>
+    {% endif %}
+    {% if target %}
+      <p class="target">
+        <span>{{ 'After sign-in, continue to:' if language == 'en' else 'Depois de iniciar sessão, continua para:' }}</span>
+        <code>{{ target }}</code>
+      </p>
+    {% endif %}
+    <a class="button" href="{{ url_for('client_google_login' if role == 'client' else 'google_login', next=target) }}">
+      {{ 'Continue with Google' if language == 'en' else 'Continuar com Google' }}
+    </a>
+    <a class="back" href="/">{{ 'Back to site' if language == 'en' else 'Voltar ao site' }}</a>
+  </main>
+</body>
+</html>
