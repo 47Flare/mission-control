@@ -78,6 +78,10 @@ def create_auth_blueprint(*, oauth_flow, identity_service, sessions, csrf,
     if not all(callable(getattr(oauth_flow, name, None)) for name in
                ("start", "callback", "logout")):
         raise ValueError("a Core OAuth flow is required")
+    if getattr(oauth_flow, "identity_service", None) is not identity_service:
+        raise ValueError("OAuth flow and routes must share one identity service")
+    if getattr(oauth_flow, "sessions", None) is not sessions:
+        raise ValueError("OAuth flow and routes must share one session lifecycle")
     if not callable(getattr(identity_service, "current_identity", None)):
         raise ValueError("a Core identity service is required")
     if not callable(getattr(sessions, "invalidate", None)):

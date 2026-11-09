@@ -70,10 +70,10 @@ membership/delegação pertence ao adapter do host atrás do `AccountSelectionPo
 - Ajuste de template modular por omissão e teste correspondente: commit
   `e6acae5`.
 - Verificação executada: `unittest discover -s tests -p
-  'test_core_auth_routes.py'` — 6 testes passaram, usando a venv existente da
+  'test_core_auth_routes.py'` — 7 testes passaram, usando a venv existente da
   worktree G49 Inter, sem instalação de dependências.
 
-Os seis casos cobrem:
+Os sete casos cobrem:
 
 1. paths/métodos legacy, login explícito e ausência de início OAuth ao abrir a
    página de login;
@@ -83,6 +83,8 @@ Os seis casos cobrem:
 4. logout condicionado a identidade autenticada e token CSRF válido;
 5. falha fechada quando as rotas cliente não têm port, e composição admin-only;
 6. default `modular_login.html`, verificado com loader Jinja em memória.
+7. rejeição da factory quando identity service ou lifecycle não são as mesmas
+   instâncias injetadas no `CoreOAuthFlow`.
 
 `auth.py` e `clients.py` permanecem intactos relativamente à base
 `3ef09db72bc3d8255c83a051ff1b9d51a9bed243`. Nenhum template foi criado ou

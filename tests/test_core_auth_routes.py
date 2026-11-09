@@ -244,6 +244,18 @@ class CoreAuthRoutesTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn(b"admin|/dashboard/|pt", response.data)
 
+    def test_factory_rejects_identity_or_session_authority_mismatches(self):
+        with self.assertRaisesRegex(ValueError, "share one identity service"):
+            create_auth_blueprint(
+                oauth_flow=self.flow, identity_service=_IdentityService(),
+                sessions=self.sessions, csrf=self.csrf,
+                account_selection=self.accounts)
+        with self.assertRaisesRegex(ValueError, "share one session lifecycle"):
+            create_auth_blueprint(
+                oauth_flow=self.flow, identity_service=self.identity,
+                sessions=_Sessions(self.csrf), csrf=self.csrf,
+                account_selection=self.accounts)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
