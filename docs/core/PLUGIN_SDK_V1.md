@@ -90,4 +90,4 @@ O exemplo demonstra a API e o teste de distribuição usa `PluginDistributionSpe
 
 ## Exemplo
 
-`/example` devolve o subject da identidade autenticada e exige `example:view`. `POST /example/action` exige `example:manage` e o guard CSRF central. A rota aparece no menu só porque o manager publicou a entrada; o menu nunca é controlo de autorização.
+`/example` devolve `{"plugin":"example","status":"ok"}` e exige `example:view`; não expõe dados de identidade. `POST /example/action` exige `example:manage` e o guard CSRF central. A rota aparece no menu só porque o manager publicou a entrada; o menu nunca é controlo de autorização.
