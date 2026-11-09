@@ -123,6 +123,10 @@ def install_modular_dashboard_shell(app):
             client_context_count=data["context_count"],
         )
 
+    # The modular shell shares the host's mounted-route check with its menu.
+    # Catalogue visibility still comes from the existing permission adapter.
+    app.jinja_env.globals["core_path_available"] = lambda path: _path_available(app, path)
+
     @app.post("/dashboard/quick-actions", endpoint="core_dashboard_quick_actions")
     def modular_quick_actions():
         if not current_app.extensions["47flare.csrf"].validate_current_request():

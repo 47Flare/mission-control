@@ -15,6 +15,7 @@ from werkzeug.exceptions import HTTPException
 from .contracts import (CORE_API_VERSION, AuthorizationDecision, AuthorizationRequest,
                        ClientContext, HostingContext, Identity, PluginManifest)
 from .plugins import PluginSource
+from .session_lifecycle import HostSessionLifecycle
 
 
 class LegacySessionIdentity:
@@ -40,48 +41,16 @@ class LegacySessionIdentity:
             return None
 
 
-class LegacySessionLifecycle:
-    """Transitional adapter for explicit session transitions in the host.
-
-    It does not authenticate users, alter expiry policy, or implement OAuth.
-    The caller invokes ``rotate_csrf`` after a successful identity/privilege
-    transition and ``invalidate`` on logout or revocation.
-    """
+class LegacySessionLifecycle(HostSessionLifecycle):
+    """Compatibility name for the shared host session transition service."""
 
     def __init__(self, *, identity_writer=None, renewer=None):
-        # These are host-owned callbacks. No new session format is inferred.
-        self._identity_writer = identity_writer
-        self._renewer = renewer
-
-    def establish(self, identity):
-        if not callable(self._identity_writer):
-            raise RuntimeError("legacy identity establishment remains owned by auth.py")
-        self._identity_writer(identity)
-        self.rotate_csrf()
-
-    def renew(self):
-        if not callable(self._renewer):
-            raise RuntimeError("legacy session renewal remains owned by auth.py")
-        renewed = self._renewer()
-        if renewed is True:
-            self.rotate_csrf()
-        return renewed is True
-
-    def expire(self):
-        self.invalidate()
-
-    def rotate_csrf(self):
-        protector = current_app.extensions.get("47flare.csrf")
-        rotate = getattr(protector, "rotate", None)
-        if callable(rotate):
-            return rotate()
-        value = secrets.token_urlsafe(32)
-        session["csrf"] = value
-        return value
-
-    def invalidate(self):
-        session.clear()
-        self.rotate_csrf()
+        if identity_writer is None:
+            # Lab compositions that never establish operational identities can
+            # still invalidate and rotate CSRF using the canonical session.
+            identity_writer = lambda _identity: (_ for _ in ()).throw(
+                RuntimeError("legacy identity writer is not configured"))
+        super().__init__(identity_writer=identity_writer, renewer=renewer)
 
 
 class LegacyCSRFGuard:

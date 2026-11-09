@@ -1,0 +1,216 @@
+{
+  "mission": "G44-I",
+  "base_commit": "d17633d964aefbadf0c75bff5ea1c653a69689c3",
+  "integrator_commit": "a06fa3f816569fe05b678bd573f376d3358a4b26",
+  "sources": {
+    "Forge": {
+      "branch": "feature/g44-core-host",
+      "commit": "0b1ad93229f64e76a05e6c3ea66163ba2d0d22a8"
+    },
+    "Vega": {
+      "branch": "feature/g44-dashboard-parity",
+      "commit": "0a929424ab37c4dec1189755105ca0153f4e31e0"
+    }
+  },
+  "files": [
+    {
+      "path": "core/plugin_distributions.py",
+      "owner": "Inter",
+      "source_commit": "a06fa3f816569fe05b678bd573f376d3358a4b26",
+      "source_blob": "e2c14f2935c62a3f5e5cb1089283555d86f5b466",
+      "source_sha256": "7cb9c3ffe5646536e72f5ee37b2e269365179c77b8a86b935ddad1942fba6ff7",
+      "integrated_sha256": "7cb9c3ffe5646536e72f5ee37b2e269365179c77b8a86b935ddad1942fba6ff7",
+      "method": "byte-for-byte",
+      "adaptation": null,
+      "matches_source": true
+    },
+    {
+      "path": "core/plugin_sources.py",
+      "owner": "Inter",
+      "source_commit": "a06fa3f816569fe05b678bd573f376d3358a4b26",
+      "source_blob": "d6ce48d94d8de930132bfc3edd7d42aac2ab51a8",
+      "source_sha256": "75abb23f2df73d7443f8be180535933bab594f40250b01dc5872ad8c4fc02d08",
+      "integrated_sha256": "75abb23f2df73d7443f8be180535933bab594f40250b01dc5872ad8c4fc02d08",
+      "method": "byte-for-byte",
+      "adaptation": null,
+      "matches_source": true
+    },
+    {
+      "path": "tests/test_plugin_distributions.py",
+      "owner": "Inter",
+      "source_commit": "a06fa3f816569fe05b678bd573f376d3358a4b26",
+      "source_blob": "1d66554392d8e7d41f8cb9aca39ac4be4efbb7d9",
+      "source_sha256": "8191146290ce6c285add832078501e692aaf6d7f08c4568f718661aace637471",
+      "integrated_sha256": "8191146290ce6c285add832078501e692aaf6d7f08c4568f718661aace637471",
+      "method": "byte-for-byte",
+      "adaptation": null,
+      "matches_source": true
+    },
+    {
+      "path": "docs/core/G44-I-REPORT.md",
+      "owner": "Inter",
+      "source_commit": "a06fa3f816569fe05b678bd573f376d3358a4b26",
+      "source_blob": "d2712a0ac606e143e0db2266d9a92995d0d7a036",
+      "source_sha256": "690e5734f0bf6d29ccc8e93f006ec6b2f9ecadea2844ab78918f4c8ab7829342",
+      "integrated_sha256": "690e5734f0bf6d29ccc8e93f006ec6b2f9ecadea2844ab78918f4c8ab7829342",
+      "method": "byte-for-byte",
+      "adaptation": null,
+      "matches_source": true
+    },
+    {
+      "path": "auth.py",
+      "owner": "Forge",
+      "source_commit": "0b1ad93229f64e76a05e6c3ea66163ba2d0d22a8",
+      "source_blob": "4464b1da0c3c36e245b75545f369619e1f79698f",
+      "source_sha256": "5705f1581748ba01ab12991efed666453ba00ac0f98a3170701224a38480fdc4",
+      "integrated_sha256": "5705f1581748ba01ab12991efed666453ba00ac0f98a3170701224a38480fdc4",
+      "method": "byte-for-byte",
+      "adaptation": null,
+      "matches_source": true
+    },
+    {
+      "path": "core/authlib_google.py",
+      "owner": "Forge",
+      "source_commit": "0b1ad93229f64e76a05e6c3ea66163ba2d0d22a8",
+      "source_blob": "acd9396e2198cb55049445031881a6a2b22c176e",
+      "source_sha256": "b5f8801beadbb1ca6b7b9145b66c2602be6e3ab1fd563d9994d3a666aa48dc1e",
+      "integrated_sha256": "3b209c07d549005a66e1e10c7419e4984a770e4f1e722e77202646a6dd3c734d",
+      "method": "adapted",
+      "adaptation": "Adapter returns the typed VerifiedOAuthIdentity; CoreOAuthFlow remains strict and does not coerce arbitrary mappings.",
+      "matches_source": false
+    },
+    {
+      "path": "core/legacy_adapters.py",
+      "owner": "Forge",
+      "source_commit": "0b1ad93229f64e76a05e6c3ea66163ba2d0d22a8",
+      "source_blob": "155408a83402a03e1e981ec666a80396e9e578d4",
+      "source_sha256": "bce2c78f64be1a2c7def1b0a635c6ce069506ee4029ee81d6f61963bf4fb226f",
+      "integrated_sha256": "bce2c78f64be1a2c7def1b0a635c6ce069506ee4029ee81d6f61963bf4fb226f",
+      "method": "byte-for-byte",
+      "adaptation": null,
+      "matches_source": true
+    },
+    {
+      "path": "core/session_lifecycle.py",
+      "owner": "Forge",
+      "source_commit": "0b1ad93229f64e76a05e6c3ea66163ba2d0d22a8",
+      "source_blob": "fbbd51a41b03f13c23f80c4e36116d25d707c56d",
+      "source_sha256": "b8187c3078e9aada873bd5c3a9d7652a2b73d3eee310b41c417fef4181227d94",
+      "integrated_sha256": "b8187c3078e9aada873bd5c3a9d7652a2b73d3eee310b41c417fef4181227d94",
+      "method": "byte-for-byte",
+      "adaptation": null,
+      "matches_source": true
+    },
+    {
+      "path": "tests/test_core_host_adapters.py",
+      "owner": "Forge",
+      "source_commit": "0b1ad93229f64e76a05e6c3ea66163ba2d0d22a8",
+      "source_blob": "f368c680b67a5cfc16f8bec2d209659101093be7",
+      "source_sha256": "a1d5b57b722d955affb9dfb8f4ba5b4c2c52741c86eeb1f138d179a66344cb08",
+      "integrated_sha256": "43214a3ddca0a7caced889d88d27889ef37046a2a083d667eceabe6d5dcd0751",
+      "method": "adapted",
+      "adaptation": "Added a negative regression proving that an untyped provider mapping is rejected before identity resolution.",
+      "matches_source": false
+    },
+    {
+      "path": "G44-F-REPORT.md",
+      "owner": "Forge",
+      "source_commit": "0b1ad93229f64e76a05e6c3ea66163ba2d0d22a8",
+      "source_blob": "f98e1a60aa65886f8ba01786792c9a182f2e5b27",
+      "source_sha256": "4640a371d3cb5ccb2edf83e43a2ae819bd62cc0939781e7c862f5622c2d5bae8",
+      "integrated_sha256": "4640a371d3cb5ccb2edf83e43a2ae819bd62cc0939781e7c862f5622c2d5bae8",
+      "method": "byte-for-byte",
+      "adaptation": null,
+      "matches_source": true
+    },
+    {
+      "path": "G44-F-TESTS.md",
+      "owner": "Forge",
+      "source_commit": "0b1ad93229f64e76a05e6c3ea66163ba2d0d22a8",
+      "source_blob": "938482d9a6ffa93e6e5f367ba618357ef5757acd",
+      "source_sha256": "04518915f7094d9eba9384e39695d31a88b421236d7b6492d23c4d6a161ee59a",
+      "integrated_sha256": "04518915f7094d9eba9384e39695d31a88b421236d7b6492d23c4d6a161ee59a",
+      "method": "byte-for-byte",
+      "adaptation": null,
+      "matches_source": true
+    },
+    {
+      "path": "core/dashboard_shell.py",
+      "owner": "Vega",
+      "source_commit": "0a929424ab37c4dec1189755105ca0153f4e31e0",
+      "source_blob": "a24f8b501bf9341aeba922e3d5c18775133307f3",
+      "source_sha256": "b2e769e51d427df576e9208d70e896c608ffce2524e5ef285303a58bab2122a5",
+      "integrated_sha256": "b2e769e51d427df576e9208d70e896c608ffce2524e5ef285303a58bab2122a5",
+      "method": "byte-for-byte",
+      "adaptation": null,
+      "matches_source": true
+    },
+    {
+      "path": "templates/dashboard_modular.html",
+      "owner": "Vega",
+      "source_commit": "0a929424ab37c4dec1189755105ca0153f4e31e0",
+      "source_blob": "46a0af13879c37314c3aa02d8520e6e896a8487c",
+      "source_sha256": "f3bb7a019c8fc668badbaaca84733a2d4335673091cc32423d9452e5ef9993ce",
+      "integrated_sha256": "f3bb7a019c8fc668badbaaca84733a2d4335673091cc32423d9452e5ef9993ce",
+      "method": "byte-for-byte",
+      "adaptation": null,
+      "matches_source": true
+    },
+    {
+      "path": "tests/test_g44_modular_http_parity.py",
+      "owner": "Vega",
+      "source_commit": "0a929424ab37c4dec1189755105ca0153f4e31e0",
+      "source_blob": "782812fb282316eede90cdcd3cde2a813e5de9e0",
+      "source_sha256": "ce61b80b0758a4d4870ad85d575b3390149113db49431eb1436259ce4b9ba602",
+      "integrated_sha256": "ce61b80b0758a4d4870ad85d575b3390149113db49431eb1436259ce4b9ba602",
+      "method": "byte-for-byte",
+      "adaptation": null,
+      "matches_source": true
+    },
+    {
+      "path": "docs/g44-vega-parity.md",
+      "owner": "Vega",
+      "source_commit": "0a929424ab37c4dec1189755105ca0153f4e31e0",
+      "source_blob": "1e22d58e49da365925756cf1e3da676ba3765040",
+      "source_sha256": "bd14e8064f2253da47ba7d60c6ad133524cdcc47c52a2f63296121e4e25cb115",
+      "integrated_sha256": "bd14e8064f2253da47ba7d60c6ad133524cdcc47c52a2f63296121e4e25cb115",
+      "method": "byte-for-byte",
+      "adaptation": null,
+      "matches_source": true
+    }
+  ],
+  "validation": {
+    "combined_suite": {
+      "run": 646,
+      "passed": 629,
+      "skipped": 17,
+      "failed": 0
+    },
+    "focused_core_oauth_dashboard": {
+      "run": 23,
+      "passed": 23,
+      "failed": 0
+    },
+    "loader_adversarial": {
+      "run": 21,
+      "passed": 21,
+      "failed": 0
+    },
+    "five_installed_distributions": [
+      "Activity 1.0.2",
+      "Filer 1.0.1",
+      "Maily 1.2.0",
+      "SQL-Eler 1.0.0",
+      "Ticker 1.0.1"
+    ],
+    "ignored": {
+      "filer_linux": 10,
+      "legacy_email": 7
+    }
+  },
+  "limits": [
+    "Forge and Vega source worktrees showed local modifications during concurrent checks; only the explicitly identified committed snapshots were integrated. Uncommitted deltas were excluded and not inspected.",
+    "Forge and Vega reports do not establish full Dashboard parity or operational OAuth validation.",
+    "Local hashes/RECORD do not authenticate the publisher or protect a compromised host process."
+  ]
+}
