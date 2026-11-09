@@ -29,6 +29,7 @@ from core.legacy_adapters import (LegacyAudit, LegacyAuthorization,
                                   legacy_hosting_context)
 from core.plugin_sources import activity_plugin_source
 from core.plugins import PluginSource, lazy_module_factory
+from core.legacy_modules import catalog_sources
 
 
 # Each route and method is explicitly covered. These host-side policies are an
@@ -107,16 +108,6 @@ _ROUTES = {
         "admin_list": {"GET": "php:view"},
         "client_detail": {"GET": "php:view", "POST": "php:manage"},
         "client_list": {"GET": "php:view"},
-    },
-    "resources": {
-        "admin_list": {"GET": "resources:view"},
-        "client_list": {"GET": "resources:view"},
-        "update": {"POST": "resources:manage"},
-    },
-    "domain_manager": {
-        "admin_list": {"GET": "domains:view"},
-        "client_list": {"GET": "domains:view"},
-        "update": {"POST": "domains:manage"},
     },
     "file_manager": {
         "admin_content": {"GET": "files:view"},
@@ -370,8 +361,14 @@ def legacy_dashboard_sources(app, *, package_root=None, initialize_on_startup=Tr
         initialize_on_startup=initialize_on_startup,
     ))
 
+    extracted_catalogs = {source.manifest.name: source
+                          for source in catalog_sources(
+                              app, initialize_on_startup=initialize_on_startup)}
     for name, module_name, blueprint_name, policy_key, callbacks, dependencies in _MODULES:
         if name == "legacy-activity":
+            continue
+        if name in extracted_catalogs:
+            sources.append(extracted_catalogs[name])
             continue
         sources.append(PluginSource(
             manifest=PluginManifest(
