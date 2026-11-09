@@ -1,0 +1,16 @@
+{% extends 'client_base.html' %}
+{% block title %}Gestão de plugins{% endblock %}
+{% block content %}
+<section class="group plugin-admin" aria-labelledby="plugins-title">
+  <p><a href="/dashboard/">← <span class="command-pt">Visão geral</span><span class="command-en">Overview</span></a></p>
+  <h1 id="plugins-title"><span class="command-pt">Plugins</span><span class="command-en">Plugins</span></h1>
+  <p><span class="command-pt">Estado pretendido e estado aplicado são apresentados separadamente. Uma alteração pode ficar pendente até ser aplicada pelo processo.</span><span class="command-en">Desired and applied state are shown separately. A change can remain pending until the process applies it.</span></p>
+  <p id="plugin-feedback" role="status" aria-live="polite"></p>
+  <div id="plugin-list" class="plugin-list" aria-live="polite"></div>
+</section>
+<script id="plugin-initial-data" type="application/json">{{ plugin_admin_data|tojson }}</script>
+<script src="/dashboard/admin/plugins.js" defer></script>
+<style>
+.plugin-admin h1{font-size:clamp(2rem,5vw,3rem);margin:24px 0 10px}.plugin-list{display:grid;gap:14px}.plugin-card{border:1px solid var(--line);background:var(--panel);border-radius:16px;padding:18px}.plugin-card h2{margin:0;font-size:1.2rem}.plugin-heading{display:flex;justify-content:space-between;gap:16px;align-items:start}.plugin-heading p{margin:4px 0}.plugin-badges{display:flex;flex-wrap:wrap;gap:7px;margin:14px 0}.plugin-badge{border:1px solid var(--line);border-radius:99px;padding:4px 9px;font-size:.82rem}.plugin-detail{color:var(--muted);margin:8px 0}.plugin-actions{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-top:14px}.plugin-actions button:disabled{opacity:.55;cursor:not-allowed}.plugin-history{margin-top:12px}.plugin-history summary{cursor:pointer;color:var(--accent)}.plugin-history ol{padding-left:24px}.plugin-history li{margin:8px 0;color:var(--muted)}.plugin-empty{border:1px dashed var(--line);border-radius:12px;padding:18px;color:var(--muted)}@media(max-width:620px){.plugin-heading{display:block}}
+</style>
+{% endblock %}
