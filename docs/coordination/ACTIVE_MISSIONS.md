@@ -1,14 +1,16 @@
 # Estado atual — Operação Libertação Total
 
-## Overlay atual — G54 porta de leitura do Dashboard (em integração)
+## Overlay atual — G54 porta de leitura do Dashboard (concluída; auditoria pendente)
 
-- Base exacta: G53 congelada `9a190e54f9bcf9c1bdf503d0c96d49b3faa5f88c`; branch `integration/g54-continuum`, worktree `integration-bo-g54-inter`.
+- Base exacta: G53 congelada `9a190e54f9bcf9c1bdf503d0c96d49b3faa5f88c`; branch `integration/g54-continuum`, worktree `integration-bo-g54-inter`; integração funcional `0f184dfb848a8da2c9851eadd9ce6517aa6156b9`.
 - Ownership: Inter — `core/dashboard.py`, `core/dashboard_shell.py`, manifesto/relatório/coordenação; Nexus — contrato e adapter em `core/contracts.py`, `core/legacy_modules/dashboard_read_model.py`; Aegis — prova de contexto/sessão/revogação; Prism — matriz HTTP e paridade de jornada.
 - Nexus: `feature/g54-dashboard-read-port`, commits `697bffd70c3748974275863009ffd28482a416f9` e `638e6a2b7817ba1c790a4a87571131605550a592`; worktree limpa.
 - Aegis: `feature/g54-session-revocation-evidence`, commits `321e29e8d46cb894cf205040b7430caaec5291c5` e `a7aeb5ccca3eb3bf2cc16606b317e526d3a81322`; worktree limpa.
 - Prism: `feature/g54-client-parity`, entrega em validação; sem runtime sob ownership Prism.
+- Resultado: suite G9.3 com 840 testes executados, 823 aprovados, 17 ignorados e zero falhas/erros. Os 17 ignorados continuam pendentes: 10 Linux Engine/Filer e 7 Email legacy. A primeira repetição encontrou duas falhas nos testes HTTP G48 porque não injectavam a nova porta; o harness sintético passou a injectá-la explicitamente, sem alterar a recusa fail-closed da shell.
 - A G54 move a leitura do catálogo/contexto para uma porta host-owned e mantém o adapter sobre `clients.py`/`support.py`/`tool_catalog.py`. A independência física permanece pendente. `dashboard_preferences.py` continua dependente de `clients.py`.
 - G53 permanece intocada. Sem serviços reais, Google, CTs, dados/credenciais, migrations operacionais, push ou publicação. Os 17 testes historicamente ignorados mantêm-se pendentes.
+- Próximo: auditoria Seth read-only do SHA congelado G54; em paralelo, iniciar G55 numa worktree independente a partir da candidata congelada, sem alterar G54.
 
 ## Overlay atual — G53 jornada de cliente Core-only
 

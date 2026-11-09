@@ -3,7 +3,6 @@
   "base_commit": "9a190e54f9bcf9c1bdf503d0c96d49b3faa5f88c",
   "integration_branch": "integration/g54-continuum",
   "integration_worktree": "C:\\Users\\Montas\\Documents\\47flare\\worktrees\\integration-bo-g54-inter",
-  "integration_commit": null,
   "scope": "Dashboard read-model port, revocation evidence, client journey parity, and explicit host injection. Synthetic development only.",
   "sources": {
     "nexus": [
@@ -249,5 +248,6 @@
     "Legacy ticket POST invalid-CSRF status is 403 while Core is 400; both reject the request.",
     "No operational OAuth, service, CT, publication or full route parity is demonstrated."
   ],
-  "artifacts_note": "G54-I-REPORT.md and this manifest are release artifacts. The report is excluded from files to avoid self-referential hashing; manifest hash is reported after commit."
+  "artifacts_note": "G54-I-REPORT.md and this manifest are release artifacts. The report is excluded from files to avoid self-referential hashing; manifest hash is reported after commit.",
+  "functional_payload_commit": "0f184dfb848a8da2c9851eadd9ce6517aa6156b9"
 }
