@@ -1,48 +1,420 @@
 {
   "mission": "47Flare Mission Control — G49 Operação Libertação Total",
-  "checkpoint": "G49-initial-inventory",
-  "status": "in_progress_not_a_candidate",
+  "status": "integrated_local_pending_independent_audit",
+  "branch": "integration/g49-continuum",
+  "worktree": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g49-inter",
   "base": {
     "branch": "integration/g48-convergencia",
-    "commit": "3ef09db72bc3d8255c83a051ff1b9d51a9bed243"
-  },
-  "integration": {
-    "branch": "integration/g49-continuum",
-    "base_head_before_checkpoint_docs_commit": "3ef09db72bc3d8255c83a051ff1b9d51a9bed243",
-    "checkpoint_docs_commit": "38fe3d56adb3444b4d2063d8ecdeb55b7fe7b70f",
-    "worktree": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g49-inter"
-  },
-  "g48_independent_audit": {
-    "reviewer": "Seth",
-    "scope": "read-only exact G48 commit",
     "commit": "3ef09db72bc3d8255c83a051ff1b9d51a9bed243",
-    "result": "conditional_go_for_synthetic_development; no_go_for_full_parity_or_operational_oauth",
-    "manifest_entries_verified": 30,
-    "tests": {"executed": 750, "passed": 733, "skipped": 17, "failed": 0, "errors": 0}
+    "preserved": true
   },
-  "g49_baseline": {
-    "command": "dev/test.ps1",
-    "python": "3.12.14",
-    "dependencies": "per-worktree venv installed offline from authorized local win-amd64-cp312 wheelhouse",
-    "result": {"executed": 750, "passed": 733, "skipped": 17, "failed": 0, "errors": 0},
-    "not_run": ["10 Linux Filer tests", "7 legacy Email tests"]
+  "functional_integration_head": "72560eac2a548d3ae6f34f607d08dbad9e8bb65d",
+  "manifest_generated_from_current_head": "72560eac2a548d3ae6f34f607d08dbad9e8bb65d",
+  "independent_review": {
+    "reviewer": "Seth",
+    "scope": "G48 read-only",
+    "commit": "3ef09db72bc3d8255c83a051ff1b9d51a9bed243",
+    "result": "conditional_go_for_synthetic_development; no_go_for_operational_oauth_or_full_parity"
   },
+  "specialist_deliveries": {
+    "Forge": {
+      "branch": "feature/g49-core-identity",
+      "commit": "326a576c024b4d6704a8a2a233cd2af1aed77e93",
+      "worktree_clean_at_integration": true
+    },
+    "Vega": {
+      "branch": "feature/g49-dashboard-functions",
+      "commit": "184e70ef0eb3a0aa3d41d208719c103e1cb6feb9",
+      "worktree_clean_at_integration": true
+    },
+    "Aegis": {
+      "branch": "feature/g49-oauth-state",
+      "commit": "6c27faca83917e7c69b9c544fd14e63a6cded424",
+      "worktree_clean_at_integration": true
+    },
+    "Nexus": {
+      "branch": "feature/g49-module-extraction",
+      "commit": "b8366ad9eb8136ab83d556b745f6399a58ab028b",
+      "worktree_clean_at_integration": true
+    },
+    "Prism": {
+      "branch": "feature/g49-http-parity",
+      "commit": "2f9968bcc119bcee266f44f543196406b28448f6",
+      "worktree_clean_at_integration": true
+    }
+  },
+  "integration_commits": [
+    {
+      "sha": "38fe3d56adb3444b4d2063d8ecdeb55b7fe7b70f",
+      "subject": "docs: record G49 decomposition checkpoint"
+    },
+    {
+      "sha": "b9718d377f91eb6b9808083cb6ab042e81e50211",
+      "subject": "docs: link G49 checkpoint evidence"
+    },
+    {
+      "sha": "1c1bd14cb3688740107aaced51281d12f8ca2440",
+      "subject": "Add Core authentication route factory"
+    },
+    {
+      "sha": "73c32d2e02180fbbaedf5d9e5ef1c86d0f472897",
+      "subject": "Document G49 Core auth routes handoff"
+    },
+    {
+      "sha": "cd102ac08b434cfbe8f27a9807f2e6100f27c41d",
+      "subject": "Use modular login template by default"
+    },
+    {
+      "sha": "0b7c5e1267432c2aac6f189a42759be4169f4def",
+      "subject": "Enforce shared Core auth authorities"
+    },
+    {
+      "sha": "4895c7f9a0e96ed5e5878d52ad0a03c697816a68",
+      "subject": "Add modular login template"
+    },
+    {
+      "sha": "b6973bb13fa4f23e47d0172f6811761ab295fbbf",
+      "subject": "Document G49 Vega login template handoff"
+    },
+    {
+      "sha": "42295ac2e02ac4424253d40afd0a818fcb553178",
+      "subject": "feat(core): add persistent OAuth state store"
+    },
+    {
+      "sha": "eec274320e795b9425bebc126aa3003075ada873",
+      "subject": "docs: record G49 OAuth state delivery"
+    },
+    {
+      "sha": "c822c0090449806e7fd5c130358169471781d97d",
+      "subject": "Extract shared legacy module catalogue"
+    },
+    {
+      "sha": "fbc10a01f9fbc2d338093ba0269947100c803de0",
+      "subject": "fix(parity): require scenario evidence and preserve duplicate cases"
+    },
+    {
+      "sha": "3f5c2f1628e855eb257291f2d8303e60ab8b13f4",
+      "subject": "fix(parity): restrict identity markers to visible content"
+    },
+    {
+      "sha": "72560eac2a548d3ae6f34f607d08dbad9e8bb65d",
+      "subject": "Mount opt-in Core authentication routes"
+    }
+  ],
+  "validation": {
+    "runner": "dev/test.ps1",
+    "python": "CPython 3.12.14",
+    "dependency_source": "authorized local G9.3 Windows wheelhouse; offline per-worktree venv",
+    "executed": 788,
+    "passed": 771,
+    "skipped": 17,
+    "failed": 0,
+    "errors": 0,
+    "skipped_detail": [
+      "10 Linux Filer tests",
+      "7 legacy Email tests"
+    ],
+    "network_and_process_guards": "runner blocked external sockets and process creation; SQLite constrained to synthetic runner root"
+  },
+  "limitations": [
+    "Aegis atomic OAuth store is not wired to auth.py; operational callback remains unresolved.",
+    "Client login routes require an explicit account-selection port; those routes cannot be composed alongside the legacy client portal.",
+    "The module catalogue extraction leaves legacy handlers and authorities coupled.",
+    "HTTP parity remains incomplete and the comparator evidence is not an exhaustive black-box proof.",
+    "Linux Filer and legacy Email tests remain unverified.",
+    "Local hashes establish artifact integrity only, not publisher authenticity."
+  ],
   "artifacts": [
-    {"path": "docs/architecture/LEGACY_DECOMPOSITION.md", "sha256": "e2aec552f5302db3a4befc671600dd991138226be77b565d51b18e2abcb5e750", "classification": "architecture_inventory"},
-    {"path": "docs/architecture/MODULAR_TARGET.md", "sha256": "95620d099ea2df0f62051b8077d2c6d7a65598b43c338122162d65207b695baa", "classification": "target_contract"},
-    {"path": "docs/architecture/MIGRATION_PROGRESS.md", "sha256": "fdcf91d42017efa15f82098519e2a5f62a730d24cad49f98009186602b58c33d", "classification": "migration_status"},
-    {"path": "docs/coordination/ACTIVE_MISSIONS.md", "sha256": "eb96e3fbe0873217aa229b684fae53f783c9b072adad0490300711fd64216670", "classification": "coordination"},
-    {"path": "docs/coordination/AGENT_WORKFLOW.md", "sha256": "84ed6918b9cbd140a8dc3c7535c4e246b374afbb141876b06be2e3682470db4e", "classification": "coordination"},
-    {"path": "docs/core/G49-I-REPORT.md", "sha256": "338cc50ba5d9cd3f9a66c9c6b10f510c086df8c9a1703b9084ece1b7de5f5a01", "classification": "checkpoint_report"}
+    {
+      "path": "core/auth_routes.py",
+      "change": "A",
+      "classification": "core",
+      "integration_owner": "Forge",
+      "source_commit": "326a576c024b4d6704a8a2a233cd2af1aed77e93",
+      "git_blob": "f5d80acfc21c0b378be5ba00c2bc8e1fb62a605a",
+      "sha256": "3ba2be4611d29a059f8efac86ee22e7c3ebff19816043c22ffef0b946aeb05a6",
+      "integration_note": null
+    },
+    {
+      "path": "core/composition_parity.py",
+      "change": "M",
+      "classification": "core",
+      "integration_owner": "Prism",
+      "source_commit": "2f9968bcc119bcee266f44f543196406b28448f6",
+      "git_blob": "36a7f5f21cdc8d1afed7dd68bcad511dab1a8507",
+      "sha256": "bcc80fa14425aa6e44e8643ec19281597d8edac0c7d29eee1950a5dffe01bf5c",
+      "integration_note": "Prism evidence strictness; does not imply complete functional parity."
+    },
+    {
+      "path": "core/dashboard.py",
+      "change": "M",
+      "classification": "core",
+      "integration_owner": "Inter",
+      "source_commit": "72560eac2a548d3ae6f34f607d08dbad9e8bb65d",
+      "git_blob": "4851958d6356540af479f7fa10060392ad80a9b6",
+      "sha256": "1020f7bba97a0ea050548c366406a7a8bf322a861de43b16be863173b8255572",
+      "integration_note": "Inter adaptation: host mounts Core auth blueprint only with injected flow; client selection requires explicit port and is disallowed with legacy portal composition."
+    },
+    {
+      "path": "core/dashboard_shell.py",
+      "change": "M",
+      "classification": "core",
+      "integration_owner": "Inter",
+      "source_commit": "72560eac2a548d3ae6f34f607d08dbad9e8bb65d",
+      "git_blob": "a7e1340299fc297f33d54b7f2b9da21d1c618133",
+      "sha256": "f285df4d597d566c253516dcfc18aa26e2d4009b342b596fb3804c60e4b5e698",
+      "integration_note": "Inter adaptation: logout control recognizes host-injected Core OAuth flow."
+    },
+    {
+      "path": "core/legacy_modules/legacy_catalog.py",
+      "change": "A",
+      "classification": "core",
+      "integration_owner": "Nexus",
+      "source_commit": "b8366ad9eb8136ab83d556b745f6399a58ab028b",
+      "git_blob": "9117a7c1c6b2b7f6cf2651b16af6cc37697d6346",
+      "sha256": "138b6c9cbf8a3c764512e963b361691b94c0a9797758c6c58560dbe32f162c1b",
+      "integration_note": null
+    },
+    {
+      "path": "core/oauth_state_sqlite.py",
+      "change": "A",
+      "classification": "core",
+      "integration_owner": "Aegis",
+      "source_commit": "6c27faca83917e7c69b9c544fd14e63a6cded424",
+      "git_blob": "6c70406fca73976730ceadebe743d9bc124d9c93",
+      "sha256": "3d750bad8e2a41e7b0f834c4b5ec132a1247bd3ce681a8b1e6cde372c7d1f4f4",
+      "integration_note": "Aegis store integrated as a standalone host-injected component; not wired to auth.py."
+    },
+    {
+      "path": "dev/compare_compositions.py",
+      "change": "M",
+      "classification": "tooling",
+      "integration_owner": "Prism",
+      "source_commit": "2f9968bcc119bcee266f44f543196406b28448f6",
+      "git_blob": "0d1fa0fe93b01f3091e1445103996e9ffced5355",
+      "sha256": "8a41b9460084274344939a329780b7b06ee22e22b3319a82c7ba3c273633801c",
+      "integration_note": null
+    },
+    {
+      "path": "docs/architecture/LEGACY_DECOMPOSITION.md",
+      "change": "A",
+      "classification": "documentation",
+      "integration_owner": "Inter",
+      "source_commit": "72560eac2a548d3ae6f34f607d08dbad9e8bb65d",
+      "git_blob": "e9efe65bdca042bee24b883d5992b39bbfa9253c",
+      "sha256": "e2aec552f5302db3a4befc671600dd991138226be77b565d51b18e2abcb5e750",
+      "integration_note": null
+    },
+    {
+      "path": "docs/architecture/MIGRATION_PROGRESS.md",
+      "change": "A",
+      "classification": "documentation",
+      "integration_owner": "Inter",
+      "source_commit": "72560eac2a548d3ae6f34f607d08dbad9e8bb65d",
+      "git_blob": "b8e2d67f5c6f05fc5a5d86b72208e9624d036e22",
+      "sha256": "0b315dc94578d7755d81bfd57c5bef662ebd6f4c56109ae5b516f4ae76728f43",
+      "integration_note": null
+    },
+    {
+      "path": "docs/architecture/MODULAR_TARGET.md",
+      "change": "A",
+      "classification": "documentation",
+      "integration_owner": "Inter",
+      "source_commit": "72560eac2a548d3ae6f34f607d08dbad9e8bb65d",
+      "git_blob": "d0f8d8d3695fc8fc4f8d2558775f2efd44fca866",
+      "sha256": "95620d099ea2df0f62051b8077d2c6d7a65598b43c338122162d65207b695baa",
+      "integration_note": null
+    },
+    {
+      "path": "docs/coordination/ACTIVE_MISSIONS.md",
+      "change": "M",
+      "classification": "documentation",
+      "integration_owner": "Inter",
+      "source_commit": "72560eac2a548d3ae6f34f607d08dbad9e8bb65d",
+      "git_blob": "5212ad90bb1e17f5bf31344e284f79ff4ee14e71",
+      "sha256": "cd5d8b58279d4760ec2d81bdf9910ae201b62ead359407edba66a5da1e58eb52",
+      "integration_note": null
+    },
+    {
+      "path": "docs/coordination/AGENT_WORKFLOW.md",
+      "change": "M",
+      "classification": "documentation",
+      "integration_owner": "Inter",
+      "source_commit": "72560eac2a548d3ae6f34f607d08dbad9e8bb65d",
+      "git_blob": "daeeba40a01d621729daa106497b5459c2193fa3",
+      "sha256": "f648d7282dbd29f780c1160dd98d535c3444bd6e8336684d09696b8911820458",
+      "integration_note": null
+    },
+    {
+      "path": "docs/core/G49-AEGIS-REPORT.md",
+      "change": "A",
+      "classification": "documentation",
+      "integration_owner": "Aegis",
+      "source_commit": "6c27faca83917e7c69b9c544fd14e63a6cded424",
+      "git_blob": "dd84a95f84f702fa2ccb58ee89d0d25c570e5879",
+      "sha256": "a0e1ac6bbe73b6144ee488cf74ea8fc6200c5d963d064b637483f0956e04297a",
+      "integration_note": null
+    },
+    {
+      "path": "docs/core/G49-FORGE-AUTH-ROUTES.md",
+      "change": "A",
+      "classification": "documentation",
+      "integration_owner": "Forge",
+      "source_commit": "326a576c024b4d6704a8a2a233cd2af1aed77e93",
+      "git_blob": "aaab238839308e0d9ede1b8598beb3e6b712833f",
+      "sha256": "c77f10ce759f791a3d37f69c9f67c515225094ea4d51fed29a4cc406cc3f6ba8",
+      "integration_note": null
+    },
+    {
+      "path": "docs/core/G49-I-REPORT.md",
+      "change": "A",
+      "classification": "documentation",
+      "integration_owner": "Inter",
+      "source_commit": "72560eac2a548d3ae6f34f607d08dbad9e8bb65d",
+      "git_blob": "67bf19bb9e98d56fb1cb70c09684976cf615d0bb",
+      "sha256": "c6a4df4cffcf85dadaff4de88edf027d91ea51f8a041aa207884d816770cfc55",
+      "integration_note": null
+    },
+    {
+      "path": "docs/core/G49-NEXUS-REPORT.md",
+      "change": "A",
+      "classification": "documentation",
+      "integration_owner": "Nexus",
+      "source_commit": "b8366ad9eb8136ab83d556b745f6399a58ab028b",
+      "git_blob": "9fe369fa7f6b3379fdf3d7a26b629d5a06577690",
+      "sha256": "5e4d93810f3387490bdfd6fe58791769f1b330274c56b2ff808861ec39259f11",
+      "integration_note": null
+    },
+    {
+      "path": "docs/core/G49-OAUTH-STATE-STORE.md",
+      "change": "A",
+      "classification": "documentation",
+      "integration_owner": "Aegis",
+      "source_commit": "6c27faca83917e7c69b9c544fd14e63a6cded424",
+      "git_blob": "00c59425fca3b80f529b1ab8fe6c47fdc4a068e1",
+      "sha256": "57e863eee526efaff539c2a9c66442a28645fdb640719a396721f2054a76174c",
+      "integration_note": null
+    },
+    {
+      "path": "docs/core/G49-P-REPORT.md",
+      "change": "A",
+      "classification": "documentation",
+      "integration_owner": "Prism",
+      "source_commit": "2f9968bcc119bcee266f44f543196406b28448f6",
+      "git_blob": "b87cae178fe101a948aaac3915490ab62f1010d8",
+      "sha256": "767982df518a408d1a34df711c4b0dc3520fc162864ad0b61d6a9d32cb29bcef",
+      "integration_note": null
+    },
+    {
+      "path": "docs/core/G49-VEGA-LOGIN-TEMPLATE.md",
+      "change": "A",
+      "classification": "documentation",
+      "integration_owner": "Vega",
+      "source_commit": "184e70ef0eb3a0aa3d41d208719c103e1cb6feb9",
+      "git_blob": "88b9d90c26446d9c2619432c3d0304681f6c2ae2",
+      "sha256": "3dd0edca1d0fe2d5cf7e11a11f527e8366e6aeca80ab8414f90a21dd1eb8e9fc",
+      "integration_note": null
+    },
+    {
+      "path": "legacy_dashboard_composition.py",
+      "change": "M",
+      "classification": "other",
+      "integration_owner": "Nexus",
+      "source_commit": "b8366ad9eb8136ab83d556b745f6399a58ab028b",
+      "git_blob": "8b1d34c8f722c5ec4423ab55ffc6b603261a5c76",
+      "sha256": "83764c61ab7ea8cff709a29651fee58fe96358530983925de217dcc981bb194b",
+      "integration_note": "Nexus extraction of declarative metadata; legacy handlers remain unchanged."
+    },
+    {
+      "path": "templates/modular_login.html",
+      "change": "A",
+      "classification": "template",
+      "integration_owner": "Vega",
+      "source_commit": "184e70ef0eb3a0aa3d41d208719c103e1cb6feb9",
+      "git_blob": "095b7996d26a03322aa338463f8a00d3c542364c",
+      "sha256": "729c22960ef0d104dd3a88159558b9635d936026e50a90c62fafc389985d521c",
+      "integration_note": "Vega template adapted by Inter to use Core blueprint endpoints."
+    },
+    {
+      "path": "tests/test_core_auth_routes.py",
+      "change": "A",
+      "classification": "test",
+      "integration_owner": "Forge",
+      "source_commit": "326a576c024b4d6704a8a2a233cd2af1aed77e93",
+      "git_blob": "691c48383c98c8691cdce8dc65870777cc13fb32",
+      "sha256": "1c07683b515bca4666bac6cd4b3548e6d1e62e4da0ce9144a47f7fc655467f11",
+      "integration_note": null
+    },
+    {
+      "path": "tests/test_core_identity_oauth.py",
+      "change": "M",
+      "classification": "test",
+      "integration_owner": "Inter",
+      "source_commit": "72560eac2a548d3ae6f34f607d08dbad9e8bb65d",
+      "git_blob": "13f39834855b2e5f5ea0bd16684c46d36e4cc198",
+      "sha256": "85962dcb8d423d1f7ef1511e5073ef356cb4b6282a9e4e49c03f9e4e62030c23",
+      "integration_note": "Inter integration tests for opt-in routes, explicit client port, CSRF logout and template mounting."
+    },
+    {
+      "path": "tests/test_g48_parity.py",
+      "change": "M",
+      "classification": "test",
+      "integration_owner": "Prism",
+      "source_commit": "2f9968bcc119bcee266f44f543196406b28448f6",
+      "git_blob": "0988581a2a296fee053b9445d0ebf93804c35576",
+      "sha256": "e4c81c56a68c1e3453b2d2d30877c1addca3c89ae6d9517b29d452062e080141",
+      "integration_note": null
+    },
+    {
+      "path": "tests/test_g48_parity_http.py",
+      "change": "M",
+      "classification": "test",
+      "integration_owner": "Prism",
+      "source_commit": "2f9968bcc119bcee266f44f543196406b28448f6",
+      "git_blob": "6ea77bb2db10135bffbb66f5fff73c898da23a99",
+      "sha256": "d91248f1d2e298c7ee12f3ee6889be5ee281be3ab25bd5c90e71c99e934e4061",
+      "integration_note": null
+    },
+    {
+      "path": "tests/test_g49_legacy_catalog.py",
+      "change": "A",
+      "classification": "test",
+      "integration_owner": "Nexus",
+      "source_commit": "b8366ad9eb8136ab83d556b745f6399a58ab028b",
+      "git_blob": "0d3a0d1696c5402d95f28ef75d04239f1d04abc7",
+      "sha256": "3a7386dcf98d9ec8abf9a9c18df952ed274074e3c4411063f08a16e7a176ef58",
+      "integration_note": null
+    },
+    {
+      "path": "tests/test_g49_modular_login_template.py",
+      "change": "A",
+      "classification": "test",
+      "integration_owner": "Vega",
+      "source_commit": "184e70ef0eb3a0aa3d41d208719c103e1cb6feb9",
+      "git_blob": "90b1baa0046dda2221f468abd16512a2f0c46407",
+      "sha256": "ae942421a7f792ec8d4988b9b2c9c55f8841c7a1f941de1a6502de8079396891",
+      "integration_note": "Inter adapted endpoint fixtures to Core namespaced blueprint endpoints."
+    },
+    {
+      "path": "tests/test_g49_oauth_state_store.py",
+      "change": "A",
+      "classification": "test",
+      "integration_owner": "Aegis",
+      "source_commit": "6c27faca83917e7c69b9c544fd14e63a6cded424",
+      "git_blob": "073f015481e6fa53df6579507d36957982a916a7",
+      "sha256": "4165c319db52d8e11fa7715406494df4446513a706c45c4ce76380ee6ee78b79",
+      "integration_note": null
+    },
+    {
+      "path": "tests/test_g49_parity_evidence.py",
+      "change": "A",
+      "classification": "test",
+      "integration_owner": "Prism",
+      "source_commit": "2f9968bcc119bcee266f44f543196406b28448f6",
+      "git_blob": "c4cb4c7d97bfbe6ab29bd902299b86e1a89758a7",
+      "sha256": "bd16278d7dcb86316101657b46c9e45016fccdc10d2cac8c542fab907b8275f5",
+      "integration_note": null
+    }
   ],
-  "specialist_worktrees": [
-    {"role": "Forge", "branch": "feature/g49-core-identity", "path": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g49-forge", "base": "3ef09db72bc3d8255c83a051ff1b9d51a9bed243"},
-    {"role": "Vega", "branch": "feature/g49-dashboard-functions", "path": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g49-vega", "base": "3ef09db72bc3d8255c83a051ff1b9d51a9bed243"},
-    {"role": "Aegis", "branch": "feature/g49-oauth-state", "path": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g49-aegis", "base": "3ef09db72bc3d8255c83a051ff1b9d51a9bed243"},
-    {"role": "Nexus", "branch": "feature/g49-module-extraction", "path": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g49-nexus", "base": "3ef09db72bc3d8255c83a051ff1b9d51a9bed243"},
-    {"role": "Prism", "branch": "feature/g49-http-parity", "path": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g49-prism", "base": "3ef09db72bc3d8255c83a051ff1b9d51a9bed243"}
-  ],
-  "pending_implementation": ["Forge", "Aegis", "Nexus", "Prism"],
-  "limitations": ["No G49 functional code has been integrated at this checkpoint.", "G48 still has 16 reported HTTP gaps, two quick-actions/CSRF review items, and three callback methods not verified.", "No operational OAuth store wiring, service access, CT change, push, or publication was performed."],
-  "manifest_scope_note": "SHA-256 values cover the exact working-tree bytes of listed artifacts. This manifest excludes its own hash and does not claim publisher authenticity."
+  "manifest_scope_note": "SHA-256 is over exact working-tree bytes; git_blob is computed by Git. The manifest excludes its own hash and makes no claim of publisher authenticity."
 }

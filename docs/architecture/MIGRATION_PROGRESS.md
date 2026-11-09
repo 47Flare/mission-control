@@ -50,3 +50,13 @@ Inventário de composição e classificação: `LEGACY_DECOMPOSITION.md`. Arquit
 ## Limites
 
 Sem push, publicação, deploy, CTs, Proxmox, rede/infraestrutura, Google real, Stalwart, MariaDB, credenciais, dados de clientes ou migrations operacionais. Hashes e relatórios locais não demonstram paridade operacional.
+
+## G49 consolidada — estado pós-integração
+
+As entregas Forge, Vega, Aegis, Nexus e Prism foram revistas e integradas seletivamente na branch integration/g49-continuum. O commit funcional do Inter é 72560eac2a548d3ae6f34f607d08dbad9e8bb65d; o relatório e manifesto final registam os commits de origem, deltas e hashes.
+
+A integração inclui: catálogo legacy extraído sem remover handlers; comparador de paridade mais estrito; store OAuth SQLite host-injetada, sem ligação operacional; factory Core de login/OAuth montada apenas mediante injeção explícita; template modular e testes de conformidade. O template usa endpoints Core namespaced. Rotas de cliente dependem de port explícita e são incompatíveis com o portal legacy na mesma composição.
+
+Validação G9.3 final: 788 executados, 771 aprovados, 17 ignorados, 0 falhas/erros, em Windows com Python 3.12.14 e dependências offline. Os 10 testes Linux Filer e 7 testes legacy Email permanecem pendentes. Não houve ligação a Google, serviços, CTs, dados reais ou migrations operacionais.
+
+Próximo marco: fixar o SHA final documental, solicitar auditoria Seth read-only desse SHA e iniciar G50 em branch/worktree separada. A store atómica ainda precisa de wiring seguro no callback operacional; não declarar paridade total, modularização completa ou prontidão de publicação.

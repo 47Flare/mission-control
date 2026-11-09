@@ -1,54 +1,72 @@
-# G49 — Checkpoint inicial de decomposição
 
-## Identidade e estado
+# G49 — Integração contínua e checkpoint consolidado
 
-- Branch: `integration/g49-continuum`.
-- Worktree: `C:\Users\Montas\Documents\47flare\worktrees\integration-bo-g49-inter`.
-- Base G48 preservada: `3ef09db72bc3d8255c83a051ff1b9d51a9bed243`.
-- Commit local do checkpoint documental: `38fe3d56adb3444b4d2063d8ecdeb55b7fe7b70f`.
-- Estado deste checkpoint: inventário, baseline e delegações; as implementações especializadas continuam em curso. **Não é uma candidata G49 congelada nem um parecer de modularização concluída.**
+## Estado
 
-## Evidência de auditoria e baseline
+- Branch: integration/g49-continuum.
+- Worktree: C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g49-inter.
+- Base preservada: integration/g48-convergencia em 3ef09db72bc3d8255c83a051ff1b9d51a9bed243.
+- Commit funcional central: 72560eac2a548d3ae6f34f607d08dbad9e8bb65d.
+- Estado: entregas G49 revistas e integradas seletivamente; testes sintéticos aprovados; pronta para auditoria independente read-only do SHA final após registo documental.
+- A G49 não demonstra paridade total, OAuth operacional seguro nem prontidão de publicação.
 
-Seth auditou a G48 em worktree separada, exclusivamente em leitura. Confirmou SHA/branch, worktree limpa e 30/30 entradas manifestadas com blob Git e SHA-256 corretos. Reexecutou `dev/test.ps1`: 750 testes, 733 aprovados, 17 ignorados, zero falhas/erros. Parecer: **GO condicionado para desenvolvimento local/sintético; NO-GO para paridade integral, substituição da composição anterior ou declarar OAuth operacional corrigido.** Findings: callback legado usa state por sessão sem consumo atómico server-side; a paridade mantém lacunas e casos sem conteúdo verificado; 17 testes continuam ignorados (10 Linux Filer e 7 Email legacy). Seth não reportou bypass adicional nos guards de monitoring/quick action que reviu.
+O relatório inicial do checkpoint G49 foi substituído por este estado consolidado. O inventário arquitetural e os documentos de migração continuam a descrever as fronteiras legacy/modulares.
 
-Na worktree G49, a baseline `dev/test.ps1` foi executada com CPython 3.12.14 e dependências da wheelhouse Windows local, em venv própria e modo offline. Resultado: **750 executados; 733 aprovados; 17 ignorados; 0 falhas/erros.** Não houve acesso a serviços, Google, CTs ou dados reais. O alias `python` do Windows falhou ao iniciar; foi usado o runtime CPython indicado nas instruções locais. Não se instalaram dependências pela Internet.
+## Entregas especializadas verificadas
 
-## Inventário arquitetural
+| Responsável | Branch | Commit de origem | Integração | Resultado |
+|---|---|---|---|---|
+| Forge | feature/g49-core-identity | 326a576c024b4d6704a8a2a233cd2af1aed77e93 | commits seletivos 1c1bd14, 73c32d2, cd102ac, 0b7c5e1 | Factory de rotas Core e testes; não alterou auth.py nem clients.py. |
+| Vega | feature/g49-dashboard-functions | 184e70ef0eb3a0aa3d41d208719c103e1cb6feb9 | 4895c7f, b6973bb | Template de login modular PT/EN, acessível e com target escapado. |
+| Aegis | feature/g49-oauth-state | 6c27faca83917e7c69b9c544fd14e63a6cded424 | 42295ac, eec2743 | Store SQLite server-side com consumo atómico, expiração e binding por sessão; não ligada ao bootstrap. |
+| Nexus | feature/g49-module-extraction | b8366ad9eb8136ab83d556b745f6399a58ab028b | c822c00 | Catálogo declarativo extraído; fachada e handlers mantidos. O relatório central do Inter foi preservado. |
+| Prism | feature/g49-http-parity | 2f9968bcc119bcee266f44f543196406b28448f6 | fbc10a0, 3f5c2f1 | Evidência duplicada rejeitada; conteúdo específico separado de mera presença estrutural. |
 
-`docs/architecture/LEGACY_DECOMPOSITION.md` regista o grafo de composição e as classes de Core, handlers legacy, adapters temporários, plugins e dependências operacionais. `MODULAR_TARGET.md` define fronteiras e invariantes; `MIGRATION_PROGRESS.md` regista estado e provas pendentes.
+As cinco worktrees de origem foram verificadas limpas depois das entregas. G48 permaneceu inalterada.
 
-Observações confirmadas no código: `core/dashboard.py` compõe via Core/Plugin Manager, mas a variante `include_legacy_dashboard` chama `mount_legacy_dashboard`; `legacy_dashboard_composition.py` declara 12 interfaces administrativas, políticas por método, dependências e inicializadores, e encaminha vários blueprints legacy pelo manager. O portal e a authority de clientes continuam obrigatórios. `clients.py` permanece authority de contas/permissões consumida pelos adapters. `auth.py` ainda declara os percursos login/OAuth/logout e injeta `SessionOAuthStateStore`; a store SQLite atómica G48 permanece em laboratório. **Não foi importado `auth.py`**, porque o seu import lê configuração do host. Nenhum ficheiro de configuração/segredo foi lido.
+## Integração funcional do Inter
 
-## Trabalho paralelo G49
+- core/dashboard.py aceita um CoreOAuthFlow explícito e monta a factory Core apenas quando o host o injeta.
+- O mesmo objeto de identidade, lifecycle de sessão e proteção CSRF é fornecido às rotas; a factory rejeita authorities divergentes.
+- Rotas de autenticação não aparecem sem OAuthFlow. Rotas de login/seleção de cliente só são montadas com port de seleção explícita; essa port não pode ser combinada com o portal legacy para evitar colisão com o handler existente.
+- Colisões conhecidas de caminho/método são recusadas antes do registo do blueprint. O host não deve servir uma aplicação se a composição falhar.
+- O template aponta para os endpoints do blueprint Core, e a shell mostra logout quando o host injeta o fluxo.
+- A store Aegis não foi ligada automaticamente. A configuração do host continua responsável por fornecer ao fluxo um store apropriado, com consumo atómico, antes de qualquer OAuth operacional.
 
-| Responsável | Branch/worktree | Tarefa e fronteira |
+## Testes
+
+Runner: dev/test.ps1, Windows, CPython 3.12.14, .venv da worktree e dependências locais G9.3; rede, subprocessos e SQLite operacional bloqueados pelo runner.
+
+Resultado final após as adaptações de integração: 788 executados, 771 aprovados, 17 ignorados, zero falhas/erros. Os 17 ignorados incluem 10 testes Linux Filer e 7 testes legacy Email; não contam como aprovados. Testes dirigidos de rotas Core, CSRF/logout, template, catálogo extraído, store OAuth e evidência de paridade estão incluídos na suite.
+
+O ensaio manual isolado de unittest fora do runner G9.3 falhou por não usar a raiz temporária controlada e recebeu PermissionError na limpeza do TEMP do Windows. Não é considerado validação; a suite oficial correu depois e passou.
+
+## Matriz de estado
+
+| Área | Evidência nesta G49 | Estado |
 |---|---|---|
-| Seth | Thread independente; G48 read-only | Auditoria concluída da G48 congelada; G49 não auditada. |
-| Nexus | `feature/g49-module-extraction` / `integration-bo-g49-nexus` | Extrair catálogo declarativo/seleção/dependências para Core; preservar facade, handlers, templates e inicializadores. |
-| Prism | `feature/g49-http-parity` / `integration-bo-g49-prism` | Impedir perda silenciosa de observações duplicadas e exigir evidência de conteúdo específica; não alterar fixtures congeladas nem policies. |
-| Aegis | `feature/g49-oauth-state` / `integration-bo-g49-aegis` | Store SQLite host-injetada, schema explícito, consumo atómico e binding de sessão em módulo novo; testes sintéticos, sem wiring operacional. |
-| Forge | `feature/g49-core-identity` / `integration-bo-g49-forge` | Boundary/factory Core para login/OAuth provider-neutral; só módulo novo e testes sintéticos se possível sem editar `auth.py`, `clients.py` ou configuração. |
-| Vega | `feature/g49-dashboard-functions` / `integration-bo-g49-vega` | Worktree reservada; sem tarefa enquanto não houver interface concreta sem sobreposição. |
+| Plugin Manager e quatro plugins | Suite consolidada e testes de composição existentes | Sintético aprovado; não avalia disponibilidade operacional. |
+| Catálogo de módulos legacy | Valores, dependências, policies e seleções comparados com snapshot anterior à extração | Extração estrutural confirmada; handlers e vários inicializadores continuam legacy. |
+| Rotas de autenticação Core | Factory montada apenas com dependência explícita; login admin e cliente sintéticos; logout CSRF | Interface de host demonstrada; não substitui nem liga auth.py operacional. |
+| Estado OAuth | Store Aegis testada em SQLite descartável, atomicidade concorrente, replay e binding | Implementação disponível, mas sem wiring em auth.py; callback operacional continua pendente. |
+| Paridade HTTP | Casos duplicados rejeitados; status, conteúdo específico, autorização, CSRF e efeitos reportados separadamente | Comparador mais rigoroso; cobertura não exaustiva nem paridade total. |
+| Filer Linux | 10 testes ainda ignorados na Windows | NÃO VERIFICADO nesta G49. |
+| Email legacy | 7 testes ainda ignorados | NÃO VERIFICADO nesta G49. |
 
-Todos os worktrees especializados foram criados na base completa G48 e separados da worktree central. As entregas não são consideradas completas até commit, revisão dos caminhos e hashes, resultados de testes e estado limpo.
+## Riscos e bloqueios
 
-## Próximos passos
+1. O callback OAuth operacional em auth.py continua a usar a implementação anterior, não a nova store atómica. A correção do risco concorrente exige futura integração e revisão específica; nenhum OAuth Google foi iniciado.
+2. O fluxo host-injetado pode montar rotas, mas não escolhe fornecedor, configuração, segredo ou estado persistente. Não há autorização para ativação operacional.
+3. Rotas e operações de domínio ainda ausentes, métodos não verificados e diferenças de conteúdo continuam classificados nas matrizes de paridade; igualdade estrutural não equivale a equivalência funcional.
+4. A extração do catálogo não desacopla os handlers nem authorities de clientes, permissões e delegações.
+5. Testes Linux Filer e Email legacy continuam pendentes.
+6. Hashes confirmam integridade local dos artefactos, não autenticidade de publicador.
 
-1. Receber entregas e verificar alterações somente nas branches atribuídas.
-2. Integrar seletivamente depois de confirmar contratos e conflitos; reexecutar testes dirigidos e suite completa.
-3. Rever a lacuna de consumo atómico com cuidado: a nova store não será ligada ao bootstrap host nesta fase nem executada contra qualquer SQLite operacional.
-4. Congelar uma candidata G49 com manifesto de ficheiros/hashes, suite e relatório; solicitar Seth read-only sobre esse SHA.
-5. Iniciar geração seguinte noutra branch/worktree a partir da candidata congelada enquanto Seth audita.
+## Parecer
 
-## Riscos e limites
-
-- Paridade HTTP incompleta; mutações de alertas/destinatários e rotas de login modular ausentes ou sem prova.
-- OAuth operacional ainda vulnerável a callbacks concorrentes segundo Seth; nenhuma ativação operacional foi feita.
-- O inventário inicial é estático. Não prova ausência de efeitos de todos os inicializadores nem configurações reais.
-- Testes Linux Filer e Email legacy continuam ignorados.
-- Sem push, publicação, deploy, CTs/Proxmox, rede/infraestrutura, serviços reais, credenciais/dados de clientes ou migrations operacionais.
-
-## Parecer deste checkpoint
-
-**Avanço confirmado:** worktree G49 isolada a partir da G48, baseline reproduzida, auditoria independente G48 recebida e frentes de implementação com ownership separado iniciadas. **Não há ainda mudança funcional integrada em G49.** Não declarar equivalência operacional, modularização completa ou conclusão da missão contínua.
+Integração estrutural: GO para desenvolvimento local e sintético, condicionado à revisão Seth da candidata G49 final.
+Segurança: GO condicionado para os casos sintéticos executados; OAuth operacional continua NO-GO.
+Preservação funcional: sem regressões demonstradas na suite Windows; 17 testes permanecem sem execução.
+Independência dos módulos: parcial; handlers legacy e authorities centrais continuam acoplados por adapters.
+Paridade: incompleta; a candidata não é substituição comprovada do Dashboard publicado.
+Publicação/operação: não avaliada e não autorizada.
