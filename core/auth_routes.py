@@ -95,7 +95,7 @@ def create_auth_blueprint(*, oauth_flow, identity_service, sessions, csrf,
     bp = Blueprint("core_auth", __name__)
     render_login = login_renderer or (
         lambda role, target, language: render_template(
-            "login.html", role=role, target=target, language=language))
+            "modular_login.html", role=role, target=target, language=language))
     render_selection = account_selection_renderer or (
         lambda contexts, selected, token: render_template(
             "client_select_account.html", contexts=contexts,

@@ -5,6 +5,7 @@ from urllib.parse import parse_qs, urlsplit
 import unittest
 
 from flask import Flask, abort, session
+from jinja2 import DictLoader
 
 from core.auth_routes import create_auth_blueprint
 from core.contracts import Identity
@@ -228,6 +229,20 @@ class CoreAuthRoutesTests(unittest.TestCase):
         self.assertIn("/dashboard/login/google", paths)
         self.assertNotIn("/dashboard/client/login/google", paths)
         self.assertNotIn("/dashboard/select-account", paths)
+
+    def test_default_login_template_is_modular_and_host_overridable(self):
+        app = Flask("synthetic-modular-login-template")
+        app.secret_key = "synthetic-modular-login-template-key-32-bytes"
+        app.jinja_loader = DictLoader({
+            "modular_login.html": "{{ role }}|{{ target }}|{{ language }}",
+        })
+        app.register_blueprint(create_auth_blueprint(
+            oauth_flow=self.flow, identity_service=self.identity,
+            sessions=self.sessions, csrf=self.csrf,
+            account_selection=self.accounts))
+        response = app.test_client().get("/dashboard/login")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"admin|/dashboard/|pt", response.data)
 
 
 if __name__ == "__main__":
