@@ -24,6 +24,7 @@ from typing import Any
 from .plugin_artifact_executor import (
     ArtifactApproval,
     ArtifactLifecycleError,
+    PluginArtifactExecutor,
     _MAX_ARCHIVE_SIZE,
     _REQ,
     _canonical_name,
@@ -186,8 +187,14 @@ class OfflineEnvironmentInstaller:
             value = line.strip()
             if not value or value.startswith("#"):
                 continue
-            match = _REQ.fullmatch(value)
-            if not match:
+            fields = value.split()
+            if (len(fields) < 2 or " ".join(fields) != value
+                    or any(re.fullmatch(r"--hash=sha256:[0-9a-f]{64}", field) is None
+                           for field in fields[1:])
+                    or len(set(fields[1:])) != len(fields[1:])):
+                raise ArtifactLifecycleError("core_requirements_not_exact_pins")
+            match = _REQ.fullmatch(fields[0])
+            if match is None:
                 raise ArtifactLifecycleError("core_requirements_not_exact_pins")
             pin = f"{_canonical_name(match.group(1))}=={match.group(2)}"
             if pin in pins:
@@ -239,7 +246,7 @@ class OfflineEnvironmentInstaller:
     def _install_core_lock(self, venv_python: Path, cwd: Path) -> None:
         self._run((str(venv_python), "-m", "pip", "--isolated", "install",
                    "--no-index", "--find-links", str(self.wheelhouse_root),
-                   "--no-cache-dir", "--disable-pip-version-check",
+                   "--require-hashes", "--no-cache-dir", "--disable-pip-version-check",
                    "--no-warn-script-location", "-r", str(self.requirements_file)), cwd=cwd)
 
     def _purelib(self, venv_python: Path, cwd: Path) -> Path:

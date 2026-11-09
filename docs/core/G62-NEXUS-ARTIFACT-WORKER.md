@@ -18,7 +18,7 @@ python -m core.plugin_artifact_worker
 
 Para recuperação explícita, o processo local também pode definir `FLAREBO_G62_RECOVER_OPERATION_ID`. O worker aceita apenas a configuração JSON host-owned com `schema: 1`: `lab_root`, `artifact_root`, `state_root`, `wheelhouse_root`, `wheelhouse_manifest`, `wheelhouse_manifest_sha256`, `journal_path`, `python_executable`, `requirements_file`, `requirements_sha256`, `approved_artifacts` e `worker_id`. Opcionalmente: `expected_python` (por omissão `[3,12]`) e `timeout_seconds`.
 
-Todos os caminhos de artefactos, estado, wheelhouse, manifesto, journal e configuração têm de estar dentro de `lab_root`. O executável Python e o lock são caminhos absolutos controlados pelo host. O journal tem de existir e o worker não inicializa o schema. Cada entrada de aprovação é `{ "approved": <ApprovedArtifact>, "python_requirements": ["nome==versão"] }`; os pins de plugin têm de existir no lock Core. Não há instalação de dependências do plugin fora desse lock.
+Todos os caminhos de artefactos, estado, wheelhouse, manifesto, journal e configuração têm de estar dentro de `lab_root`. O executável Python e o lock são caminhos absolutos controlados pelo host. O journal tem de existir e o worker não inicializa o schema. O lock Core requer pins exatos com hashes SHA-256 (`nome==versão --hash=sha256:…`) e é instalado offline com `--require-hashes`. Cada entrada de aprovação é `{ "approved": <ApprovedArtifact>, "python_requirements": ["nome==versão"] }`; os pins de plugin têm de existir no lock Core. Não há instalação de dependências do plugin fora desse lock.
 
 `open_executor_from_worker_config(path)` expõe o mesmo wiring validado para um worker/composer local de confiança. Requer `FLAREBO_LAB=1`, abre o journal já inicializado e não reivindica nem processa operações. Nunca deve ser exposto por HTTP.
 
@@ -62,7 +62,7 @@ Cada slot contém `G62-READY.json` com `schema`, `artifact_id`, `plugin_id`, `ve
 
 - **Instalar/atualizar:** instala offline numa venv nova, verifica-a e só então altera atomicamente a seleção. O runtime ativo não é modificado.
 - **Rollback:** seleciona uma versão anteriormente aprovada/aplicada e requer uma nova composição. Mantém as venvs e não reverte dados da aplicação.
-- **Remover:** remove logicamente a seleção e exige composição sem o plugin. Não apaga wheels, venvs, dados nem histórico.
+- **Remover:** remove logicamente a seleção e exige composição sem o plugin. Os slots, wheels, dados e histórico são retidos; não há apagamento físico do artefacto nesta versão.
 - **Falha/interrupção:** snapshots e estados CAS permitem recuperação ou devolvem `recovery_required`; alterações concorrentes não são silenciosamente sobrescritas.
 
 Não existe promessa de rollback de dados, isolamento de sistema operativo, instalação operacional ou disponibilidade contínua.

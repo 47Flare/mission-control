@@ -22,7 +22,7 @@ from core.plugin_lifecycle import (
     PluginLifecycleService,
     SQLitePluginLifecycleStore,
 )
-from core.plugin_artifact_worker import _verify_support_wheel
+from core.plugin_artifact_worker import OfflineEnvironmentInstaller, _verify_support_wheel
 
 
 @dataclass(frozen=True)
@@ -215,6 +215,29 @@ class PluginArtifactExecutorTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp.cleanup()
+
+    def test_core_lock_accepts_only_hashed_exact_pins(self):
+        lock = self.root / "requirements.lock"
+        lock.write_text(
+            "# hashed offline lock\nFlask==2.2.5 --hash=sha256:" + "a" * 64 + "\n",
+            encoding="utf-8",
+        )
+        installer = OfflineEnvironmentInstaller.__new__(OfflineEnvironmentInstaller)
+        installer.requirements_file = lock
+        installer.requirements_sha256 = hashlib.sha256(lock.read_bytes()).hexdigest()
+        self.assertEqual(installer._read_lock(), frozenset({"flask==2.2.5"}))
+
+        lock.write_text("Flask==2.2.5\n", encoding="utf-8")
+        installer.requirements_sha256 = hashlib.sha256(lock.read_bytes()).hexdigest()
+        with self.assertRaises(ArtifactLifecycleError):
+            installer._read_lock()
+        lock.write_text(
+            "Flask==2.2.5 --hash=sha256:" + "a" * 64 + " --extra-index-url=https://invalid.test\n",
+            encoding="utf-8",
+        )
+        installer.requirements_sha256 = hashlib.sha256(lock.read_bytes()).hexdigest()
+        with self.assertRaises(ArtifactLifecycleError):
+            installer._read_lock()
 
     def op(self, number, action, target, source):
         registration = self.executor.catalog.get(target) if target else None
