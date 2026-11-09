@@ -97,6 +97,38 @@ class CompositionParityTests(unittest.TestCase):
             "right_endpoints": ["first"],
         }])
 
+    def test_snapshot_exposes_only_allowlisted_safe_host_configuration(self):
+        app = self.make_app()
+        app.config.update({
+            "FLAREBO_LAB": "1",
+            "MAIL_CONNECTION_TEST_ENABLED": False,
+            "SECRET_KEY": "synthetic-secret-that-must-not-appear",
+            "CLIENTS_DB": "C:/private/customer.sqlite3",
+        })
+        snapshot = snapshot_composition(app)
+        self.assertEqual(snapshot["schema_version"], 2)
+        safe_config = snapshot["safe_host_configuration"]
+        self.assertEqual(safe_config["FLAREBO_LAB"], "1")
+        self.assertIs(safe_config["MAIL_CONNECTION_TEST_ENABLED"], False)
+        self.assertIs(safe_config["SESSION_COOKIE_HTTPONLY"], True)
+        self.assertIs(safe_config["SESSION_COOKIE_SECURE"], False)
+        self.assertNotIn("SECRET_KEY", safe_config)
+        self.assertNotIn("CLIENTS_DB", safe_config)
+        serialized = repr(snapshot)
+        self.assertNotIn("synthetic-secret", serialized)
+        self.assertNotIn("customer.sqlite3", serialized)
+
+    def test_diff_reports_safe_configuration_differences(self):
+        left = {"safe_host_configuration": {"FLAREBO_LAB": "1",
+                                               "SESSION_COOKIE_SECURE": True}}
+        right = {"safe_host_configuration": {"FLAREBO_LAB": "1",
+                                                "SESSION_COOKIE_SECURE": False}}
+        diff = compare_compositions(left, right)
+        self.assertEqual(diff["safe_host_configuration"], [{
+            "key": "SESSION_COOKIE_SECURE", "left": True, "right": False,
+        }])
+        self.assertFalse(diff["equal"])
+
     def test_snapshot_marks_discovered_disabled_separately_from_absence(self):
         app = self.make_app(enabled=())
         snapshot = snapshot_composition(app)

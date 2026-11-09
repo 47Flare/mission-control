@@ -24,9 +24,10 @@ if args.output:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(payload, encoding="utf-8")
 if args.quiet:
-    print("route/method differences={}; policy differences={}; module/dependency differences={}; navigation roles={}; equal={}".format(
+    print("route/method differences={}; policy differences={}; module/dependency differences={}; safe configuration differences={}; navigation roles={}; equal={}".format(
         len(report["routes_and_methods"]), len(report["policies"]),
-        len(report["modules_and_dependencies"]), len(report["navigation"]),
+        len(report["modules_and_dependencies"]),
+        len(report["safe_host_configuration"]), len(report["navigation"]),
         report["equal"]))
 else:
     print(payload, end="")

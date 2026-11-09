@@ -10,6 +10,36 @@ from collections import defaultdict
 from .csrf import MUTATING_METHODS, SAFE_METHODS
 
 
+# Deliberately narrow allowlist: snapshots are often stored as audit artifacts.
+# Never serialize arbitrary Flask config (which can contain signing keys,
+# database paths, credentials, or customer-specific values).
+SAFE_HOST_CONFIG_KEYS = (
+    "FLAREBO_LAB",
+    "CORE_LAB_AUTH_ENABLED",
+    "MAIL_LAB_UI",
+    "MAIL_CONNECTION_TEST_ENABLED",
+    "SESSION_COOKIE_SECURE",
+    "SESSION_COOKIE_HTTPONLY",
+    "SESSION_COOKIE_SAMESITE",
+    "SESSION_REFRESH_EACH_REQUEST",
+)
+
+
+def _safe_host_configuration(app):
+    result = {}
+    for key in SAFE_HOST_CONFIG_KEYS:
+        if key not in app.config:
+            continue
+        value = app.config[key]
+        if value is None or isinstance(value, (bool, int, str)):
+            result[key] = value
+        else:
+            # Preserve the fact that an unexpected value is configured without
+            # serializing its contents.
+            result[key] = {"configured": True, "value_type": type(value).__name__}
+    return result
+
+
 def snapshot_composition(app, *, navigation=None) -> dict:
     """Return route, plugin, policy, dependency and optional navigation facts."""
     routes = []
@@ -67,8 +97,9 @@ def snapshot_composition(app, *, navigation=None) -> dict:
 
     blueprints = sorted(app.blueprints)
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "bootstrap": app.extensions.get("47flare.dashboard.bootstrap", "unlabelled"),
+        "safe_host_configuration": _safe_host_configuration(app),
         "routes": routes,
         "blueprints": blueprints,
         "modules": modules,
@@ -137,12 +168,21 @@ def compare_compositions(left: dict, right: dict) -> dict:
                 "right_only": sorted(right_paths - left_paths),
             }
 
+    left_config = left.get("safe_host_configuration", {})
+    right_config = right.get("safe_host_configuration", {})
+    configuration_differences = [
+        {"key": key, "left": left_config.get(key), "right": right_config.get(key)}
+        for key in sorted(set(left_config) | set(right_config))
+        if left_config.get(key) != right_config.get(key)
+    ]
+
     return {
         "left_bootstrap": left.get("bootstrap"),
         "right_bootstrap": right.get("bootstrap"),
         "routes_and_methods": route_differences,
         "policies": policy_differences,
         "modules_and_dependencies": module_differences,
+        "safe_host_configuration": configuration_differences,
         "navigation": navigation_differences,
         "csrf_gaps": {
             "left": left.get("plugin_csrf", {}).get("uncovered_mutations", []),
@@ -150,6 +190,7 @@ def compare_compositions(left: dict, right: dict) -> dict:
         },
         "equal": not any((route_differences, policy_differences,
                            module_differences, navigation_differences,
+                           configuration_differences,
                            left.get("plugin_csrf", {}).get("uncovered_mutations"),
                            right.get("plugin_csrf", {}).get("uncovered_mutations"))),
     }
