@@ -51,4 +51,3 @@ Não foram alterados handlers, policies, `auth.py` nem o comparator partilhado.
   7 são testes Email legados desativados).
 - Ambiente: Python 3.12.14, `.venv` própria da worktree e wheelhouse offline;
   dados e identidade sintéticos.
-
