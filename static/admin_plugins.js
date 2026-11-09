@@ -79,7 +79,9 @@
       !plugin.installed || plugin.compatibility === 'incompatible'
       || currentState === 'dependency_missing' || currentState === 'dependency-missing'
       || currentState === 'incompatible' || currentState === 'missing' || currentState === 'error'));
-    button.disabled = unavailable || plugin.pending === true || !Number.isInteger(revision);
+    button.disabled = unavailable
+      || (plugin.pending === true && requestingEnable)
+      || !Number.isInteger(revision);
     button.setAttribute('aria-label', `${button.textContent}: ${plugin.display_name || plugin.id || ''}`);
     button.addEventListener('click', () => changeState(plugin, button));
     actions.append(button);

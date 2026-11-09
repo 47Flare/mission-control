@@ -88,8 +88,8 @@
       "path": "static/admin_plugins.js",
       "kind": "bilingual administration UI",
       "origin": "Vega",
-      "sha256": "90e6fc05663352e1bce1b0dd21a0420a4d9a3de14ec7b2b50219d48332545b78",
-      "git_blob": "55d84b7c4c3556685fd4c74ecbe0a11354c16511"
+      "sha256": "4af13942b2c1f3577e848117ee93b975654ffffcc6bf7256b5bf8cbc25e8d82d",
+      "git_blob": "69a1e761d2dfbb47aa15f3ac3dddf6de426784ba"
     },
     {
       "path": "templates/admin_plugins.html",
@@ -102,8 +102,8 @@
       "path": "tests/test_g61_plugin_command_center_e2e.py",
       "kind": "HTTP state and security tests",
       "origin": "Prism/Inter",
-      "sha256": "7ea49bed6c72055222ab1c34e96f32b308f8977965fb7d300a1742b38bba78f2",
-      "git_blob": "ac4a8e05573763274f01cfa3fc774bbc21cb97f9"
+      "sha256": "6ab5b9dda38e1ea2d011c819007dd974e031a1e99a47ac5ac749f0bd1703451b",
+      "git_blob": "fa39a6ffc3baec5cb90ee5b6bf494aa444f1e62c"
     },
     {
       "path": "core/app.py",

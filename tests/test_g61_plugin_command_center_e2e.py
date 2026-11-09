@@ -231,6 +231,7 @@ class G61PluginCommandCenterE2ETests(unittest.TestCase):
                   / "static" / "admin_plugins.js").read_text(encoding="utf-8")
         self.assertIn("const requestingEnable = desiredState !== 'enabled';", source)
         self.assertIn("requestingEnable && (", source)
+        self.assertIn("plugin.pending === true && requestingEnable", source)
 
     def test_history_endpoint_filters_by_plugin_before_limit(self):
         catalog = {"base": (), "reports": ("base",)}
