@@ -346,22 +346,24 @@ class ModularDashboardLabTests(unittest.TestCase):
         self.assertIn(delegate.get(f"/dashboard/tickets/{ticket_id}").status_code,
                       (401, 403, 404))
 
-    def test_modular_dashboard_factory_composes_four_plugins_explicitly(self):
+    def test_modular_dashboard_factory_composes_four_specialized_plugins_explicitly(self):
         from core.dashboard import create_modular_dashboard_app
         from core.contracts import CoreConfig
-        from core.plugin_sources import TRUSTED_CORE_PLUGINS
+        specialized_plugins = {"filer", "maily", "sql-eler", "ticker"}
         from test_core_plugin_catalog import _services
 
         app = create_modular_dashboard_app(
             secret_key="synthetic-modular-dashboard-key-32-bytes",
             services=_services(maily=True),
-            enabled_plugins=TRUSTED_CORE_PLUGINS,
+            enabled_plugins=specialized_plugins,
             config=CoreConfig(values={"sql-eler": {"provider_enabled": False}}),
             allow_source_tree=True,
         )
         manager = app.extensions["47flare.plugin_manager"]
-        self.assertEqual(set(manager._instances), set(TRUSTED_CORE_PLUGINS))
-        self.assertEqual(set(manager.states.values()), {"enabled"})
+        self.assertEqual(set(manager._instances), specialized_plugins)
+        self.assertTrue(all(manager.states[name] == "enabled"
+                            for name in specialized_plugins))
+        self.assertEqual(manager.states["hosting"], "disabled")
         self.assertEqual(app.extensions["47flare.dashboard.bootstrap"], "modular-core")
         self.assertEqual(app.test_client().get("/core/health").status_code, 200)
 
@@ -402,7 +404,9 @@ class ModularDashboardLabTests(unittest.TestCase):
             app = create_modular_dashboard_app(
                 secret_key="synthetic-modular-dashboard-key-32-bytes",
                 services=services,
-                enabled_plugins=TRUSTED_CORE_PLUGINS,
+                # The legacy composition already owns the Hosting routes; do
+                # not mount the optional replacement package on the same URLs.
+                enabled_plugins=TRUSTED_CORE_PLUGINS - {"hosting"},
                 host_config={"FLAREBO_LAB": "1",
                              "CLIENTS_DB": self.database},
                 template_folder=str((Path(self.legacy_app.root_path) /
@@ -430,10 +434,10 @@ class ModularDashboardLabTests(unittest.TestCase):
         self.assertEqual({name for name, state in manager.states.items()
                           if state == "disabled"},
                          {"legacy-email", "legacy-settings", "legacy-files",
-                          "legacy-account-backfills"})
-        self.assertEqual({name for name in TRUSTED_CORE_PLUGINS
+                          "legacy-account-backfills", "hosting"})
+        self.assertEqual({name for name in TRUSTED_CORE_PLUGINS - {"hosting"}
                           if manager.states.get(name) == "enabled"},
-                         set(TRUSTED_CORE_PLUGINS))
+                         TRUSTED_CORE_PLUGINS - {"hosting"})
         self.assertEqual("auth" in sys.modules, auth_loaded_before)
         with app.test_client() as client:
             with client.session_transaction() as session:

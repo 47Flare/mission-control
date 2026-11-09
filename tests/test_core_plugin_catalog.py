@@ -1,4 +1,4 @@
-"""End-to-end composition checks for the four real Core plugin packages."""
+"""End-to-end composition checks for the real Core plugin packages."""
 import unittest
 
 from core import create_core_app
@@ -34,6 +34,14 @@ class _Repository:
         return None
 
 
+class _HostingPort:
+    def list_for_current_account(self):
+        return []
+
+    def get_for_current_account(self, _hosting_id):
+        return None
+
+
 def _maily_ports():
     from maily_test_host import make_legacy_test_services
     return make_legacy_test_services()
@@ -50,6 +58,7 @@ def _services(*, filer_adapter=None, maily=False, sql_catalog=None,
     if sql_catalog is not None:
         ports["sql-eler"] = {"catalog_resolver": sql_catalog,
                               "synthetic_factory": sql_synthetic_factory}
+    ports["hosting"] = _HostingPort()
     return CoreServices(
         identity=host,
         authorization=host,
@@ -71,10 +80,10 @@ class CorePluginCatalogTests(unittest.TestCase):
             config=config,
         )
 
-    def test_catalog_has_four_present_sources_and_hosting_is_allowlisted_optional(self):
+    def test_catalog_has_five_present_sources_and_hosting_is_allowlisted_optional(self):
         sources = core_plugin_sources(allow_source_tree=True)
         self.assertEqual({source.manifest.name for source in sources},
-                         {"filer", "maily", "sql-eler", "ticker"})
+                         {"filer", "maily", "sql-eler", "ticker", "hosting"})
         self.assertEqual(TRUSTED_CORE_PLUGINS,
                          frozenset({"filer", "maily", "sql-eler", "ticker", "hosting"}))
         # Discovery with no activation must never invoke a package importer.
@@ -213,7 +222,7 @@ class CorePluginCatalogTests(unittest.TestCase):
             original = next(source for source in sources if source.manifest.name == name)
             self.assertIs(manager.sources[name], original)
 
-    def test_all_four_present_real_packages_compose_together_and_disabled_is_clean(self):
+    def test_all_five_present_real_packages_compose_together_and_disabled_is_clean(self):
         source_names = {source.manifest.name
                         for source in core_plugin_sources(allow_source_tree=True)}
         app = self.make_app(source_names, services=_services(maily=True))

@@ -104,7 +104,21 @@ class InstalledDisabledPluginCompositionTests(unittest.TestCase):
     def test_verified_installed_hosting_is_disabled_without_import_or_routes(self):
         with tempfile.TemporaryDirectory(prefix="installed-disabled-hosting-") as directory:
             site, distribution = _install_hosting_metadata(Path(directory))
+            saved_modules = {
+                name: module for name, module in tuple(sys.modules.items())
+                if name == "hosting_plugin" or name.startswith("hosting_plugin.")
+            }
+            for name in saved_modules:
+                sys.modules.pop(name, None)
             saved_path = list(sys.path)
+            checkout_roots = {
+                Path(__file__).resolve().parents[1],
+                Path(__file__).resolve().parents[1] / "tests",
+            }
+            sys.path[:] = [
+                entry for entry in sys.path
+                if Path(entry or ".").resolve() not in checkout_roots
+            ]
             sys.path.insert(0, str(site))
             try:
                 from core.plugin_distributions import (
@@ -142,6 +156,7 @@ class InstalledDisabledPluginCompositionTests(unittest.TestCase):
                 for name in tuple(sys.modules):
                     if name == "hosting_plugin" or name.startswith("hosting_plugin."):
                         sys.modules.pop(name, None)
+                sys.modules.update(saved_modules)
 
     def test_verified_installed_plugin_is_discovered_but_never_imported_when_disabled(self):
         with tempfile.TemporaryDirectory(prefix="installed-disabled-") as directory:

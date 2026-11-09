@@ -1,0 +1,147 @@
+{
+  "mission": "G59 — Marco A: Hosting independente",
+  "schema_version": 1,
+  "base_commit": "d7b9e0de3bcb9bfd8c9ad1e436d59c11512ef816",
+  "branch": "integration/g59-hosting-plugin",
+  "worktree": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g59-inter",
+  "source_commits": {
+    "Forge": {
+      "branch": "feature/g59-manager-forge",
+      "commit": "3bd2dd096898cf06db940d02a46eb4667fb7e292",
+      "paths": [
+        "core/plugin_sources.py",
+        "tests/test_core_plugin_catalog.py",
+        "tests/test_installed_disabled_plugin_composition.py",
+        "tests/test_plugin_source_catalog.py"
+      ]
+    },
+    "Nexus": {
+      "branch": "feature/g59-hosting-nexus",
+      "commit": "fb37b1940bd79bfc47d37163967e4297ba6a344b",
+      "paths": [
+        "hosting_plugin/",
+        "pyproject.toml",
+        "tests/test_g59_hosting_plugin.py"
+      ]
+    },
+    "Inter": {
+      "branch": "integration/g59-hosting-plugin",
+      "commit": "e0367ab8cf3b551138905da317c2bbb5c9c97573",
+      "paths": [
+        "core/dashboard.py",
+        "tests/test_g59_modular_hosting_journey.py"
+      ]
+    }
+  },
+  "inter_commit_for_this_manifest": "the commit that adds this manifest and report",
+  "audit": {
+    "Prism": "Read-only review of active journey; source-tree composition only; no installed-wheel proof.",
+    "Aegis": "Conditional GO for synthetic composition. Operational read adapter remains blocked pending account isolation validation per read and in-flight revocation behavior."
+  },
+  "files": [
+    {
+      "path": "core/plugin_sources.py",
+      "category": "core_optional_plugin_catalog",
+      "git_blob": "c3157336ce733f17981bb4777cccde53ce2efbd4",
+      "sha256": "dca184a7b699b47f321c5d0309ccd402b3e9ba3fc153040e455edde58ae68e71",
+      "origin_commit": "3bd2dd096898cf06db940d02a46eb4667fb7e292",
+      "integration": "cherry-pick; optional allowlisted Hosting source with lazy loading"
+    },
+    {
+      "path": "hosting_plugin/plugin.py",
+      "category": "hosting_plugin_runtime",
+      "git_blob": "115d9e2fd63ac0c55f3950c4639ae8237630b3aa",
+      "sha256": "0351cffe09b0ac738128c4b1b0c028a66e705b067eb4fb3880fe63bb356d29c9",
+      "origin_commit": "fb37b1940bd79bfc47d37163967e4297ba6a344b",
+      "integration": "cherry-pick; plugin uses Core context and injected account-scoped read port"
+    },
+    {
+      "path": "hosting_plugin/manifest.json",
+      "category": "plugin_manifest",
+      "git_blob": "8ee3d438db7344a80c34cec53ef1e3bf56dab28f",
+      "sha256": "e9936c9103203c85cea5ea16daf0906587b8266462d7ad899ca253828f164ed9",
+      "origin_commit": "fb37b1940bd79bfc47d37163967e4297ba6a344b",
+      "integration": "cherry-pick"
+    },
+    {
+      "path": "core/dashboard.py",
+      "category": "core_composition_fix",
+      "git_blob": "bf805bb6c1f9f80712697aadb1c187ef0262b1ae",
+      "sha256": "e67d9d8947aebc6bf21da56b04a677a94e78a0fe4c195ab8386afb607e28f9f6",
+      "origin_commit": "e0367ab8cf3b551138905da317c2bbb5c9c97573",
+      "integration": "Inter change; passes the shared account-selection port to Core-only composition"
+    },
+    {
+      "path": "tests/test_g59_hosting_plugin.py",
+      "category": "synthetic_plugin_tests",
+      "git_blob": "70edb368d3a5ccf1f8c161f008d83ded2345bf0c",
+      "sha256": "8d10c891ff4fe67dc4e5b7fd3377fdb3ed5dd244d7eb13cbaad69315590756d5",
+      "origin_commit": "fb37b1940bd79bfc47d37163967e4297ba6a344b",
+      "integration": "cherry-pick"
+    },
+    {
+      "path": "tests/test_g59_modular_hosting_journey.py",
+      "category": "synthetic_end_to_end_test",
+      "git_blob": "4c230e779ee16e197e447f4348d0f9146f4a4eb6",
+      "sha256": "39618d046c9637dec71f75b227531d84f193d0af024630b7dc6e1d400f229329",
+      "origin_commit": "e0367ab8cf3b551138905da317c2bbb5c9c97573",
+      "integration": "Inter change; same-app synthetic login, selection, list/detail, isolation and between-request revocation"
+    },
+    {
+      "path": "tests/test_core_plugin_catalog.py",
+      "category": "test_maintenance",
+      "git_blob": "ec02d1c7e745259c96be4689880e93a503daeb48",
+      "sha256": "55046069e5ba6f9629ee4f80d39e600fb8b7b042471f76f42737ee13848e3d9d",
+      "origin_commit": "local G59 test compatibility changes",
+      "integration": "adds a synthetic Hosting port and updates source-count/all-five composition expectations"
+    },
+    {
+      "path": "tests/test_installed_disabled_plugin_composition.py",
+      "category": "test_maintenance",
+      "git_blob": "1d2893c16930a048b2f76c69cb130a1a206cbeeb",
+      "sha256": "9830ce8f301439641487b4ec18cae1cced9a946b6b632b1403cd218a1cc3aea0",
+      "origin_commit": "local G59 test compatibility changes",
+      "integration": "isolates the installed Hosting fixture from the source checkout in sys.path"
+    },
+    {
+      "path": "tests/test_modular_dashboard_lab.py",
+      "category": "test_maintenance",
+      "git_blob": "a4094b00edb658fcb2007798f20fcae4bec10a2d",
+      "sha256": "4b29ac8baed8feeb132a06edfae64a543175ac8a371b56a658ef402ad91822f8",
+      "origin_commit": "local G59 test compatibility changes",
+      "integration": "limits four-plugin test to four specialized plugins and avoids collision between optional Hosting and legacy Hosting routes"
+    },
+    {
+      "path": "tests/test_plugin_source_catalog.py",
+      "category": "test_maintenance",
+      "git_blob": "09903abb2762e9acee088c985a7919496aa8cd5f",
+      "sha256": "a44cd69afab39e5722a056bd362a549b5bb98a57857cfb742cb1e445fa880dd8",
+      "origin_commit": "local G59 test compatibility changes",
+      "integration": "expects five source-tree sources and asserts a disabled source loader is not invoked instead of relying on global sys.modules state"
+    }
+  ],
+  "validation": {
+    "targeted_tests": {
+      "test_core_plugin_catalog.py": "14 passed",
+      "test_plugin_source_catalog.py": "9 passed",
+      "test_installed_disabled_plugin_composition.py": "2 passed",
+      "test_modular_dashboard_lab.py": "18 passed"
+    },
+    "full_suite": {
+      "runner": "dev/test.ps1 (G9.3 isolated runner)",
+      "executed": 908,
+      "passed": 891,
+      "skipped": 17,
+      "failed": 0,
+      "expected_failures": 0
+    },
+    "diff_check": "passed"
+  },
+  "limitations": [
+    "Synthetic source-tree composition is validated; isolated wheel installation of Hosting is not yet demonstrated.",
+    "No persistent/admin lifecycle, independent update, or rollback workflow is added by Marco A.",
+    "Aegis identified that resource/account isolation relies on the trusted HostingReadPort filtering and revalidating the current account for each read; no operational adapter is approved.",
+    "In-flight revocation during a provider read has not been proven; between-request membership revocation is covered synthetically.",
+    "The full suite still has 17 skipped tests; they are not counted as passed."
+  ]
+}

@@ -30,7 +30,7 @@ class PluginSourceCatalogTests(unittest.TestCase):
     def test_source_tree_is_not_an_implicit_installed_distribution_fallback(self):
         with patch("core.plugin_distributions.distributions", return_value=[]):
             self.assertEqual(core_plugin_sources(), ())
-            self.assertEqual(len(core_plugin_sources(allow_source_tree=True)), 4)
+            self.assertEqual(len(core_plugin_sources(allow_source_tree=True)), 5)
 
     def test_invalid_installed_distribution_never_falls_back_to_source_tree(self):
         with patch("core.plugin_sources.resolve_installed_plugin",
@@ -49,8 +49,6 @@ class PluginSourceCatalogTests(unittest.TestCase):
         self.assertEqual(by_name["maily"].version, "1.1.0")
 
     def test_hosting_source_is_allowlisted_scoped_and_lazy(self):
-        import sys
-
         with tempfile.TemporaryDirectory(prefix="hosting-plugin-source-") as root:
             package = Path(root) / "hosting_plugin"
             package.mkdir()
@@ -74,18 +72,20 @@ class PluginSourceCatalogTests(unittest.TestCase):
             self.assertEqual(source.port_keys, ("hosting",))
             self.assertTrue(source.initialize_on_startup)
 
-            app = create_core_app(
-                secret_key=b"synthetic-core-key-long-enough-for-tests",
-                services=CoreServices(
-                    identity=_Identity(), authorization=_Authorization(), audit=_Audit()),
-                sources=sources,
-                enabled_plugins=(),
-                trusted_plugins=TRUSTED_CORE_PLUGINS,
-            )
+            with patch("core.plugins.importlib.import_module",
+                       side_effect=AssertionError("disabled Hosting code was imported")) as load:
+                app = create_core_app(
+                    secret_key=b"synthetic-core-key-long-enough-for-tests",
+                    services=CoreServices(
+                        identity=_Identity(), authorization=_Authorization(), audit=_Audit()),
+                    sources=sources,
+                    enabled_plugins=(),
+                    trusted_plugins=TRUSTED_CORE_PLUGINS,
+                )
             manager = app.extensions["47flare.plugin_manager"]
             self.assertEqual(manager.states["hosting"], "disabled")
             self.assertNotIn("hosting", manager._instances)
-            self.assertNotIn("hosting_plugin", sys.modules)
+            load.assert_not_called()
             self.assertEqual(app.test_client().get("/hosting").status_code, 404)
             self.assertEqual(app.test_client().get("/core/health").status_code, 200)
 
