@@ -1,0 +1,8 @@
+{
+  "name": "hosting",
+  "version": "1.0.0",
+  "entrypoint": "hosting_plugin:create_plugin",
+  "api_min": "1.1.0",
+  "api_max": "1.1.0",
+  "dependencies": []
+}
