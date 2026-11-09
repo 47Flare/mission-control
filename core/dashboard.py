@@ -7,6 +7,8 @@ the host explicitly selects the development-only option.
 """
 from __future__ import annotations
 
+from datetime import timedelta
+
 from .app import create_core_app, create_core_host_app, mount_core_plugins
 from .contracts import CoreServices
 from .csrf import SessionCSRF
@@ -46,8 +48,13 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
             for name in ("start", "callback", "logout", "renew", "expire")):
         # Validate host composition before creating or initializing any plugins.
         raise ValueError("OAuth flow must implement the Core host contract")
+    # Match the established legacy cookie policy: a four-hour absolute
+    # permanent-session lifetime, refreshed only when the session changes.
+    # Hosts may override either value explicitly through host_config.
+    host_values = dict(host_config or {})
+    host_values.setdefault("PERMANENT_SESSION_LIFETIME", timedelta(hours=4))
+    host_values.setdefault("SESSION_REFRESH_EACH_REQUEST", False)
     if include_legacy_dashboard:
-        host_values = dict(host_config or {})
         if initialize_legacy_modules and host_values.get("FLAREBO_LAB") != "1":
             raise ValueError("legacy module initialization is restricted to explicit lab mode")
         from legacy_dashboard_composition import modular_default_legacy_modules
@@ -84,7 +91,7 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
         enabled_plugins=enabled,
         trusted_plugins=trusted,
         config=config,
-        host_config=host_config,
+        host_config=host_values,
         csrf_protector=csrf_protector or SessionCSRF(
             session_token_key="csrf", form_token_fields=("csrf", "csrf_token")),
         template_folder=template_folder,
