@@ -432,7 +432,7 @@
   "delivery_documents": [
     {
       "path": "docs/core/G47-I-REPORT.md",
-      "sha256": "0335235bdbf6c63cdbb2f8f2a4e96a82664e898a66ef67f73c0947f042efb9bf"
+      "sha256": "a087844bba5bed3c3d51f24e98b72cc069f304dcec94abdc82c2f3bfe6b1a9d5"
     }
   ],
   "delivery_head_policy": "The manifest records the code integration head before the final report/manifest commit to avoid a self-referential commit hash; the final Git HEAD is reported by the delivery."

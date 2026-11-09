@@ -12,7 +12,7 @@ A candidata avançou em composição OAuth injetável, state OAuth laboratorial 
 - **Worktree:** `C:\Users\Montas\Documents\47flare\worktrees\integration-bo-g47-inter`
 - **Base G46:** `b4c6623bed18eb088c853282b6bdc628d2f58705`
 - **Último commit de integração de código/entregas:** `79a49ce43700b476e90a0e381c7754a66d3627c6`
-- **Commit final da candidata:** acrescentado após este relatório e o manifesto.
+- **Commit documental/final:** este relatório e o manifesto são incluídos no commit final da entrega; o SHA completo é indicado no handoff e no HEAD da branch.
 - **Manifesto:** `docs/core/G47-integration-manifest.json`
 
 ### Delegações efectivas
