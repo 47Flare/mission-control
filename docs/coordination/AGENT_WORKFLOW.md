@@ -1,4 +1,21 @@
-# Fluxo de trabalho dos agentes — G46
+# Fluxo de trabalho dos agentes — G47
+
+## Overlay da Operação Sinfonia
+
+- Base única das seis frentes: `b4c6623bed18eb088c853282b6bdc628d2f58705` (`integration/g46-continuum`).
+- Integração: `integration/g47-sinfonia`, `C:\Users\Montas\Documents\47flare\worktrees\integration-bo-g47-inter`.
+- Forge: `feature/g47-core-identity`, `C:\Users\Montas\Documents\47flare\worktrees\integration-bo-g47-forge`.
+- Vega: `feature/g47-dashboard-functional`, `C:\Users\Montas\Documents\47flare\worktrees\integration-bo-g47-vega`.
+- Aegis: `feature/g47-oauth-state`, `C:\Users\Montas\Documents\47flare\worktrees\integration-bo-g47-aegis`.
+- Nexus: `feature/g47-module-extraction`, `C:\Users\Montas\Documents\47flare\worktrees\integration-bo-g47-nexus`.
+- Prism: `feature/g47-parity`, `C:\Users\Montas\Documents\47flare\worktrees\integration-bo-g47-prism`.
+- Todos os HEADs foram criados exatamente na base G46; cada especialista altera apenas a sua worktree e os ficheiros atribuídos. O Inter é o único escritor de `docs/coordination/ACTIVE_MISSIONS.md` e `docs/coordination/AGENT_WORKFLOW.md` nesta missão.
+- Fronteiras: Forge owns `auth.py` e adapters/identidade Core; Aegis owns `core/oauth_lab.py`, contrato OAuth state e testes próprios; Vega owns shell/templates e testes Dashboard; Nexus owns `legacy_dashboard_composition.py` e extração em `core/legacy_modules/**`; Prism owns comparador e testes/matriz de paridade. Alterações fora da fronteira exigem comunicação e acordo antes de editar.
+- Interface partilhada OAuth permanece provider-neutral: `OAuthStateStore.store(state, nonce)` e `consume(state) -> nonce | None`, injetada no `CoreOAuthFlow`. Aegis não altera `core/oauth.py`; Forge não usa fallback de state em cookie/sessão para o fluxo que pretende tornar concorrente-seguro. Nenhuma frente ativa Google ou serviços reais.
+- Seth audita a G46 congelada, não a G47. Correções aplicáveis serão tratadas na G47 pela frente dona do ficheiro e só depois da reprodução/revisão.
+- Cada entrega exige commits locais, caminhos alterados, testes/resultados, limitações e worktree limpa. Não fazer push, publicação, deploy, acesso a CT ou alterações operacionais.
+
+## Histórico de coordenação G46
 
 ## Princípios
 

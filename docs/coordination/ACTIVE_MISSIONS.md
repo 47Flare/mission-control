@@ -1,4 +1,24 @@
-# Missões ativas — estado G46
+# Estado atual — G47 Operação Sinfonia
+
+Base congelada: `integration/g46-continuum` em `b4c6623bed18eb088c853282b6bdc628d2f58705`.
+Integração: `integration/g47-sinfonia` em `C:\Users\Montas\Documents\47flare\worktrees\integration-bo-g47-inter`.
+As cinco worktrees especializadas foram criadas no mesmo SHA. O Inter é o único escritor de coordenação nesta missão.
+
+| Frente | Responsável | Branch/worktree | Estado | Fronteira e dependências |
+|---|---|---|---|---|
+| G47 Inter — composição e integração | Inter | `integration/g47-sinfonia` / `integration-bo-g47-inter` | Ativa | Contratos, coordenação, integração seletiva, manifesto e relatório; aguarda entregas especializadas e auditoria G46-A. |
+| G47 Core/identidade | Forge | `feature/g47-core-identity` / `integration-bo-g47-forge` | Iniciada | `auth.py`, adapters/identidade Core e testes Forge; depende do contrato de state Aegis, sem editar ficheiros Aegis. |
+| G47 Dashboard | Vega | `feature/g47-dashboard-functional` / `integration-bo-g47-vega` | Iniciada | Shell, templates, catálogo visual e testes HTTP; sem Core auth ou composição Nexus. |
+| G47 OAuth state | Aegis | `feature/g47-oauth-state` / `integration-bo-g47-aegis` | Iniciada | Store laboratorial, testes concorrentes e contrato; Forge consome a API atual/injetada. |
+| G47 extração modular | Nexus | `feature/g47-module-extraction` / `integration-bo-g47-nexus` | Iniciada | `legacy_dashboard_composition.py` e pacote de extração/testes próprios; sem auth, shell ou comparador. |
+| G47 paridade | Prism | `feature/g47-parity` / `integration-bo-g47-prism` | Iniciada | Comparador, matriz e testes HTTP/paridade; não edita auth, composição, handlers ou shell. |
+| G46-A — auditoria independente | Seth | Thread Codex Seth; worktree G46 independente | Concluída, read-only | GO condicionado para laboratório; autorização Core GO; OAuth, identidade/sessões, bootstrap e segurança condicionados; paridade total NO-GO; publicação não avaliada/não aprovada. Reporte completo está no thread Seth. |
+
+**Base comum confirmada:** os seis HEADs iniciais são `b4c6623bed18eb088c853282b6bdc628d2f58705`; as seis worktrees estavam limpas na criação. Sem push, publicação, CTs ou serviços reais.
+
+**Achados G46-A encaminhados à G47:** (1) o state em cookie assinado não tem consumo atómico server-side entre callbacks concorrentes; (2) `/dashboard/domains` e monitorização/incidentes não estão disponíveis na shell modular; (3) `SESSION_REFRESH_EACH_REQUEST` difere entre os runners legacy e modular; (4) plugin instalado/desativado foi provado no Core, não no lifecycle visual do runner Dashboard; (5) não se reinstalaram as cinco wheels na auditoria e não há aprovação operacional. Estes pontos não se presumem corrigidos até testes G47 demonstrá-los.
+
+## Estado anterior — G46 (histórico)
 
 Atualizado pelo Inter. Base consolidada da missão: `87be179dfcf3fb9c5d36c712ebe0eb8b2791eabe`.
 
