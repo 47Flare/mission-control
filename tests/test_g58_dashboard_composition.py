@@ -1,8 +1,10 @@
 """G58 composition contract for Core client auth with legacy hosting routes."""
 import os
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 if os.environ.get("FLAREBO_LAB") != "1":
     raise RuntimeError("Tests require FLAREBO_LAB=1")
@@ -171,6 +173,18 @@ class G58DashboardCompositionTests(unittest.TestCase):
         response = self.client.get("/dashboard/client/")
         self.assertEqual(response.status_code, 200)
         self.assertIn("/dashboard/client/hosting", response.get_data(as_text=True))
+
+    def test_hosting_detail_renders_with_the_legacy_lisbon_time_filter(self):
+        self._authenticate_selected_account()
+        response = self.client.get(
+            f"/dashboard/client/hosting/{self.f.ONE}")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("loja.example", response.get_data(as_text=True))
+        formatted = self.app.jinja_env.filters["local_time"](
+            "2026-01-15T12:00:00+00:00")
+        expected = datetime.fromisoformat("2026-01-15T12:00:00+00:00").astimezone(
+            ZoneInfo("Europe/Lisbon")).strftime("%d/%m/%Y %H:%M:%S %Z")
+        self.assertEqual(formatted, expected)
 
     def test_core_client_auth_composition_fails_closed_without_explicit_host_contract(self):
         from core.dashboard import create_modular_dashboard_app

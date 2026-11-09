@@ -7,7 +7,8 @@ the host explicitly selects the development-only option.
 """
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from .app import create_core_app, create_core_host_app, mount_core_plugins
 from .contracts import CoreServices
@@ -16,6 +17,20 @@ from .legacy_adapters import (LegacyAudit, LegacyAuthorization, LegacyCSRFGuard,
                               LegacySessionIdentity, LegacySessionLifecycle, legacy_client_context,
                               legacy_hosting_context, legacy_support_source)
 from .plugin_sources import TRUSTED_CORE_PLUGINS, core_plugin_sources
+
+
+def _legacy_local_time(value):
+    """Preserve the existing Lisbon timestamp presentation for legacy views."""
+    if not value:
+        return "—"
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            return value
+        return parsed.astimezone(ZoneInfo("Europe/Lisbon")).strftime(
+            "%d/%m/%Y %H:%M:%S %Z")
+    except (ValueError, AttributeError):
+        return value
 
 
 def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
@@ -153,6 +168,9 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
             # The Core client landing route consumes this same selection port;
             # do not construct a second selector or rely on lab-wrapper wiring.
             app.extensions["47flare.account_selection"] = account_selection
+            # The existing hosting detail template uses this host presentation
+            # filter. Keep the legacy format without importing auth.py.
+            app.jinja_env.filters.setdefault("local_time", _legacy_local_time)
         if auth_blueprint is not None:
             _register_core_auth_blueprint(
                 app, auth_blueprint,
