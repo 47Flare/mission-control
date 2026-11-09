@@ -1,6 +1,6 @@
 # Plugin Lifecycle Contract v1
 
-**Status:** laboratório, integração em curso; não é um instalador operacional.
+**Status:** journal, API administrativa e executor offline demonstrados em laboratório; não é um instalador operacional.
 **Core API:** `1.1.0`.
 
 ## Fronteiras
@@ -75,8 +75,8 @@ deve ser instalado.
 
 ## Pedido e validação
 
-O endpoint administrativo (ainda fora deste contrato de implementação) deve
-validar autenticação Superadmin, autorização Core e CSRF em cada pedido. O host
+A API administrativa G62 valida autenticação Superadmin, autorização Core e
+CSRF em cada pedido. O host
 deriva `actor_ref` como identificador pseudonimizado; não passar subject, email,
 cookie, token, credencial ou dados pessoais para o journal. A aplicação deve
 carregar o catálogo aprovado de configuração confiável e obter a instalação e o
@@ -141,13 +141,34 @@ conteúdo da wheel. O SHA-256 comprova igualdade local com uma referência aprov
 não identidade do publicador. RECORD, se usado pelo loader, também não substitui
 uma cadeia de confiança externa.
 
+## Executor G62 e composição
+
+O worker local `core.plugin_artifact_worker` usa configuração host-owned e
+recebe apenas operações tipadas do journal. Instala numa venv nova por versão
+a partir de uma wheel aprovada e de um lock Core com pins exatos e hashes
+SHA-256, usando instalação offline com `--require-hashes`. O worker não importa
+o plugin. Após a promoção do apontador de seleção, o estado permanece
+`composing` até uma composição Core nova, executada pelo host de confiança,
+verificar as rotas/versão e confirmar por CAS. `open_executor_from_worker_config()`
+valida o wiring mas não processa fila e nunca pertence a um caminho HTTP.
+
+O percurso G62 foi exercitado por HTTP sintético Superadmin com CSRF, worker
+separado e composição Core nova: instalar v1.0.0, atualizar para v1.1.0,
+reverter para v1.0.0 e retirar o plugin da composição. O Core manteve health
+HTTP 200; após a remoção lógica a rota do plugin devolveu 404. Estado pretendido
+e aplicado só convergiram depois da confirmação de cada composição.
+
 ## Fora do âmbito / não alegações
 
-- Não existe aqui ligação Flask/UI nem integração com a aplicação publicada.
-- O journal não implementa o executor, staging, promoção, composição nem rollback
-  por si só; a garantia de rollback depende do executor provar o estado anterior.
-- Não existe rollback de dados nem schema operativo.
-- Instalação e remoção física não são suportadas por este contract.
-- O plugin continua a executar no processo Core; não há isolamento de processo.
-- O catálogo de aprovação é confiado porque é fornecido pelo host; o próprio
-  plugin não se pode autoaprovar.
+- O executor e a API estão limitados a configuração laboratorial; não integram
+  a aplicação publicada nem autorizam instalação operacional.
+- Rollback confirma uma composição nova de código; não reverte dados ou schema.
+- Remoção é lógica: retira o plugin da próxima composição. Wheels e venvs ficam
+  retidas para histórico e rollback; remoção física/GC não está implementada.
+- O plugin continua a executar no processo Core; a venv não é sandbox nem
+  isolamento de privilégios.
+- SHA-256, RECORD e lock comprovam consistência face à aprovação local, não
+  autenticidade do publicador.
+- O worker não tem permissões reduzidas de sistema operativo; continuidade
+  operacional e disponibilidade não foram validadas.
+- A confirmação de sucesso depende de uma composição host confiável e explícita.

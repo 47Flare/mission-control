@@ -1,0 +1,527 @@
+{
+  "schema": 1,
+  "mission": "47Flare G62-I",
+  "generated_at": "2026-11-09",
+  "branch": "integration/g62-plugin-lifecycle",
+  "base_sha": "267eb5991906bd2eb63f11a8e0e8428f10dec79c",
+  "source_head_before_report_manifest": "3b6c167026c670e235db13264425b2a8c5363dc4",
+  "scope_note": "File hashes and Git blob IDs are computed from the exact working-tree bytes at generation; commit the reviewed state without changing those bytes.",
+  "source_commits": [
+    {
+      "agent": "Forge",
+      "branch": "feature/g62-forge",
+      "sha": "80ae72d15470a1bc24335b188e097c752612e488"
+    },
+    {
+      "agent": "Aegis",
+      "branch": "feature/g62-aegis",
+      "sha": "8d8a677eaa0753ea7bf5e8a48383f639cf07f51b"
+    },
+    {
+      "agent": "Vega",
+      "branch": "feature/g62-vega",
+      "sha": "71aee7150f724c6980eeabeb4942bb54e607a314"
+    },
+    {
+      "agent": "Prism independent SDK author",
+      "branch": "feature/g62-sdk-independent",
+      "sha": "811f019b58b1924e44bf3d788dfc5a0560f15fd2"
+    },
+    {
+      "agent": "Nexus",
+      "branch": "feature/g62-nexus",
+      "sha": "96685790ea4035d0e1f014d538f9959b06242ca6"
+    }
+  ],
+  "integration_commits": [
+    {
+      "sha": "811f019b58b1924e44bf3d788dfc5a0560f15fd2",
+      "subject": "sdk: prove independent plugin lifecycle usage"
+    },
+    {
+      "sha": "80ae72d15470a1bc24335b188e097c752612e488",
+      "subject": "feat(core): define typed plugin lifecycle contract"
+    },
+    {
+      "sha": "f418100835aa19c44dd66647be58975d628b03d1",
+      "subject": "Merge branch 'feature/g62-forge' into integration/g62-plugin-lifecycle"
+    },
+    {
+      "sha": "3ea200298dfdf96a342d98171c71d05ee5e7d682",
+      "subject": "Merge branch 'feature/g62-sdk-independent' into integration/g62-plugin-lifecycle"
+    },
+    {
+      "sha": "8d8a677eaa0753ea7bf5e8a48383f639cf07f51b",
+      "subject": "security(hosting): revalidate scoped reads after provider calls"
+    },
+    {
+      "sha": "7127851118f34f0b2e18570305df5cb695f72236",
+      "subject": "feat(core): add lab plugin lifecycle request API"
+    },
+    {
+      "sha": "34021953e4a44ffc8c3132a46536cc61c3ecb781",
+      "subject": "Merge branch 'feature/g62-aegis' into integration/g62-plugin-lifecycle"
+    },
+    {
+      "sha": "f094b1706d81f7e81f204be19029b22bca0c242e",
+      "subject": "feat(core): expose lifecycle CSRF token to admin client"
+    },
+    {
+      "sha": "b27e22461b8282eafff7859ded9073edd2061dae",
+      "subject": "feat(core): report lifecycle artifact state to admin"
+    },
+    {
+      "sha": "71aee7150f724c6980eeabeb4942bb54e607a314",
+      "subject": "feat(ui): queue approved plugin lifecycle requests"
+    },
+    {
+      "sha": "f6e774e44422dc0a9afd543c319a072341158a32",
+      "subject": "Merge branch 'feature/g62-vega' into integration/g62-plugin-lifecycle"
+    },
+    {
+      "sha": "c121cead4a6f40e0b37581e0b277b31a60c288be",
+      "subject": "test(core): exercise lifecycle API and versioned SDK demo"
+    },
+    {
+      "sha": "7954849d48bb91d1242edbc57d2a2a9cbd6c483c",
+      "subject": "test(g62): align lifecycle executor composition proof"
+    },
+    {
+      "sha": "96685790ea4035d0e1f014d538f9959b06242ca6",
+      "subject": "feat(core): add lab plugin artifact executor"
+    },
+    {
+      "sha": "02f7d1d41f78fd15946a7ca4143bd1e48b2d8598",
+      "subject": "Merge branch 'feature/g62-nexus' into integration/g62-plugin-lifecycle"
+    },
+    {
+      "sha": "15ab07bc78dbdf9ce3686f2392dc8fc083b01a79",
+      "subject": "fix(g62): verify hashed dependency lock in worker"
+    },
+    {
+      "sha": "3b6c167026c670e235db13264425b2a8c5363dc4",
+      "subject": "test(g62): provide hosting read context in catalog fixtures"
+    }
+  ],
+  "files": [
+    {
+      "path": "core/app.py",
+      "classification": "core-composition",
+      "git_blob": "9c045af0f9c03e45142ef376105c21cf8f61a04a",
+      "sha256": "ff9da0238f850f3457edabb4f3242aca3256affcbc67da38d126fe5e2f3bda12",
+      "commits_touching_path_after_base": [
+        "7127851118f34f0b2e18570305df5cb695f72236"
+      ],
+      "content_basis": "working_tree_bytes_at_manifest_generation"
+    },
+    {
+      "path": "core/dashboard.py",
+      "classification": "core-composition",
+      "git_blob": "80781554c2491e6de236d99afb3963449fedf1b0",
+      "sha256": "d58120730b33e78272b27aef8efb7a2f1a8717651796977a69c6f9e670137407",
+      "commits_touching_path_after_base": [
+        "7127851118f34f0b2e18570305df5cb695f72236"
+      ],
+      "content_basis": "working_tree_bytes_at_manifest_generation"
+    },
+    {
+      "path": "core/plugin_artifact_executor.py",
+      "classification": "executor-worker",
+      "git_blob": "564e50fc35f6bd7c4eb714dfd23e62a56474fe50",
+      "sha256": "5259eee49e008d86fa6ae71f574627cd7297c07db533d711b562d4cc992b95b6",
+      "commits_touching_path_after_base": [
+        "96685790ea4035d0e1f014d538f9959b06242ca6"
+      ],
+      "content_basis": "working_tree_bytes_at_manifest_generation"
+    },
+    {
+      "path": "core/plugin_artifact_worker.py",
+      "classification": "executor-worker",
+      "git_blob": "79e7b14d4277ffa427629b015af522212ffb260c",
+      "sha256": "d6b7539451f55beaa56f02f57818e310229c88e659fbb80a3841ad09474d3888",
+      "commits_touching_path_after_base": [
+        "15ab07bc78dbdf9ce3686f2392dc8fc083b01a79",
+        "96685790ea4035d0e1f014d538f9959b06242ca6"
+      ],
+      "content_basis": "working_tree_bytes_at_manifest_generation"
+    },
+    {
+      "path": "core/plugin_lifecycle.py",
+      "classification": "core-contract-journal",
+      "git_blob": "d7f30f96b1d17df38e78a312fd618a70a051a35d",
+      "sha256": "d69d06e77ab967cef81ede76a4d9b4f2b1207b91d3a7d29b3955c880c4ec7207",
+      "commits_touching_path_after_base": [
+        "80ae72d15470a1bc24335b188e097c752612e488"
+      ],
+      "content_basis": "working_tree_bytes_at_manifest_generation"
+    },
+    {
+      "path": "core/plugin_lifecycle_admin.py",
+      "classification": "admin-api",
+      "git_blob": "7575a6e08c37eb4caa112b3fa6bb056fc0799eb1",
+      "sha256": "9fe5f81c532873f06108125fc7def7fe776da88f3fd3336939f1aa51cb7d7150",
+      "commits_touching_path_after_base": [
+        "7954849d48bb91d1242edbc57d2a2a9cbd6c483c",
+        "b27e22461b8282eafff7859ded9073edd2061dae",
+        "f094b1706d81f7e81f204be19029b22bca0c242e",
+        "7127851118f34f0b2e18570305df5cb695f72236"
+      ],
+      "content_basis": "working_tree_bytes_at_manifest_generation"
+    },
+    {
+      "path": "dev/g62_lifecycle_composer_probe.py",
+      "classification": "laboratory-harness",
+      "git_blob": "4caa2a9a3606c2cb195dee57c6f3730611fc4586",
+      "sha256": "8476deb8c541af457b60160cc1e2a197e04cd6c05482773fa53f1f4c3548de7b",
+      "commits_touching_path_after_base": [
+        "7954849d48bb91d1242edbc57d2a2a9cbd6c483c"
+      ],
+      "content_basis": "working_tree_bytes_at_manifest_generation"
+    },
+    {
+      "path": "dev/g62_lifecycle_journey.py",
+      "classification": "laboratory-harness",
+      "git_blob": "520de10dd612ba484b6288dbf98c2899d0c2c7dd",
+      "sha256": "2a7b52fef99485d93b8c5b679c5e2fbe7bbe5657108d23023c7d4ff31e233edd",
+      "commits_touching_path_after_base": [
+        "15ab07bc78dbdf9ce3686f2392dc8fc083b01a79"
+      ],
+      "content_basis": "working_tree_bytes_at_manifest_generation"
+    },
+    {
+      "path": "dev/g62_offline_installer_proof.py",
+      "classification": "laboratory-harness",
+      "git_blob": "469a2043afb4af2a17d48ee5cb097030f3ab2c73",
+      "sha256": "24b523c02aa98522533897a90e2108be29597c12e0cb71a73466d078bfd22ed7",
+      "commits_touching_path_after_base": [
+        "96685790ea4035d0e1f014d538f9959b06242ca6"
+      ],
+      "content_basis": "working_tree_bytes_at_manifest_generation"
+    },
+    {
+      "path": "docs/core/G62-I-REPORT.md",
+      "classification": "documentation",
+      "git_blob": "194735c4d959fb42c8142fcd53600d226e0949da",
+      "sha256": "cf2dc9a60a86045bcd869d3f2a2b556dee080a16dd1b7c42bb91c50289cd4d74",
+      "commits_touching_path_after_base": [],
+      "content_basis": "working_tree_bytes_at_manifest_generation"
+    },
+    {
+      "path": "docs/core/G62-NEXUS-ARTIFACT-WORKER.md",
+      "classification": "documentation",
+      "git_blob": "364e9708b23982e8a3835052ec5007de559bf9b3",
+      "sha256": "1593f8a45fe32472d7bcfa1cc7a65d06bb8196d991ba6b02d76f90aa5bd107f3",
+      "commits_touching_path_after_base": [
+        "15ab07bc78dbdf9ce3686f2392dc8fc083b01a79",
+        "96685790ea4035d0e1f014d538f9959b06242ca6"
+      ],
+      "content_basis": "working_tree_bytes_at_manifest_generation"
+    },
+    {
+      "path": "docs/core/PLUGIN_LIFECYCLE_V1.md",
+      "classification": "documentation",
+      "git_blob": "e10b99e4bb61830b54bc54ce4bef9e85ebc5155d",
+      "sha256": "7bee87fc567c34d3e97f9958f6c438e37b73a2b2262cfd7f04e6ff8b3c7ba8b9",
+      "commits_touching_path_after_base": [
+        "80ae72d15470a1bc24335b188e097c752612e488"
+      ],
+      "content_basis": "working_tree_bytes_at_manifest_generation"
+    },
+    {
+      "path": "docs/core/PLUGIN_SDK_V1.md",
+      "classification": "documentation",
+      "git_blob": "a5f308a7c870d7f8cff95b85f9d88645d5e98282",
+      "sha256": "21462783eb7c20d177f730dbb72a22fb15a395ade14923b0b08b698e4c261458",
+      "commits_touching_path_after_base": [
+        "c121cead4a6f40e0b37581e0b277b31a60c288be"
+      ],
+      "content_basis": "working_tree_bytes_at_manifest_generation"
+    },
+    {
+      "path": "hosting_plugin/contracts.py",
+      "classification": "hosting-security",
+      "git_blob": "db044197d7292275029a9afd38fd82eb78df98ed",
+      "sha256": "8daf8f671d625a9633da0e1b25195c92eacc36160b117f96c55c1713e30656dd",
+      "commits_touching_path_after_base": [
+        "8d8a677eaa0753ea7bf5e8a48383f639cf07f51b"
+      ],
+      "content_basis": "working_tree_bytes_at_manifest_generation"
+    },
+    {
+      "path": "hosting_plugin/plugin.py",
+      "classification": "hosting-security",
+      "git_blob": "a2ec493916561b280e3aba9ab6493cc02681977f",
+      "sha256": "807e3a2d0c144d0c212211544774fdaea4fe0f66289321e9d25e220e68889446",
+      "commits_touching_path_after_base": [
+        "8d8a677eaa0753ea7bf5e8a48383f639cf07f51b"
+      ],
+      "content_basis": "working_tree_bytes_at_manifest_generation"
+    },
+    {
+      "path": "sdk/build_independent_demo.ps1",
+      "classification": "independent-sdk-proof",
+      "git_blob": "7eb08f1308ce46e57fd16a16a4286540431c51df",
+      "sha256": "c64037bd10480bd08bbff77c4049726ee1da859f570ca6d3f3894b5decdf8656",
+      "commits_touching_path_after_base": [
+        "c121cead4a6f40e0b37581e0b277b31a60c288be",
+        "811f019b58b1924e44bf3d788dfc5a0560f15fd2"
+      ],
+      "content_basis": "working_tree_bytes_at_manifest_generation"
+    },
+    {
+      "path": "sdk/independent_demo/G62_INDEPENDENT_PROOF.md",
+      "classification": "independent-sdk-proof",
+      "git_blob": "7614e983e0f337593766f4f07d5fd3dc9e27a166",
+      "sha256": "00875663067d15307f9e05beeb5c740a2ac2337e697e067b7ad599f5095cef59",
+      "commits_touching_path_after_base": [
+        "811f019b58b1924e44bf3d788dfc5a0560f15fd2"
+      ],
+      "content_basis": "working_tree_bytes_at_manifest_generation"
+    },
+    {
+      "path": "sdk/independent_demo/README.md",
+      "classification": "independent-sdk-proof",
+      "git_blob": "b8f530fa7f3da531f4aa56d2e34a4bf50d4b1d57",
+      "sha256": "9cae51f5372e75cb30c2520b3ad28c40e44dd54adcbf57a19f8bcab6e509be76",
+      "commits_touching_path_after_base": [
+        "c121cead4a6f40e0b37581e0b277b31a60c288be",
+        "811f019b58b1924e44bf3d788dfc5a0560f15fd2"
+      ],
+      "content_basis": "working_tree_bytes_at_manifest_generation"
+    },
+    {
+      "path": "sdk/independent_demo/flare_independent_plugin/__init__.py",
+      "classification": "independent-sdk-proof",
+      "git_blob": "3b08f4896fc37240c884849fb6d5bba654b1006d",
+      "sha256": "a56c981e12b1bc13a2ceac04d6cada67f721adcd0134f2393c10f2596b538427",
+      "commits_touching_path_after_base": [
+        "c121cead4a6f40e0b37581e0b277b31a60c288be",
+        "811f019b58b1924e44bf3d788dfc5a0560f15fd2"
+      ],
+      "content_basis": "working_tree_bytes_at_manifest_generation"
+    },
+    {
+      "path": "sdk/independent_demo/flare_independent_plugin/manifest.json",
+      "classification": "independent-sdk-proof",
+      "git_blob": "06963eb20f7eeb1355dbaf2626311ed55a971206",
+      "sha256": "6c362976ecbaf1382f44d549470aa65d70e0c56ee262bfe522963af9b43024af",
+      "commits_touching_path_after_base": [
+        "811f019b58b1924e44bf3d788dfc5a0560f15fd2"
+      ],
+      "content_basis": "working_tree_bytes_at_manifest_generation"
+    },
+    {
+      "path": "sdk/independent_demo/host_config.py",
+      "classification": "independent-sdk-proof",
+      "git_blob": "2f7bf329f316559e25d6dd80bec30989765d40cd",
+      "sha256": "2c54a6641e5f29fe3ef752b51369b9a3f89d6190a39b2cfb99ab4ec99a3dbde5",
+      "commits_touching_path_after_base": [
+        "811f019b58b1924e44bf3d788dfc5a0560f15fd2"
+      ],
+      "content_basis": "working_tree_bytes_at_manifest_generation"
+    },
+    {
+      "path": "sdk/independent_demo/pyproject.toml",
+      "classification": "independent-sdk-proof",
+      "git_blob": "9defb1a821a393a1ca315246ceb4641ca1ea7af7",
+      "sha256": "358b87641e4c92eb162791a915d8f3aaaaf435595f96ef07fe71362e1652c04b",
+      "commits_touching_path_after_base": [
+        "7954849d48bb91d1242edbc57d2a2a9cbd6c483c",
+        "811f019b58b1924e44bf3d788dfc5a0560f15fd2"
+      ],
+      "content_basis": "working_tree_bytes_at_manifest_generation"
+    },
+    {
+      "path": "sdk/set_independent_demo_version.py",
+      "classification": "independent-sdk-proof",
+      "git_blob": "ee83c2a5d11d4ae426a121abc101dc62d2b50230",
+      "sha256": "695ee3f4fde979e7f3814cc367c4486ae8cd8541ae4fe82e2897caae862eec2e",
+      "commits_touching_path_after_base": [
+        "c121cead4a6f40e0b37581e0b277b31a60c288be"
+      ],
+      "content_basis": "working_tree_bytes_at_manifest_generation"
+    },
+    {
+      "path": "sdk/tests/test_independent_core_absent.py",
+      "classification": "independent-sdk-proof",
+      "git_blob": "73e552b4159ffe1aad223a0d713bd38a1e819230",
+      "sha256": "336b932583cc974db968e2bc3c0b3a7cb8138d0d1d38e7791deb4929870e067d",
+      "commits_touching_path_after_base": [
+        "811f019b58b1924e44bf3d788dfc5a0560f15fd2"
+      ],
+      "content_basis": "working_tree_bytes_at_manifest_generation"
+    },
+    {
+      "path": "sdk/tests/test_installed_independent_plugin.py",
+      "classification": "other",
+      "git_blob": "3922a8c59e524723c923403af646f2edb7d2097f",
+      "sha256": "3acb2ec4ae9e72de30a7b3515afa5845f0e666e18d7abe1cd8b6cff164fa2a2a",
+      "commits_touching_path_after_base": [
+        "c121cead4a6f40e0b37581e0b277b31a60c288be",
+        "811f019b58b1924e44bf3d788dfc5a0560f15fd2"
+      ],
+      "content_basis": "working_tree_bytes_at_manifest_generation"
+    },
+    {
+      "path": "static/admin_plugins.js",
+      "classification": "admin-ui",
+      "git_blob": "707370332a232066478bccf7cc998285677e27f0",
+      "sha256": "d1209aa9ce825c4fed5973ff29f9c00b6b1903a0a06aff5021855afa5da2c78f",
+      "commits_touching_path_after_base": [
+        "71aee7150f724c6980eeabeb4942bb54e607a314"
+      ],
+      "content_basis": "working_tree_bytes_at_manifest_generation"
+    },
+    {
+      "path": "templates/admin_plugins.html",
+      "classification": "admin-ui",
+      "git_blob": "6a77404c2da2722d4b9fa9517ffdad94fe7e3e50",
+      "sha256": "248a041c4cdc61154bb68c4ffb46991b5bbd9d0f73f0ce2341e097ea670e1887",
+      "commits_touching_path_after_base": [
+        "71aee7150f724c6980eeabeb4942bb54e607a314"
+      ],
+      "content_basis": "working_tree_bytes_at_manifest_generation"
+    },
+    {
+      "path": "tests/test_core_plugin_catalog.py",
+      "classification": "tests",
+      "git_blob": "8002b4b05853372e48d11fa54bacc28854e03668",
+      "sha256": "8b41fbed9b5386afa869e9f1572b2d3674f5d5ea52ce2d33d95b045ac68acc47",
+      "commits_touching_path_after_base": [
+        "3b6c167026c670e235db13264425b2a8c5363dc4"
+      ],
+      "content_basis": "working_tree_bytes_at_manifest_generation"
+    },
+    {
+      "path": "tests/test_core_plugin_lifecycle.py",
+      "classification": "tests",
+      "git_blob": "4d0feed3a7f3e588155957a9de2dcef1903b9fb1",
+      "sha256": "47797fa66d64d3ad5db4423e68973fcca0e88fe3ea0c51dc7651c7cbf4168cce",
+      "commits_touching_path_after_base": [
+        "80ae72d15470a1bc24335b188e097c752612e488"
+      ],
+      "content_basis": "working_tree_bytes_at_manifest_generation"
+    },
+    {
+      "path": "tests/test_g59_hosting_plugin.py",
+      "classification": "hosting-security",
+      "git_blob": "f5c6b0038a38d5fd35b3a2865e672d252277f2c3",
+      "sha256": "81d98df1282005870f3ef62a0ecf5f37732e885780c2dd194e0fd0528a69d68e",
+      "commits_touching_path_after_base": [
+        "8d8a677eaa0753ea7bf5e8a48383f639cf07f51b"
+      ],
+      "content_basis": "working_tree_bytes_at_manifest_generation"
+    },
+    {
+      "path": "tests/test_g59_modular_hosting_journey.py",
+      "classification": "hosting-security",
+      "git_blob": "0e485b70d3bf36aa2b325e8b15e5e9225fe5815a",
+      "sha256": "095cea97fe591703fc99958415a7c2b71367a04279a7faa0aab1b7cea940621e",
+      "commits_touching_path_after_base": [
+        "8d8a677eaa0753ea7bf5e8a48383f639cf07f51b"
+      ],
+      "content_basis": "working_tree_bytes_at_manifest_generation"
+    },
+    {
+      "path": "tests/test_g62_plugin_lifecycle_admin.py",
+      "classification": "tests",
+      "git_blob": "a1d2c03cc774ccada17f8d385c55359ec48f80b3",
+      "sha256": "892f1cc242d7961f393d0684a79e2c0338a3ca4025ff5f5d93c0df1a41bd39b2",
+      "commits_touching_path_after_base": [
+        "7954849d48bb91d1242edbc57d2a2a9cbd6c483c",
+        "c121cead4a6f40e0b37581e0b277b31a60c288be",
+        "f094b1706d81f7e81f204be19029b22bca0c242e",
+        "7127851118f34f0b2e18570305df5cb695f72236"
+      ],
+      "content_basis": "working_tree_bytes_at_manifest_generation"
+    },
+    {
+      "path": "tests/test_g62_plugin_lifecycle_ui.py",
+      "classification": "tests",
+      "git_blob": "923fbe118d714ef4c792a4431ae0d28747ff927f",
+      "sha256": "cb6b9bf1e75bfac957530cda779011ad5ee3959f19b5b3cb475eaf3665874f5f",
+      "commits_touching_path_after_base": [
+        "71aee7150f724c6980eeabeb4942bb54e607a314"
+      ],
+      "content_basis": "working_tree_bytes_at_manifest_generation"
+    },
+    {
+      "path": "tests/test_plugin_artifact_executor.py",
+      "classification": "tests",
+      "git_blob": "b7c002791c35943e62ba87a1d6beb5adbaa904e7",
+      "sha256": "571c72a9efbfd1a414818620c90a49a88a6f0e27b4610a1f5c156cb8b4665d64",
+      "commits_touching_path_after_base": [
+        "15ab07bc78dbdf9ce3686f2392dc8fc083b01a79",
+        "96685790ea4035d0e1f014d538f9959b06242ca6"
+      ],
+      "content_basis": "working_tree_bytes_at_manifest_generation"
+    }
+  ],
+  "independent_sdk_artifacts": [
+    {
+      "version": "1.0.0",
+      "filename": "47flare_independent_demo-1.0.0-py3-none-any.whl",
+      "sha256": "a4f13619f3cfb0b7cae633654450e8a699c64030096f153fd49e344b6d2c8ff9",
+      "reproducible_builds": 2
+    },
+    {
+      "version": "1.1.0",
+      "filename": "47flare_independent_demo-1.1.0-py3-none-any.whl",
+      "sha256": "b0037b39a090efcaf5b09072511c4532a8fb21bbabec30541f18a2d66680cdb7",
+      "reproducible_builds": 2
+    }
+  ],
+  "dependency_inputs": {
+    "python": "3.12.14",
+    "requirements_lock": "requirements-win-amd64-cp312.lock",
+    "requirements_lock_sha256": "fc08a06181e872e0297c544e93843ff6dba40296f2db57989f84a88841b94b23",
+    "wheelhouse_manifest_sha256": "9c5f1b7726efcdddfea71cc700c2d4b00f795c1e1c42e93dd441a05cd2074f00",
+    "wheelhouse_wheels": 17
+  },
+  "validation": {
+    "consolidated_suite": {
+      "run": 976,
+      "passed": 959,
+      "skipped": 17,
+      "failed": 0
+    },
+    "lifecycle_journey": [
+      "install 1.0.0",
+      "update 1.1.0",
+      "rollback 1.0.0",
+      "logical remove"
+    ],
+    "core_health_http_status_each_composition": 200,
+    "plugin_http_status": [
+      200,
+      200,
+      200,
+      404
+    ],
+    "csrf": {
+      "missing": 400,
+      "valid": 200
+    },
+    "offline_synthetic_installer": "PASS; no plugin import; ready marker verified",
+    "sdk_installed_tests": 3,
+    "sdk_physical_absence_test": 1,
+    "linux_tests": "17 skipped; not executed on Windows"
+  },
+  "removal_semantics": "Logical removal from selection and next composition. Artifact wheels, venv slots, and data are retained; physical cleanup is not implemented.",
+  "security_limits": [
+    "Lab configuration only; no operational installation or publication.",
+    "Plugin code runs in-process and a Python venv is not a sandbox.",
+    "Local SHA-256 and RECORD do not authenticate the publisher.",
+    "Worker is not OS privilege- or network-isolated.",
+    "No data rollback; only code selection/composition was reverted."
+  ],
+  "audit": {
+    "status": "pending",
+    "audited_sha": null
+  },
+  "manifest_self": {
+    "path": "docs/core/G62-integration-manifest.json",
+    "excluded_from_files": true,
+    "reason": "Self-referential hash; verify its Git blob in the committed tree."
+  }
+}

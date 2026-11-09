@@ -15,10 +15,12 @@ O plugin foi desenvolvido como exercício independente usando apenas `docs/core/
 
 ## Build e instalação
 
-Python 3.12.14, setuptools 84.2.1 e wheel 0.48.0. O build usa `--no-index --no-deps --no-build-isolation`, `SOURCE_DATE_EPOCH=1704067200` e saída externa à worktree. Dois builds independentes produziram o mesmo artefacto:
+Python 3.12.14, setuptools 84.2.1 e wheel 0.48.0. O build usa `--no-index --no-deps --no-build-isolation`, `SOURCE_DATE_EPOCH=1704067200` e saída externa à worktree. A primeira wheel independente do commit `811f019` tinha hash `0b82d728869e0560a3b76b086161f3e5bc70bc5f13a377dff5ecf19504a4c1ef`; durante a integração, a dependência Flask foi fixada a `2.2.5` para corresponder ao lock G9.3 e o builder recebeu suporte a versões. Dois builds por versão da fonte integrada produziram hashes idênticos:
 
-`47flare_independent_demo-1.0.0-py3-none-any.whl`
-SHA-256: `0b82d728869e0560a3b76b086161f3e5bc70bc5f13a377dff5ecf19504a4c1ef`
+- `47flare_independent_demo-1.0.0-py3-none-any.whl` — SHA-256 `a4f13619f3cfb0b7cae633654450e8a699c64030096f153fd49e344b6d2c8ff9`.
+- `47flare_independent_demo-1.1.0-py3-none-any.whl` — SHA-256 `b0037b39a090efcaf5b09072511c4532a8fb21bbabec30541f18a2d66680cdb7`.
+
+Os dois hashes repetiram-se nos diretórios de build `wheel-v1-pin`/`wheel-v1-pin-repeat` e `wheel-v2-pin`/`wheel-v2-pin-repeat`. O hash inicial acima pertence à fonte pré-adaptação e não corresponde às wheels integradas.
 
 Instalação efetuada numa venv descartável em `C:\Users\Montas\Documents\47flare\release-lab\g62-sdk-independent-20261109\venv`. Flask 2.2.5 e dependências vieram da wheelhouse local, com `--no-index`; a wheel do plugin foi instalada com `--no-index --no-deps`. `pip check`: sem dependências quebradas.
 
