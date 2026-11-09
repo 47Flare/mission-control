@@ -1,0 +1,110 @@
+"""Synthetic unit tests for host-owned plugin desired state."""
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+from core.plugin_state import (PluginStateConflict, PluginStateValidationError,
+                               SQLitePluginStateStore, desired_enabled_plugins)
+
+
+CATALOG = {"base": (), "reports": ("base",), "unused": ()}
+
+
+class PluginStateStoreTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name) / "synthetic-plugin-state.sqlite3"
+        self.store = SQLitePluginStateStore(self.path)
+        self.assertFalse(self.path.exists())
+        self.store.initialize_schema()
+
+    def request(self, plugin, enabled, revision, key):
+        return self.store.request_state(plugin_id=plugin, enabled=enabled,
+                                        expected_revision=revision, idempotency_key=key,
+                                        actor_id="synthetic-superadmin",
+                                        request_id="request-synthetic-1",
+                                        dependencies=CATALOG)
+
+    def test_explicit_path_and_schema_initialization(self):
+        with self.assertRaises(ValueError):
+            SQLitePluginStateStore(":memory:")
+        self.assertEqual(self.store.get("base").revision, 0)
+
+    def test_dependency_validation_and_desired_state_transaction(self):
+        with self.assertRaises(PluginStateValidationError):
+            self.request("reports", True, 0, "enable-reports-too-early")
+        enabled = self.request("base", True, 0, "enable-base")
+        self.assertTrue(enabled.changed)
+        self.assertEqual(enabled.state.revision, 1)
+        self.assertEqual(self.request("reports", True, 0, "enable-reports").state.revision, 1)
+        with self.assertRaises(PluginStateValidationError):
+            self.request("base", False, 1, "disable-base-too-early")
+        self.assertEqual([event["action"] for event in self.store.history()], ["enable", "enable"])
+
+    def test_revision_conflict_is_atomic_and_idempotency_is_safe(self):
+        first = self.request("base", True, 0, "same-key")
+        repeated = self.request("base", True, 0, "same-key")
+        self.assertFalse(repeated.changed)
+        self.assertEqual(repeated.event_id, first.event_id)
+        with self.assertRaises(PluginStateConflict):
+            self.store.request_state(plugin_id="base", enabled=False, expected_revision=1,
+                                     idempotency_key="same-key", actor_id="synthetic-superadmin",
+                                     request_id="request-synthetic-1", dependencies=CATALOG)
+        with self.assertRaises(PluginStateConflict):
+            self.request("base", False, 0, "stale-key")
+        self.assertEqual(self.store.get("base").revision, 1)
+        self.assertEqual(len(self.store.history()), 1)
+
+    def test_competing_compare_and_set_has_one_winner(self):
+        barrier = threading.Barrier(3)
+        outcomes = []
+
+        def worker(key):
+            barrier.wait()
+            try:
+                outcomes.append(self.request("base", True, 0, key).changed)
+            except PluginStateConflict:
+                outcomes.append("conflict")
+
+        threads = [threading.Thread(target=worker, args=(key,))
+                   for key in ("concurrent-a", "concurrent-b")]
+        for thread in threads:
+            thread.start()
+        barrier.wait()
+        for thread in threads:
+            thread.join()
+        self.assertCountEqual(outcomes, [True, "conflict"])
+        self.assertEqual(len(self.store.history()), 1)
+
+    def test_composition_snapshot_marks_applied_only_when_current(self):
+        first = self.store.snapshot(list(CATALOG))
+        self.assertEqual(dict(first.desired), {"base": False, "reports": False, "unused": False})
+        self.assertTrue(self.store.record_applied_snapshot(
+            first, {"base": "disabled", "reports": "disabled", "unused": "missing"},
+            "compose-synthetic-1"))
+        self.request("base", True, 0, "enable-base")
+        stale = self.store.record_applied_snapshot(
+            first, {"base": "disabled", "reports": "disabled", "unused": "missing"},
+            "compose-stale")
+        self.assertFalse(stale)
+        self.assertEqual(self.store.applied("base")["revision"], 0)
+        snapshot = self.store.snapshot(list(CATALOG))
+        self.assertEqual(desired_enabled_plugins(self.store, list(CATALOG)), frozenset({"base"}))
+        self.assertTrue(self.store.record_applied_snapshot(
+            snapshot, {"base": "enabled", "reports": "disabled", "unused": "missing"},
+            "compose-synthetic-2"))
+        self.assertTrue(self.store.applied("base")["enabled"])
+
+    def test_history_is_sanitized_and_limits_are_bounded(self):
+        self.request("base", True, 0, "enable-base")
+        event = self.store.history()[0]
+        self.assertEqual(set(event), {"event_id", "plugin_id", "action", "previous_enabled",
+                                      "enabled", "revision", "actor_id", "request_id", "created_at"})
+        with self.assertRaises(ValueError):
+            self.store.history(limit=501)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
