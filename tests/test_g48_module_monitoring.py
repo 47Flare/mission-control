@@ -132,10 +132,10 @@ class G48MonitoringModuleTests(unittest.TestCase):
         domains = client.get("/dashboard/domains")
         self.assertEqual(domains.status_code, 200)
         self.assertIn(b"synthetic.example", domains.data)
-        self.assertIn(b"Synthetic account", domains.data)
+        self.assertNotIn(b"Synthetic account", domains.data)
         incident = client.get("/dashboard/incidents/" + INCIDENT_ID)
         self.assertEqual(incident.status_code, 200)
-        self.assertIn(b"Synthetic account", incident.data)
+        self.assertNotIn(b"Synthetic account", incident.data)
         self.assertEqual(provider.calls, [
             ("get_status",), ("get_history",), ("get_domain_context",),
             ("get_incident", INCIDENT_ID),

@@ -68,10 +68,68 @@ def _path_available(app, path):
         return False
 
 
+def _tool_route_authorized(app, manager, identity, tool, route_policies):
+    try:
+        endpoint, _values = app.url_map.bind("localhost").match(
+            tool["path"], method="GET", return_rule=False)
+    except HTTPException:
+        return False
+    permission = route_policies.get(endpoint)
+    if permission is None:
+        return True
+    decision = manager.services.authorization.authorize(AuthorizationRequest(
+        identity=identity, permission=permission))
+    return decision.allowed is True
+
+
 def install_modular_dashboard_shell(app):
     """Install the shared landing page without importing the legacy bootstrap."""
     if "core_dashboard_home" in app.view_functions:
         raise ValueError("modular Dashboard shell is already installed")
+
+    @app.context_processor
+    def modular_shell_navigation_context():
+        """Share the authorized shell catalogue with mounted modular screens."""
+        manager = current_app.extensions.get("47flare.plugin_manager")
+        identity = (manager.services.identity.current_identity()
+                    if manager is not None else None)
+        if identity is None:
+            return {"dashboard_shell_tools": []}
+        try:
+            tools = list(_dashboard_data(identity)["tools"])
+        except HTTPException:
+            return {"dashboard_shell_tools": []}
+        from flask import url_for
+        plugin_paths = set()
+        authorized = {}
+        route_policies = {endpoint: permission for (endpoint, method), permission
+                          in manager._route_policies.items() if method == "GET"}
+        tools = [tool for tool in tools if _tool_route_authorized(
+            current_app, manager, identity, tool, route_policies)]
+        for item in manager.menus:
+            if item["endpoint"] not in current_app.view_functions:
+                continue
+            try:
+                href = url_for(item["endpoint"])
+            except BuildError:
+                continue
+            if not _path_available(current_app, href):
+                continue
+            plugin_paths.add(href)
+            decision = manager.services.authorization.authorize(AuthorizationRequest(
+                identity=identity, permission=item["permission"]))
+            if decision.allowed is True:
+                existing = next((tool for tool in tools if tool["path"] == href), None)
+                authorized[href] = existing or {
+                    "category": ["Extensões", "Extensions"],
+                    "name": [item["label"]["pt"], item["label"]["en"]],
+                    "description": ["Interface administrativa do plugin.",
+                                    "Plugin administration interface."],
+                    "path": href, "state": "operational", "icon": "◇",
+                }
+        tools = [tool for tool in tools if tool["path"] not in plugin_paths]
+        tools.extend(authorized.values())
+        return {"dashboard_shell_tools": tools}
 
     @app.get("/dashboard/", endpoint="core_dashboard_home")
     def dashboard_home():
@@ -84,6 +142,10 @@ def install_modular_dashboard_shell(app):
         data = _dashboard_data(identity)
         admin = data["admin"]
         tools = data["tools"]
+        route_policies = {endpoint: permission for (endpoint, method), permission
+                          in manager._route_policies.items() if method == "GET"}
+        tools = [tool for tool in tools if _tool_route_authorized(
+            current_app, manager, identity, tool, route_policies)]
         plugin_route_paths = set()
         authorized_plugin_tools = {}
         for item in manager.menus:
