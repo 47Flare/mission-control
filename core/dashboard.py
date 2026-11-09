@@ -27,6 +27,7 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
                                  legacy_modules=None, allow_source_tree=False,
                                  include_legacy_monitoring=False,
                                  include_core_dashboard_shell=False,
+                                 include_core_client_auth_routes=False,
                                  dashboard_read_model=None,
                                  dashboard_preferences_port=None,
                                  dashboard_preferences_store=None):
@@ -46,14 +47,34 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
         raise ValueError("include_legacy_monitoring must be an explicit boolean")
     if type(include_core_dashboard_shell) is not bool:
         raise ValueError("include_core_dashboard_shell must be an explicit boolean")
+    if type(include_core_client_auth_routes) is not bool:
+        raise ValueError("include_core_client_auth_routes must be an explicit boolean")
     if include_core_dashboard_shell and include_legacy_dashboard:
         raise ValueError("Core dashboard shell opt-in requires a Core-only composition")
-    if include_legacy_dashboard and account_selection is not None:
-        raise ValueError(
-            "Core client authentication routes cannot coexist with the legacy client portal")
     sources = core_plugin_sources(allow_source_tree=allow_source_tree)
     trusted = set(TRUSTED_CORE_PLUGINS)
     host_values = dict(host_config or {})
+    if include_core_client_auth_routes:
+        if (not include_legacy_dashboard or host_values.get("FLAREBO_LAB") != "1"
+                or oauth_flow is None or account_selection is None):
+            raise ValueError(
+                "Core client auth with legacy routes requires an explicit synthetic lab host")
+        if initialize_legacy_modules:
+            raise ValueError(
+                "Core client auth composition must not initialize legacy modules")
+        if legacy_modules is None:
+            raise ValueError(
+                "Core client auth composition requires an explicit legacy module selection")
+        from legacy_dashboard_composition import _configured_modules
+        if _configured_modules(legacy_modules) != frozenset({"legacy-hosting"}):
+            raise ValueError(
+                "Core client auth composition may mount only legacy-hosting")
+        if not callable(host_values.get("HOSTING_INVENTORY")):
+            raise ValueError(
+                "Core client auth composition requires a synthetic hosting inventory port")
+    elif include_legacy_dashboard and account_selection is not None:
+        raise ValueError(
+            "Core account selection with legacy routes requires explicit client auth composition")
     if include_core_dashboard_shell and host_values.get("FLAREBO_LAB") != "1":
         raise ValueError("Core dashboard shell opt-in is restricted to the laboratory")
     if include_core_dashboard_shell and (oauth_flow is None or account_selection is None):
@@ -96,7 +117,8 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
             csrf=csrf_guard,
             account_selection=account_selection,
             include_client_routes=(account_selection is not None
-                                   and not include_legacy_dashboard),
+                                   and (not include_legacy_dashboard
+                                        or include_core_client_auth_routes)),
         )
     # Match the established legacy cookie policy: a four-hour absolute
     # permanent-session lifetime, refreshed only when the session changes.
@@ -125,18 +147,22 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
             plugin_config=config,
             initialize_on_startup=initialize_legacy_modules,
             services=services,
+            include_legacy_client_portal=not include_core_client_auth_routes,
         )
         if auth_blueprint is not None:
             _register_core_auth_blueprint(
                 app, auth_blueprint,
                 include_client_routes=(account_selection is not None
-                                        and not include_legacy_dashboard))
+                                        and (not include_legacy_dashboard
+                                             or include_core_client_auth_routes)))
         _install_dashboard_shell(
             app, dashboard_read_model=dashboard_read_model,
             dashboard_preferences_port=dashboard_preferences_port,
             dashboard_preferences_store=dashboard_preferences_store,
-            include_client_home=False)
-        app.extensions["47flare.dashboard.bootstrap"] = "modular-core-dashboard"
+            include_client_home=include_core_client_auth_routes)
+        app.extensions["47flare.dashboard.bootstrap"] = (
+            "modular-core-dashboard-client-auth" if include_core_client_auth_routes
+            else "modular-core-dashboard")
         if oauth_flow is not None:
             app.extensions["47flare.identity.oauth_flow"] = oauth_flow
         return app

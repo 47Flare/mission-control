@@ -251,10 +251,17 @@ def mount_legacy_dashboard(app, *, csrf_protector=None, _package_root=None,
                            additional_sources=(), additional_enabled_plugins=(),
                            additional_trusted_plugins=(), plugin_ports=None,
                            plugin_config=None, initialize_on_startup=True,
-                           services=None):
+                           services=None, include_legacy_client_portal=True):
     """Mount the mandatory host foundation and configured legacy modules."""
+    if type(include_legacy_client_portal) is not bool:
+        raise ValueError("include_legacy_client_portal must be an explicit boolean")
     selected = _configured_modules(app.config.get("LEGACY_DASHBOARD_MODULES"))
     enabled = set(_validate_selection(selected))
+    if not include_legacy_client_portal:
+        # Core owns authentication, account selection and the client landing
+        # route in this composition. Keep the source discoverable but inactive
+        # so the legacy portal cannot collide with or bypass those handlers.
+        enabled.discard("legacy-client-portal")
     legacy_plugin_config = app.config.get("LEGACY_DASHBOARD_PLUGIN_CONFIG", {})
     if not isinstance(legacy_plugin_config, Mapping):
         raise ValueError("LEGACY_DASHBOARD_PLUGIN_CONFIG must be a mapping")
