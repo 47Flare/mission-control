@@ -50,7 +50,7 @@ class G62PluginLifecycleAdminTests(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name).resolve()
         self.store = SQLitePluginLifecycleStore(
-            self.root / "plugin-lifecycle.sqlite")
+            self.root / "operations.sqlite")
         self.store.initialize_schema()
         self.artifact = ApprovedArtifact(
             artifact_id="demo-1.0.0-wheel",

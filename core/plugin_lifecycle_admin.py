@@ -43,8 +43,8 @@ def _validate_lab_store_path(app, store):
     if not root.is_dir() or not isinstance(store_path, Path):
         raise ValueError("plugin lifecycle requires a dedicated lab SQLite journal")
     resolved_store = store_path.resolve(strict=False)
-    if resolved_store.name != "plugin-lifecycle.sqlite" or resolved_store.parent != root:
-        raise ValueError("plugin lifecycle journal must be plugin-lifecycle.sqlite under its lab root")
+    if resolved_store.name != "operations.sqlite" or resolved_store.parent != root:
+        raise ValueError("plugin lifecycle journal must be operations.sqlite under its lab root")
 
 
 def _operation_json(operation):
