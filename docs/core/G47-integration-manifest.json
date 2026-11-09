@@ -1,0 +1,439 @@
+{
+  "schema_version": 1,
+  "mission": "47Flare G47 Operação Sinfonia",
+  "branch": "integration/g47-sinfonia",
+  "worktree": "C:\\Users\\Montas\\Documents\\47flare\\worktrees\\integration-bo-g47-inter",
+  "base_commit": "b4c6623bed18eb088c853282b6bdc628d2f58705",
+  "code_integration_head": "79a49ce43700b476e90a0e381c7754a66d3627c6",
+  "source_worktrees": [
+    {
+      "agent": "Forge",
+      "branch": "feature/g47-core-identity",
+      "head": "cefb346daf518a7ab8365f2f64e699696df9fdaf"
+    },
+    {
+      "agent": "Aegis",
+      "branch": "feature/g47-oauth-state",
+      "head": "371c0e1b21bae1b7d583327014f879404ab83d34"
+    },
+    {
+      "agent": "Vega",
+      "branch": "feature/g47-dashboard-functional",
+      "head": "df943d2e63103475e7403bb0d92b97a11c7cb2ed"
+    },
+    {
+      "agent": "Nexus",
+      "branch": "feature/g47-module-extraction",
+      "head": "ec28886b4267cc394e9cc737b7b24422666b9ac4"
+    },
+    {
+      "agent": "Prism",
+      "branch": "feature/g47-parity",
+      "head": "42af79bf819237745946d386b66fb2fcb262265a"
+    }
+  ],
+  "integration_commits": [
+    {
+      "agent": "Inter",
+      "source": "8e4b9307cc3c4819090ceb83e4d34703624adf2a",
+      "integration": "8e4b9307cc3c4819090ceb83e4d34703624adf2a",
+      "purpose": "coordination baseline"
+    },
+    {
+      "agent": "Aegis",
+      "source": "371c0e1b21bae1b7d583327014f879404ab83d34",
+      "integration": "c4d9165b9d14b64028091a1c3ad9f01742fae2a7",
+      "purpose": "laboratory OAuth state"
+    },
+    {
+      "agent": "Forge",
+      "source": "cefb346daf518a7ab8365f2f64e699696df9fdaf",
+      "integration": "cbbbd77c25cf502344521adaa026fb668293e48c",
+      "purpose": "legacy OAuth composition factory"
+    },
+    {
+      "agent": "Vega",
+      "source": "df943d2e63103475e7403bb0d92b97a11c7cb2ed",
+      "integration": "85622edcbe49bd81d392454dfbbe5e44bfd8809b",
+      "purpose": "Dashboard verification/localization"
+    },
+    {
+      "agent": "Nexus",
+      "source": "ec28886b4267cc394e9cc737b7b24422666b9ac4",
+      "integration": "16de28f61bb075bd25fac9b6c1d8799653dc299b",
+      "purpose": "Resources/Domains adapters"
+    },
+    {
+      "agent": "Inter",
+      "source": "8ab3f2b02f6c1ac3c99ee4b527e7519aad94e894",
+      "integration": "8ab3f2b02f6c1ac3c99ee4b527e7519aad94e894",
+      "purpose": "audit handoff and mission status"
+    },
+    {
+      "agent": "Prism",
+      "source": "a84f61bddc7d0c92800e0cb6480d6e43183e04d5",
+      "integration": "4ee1c55c460649377d1d82a24166286dc8c0bfbe",
+      "purpose": "parity matrix/tests"
+    },
+    {
+      "agent": "Prism",
+      "source": "42af79bf819237745946d386b66fb2fcb262265a",
+      "integration": "79a49ce43700b476e90a0e381c7754a66d3627c6",
+      "purpose": "parity report"
+    },
+    {
+      "agent": "Inter",
+      "source": "9d22fa8b9150a97dac1831b1085e52a6da9bb44b",
+      "integration": "9d22fa8b9150a97dac1831b1085e52a6da9bb44b",
+      "purpose": "final G47 coordination and validation status"
+    },
+    {
+      "agent": "Inter",
+      "source": "bc15b91c7e7d496ad8e9affb851f849c13157343",
+      "integration": "bc15b91c7e7d496ad8e9affb851f849c13157343",
+      "purpose": "mark G47 candidate ready for independent audit"
+    }
+  ],
+  "files": [
+    {
+      "path": "auth.py",
+      "agent": "Forge",
+      "category": "legacy OAuth composition",
+      "method": "Selective cherry-pick, exact bytes",
+      "rationale": "Core factory is injected; Authlib legacy route behavior remains.",
+      "source_commit": "cefb346daf518a7ab8365f2f64e699696df9fdaf",
+      "source_git_blob": "47295773ca66f986963cf457763b9843ca14b88f",
+      "source_sha256": "9a2da7b17b44f39be99c392751c1979be1d0eb610f574c5a51470b1dd91df47d",
+      "integration_commit": "cbbbd77c25cf502344521adaa026fb668293e48c",
+      "integration_git_blob": "47295773ca66f986963cf457763b9843ca14b88f",
+      "integration_sha256": "9a2da7b17b44f39be99c392751c1979be1d0eb610f574c5a51470b1dd91df47d",
+      "byte_identical_to_source": true
+    },
+    {
+      "path": "core/legacy_identity.py",
+      "agent": "Forge",
+      "category": "Core identity adapter",
+      "method": "Selective cherry-pick, exact bytes",
+      "rationale": "Composition factory with explicit provider, state store and Core services.",
+      "source_commit": "cefb346daf518a7ab8365f2f64e699696df9fdaf",
+      "source_git_blob": "18b28e3dd260f5c6db8445a8f1e6701cd9143ed3",
+      "source_sha256": "ca8ae920e13953f41d893c0e489f7eee315c7587f04bd31715446469054bb5ed",
+      "integration_commit": "cbbbd77c25cf502344521adaa026fb668293e48c",
+      "integration_git_blob": "18b28e3dd260f5c6db8445a8f1e6701cd9143ed3",
+      "integration_sha256": "ca8ae920e13953f41d893c0e489f7eee315c7587f04bd31715446469054bb5ed",
+      "byte_identical_to_source": true
+    },
+    {
+      "path": "tests/test_g47_core_identity.py",
+      "agent": "Forge",
+      "category": "synthetic tests",
+      "method": "Selective cherry-pick, exact bytes",
+      "rationale": "Injection, failure-closed behavior and fake provider.",
+      "source_commit": "cefb346daf518a7ab8365f2f64e699696df9fdaf",
+      "source_git_blob": "bf7dad36a7ee765742c0b820a2fdf651e732d0a0",
+      "source_sha256": "b8fb2f08bf51df4bef61675fc513d2d4bf8670fdfb707312f0c68bfe25acf5d6",
+      "integration_commit": "cbbbd77c25cf502344521adaa026fb668293e48c",
+      "integration_git_blob": "bf7dad36a7ee765742c0b820a2fdf651e732d0a0",
+      "integration_sha256": "b8fb2f08bf51df4bef61675fc513d2d4bf8670fdfb707312f0c68bfe25acf5d6",
+      "byte_identical_to_source": true
+    },
+    {
+      "path": "docs/core/G47-F-REPORT.md",
+      "agent": "Forge",
+      "category": "agent report",
+      "method": "Selective cherry-pick, exact bytes",
+      "rationale": "Forge scope, tests and limitations.",
+      "source_commit": "cefb346daf518a7ab8365f2f64e699696df9fdaf",
+      "source_git_blob": "ddb9c7ff09ab94d8a779c8a744704bbba3447e5f",
+      "source_sha256": "b85bf654dcb84a65069f15e011f9c3f1a7c3a3921e9341699a064fbe05c6b1eb",
+      "integration_commit": "cbbbd77c25cf502344521adaa026fb668293e48c",
+      "integration_git_blob": "ddb9c7ff09ab94d8a779c8a744704bbba3447e5f",
+      "integration_sha256": "b85bf654dcb84a65069f15e011f9c3f1a7c3a3921e9341699a064fbe05c6b1eb",
+      "byte_identical_to_source": true
+    },
+    {
+      "path": "core/oauth_lab.py",
+      "agent": "Aegis",
+      "category": "laboratory security mechanism",
+      "method": "Selective cherry-pick, exact bytes",
+      "rationale": "SQLite local state store; no operational wiring.",
+      "source_commit": "371c0e1b21bae1b7d583327014f879404ab83d34",
+      "source_git_blob": "bd1317de9a624f26dc6acf44212d5587e77d91f5",
+      "source_sha256": "2ae318bd51d70f078fd36bd21777f9275fc1fa507390355641dbbfae5de8f0d5",
+      "integration_commit": "c4d9165b9d14b64028091a1c3ad9f01742fae2a7",
+      "integration_git_blob": "bd1317de9a624f26dc6acf44212d5587e77d91f5",
+      "integration_sha256": "2ae318bd51d70f078fd36bd21777f9275fc1fa507390355641dbbfae5de8f0d5",
+      "byte_identical_to_source": true
+    },
+    {
+      "path": "docs/core/G47-OAUTH-STATE-CONTRACT.md",
+      "agent": "Aegis",
+      "category": "security contract",
+      "method": "Selective cherry-pick, exact bytes",
+      "rationale": "Documents single-use lab contract and its limits.",
+      "source_commit": "371c0e1b21bae1b7d583327014f879404ab83d34",
+      "source_git_blob": "fc2da6bc77e5f797e85e1040135307418ef99e94",
+      "source_sha256": "10b7637c9fd99de75610924d600416c94fdd23ada3d0192a6ba0987100049879",
+      "integration_commit": "c4d9165b9d14b64028091a1c3ad9f01742fae2a7",
+      "integration_git_blob": "fc2da6bc77e5f797e85e1040135307418ef99e94",
+      "integration_sha256": "10b7637c9fd99de75610924d600416c94fdd23ada3d0192a6ba0987100049879",
+      "byte_identical_to_source": true
+    },
+    {
+      "path": "tests/test_g47_oauth_state_atomicity.py",
+      "agent": "Aegis",
+      "category": "adversarial synthetic tests",
+      "method": "Selective cherry-pick, exact bytes",
+      "rationale": "Concurrency, replay, expiry, store failure and provider failure.",
+      "source_commit": "371c0e1b21bae1b7d583327014f879404ab83d34",
+      "source_git_blob": "25168274bcc5b60476dbdfd2b0a4d4a103230fc5",
+      "source_sha256": "8f996ff9c77ff57fbf8c45600220562decd2cc6b7d571444181a6778756495e8",
+      "integration_commit": "c4d9165b9d14b64028091a1c3ad9f01742fae2a7",
+      "integration_git_blob": "25168274bcc5b60476dbdfd2b0a4d4a103230fc5",
+      "integration_sha256": "8f996ff9c77ff57fbf8c45600220562decd2cc6b7d571444181a6778756495e8",
+      "byte_identical_to_source": true
+    },
+    {
+      "path": "templates/dashboard_modular.html",
+      "agent": "Vega",
+      "category": "Dashboard template",
+      "method": "Selective cherry-pick, exact bytes",
+      "rationale": "Role label localized PT/EN.",
+      "source_commit": "df943d2e63103475e7403bb0d92b97a11c7cb2ed",
+      "source_git_blob": "73b54df915a2c5411c735eb962cf405a270cd0aa",
+      "source_sha256": "1fce3345542a04b7e40afa469a1024bac5c2d5de30a37574596cd66c4f1f2903",
+      "integration_commit": "85622edcbe49bd81d392454dfbbe5e44bfd8809b",
+      "integration_git_blob": "73b54df915a2c5411c735eb962cf405a270cd0aa",
+      "integration_sha256": "1fce3345542a04b7e40afa469a1024bac5c2d5de30a37574596cd66c4f1f2903",
+      "byte_identical_to_source": true
+    },
+    {
+      "path": "tests/test_g47_dashboard_routes_http.py",
+      "agent": "Vega",
+      "category": "synthetic HTTP tests",
+      "method": "Selective cherry-pick, exact bytes",
+      "rationale": "Catalogue links, content and profile visibility.",
+      "source_commit": "df943d2e63103475e7403bb0d92b97a11c7cb2ed",
+      "source_git_blob": "197c9f64f2fd99dabb7f19165ebd35e6e625ae81",
+      "source_sha256": "825fda24ef87d2d6b904b9ae3f43a71fb775df2d6e8450f467114c728753e05b",
+      "integration_commit": "85622edcbe49bd81d392454dfbbe5e44bfd8809b",
+      "integration_git_blob": "197c9f64f2fd99dabb7f19165ebd35e6e625ae81",
+      "integration_sha256": "825fda24ef87d2d6b904b9ae3f43a71fb775df2d6e8450f467114c728753e05b",
+      "byte_identical_to_source": true
+    },
+    {
+      "path": "docs/core/G47-V-REPORT.md",
+      "agent": "Vega",
+      "category": "agent report",
+      "method": "Selective cherry-pick, exact bytes",
+      "rationale": "Dashboard scope and intentionally unported monitoring.",
+      "source_commit": "df943d2e63103475e7403bb0d92b97a11c7cb2ed",
+      "source_git_blob": "b901e50933fd2d7931634e0bd99d00892e66253a",
+      "source_sha256": "fcbd42a5597355d4923ec9132a147035ed0e4dc2d7bb2beefea27feb3c9b611a",
+      "integration_commit": "85622edcbe49bd81d392454dfbbe5e44bfd8809b",
+      "integration_git_blob": "b901e50933fd2d7931634e0bd99d00892e66253a",
+      "integration_sha256": "fcbd42a5597355d4923ec9132a147035ed0e4dc2d7bb2beefea27feb3c9b611a",
+      "byte_identical_to_source": true
+    },
+    {
+      "path": "core/legacy_modules/__init__.py",
+      "agent": "Nexus",
+      "category": "legacy module package",
+      "method": "Selective cherry-pick, exact bytes",
+      "rationale": "Package boundary for extracted catalog adapters.",
+      "source_commit": "ec28886b4267cc394e9cc737b7b24422666b9ac4",
+      "source_git_blob": "8d8ffdf8b2a90ba58b21b3b61723a1241336df90",
+      "source_sha256": "6209f36a86153b90a57cf1833aeeae3746bff71124fa20c25f2fdb2f60ef6cd0",
+      "integration_commit": "16de28f61bb075bd25fac9b6c1d8799653dc299b",
+      "integration_git_blob": "8d8ffdf8b2a90ba58b21b3b61723a1241336df90",
+      "integration_sha256": "6209f36a86153b90a57cf1833aeeae3746bff71124fa20c25f2fdb2f60ef6cd0",
+      "byte_identical_to_source": true
+    },
+    {
+      "path": "core/legacy_modules/catalogs.py",
+      "agent": "Nexus",
+      "category": "legacy module adapters",
+      "method": "Selective cherry-pick, exact bytes",
+      "rationale": "Resources and Domains adapters; handlers remain legacy.",
+      "source_commit": "ec28886b4267cc394e9cc737b7b24422666b9ac4",
+      "source_git_blob": "1b39cc0681a966a546f105bfcde4975ed7db20f0",
+      "source_sha256": "afd60913dfe0abd7521980ab4c79a28c42f3ffa9b715e7e5bec168ea9f6cebfc",
+      "integration_commit": "16de28f61bb075bd25fac9b6c1d8799653dc299b",
+      "integration_git_blob": "1b39cc0681a966a546f105bfcde4975ed7db20f0",
+      "integration_sha256": "afd60913dfe0abd7521980ab4c79a28c42f3ffa9b715e7e5bec168ea9f6cebfc",
+      "byte_identical_to_source": true
+    },
+    {
+      "path": "legacy_dashboard_composition.py",
+      "agent": "Nexus",
+      "category": "legacy composition",
+      "method": "Selective cherry-pick, exact bytes",
+      "rationale": "Uses extracted adapters while preserving routes and policies.",
+      "source_commit": "ec28886b4267cc394e9cc737b7b24422666b9ac4",
+      "source_git_blob": "153d1898a4214be6b40d35bd175dde73247ff503",
+      "source_sha256": "6edb109aca78a106b20f7ea84077eb572f693879238e1e794c5065d5378bd415",
+      "integration_commit": "16de28f61bb075bd25fac9b6c1d8799653dc299b",
+      "integration_git_blob": "153d1898a4214be6b40d35bd175dde73247ff503",
+      "integration_sha256": "6edb109aca78a106b20f7ea84077eb572f693879238e1e794c5065d5378bd415",
+      "byte_identical_to_source": true
+    },
+    {
+      "path": "tests/test_g47_module_extraction_catalogs.py",
+      "agent": "Nexus",
+      "category": "synthetic extraction tests",
+      "method": "Selective cherry-pick, exact bytes",
+      "rationale": "Route/policy parity, absent-import simulation and independent modules.",
+      "source_commit": "ec28886b4267cc394e9cc737b7b24422666b9ac4",
+      "source_git_blob": "d6f7ac6c955c04a3a0e7dcb76c1e866166123bd6",
+      "source_sha256": "a9d8bfdbba4355f900aaf3c9e2d200eefb5f4596742ecdb0c96ee66ced0251e7",
+      "integration_commit": "16de28f61bb075bd25fac9b6c1d8799653dc299b",
+      "integration_git_blob": "d6f7ac6c955c04a3a0e7dcb76c1e866166123bd6",
+      "integration_sha256": "a9d8bfdbba4355f900aaf3c9e2d200eefb5f4596742ecdb0c96ee66ced0251e7",
+      "byte_identical_to_source": true
+    },
+    {
+      "path": "core/composition_parity.py",
+      "agent": "Prism",
+      "category": "parity tooling",
+      "method": "Selective cherry-pick, exact bytes",
+      "rationale": "Classifies structural route deltas; unknowns remain not_verified.",
+      "source_commit": "a84f61bddc7d0c92800e0cb6480d6e43183e04d5",
+      "source_git_blob": "e4ebbc5a90f02fc70a2fcc55d6eccd1c201d957b",
+      "source_sha256": "3c53950406c1c9579f48899c31e52d0e0cbdc9f320f1f3653b5d44967a709f57",
+      "integration_commit": "4ee1c55c460649377d1d82a24166286dc8c0bfbe",
+      "integration_git_blob": "e4ebbc5a90f02fc70a2fcc55d6eccd1c201d957b",
+      "integration_sha256": "3c53950406c1c9579f48899c31e52d0e0cbdc9f320f1f3653b5d44967a709f57",
+      "byte_identical_to_source": true
+    },
+    {
+      "path": "dev/compare_compositions.py",
+      "agent": "Prism",
+      "category": "parity tooling",
+      "method": "Selective cherry-pick, exact bytes",
+      "rationale": "Optional Markdown matrix output for snapshots.",
+      "source_commit": "a84f61bddc7d0c92800e0cb6480d6e43183e04d5",
+      "source_git_blob": "6016a56811ab1d5eac052601ce2b9b1cec0b9c15",
+      "source_sha256": "867bc414d242975248abe5f2c335e7973efdc255f21f48216fccd3497b3d2083",
+      "integration_commit": "4ee1c55c460649377d1d82a24166286dc8c0bfbe",
+      "integration_git_blob": "6016a56811ab1d5eac052601ce2b9b1cec0b9c15",
+      "integration_sha256": "867bc414d242975248abe5f2c335e7973efdc255f21f48216fccd3497b3d2083",
+      "byte_identical_to_source": true
+    },
+    {
+      "path": "tests/test_g47_parity_matrix.py",
+      "agent": "Prism",
+      "category": "synthetic HTTP/parity tests",
+      "method": "Selective cherry-pick, exact bytes",
+      "rationale": "Class coverage and representative content/authorization cases.",
+      "source_commit": "a84f61bddc7d0c92800e0cb6480d6e43183e04d5",
+      "source_git_blob": "073fd253373769082ed34fadb6b70a35e396c230",
+      "source_sha256": "aa4f74d9c8db7c368ad2c754fb2f911f9e199df012d2f642304acf9bf69751b8",
+      "integration_commit": "4ee1c55c460649377d1d82a24166286dc8c0bfbe",
+      "integration_git_blob": "073fd253373769082ed34fadb6b70a35e396c230",
+      "integration_sha256": "aa4f74d9c8db7c368ad2c754fb2f911f9e199df012d2f642304acf9bf69751b8",
+      "byte_identical_to_source": true
+    },
+    {
+      "path": "docs/core/G47-P-REPORT.md",
+      "agent": "Prism",
+      "category": "agent report and route matrix",
+      "method": "Selective cherry-pick, exact bytes",
+      "rationale": "52 classified deltas, HTTP evidence and limits.",
+      "source_commit": "42af79bf819237745946d386b66fb2fcb262265a",
+      "source_git_blob": "90de003db948110e4d2d278e4e7f8159ca9adcda",
+      "source_sha256": "6ead6cb5568dd11324ecb93f524e3ac3901990b8fba9a3e6f3048cbfd5cb4a2a",
+      "integration_commit": "79a49ce43700b476e90a0e381c7754a66d3627c6",
+      "integration_git_blob": "90de003db948110e4d2d278e4e7f8159ca9adcda",
+      "integration_sha256": "6ead6cb5568dd11324ecb93f524e3ac3901990b8fba9a3e6f3048cbfd5cb4a2a",
+      "byte_identical_to_source": true
+    },
+    {
+      "path": "docs/coordination/ACTIVE_MISSIONS.md",
+      "agent": "Inter",
+      "category": "coordination status",
+      "method": "Inter-authored commit",
+      "rationale": "G47 worktrees, ownership, G46-A handoff and delivered commits.",
+      "source_commit": "bc15b91c7e7d496ad8e9affb851f849c13157343",
+      "source_git_blob": "513e5796ce2d3e34c437c25212b7bf0c45ff47b6",
+      "source_sha256": "fdd6a34c60ab8c5505a8b55b4fa5856f01ac442a2a8a61ebc82091ad89f4d010",
+      "integration_commit": "bc15b91c7e7d496ad8e9affb851f849c13157343",
+      "integration_git_blob": "513e5796ce2d3e34c437c25212b7bf0c45ff47b6",
+      "integration_sha256": "fdd6a34c60ab8c5505a8b55b4fa5856f01ac442a2a8a61ebc82091ad89f4d010",
+      "byte_identical_to_source": true
+    },
+    {
+      "path": "docs/coordination/AGENT_WORKFLOW.md",
+      "agent": "Inter",
+      "category": "coordination contract",
+      "method": "Inter-authored commit",
+      "rationale": "G47 base, worktree ownership, OAuth interface and integration limits.",
+      "source_commit": "8e4b9307cc3c4819090ceb83e4d34703624adf2a",
+      "source_git_blob": "9d2fc00fbd5d361cb31de317abfed603d381be29",
+      "source_sha256": "696ba106b66542326c240d8a92af72df66bc9a156f3d59359f3225d8401b710d",
+      "integration_commit": "8e4b9307cc3c4819090ceb83e4d34703624adf2a",
+      "integration_git_blob": "9d2fc00fbd5d361cb31de317abfed603d381be29",
+      "integration_sha256": "696ba106b66542326c240d8a92af72df66bc9a156f3d59359f3225d8401b710d",
+      "byte_identical_to_source": true
+    }
+  ],
+  "validation": {
+    "environment": "Windows, Python 3.12.14, G9.3 offline wheelhouse, dedicated integration .venv",
+    "full_suite": {
+      "runner": "dev/test.ps1",
+      "executed": 701,
+      "passed": 684,
+      "skipped": 17,
+      "failed": 0,
+      "errors": 0
+    },
+    "skipped_categories": [
+      "10 Linux-dependent Filer tests",
+      "7 legacy Email tests"
+    ],
+    "focused_tests": [
+      {
+        "scope": "Aegis targeted plus Core OAuth",
+        "passed": 18,
+        "failed": 0,
+        "source": "agent report"
+      },
+      {
+        "scope": "Vega plus Nexus integration tests",
+        "passed": 6,
+        "failed": 0,
+        "source": "integration worktree"
+      },
+      {
+        "scope": "Prism parity matrix",
+        "passed": 6,
+        "failed": 0,
+        "source": "integration worktree"
+      }
+    ],
+    "git_diff_check": "passed",
+    "composition_comparison": {
+      "route_method_endpoint_differences": 52,
+      "classified_route_matrix_rows": 52,
+      "plugin_manager_policy_differences": 0,
+      "module_dependency_differences": 16,
+      "safe_host_configuration_differences": 3,
+      "navigation_profiles_compared": 2,
+      "equal": false
+    }
+  },
+  "security_and_limits": [
+    "OAuth atomic single-use is demonstrated only for the explicitly injected SQLite laboratory store; the legacy Google callback retains its prior session-state concurrency limitation.",
+    "No Google, Stalwart, MariaDB, CT, customer data, credentials, migrations, push, deployment, or publication was used.",
+    "Filer/Linux (10) and Email legacy (7) tests remain skipped and unverified.",
+    "Resources/Domains handlers remain legacy; extracted adapters do not prove independent package installation.",
+    "Dashboard monitoring, alerts, recipients and incident routes remain absent from the modular composition; remote/mutating legacy handlers were not executed.",
+    "G47 parity differences remain 52; the route matrix is classification/evidence, not a numerical reduction or operational parity approval."
+  ],
+  "delivery_documents": [
+    {
+      "path": "docs/core/G47-I-REPORT.md",
+      "sha256": "0335235bdbf6c63cdbb2f8f2a4e96a82664e898a66ef67f73c0947f042efb9bf"
+    }
+  ],
+  "delivery_head_policy": "The manifest records the code integration head before the final report/manifest commit to avoid a self-referential commit hash; the final Git HEAD is reported by the delivery."
+}
