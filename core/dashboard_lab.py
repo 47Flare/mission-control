@@ -28,6 +28,7 @@ def create_modular_dashboard_lab_app(*, secret_key, clients_db, template_folder,
                                      synthetic_auth_fixtures=None,
                                      oauth_state_store=None,
                                      initialize_dashboard_preferences=False,
+                                     dashboard_preferences_store=None,
                                      allow_source_tree=False,
                                      core_only_auth=False,
                                      synthetic_oauth_flow_factory=None):
@@ -110,6 +111,7 @@ def create_modular_dashboard_lab_app(*, secret_key, clients_db, template_folder,
         host_config=host_config,
         allow_source_tree=allow_source_tree,
         include_core_dashboard_shell=core_only_auth,
+        dashboard_preferences_store=dashboard_preferences_store,
         csrf_protector=SessionCSRF(
             session_token_key="csrf", form_token_fields=("csrf", "csrf_token")),
     )

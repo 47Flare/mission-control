@@ -28,7 +28,8 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
                                  include_legacy_monitoring=False,
                                  include_core_dashboard_shell=False,
                                  dashboard_read_model=None,
-                                 dashboard_preferences_port=None):
+                                 dashboard_preferences_port=None,
+                                 dashboard_preferences_store=None):
     """Compose an unpublished Dashboard app; activation is explicit and fail-closed.
 
     Plugin sources are the static Core catalog. ``legacy-support`` is included
@@ -133,6 +134,7 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
         _install_dashboard_shell(
             app, dashboard_read_model=dashboard_read_model,
             dashboard_preferences_port=dashboard_preferences_port,
+            dashboard_preferences_store=dashboard_preferences_store,
             include_client_home=False)
         app.extensions["47flare.dashboard.bootstrap"] = "modular-core-dashboard"
         if oauth_flow is not None:
@@ -158,6 +160,7 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
         _install_dashboard_shell(
             app, dashboard_read_model=dashboard_read_model,
             dashboard_preferences_port=dashboard_preferences_port,
+            dashboard_preferences_store=dashboard_preferences_store,
             include_client_home=True)
     app.extensions["47flare.dashboard.bootstrap"] = "modular-core"
     if oauth_flow is not None:
@@ -167,6 +170,7 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
 
 def _install_dashboard_shell(app, *, dashboard_read_model=None,
                               dashboard_preferences_port=None,
+                              dashboard_preferences_store=None,
                               include_client_home=False):
     """Inject the host's Dashboard read port before installing Core routes.
 
@@ -180,10 +184,21 @@ def _install_dashboard_shell(app, *, dashboard_read_model=None,
         read_model = LegacyDashboardReadModel()
     if not callable(getattr(read_model, "read", None)):
         raise ValueError("Dashboard composition requires a read-model port")
+    if dashboard_preferences_port is not None and dashboard_preferences_store is not None:
+        raise ValueError("provide a Dashboard preferences port or store, not both")
     preferences_port = dashboard_preferences_port
     if preferences_port is None:
         from .legacy_modules.dashboard_preferences import LegacyDashboardPreferences
-        preferences_port = LegacyDashboardPreferences()
+        if dashboard_preferences_store is None:
+            # Keep the compatibility binding at the host composition boundary.
+            # The Core adapter and shell consume only the store/port contracts.
+            import clients
+            from .legacy_modules.dashboard_preferences_store import (
+                SQLiteDashboardPreferencesStore,
+            )
+
+            dashboard_preferences_store = SQLiteDashboardPreferencesStore(clients.connect)
+        preferences_port = LegacyDashboardPreferences(store=dashboard_preferences_store)
     if not all(callable(getattr(preferences_port, method, None))
                for method in ("read", "update")):
         raise ValueError("Dashboard composition requires a preferences port")

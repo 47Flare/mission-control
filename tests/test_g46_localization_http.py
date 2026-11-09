@@ -3,6 +3,7 @@ import os
 import runpy
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 
@@ -87,8 +88,12 @@ class G46LocalizationHTTPTests(unittest.TestCase):
         manager.menus.append(item)
         try:
             admin = self.browser("admin")
-            with patch("core.dashboard_preferences.enabled", return_value=True), \
-                    patch("core.dashboard_preferences.read_pins", return_value=[path]):
+            preferences = SimpleNamespace(
+                read=lambda *_args: SimpleNamespace(
+                    enabled=True, pinned_paths=(path,)),
+                update=lambda *_args: None)
+            with patch.dict(self.app.extensions, {
+                    "47flare.dashboard.preferences": preferences}):
                 response = admin.get("/dashboard/")
             self.assertEqual(response.status_code, 200)
             body = response.get_data(as_text=True)
