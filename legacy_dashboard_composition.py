@@ -29,7 +29,7 @@ from core.legacy_adapters import (LegacyAudit, LegacyAuthorization,
                                   legacy_hosting_context)
 from core.plugin_sources import activity_plugin_source
 from core.plugins import PluginSource, lazy_module_factory
-from core.legacy_modules import catalog_sources
+from core.legacy_modules import catalog_sources, monitoring_source
 
 
 # Each route and method is explicitly covered. These host-side policies are an
@@ -512,6 +512,18 @@ def mount_legacy_dashboard(app, *, csrf_protector=None, _package_root=None,
 def legacy_support_event_label(*args, **kwargs):
     import support
     return support.event_label(*args, **kwargs)
+
+
+def legacy_monitoring_sources(*, initialize_on_startup=True):
+    """Expose read-only monitoring as an opt-in host-composed Core source.
+
+    The host must inject ``legacy-monitoring-monitor`` in CoreServices. This
+    source is deliberately not mounted by the legacy default composition,
+    where auth.py still owns the original routes and mutating siblings. The
+    domains template receives ``read_only=True`` and must hide every mutation
+    control because this source intentionally registers only GET endpoints.
+    """
+    return (monitoring_source(initialize_on_startup=initialize_on_startup),)
 
 
 def legacy_support_context_permission(context, operation):
