@@ -5,6 +5,7 @@ It never imports the legacy ``auth`` bootstrap or initializes a database.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -22,7 +23,12 @@ from .legacy_adapters import (LegacyAudit, LegacyAuthorization, LegacySessionIde
 
 def create_modular_dashboard_lab_app(*, secret_key, clients_db, template_folder,
                                      plugin_ports=None, enabled_plugins=None,
-                                     config=None, audit_sink=None):
+                                     config=None, audit_sink=None,
+                                     enable_synthetic_auth=False,
+                                     synthetic_auth_fixtures=None,
+                                     oauth_state_store=None,
+                                     initialize_dashboard_preferences=False,
+                                     allow_source_tree=False):
     """Build a lab-only Core app while reusing the Dashboard's signed sessions.
 
     The caller must prepare ``clients_db`` explicitly with synthetic data and
@@ -38,15 +44,31 @@ def create_modular_dashboard_lab_app(*, secret_key, clients_db, template_folder,
     audit = audit_sink or LegacyAudit()
     if not callable(getattr(audit, "emit", None)):
         raise ValueError("modular Dashboard lab requires an AuditSink")
+    if type(enable_synthetic_auth) is not bool:
+        raise ValueError("enable_synthetic_auth must be an explicit boolean")
+    if type(initialize_dashboard_preferences) is not bool:
+        raise ValueError("initialize_dashboard_preferences must be an explicit boolean")
+    if type(allow_source_tree) is not bool:
+        raise ValueError("allow_source_tree must be an explicit boolean")
+    lifecycle = LegacySessionLifecycle()
+    identity_service = LegacySessionIdentity()
+    if enable_synthetic_auth:
+        from .lab_auth import LabIdentityService, LabSessionLifecycle
+        lifecycle = LabSessionLifecycle()
+        identity_service = LabIdentityService()
     services = CoreServices(
-        identity=LegacySessionIdentity(),
+        identity=identity_service,
         authorization=LegacyAuthorization(),
         audit=audit,
-        sessions=LegacySessionLifecycle(),
+        sessions=lifecycle,
         client_context=legacy_client_context,
         hosting_context=legacy_hosting_context,
         plugin_ports=ports,
     )
+    lab_root = str(Path(database_path).parent)
+    host_config = {"FLAREBO_LAB": "1", "CLIENTS_DB": database_path}
+    if enable_synthetic_auth:
+        host_config.update(CORE_LAB_AUTH_ENABLED=True, CORE_LAB_ROOT=lab_root)
     app = create_modular_dashboard_app(
         secret_key=secret_key,
         services=services,
@@ -56,8 +78,8 @@ def create_modular_dashboard_lab_app(*, secret_key, clients_db, template_folder,
         include_legacy_support=True,
         include_legacy_dashboard=True,
         initialize_legacy_modules=False,
-        host_config={"FLAREBO_LAB": "1", "CLIENTS_DB": database_path},
-        allow_source_tree=True,
+        host_config=host_config,
+        allow_source_tree=allow_source_tree,
         csrf_protector=SessionCSRF(
             session_token_key="csrf", form_token_fields=("csrf", "csrf_token")),
     )
@@ -71,6 +93,17 @@ def create_modular_dashboard_lab_app(*, secret_key, clients_db, template_folder,
     )
     app.extensions["47flare.dashboard.bootstrap"] = "modular-lab"
     app.extensions["47flare.audit"] = audit
+    if initialize_dashboard_preferences:
+        if app.config.get("FLAREBO_LAB") != "1":
+            raise ValueError("dashboard preference schema is restricted to the lab")
+        from legacy_dashboard_composition import initialize_dashboard_state
+        initialize_dashboard_state(app)
+    if enable_synthetic_auth:
+        from .lab_auth import install_synthetic_lab_auth
+        install_synthetic_lab_auth(
+            app, fixtures=synthetic_auth_fixtures or {},
+            state_store=oauth_state_store, audit=audit,
+            sessions=lifecycle, identity_service=identity_service)
 
     def local_time(value):
         if not value:

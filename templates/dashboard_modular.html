@@ -8,22 +8,21 @@
     :root{color-scheme:dark;--line:rgba(155,209,200,.18);--text:#eff6f4;--muted:#a8bbb7;--accent:#86d5fa}
     *{box-sizing:border-box}body{margin:0;color:var(--text);font:15px/1.5 system-ui,sans-serif;background:radial-gradient(ellipse at 0 0,rgba(0,199,182,.2),transparent 42%),#070e0d}
     main{width:min(1180px,100%);margin:auto;padding:30px 22px 120px}.brand{font-weight:700}.intro{margin:50px 0 24px}.intro h1{font-size:clamp(2rem,5vw,3.6rem);line-height:1.05}.intro p,.description{color:var(--muted)}
-    .group{margin:28px 0}.group h2{font-size:1rem;color:var(--muted)}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}.card{display:flex;flex-direction:column;gap:8px;padding:16px;border:1px solid var(--line);border-radius:16px;background:#ffffff08;color:inherit;text-decoration:none}.card:hover{border-color:var(--accent)}.name{font-weight:700}.description{font-size:.84rem}
+    .group{margin:28px 0}.group h2{font-size:1rem;color:var(--muted)}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}.card{display:flex;flex-direction:column;gap:8px;padding:16px;border:1px solid var(--line);border-radius:16px;background:#ffffff08;color:inherit;text-decoration:none}.card:hover{border-color:var(--accent)}.name{font-weight:700}.description{font-size:.84rem}.command-pt{display:inline}.command-en{display:none}html[lang=en] .command-pt{display:none}html[lang=en] .command-en{display:inline}
   </style>
   <script src="/dashboard/preferences.js" defer></script>
 </head>
 <body>
   <main>
     <div class="brand">47Flare Mission Control <span class="description">/ {{ dashboard_role_label }}</span></div>
-    <section class="intro"><h1>{{ dashboard_title }}</h1><p>{{ dashboard_intro }}</p>
+    <section class="intro"><h1>{% if dashboard_role_label == 'Administração' %}<span class="command-pt">O teu centro de operações</span><span class="command-en">Your operations centre</span>{% else %}<span class="command-pt">A tua conta 47Flare</span><span class="command-en">Your 47Flare account</span>{% endif %}</h1><p>{% if dashboard_role_label == 'Administração' %}<span class="command-pt">Interfaces disponíveis nesta composição. O estado operacional não é consultado por esta página.</span><span class="command-en">Interfaces available in this composition. This page does not query operational status.</span>{% else %}<span class="command-pt">Recursos disponíveis para o contexto de conta selecionado.</span><span class="command-en">Resources available to the selected account context.</span>{% endif %}</p>
       {% if client_context_count > 1 %}<a href="/dashboard/select-account">Mudar de conta</a>{% endif %}
-      {% if not client_context and not dashboard_tools and dashboard_role_label == 'Área de cliente' and core_path_available('/dashboard/select-account') %}<a href="/dashboard/select-account">Selecionar uma conta</a>{% endif %}
+      {% if not client_context and client_context_count > 0 and dashboard_role_label == 'Área de cliente' and core_path_available('/dashboard/select-account') %}<a href="/dashboard/select-account">Selecionar uma conta</a>{% endif %}
     </section>
-    {% for category, tools in dashboard_tools|groupby('category') %}
-    <section class="group"><h2>{{ category[0] }}</h2><div class="cards">
-      {% for tool in tools %}<a class="card" href="{{ tool.path }}"><span class="name">{{ tool.name[0] }}</span><span class="description">{{ tool.description[0] }}</span><span class="description">{{ 'Inventário' if tool.state == 'inventory' else 'Integração parcial' if tool.state == 'partial' else 'Disponível' }}</span></a>{% endfor %}
-    </div></section>
-    {% else %}<p>Não existem interfaces autorizadas e montadas.</p>{% endfor %}
+    {% if dashboard_pins_enabled %}{% include '_tool_hub.html' %}{% else %}
+      <p>{% if dashboard_tools %}<span class="command-pt">Explora as interfaces disponíveis.</span><span class="command-en">Explore available interfaces.</span>{% else %}<span class="command-pt">Não existem interfaces autorizadas e montadas.</span><span class="command-en">No authorized interfaces are mounted.</span>{% endif %}</p>
+      {% for category, tools in dashboard_tools|groupby('category') %}<section class="group"><h2>{{ category[0] }}</h2><div class="cards">{% for tool in tools %}<a class="card" href="{{ tool.path }}"><span class="name">{{ tool.name[0] }}</span><span class="description">{{ tool.description[0] }}</span><span class="description">{{ 'Inventário' if tool.state == 'inventory' else 'Integração parcial' if tool.state == 'partial' else 'Disponível' }}</span></a>{% endfor %}</div></section>{% endfor %}
+    {% endif %}
   </main>
   {% include '_nav.html' %}
 </body>

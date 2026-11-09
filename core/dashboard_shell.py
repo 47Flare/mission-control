@@ -8,11 +8,53 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from flask import abort, current_app, render_template, send_from_directory
+from flask import abort, current_app, redirect, render_template, request, send_from_directory
 from werkzeug.exceptions import HTTPException
 from werkzeug.routing import BuildError
 
 from .contracts import AuthorizationRequest
+
+
+def _dashboard_data(identity):
+    admin = identity.role == "superadmin"
+    client_links = []
+    client_context = None
+    ticket_access = False
+    ticket_manage = False
+    unread = 0
+    context_count = 0
+    if identity.role == "client":
+        import clients
+        user = clients.current_user()
+        client_context = clients.current_account_context(required=False)
+        context_count = len(clients.user_contexts(user["id"]))
+        if client_context:
+            client_links = [
+                (label, path) for label, path in clients.client_module_links(
+                    client_context["client"]["id"])
+                if _path_available(current_app, path)]
+            import support
+            ticket_access = bool(
+                _path_available(current_app, "/dashboard/tickets")
+                and support.context_permission(client_context, "view"))
+            ticket_manage = bool(ticket_access and support.context_permission(
+                client_context, "manage"))
+            if ticket_access:
+                client_links = list(client_links) + [("Tickets", "/dashboard/tickets")]
+            unread = support.unread_count(context=client_context) if ticket_access else 0
+    elif not admin:
+        abort(403)
+    from tool_catalog import visible_tools
+    client_paths = {path for _label, path in client_links}
+    tools = visible_tools(
+        admin, client_paths,
+        path_available=lambda path: _path_available(current_app, path))
+    return {
+        "tools": tools, "client_links": client_links,
+        "client_context": client_context, "ticket_access": ticket_access,
+        "ticket_manage": ticket_manage, "unread": unread,
+        "context_count": context_count, "admin": admin,
+    }
 
 
 def _path_available(app, path):
@@ -38,35 +80,9 @@ def install_modular_dashboard_shell(app):
         identity = manager.services.identity.current_identity()
         if identity is None:
             return "Authentication routes must be supplied by the host.", 401
-        admin = identity.role == "superadmin"
-        client_links = []
-        client_context = None
-        ticket_access = False
-        unread = 0
-        context_count = 0
-        if identity.role == "client":
-            import clients
-            user = clients.current_user()
-            client_context = clients.current_account_context(required=False)
-            context_count = len(clients.user_contexts(user["id"]))
-            if client_context:
-                client_links = clients.client_module_links(
-                    client_context["client"]["id"])
-                import support
-                ticket_access = bool(
-                    _path_available(current_app, "/dashboard/tickets")
-                    and support.context_permission(client_context, "view"))
-                if ticket_access:
-                    client_links = list(client_links) + [("Tickets", "/dashboard/tickets")]
-                unread = support.unread_count(context=client_context) if ticket_access else 0
-        elif not admin:
-            abort(403)
-
-        from tool_catalog import visible_tools
-        client_paths = {path for _label, path in client_links}
-        tools = visible_tools(
-            admin, client_paths,
-            path_available=lambda path: _path_available(current_app, path))
+        data = _dashboard_data(identity)
+        admin = data["admin"]
+        tools = data["tools"]
         plugin_menu = []
         for item in manager.menus:
             if item["endpoint"] not in current_app.view_functions:
@@ -83,6 +99,8 @@ def install_modular_dashboard_shell(app):
                 plugin_menu.append({**item, "href": href})
 
         csrf = current_app.extensions["47flare.csrf"].token()
+        from .dashboard_preferences import enabled as pins_enabled, read_pins
+        pins_ready = pins_enabled()
         return render_template(
             "dashboard_modular.html",
             csrf=csrf, dashboard_tools=tools,
@@ -91,14 +109,40 @@ def install_modular_dashboard_shell(app):
             dashboard_intro=("Interfaces disponíveis nesta composição. O estado operacional "
                              "não é consultado por esta página." if admin else
                              "Recursos disponíveis para o contexto de conta selecionado."),
-            dashboard_can_create_ticket=bool(client_context and ticket_access),
-            dashboard_pinned_paths=[], dashboard_pins_enabled=False,
-            dashboard_logout_enabled=False,
+            dashboard_can_create_ticket=bool(
+                (_path_available(current_app, "/dashboard/tickets") and admin)
+                or (data["client_context"] and data["ticket_manage"])),
+            dashboard_pinned_paths=(read_pins(identity, tools) if pins_ready else []),
+            dashboard_pins_enabled=pins_ready,
+            dashboard_logout_enabled=(
+                "47flare.lab.oauth_flow" in current_app.extensions),
             dashboard_plugin_admin_menu=plugin_menu,
-            client_module_links=client_links, ticket_module_access=ticket_access,
-            ticket_unread_count=unread, client_context=client_context,
-            client_context_count=context_count,
+            client_module_links=data["client_links"],
+            ticket_module_access=data["ticket_access"],
+            ticket_unread_count=data["unread"], client_context=data["client_context"],
+            client_context_count=data["context_count"],
         )
+
+    @app.post("/dashboard/quick-actions", endpoint="core_dashboard_quick_actions")
+    def modular_quick_actions():
+        if not current_app.extensions["47flare.csrf"].validate_current_request():
+            abort(400)
+        manager = current_app.extensions.get("47flare.plugin_manager")
+        identity = manager.services.identity.current_identity() if manager else None
+        if identity is None:
+            abort(401)
+        data = _dashboard_data(identity)
+        from .dashboard_preferences import update_pin
+        try:
+            update_pin(identity, request.form.get("tool", ""),
+                       request.form.get("action", ""), data["tools"])
+        except ValueError:
+            abort(400)
+        except PermissionError:
+            abort(403)
+        except RuntimeError:
+            abort(503)
+        return redirect("/dashboard/", code=303)
 
     static_root = Path(__file__).resolve().parents[1] / "static"
 

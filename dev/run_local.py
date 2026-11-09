@@ -116,13 +116,16 @@ def _legacy_app():
 
 def _modular_app():
     from datetime import datetime, timezone
-    from flask import Flask, Response, redirect, send_from_directory, session
+    from flask import Flask, Response, redirect, send_from_directory
     import clients
     import support
     from core.audit_sqlite_lab import SQLiteLabAuditSink
     from core.dashboard_lab import create_modular_dashboard_lab_app
 
-    temp = tempfile.TemporaryDirectory(prefix="47flare-modular-lab-")
+    synthetic_root = root / "devdata"
+    synthetic_root.mkdir(exist_ok=True)
+    temp = tempfile.TemporaryDirectory(
+        prefix="47flare-modular-lab-", dir=str(synthetic_root))
     atexit.register(temp.cleanup)
     database = str(Path(temp.name) / "clients.sqlite")
     audit_sink = SQLiteLabAuditSink("core-audit.sqlite", lab_root=temp.name)
@@ -130,28 +133,50 @@ def _modular_app():
     setup.config.update(CLIENTS_DB=database, FLAREBO_LAB="1")
     now = datetime.now(timezone.utc).isoformat()
     client_id = "a" * 32
+    client_b_id = "b" * 32
+    delegate_client_id = "d" * 32
     with setup.app_context():
         # Explicit synthetic-only schema preparation, separate from Core startup.
         clients.initialise()
         support.initialise()
         with clients.connect() as db:
-            db.execute(
-                "INSERT INTO clients(id,name,email,google_sub,active,session_version,created_at) "
-                "VALUES(?,?,?,?,1,1,?)",
-                (client_id, "Conta sintética", "client@example.test",
-                 "synthetic-client-subject", now),
-            )
+            for synthetic_client in (
+                    (client_id, "Conta A sintética", "client-a@example.test",
+                     "synthetic-client-subject"),
+                    (client_b_id, "Conta B sintética", "client-b@example.test",
+                     "synthetic-client-b-subject"),
+                    (delegate_client_id, "Conta delegada sintética",
+                     "delegate@example.test", "synthetic-delegate-subject")):
+                db.execute(
+                    "INSERT INTO clients(id,name,email,google_sub,active,session_version,created_at) "
+                    "VALUES(?,?,?,?,1,1,?)", (*synthetic_client, now))
         clients.migrate_user_accounts()
         with clients.connect() as db:
-            user = db.execute(
-                "SELECT user_id FROM user_identities WHERE provider='google' "
-                "AND subject='synthetic-client-subject'"
-            ).fetchone()
+            for subject, assigned_client in (
+                    ("synthetic-client-subject", client_id),
+                    ("synthetic-client-b-subject", client_b_id),
+                    ("synthetic-delegate-subject", delegate_client_id)):
+                user = db.execute(
+                    "SELECT user_id FROM user_identities WHERE provider='google' AND subject=?",
+                    (subject,),
+                ).fetchone()
+                db.execute(
+                    "INSERT INTO user_client_ticket_permissions "
+                    "(user_id,client_id,can_view,can_manage,updated_at,updated_by) "
+                    "VALUES(?,?,1,1,?,'synthetic-fixture')",
+                    (user["user_id"], assigned_client, now),
+                )
             db.execute(
-                "INSERT INTO user_client_ticket_permissions "
-                "(user_id,client_id,can_view,can_manage,updated_at,updated_by) "
-                "VALUES(?,?,1,1,?,'synthetic-fixture')",
-                (user["user_id"], client_id, now),
+                "INSERT INTO client_ticket_delegations "
+                "(owner_client_id,delegate_client_id,can_view,can_manage,updated_at,updated_by) "
+                "VALUES(?,?,1,0,?,'synthetic-fixture')",
+                (client_id, delegate_client_id, now),
+            )
+            db.execute(
+                "INSERT INTO tickets "
+                "(id,owner_client_id,subject,service,priority,status,created_by_admin,created_at,updated_at) "
+                "VALUES(?,?,?,'other','normal','open',1,?,?)",
+                ("e" * 32, client_id, "Pedido sintético de teste", now, now),
             )
 
     app = create_modular_dashboard_lab_app(
@@ -160,6 +185,15 @@ def _modular_app():
         template_folder=str((root / "templates").resolve()),
         enabled_plugins={"legacy-support"},
         audit_sink=audit_sink,
+        enable_synthetic_auth=True,
+        initialize_dashboard_preferences=True,
+        synthetic_auth_fixtures={
+            "admin": "synthetic-admin",
+            "client": "synthetic-client-subject",
+            "client-a": "synthetic-client-subject",
+            "client-b": "synthetic-client-b-subject",
+            "delegate": "synthetic-delegate-subject",
+        },
     )
     app.config["TESTING"] = True
     app.add_url_rule(
@@ -183,17 +217,9 @@ def _modular_app():
 
     @app.get("/__fixture/<role>")
     def fixture_login(role):
-        session.clear()
-        token = "fixture-csrf-token-for-modular-lab-0001"
-        if role == "admin":
-            session.update({"admin_sub": "synthetic-admin", "csrf": token})
-            return redirect("/dashboard/tickets")
-        if role == "client":
-            session.update({"client_id": client_id,
-                            "client_sub": "synthetic-client-subject",
-                            "client_version": 1, "csrf": token})
-            return redirect("/dashboard/tickets")
-        return "not found", 404
+        if role not in {"admin", "client", "client-a", "client-b", "delegate"}:
+            return "not found", 404
+        return redirect("/__lab/login/" + role, code=303)
 
     _proxy_header(app)
     return app

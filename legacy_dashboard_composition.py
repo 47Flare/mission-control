@@ -288,18 +288,23 @@ class _DashboardState:
         return None
 
     def initialize(self, _context):
-        import clients
-        with self.app.app_context(), clients.connect() as db:
-            db.execute("""CREATE TABLE IF NOT EXISTS dashboard_pins (
-                principal TEXT NOT NULL, context_id TEXT NOT NULL, access_id TEXT NOT NULL,
-                tool_path TEXT NOT NULL, position INTEGER NOT NULL,
-                PRIMARY KEY(principal,context_id,access_id,tool_path))""")
-            db.execute("""CREATE TABLE IF NOT EXISTS dashboard_pin_preferences (
-                principal TEXT NOT NULL, context_id TEXT NOT NULL, access_id TEXT NOT NULL,
-                PRIMARY KEY(principal,context_id,access_id))""")
+        initialize_dashboard_state(self.app)
 
     def shutdown(self, _context):
         return None
+
+
+def initialize_dashboard_state(app):
+    """Create the existing additive pin tables in the caller's selected DB."""
+    import clients
+    with app.app_context(), clients.connect() as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS dashboard_pins (
+            principal TEXT NOT NULL, context_id TEXT NOT NULL, access_id TEXT NOT NULL,
+            tool_path TEXT NOT NULL, position INTEGER NOT NULL,
+            PRIMARY KEY(principal,context_id,access_id,tool_path))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS dashboard_pin_preferences (
+            principal TEXT NOT NULL, context_id TEXT NOT NULL, access_id TEXT NOT NULL,
+            PRIMARY KEY(principal,context_id,access_id))""")
 
 
 class _LegacyAccountBackfills:

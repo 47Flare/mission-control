@@ -454,16 +454,137 @@ class ModularDashboardLabTests(unittest.TestCase):
                           runner)
 
             os.environ["FLAREBO_BOOTSTRAP"] = "modular"
-            namespace = runpy.run_path(str(root / "dev" / "run_local.py"))
+            import builtins
+            original_import = builtins.__import__
+
+            def reject_legacy_bootstrap(name, *args, **kwargs):
+                if name == "auth":
+                    raise AssertionError("modular runner imported auth.py")
+                return original_import(name, *args, **kwargs)
+
+            with patch("builtins.__import__", side_effect=reject_legacy_bootstrap):
+                namespace = runpy.run_path(str(root / "dev" / "run_local.py"))
             app = namespace["app"]
             self.assertEqual(app.extensions["47flare.dashboard.bootstrap"], "modular-lab")
             self.assertEqual(app.extensions["47flare.dashboard.shell"], "core-host")
             runner_client = app.test_client()
-            runner_client.get("/__fixture/admin")
+            login = runner_client.get("/__fixture/admin", follow_redirects=True)
             home = runner_client.get("/dashboard/")
+            self.assertEqual(login.status_code, 200)
             self.assertEqual(home.status_code, 200)
             self.assertIn("Administração", home.get_data(as_text=True))
             self.assertIn("/dashboard/clients", home.get_data(as_text=True))
+            self.assertIn("/dashboard/logout", home.get_data(as_text=True))
+            with runner_client.session_transaction() as session:
+                admin_csrf = session["csrf"]
+            self.assertEqual(runner_client.post(
+                "/dashboard/quick-actions", data={
+                    "csrf": admin_csrf, "tool": "/dashboard/clients", "action": "pin",
+                }).status_code, 303)
+            self.assertIn("/dashboard/clients", runner_client.get(
+                "/dashboard/").get_data(as_text=True))
+
+            # The runner fixture uses the Core OAuth state/session path and the
+            # same shell for a client; it does not redirect the home request.
+            client_browser = app.test_client()
+            client_login = client_browser.get("/__fixture/client", follow_redirects=True)
+            client_home = client_browser.get("/dashboard/")
+            self.assertEqual(client_login.status_code, 200)
+            self.assertEqual(client_home.status_code, 200)
+            self.assertIn("A tua conta 47Flare", client_home.get_data(as_text=True))
+            self.assertEqual(client_home.request.path, "/dashboard/")
+            self.assertIn("/dashboard/tickets", client_home.get_data(as_text=True))
+            self.assertEqual(client_browser.get("/dashboard/tickets").status_code, 200)
+            self.assertEqual(client_browser.get("/dashboard/clients").status_code, 403)
+
+            client_b_browser = app.test_client()
+            client_b_browser.get("/__fixture/client-b", follow_redirects=True)
+            self.assertEqual(client_b_browser.get(
+                "/dashboard/tickets/" + "e" * 32).status_code, 404)
+
+            delegate_browser = app.test_client()
+            delegate_login = delegate_browser.get(
+                "/__fixture/delegate", follow_redirects=True)
+            self.assertEqual(delegate_login.status_code, 200,
+                             delegate_login.get_data(as_text=True))
+            self.assertEqual(delegate_browser.get("/dashboard/").status_code, 200,
+                             delegate_browser.get("/dashboard/").get_data(as_text=True))
+            selector = delegate_browser.get("/dashboard/select-account")
+            self.assertEqual(selector.status_code, 200)
+            with delegate_browser.session_transaction() as session:
+                delegation_csrf = session["csrf"]
+            wrong_context = delegate_browser.post(
+                "/dashboard/select-account", data={
+                    "csrf": delegation_csrf, "context_client_id": "b" * 32,
+                    "access_client_id": "d" * 32,
+                })
+            self.assertEqual(wrong_context.status_code, 403)
+            selected_context = delegate_browser.post(
+                "/dashboard/select-account", data={
+                    "csrf": delegation_csrf, "context_client_id": "a" * 32,
+                    "access_client_id": "d" * 32,
+                })
+            self.assertEqual(selected_context.status_code, 303)
+            self.assertEqual(delegate_browser.get("/dashboard/tickets").status_code, 200)
+            import clients
+            with app.app_context(), clients.connect() as db:
+                db.execute(
+                    "UPDATE client_ticket_delegations SET can_view=0,can_manage=0 "
+                    "WHERE owner_client_id=? AND delegate_client_id=?",
+                    ("a" * 32, "d" * 32),
+                )
+            self.assertEqual(delegate_browser.get("/dashboard/tickets").status_code, 403)
+
+            expired_browser = app.test_client()
+            expired_browser.get("/__fixture/client", follow_redirects=True)
+            with expired_browser.session_transaction() as session:
+                session["_lab_auth_expires_at"] = 0
+            self.assertEqual(expired_browser.get("/dashboard/").status_code, 401)
+
+            replay_browser = app.test_client()
+            start = replay_browser.get("/__lab/login/admin")
+            self.assertEqual(start.status_code, 303)
+            callback_url = start.headers["Location"]
+            self.assertEqual(replay_browser.get(callback_url).status_code, 303)
+            replay = replay_browser.get(callback_url)
+            self.assertEqual(replay.status_code, 400)
+            self.assertEqual(replay.get_json()["error"], "invalid_state")
+            self.assertEqual(replay_browser.get(
+                "/__lab/callback?state=invalid-state&code=lab:admin").status_code, 400)
+
+            escalation_browser = app.test_client()
+            client_start = escalation_browser.get("/__lab/login/client")
+            from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+            callback = urlsplit(client_start.headers["Location"])
+            query = dict(parse_qsl(callback.query))
+            _prefix, _fixture, proof = query["code"].split(":")
+            query["code"] = "lab:admin:" + proof
+            forged_callback = urlunsplit((callback.scheme, callback.netloc, callback.path,
+                                          urlencode(query), callback.fragment))
+            self.assertEqual(escalation_browser.get(forged_callback).status_code, 400)
+            self.assertEqual(escalation_browser.get("/dashboard/").status_code, 401)
+
+            renewal_browser = app.test_client()
+            renewal_browser.get("/__fixture/admin", follow_redirects=True)
+            with renewal_browser.session_transaction() as session:
+                original_csrf = session["csrf"]
+                old_expiry = session["_lab_auth_expires_at"]
+            self.assertEqual(renewal_browser.post("/auth/session/renew").status_code, 400)
+            renewed = renewal_browser.post(
+                "/auth/session/renew", data={"csrf": original_csrf})
+            self.assertEqual(renewed.status_code, 200)
+            with renewal_browser.session_transaction() as session:
+                self.assertNotEqual(session["csrf"], original_csrf)
+                self.assertGreater(session["_lab_auth_expires_at"], old_expiry)
+
+            logout_browser = app.test_client()
+            logout_browser.get("/__fixture/admin", follow_redirects=True)
+            self.assertEqual(logout_browser.post("/dashboard/logout").status_code, 400)
+            with logout_browser.session_transaction() as session:
+                logout_csrf = session["csrf"]
+            self.assertEqual(logout_browser.post(
+                "/dashboard/logout", data={"csrf": logout_csrf}).status_code, 303)
+            self.assertEqual(logout_browser.get("/dashboard/").status_code, 401)
             response = app.test_client().get("/auth/google/callback")
             self.assertEqual(response.status_code, 403)
             self.assertIn("OAuth real desativado", response.get_data(as_text=True))
