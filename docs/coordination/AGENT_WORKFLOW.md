@@ -1,5 +1,20 @@
 # Fluxo de trabalho dos agentes — G47
 
+## Overlay G49 — Operação Libertação Total
+
+- Base comum congelada: `3ef09db72bc3d8255c83a051ff1b9d51a9bed243` (`integration/g48-convergencia`); não alterar G48.
+- Integração: `integration/g49-continuum`, worktree `integration-bo-g49-inter`; só o Inter escreve nesta worktree.
+- Worktrees e ownership inicial: Forge (`feature/g49-core-identity`, identidade/backend); Vega (`feature/g49-dashboard-functions`, shell/interfaces); Aegis (`feature/g49-oauth-state`, OAuth state); Nexus (`feature/g49-module-extraction`, composição/extração); Prism (`feature/g49-http-parity`, comparador/evidência). Todas criadas exatamente no SHA base.
+- Seth concluiu a auditoria G48 em read-only: integridade do manifesto 30/30; suite 750/733/17/0; GO condicionado para desenvolvimento sintético, NO-GO para paridade integral e OAuth operacional.
+- Implementações G49 atribuídas em worktrees sem caminhos de código concorrentes: Nexus extrai declarações de catálogo/seleção/dependências da composição para `core/legacy_modules/`, mantendo fachada; Prism endurece `core/composition_parity.py` e cria testes G49 próprios; Aegis implementa em novo módulo Core uma store OAuth SQLite injetada e sessão-bound com preparação explícita de schema, sem wiring host; Forge prepara boundary/factory de login Core e só implementa módulo novo/testes sintéticos se não requerer `auth.py`, `clients.py` ou configuração. Vega aguarda frente funcional específica de interface.
+- A integração central mantém alterações apenas nos docs/relatório/manifesto próprios; o Inter não edita os ficheiros atribuídos aos especialistas em paralelo.
+- Cada missão G49 identifica SHA-base, worktree reservada, ownership, paths autorizados/proibidos, dados sintéticos, testes e handoff; commits entregues não são reescritos. Nenhuma mensagem/resumo vale como prova sem inspeção do commit e estado Git.
+- O dono da integração reverá deltas, integrará seletivamente e manterá o manifest/report. Não modificar branches de especialistas durante escrita; correções são pedidas no thread/branch de origem ou aplicadas centralmente apenas após entrega e confirmação de reserva.
+- Seth só recebe SHAs congelados e trabalha read-only. A próxima geração começa noutra branch/worktree depois do checkpoint congelado; parecer ausente não equivale a GO.
+- Limites: sem push/publicação/deploy, CTs/Proxmox/rede, serviços reais, credenciais/dados de clientes, Google real, migrations operacionais ou alterações de infraestrutura.
+
+## Princípios comuns
+
 ## Overlay da Operação Sinfonia
 
 - Base única das seis frentes: `b4c6623bed18eb088c853282b6bdc628d2f58705` (`integration/g46-continuum`).

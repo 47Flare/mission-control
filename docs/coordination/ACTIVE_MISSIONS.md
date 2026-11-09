@@ -1,5 +1,19 @@
 # Estado atual — G47 Operação Sinfonia
 
+## Overlay da Operação Libertação Total — G49 (em curso)
+
+- Base congelada e preservada para Seth: `integration/g48-convergencia` @ `3ef09db72bc3d8255c83a051ff1b9d51a9bed243`.
+- Integração G49: `integration/g49-continuum`, `C:\Users\Montas\Documents\47flare\worktrees\integration-bo-g49-inter`; único escritor de integração: Inter.
+- Worktrees especializadas criadas no mesmo SHA G48: Forge `feature/g49-core-identity` (`integration-bo-g49-forge`); Vega `feature/g49-dashboard-functions` (`integration-bo-g49-vega`); Aegis `feature/g49-oauth-state` (`integration-bo-g49-aegis`); Nexus `feature/g49-module-extraction` (`integration-bo-g49-nexus`); Prism `feature/g49-http-parity` (`integration-bo-g49-prism`). Ainda sem alterações dos especialistas.
+- Threads nativas Codex: Seth concluiu auditoria read-only G48; Prism, Nexus e Forge concluíram inventários e receberam tarefas com ownership isolado; Aegis recebeu implementação de store OAuth durável sem wiring operacional. Vega permanece sem tarefa concreta neste momento.
+- Estado G49: integração criada a partir de `3ef09db`; inventário versionado em `docs/architecture/{LEGACY_DECOMPOSITION,MODULAR_TARGET,MIGRATION_PROGRESS}.md`; baseline `dev/test.ps1` passou (750/733/17/0). Implementações especializadas estão em curso; ainda não existe candidata congelada G49.
+- Parecer Seth G48: GO condicionado para trabalho sintético; NO-GO para paridade/substituição integral e OAuth operacional. Manifesto 30/30 blobs/hashes confirmado; 17 testes continuam ignorados.
+- Entregas em curso: Nexus extrai catálogo declarativo sem handlers; Prism endurece prova de conteúdo/duplicados do comparador; Aegis cria store server-side atómica e wrapper multi-sessão, só sintética; Forge propõe/testa fronteira de rotas OAuth Core sem tocar `auth.py`/configuração.
+- Evidência base: G48 declarou 750 testes (733 aprovados, 17 ignorados, zero falhas), 16 lacunas HTTP funcionais, duas revisões quick-actions/CSRF e três métodos callback não verificados. A store OAuth atómica continua apenas laboratorial; callback `auth.py` continua a usar `SessionOAuthStateStore`.
+- Limites G49: sem push/publicação/deploy, CT/Proxmox/rede, serviços reais, Google/Stalwart/MariaDB, credenciais/dados reais ou migrations operacionais. G48 permanece read-only.
+
+### Estado anterior — G47 Operação Sinfonia
+
 Base congelada: `integration/g46-continuum` em `b4c6623bed18eb088c853282b6bdc628d2f58705`.
 Integração: `integration/g47-sinfonia` em `C:\Users\Montas\Documents\47flare\worktrees\integration-bo-g47-inter`.
 As cinco worktrees especializadas foram criadas no mesmo SHA. O Inter é o único escritor de coordenação nesta missão.

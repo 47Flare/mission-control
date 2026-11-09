@@ -1,0 +1,47 @@
+{
+  "mission": "47Flare Mission Control — G49 Operação Libertação Total",
+  "checkpoint": "G49-initial-inventory",
+  "status": "in_progress_not_a_candidate",
+  "base": {
+    "branch": "integration/g48-convergencia",
+    "commit": "3ef09db72bc3d8255c83a051ff1b9d51a9bed243"
+  },
+  "integration": {
+    "branch": "integration/g49-continuum",
+    "head_at_checkpoint": "3ef09db72bc3d8255c83a051ff1b9d51a9bed243",
+    "worktree": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g49-inter"
+  },
+  "g48_independent_audit": {
+    "reviewer": "Seth",
+    "scope": "read-only exact G48 commit",
+    "commit": "3ef09db72bc3d8255c83a051ff1b9d51a9bed243",
+    "result": "conditional_go_for_synthetic_development; no_go_for_full_parity_or_operational_oauth",
+    "manifest_entries_verified": 30,
+    "tests": {"executed": 750, "passed": 733, "skipped": 17, "failed": 0, "errors": 0}
+  },
+  "g49_baseline": {
+    "command": "dev/test.ps1",
+    "python": "3.12.14",
+    "dependencies": "per-worktree venv installed offline from authorized local win-amd64-cp312 wheelhouse",
+    "result": {"executed": 750, "passed": 733, "skipped": 17, "failed": 0, "errors": 0},
+    "not_run": ["10 Linux Filer tests", "7 legacy Email tests"]
+  },
+  "artifacts": [
+    {"path": "docs/architecture/LEGACY_DECOMPOSITION.md", "sha256": "e2aec552f5302db3a4befc671600dd991138226be77b565d51b18e2abcb5e750", "classification": "architecture_inventory"},
+    {"path": "docs/architecture/MODULAR_TARGET.md", "sha256": "95620d099ea2df0f62051b8077d2c6d7a65598b43c338122162d65207b695baa", "classification": "target_contract"},
+    {"path": "docs/architecture/MIGRATION_PROGRESS.md", "sha256": "fdcf91d42017efa15f82098519e2a5f62a730d24cad49f98009186602b58c33d", "classification": "migration_status"},
+    {"path": "docs/coordination/ACTIVE_MISSIONS.md", "sha256": "bc62f7cf1d877f119423e68075a59b8485338e08e0766b72d473c15a5a34139a", "classification": "coordination"},
+    {"path": "docs/coordination/AGENT_WORKFLOW.md", "sha256": "84ed6918b9cbd140a8dc3c7535c4e246b374afbb141876b06be2e3682470db4e", "classification": "coordination"},
+    {"path": "docs/core/G49-I-REPORT.md", "sha256": "6532064289ff8e0daf4d06c85b0f0850a36b316ae93ed5e059eb2efe2645af4d", "classification": "checkpoint_report"}
+  ],
+  "specialist_worktrees": [
+    {"role": "Forge", "branch": "feature/g49-core-identity", "path": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g49-forge", "base": "3ef09db72bc3d8255c83a051ff1b9d51a9bed243"},
+    {"role": "Vega", "branch": "feature/g49-dashboard-functions", "path": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g49-vega", "base": "3ef09db72bc3d8255c83a051ff1b9d51a9bed243"},
+    {"role": "Aegis", "branch": "feature/g49-oauth-state", "path": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g49-aegis", "base": "3ef09db72bc3d8255c83a051ff1b9d51a9bed243"},
+    {"role": "Nexus", "branch": "feature/g49-module-extraction", "path": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g49-nexus", "base": "3ef09db72bc3d8255c83a051ff1b9d51a9bed243"},
+    {"role": "Prism", "branch": "feature/g49-http-parity", "path": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g49-prism", "base": "3ef09db72bc3d8255c83a051ff1b9d51a9bed243"}
+  ],
+  "pending_implementation": ["Forge", "Aegis", "Nexus", "Prism"],
+  "limitations": ["No G49 functional code has been integrated at this checkpoint.", "G48 still has 16 reported HTTP gaps, two quick-actions/CSRF review items, and three callback methods not verified.", "No operational OAuth store wiring, service access, CT change, push, or publication was performed."],
+  "manifest_scope_note": "SHA-256 values cover the exact working-tree bytes of listed artifacts. This manifest excludes its own hash and does not claim publisher authenticity."
+}

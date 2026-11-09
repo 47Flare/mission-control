@@ -1,0 +1,52 @@
+# Progresso da migração — G49
+
+## Identidade do checkpoint
+
+- Base congelada: `integration/g48-convergencia` @ `3ef09db72bc3d8255c83a051ff1b9d51a9bed243`.
+- Integração G49: `integration/g49-continuum`.
+- Estado: desenvolvimento inicial; ainda não é uma candidata auditável nem conclusão da Operação Libertação Total.
+- G48 permanece sem alterações para auditoria Seth independente.
+
+## Auditoria independente G48 recebida
+
+Seth auditou em read-only exatamente o SHA G48. Confirmou worktree limpa, 30/30 entradas do manifesto com blob/hash coincidentes e repetiu a suite: 750 executados, 733 aprovados, 17 ignorados, zero falhas/erros. Parecer: GO condicionado para desenvolvimento sintético; NO-GO para paridade integral/substituição e para considerar OAuth operacional corrigido.
+
+Findings: (P1) callback operacional continua com `SessionOAuthStateStore` sem consumo atómico entre pedidos concorrentes; (P1) paridade funcional não demonstrada, incluindo login/mutações ausentes e conteúdo não verificado; (P2) 17 testes continuam ignorados. O Seth não encontrou bypass adicional na policy/CSRF de monitoring ou no quick action revisto. Esta auditoria cobre apenas G48; G49 não está auditada.
+
+## Estado confirmado no início
+
+| Frente | Situação observada | Próxima prova |
+|---|---|---|
+| Core e Plugin Manager | Core API 1.1.0; loader/distribution e guards no tree. | Auditoria adversarial independente Seth; lifecycle e absent/disabled nas duas composições. |
+| Composição Dashboard | `core/dashboard.py` usa Plugin Manager, mas `include_legacy_dashboard` chama `mount_legacy_dashboard`; `legacy_dashboard_composition.py` adapta blueprints existentes. | Inventário Nexus e medir handlers ainda importados, inicializadores e dependências. |
+| Autenticação/sessões | `auth.py` permanece dono das rotas OAuth/login/logout; callback final constrói fluxo com `SessionOAuthStateStore`. | Revisão Forge/Aegis; consumo server-side atómico ainda não ligado ao callback operacional. Não contactar Google. |
+| Domínios/monitorização | G48 resolve dois GET apenas para Superadmin, com provider sintético/read-only opt-in. | Validar conteúdo/isolamento e distinguir dessas rotas as mutações ainda ausentes. |
+| Paridade | Matriz G48: `equal=false`; 16 lacunas funcionais, 2 revisões quick-actions/CSRF e 3 métodos callback não verificados. | Reproduzir com comparador e evidência HTTP/content; Prism. |
+| Testes | G48 reporta 750 executados, 733 aprovados, 17 ignorados, zero falhas. | Reexecutar em G49 e manter 10 Linux Filer + 7 Email legacy separados se ainda ignorados. |
+| Operações de plugins | G48 mantém integrações protegidas/desligadas conforme relatório. | Confirmar em código/testes sem contactar qualquer serviço real. |
+
+## Inventários independentes G49
+
+- **Prism:** confirmou que o comparador estrutural não mede o comportamento; a captura HTTP não cobre login nem callbacks operacionais; o marcador comum de domínio não prova conteúdo de incidente específico; duplicados na chave podem ser descartados por sobrescrita. Estes achados estão a ser corrigidos no comparator e testes novos, sem mexer nas fixtures G48.
+- **Nexus:** confirmou que as 12 interfaces administrativas e o portal do cliente usam adapters da composição legacy; Core foundations e backfills têm lifecycle separado; `clients.py` permanece autoridade de identidade/permissões; resources/domains ainda importam handlers legacy; existem duas famílias SQL em paralelo. Está a extrair apenas o catálogo declarativo, preservando a fachada e os handlers.
+- **Forge:** confirmou P1 OAuth concorrente e P2 vários inícios OAuth por sessão sobrepostos. A identidade de cliente revalida contra `clients.py`; sessão admin continua distinta. Está a desenhar uma factory/contrato de login Core sem alterar `auth.py` ou configuração do host.
+- **Aegis:** está a implementar store server-side de state com consumo atómico e binding de sessão, explicitamente sem wiring operacional.
+
+As worktrees de implementação especializadas partem do mesmo SHA G48 e têm ownership separado. Prism: comparator/evidência; Nexus: catálogo da composição; Aegis: novo módulo de store OAuth e testes próprios; Forge: boundary Core para rotas/wiring OAuth, condicionado a uma fatia testável. Vega fica sem tarefa até surgir trabalho de interface sem sobreposição; não foi criada atividade artificial.
+
+## Inventário e coordenação
+
+Inventário de composição e classificação: `LEGACY_DECOMPOSITION.md`. Arquitetura alvo e invariantes: `MODULAR_TARGET.md`. A auditoria G48 e os inventários de identidade, paridade e extração estão delegados a Seth, Forge, Prism e Nexus em threads nativas; a base comum das worktrees especializadas é o SHA G48.
+
+## Próximos marcos
+
+1. Receber e rever os quatro relatórios read-only.
+2. Escolher um read path de valor funcional e baixo risco com base no código e na matriz; não abrir mutações por conveniência.
+3. Formalizar ownership por ficheiro, contrato, testes sintéticos e critérios de interrupção antes de escrita especializada.
+4. Integrar seletivamente e executar regressões G48; manter lista explícita de ignorados e limitações.
+5. Congelar candidato G49, produzir manifesto/relatório e solicitar auditoria independente Seth.
+6. Enquanto Seth audita, iniciar a geração seguinte a partir do SHA congelado noutra branch/worktree.
+
+## Limites
+
+Sem push, publicação, deploy, CTs, Proxmox, rede/infraestrutura, Google real, Stalwart, MariaDB, credenciais, dados de clientes ou migrations operacionais. Hashes e relatórios locais não demonstram paridade operacional.

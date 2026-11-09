@@ -1,0 +1,56 @@
+# Decomposição do legacy — G49 (inventário inicial)
+
+**Base observada:** `3ef09db72bc3d8255c83a051ff1b9d51a9bed243` (`integration/g48-convergencia`).  
+**Estado:** inventário inicial; sujeito a revisão independente G48 e aos relatórios Prism/Nexus/Forge.
+
+## Mapa de composição
+
+```text
+WSGI legacy: auth.py
+  ├─ regista login/callback/logout e handlers Dashboard próprios
+  ├─ importa e configura Authlib/Google durante a importação do módulo
+  └─ mount_legacy_dashboard(app)
+       └─ legacy_dashboard_composition.py
+            ├─ declara políticas por blueprint/endpoint/método
+            ├─ seleciona módulos e dependências
+            ├─ cria adaptadores de lifecycle para blueprints existentes
+            ├─ monta Core Plugin Manager e guards
+            └─ inicializa clients e os módulos legacy selecionados
+
+WSGI modular/laboratorial: core/dashboard.py
+  ├─ core/app.py → PluginManager (Core API 1.1)
+  ├─ core/plugin_sources.py / plugin_distributions.py → descoberta e integridade
+  ├─ core/legacy_adapters.py → identidade, autorização, sessão, auditoria e contexto
+  ├─ legacy_dashboard_composition.py → compatibilidade com handlers legacy
+  ├─ core/dashboard_shell.py → shell, menu, pesquisa e preferências
+  └─ packages: Activity, Filer, Maily, SQL-Eler, Ticker
+```
+
+O diagrama representa dependências de composição/importação observadas no código, não prova paridade funcional nem ativação operacional.
+
+## Classificação inicial
+
+| Área | Classificação | Evidência/limite |
+|---|---|---|
+| `core/contracts.py`, `core/plugins.py`, `core/app.py`, `core/csrf.py` | Core legítimo | Contratos, host/manager, guard central e composição. |
+| `auth.py` | Legacy necessário e fronteira de risco | Ainda declara login, OAuth callback, logout, catálogo/navegação e handlers Dashboard; também é ponto de configuração do host. O ficheiro lê configuração do host durante importação, pelo que não deve ser importado em auditoria sem harness sintético. |
+| `legacy_dashboard_composition.py` | Adaptador temporário crítico | Mantém `_MODULES`, políticas, dependências, seleção/substituição de módulos, inicializadores e montagem. Em vários casos importa o módulo Python original para criar blueprint ou chamar `initialise()`. |
+| `clients.py` | Autoridade legacy ainda central | SQLite, identidade de cliente, sessão/contexto, grants, delegações, revogação, CSRF legacy e rotas de clientes. Tem dependentes em vários módulos; não é seguro removê-lo por etiqueta. |
+| `hosting.py`, `servers.py`, `databases.py`, `email_manager.py`, `settings.py`, `php_manager.py`, `resources.py`, `domain_manager.py`, `support.py` | Handlers/serviços legacy | Continuam a fornecer rotas, lógica de domínio e inicializadores através dos adapters de composição. A presença de um plugin paralelo não prova substituição completa. |
+| `core/legacy_adapters.py`, `core/legacy_modules/**` | Adaptadores temporários | Ponte para authorities e fontes de leitura antigas; `legacy-monitoring` é GET-only, opt-in e exige provider explícito. |
+| Packages Activity/Filer/Maily/SQL-Eler/Ticker | Plugins versionados e/ou adapters | Integridade/distribuição é tratada pelo Core; vários contratos ainda dependem de ports/serviços host e podem coexistir com módulos legacy. |
+| `dev/run_local.py`, `dev/dashboard_lab.py` e testes | Harness/laboratório | Composição e fixtures sintéticas; não constituem prova de configuração operacional. |
+
+## Dependências de alto risco
+
+- Identidade/autorização: `auth.py` → `clients.py` e `core/legacy_adapters.py`; módulos de cliente e plugins recorrem a ports/handlers da autoridade central.
+- Lifecycle: `legacy_dashboard_composition.py` mapeia dependências e inicializadores; exemplos observados incluem Settings → Email, Activity → Hosting/Servers, Databases → Hosting/Servers, PHP/Resources/Domains → Hosting e os módulos → `legacy-core-foundation`.
+- UI: handlers legacy continuam a renderizar templates partilhados; mover um template sem mapear endpoint, permissões, contexto e mutações pode quebrar ambos os bootstraps.
+- OAuth: o fluxo Core é provider-neutral e sem rede própria; o callback operacional em `auth.py` usa `SessionOAuthStateStore`, explicitamente não seguro para consumo concorrente. A store SQLite atómica G48 é de laboratório/injeção e ainda não está ligada ao callback operacional.
+- Funcionalidades: G48 declara 16 lacunas funcionais HTTP, duas revisões quick-actions/CSRF e três métodos de callback não verificados; os 17 testes ignorados mantêm-se pendentes.
+
+## Critério para extração
+
+Uma extração só conta como independente quando deixa de importar o handler legacy, possui ports explícitas e lifecycle/configuração próprios, mantém políticas e contexto equivalentes, tolera ausência/desativação, e tem testes HTTP negativos e positivos. Registo via Plugin Manager, isoladamente, é apenas composição modular.
+
+**Não verificado:** mapa de imports completo gerado por execução instrumentada, efeitos laterais de todos os inicializadores, chamadas operacionais reais, e inventário final Prism/Nexus/Forge.
