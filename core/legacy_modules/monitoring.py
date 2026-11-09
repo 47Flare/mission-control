@@ -118,8 +118,11 @@ class _MonitoringPlugin:
                                    csrf=_csrf_token())
 
         context.add_blueprint(self.blueprint, policies={
-            "domains": {"GET": "monitoring:view"},
-            "incident": {"GET": "monitoring:view"},
+            # Monitoring data is global. The generic monitoring permission is
+            # client-grantable in the legacy adapter, so reserve this surface
+            # explicitly to Superadmin through LegacyAuthorization's admin:*.
+            "domains": {"GET": "admin:monitoring-view"},
+            "incident": {"GET": "admin:monitoring-view"},
         })
 
     def initialize(self, _context):

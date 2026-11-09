@@ -24,23 +24,43 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
                                  oauth_flow=None, host_config=None,
                                  include_legacy_dashboard=False,
                                  initialize_legacy_modules=False,
-                                 legacy_modules=None, allow_source_tree=False):
+                                 legacy_modules=None, allow_source_tree=False,
+                                 include_legacy_monitoring=False):
     """Compose an unpublished Dashboard app; activation is explicit and fail-closed.
 
     Plugin sources are the static Core catalog. ``legacy-support`` is included
     only when requested. Maily requires the caller to supply its typed service
     bundle, while Filer/SQL adapters remain unavailable unless explicitly
-    injected by the host. No operational configuration is inferred here.
+    injected by the host. Legacy monitoring is a separate, read-only lab source:
+    it is never selected implicitly and requires a synthetic host port.
+    No operational configuration is inferred here.
     """
     enabled = set(enabled_plugins)
     if type(allow_source_tree) is not bool:
         raise ValueError("allow_source_tree must be an explicit boolean")
+    if type(include_legacy_monitoring) is not bool:
+        raise ValueError("include_legacy_monitoring must be an explicit boolean")
     sources = core_plugin_sources(allow_source_tree=allow_source_tree)
     trusted = set(TRUSTED_CORE_PLUGINS)
+    host_values = dict(host_config or {})
     if include_legacy_support:
         trusted.add("legacy-support")
         if not include_legacy_dashboard:
             sources += (legacy_support_source(),)
+    if include_legacy_monitoring:
+        if not include_legacy_dashboard or host_values.get("FLAREBO_LAB") != "1":
+            raise ValueError(
+                "legacy monitoring is restricted to an explicit modular lab host")
+        port_name = "legacy-monitoring-monitor"
+        provider = services.plugin_ports.get(port_name)
+        required = ("get_status", "get_history", "get_domain_context", "get_incident")
+        if provider is None or any(not callable(getattr(provider, name, None))
+                                   for name in required):
+            raise ValueError("legacy monitoring requires an explicit synthetic read port")
+        from legacy_dashboard_composition import legacy_monitoring_sources
+        sources += legacy_monitoring_sources(initialize_on_startup=False)
+        enabled.add("legacy-monitoring")
+        trusted.add("legacy-monitoring")
     if "maily" in enabled and "maily" not in services.plugin_ports:
         raise ValueError("Maily activation requires an explicit host service bundle")
     if oauth_flow is not None and not all(
@@ -51,7 +71,6 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
     # Match the established legacy cookie policy: a four-hour absolute
     # permanent-session lifetime, refreshed only when the session changes.
     # Hosts may override either value explicitly through host_config.
-    host_values = dict(host_config or {})
     host_values.setdefault("PERMANENT_SESSION_LIFETIME", timedelta(hours=4))
     host_values.setdefault("SESSION_REFRESH_EACH_REQUEST", False)
     if include_legacy_dashboard:

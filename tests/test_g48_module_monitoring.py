@@ -3,7 +3,7 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 if os.environ.get("FLAREBO_LAB") != "1":
     raise RuntimeError("Tests require FLAREBO_LAB=1")
@@ -57,13 +57,22 @@ class MonitoringProvider:
 
 
 class SyntheticServices:
-    def __init__(self, provider=None, *, authorized=True, role="superadmin"):
-        from core.contracts import Identity
+    def __init__(self, provider=None, *, authorized=True, role="superadmin",
+                 permission_grants=(), authorization_service=None):
+        from core.contracts import AuthorizationDecision, Identity
         self.identity = Mock(current_identity=Mock(return_value=Identity(
             "synthetic-subject", "synthetic-account", role)))
         self.authorization = Mock()
-        from core.contracts import AuthorizationDecision
-        self.authorization.authorize.return_value = AuthorizationDecision(authorized)
+        grants = frozenset(permission_grants)
+
+        def authorize(request):
+            allowed = (authorized if role == "superadmin"
+                       else request.permission in grants)
+            return AuthorizationDecision(allowed)
+
+        self.authorization.authorize.side_effect = authorize
+        if authorization_service is not None:
+            self.authorization = authorization_service
         self.audit = Mock()
         self.client_context = None
         self.hosting_context = None
@@ -89,7 +98,8 @@ class HealthyPeerPlugin:
 
 class G48MonitoringModuleTests(unittest.TestCase):
     def make_app(self, *, enabled=True, provider=None, authorized=True,
-                 include_source=True, role="superadmin"):
+                 include_source=True, role="superadmin", permission_grants=(),
+                 authorization_service=None):
         from core.app import create_core_app
         from core.csrf import SessionCSRF
         from legacy_dashboard_composition import legacy_monitoring_sources
@@ -109,7 +119,9 @@ class G48MonitoringModuleTests(unittest.TestCase):
             enabled_plugins.add("legacy-monitoring")
         return create_core_app(
             secret_key="synthetic-g48-session-signing-key",
-            services=SyntheticServices(provider, authorized=authorized, role=role),
+            services=SyntheticServices(provider, authorized=authorized, role=role,
+                                       permission_grants=permission_grants,
+                                       authorization_service=authorization_service),
             sources=sources,
             enabled_plugins=enabled_plugins,
             trusted_plugins=("legacy-monitoring", "synthetic-peer"),
@@ -142,8 +154,8 @@ class G48MonitoringModuleTests(unittest.TestCase):
         ])
         policies = app.extensions["47flare.plugin_manager"]._route_policies
         for endpoint in ("legacy_monitoring.domains", "legacy_monitoring.incident"):
-            self.assertEqual(policies[(endpoint, "GET")], "monitoring:view")
-            self.assertEqual(policies[(endpoint, "HEAD")], "monitoring:view")
+            self.assertEqual(policies[(endpoint, "GET")], "admin:monitoring-view")
+            self.assertEqual(policies[(endpoint, "HEAD")], "admin:monitoring-view")
         self.assertEqual(app.view_functions["legacy_monitoring.domains"].__name__,
                          "domains")
 
@@ -171,6 +183,31 @@ class G48MonitoringModuleTests(unittest.TestCase):
         app = self.make_app(provider=MonitoringProvider(), authorized=False)
         client = self.admin_client(app)
         self.assertEqual(client.get("/dashboard/domains").status_code, 403)
+
+    def test_client_with_monitoring_view_grant_is_denied_before_provider_call(self):
+        from core.contracts import AuthorizationRequest, Identity
+        from core.legacy_adapters import LegacyAuthorization
+
+        for role in ("client", "delegated"):
+            with self.subTest(role=role):
+                provider = MonitoringProvider()
+                authorization = LegacyAuthorization()
+                identity = Identity("synthetic-subject", "synthetic-account", role)
+                with patch("clients.require_client_module", return_value=None):
+                    # Establish the exact legacy grant that exposed the former
+                    # monitoring:view policy to non-admin identities.
+                    granted = authorization.authorize(AuthorizationRequest(
+                        identity=identity, permission="monitoring:view"))
+                self.assertTrue(granted.allowed)
+                app = self.make_app(provider=provider, role=role,
+                                    authorization_service=authorization)
+                client = self.admin_client(app)
+                with patch("clients.require_client_module", return_value=None):
+                    self.assertEqual(client.get("/dashboard/domains").status_code, 403)
+                    self.assertEqual(
+                        client.get("/dashboard/incidents/" + INCIDENT_ID).status_code,
+                        403)
+                self.assertEqual(provider.calls, [])
 
     def test_provider_is_mandatory_and_missing_source_is_individual(self):
         app = self.make_app(provider=None)
