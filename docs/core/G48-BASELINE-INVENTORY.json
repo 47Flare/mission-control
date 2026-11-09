@@ -1,0 +1,601 @@
+{
+  "mission": "G48",
+  "baseline_branch": "integration/g47-sinfonia",
+  "baseline_commit": "4b6bfd8f23b9b9b1a668147c80f5a6f3d2a34cc9",
+  "source_report": "docs/core/G47-P-REPORT.md",
+  "route_method_endpoint_total": 52,
+  "route_differences_by_class": {
+    "harness_dependency": 20,
+    "intentional_endpoint_alias": 6,
+    "auth_migration_gap": 12,
+    "missing_feature": 10,
+    "lab_auth_substitution": 2,
+    "authorization_divergence": 2
+  },
+  "additional_composition_differences": {
+    "count": 16,
+    "status": "confirmado_no_relatorio_G47",
+    "scope": "dependências/blueprints/composição; fora das 52 linhas HTTP"
+  },
+  "configuration_differences": {
+    "count": 3,
+    "status": "confirmado_no_relatorio_G47",
+    "scope": "configuração; fora das 52 linhas HTTP"
+  },
+  "functional_groups": [
+    {
+      "id": "domains_read",
+      "routes": [
+        "/dashboard/domains"
+      ],
+      "assessment": "lacuna de leitura no modular; handler legacy depende de monitorização/SSH; só implementar com provider e dados sintéticos, sem serviços reais."
+    },
+    {
+      "id": "incident_read",
+      "routes": [
+        "/dashboard/incidents/<incident_id>"
+      ],
+      "assessment": "lacuna de leitura no modular; exigir fixtures sintéticas e autorização equivalente."
+    },
+    {
+      "id": "domains_alerts",
+      "routes": [
+        "/dashboard/domains/alerts"
+      ],
+      "assessment": "rota mutável ausente; não portar sem análise de estado, CSRF e dependências."
+    },
+    {
+      "id": "domains_recipients",
+      "routes": [
+        "/dashboard/domains/recipients"
+      ],
+      "assessment": "rota mutável ausente; rever estado e autorização."
+    },
+    {
+      "id": "legacy_auth_routes",
+      "routes": [
+        "/dashboard/login",
+        "/dashboard/login/google",
+        "/dashboard/client/login",
+        "/dashboard/client/login/google"
+      ],
+      "assessment": "lacuna de migração; não ativar Google nem inferir paridade operacional do harness."
+    },
+    {
+      "id": "session_policy",
+      "routes": [
+        "SESSION_REFRESH_EACH_REQUEST"
+      ],
+      "assessment": "legacy false vs modular true; avaliar sem alinhar artificialmente."
+    },
+    {
+      "id": "oauth_state",
+      "routes": [
+        "CoreOAuthFlow state store"
+      ],
+      "assessment": "consumo concorrente só provado na store SQLite laboratorial; integração ao fluxo legacy pendente."
+    }
+  ],
+  "rows": [
+    {
+      "classification": "harness_dependency",
+      "category": "diferença intencional de laboratório",
+      "method": "GET",
+      "path": "/__lab/callback",
+      "legacy_endpoint": null,
+      "modular_endpoint": "core_lab_oauth_callback",
+      "group": "modular_test_harness",
+      "reason": "Modular-only laboratory/helper route; it is not an equivalent legacy Dashboard route."
+    },
+    {
+      "classification": "harness_dependency",
+      "category": "diferença intencional de laboratório",
+      "method": "HEAD",
+      "path": "/__lab/callback",
+      "legacy_endpoint": null,
+      "modular_endpoint": "core_lab_oauth_callback",
+      "group": "modular_test_harness",
+      "reason": "Modular-only laboratory/helper route; it is not an equivalent legacy Dashboard route."
+    },
+    {
+      "classification": "harness_dependency",
+      "category": "diferença intencional de laboratório",
+      "method": "OPTIONS",
+      "path": "/__lab/callback",
+      "legacy_endpoint": null,
+      "modular_endpoint": "core_lab_oauth_callback",
+      "group": "modular_test_harness",
+      "reason": "Modular-only laboratory/helper route; it is not an equivalent legacy Dashboard route."
+    },
+    {
+      "classification": "harness_dependency",
+      "category": "diferença intencional de laboratório",
+      "method": "GET",
+      "path": "/__lab/login/<fixture_id>",
+      "legacy_endpoint": null,
+      "modular_endpoint": "core_lab_oauth_start",
+      "group": "modular_test_harness",
+      "reason": "Modular-only laboratory/helper route; it is not an equivalent legacy Dashboard route."
+    },
+    {
+      "classification": "harness_dependency",
+      "category": "diferença intencional de laboratório",
+      "method": "HEAD",
+      "path": "/__lab/login/<fixture_id>",
+      "legacy_endpoint": null,
+      "modular_endpoint": "core_lab_oauth_start",
+      "group": "modular_test_harness",
+      "reason": "Modular-only laboratory/helper route; it is not an equivalent legacy Dashboard route."
+    },
+    {
+      "classification": "harness_dependency",
+      "category": "diferença intencional de laboratório",
+      "method": "OPTIONS",
+      "path": "/__lab/login/<fixture_id>",
+      "legacy_endpoint": null,
+      "modular_endpoint": "core_lab_oauth_start",
+      "group": "modular_test_harness",
+      "reason": "Modular-only laboratory/helper route; it is not an equivalent legacy Dashboard route."
+    },
+    {
+      "classification": "harness_dependency",
+      "category": "diferença intencional de laboratório",
+      "method": "OPTIONS",
+      "path": "/auth/session/renew",
+      "legacy_endpoint": null,
+      "modular_endpoint": "core_lab_session_renew",
+      "group": "modular_test_harness",
+      "reason": "Modular-only laboratory/helper route; it is not an equivalent legacy Dashboard route."
+    },
+    {
+      "classification": "harness_dependency",
+      "category": "diferença intencional de laboratório",
+      "method": "POST",
+      "path": "/auth/session/renew",
+      "legacy_endpoint": null,
+      "modular_endpoint": "core_lab_session_renew",
+      "group": "modular_test_harness",
+      "reason": "Modular-only laboratory/helper route; it is not an equivalent legacy Dashboard route."
+    },
+    {
+      "classification": "harness_dependency",
+      "category": "diferença intencional de laboratório",
+      "method": "GET",
+      "path": "/client/login",
+      "legacy_endpoint": null,
+      "modular_endpoint": "client_login",
+      "group": "modular_test_harness",
+      "reason": "Modular-only laboratory/helper route; it is not an equivalent legacy Dashboard route."
+    },
+    {
+      "classification": "harness_dependency",
+      "category": "diferença intencional de laboratório",
+      "method": "HEAD",
+      "path": "/client/login",
+      "legacy_endpoint": null,
+      "modular_endpoint": "client_login",
+      "group": "modular_test_harness",
+      "reason": "Modular-only laboratory/helper route; it is not an equivalent legacy Dashboard route."
+    },
+    {
+      "classification": "harness_dependency",
+      "category": "diferença intencional de laboratório",
+      "method": "OPTIONS",
+      "path": "/client/login",
+      "legacy_endpoint": null,
+      "modular_endpoint": "client_login",
+      "group": "modular_test_harness",
+      "reason": "Modular-only laboratory/helper route; it is not an equivalent legacy Dashboard route."
+    },
+    {
+      "classification": "harness_dependency",
+      "category": "diferença intencional de laboratório",
+      "method": "GET",
+      "path": "/core/health",
+      "legacy_endpoint": null,
+      "modular_endpoint": "core_health",
+      "group": "modular_test_harness",
+      "reason": "Modular-only laboratory/helper route; it is not an equivalent legacy Dashboard route."
+    },
+    {
+      "classification": "harness_dependency",
+      "category": "diferença intencional de laboratório",
+      "method": "HEAD",
+      "path": "/core/health",
+      "legacy_endpoint": null,
+      "modular_endpoint": "core_health",
+      "group": "modular_test_harness",
+      "reason": "Modular-only laboratory/helper route; it is not an equivalent legacy Dashboard route."
+    },
+    {
+      "classification": "harness_dependency",
+      "category": "diferença intencional de laboratório",
+      "method": "OPTIONS",
+      "path": "/core/health",
+      "legacy_endpoint": null,
+      "modular_endpoint": "core_health",
+      "group": "modular_test_harness",
+      "reason": "Modular-only laboratory/helper route; it is not an equivalent legacy Dashboard route."
+    },
+    {
+      "classification": "intentional_endpoint_alias",
+      "category": "diferença apenas de composição",
+      "method": "GET",
+      "path": "/dashboard/",
+      "legacy_endpoint": "dashboard",
+      "modular_endpoint": "core_dashboard_home",
+      "group": "endpoint_alias",
+      "reason": "Same landing URL; endpoint name differs between compositions."
+    },
+    {
+      "classification": "intentional_endpoint_alias",
+      "category": "diferença apenas de composição",
+      "method": "HEAD",
+      "path": "/dashboard/",
+      "legacy_endpoint": "dashboard",
+      "modular_endpoint": "core_dashboard_home",
+      "group": "endpoint_alias",
+      "reason": "Same landing URL; endpoint name differs between compositions."
+    },
+    {
+      "classification": "intentional_endpoint_alias",
+      "category": "diferença apenas de composição",
+      "method": "OPTIONS",
+      "path": "/dashboard/",
+      "legacy_endpoint": "dashboard",
+      "modular_endpoint": "core_dashboard_home",
+      "group": "endpoint_alias",
+      "reason": "Same landing URL; endpoint name differs between compositions."
+    },
+    {
+      "classification": "auth_migration_gap",
+      "category": "lacuna de autenticação com impacto operacional por verificar",
+      "method": "GET",
+      "path": "/dashboard/client/login",
+      "legacy_endpoint": "client_login",
+      "modular_endpoint": null,
+      "group": "legacy_auth_routes",
+      "reason": "Legacy client login route has no same-path modular route."
+    },
+    {
+      "classification": "auth_migration_gap",
+      "category": "lacuna de autenticação com impacto operacional por verificar",
+      "method": "HEAD",
+      "path": "/dashboard/client/login",
+      "legacy_endpoint": "client_login",
+      "modular_endpoint": null,
+      "group": "legacy_auth_routes",
+      "reason": "Legacy client login route has no same-path modular route."
+    },
+    {
+      "classification": "auth_migration_gap",
+      "category": "lacuna de autenticação com impacto operacional por verificar",
+      "method": "OPTIONS",
+      "path": "/dashboard/client/login",
+      "legacy_endpoint": "client_login",
+      "modular_endpoint": null,
+      "group": "legacy_auth_routes",
+      "reason": "Legacy client login route has no same-path modular route."
+    },
+    {
+      "classification": "auth_migration_gap",
+      "category": "lacuna de autenticação com impacto operacional por verificar",
+      "method": "GET",
+      "path": "/dashboard/client/login/google",
+      "legacy_endpoint": "client_google_login",
+      "modular_endpoint": null,
+      "group": "legacy_auth_routes",
+      "reason": "Legacy client Google login route has no same-path modular route."
+    },
+    {
+      "classification": "auth_migration_gap",
+      "category": "lacuna de autenticação com impacto operacional por verificar",
+      "method": "HEAD",
+      "path": "/dashboard/client/login/google",
+      "legacy_endpoint": "client_google_login",
+      "modular_endpoint": null,
+      "group": "legacy_auth_routes",
+      "reason": "Legacy client Google login route has no same-path modular route."
+    },
+    {
+      "classification": "auth_migration_gap",
+      "category": "lacuna de autenticação com impacto operacional por verificar",
+      "method": "OPTIONS",
+      "path": "/dashboard/client/login/google",
+      "legacy_endpoint": "client_google_login",
+      "modular_endpoint": null,
+      "group": "legacy_auth_routes",
+      "reason": "Legacy client Google login route has no same-path modular route."
+    },
+    {
+      "classification": "missing_feature",
+      "category": "rota funcional ausente na composição modular",
+      "method": "GET",
+      "path": "/dashboard/domains",
+      "legacy_endpoint": "domains",
+      "modular_endpoint": null,
+      "group": "domains_read",
+      "reason": "Legacy monitoring overview is not mounted by the modular composition."
+    },
+    {
+      "classification": "missing_feature",
+      "category": "rota funcional ausente na composição modular",
+      "method": "HEAD",
+      "path": "/dashboard/domains",
+      "legacy_endpoint": "domains",
+      "modular_endpoint": null,
+      "group": "domains_read",
+      "reason": "Legacy monitoring overview is not mounted by the modular composition."
+    },
+    {
+      "classification": "missing_feature",
+      "category": "rota funcional ausente na composição modular",
+      "method": "OPTIONS",
+      "path": "/dashboard/domains",
+      "legacy_endpoint": "domains",
+      "modular_endpoint": null,
+      "group": "domains_read",
+      "reason": "Legacy monitoring overview is not mounted by the modular composition."
+    },
+    {
+      "classification": "missing_feature",
+      "category": "rota funcional ausente na composição modular",
+      "method": "OPTIONS",
+      "path": "/dashboard/domains/alerts",
+      "legacy_endpoint": "domain_alerts",
+      "modular_endpoint": null,
+      "group": "domains_alerts",
+      "reason": "Legacy alert-management action is not mounted by the modular composition."
+    },
+    {
+      "classification": "missing_feature",
+      "category": "rota funcional ausente na composição modular",
+      "method": "POST",
+      "path": "/dashboard/domains/alerts",
+      "legacy_endpoint": "domain_alerts",
+      "modular_endpoint": null,
+      "group": "domains_alerts",
+      "reason": "Legacy alert-management action is not mounted by the modular composition."
+    },
+    {
+      "classification": "missing_feature",
+      "category": "rota funcional ausente na composição modular",
+      "method": "OPTIONS",
+      "path": "/dashboard/domains/recipients",
+      "legacy_endpoint": "domain_recipients",
+      "modular_endpoint": null,
+      "group": "domains_recipients",
+      "reason": "Legacy notification-recipient action is not mounted by the modular composition."
+    },
+    {
+      "classification": "missing_feature",
+      "category": "rota funcional ausente na composição modular",
+      "method": "POST",
+      "path": "/dashboard/domains/recipients",
+      "legacy_endpoint": "domain_recipients",
+      "modular_endpoint": null,
+      "group": "domains_recipients",
+      "reason": "Legacy notification-recipient action is not mounted by the modular composition."
+    },
+    {
+      "classification": "missing_feature",
+      "category": "rota funcional ausente na composição modular",
+      "method": "GET",
+      "path": "/dashboard/incidents/<incident_id>",
+      "legacy_endpoint": "incident",
+      "modular_endpoint": null,
+      "group": "incident_read",
+      "reason": "Legacy incident detail is not mounted by the modular composition."
+    },
+    {
+      "classification": "missing_feature",
+      "category": "rota funcional ausente na composição modular",
+      "method": "HEAD",
+      "path": "/dashboard/incidents/<incident_id>",
+      "legacy_endpoint": "incident",
+      "modular_endpoint": null,
+      "group": "incident_read",
+      "reason": "Legacy incident detail is not mounted by the modular composition."
+    },
+    {
+      "classification": "missing_feature",
+      "category": "rota funcional ausente na composição modular",
+      "method": "OPTIONS",
+      "path": "/dashboard/incidents/<incident_id>",
+      "legacy_endpoint": "incident",
+      "modular_endpoint": null,
+      "group": "incident_read",
+      "reason": "Legacy incident detail is not mounted by the modular composition."
+    },
+    {
+      "classification": "auth_migration_gap",
+      "category": "lacuna de autenticação com impacto operacional por verificar",
+      "method": "GET",
+      "path": "/dashboard/login",
+      "legacy_endpoint": "login",
+      "modular_endpoint": null,
+      "group": "legacy_auth_routes",
+      "reason": "Legacy admin login route has no same-path modular route; real OAuth is not migrated."
+    },
+    {
+      "classification": "auth_migration_gap",
+      "category": "lacuna de autenticação com impacto operacional por verificar",
+      "method": "HEAD",
+      "path": "/dashboard/login",
+      "legacy_endpoint": "login",
+      "modular_endpoint": null,
+      "group": "legacy_auth_routes",
+      "reason": "Legacy admin login route has no same-path modular route; real OAuth is not migrated."
+    },
+    {
+      "classification": "auth_migration_gap",
+      "category": "lacuna de autenticação com impacto operacional por verificar",
+      "method": "OPTIONS",
+      "path": "/dashboard/login",
+      "legacy_endpoint": "login",
+      "modular_endpoint": null,
+      "group": "legacy_auth_routes",
+      "reason": "Legacy admin login route has no same-path modular route; real OAuth is not migrated."
+    },
+    {
+      "classification": "auth_migration_gap",
+      "category": "lacuna de autenticação com impacto operacional por verificar",
+      "method": "GET",
+      "path": "/dashboard/login/google",
+      "legacy_endpoint": "google_login",
+      "modular_endpoint": null,
+      "group": "legacy_auth_routes",
+      "reason": "Legacy Google login route has no same-path modular route; provider flow is unverified."
+    },
+    {
+      "classification": "auth_migration_gap",
+      "category": "lacuna de autenticação com impacto operacional por verificar",
+      "method": "HEAD",
+      "path": "/dashboard/login/google",
+      "legacy_endpoint": "google_login",
+      "modular_endpoint": null,
+      "group": "legacy_auth_routes",
+      "reason": "Legacy Google login route has no same-path modular route; provider flow is unverified."
+    },
+    {
+      "classification": "auth_migration_gap",
+      "category": "lacuna de autenticação com impacto operacional por verificar",
+      "method": "OPTIONS",
+      "path": "/dashboard/login/google",
+      "legacy_endpoint": "google_login",
+      "modular_endpoint": null,
+      "group": "legacy_auth_routes",
+      "reason": "Legacy Google login route has no same-path modular route; provider flow is unverified."
+    },
+    {
+      "classification": "lab_auth_substitution",
+      "category": "diferença intencional de laboratório",
+      "method": "OPTIONS",
+      "path": "/dashboard/logout",
+      "legacy_endpoint": "logout",
+      "modular_endpoint": "core_lab_logout",
+      "group": "lab_logout_substitution",
+      "reason": "The modular runner substitutes its synthetic lifecycle for legacy logout."
+    },
+    {
+      "classification": "lab_auth_substitution",
+      "category": "diferença intencional de laboratório",
+      "method": "POST",
+      "path": "/dashboard/logout",
+      "legacy_endpoint": "logout",
+      "modular_endpoint": "core_lab_logout",
+      "group": "lab_logout_substitution",
+      "reason": "The modular runner substitutes its synthetic lifecycle for legacy logout."
+    },
+    {
+      "classification": "intentional_endpoint_alias",
+      "category": "diferença apenas de composição",
+      "method": "GET",
+      "path": "/dashboard/preferences.js",
+      "legacy_endpoint": "preferences_js",
+      "modular_endpoint": "core_dashboard_preferences_js",
+      "group": "endpoint_alias",
+      "reason": "Same static asset URL; endpoint name differs between compositions."
+    },
+    {
+      "classification": "intentional_endpoint_alias",
+      "category": "diferença apenas de composição",
+      "method": "HEAD",
+      "path": "/dashboard/preferences.js",
+      "legacy_endpoint": "preferences_js",
+      "modular_endpoint": "core_dashboard_preferences_js",
+      "group": "endpoint_alias",
+      "reason": "Same static asset URL; endpoint name differs between compositions."
+    },
+    {
+      "classification": "intentional_endpoint_alias",
+      "category": "diferença apenas de composição",
+      "method": "OPTIONS",
+      "path": "/dashboard/preferences.js",
+      "legacy_endpoint": "preferences_js",
+      "modular_endpoint": "core_dashboard_preferences_js",
+      "group": "endpoint_alias",
+      "reason": "Same static asset URL; endpoint name differs between compositions."
+    },
+    {
+      "classification": "authorization_divergence",
+      "category": "diferença de autorização e resposta CSRF",
+      "method": "OPTIONS",
+      "path": "/dashboard/quick-actions",
+      "legacy_endpoint": "update_dashboard_pins",
+      "modular_endpoint": "core_dashboard_quick_actions",
+      "group": "quick_actions_csrf",
+      "reason": "Same action path, but invalid CSRF is rejected as 403 by legacy and 400 by modular; valid admin actions and client denial are tested."
+    },
+    {
+      "classification": "authorization_divergence",
+      "category": "diferença de autorização e resposta CSRF",
+      "method": "POST",
+      "path": "/dashboard/quick-actions",
+      "legacy_endpoint": "update_dashboard_pins",
+      "modular_endpoint": "core_dashboard_quick_actions",
+      "group": "quick_actions_csrf",
+      "reason": "Same action path, but invalid CSRF is rejected as 403 by legacy and 400 by modular; valid admin actions and client denial are tested."
+    },
+    {
+      "classification": "harness_dependency",
+      "category": "diferença intencional de laboratório",
+      "method": "GET",
+      "path": "/login",
+      "legacy_endpoint": null,
+      "modular_endpoint": "login",
+      "group": "modular_test_harness",
+      "reason": "Modular-only laboratory/helper route; it is not an equivalent legacy Dashboard route."
+    },
+    {
+      "classification": "harness_dependency",
+      "category": "diferença intencional de laboratório",
+      "method": "HEAD",
+      "path": "/login",
+      "legacy_endpoint": null,
+      "modular_endpoint": "login",
+      "group": "modular_test_harness",
+      "reason": "Modular-only laboratory/helper route; it is not an equivalent legacy Dashboard route."
+    },
+    {
+      "classification": "harness_dependency",
+      "category": "diferença intencional de laboratório",
+      "method": "OPTIONS",
+      "path": "/login",
+      "legacy_endpoint": null,
+      "modular_endpoint": "login",
+      "group": "modular_test_harness",
+      "reason": "Modular-only laboratory/helper route; it is not an equivalent legacy Dashboard route."
+    },
+    {
+      "classification": "harness_dependency",
+      "category": "diferença intencional de laboratório",
+      "method": "GET",
+      "path": "/preferences.js",
+      "legacy_endpoint": null,
+      "modular_endpoint": "preferences_js",
+      "group": "modular_test_harness",
+      "reason": "Modular-only laboratory/helper route; it is not an equivalent legacy Dashboard route."
+    },
+    {
+      "classification": "harness_dependency",
+      "category": "diferença intencional de laboratório",
+      "method": "HEAD",
+      "path": "/preferences.js",
+      "legacy_endpoint": null,
+      "modular_endpoint": "preferences_js",
+      "group": "modular_test_harness",
+      "reason": "Modular-only laboratory/helper route; it is not an equivalent legacy Dashboard route."
+    },
+    {
+      "classification": "harness_dependency",
+      "category": "diferença intencional de laboratório",
+      "method": "OPTIONS",
+      "path": "/preferences.js",
+      "legacy_endpoint": null,
+      "modular_endpoint": "preferences_js",
+      "group": "modular_test_harness",
+      "reason": "Modular-only laboratory/helper route; it is not an equivalent legacy Dashboard route."
+    }
+  ]
+}

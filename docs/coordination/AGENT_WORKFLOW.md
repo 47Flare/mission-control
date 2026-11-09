@@ -57,3 +57,23 @@
 ## Handoff obrigatório
 
 Cada entrega comunica: nome do agente, branch, caminho da worktree, SHA-base, HEAD final, commits, caminhos, testes executados/resultados, trabalho não commitado, dependências, riscos e ações proibidas. O Inter regista a situação em `ACTIVE_MISSIONS.md` e atualiza o manifesto consolidado após integrar.
+
+## G48 confirmado — Operação Convergência
+
+- Base comum congelada: `4b6bfd8f23b9b9b1a668147c80f5a6f3d2a34cc9` (`integration/g47-sinfonia`). Não alterar G47.
+- Integração: `integration/g48-convergencia`, `integration-bo-g48-inter`.
+- Forge: `feature/g48-core-session`, `integration-bo-g48-forge`.
+- Vega: `feature/g48-dashboard-functions`, `integration-bo-g48-vega`.
+- Aegis: `feature/g48-oauth-state`, `integration-bo-g48-aegis`.
+- Nexus: `feature/g48-module-composition`, `integration-bo-g48-nexus`.
+- Prism: `feature/g48-http-parity`, `integration-bo-g48-prism`.
+- Todas as seis worktrees G48 foram criadas limpas exatamente no SHA congelado G47. O Inter é o único escritor da coordenação e da branch de integração.
+- Inventário preliminar antes da delegação: 52 diferenças HTTP individualizadas em `docs/core/G48-BASELINE-INVENTORY.*`; as 16 diferenças de composição e 3 de configuração são métricas separadas.
+- Forge: `auth.py`, lifecycle/identidade de sessão e testes G48 correspondentes. Não altera os ficheiros Aegis nem a shell.
+- Aegis: `core/oauth.py`, `core/oauth_lab.py`, contrato e testes de state OAuth. Não altera `auth.py`/`core/legacy_identity.py`; entrega primeiro a interface de binding de sessão/expiração.
+- Nexus: `legacy_dashboard_composition.py`, `core/legacy_modules/**` e testes de extração. Não altera `auth.py` nem shell. Publica contrato do factory/port sintético antes de Vega depender dele.
+- Vega: shell, catálogo, templates e testes Dashboard; não altera autenticação, sessão, OAuth ou módulos extraídos.
+- Prism: comparador, matriz e testes de paridade; não modifica handlers nem afrouxa policies/fixtures.
+- Integração incremental só a partir de commits revistos. Nenhuma mensagem significa conclusão sem confirmação por Git e testes.
+- Seth audita G47 congelada em thread independente; resultados serão tratados como evidência quando disponíveis, sem suspender trabalho independente.
+- Limites: sem push/publicação/CTs/serviços reais/Google/Stalwart/MariaDB/migrations reais/credenciais. Testes Linux Filer (10) e Email legacy (7) continuam pendentes.

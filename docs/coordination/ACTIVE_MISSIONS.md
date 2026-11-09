@@ -50,3 +50,23 @@ Atualizado pelo Inter. Base consolidada da missão: `87be179dfcf3fb9c5d36c712ebe
 3. Tratar separadamente persistência/uso único do state OAuth e auditoria durável antes de alegações operacionais.
 4. Executar Linux Filer e reativar testes Email apenas em ambientes sintéticos/revistos.
 5. Não concluir paridade do Dashboard sem decisão e validação das rotas legacy que continuam ausentes.
+
+## G48 — Operação Convergência
+
+Base congelada: `integration/g47-sinfonia` em `4b6bfd8f23b9b9b1a668147c80f5a6f3d2a34cc9`.
+Integração: `integration/g48-convergencia` / `integration-bo-g48-inter`.
+Inventário inicial: `docs/core/G48-BASELINE-INVENTORY.json` e `.md` — 52 diferenças HTTP classificadas individualmente; 16 diferenças de composição e 3 de configuração contabilizadas separadamente.
+
+| Frente | Branch/worktree | Âmbito exclusivo inicial | Estado |
+|---|---|---|---|
+| Inter | `integration/g48-convergencia` / `integration-bo-g48-inter` | composição/loader central, integração, coordenação, relatório e manifesto | ativa |
+| Forge | `feature/g48-core-session` / `integration-bo-g48-forge` | `auth.py`, `core/session_lifecycle.py`, `core/legacy_identity.py`, testes de sessão G48 e relatório Forge | por iniciar |
+| Vega | `feature/g48-dashboard-functions` / `integration-bo-g48-vega` | shell, catálogo e templates Dashboard; testes HTTP Vega | por iniciar; depende do contrato de módulo de Nexus para leitura domínios/incidentes |
+| Aegis | `feature/g48-oauth-state` / `integration-bo-g48-aegis` | `core/oauth.py`, `core/oauth_lab.py`, contrato OAuth state e testes Aegis | por iniciar; Forge aguarda API antes de integrar o fluxo legacy |
+| Nexus | `feature/g48-module-composition` / `integration-bo-g48-nexus` | `legacy_dashboard_composition.py`, `core/legacy_modules/**`, testes de extração | por iniciar; não altera shell nem `auth.py` |
+| Prism | `feature/g48-http-parity` / `integration-bo-g48-prism` | `core/composition_parity.py`, `dev/compare_compositions.py`, testes/matriz de paridade G48 | por iniciar; não altera handlers nem fixtures para forçar igualdade |
+| Seth | thread independente | auditoria read-only do G47 congelado | ativa em paralelo; sem assumir parecer prévio |
+
+Contrato entre frentes: Nexus documenta o factory/port de leitura sintética antes do consumo por Vega; Aegis publica primeiro o contrato `store/consume` de OAuth com binding de sessão e expiração antes de Forge o ligar ao fluxo legacy. Interfaces e ficheiros partilhados têm um único autor por janela. Todas as mudanças só são integradas pela worktree Inter após commit e revisão.
+
+Sem push, publicação, CTs, serviços externos, credenciais ou dados reais. Os 10 testes Linux Filer e 7 Email legacy mantêm-se pendentes até execução específica.
