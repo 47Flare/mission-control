@@ -14,8 +14,18 @@ class G45AdministrativeParityHTTPTests(unittest.TestCase):
             raise RuntimeError("Tests require FLAREBO_LAB=1")
         cls.root = Path(__file__).resolve().parents[1]
         import test_panel as fixture
-        synthetic_root = cls.root / "devdata"
-        synthetic_root.mkdir(exist_ok=True)
+        cls.fixture = fixture
+        configured_root = os.environ.get("FLAREBO_LAB_ROOT")
+        if configured_root:
+            synthetic_root = Path(configured_root)
+            if (not synthetic_root.is_absolute() or not synthetic_root.is_dir()
+                    or synthetic_root.is_symlink()):
+                raise RuntimeError("FLAREBO_LAB_ROOT must be an existing local directory")
+            synthetic_root = synthetic_root.resolve()
+        else:
+            # Standalone focused runs still use a worktree-local synthetic root.
+            synthetic_root = cls.root / "devdata"
+            synthetic_root.mkdir(exist_ok=True)
         cls.fixture_snapshot_dir = tempfile.TemporaryDirectory(
             prefix="g45-fixture-snapshot-", dir=str(synthetic_root))
         cls.fixture_db_path = fixture.app.config["CLIENTS_DB"]
@@ -28,15 +38,21 @@ class G45AdministrativeParityHTTPTests(unittest.TestCase):
             snapshot.close()
             source.close()
         cls.previous_bootstrap = os.environ.get("FLAREBO_BOOTSTRAP")
-        cls.apps = {}
         try:
-            for name in ("modular", "legacy"):
-                os.environ["FLAREBO_BOOTSTRAP"] = name
-                runner = runpy.run_path(
-                    str(cls.root / "dev" / "run_local.py"),
-                    run_name="g45_" + name + "_http_runner")
-                cls.apps[name] = runner["app"]
-                cls.apps[name].config["TESTING"] = True
+            # The legacy test fixture already exposes the application's real
+            # routes. Reusing it avoids registering decorators on a Flask app
+            # that earlier unittest cases may already have served.
+            fixture.prepare()
+            cls.apps = {"legacy": fixture.app}
+            os.environ["FLAREBO_BOOTSTRAP"] = "modular"
+            runner = runpy.run_path(
+                str(cls.root / "dev" / "run_local.py"),
+                run_name="g45_modular_http_runner")
+            cls.apps["modular"] = runner["app"]
+            cls.apps["modular"].config["TESTING"] = True
+        except Exception:
+            cls._restore_fixture_database()
+            raise
         finally:
             if cls.previous_bootstrap is None:
                 os.environ.pop("FLAREBO_BOOTSTRAP", None)
@@ -44,7 +60,9 @@ class G45AdministrativeParityHTTPTests(unittest.TestCase):
                 os.environ["FLAREBO_BOOTSTRAP"] = cls.previous_bootstrap
 
     @classmethod
-    def tearDownClass(cls):
+    def _restore_fixture_database(cls):
+        if not getattr(cls, "fixture_snapshot_path", None):
+            return
         try:
             snapshot = sqlite3.connect(cls.fixture_snapshot_path)
             destination = sqlite3.connect(cls.fixture_db_path)
@@ -56,7 +74,15 @@ class G45AdministrativeParityHTTPTests(unittest.TestCase):
         finally:
             cls.fixture_snapshot_dir.cleanup()
 
+    @classmethod
+    def tearDownClass(cls):
+        cls._restore_fixture_database()
+
     def admin(self, name):
+        if name == "legacy":
+            browser = self.fixture.session_admin()
+            browser.environ_base["HTTP_X_FLAREBO_PROXY"] = "fixture-proxy"
+            return browser
         browser = self.apps[name].test_client()
         result = browser.get("/__fixture/admin", follow_redirects=True)
         self.assertEqual(result.status_code, 200)
