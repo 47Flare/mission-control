@@ -9,7 +9,8 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-from flask import abort, current_app, redirect, render_template, request, send_from_directory
+from flask import (abort, current_app, redirect, render_template, request,
+                   send_from_directory)
 from werkzeug.exceptions import HTTPException
 from werkzeug.routing import BuildError
 
@@ -82,8 +83,10 @@ def _tool_route_authorized(app, manager, identity, tool, route_policies):
     return decision.allowed is True
 
 
-def install_modular_dashboard_shell(app):
+def install_modular_dashboard_shell(app, *, include_client_home=False):
     """Install the shared landing page without importing the legacy bootstrap."""
+    if type(include_client_home) is not bool:
+        raise ValueError("include_client_home must be an explicit boolean")
     if "core_dashboard_home" in app.view_functions:
         raise ValueError("modular Dashboard shell is already installed")
 
@@ -205,6 +208,60 @@ def install_modular_dashboard_shell(app):
             ticket_unread_count=data["unread"], client_context=data["client_context"],
             client_context_count=data["context_count"],
         )
+
+    if include_client_home:
+        @app.get("/dashboard/client/", endpoint="core_dashboard_client_home")
+        def dashboard_client_home():
+            manager = current_app.extensions.get("47flare.plugin_manager")
+            if manager is None:
+                abort(503)
+            identity = manager.services.identity.current_identity()
+            if identity is None:
+                if _path_available(current_app, "/dashboard/client/login"):
+                    return redirect("/dashboard/client/login")
+                if _path_available(current_app, "/dashboard/login"):
+                    return redirect("/dashboard/login")
+                return "Authentication routes must be supplied by the host.", 401
+            if identity.role == "superadmin":
+                return redirect("/dashboard/")
+            if identity.role != "client":
+                abort(403)
+            selection = current_app.extensions.get("47flare.account_selection")
+            if selection is None:
+                abort(403)
+            contexts = selection.contexts()
+            if not contexts:
+                abort(403)
+            context = selection.current_context()
+            if context is None:
+                if _path_available(current_app, "/dashboard/select-account"):
+                    return redirect("/dashboard/select-account")
+                abort(403)
+
+            # Reuse the same client catalogue and policies as the shared shell.
+            data = _dashboard_data(identity)
+            csrf = current_app.extensions["47flare.csrf"].token()
+            from .dashboard_preferences import enabled as pins_enabled, read_pins
+            pins_ready = pins_enabled()
+            return render_template(
+                "dashboard_modular.html", csrf=csrf, dashboard_tools=data["tools"],
+                dashboard_role_label="Área de cliente",
+                dashboard_title="A tua conta 47Flare",
+                dashboard_intro="Recursos disponíveis para o contexto de conta selecionado.",
+                dashboard_can_create_ticket=bool(
+                    data["client_context"] and data["ticket_manage"]),
+                dashboard_pinned_paths=(read_pins(identity, data["tools"])
+                                        if pins_ready else []),
+                dashboard_pins_enabled=pins_ready,
+                dashboard_logout_enabled=(
+                    "47flare.lab.oauth_flow" in current_app.extensions
+                    or "47flare.identity.oauth_flow" in current_app.extensions),
+                client_module_links=data["client_links"],
+                ticket_module_access=data["ticket_access"],
+                ticket_unread_count=data["unread"],
+                client_context=data["client_context"],
+                client_context_count=data["context_count"],
+            )
 
     # The modular shell shares the host's mounted-route check with its menu.
     # Catalogue visibility still comes from the existing permission adapter.

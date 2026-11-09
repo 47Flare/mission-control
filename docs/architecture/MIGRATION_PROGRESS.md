@@ -1,11 +1,11 @@
 # Progresso da migração — G49
 
-## G53 — landing cliente na composição Core-only (em curso)
+## G53 — landing cliente na composição Core-only
 
 - Base G52 congelada: `ae6043d7d64a4b2db6088fd42251f64acf50bf3c`, sem alterações posteriores.
-- Lacuna concreta: o fluxo Core de seleção de conta já pode completar no laboratório, mas a composição `core_only_auth` não instala shell/client landing para o destino `/dashboard/client/`.
-- Nexus implementa uma montagem opt-in do shell e rota de landing reutilizando `clients.py` e o template modular existente; a central ainda não integrou essa alteração. O caminho legacy permanece default e isolado.
-- Prism prova respostas HTTP; Aegis prova contexto e revogação; Nexus implementa a composição. Não declarar módulos operacionais/paridade total.
+- Lacuna fechada no modo sintético: a factory Core-only pode instalar explicitamente o shell e a landing `/dashboard/client/`, reutilizando `clients.py` e o template modular existente. O portal legacy permanece default e isolado.
+- Entregas Nexus, Prism e Aegis integradas selectivamente; suite central: 827 executados, 810 aprovados, 17 ignorados, zero falhas/erros. Os ignorados (10 Linux Engine/Filer e 7 Email legacy) continuam pendentes.
+- G53 não declara OAuth operacional, módulos independentes adicionais ou paridade total. Próximo passo: auditoria Seth read-only da candidata congelada; iniciar G54 em worktree separada durante a auditoria.
 
 ## G52 — jornadas autenticadas de laboratório integradas
 

@@ -109,6 +109,7 @@ def create_modular_dashboard_lab_app(*, secret_key, clients_db, template_folder,
         initialize_legacy_modules=False,
         host_config=host_config,
         allow_source_tree=allow_source_tree,
+        include_core_dashboard_shell=core_only_auth,
         csrf_protector=SessionCSRF(
             session_token_key="csrf", form_token_fields=("csrf", "csrf_token")),
     )

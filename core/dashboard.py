@@ -25,7 +25,8 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
                                  include_legacy_dashboard=False,
                                  initialize_legacy_modules=False,
                                  legacy_modules=None, allow_source_tree=False,
-                                 include_legacy_monitoring=False):
+                                 include_legacy_monitoring=False,
+                                 include_core_dashboard_shell=False):
     """Compose an unpublished Dashboard app; activation is explicit and fail-closed.
 
     Plugin sources are the static Core catalog. ``legacy-support`` is included
@@ -40,12 +41,21 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
         raise ValueError("allow_source_tree must be an explicit boolean")
     if type(include_legacy_monitoring) is not bool:
         raise ValueError("include_legacy_monitoring must be an explicit boolean")
+    if type(include_core_dashboard_shell) is not bool:
+        raise ValueError("include_core_dashboard_shell must be an explicit boolean")
+    if include_core_dashboard_shell and include_legacy_dashboard:
+        raise ValueError("Core dashboard shell opt-in requires a Core-only composition")
     if include_legacy_dashboard and account_selection is not None:
         raise ValueError(
             "Core client authentication routes cannot coexist with the legacy client portal")
     sources = core_plugin_sources(allow_source_tree=allow_source_tree)
     trusted = set(TRUSTED_CORE_PLUGINS)
     host_values = dict(host_config or {})
+    if include_core_dashboard_shell and host_values.get("FLAREBO_LAB") != "1":
+        raise ValueError("Core dashboard shell opt-in is restricted to the laboratory")
+    if include_core_dashboard_shell and (oauth_flow is None or account_selection is None):
+        raise ValueError(
+            "Core client home requires Core authentication and account-selection routes")
     if include_legacy_support:
         trusted.add("legacy-support")
         if not include_legacy_dashboard:
@@ -140,6 +150,9 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
             app, auth_blueprint,
             include_client_routes=(account_selection is not None
                                    and not include_legacy_dashboard))
+    if include_core_dashboard_shell:
+        from .dashboard_shell import install_modular_dashboard_shell
+        install_modular_dashboard_shell(app, include_client_home=True)
     app.extensions["47flare.dashboard.bootstrap"] = "modular-core"
     if oauth_flow is not None:
         app.extensions["47flare.identity.oauth_flow"] = oauth_flow

@@ -1,6 +1,6 @@
 {
-  "mission": "47Flare Mission Control G53 — jornada de cliente no bootstrap Core-only",
-  "status": "in_progress",
+  "mission": "47Flare Mission Control G53 — jornada de cliente Core-only",
+  "status": "consolidated_candidate_ready_for_independent_read_only_audit",
   "base": {
     "branch": "integration/g52-continuum",
     "commit": "ae6043d7d64a4b2db6088fd42251f64acf50bf3c",
@@ -9,71 +9,264 @@
   "integration": {
     "branch": "integration/g53-client-journey",
     "worktree": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g53-inter",
-    "code_base": "ae6043d7d64a4b2db6088fd42251f64acf50bf3c"
+    "pre_integration_head": "49b118909e7bb8c9f7dd71ffe1c7abf0b574e83f",
+    "candidate_checkpoint_commit": "to_be_recorded_after_commit"
   },
   "g52_audit": {
     "reviewer": "Seth",
-    "commit": "ae6043d7d64a4b2db6088fd42251f64acf50bf3c",
     "mode": "read_only",
-    "status": "conditional_go_synthetic_development",
+    "result": "conditional_go_synthetic_development",
     "manifest_artifacts_verified": 11,
-    "blob_or_sha256_mismatches": 0,
-    "auditor_suite_confirmed": false,
-    "central_suite": {
-      "executed": 820,
-      "passed": 803,
-      "skipped": 17,
-      "failures": 0,
-      "errors": 0
-    },
+    "mismatches": 0,
     "no_go": [
       "operational OAuth",
-      "full parity/dashboard replacement",
+      "full parity or Dashboard replacement",
       "publication"
-    ],
-    "findings": [
-      "Core-only client selection remains opt-in; normal Dashboard does not auto-inject the port.",
-      "OAuth state store remains laboratory only.",
-      "17 tests remain skipped."
     ]
+  },
+  "source_deliveries": [
+    {
+      "owner": "Nexus",
+      "branch": "feature/g53-core-client-home",
+      "worktree": "C:\\Users\\Montas\\Documents\\47flare\\worktrees\\integration-bo-g53-nexus",
+      "commit": "e2bd28af4ea218614633441aa9108ba7806518e5",
+      "scope": [
+        "core/dashboard.py",
+        "core/dashboard_lab.py",
+        "core/dashboard_shell.py",
+        "tests/test_g53_client_home_dashboard_lab.py",
+        "docs/core/G53-NEXUS.md"
+      ],
+      "clean_at_integration": true
+    },
+    {
+      "owner": "Prism",
+      "branch": "feature/g53-client-home-http-evidence",
+      "worktree": "C:\\Users\\Montas\\Documents\\47flare\\worktrees\\integration-bo-g53-prism",
+      "commit": "2810129770e07e1d0d5aaa6a7b94d24a2df4b1d7",
+      "scope": [
+        "tests/test_g53_client_home_http_evidence.py",
+        "docs/core/G53-PRISM.md"
+      ],
+      "clean_at_integration": true
+    },
+    {
+      "owner": "Aegis",
+      "branch": "feature/g53-client-context-isolation",
+      "worktree": "C:\\Users\\Montas\\Documents\\47flare\\worktrees\\integration-bo-g53-aegis",
+      "commit": "4b849635c4fd61736d7302f1cf3fb4c23c517d79",
+      "scope": [
+        "tests/test_g53_client_context_isolation.py",
+        "docs/core/G53-AEGIS.md"
+      ],
+      "clean_at_integration": true
+    }
+  ],
+  "selective_integration": {
+    "method": "Git blob materialization; no full branch merges",
+    "runtime_scope": [
+      "core/dashboard.py",
+      "core/dashboard_lab.py",
+      "core/dashboard_shell.py"
+    ],
+    "activation": "explicit include_core_dashboard_shell opt-in, FLAREBO_LAB=1, Core OAuth flow and account-selection port required, include_legacy_dashboard=False",
+    "legacy_default_preserved": true,
+    "protected_paths": [
+      "auth.py",
+      "clients.py",
+      "support.py",
+      "legacy_dashboard_composition.py"
+    ]
+  },
+  "validation": {
+    "command": "dev/test.ps1",
+    "environment": "Windows; CPython 3.12.14; worktree-local venv; G9.3 offline wheelhouse; synthetic fixtures and G9.3 process guards",
+    "executed": 827,
+    "passed": 810,
+    "skipped": 17,
+    "failures": 0,
+    "errors": 0,
+    "exit_code": 0,
+    "g53_directed": {
+      "Nexus": 2,
+      "Prism": 2,
+      "Aegis": 3
+    },
+    "skipped_details": [
+      "10 Linux Engine/Filer tests",
+      "7 legacy Email tests"
+    ],
+    "git_diff_check": "passed"
+  },
+  "limits": [
+    "No real OAuth/Google or service integrations.",
+    "Landing remains opt-in in Core-only laboratory composition; normal Dashboard and legacy portal are unchanged.",
+    "clients.py remains membership/delegation/account-context authority; dashboard data still uses existing handlers.",
+    "No full route/content parity or operational readiness is claimed.",
+    "17 skipped tests remain pending, not passed."
+  ],
+  "audit": {
+    "reviewer": "Seth",
+    "mode": "read_only",
+    "status": "pending",
+    "target": "final G53 checkpoint SHA"
   },
   "artifacts": [
     {
+      "path": "core/dashboard.py",
+      "classification": "runtime",
+      "owner": "Nexus",
+      "central_git_blob": "bdfcc94427d6fea634315557059a8f42f7e4add9",
+      "sha256": "7f3e537336ea9bffc10c5c4589dd88fd767348601e060ebcbb3d007a36fa5198",
+      "source_branch": "feature/g53-core-client-home",
+      "source_commit": "e2bd28af4ea218614633441aa9108ba7806518e5",
+      "source_git_blob": "bdfcc94427d6fea634315557059a8f42f7e4add9",
+      "source_sha256": "7f3e537336ea9bffc10c5c4589dd88fd767348601e060ebcbb3d007a36fa5198",
+      "method": "selective byte-identical blob integration"
+    },
+    {
+      "path": "core/dashboard_lab.py",
+      "classification": "runtime_lab",
+      "owner": "Nexus",
+      "central_git_blob": "63c2f6b00fd07dbc89c6e9b677c06075aeeb71ae",
+      "sha256": "537c4bf99128ecfde2c08b72abdb6bf0ce282ac9f164a05689c09d564eec6132",
+      "source_branch": "feature/g53-core-client-home",
+      "source_commit": "e2bd28af4ea218614633441aa9108ba7806518e5",
+      "source_git_blob": "63c2f6b00fd07dbc89c6e9b677c06075aeeb71ae",
+      "source_sha256": "537c4bf99128ecfde2c08b72abdb6bf0ce282ac9f164a05689c09d564eec6132",
+      "method": "selective byte-identical blob integration"
+    },
+    {
+      "path": "core/dashboard_shell.py",
+      "classification": "runtime_shell",
+      "owner": "Nexus",
+      "central_git_blob": "fd36bc125e7b88f7a5f64993024a7cf6815282c6",
+      "sha256": "79b54969359ba550d6c40e212d4d48954de1c4e51ae58d735dff1a41ae18987a",
+      "source_branch": "feature/g53-core-client-home",
+      "source_commit": "e2bd28af4ea218614633441aa9108ba7806518e5",
+      "source_git_blob": "fd36bc125e7b88f7a5f64993024a7cf6815282c6",
+      "source_sha256": "79b54969359ba550d6c40e212d4d48954de1c4e51ae58d735dff1a41ae18987a",
+      "method": "selective byte-identical blob integration"
+    },
+    {
+      "path": "tests/test_g53_client_home_dashboard_lab.py",
+      "classification": "test",
+      "owner": "Nexus",
+      "central_git_blob": "881cecb606f33181aa05c1691c5ccf508097593a",
+      "sha256": "b581c3986c9a047e7520fb9dac1bbeb6edf44ae7f1fde1592ed48353259c932f",
+      "source_branch": "feature/g53-core-client-home",
+      "source_commit": "e2bd28af4ea218614633441aa9108ba7806518e5",
+      "source_git_blob": "881cecb606f33181aa05c1691c5ccf508097593a",
+      "source_sha256": "b581c3986c9a047e7520fb9dac1bbeb6edf44ae7f1fde1592ed48353259c932f",
+      "method": "selective byte-identical blob integration"
+    },
+    {
+      "path": "docs/core/G53-NEXUS.md",
+      "classification": "documentation_adapted",
+      "owner": "Nexus",
+      "central_git_blob": "187f1444e01504a9b122c5b62499427d62642f34",
+      "sha256": "5e441f1296c43fc14ec616576e01e79528e593aa6119e5acf170346749dd5486",
+      "source_branch": "feature/g53-core-client-home",
+      "source_commit": "e2bd28af4ea218614633441aa9108ba7806518e5",
+      "source_git_blob": "873f72725190ccd3992710679980c4ccbc3c909d",
+      "source_sha256": "c39bd3dacbdadcbd72269dc8936c5d88aaf9babc1cb3c64c4537b65e1b6306bf",
+      "method": "agent report augmented with central G53 validation",
+      "adaptation": "Added central suite results and G53 integration outcome; original source blob and SHA-256 are retained above."
+    },
+    {
+      "path": "tests/test_g53_client_home_http_evidence.py",
+      "classification": "test",
+      "owner": "Prism",
+      "central_git_blob": "47db6825cc7b0a27fe93bd236709bc5388bc11c9",
+      "sha256": "96c5613fe97a39a68b67b030f5de8d14b455084323362b739230bf110e3736d1",
+      "source_branch": "feature/g53-client-home-http-evidence",
+      "source_commit": "2810129770e07e1d0d5aaa6a7b94d24a2df4b1d7",
+      "source_git_blob": "47db6825cc7b0a27fe93bd236709bc5388bc11c9",
+      "source_sha256": "96c5613fe97a39a68b67b030f5de8d14b455084323362b739230bf110e3736d1",
+      "method": "selective byte-identical blob integration"
+    },
+    {
+      "path": "docs/core/G53-PRISM.md",
+      "classification": "documentation_adapted",
+      "owner": "Prism",
+      "central_git_blob": "29b333efd0f5702b5ba21bc411446aa5ed14d923",
+      "sha256": "2eb79a3c31284f3a136ed2f4b6ecbaf27c671dfbe19522c8157fd57a38b2bc54",
+      "source_branch": "feature/g53-client-home-http-evidence",
+      "source_commit": "2810129770e07e1d0d5aaa6a7b94d24a2df4b1d7",
+      "source_git_blob": "631db64b9581c71a9e6430f545f1867616361acf",
+      "source_sha256": "1d31b53448c071a0dd2edb30ecfdfe993a54043ce9e2cddd2ee114245738c7c1",
+      "method": "agent report augmented with central G53 validation",
+      "adaptation": "Added central suite results and G53 integration outcome; original source blob and SHA-256 are retained above."
+    },
+    {
+      "path": "tests/test_g53_client_context_isolation.py",
+      "classification": "test",
+      "owner": "Aegis",
+      "central_git_blob": "9382be8733fc9966bb7dd8c0fa0af19780a8fa06",
+      "sha256": "5dc76bdff5554f00a4e35fcac41021fbe6a0b6b1b9ff00c612ea4266c2949fb0",
+      "source_branch": "feature/g53-client-context-isolation",
+      "source_commit": "4b849635c4fd61736d7302f1cf3fb4c23c517d79",
+      "source_git_blob": "9382be8733fc9966bb7dd8c0fa0af19780a8fa06",
+      "source_sha256": "5dc76bdff5554f00a4e35fcac41021fbe6a0b6b1b9ff00c612ea4266c2949fb0",
+      "method": "selective byte-identical blob integration"
+    },
+    {
+      "path": "docs/core/G53-AEGIS.md",
+      "classification": "documentation_adapted",
+      "owner": "Aegis",
+      "central_git_blob": "448a78689af4635cb6cfee5a649c22707d1d4785",
+      "sha256": "0fc88d1a0cb542ae59f1c118b6da4ee23213d52b3a0ec0bfdc406bdc59fbf559",
+      "source_branch": "feature/g53-client-context-isolation",
+      "source_commit": "4b849635c4fd61736d7302f1cf3fb4c23c517d79",
+      "source_git_blob": "1f7df0ae4d1e2bc29d9dd38579c0c8b453e084a1",
+      "source_sha256": "c8aa952835e00271a761c5c932694f8a2556c1722a95de405bb9848f96ce4ce5",
+      "method": "agent report augmented with central G53 validation",
+      "adaptation": "Added central suite results and G53 integration outcome; original source blob and SHA-256 are retained above."
+    },
+    {
       "path": "docs/core/G53-I-REPORT.md",
-      "classification": "documentation",
+      "classification": "integration_report",
       "owner": "Inter",
+      "central_git_blob": "88085ed8d2ef10865e33fff0813bf9a057ed7cf8",
+      "sha256": "67f514b9f3ab7b2a5b99c66b0dd06fb606d6bb468e41030ca1f91921969dbab7",
+      "source_branch": null,
       "source_commit": null,
-      "git_blob": "3f3cf6d1b00f0e23bde16264b82d99589a4dd440",
-      "sha256": "7b6ecb1e70e0548086cfa09517bcd82c563e968acce5ba17b92ac33f789c9566",
-      "method": "G53 initial coordination checkpoint"
+      "source_git_blob": null,
+      "method": "integration-authored; integrity recorded by central Git blob and SHA-256"
     },
     {
       "path": "docs/coordination/ACTIVE_MISSIONS.md",
-      "classification": "documentation",
+      "classification": "coordination",
       "owner": "Inter",
+      "central_git_blob": "1b4a2700d379df1bdf1f67213e94e55c09931ad2",
+      "sha256": "2697bc284176666693d535f0dfc367fb0b972fb99681d82ed4a3832555bf81f1",
+      "source_branch": null,
       "source_commit": null,
-      "git_blob": "2f71b5fb4db0f1e8c4ec4f6de76474984f276c37",
-      "sha256": "124687e4a1a8112fd2f86c499ba803ec7fd7b08d052ed211a6d52c463efc8940",
-      "method": "G53 initial coordination checkpoint"
+      "source_git_blob": null,
+      "method": "integration-authored; integrity recorded by central Git blob and SHA-256"
     },
     {
       "path": "docs/coordination/AGENT_WORKFLOW.md",
-      "classification": "documentation",
+      "classification": "coordination",
       "owner": "Inter",
+      "central_git_blob": "d4cc15ce3f42a513d275cc65315ba139e1c33352",
+      "sha256": "53b420d2373837a534c5935b5cc965f61e11a9444879e074ed2c3823bcf4503e",
+      "source_branch": null,
       "source_commit": null,
-      "git_blob": "90865bd9d52875d0ff1950c70eb4eceade774828",
-      "sha256": "0fcda7a758bf864bee3df15e2cc32b941250b3b3e64d5e6c4101420187bd5d3b",
-      "method": "G53 initial coordination checkpoint"
+      "source_git_blob": null,
+      "method": "integration-authored; integrity recorded by central Git blob and SHA-256"
     },
     {
       "path": "docs/architecture/MIGRATION_PROGRESS.md",
-      "classification": "documentation",
+      "classification": "architecture_progress",
       "owner": "Inter",
+      "central_git_blob": "c64adfd131c48387391e0bbf27f1d55676a0a5b7",
+      "sha256": "64789afbed4c6b60fc848f55d8f1bf64caf3661951a407b426b9454da5695ad0",
+      "source_branch": null,
       "source_commit": null,
-      "git_blob": "e9ad69824208f1ce402001f3021c7d8bac50762d",
-      "sha256": "db1266debefc9d15081e847f27bde3e71714e2a14165dffd21ddea43e9fc212a",
-      "method": "G53 initial coordination checkpoint"
+      "source_git_blob": null,
+      "method": "integration-authored; integrity recorded by central Git blob and SHA-256"
     }
   ],
-  "self_exclusion": "Manifest excludes own hash/blob to avoid recursion; hashes prove local integrity only."
+  "self_exclusion": "Manifest excludes own hash/blob to avoid recursion. Local hashes prove integrity, not publisher authenticity."
 }
