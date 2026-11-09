@@ -32,6 +32,7 @@ def run():
         os.environ.clear()
         os.environ.update(system, FLAREBO_LAB="1", FLAREBO_ADMIN_EMAIL="admin@example.test",
                           FLAREBO_CLIENTS_DB=str(sandbox / "clients.sqlite"),
+                          FLAREBO_LAB_ROOT=str(sandbox),
                           TEMP=directory, TMP=directory, TMPDIR=directory)
         tempfile.tempdir = directory
         os.chdir(ROOT)

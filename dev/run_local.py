@@ -123,7 +123,15 @@ def _modular_app():
     from core.dashboard_lab import create_modular_dashboard_lab_app
 
     synthetic_root = root / "devdata"
-    synthetic_root.mkdir(exist_ok=True)
+    configured_lab_root = os.environ.get("FLAREBO_LAB_ROOT")
+    if configured_lab_root:
+        candidate_root = Path(configured_lab_root)
+        if (not candidate_root.is_absolute() or not candidate_root.is_dir()
+                or candidate_root.is_symlink() or str(candidate_root).startswith("\\\\")):
+            raise SystemExit("FLAREBO_LAB_ROOT tem de ser um diretório local existente.")
+        synthetic_root = candidate_root.resolve()
+    else:
+        synthetic_root.mkdir(exist_ok=True)
     temp = tempfile.TemporaryDirectory(
         prefix="47flare-modular-lab-", dir=str(synthetic_root))
     atexit.register(temp.cleanup)

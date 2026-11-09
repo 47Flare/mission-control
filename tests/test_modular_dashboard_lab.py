@@ -493,9 +493,17 @@ class ModularDashboardLabTests(unittest.TestCase):
             self.assertEqual(client_home.status_code, 200)
             self.assertIn("A tua conta 47Flare", client_home.get_data(as_text=True))
             self.assertEqual(client_home.request.path, "/dashboard/")
-            self.assertIn("/dashboard/tickets", client_home.get_data(as_text=True))
+            client_html = client_home.get_data(as_text=True)
+            self.assertIn("/dashboard/tickets", client_html)
+            self.assertNotIn("/dashboard/clients", client_html)
             self.assertEqual(client_browser.get("/dashboard/tickets").status_code, 200)
             self.assertEqual(client_browser.get("/dashboard/clients").status_code, 403)
+            with client_browser.session_transaction() as session:
+                client_csrf = session["csrf"]
+            self.assertEqual(client_browser.post(
+                "/dashboard/quick-actions", data={
+                    "csrf": client_csrf, "tool": "/dashboard/tickets", "action": "pin",
+                }).status_code, 303)
 
             client_b_browser = app.test_client()
             client_b_browser.get("/__fixture/client-b", follow_redirects=True)
@@ -526,8 +534,23 @@ class ModularDashboardLabTests(unittest.TestCase):
                 })
             self.assertEqual(selected_context.status_code, 303)
             self.assertEqual(delegate_browser.get("/dashboard/tickets").status_code, 200)
+            with delegate_browser.session_transaction() as session:
+                delegated_csrf = session["csrf"]
+            self.assertEqual(delegate_browser.post(
+                "/dashboard/quick-actions", data={
+                    "csrf": delegated_csrf, "tool": "/dashboard/tickets", "action": "pin",
+                }).status_code, 303)
             import clients
             with app.app_context(), clients.connect() as db:
+                delegated_user = db.execute(
+                    "SELECT user_id FROM user_identities "
+                    "WHERE subject='synthetic-delegate-subject'"
+                ).fetchone()["user_id"]
+                self.assertTrue(db.execute(
+                    "SELECT 1 FROM dashboard_pins WHERE principal=? AND context_id=? "
+                    "AND access_id=? AND tool_path=?",
+                    (delegated_user, "a" * 32, "d" * 32, "/dashboard/tickets"),
+                ).fetchone())
                 db.execute(
                     "UPDATE client_ticket_delegations SET can_view=0,can_manage=0 "
                     "WHERE owner_client_id=? AND delegate_client_id=?",
