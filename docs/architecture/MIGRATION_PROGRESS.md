@@ -1,5 +1,12 @@
 # Progresso da migração — G49
 
+## G53 — landing cliente na composição Core-only
+
+- Base G52 congelada: `ae6043d7d64a4b2db6088fd42251f64acf50bf3c`, sem alterações posteriores.
+- Lacuna concreta: o fluxo Core de seleção de conta já pode completar no laboratório, mas a composição `core_only_auth` não instala shell/client landing para o destino `/dashboard/client/`.
+- G53 estudará uma montagem opt-in do shell e rota de landing reutilizando `clients.py` e template modular existente; legacy permanece default e isolado.
+- Prism prova respostas HTTP; Aegis prova contexto e revogação; Nexus implementa a composição. Não declarar módulos operacionais/paridade total.
+
 ## G52 — jornadas autenticadas de laboratório integradas
 
 - Base G51 congelada e preservada: `817402c89d7f33c8f9c6f05ba83d272259642e6`; G52 `integration/g52-continuum` foi criada nesse SHA.

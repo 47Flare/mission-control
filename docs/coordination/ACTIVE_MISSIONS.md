@@ -1,5 +1,13 @@
 # Estado atual — G47 Operação Sinfonia
 
+## Overlay actual — G53 jornada de cliente Core-only
+
+- Base: candidata G52 `ae6043d7d64a4b2db6088fd42251f64acf50bf3c`, preservada e em auditoria Seth read-only.
+- Central G53: `integration/g53-client-journey`, worktree `integration-bo-g53-inter`, criada nesse SHA.
+- Nexus implementa shell/landing Core-only opt-in; Prism recolhe evidência HTTP; Aegis verifica isolamento e revogação de contexto. Ownership/path registado em `docs/core/G53-I-REPORT.md`.
+- Lacuna: escolha de conta G52 redirecciona para `/dashboard/client/`, mas a composição Core-only ainda não monta esta landing route.
+- Sem alterações ao default legacy/OAuth; só dados sintéticos, sem Google, serviços, CTs, credentials, dados reais, migrations operacionais, push ou publicação.
+
 ## Overlay actual — G52 candidata consolidada; auditoria pendente
 
 - Candidata central: `integration/g52-continuum`; base G51 congelada e preservada em `817402c89d7f33c8f9c6f05ba83d272259642e6`.

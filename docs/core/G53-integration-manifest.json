@@ -1,0 +1,59 @@
+{
+  "mission": "47Flare Mission Control G53 — jornada de cliente no bootstrap Core-only",
+  "status": "in_progress",
+  "base": {
+    "branch": "integration/g52-continuum",
+    "commit": "ae6043d7d64a4b2db6088fd42251f64acf50bf3c",
+    "preserved": true
+  },
+  "integration": {
+    "branch": "integration/g53-client-journey",
+    "worktree": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g53-inter",
+    "code_base": "ae6043d7d64a4b2db6088fd42251f64acf50bf3c"
+  },
+  "g52_audit": {
+    "review_requested": true,
+    "auditor": "Seth",
+    "mode": "read_only",
+    "candidate_commit": "ae6043d7d64a4b2db6088fd42251f64acf50bf3c"
+  },
+  "artifacts": [
+    {
+      "path": "docs/core/G53-I-REPORT.md",
+      "classification": "documentation",
+      "owner": "Inter",
+      "source_commit": null,
+      "git_blob": "b562296d6cd491ea9454c8605319d7a5068878b5",
+      "sha256": "e8b10914ce60c59e85171ec93026f946248261e9429291964e784b54ea0264a2",
+      "method": "G53 initial coordination checkpoint"
+    },
+    {
+      "path": "docs/coordination/ACTIVE_MISSIONS.md",
+      "classification": "documentation",
+      "owner": "Inter",
+      "source_commit": null,
+      "git_blob": "2f71b5fb4db0f1e8c4ec4f6de76474984f276c37",
+      "sha256": "124687e4a1a8112fd2f86c499ba803ec7fd7b08d052ed211a6d52c463efc8940",
+      "method": "G53 initial coordination checkpoint"
+    },
+    {
+      "path": "docs/coordination/AGENT_WORKFLOW.md",
+      "classification": "documentation",
+      "owner": "Inter",
+      "source_commit": null,
+      "git_blob": "90865bd9d52875d0ff1950c70eb4eceade774828",
+      "sha256": "0fcda7a758bf864bee3df15e2cc32b941250b3b3e64d5e6c4101420187bd5d3b",
+      "method": "G53 initial coordination checkpoint"
+    },
+    {
+      "path": "docs/architecture/MIGRATION_PROGRESS.md",
+      "classification": "documentation",
+      "owner": "Inter",
+      "source_commit": null,
+      "git_blob": "e9ad69824208f1ce402001f3021c7d8bac50762d",
+      "sha256": "db1266debefc9d15081e847f27bde3e71714e2a14165dffd21ddea43e9fc212a",
+      "method": "G53 initial coordination checkpoint"
+    }
+  ],
+  "self_exclusion": "Manifest excludes own hash/blob to avoid recursion; hashes prove local integrity only."
+}

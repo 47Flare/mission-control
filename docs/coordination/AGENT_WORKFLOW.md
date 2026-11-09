@@ -1,5 +1,12 @@
 # Fluxo de trabalho dos agentes — G47
 
+## Overlay G53 — landing client Core-only
+
+- Base G52 congelada: `ae6043d7d64a4b2db6088fd42251f64acf50bf3c`; central `integration/g53-client-journey`.
+- Nexus: composição/shell/landing opt-in Core lab. Prism: evidência HTTP da jornada e conteúdo. Aegis: isolamento de sessão/contexto e revogação. Paths independentes, sem alterações ao portal legacy.
+- O Inter revê origem/blob e integra selectivamente; testar com fixtures e contas sintéticas. Não presumir paridade a partir de rota presente.
+- Sem OAuth operacional, Google, serviços/CTs, dados/credentials reais, migrations, workers, push ou publicação.
+
 ## Overlay G52 — candidata pronta para auditoria
 
 - G52 parte de G51 congelada `817402c89d7f33c8f9c6f05ba83d272259642e6`; central `integration/g52-continuum`.
