@@ -1,5 +1,15 @@
 # Fluxo de trabalho dos agentes — G47
 
+## Overlay G50 — composição auth e redução legacy
+
+- Base congelada: G49 `02a30ebe63f267c4b0e40c5dbcfd2000d489cafe`; worktree central `integration-bo-g50-inter`; apenas Inter escreve na central.
+- Entregas integradas selectivamente: Forge `ddf5aafcfbd2ba9cc92a370813f83976ab53245b`; Aegis `3206ec3e1fb397c9380d82279b9f4186ccc02696`; Nexus `b879080e98cf191f48dbbe5ea295b38fa7f0e94f`; Vega `1f295967ac301746d0a3e27299a1db56cc2f9cb6`; Prism `b3e159b565204498aa6088e8048bbb058de44166`.
+- Os 18 paths especializados foram comparados byte a byte com os blobs dos commits de origem. Os cinco worktrees de origem terminaram limpos e foram preservados.
+- A preparação da venv G50 usou CPython 3.12.14 e wheelhouse local autorizada, sem acesso ao índice. Suite central: 802/785/17/0.
+- Seth auditou somente a G49 congelada: GO condicionado para desenvolvimento sintético; NO-GO para OAuth operacional, paridade total e publicação. A candidata G50 aguarda auditoria própria.
+- Fronteiras mantidas: store OAuth sem wiring operacional; adapter de seleção depende de `clients.py` e não se regista automaticamente; evidência Prism é fixture sintética; 17 testes permanecem ignorados.
+- Sem push, deploy/publicação, Google, CTs, serviços reais, dados de clientes ou migrations operacionais.
+
 ## Overlay G49 — Operação Libertação Total
 
 - Base comum congelada: `3ef09db72bc3d8255c83a051ff1b9d51a9bed243` (`integration/g48-convergencia`); não alterar G48.

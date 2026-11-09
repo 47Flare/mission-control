@@ -1,6 +1,6 @@
 {
   "mission": "47Flare Mission Control G50 — Composição segura de autenticação e redução legacy",
-  "status": "initial_checkpoint_in_progress",
+  "status": "consolidated_local_pending_independent_g50_audit",
   "base": {
     "branch": "integration/g49-continuum",
     "commit": "02a30ebe63f267c4b0e40c5dbcfd2000d489cafe",
@@ -9,107 +9,266 @@
   "integration": {
     "branch": "integration/g50-continuum",
     "worktree": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g50-inter",
-    "head_before_checkpoint_commit": "02a30ebe63f267c4b0e40c5dbcfd2000d489cafe"
+    "head_before_final_commit": "1502148e7eb031c221e4255dba907f4bcc938bd7",
+    "initial_checkpoint": "1502148e7eb031c221e4255dba907f4bcc938bd7"
   },
-  "g49_audit": {
+  "g49_independent_audit": {
     "reviewer": "Seth",
     "commit": "02a30ebe63f267c4b0e40c5dbcfd2000d489cafe",
-    "mode": "read_only",
-    "status": "requested_pending"
+    "verdict": "conditional_go_synthetic_development; no_go_operational_oauth_parity_publication",
+    "manifest_artifacts": 29,
+    "missing": 0,
+    "blob_or_sha256_mismatches": 0,
+    "suite_run_by_auditor": false,
+    "skipped_tests": 17
   },
-  "baseline": {
-    "source": "G49",
-    "runner": "dev/test.ps1",
-    "executed": 788,
-    "passed": 771,
+  "source_commits": {
+    "Forge": "ddf5aafcfbd2ba9cc92a370813f83976ab53245b",
+    "Aegis": "3206ec3e1fb397c9380d82279b9f4186ccc02696",
+    "Nexus": "b879080e98cf191f48dbbe5ea295b38fa7f0e94f",
+    "Vega": "1f295967ac301746d0a3e27299a1db56cc2f9cb6",
+    "Prism": "b3e159b565204498aa6088e8048bbb058de44166"
+  },
+  "validation": {
+    "runner": "dev/test.ps1 (G9.3)",
+    "python": "3.12.14",
+    "dependency_mode": "offline local wheelhouse win-amd64-cp312; 17 wheels; pip check clean",
+    "executed": 802,
+    "passed": 785,
     "skipped": 17,
-    "failed": 0,
-    "errors": 0
+    "failures": 0,
+    "errors": 0,
+    "expected_failures": 0,
+    "diff_check": "passed"
   },
-  "specialist_worktrees": [
-    {
-      "role": "Forge",
-      "branch": "feature/g50-core-auth",
-      "path": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g50-forge",
-      "base": "02a30ebe63f267c4b0e40c5dbcfd2000d489cafe",
-      "ownership": [
-        "core/auth_routes.py",
-        "tests/test_core_auth_routes.py",
-        "docs/core/G50-FORGE.md"
-      ]
-    },
-    {
-      "role": "Aegis",
-      "branch": "feature/g50-oauth-state",
-      "path": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g50-aegis",
-      "base": "02a30ebe63f267c4b0e40c5dbcfd2000d489cafe",
-      "ownership": [
-        "core/dashboard_lab.py",
-        "core/lab_auth.py",
-        "tests/test_g50_oauth_lab_state.py",
-        "docs/core/G50-AEGIS.md"
-      ]
-    },
-    {
-      "role": "Nexus",
-      "branch": "feature/g50-client-context",
-      "path": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g50-nexus",
-      "base": "02a30ebe63f267c4b0e40c5dbcfd2000d489cafe",
-      "ownership": [
-        "core/legacy_modules/account_selection.py",
-        "tests/test_g50_legacy_account_selection.py",
-        "docs/core/G50-NEXUS.md"
-      ]
-    },
-    {
-      "role": "Vega",
-      "branch": "feature/g50-dashboard-login",
-      "path": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g50-vega",
-      "base": "02a30ebe63f267c4b0e40c5dbcfd2000d489cafe",
-      "ownership": [
-        "core/dashboard_shell.py",
-        "templates/dashboard_modular.html",
-        "tests/test_g50_dashboard_login.py",
-        "docs/core/G50-VEGA.md"
-      ]
-    },
-    {
-      "role": "Prism",
-      "branch": "feature/g50-parity",
-      "path": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g50-prism",
-      "base": "02a30ebe63f267c4b0e40c5dbcfd2000d489cafe",
-      "ownership": [
-        "core/composition_parity.py",
-        "tests/test_g50_auth_parity.py",
-        "docs/core/G50-PRISM.md"
-      ]
-    }
-  ],
   "artifacts": [
     {
+      "path": "core/auth_routes.py",
+      "classification": "core",
+      "owner": "Forge",
+      "source_commit": "ddf5aafcfbd2ba9cc92a370813f83976ab53245b",
+      "source_git_blob": "9522d983f10c0a34f610ca0f8116c5514e5176eb",
+      "git_blob": "9522d983f10c0a34f610ca0f8116c5514e5176eb",
+      "sha256": "86205e5d82b3ce38bd88b10e01cb916b727569cf56c63053bfaaa5a747197ded",
+      "integration_method": "selective byte-for-byte blob restore"
+    },
+    {
+      "path": "core/composition_parity.py",
+      "classification": "core",
+      "owner": "Prism",
+      "source_commit": "b3e159b565204498aa6088e8048bbb058de44166",
+      "source_git_blob": "583754debe60c0aaec26e3acfdcf3dc3fc18c652",
+      "git_blob": "583754debe60c0aaec26e3acfdcf3dc3fc18c652",
+      "sha256": "248e5027930bb2d1440315f8e4678e364da8c3a80b563e23f3bb08ce046d6a63",
+      "integration_method": "selective byte-for-byte blob restore"
+    },
+    {
+      "path": "core/dashboard_shell.py",
+      "classification": "core",
+      "owner": "Vega",
+      "source_commit": "1f295967ac301746d0a3e27299a1db56cc2f9cb6",
+      "source_git_blob": "7d63284279c2649fd4cf72962afbd041674c1026",
+      "git_blob": "7d63284279c2649fd4cf72962afbd041674c1026",
+      "sha256": "84946b6a24941de9be760af27bc4e556bb6ad47076e72649b087a0a8f5b802d8",
+      "integration_method": "selective byte-for-byte blob restore"
+    },
+    {
+      "path": "core/lab_auth.py",
+      "classification": "core",
+      "owner": "Aegis",
+      "source_commit": "3206ec3e1fb397c9380d82279b9f4186ccc02696",
+      "source_git_blob": "0208a86689474a94132609050b32bc4a85ae17cf",
+      "git_blob": "0208a86689474a94132609050b32bc4a85ae17cf",
+      "sha256": "9ad6598c7867d40bb4dd62ecf6c37f49496ae44d10849a8549f963aa5e2d033b",
+      "integration_method": "selective byte-for-byte blob restore"
+    },
+    {
+      "path": "core/legacy_modules/account_selection.py",
+      "classification": "core",
+      "owner": "Nexus",
+      "source_commit": "b879080e98cf191f48dbbe5ea295b38fa7f0e94f",
+      "source_git_blob": "e2437c870047b787df33ffb1e6e463cf23e3621f",
+      "git_blob": "e2437c870047b787df33ffb1e6e463cf23e3621f",
+      "sha256": "36fce88f79071b82f96a3ca1c5c6a51c9db9f6ca1adb3acdedcb684955e4293f",
+      "integration_method": "selective byte-for-byte blob restore"
+    },
+    {
       "path": "docs/architecture/MIGRATION_PROGRESS.md",
-      "git_blob": "a464f67f649e7f3b7e96b54dd85dfa8727cadae2",
-      "sha256": "9b449fccb26f90b98e7ce413201f6017055b1724ceb04849160c9cb66ff3c105",
-      "owner": "Inter"
+      "classification": "documentation",
+      "owner": "Inter",
+      "source_commit": null,
+      "source_git_blob": null,
+      "git_blob": "f1dfdb7a9ff6a2a55acc9bdbe1510a433a1c587f",
+      "sha256": "143762220c2283a5cdb1d2024da8fca8b433e3469fc7e694b6a9075be422b9df",
+      "integration_method": "integration-authored checkpoint/report update"
     },
     {
       "path": "docs/coordination/ACTIVE_MISSIONS.md",
-      "git_blob": "d8c9727c35c0bfc83df4d5dcb514fb6e6a7006b3",
-      "sha256": "75766111b93c4d09b64b5e74fe758c368bdd833f1dfa5fd6c13ab9165131f89c",
-      "owner": "Inter"
+      "classification": "documentation",
+      "owner": "Inter",
+      "source_commit": null,
+      "source_git_blob": null,
+      "git_blob": "8b4093393b7f640f0935150af440b9d1d300ee43",
+      "sha256": "b4b3cdc32f0ffb9a3983a4178e235d7bcca7f91ae6365da714e1592f6c0d8bb9",
+      "integration_method": "integration-authored checkpoint/report update"
     },
     {
       "path": "docs/coordination/AGENT_WORKFLOW.md",
-      "git_blob": "f4d2ccf83754eb4dc3a96b0b748cc5662e855170",
-      "sha256": "26487961a846905a5d39d97894a69804190cee33fff0f18705a4e82d4b3461e1",
-      "owner": "Inter"
+      "classification": "documentation",
+      "owner": "Inter",
+      "source_commit": null,
+      "source_git_blob": null,
+      "git_blob": "821514dc2448d86fb854d691d0a28da411db4601",
+      "sha256": "9ba8a74a33b95caddf55950344bc77eed8c2b96301bb1d30857f15e4999ba333",
+      "integration_method": "integration-authored checkpoint/report update"
+    },
+    {
+      "path": "docs/core/G50-AEGIS.md",
+      "classification": "documentation",
+      "owner": "Aegis",
+      "source_commit": "3206ec3e1fb397c9380d82279b9f4186ccc02696",
+      "source_git_blob": "554c0de4361a4f330bf9ec581c656b4d094b9980",
+      "git_blob": "554c0de4361a4f330bf9ec581c656b4d094b9980",
+      "sha256": "7368baa615fc1003a01d845b0498c5638eb2b969ef00772d0cbfea08afba6da5",
+      "integration_method": "selective byte-for-byte blob restore"
+    },
+    {
+      "path": "docs/core/G50-FORGE.md",
+      "classification": "documentation",
+      "owner": "Forge",
+      "source_commit": "ddf5aafcfbd2ba9cc92a370813f83976ab53245b",
+      "source_git_blob": "3f32f6ce8ef4d6e7a94801f2760123e6cf2dc8a1",
+      "git_blob": "3f32f6ce8ef4d6e7a94801f2760123e6cf2dc8a1",
+      "sha256": "eb502e1a0f2349967034341b1109841e8dd478f87c097aadef43bbbae9e5e950",
+      "integration_method": "selective byte-for-byte blob restore"
     },
     {
       "path": "docs/core/G50-I-REPORT.md",
-      "git_blob": "cb155036cf58853e483a441f493359d2d55bf89f",
-      "sha256": "21e2f0d6fda2f652f8fd83de7db2bc4e9703a98cf0c62ac761885d3ac8e1507f",
-      "owner": "Inter"
+      "classification": "documentation",
+      "owner": "Inter",
+      "source_commit": null,
+      "source_git_blob": null,
+      "git_blob": "089692f2138f4f9d6f2bc64e0c711c7bc68db8c1",
+      "sha256": "5d6bff719ad762bf89fdb5fc17f373714ffada5d903db76fe6bd2fd94ea6cd91",
+      "integration_method": "integration-authored checkpoint/report update"
+    },
+    {
+      "path": "docs/core/G50-NEXUS.md",
+      "classification": "documentation",
+      "owner": "Nexus",
+      "source_commit": "b879080e98cf191f48dbbe5ea295b38fa7f0e94f",
+      "source_git_blob": "43d9341a021bbedc991f28699dc46d84870d7e3e",
+      "git_blob": "43d9341a021bbedc991f28699dc46d84870d7e3e",
+      "sha256": "c0ebf94ab1850f14bf4805d3b9c7e26209120555d7a5388552af8d45d22b4e9a",
+      "integration_method": "selective byte-for-byte blob restore"
+    },
+    {
+      "path": "docs/core/G50-PRISM.md",
+      "classification": "documentation",
+      "owner": "Prism",
+      "source_commit": "b3e159b565204498aa6088e8048bbb058de44166",
+      "source_git_blob": "6ea16408a7e686b60564ae73402801ba8f79ffcb",
+      "git_blob": "6ea16408a7e686b60564ae73402801ba8f79ffcb",
+      "sha256": "c2fc185e6977f5c9e273022fecaec6a6a1c63bcde37117bc734a341fec67f3fb",
+      "integration_method": "selective byte-for-byte blob restore"
+    },
+    {
+      "path": "docs/core/G50-VEGA.md",
+      "classification": "documentation",
+      "owner": "Vega",
+      "source_commit": "1f295967ac301746d0a3e27299a1db56cc2f9cb6",
+      "source_git_blob": "203c6ac6d25fbd4095d9adcab317961ad58f7f45",
+      "git_blob": "203c6ac6d25fbd4095d9adcab317961ad58f7f45",
+      "sha256": "e1f3a15a6e965c1e8d24e01b3c830931ecd1cecaabe9de323d0a093a91c92aab",
+      "integration_method": "selective byte-for-byte blob restore"
+    },
+    {
+      "path": "templates/dashboard_modular.html",
+      "classification": "template",
+      "owner": "Vega",
+      "source_commit": "1f295967ac301746d0a3e27299a1db56cc2f9cb6",
+      "source_git_blob": "5841a4e1ba7aa0aecf987b47835d8de1549a940c",
+      "git_blob": "5841a4e1ba7aa0aecf987b47835d8de1549a940c",
+      "sha256": "18e0e5fb80da508d8e05c079bde45b072358fd0acc9edaeaad34ea7ad5ba1825",
+      "integration_method": "selective byte-for-byte blob restore"
+    },
+    {
+      "path": "tests/fixtures/g50_auth_legacy.json",
+      "classification": "test_fixture",
+      "owner": "Prism",
+      "source_commit": "b3e159b565204498aa6088e8048bbb058de44166",
+      "source_git_blob": "1fc5a9f25c9ef8cbfaeed99e54fccd952fc17496",
+      "git_blob": "1fc5a9f25c9ef8cbfaeed99e54fccd952fc17496",
+      "sha256": "61ab5a1dfdfeb8ac5908fda4b822a3faf2aca4e297d8542c1cc5b80e57ef73e3",
+      "integration_method": "selective byte-for-byte blob restore"
+    },
+    {
+      "path": "tests/fixtures/g50_auth_modular.json",
+      "classification": "test_fixture",
+      "owner": "Prism",
+      "source_commit": "b3e159b565204498aa6088e8048bbb058de44166",
+      "source_git_blob": "1fc5a9f25c9ef8cbfaeed99e54fccd952fc17496",
+      "git_blob": "1fc5a9f25c9ef8cbfaeed99e54fccd952fc17496",
+      "sha256": "61ab5a1dfdfeb8ac5908fda4b822a3faf2aca4e297d8542c1cc5b80e57ef73e3",
+      "integration_method": "selective byte-for-byte blob restore"
+    },
+    {
+      "path": "tests/test_core_auth_routes.py",
+      "classification": "test",
+      "owner": "Forge",
+      "source_commit": "ddf5aafcfbd2ba9cc92a370813f83976ab53245b",
+      "source_git_blob": "41ea61d8fbb8df48eff04c8fa08ae78446ec10cf",
+      "git_blob": "41ea61d8fbb8df48eff04c8fa08ae78446ec10cf",
+      "sha256": "08b3a949fb3ddcf0677b3181f4891da8f8d30fd4539c05bad276aaab25b89ee8",
+      "integration_method": "selective byte-for-byte blob restore"
+    },
+    {
+      "path": "tests/test_g50_auth_parity.py",
+      "classification": "test",
+      "owner": "Prism",
+      "source_commit": "b3e159b565204498aa6088e8048bbb058de44166",
+      "source_git_blob": "243af6443bda12e2e8b481a0df8d175bd8773800",
+      "git_blob": "243af6443bda12e2e8b481a0df8d175bd8773800",
+      "sha256": "dbc22b8ea987b2b7a31825a509b32f0c3e3aacb917c92ddfea5bb1c296b97dfa",
+      "integration_method": "selective byte-for-byte blob restore"
+    },
+    {
+      "path": "tests/test_g50_dashboard_login.py",
+      "classification": "test",
+      "owner": "Vega",
+      "source_commit": "1f295967ac301746d0a3e27299a1db56cc2f9cb6",
+      "source_git_blob": "888f2d7d070e061c4129922129be75731de4f5a5",
+      "git_blob": "888f2d7d070e061c4129922129be75731de4f5a5",
+      "sha256": "d87b168f6eff2e27bded89c6e605407406e7e5eb1f9a286c68cb61831667f590",
+      "integration_method": "selective byte-for-byte blob restore"
+    },
+    {
+      "path": "tests/test_g50_legacy_account_selection.py",
+      "classification": "test",
+      "owner": "Nexus",
+      "source_commit": "b879080e98cf191f48dbbe5ea295b38fa7f0e94f",
+      "source_git_blob": "b94af2ebab58c81c087a98f46097f08377c9f091",
+      "git_blob": "b94af2ebab58c81c087a98f46097f08377c9f091",
+      "sha256": "89fe9a36b0c3e7fd457f9e0e34ccbe947cc44c8b9b6ca5eb85ffaad17b4607e0",
+      "integration_method": "selective byte-for-byte blob restore"
+    },
+    {
+      "path": "tests/test_g50_oauth_lab_state.py",
+      "classification": "test",
+      "owner": "Aegis",
+      "source_commit": "3206ec3e1fb397c9380d82279b9f4186ccc02696",
+      "source_git_blob": "f1141da2a5a8e2dc6a4da27960249d9c95b4b366",
+      "git_blob": "f1141da2a5a8e2dc6a4da27960249d9c95b4b366",
+      "sha256": "595a70f4afa2e55f65e555a4ad2789a29ea07671aa05e0ddd3b6d953527b79c6",
+      "integration_method": "selective byte-for-byte blob restore"
     }
   ],
-  "scope_note": "Initial G50 documentation checkpoint only. Artifact hashes cover exact bytes; manifest excludes its own hash. No operational authenticity or publication claim."
+  "self_exclusion": "This manifest intentionally excludes its own hash/blob to avoid recursive self-reference. Hashes establish local content integrity and do not prove publisher authenticity.",
+  "limitations": [
+    "10 Linux Filer tests and 7 legacy Email tests remain skipped, not passed.",
+    "OAuth state store is wired only into explicit synthetic lab auth; auth.py/provider callback operational is unchanged and not approved.",
+    "LegacyAccountSelection delegates to clients.py but is not automatically injected into Dashboard composition.",
+    "Prism auth parity uses sanitized evidence fixtures; it does not exercise real Flask handler/session transitions.",
+    "No operational services, CTs, Google, real client data, migrations, push, or publication were used."
+  ]
 }

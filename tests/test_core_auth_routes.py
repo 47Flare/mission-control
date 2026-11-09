@@ -29,14 +29,20 @@ class _Provider:
     def __init__(self):
         self.starts = 0
         self.exchanges = 0
+        self.fail_start = False
+        self.fail_exchange = False
 
     def authorization_url(self, configuration, state, nonce):
         self.starts += 1
+        if self.fail_start:
+            raise RuntimeError("synthetic provider start failure")
         self.nonce = nonce
         return "https://provider.example.invalid/authorize?state=" + state
 
     def exchange_and_validate(self, _code, configuration, nonce):
         self.exchanges += 1
+        if self.fail_exchange:
+            raise RuntimeError("synthetic provider exchange failure")
         return VerifiedOAuthIdentity(
             configuration.issuer, "synthetic-google-subject", nonce, True,
             (configuration.client_id,), "user@example.test", "example.test")
@@ -255,6 +261,47 @@ class CoreAuthRoutesTests(unittest.TestCase):
                 oauth_flow=self.flow, identity_service=self.identity,
                 sessions=_Sessions(self.csrf), csrf=self.csrf,
                 account_selection=self.accounts)
+
+    def test_login_start_and_provider_failure_preserve_existing_authentication(self):
+        with self.client.session_transaction() as browser_session:
+            browser_session["admin_sub"] = "existing-admin"
+            browser_session["csrf"] = "c" * 43
+            browser_session["dashboard_preference"] = "dark"
+        started = self.client.get("/dashboard/login/google")
+        self.assertEqual(started.status_code, 302)
+        with self.client.session_transaction() as browser_session:
+            self.assertEqual(browser_session["admin_sub"], "existing-admin")
+            self.assertEqual(browser_session["dashboard_preference"], "dark")
+            state = next(iter(self.store.pending))
+        self.provider.fail_exchange = True
+        failed = self.client.get("/auth/google/callback", query_string={
+            "state": state, "code": "synthetic-code"})
+        self.assertEqual(failed.status_code, 503)
+        with self.client.session_transaction() as browser_session:
+            self.assertEqual(browser_session["admin_sub"], "existing-admin")
+            self.assertEqual(browser_session["dashboard_preference"], "dark")
+            self.assertNotIn("login_mode", browser_session)
+
+    def test_provider_start_failure_and_invalid_callback_keep_session_and_csrf(self):
+        with self.client.session_transaction() as browser_session:
+            browser_session["admin_sub"] = "existing-admin"
+            browser_session["csrf"] = "d" * 43
+            browser_session["dashboard_preference"] = "light"
+        self.provider.fail_start = True
+        failed_start = self.client.get("/dashboard/login/google")
+        self.assertEqual(failed_start.status_code, 503)
+        with self.client.session_transaction() as browser_session:
+            self.assertEqual(browser_session["admin_sub"], "existing-admin")
+            self.assertEqual(browser_session["csrf"], "d" * 43)
+            self.assertEqual(browser_session["dashboard_preference"], "light")
+            self.assertNotIn("login_mode", browser_session)
+        invalid = self.client.get("/auth/google/callback", query_string={
+            "state": "invalid-state", "code": "synthetic-code"})
+        self.assertEqual(invalid.status_code, 403)
+        with self.client.session_transaction() as browser_session:
+            self.assertEqual(browser_session["admin_sub"], "existing-admin")
+            self.assertEqual(browser_session["csrf"], "d" * 43)
+            self.assertEqual(browser_session["dashboard_preference"], "light")
 
 
 if __name__ == "__main__":

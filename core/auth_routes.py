@@ -63,6 +63,12 @@ def _require_csrf(csrf):
         abort(403)
 
 
+def _clear_pending_login():
+    """Discard OAuth routing context without logging out a valid session."""
+    for key in ("login_mode", "login_target", "client_target", "context_target"):
+        session.pop(key, None)
+
+
 def create_auth_blueprint(*, oauth_flow, identity_service, sessions, csrf,
                           account_selection: AccountSelectionPort | None = None,
                           include_client_routes=True, login_renderer=None,
@@ -113,14 +119,14 @@ def create_auth_blueprint(*, oauth_flow, identity_service, sessions, csrf,
     @bp.get("/dashboard/login/google")
     def admin_login_start():
         target = _admin_target(request.args.get("next", ""))
-        session.clear()
+        _clear_pending_login()
         session.permanent = True
         session["login_target"] = target
         session["login_mode"] = "admin"
         try:
             return redirect(oauth_flow.start())
         except OAuthFlowError:
-            session.clear()
+            _clear_pending_login()
             return "Não foi possível iniciar a autenticação. Tenta novamente.", 503
 
     if include_client_routes:
@@ -133,21 +139,21 @@ def create_auth_blueprint(*, oauth_flow, identity_service, sessions, csrf,
         @bp.get("/dashboard/client/login/google")
         def client_login_start():
             target = _client_target(request.args.get("next", ""))
-            session.clear()
+            _clear_pending_login()
             session.permanent = True
             session["client_target"] = target
             session["login_mode"] = "client"
             try:
                 return redirect(oauth_flow.start())
             except OAuthFlowError:
-                session.clear()
+                _clear_pending_login()
                 return "Não foi possível iniciar a autenticação. Tenta novamente.", 503
 
     @bp.get("/auth/google/callback")
     def oauth_callback():
         mode = session.get("login_mode")
         if mode not in (("admin", "client") if include_client_routes else ("admin",)):
-            session.clear()
+            _clear_pending_login()
             return "Autenticação inválida.", 403
         target = (_client_target(session.get("client_target", "/dashboard/client/"))
                   if mode == "client" else
@@ -174,15 +180,15 @@ def create_auth_blueprint(*, oauth_flow, identity_service, sessions, csrf,
             return redirect(target, code=303)
         except OAuthFlowError as exc:
             if exc.code == "identity_not_authorized":
-                session.clear()
+                _clear_pending_login()
                 return "Conta não autorizada.", 403
             current_app.logger.warning("Authentication callback failed (%s)", exc.code)
-            session.clear()
+            _clear_pending_login()
             return "Não foi possível validar a autenticação. Tenta novamente.", 503
         except Exception as exc:
             current_app.logger.warning("Authentication callback failed (%s)",
                                        type(exc).__name__)
-            session.clear()
+            _clear_pending_login()
             return "Não foi possível validar a autenticação. Tenta novamente.", 503
 
     if include_client_routes:

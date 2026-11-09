@@ -70,3 +70,14 @@ Frentes paralelas atribuídas: preservação de sessão nas rotas Core (Forge); 
 A geração está no checkpoint inicial, sem alterações funcionais integradas. A suite G49 herdada passou 788/771/17/0 em Windows; G50 voltará a executar os testes consolidados depois da integração. Continuam sem prova os 10 testes Linux Filer e 7 Email legacy; nenhum é contado como aprovado.
 
 Não modificar G48/G49, serviços reais, CTs, dados, rede ou configurações operacionais. Sem push ou publicação.
+
+## G50 consolidada — autenticação sintética e port de conta
+
+- Base funcional: G49 `02a30ebe63f267c4b0e40c5dbcfd2000d489cafe`; branch G50 `integration/g50-continuum`.
+- Forge preserva sessões autenticadas quando falha o início/callback OAuth da factory Core, removendo apenas o contexto OAuth pendente. `auth.py` e a integração Google operacional não foram alterados.
+- Aegis liga `SQLiteOAuthStateStore`/binding de sessão exclusivamente ao bootstrap `enable_synthetic_auth=True`; schema SQLite preparado sob o root laboratorial. O callback operacional continua sem esta store.
+- Nexus disponibiliza `LegacyAccountSelection` que delega em `clients.py` e revalida membership/conta/delegação; falta injecção explícita na composição Dashboard e prova HTTP completa.
+- Vega redirecciona anónimos para login Core só se a rota está montada; sem rota preserva 401. Prism acrescenta comparação sanitizada por percurso, mas as fixtures não executam handlers nem demonstram state/session real.
+- Validação final local: 802 executados, 785 aprovados, 17 ignorados, 0 falhas/erros; `git diff --check` passou. Os 10 testes Linux Filer e 7 Email legacy continuam pendentes.
+- Seth verificou a candidata G49 anterior em read-only: manifesto 29/29 blobs/hashes válidos após usar `artifacts`; GO condicionado para desenvolvimento sintético, NO-GO operacional/paridade. G50 aguarda auditoria independente do SHA congelado.
+- Próximo foco: integrar o account-selection adapter apenas por opção explícita de host e provar rota, CSRF, sessão, revogação e conteúdo via clientes Flask sintéticos; reforçar evidência de paridade baseada em HTTP real sem mexer nas policies para nivelar métricas.

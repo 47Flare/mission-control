@@ -414,6 +414,58 @@ def compare_http_evidence(baseline: dict, candidate: dict) -> dict:
     return {"cases": rows, "summary": summary}
 
 
+def compare_auth_evidence(legacy: dict, modular: dict) -> dict:
+    """Compare sanitized Core-auth journeys across two bootstraps.
+
+    Each row keeps route presence, response/content, method, CSRF,
+    authorization, session transitions and synthetic side effects independent.
+    Missing journeys remain explicit; no aggregate parity claim is inferred.
+    """
+    key_fields = ("journey", "method", "path", "profile", "context")
+
+    def index(document, bootstrap):
+        rows = {}
+        for case in document.get("cases", []):
+            key = tuple(case.get(field) for field in key_fields)
+            if key in rows:
+                raise ValueError(f"duplicate auth evidence case: {key!r}")
+            rows[key] = {**case, "bootstrap": bootstrap}
+        return rows
+
+    before, after = index(legacy, "legacy"), index(modular, "modular")
+    output = []
+    dimensions = ("status", "content", "csrf", "authorization",
+                  "session_transition", "effects")
+    for key in sorted(set(before) | set(after), key=repr):
+        left, right = before.get(key), after.get(key)
+        row = {field: value for field, value in zip(key_fields, key)}
+        if left is None or right is None:
+            observed = right or left
+            row.update({field: observed.get(field) for field in dimensions})
+            row.update(route_presence="present_modular" if right else "missing_modular",
+                       http_content="not_compared", csrf_result="not_compared",
+                       authorization_result="not_compared",
+                       session_result="not_compared", effects_result="not_compared",
+                       result="not_verified")
+        else:
+            row.update(route_presence=("present_both" if left.get("route_present")
+                                       and right.get("route_present") else
+                                       "missing_in_one"),
+                       status={"legacy": left.get("status"), "modular": right.get("status")},
+                       content={"legacy": left.get("content"), "modular": right.get("content")},
+                       csrf_result={"legacy": left.get("csrf"), "modular": right.get("csrf")},
+                       authorization_result={"legacy": left.get("authorization"), "modular": right.get("authorization")},
+                       session_result={"legacy": left.get("session_transition"), "modular": right.get("session_transition")},
+                       effects_result={"legacy": left.get("effects"), "modular": right.get("effects")})
+            row["http_content"] = "same" if (left.get("status"), left.get("content")) == (right.get("status"), right.get("content")) else "different"
+            row["result"] = "unchanged" if all(left.get(name) == right.get(name) for name in dimensions) else "behavior_difference"
+        output.append(row)
+    summary = {}
+    for row in output:
+        summary[row["result"]] = summary.get(row["result"], 0) + 1
+    return {"cases": output, "summary": summary}
+
+
 def compare_route_baseline(baseline_legacy: dict, baseline_modular: dict,
                            after_legacy: dict, after_modular: dict,
                            http_parity: dict | None = None) -> dict:

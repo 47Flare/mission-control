@@ -138,6 +138,8 @@ def install_modular_dashboard_shell(app):
             abort(503)
         identity = manager.services.identity.current_identity()
         if identity is None:
+            if _path_available(current_app, "/dashboard/login"):
+                return redirect("/dashboard/login")
             return "Authentication routes must be supplied by the host.", 401
         data = _dashboard_data(identity)
         admin = data["admin"]

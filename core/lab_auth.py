@@ -9,10 +9,12 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from hashlib import sha256
 from hmac import compare_digest, new as hmac_new
+from pathlib import Path
 from secrets import token_bytes
 from time import time
 from urllib.parse import urlencode
 from urllib.parse import urlsplit
+import sqlite3
 
 from flask import abort, current_app, g, jsonify, redirect, request, session, url_for
 
@@ -20,6 +22,8 @@ from .contracts import Identity
 from .oauth import (CoreOAuthFlow, OAuthConfiguration, OAuthFlowError,
                     VerifiedOAuthIdentity)
 from .oauth_lab import SQLiteLabOAuthStateStore
+from .oauth_state_sqlite import (FlaskSessionBoundOAuthStateStore,
+                                 SQLiteOAuthStateStore)
 from .session_lifecycle import HostSessionLifecycle
 
 
@@ -155,8 +159,9 @@ def install_synthetic_lab_auth(app, *, fixtures, state_store=None, audit=None,
     manager = app.extensions.get("47flare.plugin_manager")
     if manager is None:
         raise RuntimeError("Core Plugin Manager must be mounted before lab auth")
-    state_store = state_store or SQLiteLabOAuthStateStore(
-        "core-lab-oauth-state.sqlite", lab_root=app.config["CORE_LAB_ROOT"])
+    if state_store is None:
+        state_store = create_synthetic_lab_oauth_state_store(
+            app.config["CORE_LAB_ROOT"])
     sessions = sessions or manager.services.sessions
     identity_service = identity_service or manager.services.identity
     audit = audit or manager.services.audit
@@ -220,6 +225,17 @@ def install_synthetic_lab_auth(app, *, fixtures, state_store=None, audit=None,
 
     app.extensions["47flare.core.sessions"] = sessions
     return flow
+
+
+def create_synthetic_lab_oauth_state_store(lab_root):
+    """Prepare a disposable Core store only for explicit synthetic lab auth."""
+    root = Path(lab_root).resolve()
+    if not root.is_dir():
+        raise ValueError("synthetic OAuth root must already exist")
+    path = root / "core-lab-oauth-state-g50.sqlite"
+    store = SQLiteOAuthStateStore(lambda: sqlite3.connect(path, timeout=5))
+    store.prepare_schema()
+    return FlaskSessionBoundOAuthStateStore(store)
 
 
 def _resolve_fixture_identity(verified, fixtures):

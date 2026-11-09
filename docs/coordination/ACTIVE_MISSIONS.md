@@ -1,5 +1,14 @@
 # Estado atual — G47 Operação Sinfonia
 
+## Overlay atual — G50 Composição segura de autenticação
+
+- Candidata congelada a partir da G49 `02a30ebe63f267c4b0e40c5dbcfd2000d489cafe`; branch `integration/g50-continuum`, worktree `integration-bo-g50-inter`. G48/G49 permanecem imutáveis.
+- Integração selectiva de Forge `ddf5aaf`, Aegis `3206ec3`, Nexus `b879080`, Vega `1f29596` e Prism `b3e159b`; origem e worktrees limpas verificadas. O manifesto final regista SHAs completos, blobs e hashes.
+- Suite central G9.3: 802 executados, 785 aprovados, 17 ignorados, 0 falhas/erros. Os 10 Linux Filer e 7 Email legacy continuam pendentes.
+- Seth auditou a base G49: após leitura correcta da propriedade `artifacts`, os 29 blobs/hashes foram confirmados. GO condicionado apenas para desenvolvimento sintético; NO-GO operacional/paridade/publicação. Auditoria da candidata G50 pendente.
+- Estado funcional: sessão preservada em falhas OAuth Core sintéticas; state store ligada apenas ao bootstrap sintético opt-in; port de conta delega em `clients.py` mas ainda não é injectada automaticamente; redirect login é condicionado à rota; Prism usa fixtures e não prova transições HTTP reais.
+- Sem OAuth operacional, Google, CTs, serviços reais, migrations operacionais, push, publicação ou deploy.
+
 ## Overlay da Operação Libertação Total — G49 (em curso)
 
 - Base congelada e preservada para Seth: `integration/g48-convergencia` @ `3ef09db72bc3d8255c83a051ff1b9d51a9bed243`.
