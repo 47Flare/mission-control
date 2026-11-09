@@ -60,6 +60,7 @@ class G58DashboardCompositionTests(unittest.TestCase):
             ).fetchone()
         self.identity_id = identity["id"]
         self.client_version = client["session_version"]
+        self.account_selection = LegacyAccountSelection()
         self.inventory_calls = []
 
         def synthetic_inventory():
@@ -96,7 +97,7 @@ class G58DashboardCompositionTests(unittest.TestCase):
             template_folder=str((Path(self.f.app.root_path) /
                                  self.f.app.template_folder).resolve()),
             oauth_flow=_SyntheticFlow(identity_service, lifecycle),
-            account_selection=LegacyAccountSelection(),
+            account_selection=self.account_selection,
             include_legacy_dashboard=True,
             include_core_client_auth_routes=True,
             initialize_legacy_modules=False,
@@ -160,6 +161,16 @@ class G58DashboardCompositionTests(unittest.TestCase):
         # before any inventory read is attempted.
         self.assertEqual(len(self.inventory_calls), 1)
         self.assertIs(self.app.config["HOSTING_INVENTORY"], self.provider)
+
+    def test_core_client_home_receives_the_same_account_selection_port(self):
+        self._authenticate_selected_account()
+        self.assertIs(
+            self.app.extensions.get("47flare.account_selection"),
+            self.account_selection,
+        )
+        response = self.client.get("/dashboard/client/")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("/dashboard/client/hosting", response.get_data(as_text=True))
 
     def test_core_client_auth_composition_fails_closed_without_explicit_host_contract(self):
         from core.dashboard import create_modular_dashboard_app

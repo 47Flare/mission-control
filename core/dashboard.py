@@ -149,6 +149,10 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
             services=services,
             include_legacy_client_portal=not include_core_client_auth_routes,
         )
+        if include_core_client_auth_routes:
+            # The Core client landing route consumes this same selection port;
+            # do not construct a second selector or rely on lab-wrapper wiring.
+            app.extensions["47flare.account_selection"] = account_selection
         if auth_blueprint is not None:
             _register_core_auth_blueprint(
                 app, auth_blueprint,
