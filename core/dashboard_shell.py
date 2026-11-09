@@ -6,6 +6,7 @@ existing clients authority; no login provider or operational monitor is loaded.
 """
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 from flask import abort, current_app, redirect, render_template, request, send_from_directory
@@ -126,6 +127,27 @@ def install_modular_dashboard_shell(app):
     # The modular shell shares the host's mounted-route check with its menu.
     # Catalogue visibility still comes from the existing permission adapter.
     app.jinja_env.globals["core_path_available"] = lambda path: _path_available(app, path)
+
+    @app.errorhandler(sqlite3.OperationalError)
+    def modular_missing_lab_schema(error):
+        # The selected local runner intentionally mounts legacy screens without
+        # running their schema initializers. Report that condition explicitly;
+        # never disguise database faults outside synthetic laboratory mode.
+        if (app.config.get("FLAREBO_LAB") == "1"
+                and "no such table:" in str(error).lower()):
+            return render_template("dashboard_unavailable.html"), 503
+        raise error
+
+    try:
+        from maily.core_adapter import MailyHostUnavailable
+    except ImportError:
+        MailyHostUnavailable = None
+    if MailyHostUnavailable is not None:
+        @app.errorhandler(MailyHostUnavailable)
+        def modular_missing_lab_plugin_service(error):
+            if app.config.get("FLAREBO_LAB") == "1":
+                return render_template("dashboard_unavailable.html"), 503
+            raise error
 
     @app.post("/dashboard/quick-actions", endpoint="core_dashboard_quick_actions")
     def modular_quick_actions():
