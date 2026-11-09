@@ -123,6 +123,15 @@ class DashboardPreferencesPortTests(unittest.TestCase):
                 "path": "/dashboard/client/hosting", "action": "pin"})
         self.assertEqual(mismatch_update.status_code, 403)
 
+    def test_store_can_be_replaced_at_adapter_construction(self):
+        from core.legacy_modules.dashboard_preferences import LegacyDashboardPreferences
+        from core.legacy_modules.dashboard_preferences_store import (
+            SQLiteDashboardPreferencesStore)
+
+        replacement = SQLiteDashboardPreferencesStore(self.f.clients.connect)
+        adapter = LegacyDashboardPreferences(store=replacement)
+        self.assertIs(adapter.store, replacement)
+
     def test_delegated_context_has_separate_scope_and_revocation_hides_pin(self):
         delegate_user = self.f.user_for_client(self.f.CB)
         self.f.set_client_permission(self.f.CB, "php", True, False, delegate_user)
@@ -194,7 +203,10 @@ class DashboardPreferencesPortTests(unittest.TestCase):
         self.assertEqual(pinned.status_code, 200)
         self.assertIn("/dashboard/email", pinned.json["pinned_paths"])
 
-        with patch("core.dashboard_preferences.enabled", return_value=False):
+        with patch.object(self.preferences.store, "available", return_value=False), \
+                patch.object(self.preferences.store, "read", return_value=None), \
+                patch.object(self.preferences.store, "update",
+                             side_effect=RuntimeError("dashboard_preferences_unavailable")):
             disabled = self.http.get("/__test/preferences").json
             self.assertFalse(disabled["enabled"])
             self.assertEqual(disabled["pinned_paths"], [])

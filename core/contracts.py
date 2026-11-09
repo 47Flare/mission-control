@@ -113,6 +113,33 @@ class DashboardPreferencesPort(Protocol):
                visible_tools: Sequence[Mapping[str, Any]]) -> DashboardPreferencesSnapshot: ...
 
 
+@dataclass(frozen=True)
+class DashboardPreferenceScope:
+    """Server-derived storage key for one principal and account context."""
+
+    principal: str
+    context_id: str
+    access_id: str
+
+
+@dataclass(frozen=True)
+class DashboardPreferenceState:
+    """Persisted pins plus whether the principal explicitly configured them."""
+
+    configured: bool
+    pinned_paths: tuple[str, ...]
+
+
+class DashboardPreferencesStore(Protocol):
+    """Replaceable store for account-scoped Dashboard pin records."""
+
+    def available(self) -> bool: ...
+    def read(self, scope: DashboardPreferenceScope) -> DashboardPreferenceState | None: ...
+    def update(self, scope: DashboardPreferenceScope, path: str,
+               action: Literal["pin", "unpin"], visible_paths: Sequence[str],
+               default_paths: Sequence[str]) -> DashboardPreferenceState: ...
+
+
 class AuditSink(Protocol):
     def emit(self, event: str, fields: Mapping[str, Any]) -> None: ...
 
