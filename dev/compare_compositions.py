@@ -54,13 +54,18 @@ if args.matrix_output:
             "# G47 baseline versus after-integration route matrix", "",
             "Route presence is structural evidence; HTTP content and policy are reported separately.",
             "",
-            "| Result | Group | Method | Path | Baseline class | After legacy | After modular | Diff remains |",
-            "|---|---|---|---|---|---|---|---|",
+            "| Result | Structure | HTTP/content | Authorization | CSRF | Effects | Group | Method | Path | Baseline class | After legacy | After modular | Diff remains |",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
         ]
         matrix_rows = report["route_baseline"]["rows"]
         for item in matrix_rows:
             fields = (
-                item["result"], item["group"], item["method"], item["path"],
+                item["result"], item.get("structural_result", "not_observed"),
+                item.get("http_content_result", "not_observed"),
+                item.get("authorization_result", "not_observed"),
+                item.get("csrf_result", "not_observed"),
+                item.get("effects_result", "not_observed"),
+                item["group"], item["method"], item["path"],
                 item["baseline_classification"],
                 ", ".join(item["after_legacy_endpoints"]) or "—",
                 ", ".join(item["after_modular_endpoints"]) or "—",

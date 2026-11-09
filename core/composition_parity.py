@@ -6,6 +6,8 @@ modular hosts. It reports concrete differences for an integrator to review.
 from __future__ import annotations
 
 from collections import defaultdict
+from html.parser import HTMLParser
+import re
 
 from .csrf import MUTATING_METHODS, SAFE_METHODS
 
@@ -94,6 +96,88 @@ _G48_ROUTE_GROUPS = {
     "/dashboard/incidents/<incident_id>": "incident_read",
 }
 
+# Scenario-specific response evidence. A generic page marker cannot establish
+# that the requested functional record was rendered correctly.
+FUNCTIONAL_EVIDENCE_FIELDS = {
+    "domains_read": frozenset({"domain", "status", "checked_at"}),
+    "incident_read": frozenset({"incident_id", "status", "confirmed_at"}),
+}
+
+
+def _valid_evidence_timestamp(value):
+    if not isinstance(value, str) or not value:
+        return False
+    from datetime import datetime
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return parsed.tzinfo is not None
+
+
+class _FunctionalEvidenceHTML(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.text = []
+        self.attributes = []
+        self.timestamps = []
+
+    def handle_starttag(self, _tag, attrs):
+        values = [value for _name, value in attrs if value]
+        self.attributes.extend(values)
+        for name, value in attrs:
+            if name == "datetime" and value:
+                self.timestamps.append(value)
+
+    def handle_data(self, data):
+        self.text.append(data)
+
+
+def functional_evidence_from_content(group: str, path: str, body: str) -> dict:
+    """Extract scenario-specific markers that are present in rendered HTML.
+
+    Values are copied only from the candidate response. In particular, an ID
+    in the request path is not treated as proof that the response represented
+    that ID; the rendered response must carry the marker itself.
+    """
+    parser = _FunctionalEvidenceHTML()
+    parser.feed(body or "")
+    text = " ".join(parser.text)
+    searchable = " ".join([text, *parser.attributes])
+    if group == "domains_read":
+        evidence = {}
+        match = re.search(r"[A-Za-z0-9.-]+\.[A-Za-z]{2,}", searchable)
+        if match:
+            evidence["domain"] = match.group(0)
+        lowered = text.casefold()
+        if "disponível" in lowered or "available" in lowered:
+            evidence["status"] = "ok"
+        elif "indisponível" in lowered or "unavailable" in lowered:
+            evidence["status"] = "down"
+        elif "pendente" in lowered or "pending" in lowered:
+            evidence["status"] = "pending"
+        elif "a verificar" in lowered or "needs review" in lowered:
+            evidence["status"] = "review"
+        if parser.timestamps:
+            evidence["checked_at"] = parser.timestamps[0]
+        return evidence
+    if group == "incident_read":
+        evidence = {}
+        incident_id = path.rstrip("/").rsplit("/", 1)[-1]
+        if incident_id and incident_id in searchable:
+            evidence["incident_id"] = incident_id
+        for status in ("OFFLINE", "RECOVERED", "DOWN", "UP", "OK"):
+            if re.search(rf"(?<![A-Z]){status}(?![A-Z])", text, re.IGNORECASE):
+                evidence["status"] = status.upper()
+                break
+        timestamp = re.search(
+            r"20\d{2}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?"
+            r"(?:Z|[+-]\d{2}:?\d{2})?", text)
+        if timestamp:
+            evidence["confirmed_at"] = timestamp.group(0)
+        return evidence
+    return {}
+
 
 def _g47_route_classification(path):
     known = _G47_ROUTE_CLASSES.get(path)
@@ -134,8 +218,9 @@ def compare_http_evidence(baseline: dict, candidate: dict) -> dict:
     """
     key_fields = ("bootstrap", "profile", "permissions", "context",
                   "services", "method", "path", "probe")
-    compared_fields = ("status", "endpoint", "content", "authorization",
-                       "csrf", "isolation", "navigation")
+    compared_fields = ("status", "endpoint", "content", "functional_evidence",
+                       "authorization", "csrf", "isolation", "navigation",
+                       "effects")
 
     def index(document):
         output = {}
@@ -151,8 +236,51 @@ def compare_http_evidence(baseline: dict, candidate: dict) -> dict:
                                        separators=(",", ":"))
                             if isinstance(case.get(field), (dict, list)) else
                             case.get(field) for field in key_fields)
+            if key in output:
+                raise ValueError(
+                    "duplicate HTTP evidence case key; refusing to discard "
+                    f"an observation: {key!r}")
             output[key] = case
         return output
+
+    def evidence_status(case):
+        required = FUNCTIONAL_EVIDENCE_FIELDS.get(case.get("group"))
+        if required is None:
+            return "not_required"
+        evidence = case.get("functional_evidence")
+        if not isinstance(evidence, dict):
+            return "missing"
+        missing = [field for field in required
+                   if evidence.get(field) is None or evidence.get(field) == ""]
+        if case.get("group") == "incident_read":
+            requested_id = case.get("path", "").rstrip("/").rsplit("/", 1)[-1]
+            if (evidence.get("incident_id") is not None
+                    and evidence.get("incident_id") != requested_id):
+                missing.append("incident_id_match")
+            if (evidence.get("status") is not None
+                    and evidence.get("status") not in {
+                        "OFFLINE", "RECOVERED", "DOWN", "UP", "OK"}):
+                missing.append("status_value")
+            if (evidence.get("confirmed_at") is not None
+                    and not _valid_evidence_timestamp(evidence.get("confirmed_at"))):
+                missing.append("confirmed_at_format")
+        elif case.get("group") == "domains_read":
+            if (evidence.get("domain") is not None
+                    and not re.fullmatch(r"[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
+                                         str(evidence.get("domain", "")))):
+                missing.append("domain_format")
+            if (evidence.get("status") is not None
+                    and evidence.get("status") not in {"ok", "down", "pending", "review"}):
+                missing.append("status_value")
+            if (evidence.get("checked_at") is not None
+                    and not _valid_evidence_timestamp(evidence.get("checked_at"))):
+                missing.append("checked_at_format")
+        return "complete" if not missing else "missing:" + ",".join(sorted(set(missing)))
+
+    def dimension(before_value, after_value):
+        if before_value is None and after_value is None:
+            return "not_observed"
+        return "unchanged" if before_value == after_value else "changed"
 
     before, after = index(baseline), index(candidate)
     case_keys = sorted(set(before) | set(after), key=repr)
@@ -162,6 +290,11 @@ def compare_http_evidence(baseline: dict, candidate: dict) -> dict:
         context = {field: (left or right).get(field) for field in key_fields}
         if left is None or right is None:
             rows.append({**context, "result": "not_verified",
+                         "structural_result": "not_verified",
+                         "http_content_result": "not_verified",
+                         "authorization_result": "not_verified",
+                         "csrf_result": "not_verified",
+                         "effects_result": "not_observed",
                          "reason": "The same profile, permissions, context, services, method and path were not observed in both captures."})
             continue
         changes = {field: {"before": left.get(field), "after": right.get(field)}
@@ -169,12 +302,37 @@ def compare_http_evidence(baseline: dict, candidate: dict) -> dict:
                    if left.get(field) != right.get(field)}
         group = right.get("group") or left.get("group")
         context["group"] = group
+        if left.get("endpoint") and right.get("endpoint"):
+            structural_result = ("unchanged" if left.get("endpoint") == right.get("endpoint")
+                                 else "endpoint_changed")
+        elif right.get("endpoint"):
+            structural_result = "route_added"
+        elif left.get("endpoint"):
+            structural_result = "route_removed"
+        else:
+            structural_result = "route_absent"
+        required_evidence = evidence_status(right)
+        http_changed = any(left.get(field) != right.get(field)
+                           for field in ("status", "content", "functional_evidence"))
+        if (right.get("status") == 200 and right.get("authorization") == "allow"
+                and required_evidence == "complete"):
+            http_content_result = "functional_evidence_complete"
+        elif (right.get("status") == 200 and group in FUNCTIONAL_EVIDENCE_FIELDS
+              and required_evidence != "complete"):
+            http_content_result = "functional_evidence_incomplete"
+        else:
+            http_content_result = "changed" if http_changed else "unchanged"
+        authorization_result = dimension(left.get("authorization"),
+                                         right.get("authorization"))
+        csrf_result = dimension(left.get("csrf"), right.get("csrf"))
+        effects_result = dimension(left.get("effects"), right.get("effects"))
         if not changes:
             result = "unchanged"
         elif group in {"modular_test_harness", "endpoint_alias",
                        "lab_logout_substitution"}:
             result = "intentional_difference"
-        elif (right.get("status") == 200 and right.get("content")
+        elif (right.get("status") == 200
+              and required_evidence == "complete"
               and left.get("status") in (404, 503)
               and right.get("authorization") == "allow"):
             result = "resolved"
@@ -206,7 +364,19 @@ def compare_http_evidence(baseline: dict, candidate: dict) -> dict:
             result = "navigation_change"
         else:
             result = "behavior_change_review"
-        rows.append({**context, "result": result, "changes": changes})
+        rows.append({**context, "result": result, "changes": changes,
+                     "structural_result": structural_result,
+                     "http_content_result": http_content_result,
+                     "authorization_result": authorization_result,
+                     "csrf_result": csrf_result,
+                     "effects_result": effects_result,
+                     "http_status": right.get("status"),
+                     "content_markers": right.get("content", []),
+                     "functional_evidence": right.get("functional_evidence"),
+                     "authorization": right.get("authorization"),
+                     "csrf": right.get("csrf"),
+                     "effects": right.get("effects"),
+                     "functional_evidence_status": required_evidence})
 
     summary = {}
     for row in rows:
@@ -271,6 +441,11 @@ def compare_route_baseline(baseline_legacy: dict, baseline_modular: dict,
             "after_legacy_endpoints": sorted(legacy_now.get(key, ())),
             "after_modular_endpoints": sorted(modular_now.get(key, ())),
             "remaining_composition_difference": key in after_delta_keys,
+            "structural_result": "present" if key in modular_now else "missing",
+            "http_content_result": "not_observed",
+            "authorization_result": "not_observed",
+            "csrf_result": "not_observed",
+            "effects_result": "not_observed",
         }
         if http_parity and original["classification"] in functional:
             admin_cases = [case for case in http_parity.get("cases", [])
@@ -285,7 +460,16 @@ def compare_route_baseline(baseline_legacy: dict, baseline_modular: dict,
                 row["admin_http_status"] = changes.get("status", {}).get("after")
                 row["admin_http_result"] = observed.get("result")
                 row["admin_content_markers"] = changes.get("content", {}).get("after", [])
-                if observed.get("result") == "resolved":
+                for field in ("http_content_result", "authorization_result",
+                              "csrf_result", "effects_result"):
+                    row[field] = observed.get(field, "not_observed")
+                row["admin_authorization"] = observed.get("authorization")
+                row["admin_csrf"] = observed.get("csrf")
+                row["admin_effects"] = observed.get("effects")
+                row["admin_functional_evidence"] = observed.get("functional_evidence")
+                if (observed.get("result") == "resolved"
+                        and observed.get("http_content_result")
+                        == "functional_evidence_complete"):
                     row["result"] = "resolved"
                 elif observed.get("result") == "method_mounted_unverified":
                     row["result"] = "method_mounted_unverified"

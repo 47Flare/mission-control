@@ -30,7 +30,9 @@ if os.environ.get("G48_TARGET_ROOT"):
     sys.modules["core.composition_parity"] = comparator_module
     comparator_spec.loader.exec_module(comparator_module)
 
-from core.composition_parity import compare_http_evidence, snapshot_composition
+from core.composition_parity import (compare_http_evidence,
+                                     functional_evidence_from_content,
+                                     snapshot_composition)
 
 BASELINE_FILE = PRISM_ROOT / "tests" / "fixtures" / "g48_http_baseline.json"
 TICKET_ID = "e" * 32
@@ -585,6 +587,8 @@ class G48BlackBoxParityTests(unittest.TestCase):
             "content": sorted(markers), "authorization": authorization,
             "csrf": csrf, "isolation": isolation,
             "navigation": sorted(links.paths),
+            "functional_evidence": functional_evidence_from_content(
+                group, path, body),
         }
 
     def test_http_results_compare_against_frozen_g47_baseline(self):
@@ -610,8 +614,16 @@ class G48BlackBoxParityTests(unittest.TestCase):
         if os.environ.get("G48_INCLUDE_LEGACY_MONITORING") == "1":
             resolved = [case for case in comparison["cases"]
                         if case["result"] == "resolved"]
-            self.assertEqual(len(resolved), 2)
-            self.assertTrue(all(case["profile"] == "admin" for case in resolved))
+            self.assertEqual(len(resolved), 1)
+            self.assertEqual(resolved[0]["group"], "domains_read")
+            self.assertEqual(resolved[0]["profile"], "admin")
+            incident = next(case for case in comparison["cases"]
+                            if case["group"] == "incident_read"
+                            and case["profile"] == "admin"
+                            and case["method"] == "GET")
+            self.assertNotEqual(incident["result"], "resolved")
+            self.assertEqual(incident["functional_evidence_status"],
+                             "missing:incident_id")
             enforced = [case for case in comparison["cases"]
                         if case["result"] == "policy_enforced"]
             self.assertEqual({case["profile"] for case in enforced},

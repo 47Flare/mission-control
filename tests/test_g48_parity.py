@@ -69,7 +69,9 @@ class G48ParityComparisonTests(unittest.TestCase):
         baseline = {"cases": [self.case(
             status=404, content=[], authorization="not_mounted")]}
         candidate = {"cases": [self.case(
-            status=200, content=["synthetic-domain"], authorization="allow")]}
+            status=200, content=["synthetic-domain"], authorization="allow",
+            functional_evidence={"domain": "synthetic.example", "status": "ok",
+                                 "checked_at": "2026-11-09T12:00:00Z"})]}
         result = compare_http_evidence(baseline, candidate)
         self.assertEqual(result["cases"][0]["result"], "resolved")
 
@@ -95,6 +97,7 @@ class G48ParityComparisonTests(unittest.TestCase):
         http = {"cases": [
             {"bootstrap": "modular", "profile": "admin", "method": "GET",
              "path": "/dashboard/domains", "probe": "read", "result": "resolved",
+             "http_content_result": "functional_evidence_complete",
              "changes": {"status": {"after": 200},
                          "content": {"after": ["domain_a"]}}},
             {"bootstrap": "modular", "profile": "admin", "method": "HEAD",
@@ -154,7 +157,7 @@ class G48ParityComparisonTests(unittest.TestCase):
              method="GET", path="/dashboard/domains", status=200,
              endpoint="domains", content=("domain-visible",),
              authorization="allow", csrf="not_applicable", isolation=None,
-             navigation=()):
+             navigation=(), functional_evidence=None, effects=None):
         return {
             "group": group, "bootstrap": bootstrap, "profile": profile,
             "permissions": list(permissions), "context": context,
@@ -162,6 +165,8 @@ class G48ParityComparisonTests(unittest.TestCase):
             "status": status, "endpoint": endpoint, "content": list(content),
             "authorization": authorization, "csrf": csrf,
             "isolation": isolation, "navigation": list(navigation),
+            "functional_evidence": functional_evidence,
+            "effects": effects,
         }
 
 
