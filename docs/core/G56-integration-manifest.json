@@ -1,0 +1,247 @@
+{
+  "mission": "47Flare G56 — separação do armazenamento de preferências do Dashboard",
+  "base_commit": "29c5b5cd7a100f9d0bd5f4c3baf8270f6589808b",
+  "specialist_source_commits": {
+    "nexus": "11ca01d2d4735915772cb94e354a8dc18be15d9c",
+    "aegis": "673867ddb3a41173f3b8be5c7cb597dd27cd7de0",
+    "prism": "c2360673189b47a2655ae72035bce55d581f79aa",
+    "inter_composition": "a0b8e1fc7c4b8f1d14fd111f10127e50aab800f2"
+  },
+  "integrated_commits_before_manifest": [
+    "a0b8e1fc7c4b8f1d14fd111f10127e50aab800f2",
+    "4ed17bdc5c312848095cc2d056323044345d594d",
+    "07de8f87bdba78a7c5aed53d5f530b422e52d4a4",
+    "418e0a6839de4debbe86e9532376be04a2d9f2ce"
+  ],
+  "verification": {
+    "runner": "dev/test.ps1 / dev/run_tests.py",
+    "python": "3.12.14",
+    "tests_run": 877,
+    "passed": 860,
+    "skipped": 17,
+    "failed_or_errored": 0,
+    "skips": [
+      "10 Linux Engine/Filer tests: Linux-specific environment not used",
+      "7 legacy Email tests: operational legacy operations remain disabled"
+    ],
+    "network_process_sqlite_guards": "G9.3 runner enabled; network and subprocess blocked; SQLite restricted to disposable runner root; ATTACH denied",
+    "diff_check": "passed"
+  },
+  "design": {
+    "storage_schema": "Existing dashboard_pins and dashboard_pin_preferences tables; unchanged, no migrations or DDL in the store",
+    "default_host_store": "Transitional SQLite store supplied with clients.connect at the composition boundary",
+    "replaceability": "Host may inject DashboardPreferencesStore or a complete DashboardPreferencesPort",
+    "transaction": "BEGIN IMMEDIATE encloses explicit-empty marker, defaults and pin/unpin update",
+    "scope": "Derived server-side from authenticated Core identity and current account/delegation context; caller-supplied HTTP scope is not accepted",
+    "rollback": "SQLite transaction rollback on synthetic storage failure verified"
+  },
+  "limitations": [
+    "Default storage still uses the legacy clients SQLite connection; persistence is injectable but not yet physically independent in the default composition.",
+    "No data migration or schema migration was introduced.",
+    "Linux-only Filer tests and disabled legacy Email tests remain unexecuted and are not counted as passing.",
+    "No operational services, CTs, credentials or customer data were used; no publication or push occurred.",
+    "Seth read-only audit of the frozen G56 commit is requested separately; this manifest does not represent an audit approval."
+  ],
+  "files": [
+    {
+      "path": "core/contracts.py",
+      "classification": "contrato/composição/store",
+      "source_commit": "11ca01d2d4735915772cb94e354a8dc18be15d9c",
+      "source_git_blob": "a13f9b61f58752f3784021696a27ec1337f4ee0f",
+      "source_sha256": "3d32d0368080e3f66e5ca6027ac896542c28eeea76b0ab417952805f815226e7",
+      "integrated_git_blob": "a13f9b61f58752f3784021696a27ec1337f4ee0f",
+      "integrated_sha256": "3d32d0368080e3f66e5ca6027ac896542c28eeea76b0ab417952805f815226e7",
+      "byte_identical_to_source": true
+    },
+    {
+      "path": "core/dashboard.py",
+      "classification": "contrato/composição/store",
+      "source_commit": "a0b8e1fc7c4b8f1d14fd111f10127e50aab800f2",
+      "source_git_blob": "a84cb5cd23645b32a0bf1431eb877be964061b8d",
+      "source_sha256": "ee9ba24e0d91c0a5a4fbd87aea7bafd63c37650db3cba4a498c5a9b2ceb1c8ba",
+      "integrated_git_blob": "a84cb5cd23645b32a0bf1431eb877be964061b8d",
+      "integrated_sha256": "ee9ba24e0d91c0a5a4fbd87aea7bafd63c37650db3cba4a498c5a9b2ceb1c8ba",
+      "byte_identical_to_source": true
+    },
+    {
+      "path": "core/dashboard_lab.py",
+      "classification": "contrato/composição/store",
+      "source_commit": "a0b8e1fc7c4b8f1d14fd111f10127e50aab800f2",
+      "source_git_blob": "85b3b56c69c6db173fa90b93cbcf00b622c29cb5",
+      "source_sha256": "55f056960106f3358889e2110c0de44f6f3ae0f61b30fae864d0202c27debfe5",
+      "integrated_git_blob": "85b3b56c69c6db173fa90b93cbcf00b622c29cb5",
+      "integrated_sha256": "55f056960106f3358889e2110c0de44f6f3ae0f61b30fae864d0202c27debfe5",
+      "byte_identical_to_source": true
+    },
+    {
+      "path": "core/dashboard_preferences.py",
+      "classification": "contrato/composição/store",
+      "source_commit": "11ca01d2d4735915772cb94e354a8dc18be15d9c",
+      "source_git_blob": "c71d8794b7352b76c84673fcb3c06549236fd96e",
+      "source_sha256": "c30688eca66dc95d7d9434c8c0754949f50c746c9606d75fe13e414360362f9b",
+      "integrated_git_blob": "c71d8794b7352b76c84673fcb3c06549236fd96e",
+      "integrated_sha256": "c30688eca66dc95d7d9434c8c0754949f50c746c9606d75fe13e414360362f9b",
+      "byte_identical_to_source": true
+    },
+    {
+      "path": "core/legacy_modules/dashboard_preferences.py",
+      "classification": "contrato/composição/store",
+      "source_commit": "11ca01d2d4735915772cb94e354a8dc18be15d9c",
+      "source_git_blob": "e60a86162bfb19bddac680e249221b2d30967cd2",
+      "source_sha256": "54d075c305dedc6fe94bc6cc28d8a020c7e3dedd49a8449a18a527cd83780cb0",
+      "integrated_git_blob": "e60a86162bfb19bddac680e249221b2d30967cd2",
+      "integrated_sha256": "54d075c305dedc6fe94bc6cc28d8a020c7e3dedd49a8449a18a527cd83780cb0",
+      "byte_identical_to_source": true
+    },
+    {
+      "path": "core/legacy_modules/dashboard_preferences_store.py",
+      "classification": "contrato/composição/store",
+      "source_commit": "11ca01d2d4735915772cb94e354a8dc18be15d9c",
+      "source_git_blob": "82ebb9380af5d89d17137d07f969ee87f854709f",
+      "source_sha256": "081246b8a2abd12f37a4e7b27450cddc2847893c2d5dbd8fbe2cae1c27e2556c",
+      "integrated_git_blob": "82ebb9380af5d89d17137d07f969ee87f854709f",
+      "integrated_sha256": "081246b8a2abd12f37a4e7b27450cddc2847893c2d5dbd8fbe2cae1c27e2556c",
+      "byte_identical_to_source": true
+    },
+    {
+      "path": "dev/build_g56_manifest.py",
+      "classification": "ferramenta de inventário",
+      "source_commit": null,
+      "source_git_blob": null,
+      "source_sha256": null,
+      "integrated_git_blob": "fee849915327918bd9d0d71a47383508e8af456c",
+      "integrated_sha256": "ebd72143b13b2080dfdf7d9e49364b25744c3a5a9e098180a839171575f06470",
+      "byte_identical_to_source": null
+    },
+    {
+      "path": "docs/architecture/LEGACY_DECOMPOSITION.md",
+      "classification": "documentação",
+      "source_commit": null,
+      "source_git_blob": null,
+      "source_sha256": null,
+      "integrated_git_blob": "a11742b41a4f67290989de25af5ffe8f8d6b7acc",
+      "integrated_sha256": "0f3c23e56552ddd79f7df41929ec70237f2bb226b404be0ba532cbc728590555",
+      "byte_identical_to_source": null
+    },
+    {
+      "path": "docs/architecture/MIGRATION_PROGRESS.md",
+      "classification": "documentação",
+      "source_commit": null,
+      "source_git_blob": null,
+      "source_sha256": null,
+      "integrated_git_blob": "7c525c94fa107905488561aea9084db05c20f216",
+      "integrated_sha256": "7d4fa0c05767e46474be3ba92ca824baef0cb55e0e67804257d2b4c7dbd20aa7",
+      "byte_identical_to_source": null
+    },
+    {
+      "path": "docs/coordination/ACTIVE_MISSIONS.md",
+      "classification": "documentação",
+      "source_commit": null,
+      "source_git_blob": null,
+      "source_sha256": null,
+      "integrated_git_blob": "f48a4583cf7da00fc160068d7ab27d8517833f22",
+      "integrated_sha256": "4448c8e99d963bfc3aac4c105c734998d555e92582f9289fbbfde2f588b9ab24",
+      "byte_identical_to_source": null
+    },
+    {
+      "path": "docs/core/G56-AEGIS-REVIEW.md",
+      "classification": "documentação",
+      "source_commit": "673867ddb3a41173f3b8be5c7cb597dd27cd7de0",
+      "source_git_blob": "e5861fea16b26ce65b0a2bf533a9d15d414f8081",
+      "source_sha256": "5a59e4ffda48ab88ad066ac0fffb07fa6bc77b599a62cb9988dc8290b6502327",
+      "integrated_git_blob": "0cb9a0ec5674ec9856c4aaa76b998115d4a59a57",
+      "integrated_sha256": "cf2a088d1024b02888790ad386c6f0b009aef3d296f88ea0be74b86c314b3822",
+      "byte_identical_to_source": false
+    },
+    {
+      "path": "docs/core/G56-NEXUS.md",
+      "classification": "documentação",
+      "source_commit": "11ca01d2d4735915772cb94e354a8dc18be15d9c",
+      "source_git_blob": "2399bbd451fe315e4540466ef56f1aa88a901ef8",
+      "source_sha256": "c20f232b1c1033d1386932e7f275b78b85a322936d29c721e168d41b2d648eb8",
+      "integrated_git_blob": "2399bbd451fe315e4540466ef56f1aa88a901ef8",
+      "integrated_sha256": "c20f232b1c1033d1386932e7f275b78b85a322936d29c721e168d41b2d648eb8",
+      "byte_identical_to_source": true
+    },
+    {
+      "path": "docs/core/G56-PRISM.md",
+      "classification": "documentação",
+      "source_commit": "c2360673189b47a2655ae72035bce55d581f79aa",
+      "source_git_blob": "46959cef9a0f18508a60abbff0f41f8a41fb719f",
+      "source_sha256": "2e952af1a544d6c84179fb6cf228a11c518a661f1cd68772cb8e0a77b8ed59ac",
+      "integrated_git_blob": "46959cef9a0f18508a60abbff0f41f8a41fb719f",
+      "integrated_sha256": "2e952af1a544d6c84179fb6cf228a11c518a661f1cd68772cb8e0a77b8ed59ac",
+      "byte_identical_to_source": true
+    },
+    {
+      "path": "docs/core/G56-client-preferences-parity.json",
+      "classification": "documentação",
+      "source_commit": "c2360673189b47a2655ae72035bce55d581f79aa",
+      "source_git_blob": "83bec7f9a5171ed9568b862a2cae67ef00714fd9",
+      "source_sha256": "15e724396b78c64d7d87ddf9708db4e706b1012818338f16080bce603c8e9c59",
+      "integrated_git_blob": "83bec7f9a5171ed9568b862a2cae67ef00714fd9",
+      "integrated_sha256": "15e724396b78c64d7d87ddf9708db4e706b1012818338f16080bce603c8e9c59",
+      "byte_identical_to_source": true
+    },
+    {
+      "path": "tests/test_dashboard_preferences_port.py",
+      "classification": "teste",
+      "source_commit": "11ca01d2d4735915772cb94e354a8dc18be15d9c",
+      "source_git_blob": "dd24d7520c0d2d4719eb2225ee61059524202c8b",
+      "source_sha256": "3b0f26cd3cdc1740daf3ac10735b96f62660bb9a3dcff3e7d3fc33924c5eea14",
+      "integrated_git_blob": "dd24d7520c0d2d4719eb2225ee61059524202c8b",
+      "integrated_sha256": "3b0f26cd3cdc1740daf3ac10735b96f62660bb9a3dcff3e7d3fc33924c5eea14",
+      "byte_identical_to_source": true
+    },
+    {
+      "path": "tests/test_dashboard_preferences_store.py",
+      "classification": "teste",
+      "source_commit": "11ca01d2d4735915772cb94e354a8dc18be15d9c",
+      "source_git_blob": "f08b109efbc00a3e31fc1ab138929b74d3544275",
+      "source_sha256": "851fcd4a4eafdc86b7edcf20c540c21f22e5d14ec29b79272e3a1b48984d6309",
+      "integrated_git_blob": "f08b109efbc00a3e31fc1ab138929b74d3544275",
+      "integrated_sha256": "851fcd4a4eafdc86b7edcf20c540c21f22e5d14ec29b79272e3a1b48984d6309",
+      "byte_identical_to_source": true
+    },
+    {
+      "path": "tests/test_g46_localization_http.py",
+      "classification": "teste",
+      "source_commit": "29c5b5cd7a100f9d0bd5f4c3baf8270f6589808b",
+      "source_git_blob": "5f3dded15e8d185caf3acfc5752de8400cc3fd89",
+      "source_sha256": "4d064856ada3de55e8997b57c8e523771a87020c61749313390a83c99014461c",
+      "integrated_git_blob": "b909d8e1ad0f93fb3c18b75b56734605b800f5b4",
+      "integrated_sha256": "55be152c5804d574fd686d68a1297c219a2608a456d0d797108af28c70c8ac79",
+      "byte_identical_to_source": false
+    },
+    {
+      "path": "tests/test_g56_dashboard_preferences_store_wiring.py",
+      "classification": "teste",
+      "source_commit": "a0b8e1fc7c4b8f1d14fd111f10127e50aab800f2",
+      "source_git_blob": "12eaad99d056b0ff903ed4a5d1551fbb259c49d4",
+      "source_sha256": "2741025a06e81fb2ee65859d393a4a5e806c00aee84de5bb7b448a5192b6969b",
+      "integrated_git_blob": "12eaad99d056b0ff903ed4a5d1551fbb259c49d4",
+      "integrated_sha256": "2741025a06e81fb2ee65859d393a4a5e806c00aee84de5bb7b448a5192b6969b",
+      "byte_identical_to_source": true
+    },
+    {
+      "path": "tests/test_g56_preferences_concurrency.py",
+      "classification": "teste",
+      "source_commit": "673867ddb3a41173f3b8be5c7cb597dd27cd7de0",
+      "source_git_blob": "1bc10ae37d51c7b0f765c3bbae658a0b5834ba81",
+      "source_sha256": "2b61006649cb2de25f2d10abbd3a4098ed60b0db5b2c9cb175ab10af26ad0a1a",
+      "integrated_git_blob": "cd557e4272d5812080bb22b3f3e36880d0a7c4ec",
+      "integrated_sha256": "394fa2e656a41431f3b62212e818324e4e45c55ecc2328f813b428e72011e240",
+      "byte_identical_to_source": false
+    },
+    {
+      "path": "tests/test_g56_preferences_parity.py",
+      "classification": "teste",
+      "source_commit": "c2360673189b47a2655ae72035bce55d581f79aa",
+      "source_git_blob": "1bba08c2f54d507c74cda697fb8fe5b2675b2fb9",
+      "source_sha256": "c58d604ff6fd369747d170c5697b2e9ef977fe0297323f08d1316a2fcde8c9d5",
+      "integrated_git_blob": "1bba08c2f54d507c74cda697fb8fe5b2675b2fb9",
+      "integrated_sha256": "c58d604ff6fd369747d170c5697b2e9ef977fe0297323f08d1316a2fcde8c9d5",
+      "byte_identical_to_source": true
+    }
+  ]
+}

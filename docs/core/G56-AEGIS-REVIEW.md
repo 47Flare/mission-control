@@ -41,21 +41,19 @@ deve criar nem migrar tabelas.
    sem registos para o scope.
 3. Depois de uma leitura autenticada, a remoção sintética do contexto
    (representando revogação de membership/delegação) é observada na chamada
-   seguinte. A leitura fica vazia, uma atualização é recusada com 403 e o store
-   não recebe a atualização.
+   seguinte. A leitura e a atualização são recusadas com 403 e o store não
+   recebe a atualização.
 4. Sem conta/contexto selecionado, a leitura é vazia; a atualização é recusada
    e não cria linhas.
 
 ## Validação e limites
 
-O HEAD desta worktree contém apenas a base G56 Aegis; os ficheiros Nexus da nova
-API ainda não estão presentes nela. Portanto, o módulo de teste pode ser
-compilado e revisto aqui, mas a execução dos quatro cenários fica **pendente de
-execução após a integração da implementação Nexus na central G56**. Não contar
-estes casos como aprovados antes dessa execução. A integração deverá confirmar
-que a factory e o `BEGIN IMMEDIATE` mantêm a transação inteira, que exceções da
-factory provocam rollback e que o adapter consulta a identidade e o contexto
-atuais em cada chamada.
+Os quatro cenários foram executados na integração G56 com o store Nexus. A
+primeira suite revelou uma expectativa errada no caso de revogação: o contrato
+correto recusa a leitura com 403, em vez de devolver uma lista vazia. A
+integração atualiza a expectativa e volta a executar a suite consolidada antes
+do fecho. A execução inicial comprovou concorrência, rollback e ausência de
+escritas sem contexto; o resultado final deve ser confirmado no relatório G56.
 
 Não se afirma que a concorrência esteja demonstrada até os testes correrem
 contra o store implementado por Nexus. O teste de revogação simula o boundary

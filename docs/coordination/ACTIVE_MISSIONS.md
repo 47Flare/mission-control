@@ -177,3 +177,13 @@ Um primeiro resultado Prism de navegação ficou inválido devido a raiz duplica
 - Ownership G50: Forge protege transições e preservação de sessão nas rotas Core; Aegis liga a store apenas ao fluxo lab sintético; Nexus implementa a port Core que delega para clients.py; Vega melhora o encaminhamento guest; Prism amplia a matriz de paridade auth. Não há alteração de ficheiros comuns concorrentes.
 - Estado inicial G50: worktrees limpas na base comum; nenhum delta funcional integrado. Baseline herdada G49: 788 executados, 771 aprovados, 17 ignorados, zero falhas/erros.
 - Sem push/deploy/publicação, CTs, serviços reais, Google, credenciais ou dados de clientes. A integração operacional do OAuth continua não autorizada.
+
+## G56 — armazenamento substituível de preferências Dashboard
+
+- Base G55 congelada e imutável: `29c5b5cd7a100f9d0bd5f4c3baf8270f6589808b`.
+- Integração G56: `integration/g56-continuum`, worktree `integration-bo-g56-inter`; HEAD de código `418e0a6839de4debbe86e9532376be04a2d9f2ce` antes do commit final de evidência.
+- Nexus separou o SQL num `DashboardPreferencesStore` injetável; Aegis cobriu concorrência/rollback/revogação; Prism comparou comportamentos legacy/Core; Inter ligou o store à composition root e corrigiu o mock G46 para a nova fronteira.
+- Suite consolidada G9.3: 877 executados, 860 aprovados, 17 ignorados, zero falhas/erros. Ignorados: 10 Linux Engine/Filer e 7 Email legacy.
+- Worktrees Nexus/Aegis/Prism limpas após commits; G55 não foi alterada. Relatório e manifesto G56: `docs/core/G56-I-REPORT.md` e `docs/core/G56-integration-manifest.json`.
+- Limite atual: o store default continua ligado a `clients.connect`; a persistência é substituível mas ainda não fisicamente independente na composição default. Sem migrations, CTs, serviços, dados reais, push ou publicação.
+- Próximo passo: congelar o SHA final e solicitar auditoria read-only Seth; iniciar G57 noutra worktree baseada nesse SHA, sem atualizar G56 durante a auditoria.

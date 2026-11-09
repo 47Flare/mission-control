@@ -84,3 +84,12 @@ O diagrama representa dependências de composição/importação observadas no c
 Uma extração só conta como independente quando deixa de importar o handler legacy, possui ports explícitas e lifecycle/configuração próprios, mantém políticas e contexto equivalentes, tolera ausência/desativação, e tem testes HTTP negativos e positivos. Registo via Plugin Manager, isoladamente, é apenas composição modular.
 
 **Não verificado:** mapa de imports completo gerado por execução instrumentada, efeitos laterais de todos os inicializadores, chamadas operacionais reais, e inventário final Prism/Nexus/Forge.
+
+## G56 — preferências do Dashboard
+
+- Contrato novo: `DashboardPreferencesStore`; o Core continua a consumir `DashboardPreferencesPort`.
+- Queries SQL transferidas para `core/legacy_modules/dashboard_preferences_store.py`; `core/dashboard_preferences.py` é agora uma façade de compatibilidade.
+- `LegacyDashboardPreferences` deriva scope por identidade/contexto corrente e revalida por operação; contexto sem conta não permite escrita.
+- A composição admite store injetado; por omissão continua a usar SQLite legacy via `clients.connect`.
+- Esquema/tabelas/chaves preservados; nenhuma migration ou DDL foi adicionada ao store.
+- G56 demonstra substituibilidade do storage em laboratório, não independência física do caminho default nem equivalência operacional. Suite 877 executados, 860 aprovados, 17 ignorados, sem falhas.

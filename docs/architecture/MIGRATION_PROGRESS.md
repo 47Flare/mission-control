@@ -131,3 +131,9 @@ Não modificar G48/G49, serviços reais, CTs, dados, rede ou configurações ope
 - Aegis testa binding entre sessões, fluxos OAuth simultâneos e replay no bootstrap sintético, sem alterar runtime.
 - Seth auditou o SHA G50 exacto: manifesto 22/22 artefactos válidos, GO condicionado para desenvolvimento sintético; OAuth operacional e paridade/substituição permanecem NO-GO. A suite iniciada pelo auditor não teve resultado completo confirmado; a execução G50 central passou 802/785/17/0.
 - Sem OAuth operacional, Google, serviços/CTs, dados reais, credenciais, migrations operacionais, push ou publicação.
+
+## G56 — fronteira de armazenamento de preferências
+
+G56 introduz o contrato `DashboardPreferencesStore` e move as queries das tabelas de pins para `SQLiteDashboardPreferencesStore`, construído com uma connection factory. A composição aceita um store alternativo e o adapter deriva o âmbito a partir da identidade/contexto Core atual. A implementação não cria nem migra tabelas.
+
+A composition root default ainda fornece `clients.connect`, pelo que o ownership SQL ficou separado, mas a persistência física legacy não foi removida. Os testes sintéticos confirmam concorrência, rollback, escopo, revogação, CSRF e armazenamento injetado independente. A suite final passou 877/860/17/0. Ver [relatório G56](../core/G56-I-REPORT.md) e [manifesto](../core/G56-integration-manifest.json).

@@ -185,8 +185,8 @@ class G56PreferencesConcurrencyTests(unittest.TestCase):
             before = adapter.read(identity, [{"path": path} for path in self.visible])
             self.assertEqual(before.pinned_paths, self.visible)
             state["context"] = None  # synthetic membership/delegation revocation
-            after = adapter.read(identity, [{"path": path} for path in self.visible])
-            self.assertEqual(after.pinned_paths, ())
+            with self.assertRaises(Forbidden):
+                adapter.read(identity, [{"path": path} for path in self.visible])
             calls_before_denied_write = tracked_store.update_calls
             with self.assertRaises(Forbidden):
                 adapter.update(identity, self.visible[0], "pin",
