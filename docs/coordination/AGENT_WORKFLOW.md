@@ -1,12 +1,12 @@
 # Fluxo de trabalho dos agentes — G47
 
-## Overlay G52 — jornadas auth sintéticas
+## Overlay G52 — candidata pronta para auditoria
 
-- Base G51 congelada: `817402c89d7f33c8f9c6f05ba83d272259642e6b`; G52 `integration/g52-continuum` foi criada a partir desse SHA.
-- Nexus possui apenas a composição `core/dashboard_lab.py`, teste lab account-context e relatório. Aegis possui testes de callback OAuth sintético válido e relatório; eventual alteração `core/lab_auth.py` exige demonstração de necessidade. Prism possui teste novo de journey HTTP pareada e relatório, sem handlers/policies/comparador partilhado.
-- Cada agente trabalha na sua worktree/branch G52, commitada a partir da base idêntica. O Inter revê commits e blobs, integra apenas paths aprovados e corre regressões consolidadas.
-- Não executar fluxo OAuth operacional, contactar Google/serviços/CTs, usar credenciais/dados reais, aplicar migrations operacionais, publicar ou fazer push.
-- 17 testes herdados (10 Linux Filer, 7 Email legacy) permanecem classificados como ignorados até execução autorizada num ambiente adequado.
+- G52 parte de G51 congelada `817402c89d7f33c8f9c6f05ba83d272259642e6`; central `integration/g52-continuum`.
+- Nexus, Aegis e Prism foram integrados selectivamente por commit/path/blob. Nexus final monta o blueprint Core existente no modo Core-only lab; o commit intermédio com handlers de seleção duplicados não foi copiado para a central. Prism corrigiu whitespace num commit final adicional.
+- Suite central: 820 executados, 803 aprovados, 17 ignorados, zero falhas/erros. `git diff --check` passou. Os 17 ignorados continuam pendentes.
+- Próxima sequência: commit final do relatório/manifesto, congelar SHA, solicitar Seth read-only; começar a G53 noutra worktree sem modificar o SHA auditado.
+- Sem OAuth operacional, Google, CTs, serviços, credenciais/dados reais, migrations operacionais, workers, push, publicação ou deploy.
 
 ## Overlay G51 — consolidada; auditoria Seth pendente
 

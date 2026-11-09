@@ -1,43 +1,42 @@
-# G52 — Fluxos autenticados no bootstrap modular
+# G52 — Jornadas autenticadas no bootstrap modular
 
-## Estado
+## Resultado
 
-- Branch central: `integration/g52-continuum`.
-- Base congelada: G51 `817402c89d7f33c8f9c6f05ba83d272259642e6b`.
-- A G51 permanece preservada e foi encaminhada a Seth para auditoria independente read-only.
-- G52 começa com um checkpoint de coordenação; as entregas especializadas ainda estão em curso.
+G52 acrescenta um modo Core-only de laboratório para exercitar a seleção de conta através do blueprint Core existente, uma prova HTTP de callback OAuth sintético válido e journeys HTTP pareadas entre os bootstraps legacy e modular. Nenhum serviço operacional foi ligado.
 
-## Auditoria independente G51
+- Branch: `integration/g52-continuum`.
+- Worktree: `C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g52-inter`.
+- Base G51 congelada: `817402c89d7f33c8f9c6f05ba83d272259642e6b`; G51 continua intacta.
+- Suite central G9.3, em Windows/CPython 3.12.14 e venv própria offline: **820 executados, 803 aprovados, 17 ignorados, 0 falhas/erros** (exit code 0).
+- `git diff 817402c..HEAD --check`: passou depois da correcção das linhas em branco Prism.
 
-Seth confirmou read-only a branch e o SHA exacto `817402c89d7f33c8f9c6f05ba83d272259642e6b`, a worktree limpa e os 10 artefactos do manifesto sem divergências Git blob/SHA-256. Parecer: GO condicionado para desenvolvimento local e sintético; NO-GO para OAuth operacional, paridade total, substituição do Dashboard ou publicação. O auditor não executou `dev/test.ps1`; os 814/797/17/0 são resultado central do Inter, não do Seth.
+## Entregas revistas e integradas
 
-Findings relevantes para G52: (P1, fora do âmbito autorizado) OAuth operacional continua sem ligação da store atómica ao callback Google; (P1 de evidência) Prism/Nexus cobrem jornadas sintéticas mas a selecção de conta não é injectada na composição Dashboard e não há callback válido comparado entre bootstraps; (P2) 10 testes Linux Filer e 7 Email legacy continuam ignorados. G52 aborda apenas as lacunas de laboratório/composição explicitamente planeadas; não altera o fluxo OAuth operacional.
-
-## Lacunas concretas herdadas
-
-G51 provou por HTTP seleção de conta Core com porta explicitamente injectada, mas não ligou a porta `LegacyAccountSelection` ao bootstrap Dashboard laboratorial. A evidência de auth observa callbacks rejeitados sem state; não cobre callback OAuth sintético válido nem compara a transição de identidade resultante entre os bootstraps. Estas são lacunas de evidência/composição de laboratório, não autorização para ligar OAuth operacional.
-
-## Ownership G52
-
-| Responsável | Branch/worktree | Ownership | Critério |
+| Responsável | Commit de origem final | Integração central | Conteúdo |
 |---|---|---|---|
-| Inter | `integration/g52-continuum` / `integration-bo-g52-inter` | integração, manifesto, relatório, regressões | rever deltas por commit/path/blob, integrar selectivamente e executar suite consolidada |
-| Nexus | `feature/g52-account-context-composition` / `integration-bo-g52-nexus` | `core/dashboard_lab.py`, novo teste Dashboard lab de account context, `docs/core/G52-NEXUS.md` | opt-in explícito e sintético liga a porta existente à composição lab; sem autoridade de identidade nova |
-| Aegis | `feature/g52-oauth-valid-callback-lab` / `integration-bo-g52-aegis` | testes do callback válido OAuth sintético e `docs/core/G52-AEGIS.md`; propor código apenas se indispensável e dentro de `core/lab_auth.py` | callback bem-sucedido, state bound à sessão, sessão estabelecida, replay recusado; sem provider externo |
-| Prism | `feature/g52-auth-parity-journeys` / `integration-bo-g52-prism` | novo teste de comparação HTTP de journey autenticada e `docs/core/G52-PRISM.md` | observações emparelhadas explicitam conteúdo, resposta, transição de sessão, CSRF e diferenças; não altera handlers/policies/comparador partilhado |
+| Aegis | `a6f8abc376b03c89f75e6dd8ef8942d29d992fe0` | `0179752c899d7424fe6dd934cbbbd0d78739902d` | Callback válido admin sintético, identidade/sessão, isolamento entre clientes e replay recusado; 2 testes e relatório. |
+| Prism | `ac56b615988f0647c7bd3b05ee6186bb80769f41` | `0ef6cf63487e7bb68cc9834594973b6e2df8b7b1` + limpeza whitespace `8ec20cb17001ea84a131e4d7ac96f70af4a1315e` | Cinco observações HTTP de auth pareadas, incluindo callback válido sob flow sintético comum; 2 testes e relatório. Conteúdo final igual ao commit de origem corrigido. |
+| Nexus | `8d761586d4d2cf06e0f8f172dfc5f3ac8d9edab9` | `a67264dcafd86ab3d68be50b26c16dfeb9767091` | Modo Core-only opt-in no `dashboard_lab`, com `LegacyAccountSelection` e flow finito injectados na factory existente; testes e relatório. |
 
-Todas as frentes partem exactamente de G51 `817402c...`; só alteram os paths atribuídos e usam fixtures sintéticas. Não atribuir tarefa a Vega/Forge sem necessidade concreta nesta fatia.
+As integrações foram selectivas e verificadas por Git blob. Não foi integrado o commit Nexus intermédio `6d0861f110eda23e7518de0e72ef6e8382479e09`, que tinha rotas de seleção reimplementadas manualmente; a versão final usa `core.auth_routes`. A branch especializada preserva os dois commits, sem reescrita do histórico.
 
-## Invariantes
+## Comportamento demonstrado
 
-- Nenhuma ligação a Google, serviços, CTs ou dados/clientes reais.
-- Sem credenciais, OAuth operacional, migrations operacionais, workers, publicação ou push.
-- `auth.py`, `clients.py`, handlers e policies ficam fora do âmbito, salvo pedido de revisão ao integrador antes de qualquer mudança.
-- A ausência de uma prova é reportada como não verificada, nunca como paridade.
+- `core_only_auth` está fechado por omissão e exige `enable_synthetic_auth=True`, fixtures finitas e uma `synthetic_oauth_flow_factory` explícita. O modo não monta o portal legacy e evita colisões de URLs. A composição legacy por omissão não muda.
+- A seleção de conta usa o `LegacyAccountSelection` e a autoridade existente `clients.py`; o blueprint Core fornece as rotas, guards e CSRF. Testes sintéticos demonstram seleção delegada, rotação CSRF e recusa após revogação de membership.
+- Aegis demonstra callback admin sintético aceite uma vez, sessão isolada e replay recusado através do bootstrap lab existente com store SQLite temporária.
+- Prism recolhe observações HTTP de quatro callbacks inválidos e um válido. No caso válido, o mesmo `CoreOAuthFlow` e provider sintético são injectados no caminho legacy e usados no modular; ambos respondem 303. Isto demonstra encaminhamento e transição HTTP sob flow artificial, não equivalência dos providers/handlers OAuth nativos.
 
-## Validação planeada
+## Testes e limites
 
-- Testes dirigidos de cada entrega e suite consolidada `dev/test.ps1`.
-- Manter os 17 testes historicamente ignorados separados: 10 Linux Filer e 7 Email legacy.
-- Validar hashes e blobs de cada artefacto integrado; `git diff --check`; worktrees limpas.
-- Congelar G52 num SHA e encaminhar esse SHA exacto para Seth read-only. Enquanto decorrer auditoria, continuar noutra geração sem alterar o SHA auditado.
+Suite central: **820/803/17/0**. As três worktrees especializadas reportaram suites de base individuais **816/799/17/0** e testes dirigidos de cada frente: Nexus 2/2, Aegis 2/2, Prism 2/2. O total central acrescenta os três pares de testes ao G51. Os 17 ignorados continuam pendentes e separados: 10 testes que requerem Linux Engine/Filer e 7 testes Email legacy desactivados.
+
+Seth auditou read-only a G51 exacta e confirmou 10/10 artefactos. GO condicionado para desenvolvimento sintético; NO-GO para OAuth operacional, paridade total/substituição do Dashboard e publicação. Não executou a suite na sua auditoria; os resultados acima são execução central do Inter.
+
+G52 não demonstra OAuth Google, validade criptográfica de callback real, callback válido cliente, memberships reais, persistência/concorrência operacional, paridade total ou substituição do Dashboard. O flow Nexus é um fake de teste e não valida OAuth/state store. Aegis cobre apenas fixture admin no bootstrap lab existente. A selecção Nexus é opt-in na composição Core-only de laboratório; a composição Dashboard que monta o portal legacy mantém a sua autoridade e rotas actuais.
+
+Não foram alterados `auth.py`, `clients.py`, handlers/policies legacy, serviços ou configurações operacionais. Não houve contacto com Google, CTs ou serviços reais, credenciais/dados reais, migrations operacionais, workers, push ou publicação.
+
+## Parecer do Inter e continuidade
+
+**GO condicionado para desenvolvimento local/sintético.** As duas lacunas de evidência/composição identificadas na G51 avançaram dentro do laboratório sem sobrepor as rotas legacy. **NO-GO** para qualquer conclusão sobre OAuth operacional, paridade total, substituição do Dashboard ou publicação. G51 permanece congelada. O manifesto G52 inclui SHA-256 e Git blobs de cada artefacto especializado e de documentação, excepto o próprio manifesto para evitar referência recursiva. A candidata é o commit que contém este relatório e manifesto final; o SHA exacto é o HEAD registado na entrega.

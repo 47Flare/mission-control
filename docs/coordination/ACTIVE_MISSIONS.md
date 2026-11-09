@@ -1,12 +1,11 @@
 # Estado atual — G47 Operação Sinfonia
 
-## Overlay actual — G52 em desenvolvimento
+## Overlay actual — G52 candidata consolidada; auditoria pendente
 
-- Base congelada: G51 `817402c89d7f33c8f9c6f05ba83d272259642e6b`; G51 não será alterada após o pedido de auditoria Seth.
-- Central G52: `integration/g52-continuum`, worktree `integration-bo-g52-inter`, criada limpa exactamente na base G51.
-- Nexus: `feature/g52-account-context-composition`; Aegis: `feature/g52-oauth-valid-callback-lab`; Prism: `feature/g52-auth-parity-journeys`. As três worktrees partem do mesmo SHA, com ownership disjunto.
-- Frentes: composição lab com account-selection port opt-in; callback OAuth válido/replay sintético; journey HTTP pareada e diferenças de autenticação.
-- G51 suite: 814 executados, 797 aprovados, 17 ignorados, 0 falhas/erros. Os 17 ignorados continuam pendentes e não contam como aprovados.
+- Candidata central: `integration/g52-continuum`; base G51 congelada e preservada em `817402c89d7f33c8f9c6f05ba83d272259642e6`.
+- Entregas finais integradas selectivamente: Aegis `a6f8abc376b03c89f75e6dd8ef8942d29d992fe0`, Prism `ac56b615988f0647c7bd3b05ee6186bb80769f41`, Nexus `8d761586d4d2cf06e0f8f172dfc5f3ac8d9edab9`. O commit Nexus intermédio com rotas manuais foi revisto e não integrado.
+- Suite G52 central: 820 executados, 803 aprovados, 17 ignorados, zero falhas/erros. Os 17 ignorados permanecem pendentes: 10 Linux Filer e 7 Email legacy.
+- `git diff --check` G51→G52 passou. Relatório e manifesto finais estão a ser fechados antes do commit de checkpoint e auditoria Seth read-only.
 - Sem OAuth/Google operacional, serviços/CTs, credenciais/dados reais, migrations operacionais, workers, push, publicação ou deploy.
 
 ## Overlay atual — G51 consolidada; auditoria pendente

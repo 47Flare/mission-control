@@ -1,57 +1,25 @@
 {
-  "mission": "47Flare Mission Control G52 — jornadas auth sintéticas",
-  "status": "in_progress",
-  "base_commit": "817402c89d7f33c8f9c6f05ba83d272259642e6b",
-  "branch": "integration/g52-continuum",
-  "worktree": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g52-inter",
-  "artifacts": [
-    {
-      "path": "docs/core/G52-I-REPORT.md",
-      "classification": "documentation",
-      "owner": "Inter",
-      "source_commit": null,
-      "git_blob": "c9158a0e0c8bd435eaf78b086b51dcbfc7d656fd",
-      "sha256": "77a6df2f7390a40dc2753c3ed56dfa660322b1c4c458aaf781824b8e35d0be1e",
-      "method": "G52 initial planning checkpoint"
-    },
-    {
-      "path": "docs/coordination/ACTIVE_MISSIONS.md",
-      "classification": "documentation",
-      "owner": "Inter",
-      "source_commit": null,
-      "git_blob": "07c3136c1d39a1da7b8d6b11089a12a2ea8ef982",
-      "sha256": "4f52d01c3faa4dbbd4f3ab8fd049cc3b4605219cd9b4d2c80b5aac2e49a341fe",
-      "method": "G52 initial planning checkpoint"
-    },
-    {
-      "path": "docs/coordination/AGENT_WORKFLOW.md",
-      "classification": "documentation",
-      "owner": "Inter",
-      "source_commit": null,
-      "git_blob": "98a234bc85537d728ba94644b3633af6a59c5a23",
-      "sha256": "bbcc08c781140d342194b92bb58f5dfa6e3023c6fe0e238a23fc6966c2e6b48a",
-      "method": "G52 initial planning checkpoint"
-    },
-    {
-      "path": "docs/architecture/MIGRATION_PROGRESS.md",
-      "classification": "documentation",
-      "owner": "Inter",
-      "source_commit": null,
-      "git_blob": "3f6b3c30a3477516f2840f68300f9848e4df96d8",
-      "sha256": "041693de718fb6abc3cfb2b819ae2004d5c4f569246c09564fc3e4471091d374",
-      "method": "G52 initial planning checkpoint"
-    }
-  ],
-  "self_exclusion": "The manifest excludes its own hash/blob. Hashes prove local content integrity, not publisher authenticity.",
+  "mission": "47Flare Mission Control G52 — jornadas autenticadas no bootstrap modular",
+  "status": "consolidated_candidate_ready_for_independent_read_only_audit",
+  "base": {
+    "branch": "integration/g51-continuum",
+    "commit": "817402c89d7f33c8f9c6f05ba83d272259642e6",
+    "preserved": true
+  },
+  "candidate": {
+    "branch": "integration/g52-continuum",
+    "worktree": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g52-inter",
+    "code_head_before_final_report_manifest_commit": "8ec20cb17001ea84a131e4d7ac96f70af4a1315e"
+  },
   "g51_audit": {
     "reviewer": "Seth",
-    "commit": "817402c89d7f33c8f9c6f05ba83d272259642e6b",
+    "commit": "817402c89d7f33c8f9c6f05ba83d272259642e6",
     "mode": "read_only",
-    "status": "conditional_go_synthetic_development",
-    "artifacts_verified": 10,
+    "result": "conditional_go_synthetic_development",
+    "manifest_artifacts_verified": 10,
     "blob_or_sha256_mismatches": 0,
-    "auditor_suite_executed": false,
-    "central_suite_result": {
+    "auditor_suite_confirmed": false,
+    "central_suite": {
       "executed": 814,
       "passed": 797,
       "skipped": 17,
@@ -60,13 +28,230 @@
     },
     "no_go": [
       "operational OAuth",
-      "full parity/dashboard substitution",
+      "full parity or Dashboard replacement",
       "publication"
-    ],
-    "findings": [
-      "No valid OAuth callback compared across both bootstraps.",
-      "Account selection port not automatically wired into Dashboard composition.",
-      "10 Linux Filer and 7 legacy Email tests remain skipped."
     ]
-  }
+  },
+  "integrations": [
+    {
+      "branch": "feature/g52-oauth-valid-callback-lab",
+      "commit": "a6f8abc376b03c89f75e6dd8ef8942d29d992fe0",
+      "integration_commits": [
+        "0179752c899d7424fe6dd934cbbbd0d78739902d"
+      ],
+      "owner": "aegis",
+      "worktree": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g52-aegis",
+      "paths": [
+        "docs/core/G52-AEGIS.md",
+        "tests/test_g52_oauth_valid_callback_lab.py"
+      ],
+      "worktree_clean_at_delivery": true
+    },
+    {
+      "branch": "feature/g52-auth-parity-journeys",
+      "commit": "ac56b615988f0647c7bd3b05ee6186bb80769f41",
+      "prior_commit": "9fecd1e149f9ba1050b74a296cabcf8bb648311c",
+      "integration_commits": [
+        "0ef6cf63487e7bb68cc9834594973b6e2df8b7b1",
+        "8ec20cb17001ea84a131e4d7ac96f70af4a1315e"
+      ],
+      "owner": "prism",
+      "worktree": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g52-prism",
+      "paths": [
+        "docs/core/G52-PRISM.md",
+        "tests/test_g52_auth_parity_journeys.py"
+      ],
+      "worktree_clean_at_delivery": true
+    },
+    {
+      "branch": "feature/g52-account-context-composition",
+      "commit": "8d761586d4d2cf06e0f8f172dfc5f3ac8d9edab9",
+      "reviewed_not_integrated_commit": "6d0861f110eda23e7518de0e72ef6e8382479e09",
+      "integration_commits": [
+        "a67264dcafd86ab3d68be50b26c16dfeb9767091"
+      ],
+      "owner": "nexus",
+      "worktree": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g52-nexus",
+      "paths": [
+        "core/dashboard_lab.py",
+        "docs/core/G52-NEXUS.md",
+        "tests/test_g52_account_context_dashboard_lab.py"
+      ],
+      "worktree_clean_at_delivery": true
+    }
+  ],
+  "validation": {
+    "command": "dev/test.ps1",
+    "environment": "Windows; CPython 3.12.14; local G9.3 venv; offline wheelhouse; synthetic data",
+    "executed": 820,
+    "passed": 803,
+    "skipped": 17,
+    "failures": 0,
+    "errors": 0,
+    "exit_code": 0,
+    "targeted_tests": {
+      "Nexus": 2,
+      "Aegis": 2,
+      "Prism": 2
+    },
+    "skipped_details": [
+      "10 Linux Engine/Filer tests",
+      "7 legacy Email tests"
+    ],
+    "git_diff_check": "passed"
+  },
+  "artifacts": [
+    {
+      "path": "core/dashboard_lab.py",
+      "classification": "lab_composition",
+      "integrated_git_blob": "6e3fec9fa52e8a69522763443b5794e4f8dfa67b",
+      "sha256": "01bff639754723553279a834df7032eb28f5ecb8c93ca2db645d0bc638efa931",
+      "owner": "nexus",
+      "source_branch": "feature/g52-account-context-composition",
+      "source_final_commit": "8d761586d4d2cf06e0f8f172dfc5f3ac8d9edab9",
+      "source_git_blob": "6e3fec9fa52e8a69522763443b5794e4f8dfa67b",
+      "integration_commits": [
+        "a67264dcafd86ab3d68be50b26c16dfeb9767091"
+      ],
+      "method": "selective byte-identical blob integration"
+    },
+    {
+      "path": "docs/architecture/MIGRATION_PROGRESS.md",
+      "classification": "documentation",
+      "integrated_git_blob": "f0360e41b1f363edcc5ecc635ba318a51661cd80",
+      "sha256": "c6cebc122c5e1cdd6a7d5774eb6146e74e61ed5c57e50db030c7a4032989556b",
+      "owner": "Inter",
+      "source_final_commit": null,
+      "source_git_blob": null,
+      "method": "G52 integration-authored documentation"
+    },
+    {
+      "path": "docs/coordination/ACTIVE_MISSIONS.md",
+      "classification": "documentation",
+      "integrated_git_blob": "791f406f11277606995e34b5722c535018b2c8ca",
+      "sha256": "e454f151539ceb2d32410bda2bc22ccb9e2795f8013765f39adc2d5db8e52588",
+      "owner": "Inter",
+      "source_final_commit": null,
+      "source_git_blob": null,
+      "method": "G52 integration-authored documentation"
+    },
+    {
+      "path": "docs/coordination/AGENT_WORKFLOW.md",
+      "classification": "documentation",
+      "integrated_git_blob": "99abd4402c111875d944ea9dbfbd0e50908e2aee",
+      "sha256": "c7e180e3f3e53da00ad6240631c088b24c04b1eb0747f41721c7957c33b02dc1",
+      "owner": "Inter",
+      "source_final_commit": null,
+      "source_git_blob": null,
+      "method": "G52 integration-authored documentation"
+    },
+    {
+      "path": "docs/core/G52-AEGIS.md",
+      "classification": "documentation",
+      "integrated_git_blob": "3e73fc639278e4e3983149e4d796111c69867fd9",
+      "sha256": "d6e2095fdfad5c16e54d257889835468b4737d8b5f47b7e2011463dffe689a91",
+      "owner": "aegis",
+      "source_branch": "feature/g52-oauth-valid-callback-lab",
+      "source_final_commit": "a6f8abc376b03c89f75e6dd8ef8942d29d992fe0",
+      "source_git_blob": "3e73fc639278e4e3983149e4d796111c69867fd9",
+      "integration_commits": [
+        "0179752c899d7424fe6dd934cbbbd0d78739902d"
+      ],
+      "method": "selective byte-identical blob integration"
+    },
+    {
+      "path": "docs/core/G52-I-REPORT.md",
+      "classification": "documentation",
+      "integrated_git_blob": "9b6ff21cee3b0749454538c155539cd8c07ab6a2",
+      "sha256": "24b62f5389551bd5b8e3fd28b419d98e1a37fb4efb668e4e3b8906c9fe1021d6",
+      "owner": "Inter",
+      "source_final_commit": null,
+      "source_git_blob": null,
+      "method": "G52 integration-authored documentation"
+    },
+    {
+      "path": "docs/core/G52-NEXUS.md",
+      "classification": "documentation",
+      "integrated_git_blob": "37a5d52e2923f1da5c0340f6476c549aedf9700d",
+      "sha256": "6aaa011f39a130d4dde7b00ca608db35e6586e53ed9c4891cbe794027d33886b",
+      "owner": "nexus",
+      "source_branch": "feature/g52-account-context-composition",
+      "source_final_commit": "8d761586d4d2cf06e0f8f172dfc5f3ac8d9edab9",
+      "source_git_blob": "37a5d52e2923f1da5c0340f6476c549aedf9700d",
+      "integration_commits": [
+        "a67264dcafd86ab3d68be50b26c16dfeb9767091"
+      ],
+      "method": "selective byte-identical blob integration"
+    },
+    {
+      "path": "docs/core/G52-PRISM.md",
+      "classification": "documentation",
+      "integrated_git_blob": "4bfdd525419c034e131bc9b102fdb3670a5bd625",
+      "sha256": "180056f0b56594d6247bc6737dc9b6d998964dc0e2ad2bcfeedf07057bebd1e8",
+      "owner": "prism",
+      "source_branch": "feature/g52-auth-parity-journeys",
+      "source_final_commit": "ac56b615988f0647c7bd3b05ee6186bb80769f41",
+      "source_git_blob": "4bfdd525419c034e131bc9b102fdb3670a5bd625",
+      "integration_commits": [
+        "0ef6cf63487e7bb68cc9834594973b6e2df8b7b1",
+        "8ec20cb17001ea84a131e4d7ac96f70af4a1315e"
+      ],
+      "method": "selective byte-identical blob integration"
+    },
+    {
+      "path": "tests/test_g52_account_context_dashboard_lab.py",
+      "classification": "test",
+      "integrated_git_blob": "02ef552a0bc5f14db835809e25e83ab667e1d76e",
+      "sha256": "21e9135cf6537a40393a472a735ed473fc7f2051f6665a71aa72487a597d6e94",
+      "owner": "nexus",
+      "source_branch": "feature/g52-account-context-composition",
+      "source_final_commit": "8d761586d4d2cf06e0f8f172dfc5f3ac8d9edab9",
+      "source_git_blob": "02ef552a0bc5f14db835809e25e83ab667e1d76e",
+      "integration_commits": [
+        "a67264dcafd86ab3d68be50b26c16dfeb9767091"
+      ],
+      "method": "selective byte-identical blob integration"
+    },
+    {
+      "path": "tests/test_g52_auth_parity_journeys.py",
+      "classification": "test",
+      "integrated_git_blob": "35de11d2b6f1a2f5f6d07e8ba0db1267ca05176d",
+      "sha256": "eb2fb5667672475df32f414b1a436f8b5e7379e01f601561541890514b3cffef",
+      "owner": "prism",
+      "source_branch": "feature/g52-auth-parity-journeys",
+      "source_final_commit": "ac56b615988f0647c7bd3b05ee6186bb80769f41",
+      "source_git_blob": "35de11d2b6f1a2f5f6d07e8ba0db1267ca05176d",
+      "integration_commits": [
+        "0ef6cf63487e7bb68cc9834594973b6e2df8b7b1",
+        "8ec20cb17001ea84a131e4d7ac96f70af4a1315e"
+      ],
+      "method": "selective byte-identical blob integration"
+    },
+    {
+      "path": "tests/test_g52_oauth_valid_callback_lab.py",
+      "classification": "test",
+      "integrated_git_blob": "ebe994f4cb172150950e0f70b8adc9c86224beaa",
+      "sha256": "b5e95094dc95ccb467c49f2205a9495182bb9821f290ad7579a0dde58c6006d7",
+      "owner": "aegis",
+      "source_branch": "feature/g52-oauth-valid-callback-lab",
+      "source_final_commit": "a6f8abc376b03c89f75e6dd8ef8942d29d992fe0",
+      "source_git_blob": "ebe994f4cb172150950e0f70b8adc9c86224beaa",
+      "integration_commits": [
+        "0179752c899d7424fe6dd934cbbbd0d78739902d"
+      ],
+      "method": "selective byte-identical blob integration"
+    }
+  ],
+  "limitations": [
+    "Core-only account selection is opt-in laboratory composition, not legacy Dashboard wiring.",
+    "Nexus flow is an explicit test fake; it does not verify OAuth cryptography or state-store integrity.",
+    "Aegis proves only synthetic admin callback/state/replay in lab; no operational provider.",
+    "Prism valid callback uses the same synthetic CoreOAuthFlow in both routes; invalid legacy paths use a fake adapter. This is not native OAuth parity.",
+    "No valid client callback, real membership, operational OAuth, deployment parity, or publication evidence.",
+    "17 tests remain skipped, not passed."
+  ],
+  "reviewed_not_integrated_commits": [
+    "6d0861f110eda23e7518de0e72ef6e8382479e09"
+  ],
+  "self_exclusion": "Manifest excludes its own content hash/blob to avoid recursive self-reference. Hashes establish local content integrity, not publisher authenticity."
 }
