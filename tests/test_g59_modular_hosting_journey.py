@@ -20,17 +20,21 @@ class _SyntheticHostingReadPort:
         context = self._context_resolver()
         return context.access_account_id if context is not None else None
 
-    def list_for_current_account(self):
+    def list_for_current_account(self, scope):
         self.list_calls += 1
-        scope = self._scope()
+        resolved = self._scope()
+        if resolved != scope.owner_account_id:
+            return ()
         return tuple(item for item in self._records
-                     if scope and item["owner_account_id"] == scope)
+                     if item["owner_account_id"] == scope.owner_account_id)
 
-    def get_for_current_account(self, hosting_id):
+    def get_for_current_account(self, scope, hosting_id):
         self.detail_calls.append(hosting_id)
-        scope = self._scope()
+        resolved = self._scope()
+        if resolved != scope.owner_account_id:
+            return None
         return next((item for item in self._records
-                     if scope and item["owner_account_id"] == scope
+                     if item["owner_account_id"] == scope.owner_account_id
                      and item["id"] == hosting_id), None)
 
 
@@ -195,8 +199,9 @@ class G59ModularHostingJourneyTests(unittest.TestCase):
 
         foreign_detail = self.browser.get(
             f"/dashboard/client/hosting/{self.hosting_id_b}")
-        self.assertEqual(foreign_detail.status_code, 404)
+        self.assertIn(foreign_detail.status_code, {403, 404})
 
+        detail_calls_before_revocation = len(self.read_port.detail_calls)
         with self.f.app.app_context(), self.clients.connect() as db:
             db.execute(
                 "UPDATE user_client_memberships SET active=0 "
@@ -205,6 +210,7 @@ class G59ModularHostingJourneyTests(unittest.TestCase):
             )
         revoked_detail = self.browser.get(detail_path)
         self.assertIn(revoked_detail.status_code, {403, 404})
+        self.assertEqual(len(self.read_port.detail_calls), detail_calls_before_revocation)
         revoked_landing = self.browser.get("/dashboard/client/")
         self.assertEqual(revoked_landing.status_code, 302)
         self.assertEqual(revoked_landing.headers["Location"],
@@ -217,4 +223,4 @@ class G59ModularHostingJourneyTests(unittest.TestCase):
 
         self.assertGreaterEqual(self.read_port.list_calls, 1)
         self.assertIn(self.hosting_id_a, self.read_port.detail_calls)
-        self.assertIn(self.hosting_id_b, self.read_port.detail_calls)
+        self.assertNotIn(self.hosting_id_b, self.read_port.detail_calls)

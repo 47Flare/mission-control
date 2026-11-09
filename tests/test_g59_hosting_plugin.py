@@ -35,7 +35,8 @@ class _Authorization:
     def authorize(self, request):
         from core.contracts import AuthorizationDecision
         self.requests.append(request)
-        allowed = self.allow and request.permission == "hosting:view"
+        configured = self.allow() if callable(self.allow) else self.allow
+        allowed = configured and request.permission == "hosting:view"
         if request.hosting is not None:
             allowed = allowed and request.hosting.owner_account_id == "account-a"
         return AuthorizationDecision(allowed)
@@ -47,20 +48,27 @@ class _Audit:
 
 
 class _HostingPort:
-    def __init__(self):
+    def __init__(self, on_read=None):
         self.list_calls = 0
         self.detail_calls = []
         self.detail_record = None
         self.list_records = []
+        self.on_read = on_read
 
-    def list_for_current_account(self):
+    def list_for_current_account(self, scope):
         self.list_calls += 1
-        return self.list_records
+        if self.on_read:
+            self.on_read()
+        return [item for item in self.list_records
+                if item.get("owner_account_id") == scope.owner_account_id]
 
-    def get_for_current_account(self, hosting_id):
+    def get_for_current_account(self, scope, hosting_id):
         self.detail_calls.append(hosting_id)
+        if self.on_read:
+            self.on_read()
         record = self.detail_record
-        if record is None or record.get("id") != hosting_id:
+        if (record is None or record.get("id") != hosting_id
+                or record.get("owner_account_id") != scope.owner_account_id):
             return None
         return record
 
@@ -76,7 +84,7 @@ class G59HostingPluginTests(unittest.TestCase):
         self.authorization = _Authorization(allow=allow)
         services = CoreServices(
             identity=_Identity(), authorization=self.authorization, audit=_Audit(),
-            client_context=lambda: None,
+            client_context=self._client_context,
             hosting_context=self._hosting_context,
             plugin_ports={"hosting": self.port},
         )
@@ -109,9 +117,18 @@ class G59HostingPluginTests(unittest.TestCase):
         return HostingContext(hosting_id, str(session["account_id"]))
 
     @staticmethod
+    def _client_context():
+        from core.contracts import ClientContext
+        account = session.get("account_id")
+        if not account:
+            return None
+        return ClientContext(str(account), str(account), False)
+
+    @staticmethod
     def _record(ident=HOSTING_ID, **extra):
         return {
             "id": ident,
+            "owner_account_id": "account-a",
             "domain": "loja.example",
             "site_type": "configured",
             "php_version": "8.2",
@@ -175,9 +192,81 @@ class G59HostingPluginTests(unittest.TestCase):
             self.assertNotIn("private-db", body)
         self.assertEqual(port.detail_calls, [HOSTING_ID])
         self.assertEqual(self.authorization.requests[0].permission, "hosting:view")
-        self.assertEqual(self.authorization.requests[1].permission, "hosting:view")
-        self.assertEqual(self.authorization.requests[1].hosting.owner_account_id,
+        self.assertEqual(self.authorization.requests[-2].permission, "hosting:view")
+        self.assertEqual(self.authorization.requests[-2].hosting.owner_account_id,
                          "account-a")
+
+    def test_revocation_during_inflight_read_discards_result(self):
+        allowed = {"value": True}
+        port = _HostingPort(on_read=lambda: allowed.update(value=False))
+        port.detail_record = {
+            **self._record(), "collected_at": "2026-01-15T12:00:00+00:00",
+            "server_name": "Synthetic node",
+        }
+        app = self.make_app(port)
+        self.authorization.allow = lambda: allowed["value"]
+        client = app.test_client()
+        self._sign_in(client)
+
+        response = client.get(f"/dashboard/client/hosting/{HOSTING_ID}")
+        self.assertEqual(response.status_code, 403)
+        self.assertNotIn("loja.example", response.get_data(as_text=True))
+        self.assertEqual(len(self.authorization.requests), 3)
+
+    def test_account_switch_during_read_does_not_switch_scope(self):
+        port = _HostingPort(on_read=lambda: session.__setitem__("account_id", "account-b"))
+        port.detail_record = {
+            **self._record(), "collected_at": "2026-01-15T12:00:00+00:00",
+            "server_name": "Synthetic node",
+        }
+        app = self.make_app(port)
+        client = app.test_client()
+        self._sign_in(client)
+
+        response = client.get(f"/dashboard/client/hosting/{HOSTING_ID}")
+        self.assertEqual(response.status_code, 403)
+        self.assertNotIn("loja.example", response.get_data(as_text=True))
+        self.assertEqual(port.detail_calls, [HOSTING_ID])
+
+    def test_mis_scoped_provider_result_is_not_rendered(self):
+        class UnscopedPort(_HostingPort):
+            def list_for_current_account(self, _scope):
+                self.list_calls += 1
+                return [G59HostingPluginTests._record(
+                    owner_account_id="account-b", domain="foreign.synthetic.example")]
+
+            def get_for_current_account(self, _scope, _hosting_id):
+                self.detail_calls.append(HOSTING_ID)
+                return {
+                    **G59HostingPluginTests._record(
+                        owner_account_id="account-b", domain="foreign.synthetic.example"),
+                    "collected_at": "2026-01-15T12:00:00+00:00",
+                    "server_name": "Synthetic node",
+                }
+
+        app = self.make_app(UnscopedPort())
+        client = app.test_client()
+        self._sign_in(client)
+
+        listing = client.get("/dashboard/client/hosting")
+        detail = client.get(f"/dashboard/client/hosting/{HOSTING_ID}")
+        self.assertEqual(listing.status_code, 503)
+        self.assertEqual(detail.status_code, 503)
+        self.assertNotIn("foreign.synthetic.example", listing.get_data(as_text=True))
+        self.assertNotIn("foreign.synthetic.example", detail.get_data(as_text=True))
+
+    def test_authorization_authority_failure_during_read_denies(self):
+        allowed = {"value": True}
+        port = _HostingPort(on_read=lambda: allowed.update(value=False))
+        port.list_records = [self._record()]
+        app = self.make_app(port)
+        self.authorization.allow = lambda: allowed["value"]
+        client = app.test_client()
+        self._sign_in(client)
+
+        response = client.get("/dashboard/client/hosting")
+        self.assertEqual(response.status_code, 403)
+        self.assertNotIn("loja.example", response.get_data(as_text=True))
 
     def test_host_context_resolver_denies_foreign_id_before_port_call(self):
         port = _HostingPort()
@@ -225,7 +314,7 @@ class G59HostingPluginTests(unittest.TestCase):
         from hosting_plugin import create_plugin
 
         class IncompletePort:
-            def list_for_current_account(self):
+            def list_for_current_account(self, _scope):
                 return ()
 
         for index, ports in enumerate(({}, {"hosting": IncompletePort()})):
