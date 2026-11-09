@@ -6,17 +6,19 @@ As cinco worktrees especializadas foram criadas no mesmo SHA. O Inter é o únic
 
 | Frente | Responsável | Branch/worktree | Estado | Fronteira e dependências |
 |---|---|---|---|---|
-| G47 Inter — composição e integração | Inter | `integration/g47-sinfonia` / `integration-bo-g47-inter` | Ativa | Contratos, coordenação, integração seletiva, manifesto e relatório; aguarda entregas especializadas e auditoria G46-A. |
+| G47 Inter — composição e integração | Inter | `integration/g47-sinfonia` / `integration-bo-g47-inter` | Integração especializada concluída; a fechar relatório/manifesto | Cinco entregas revistas e integradas; suite consolidada aprovada; sem push/publicação. |
 | G47 Core/identidade | Forge | `feature/g47-core-identity` / `integration-bo-g47-forge` | Concluída e integrada | Origem `cefb346`; integração `cbbbd77`; factory OAuth Core injetável, sem mudança operacional de Authlib. |
 | G47 Dashboard | Vega | `feature/g47-dashboard-functional` / `integration-bo-g47-vega` | Concluída e integrada | Origem `df943d2`; integração `85622ed`; conteúdo HTTP validado; monitorização continua ausente por handler SSH/mutável. |
 | G47 OAuth state | Aegis | `feature/g47-oauth-state` / `integration-bo-g47-aegis` | Concluída e integrada | Origem `371c0e1`; integração `c4d9165`; consumo SQLite laboratorial atómico e contrato versionado. |
 | G47 extração modular | Nexus | `feature/g47-module-extraction` / `integration-bo-g47-nexus` | Concluída e integrada | Origem `ec28886`; integração `16de28f`; Resources/Domains extraídos para adapters partilhados. |
-| G47 paridade | Prism | `feature/g47-parity` / `integration-bo-g47-prism` | Em curso | Comparador, matriz e testes HTTP/paridade; divergência observada: CSRF inválido retorna 403 legacy e 400 modular. |
+| G47 paridade | Prism | `feature/g47-parity` / `integration-bo-g47-prism` | Concluída e integrada | Origem `a84f61b` + relatório `42af79b`; integrações `4ee1c55` e `79a49ce`; 52 diferenças classificadas e evidência HTTP. |
 | G46-A — auditoria independente | Seth | Thread Codex Seth; worktree G46 independente | Concluída, read-only | GO condicionado para laboratório; autorização Core GO; OAuth, identidade/sessões, bootstrap e segurança condicionados; paridade total NO-GO; publicação não avaliada/não aprovada. Reporte completo está no thread Seth. |
 
 **Base comum confirmada:** os seis HEADs iniciais são `b4c6623bed18eb088c853282b6bdc628d2f58705`; as seis worktrees estavam limpas na criação. Sem push, publicação, CTs ou serviços reais.
 
 **Achados G46-A encaminhados à G47:** (1) o state em cookie assinado não tem consumo atómico server-side entre callbacks concorrentes; (2) `/dashboard/domains` e monitorização/incidentes não estão disponíveis na shell modular; (3) `SESSION_REFRESH_EACH_REQUEST` difere entre os runners legacy e modular; (4) plugin instalado/desativado foi provado no Core, não no lifecycle visual do runner Dashboard; (5) não se reinstalaram as cinco wheels na auditoria e não há aprovação operacional. Estes pontos não se presumem corrigidos até testes G47 demonstrá-los.
+
+**Validação G47:** suite consolidada `dev/test.ps1`: 701 executados, 684 aprovados, 17 ignorados, 0 falhas/erros. Comparação final: 52 deltas caminho/método/endpoint, 16 de módulos/dependências, 3 de configuração segura e `equal=false`. Os 10 testes Linux Filer e 7 Email legacy continuam pendentes.
 
 ## Estado anterior — G46 (histórico)
 
