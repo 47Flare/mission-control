@@ -8,7 +8,8 @@
   },
   "integration": {
     "branch": "integration/g49-continuum",
-    "head_at_checkpoint": "3ef09db72bc3d8255c83a051ff1b9d51a9bed243",
+    "base_head_before_checkpoint_docs_commit": "3ef09db72bc3d8255c83a051ff1b9d51a9bed243",
+    "checkpoint_docs_commit": "38fe3d56adb3444b4d2063d8ecdeb55b7fe7b70f",
     "worktree": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g49-inter"
   },
   "g48_independent_audit": {
@@ -30,9 +31,9 @@
     {"path": "docs/architecture/LEGACY_DECOMPOSITION.md", "sha256": "e2aec552f5302db3a4befc671600dd991138226be77b565d51b18e2abcb5e750", "classification": "architecture_inventory"},
     {"path": "docs/architecture/MODULAR_TARGET.md", "sha256": "95620d099ea2df0f62051b8077d2c6d7a65598b43c338122162d65207b695baa", "classification": "target_contract"},
     {"path": "docs/architecture/MIGRATION_PROGRESS.md", "sha256": "fdcf91d42017efa15f82098519e2a5f62a730d24cad49f98009186602b58c33d", "classification": "migration_status"},
-    {"path": "docs/coordination/ACTIVE_MISSIONS.md", "sha256": "bc62f7cf1d877f119423e68075a59b8485338e08e0766b72d473c15a5a34139a", "classification": "coordination"},
+    {"path": "docs/coordination/ACTIVE_MISSIONS.md", "sha256": "eb96e3fbe0873217aa229b684fae53f783c9b072adad0490300711fd64216670", "classification": "coordination"},
     {"path": "docs/coordination/AGENT_WORKFLOW.md", "sha256": "84ed6918b9cbd140a8dc3c7535c4e246b374afbb141876b06be2e3682470db4e", "classification": "coordination"},
-    {"path": "docs/core/G49-I-REPORT.md", "sha256": "6532064289ff8e0daf4d06c85b0f0850a36b316ae93ed5e059eb2efe2645af4d", "classification": "checkpoint_report"}
+    {"path": "docs/core/G49-I-REPORT.md", "sha256": "338cc50ba5d9cd3f9a66c9c6b10f510c086df8c9a1703b9084ece1b7de5f5a01", "classification": "checkpoint_report"}
   ],
   "specialist_worktrees": [
     {"role": "Forge", "branch": "feature/g49-core-identity", "path": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g49-forge", "base": "3ef09db72bc3d8255c83a051ff1b9d51a9bed243"},

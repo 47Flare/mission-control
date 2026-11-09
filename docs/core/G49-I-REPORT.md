@@ -5,6 +5,7 @@
 - Branch: `integration/g49-continuum`.
 - Worktree: `C:\Users\Montas\Documents\47flare\worktrees\integration-bo-g49-inter`.
 - Base G48 preservada: `3ef09db72bc3d8255c83a051ff1b9d51a9bed243`.
+- Commit local do checkpoint documental: `38fe3d56adb3444b4d2063d8ecdeb55b7fe7b70f`.
 - Estado deste checkpoint: inventário, baseline e delegações; as implementações especializadas continuam em curso. **Não é uma candidata G49 congelada nem um parecer de modularização concluída.**
 
 ## Evidência de auditoria e baseline
