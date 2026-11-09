@@ -1,0 +1,374 @@
+{
+  "mission": "G48 — Operação Convergência",
+  "schema_version": 1,
+  "branch": "integration/g48-convergencia",
+  "worktree": "C:\\Users\\Montas\\Documents\\47flare\\worktrees\\integration-bo-g48-inter",
+  "base": {
+    "branch": "integration/g47-sinfonia",
+    "commit": "4b6bfd8f23b9b9b1a668147c80f5a6f3d2a34cc9"
+  },
+  "code_integration_head": "f37f6c71ccd98f09bccaccac49821173e9b6e908",
+  "generated_at": "2026-11-09",
+  "integrated_commits": [
+    {
+      "agent": "Inter",
+      "commit": "0fe794ffe29ea7cbf56235b48545a33144658eeb",
+      "scope": "inventário e ownership"
+    },
+    {
+      "agent": "Inter",
+      "commit": "97d5c2086e18ff7f0d3a74c4314f78c708456a63",
+      "scope": "baseline e parecer G47-A"
+    },
+    {
+      "agent": "Forge",
+      "source_commit": "920b842097a91cc8fcbe6684648a7c54b99d57fb",
+      "integration_commit": "242f10bec4016d318703cdf1252ec61fbcc907fa",
+      "scope": "política comum de sessão"
+    },
+    {
+      "agent": "Nexus",
+      "source_commits": [
+        "cb2e448111cce5d9c2a0046a133827c583ef12b3",
+        "13ab2f3f1cfb4f7ffa94140118dd2b6b68289d81"
+      ],
+      "integration_commit": "bf1009e4cba1f170dcfcbc45b3a8beea4a1e6931",
+      "scope": "módulo sintético read-only"
+    },
+    {
+      "agent": "Aegis",
+      "source_commits": [
+        "35b3c34c9f95393e98fbfc6411efbf6d21ff75d4",
+        "429b2f3b590b640c8aafa93a09c10eef0abd20d3"
+      ],
+      "integration_commit": "ec18fd94661f1c59228348c012673b4dc97c1b26",
+      "scope": "OAuth state de laboratório e adapter de sessão"
+    },
+    {
+      "agent": "Vega",
+      "source_commits": [
+        "4ab196e1ccbaf4e15209504bdc6294ff8c92aa5a",
+        "66b3630c775d3b8c98154383da6d4cf0e98d1a27",
+        "8aaf43e8c70c1ffa17a9a8ea94e795b9e0fe013c"
+      ],
+      "integration_commits": [
+        "896c52ebabefd4e052c940677ca0cb2d89944cdc",
+        "b021e304f641c24b1cc88e4e74e6d11dff08b7b7"
+      ],
+      "scope": "shell, menu, templates, tests e relatório; source monitoring coincide com Nexus por blob/hash"
+    },
+    {
+      "agent": "Nexus",
+      "source_commit": "b1c91ffffe72120e5806f820bfcd33845c83a2a3",
+      "integration_commit": "361a2100a76ddf60e77b13973f8cca5b2767e9a0",
+      "scope": "policy Superadmin-only e host opt-in sintético"
+    },
+    {
+      "agent": "Prism",
+      "source_commits": [
+        "063dfc88aa81b461427d8731181ad137cc1c7f6b",
+        "8ed0d673047bb86c7be065648e44a5b670836310",
+        "8f6680845e66295169fc9c360f21651fd7962c36"
+      ],
+      "integration_commit": "f37f6c71ccd98f09bccaccac49821173e9b6e908",
+      "scope": "comparador, matriz e capturas HTTP sintéticas"
+    },
+    {
+      "agent": "Inter",
+      "integration_commits": [
+        "361a2100a76ddf60e77b13973f8cca5b2767e9a0",
+        "f37f6c71ccd98f09bccaccac49821173e9b6e908"
+      ],
+      "scope": "composition root opt-in e reprodutibilidade"
+    }
+  ],
+  "source_worktrees": [
+    {
+      "agent": "Forge",
+      "branch": "feature/g48-core-session",
+      "head": "920b842097a91cc8fcbe6684648a7c54b99d57fb",
+      "clean": true
+    },
+    {
+      "agent": "Vega",
+      "branch": "feature/g48-dashboard-functions",
+      "head": "8aaf43e8c70c1ffa17a9a8ea94e795b9e0fe013c",
+      "clean": true
+    },
+    {
+      "agent": "Aegis",
+      "branch": "feature/g48-oauth-state",
+      "head": "429b2f3b590b640c8aafa93a09c10eef0abd20d3",
+      "clean": true
+    },
+    {
+      "agent": "Nexus",
+      "branch": "feature/g48-module-composition",
+      "head": "b1c91ffffe72120e5806f820bfcd33845c83a2a3",
+      "clean": true
+    },
+    {
+      "agent": "Prism",
+      "branch": "feature/g48-http-parity",
+      "head": "8f6680845e66295169fc9c360f21651fd7962c36",
+      "clean": true
+    }
+  ],
+  "verification": {
+    "full_suite": {
+      "command": "dev/test.ps1",
+      "tests_run": 750,
+      "passed": 733,
+      "skipped": 17,
+      "failed_or_errors": 0
+    },
+    "skipped_tests": {
+      "linux_filer": 10,
+      "legacy_email": 7,
+      "count_as_passed": false
+    },
+    "focused_opt_in_http_tests": {
+      "tests_run": 9,
+      "passed": 9,
+      "failed": 0,
+      "fixtures": "synthetic"
+    },
+    "http_capture": {
+      "cases": 102,
+      "summary": {
+        "unchanged": 75,
+        "navigation_change": 3,
+        "resolved": 2,
+        "method_mounted_unverified": 4,
+        "policy_enforced": 18
+      },
+      "sha256": "54a8d6b3eea1cc92df426653c7d0c76539e6b3670b3b5e43c2a9a0dc6b05266d"
+    },
+    "parity": {
+      "baseline_g47_routes": 52,
+      "after_route_differences": 46,
+      "after_policy_differences": 6,
+      "after_module_dependency_differences": 17,
+      "after_safe_configuration_differences": 1,
+      "after_navigation_role_differences": 1,
+      "equal": false,
+      "route_baseline_results": {
+        "intentional": 28,
+        "real_gap": 16,
+        "resolved": 2,
+        "method_mounted_unverified": 4,
+        "policy_review": 2,
+        "not_verified": 3
+      }
+    },
+    "baseline_g47": {
+      "tests_run": 701,
+      "passed": 684,
+      "skipped": 17,
+      "failed_or_errors": 0,
+      "route_differences": 52,
+      "module_dependency_differences": 16,
+      "safe_configuration_differences": 3
+    },
+    "diff_check": "passed"
+  },
+  "security_and_limits": {
+    "monitoring_default": "disabled",
+    "monitoring_activation": "explicit host opt-in + FLAREBO_LAB=1 + synthetic legacy-monitoring-monitor port",
+    "monitoring_policy": "admin:monitoring-view; clients/delegates denied before provider call",
+    "monitoring_methods": "GET-only; no alert/recipient POST",
+    "oauth_state": "laboratory-only; operational callback remains SessionOAuthStateStore",
+    "real_services_contacted": false,
+    "push_or_publication": false,
+    "unresolved": [
+      "16 G47 route/method gaps",
+      "2 quick-actions/CSRF policy reviews",
+      "3 additional OAuth callback rows not verified",
+      "10 Linux Filer tests and 7 Email legacy tests skipped",
+      "operational OAuth store not integrated"
+    ]
+  },
+  "files": [
+    {
+      "path": "core/composition_parity.py",
+      "change": "M",
+      "git_blob": "c92616b2d3b3041087f4bb5c424f74848c1cf672",
+      "sha256": "d83db9a9c1489e88e89e861dee45c0ede1b273b0f292cc5fecf01ee9228094a9"
+    },
+    {
+      "path": "core/dashboard.py",
+      "change": "M",
+      "git_blob": "7776043f76012384b3f883887dad74e99400cc6c",
+      "sha256": "c30b1cfdaee7391f0d505d2b2eab3ed3a7219cb2419f0375da5a1295a854c17c"
+    },
+    {
+      "path": "core/dashboard_shell.py",
+      "change": "M",
+      "git_blob": "e32194dbb0e7d7cb8c96bd9f3c9941df61dbc6b5",
+      "sha256": "fb481b5e0951d06ac6280d0e4be8322dfd02e1b6b2951a1354b1294d7491a76f"
+    },
+    {
+      "path": "core/legacy_modules/__init__.py",
+      "change": "M",
+      "git_blob": "1c2c6acf77406dbe77b19651fd0d8a286f708bff",
+      "sha256": "bd77316f77d035e2ac69f2f2f12c83390bd62ae24f60d719b9d4aec77b098193"
+    },
+    {
+      "path": "core/legacy_modules/monitoring.py",
+      "change": "A",
+      "git_blob": "c9cda163ffcf953551db5c5df671ae2dcc653042",
+      "sha256": "f9fba97170105f182a8d85103b4d7658f347037b9ab87bc18d2113fdf97d6f30"
+    },
+    {
+      "path": "core/oauth_lab.py",
+      "change": "M",
+      "git_blob": "dac496864f2f3cfc88affa689e916702ae7eaaca",
+      "sha256": "c62e70756de229642e496e90d618a6bec7909f566898b0aaf44d7f84e6dc1b76"
+    },
+    {
+      "path": "dev/compare_compositions.py",
+      "change": "M",
+      "git_blob": "aa41e9653c56099b44c2d57bb2585c1167b14da4",
+      "sha256": "ee4a01563d1ebb1bdb560ea9b4c27024bceb402d7cdc763d781e9faa27a74ca6"
+    },
+    {
+      "path": "docs/coordination/ACTIVE_MISSIONS.md",
+      "change": "M",
+      "git_blob": "28c7205274f356d190b3153c66369b8c4d5084a3",
+      "sha256": "743f0fcd1e7c0104d835604eb6b7b7f870d23a0bb1ab0cc974afd103498ad5dd"
+    },
+    {
+      "path": "docs/coordination/AGENT_WORKFLOW.md",
+      "change": "M",
+      "git_blob": "953923e6b930365d53905cc3d71fa6f6d65386d4",
+      "sha256": "583369e8e87bd5f7b3c703c50a2748d27ca02049d233daaa05f57e27f8170d1f"
+    },
+    {
+      "path": "docs/core/G48-BASELINE-INVENTORY.json",
+      "change": "A",
+      "git_blob": "d9d7b3a5076c0e1b193f101cba3631e9c10df302",
+      "sha256": "5aaf99e17509c497e8097284768871303b25af2c129ec2a19e586726f8b2a0fb"
+    },
+    {
+      "path": "docs/core/G48-BASELINE-INVENTORY.md",
+      "change": "A",
+      "git_blob": "e412c301200cd51ca57f14d1778b631b9e537eb4",
+      "sha256": "362da9c6cf539171442ccc3880527f8fb3c711833ab06af448714c7bab6dec46"
+    },
+    {
+      "path": "docs/core/G48-I-REPORT.md",
+      "change": "A",
+      "git_blob": "c85d1814d799336f69d1274bbaf5b9146860b455",
+      "sha256": "fd95557b27c2d3bea4c0b034cb3aea020098b02f9dd298e625c7f829d563d07a"
+    },
+    {
+      "path": "docs/core/G48-OAUTH-STATE-CONTRACT.md",
+      "change": "A",
+      "git_blob": "54a0b9d896c2e420330dedce0fea67060db46bdf",
+      "sha256": "fbbca3ca7bc829e973575cc2458f3c6b0ba2a0d83d8fff7c3a72878167fad987"
+    },
+    {
+      "path": "docs/core/G48-P-REPORT.md",
+      "change": "A",
+      "git_blob": "69ef7566934bb55eabf0049135b3cd0d60241a72",
+      "sha256": "d0d08d998abe18314fb1c7cd6b2142566f50cf13db6171341e8c21cc3cdddecf"
+    },
+    {
+      "path": "docs/core/G48-V-REPORT.md",
+      "change": "A",
+      "git_blob": "eb4859cfb50d464b6669ac3e20b338ffc195e942",
+      "sha256": "4c131bf99bfe717f428984da0ca92511aafe464f6ca2aeca3f6c41f9fe696874"
+    },
+    {
+      "path": "legacy_dashboard_composition.py",
+      "change": "M",
+      "git_blob": "1e1bf2c7716e3aeb8ce36397b4c4406a068b224c",
+      "sha256": "d387ffbfdcbb69e9ef49f2af408ee06803e084d0d82036e33076f25f881d6186"
+    },
+    {
+      "path": "templates/_nav.html",
+      "change": "M",
+      "git_blob": "679fee21c28f15e8e5bc2b09835db55fa9295465",
+      "sha256": "803775f2545c0d856931f6d32d19177a5081973f7858d599868b6e45e95fede1"
+    },
+    {
+      "path": "templates/domains.html",
+      "change": "M",
+      "git_blob": "ce863cc78f862ee9f51dd2e22a383a835e64aa5c",
+      "sha256": "300bb0ff10e5edd6e4f9edcf5b847ecdbd6d055c9e14cb7c5e68d3947128cd36"
+    },
+    {
+      "path": "templates/incident.html",
+      "change": "M",
+      "git_blob": "476e3cce8e8b8019c7602b9283dd5359b29aef6a",
+      "sha256": "99e78a53215faef23c5ff9cb5c4cb49800b817ca58e5a3487617f9fcb6d21137"
+    },
+    {
+      "path": "tests/fixtures/g48_g47_legacy_composition.json",
+      "change": "A",
+      "git_blob": "ca5a6cccaf66a0901071c3f975ea9ad50ca4b121",
+      "sha256": "f06dd693456ff48726b777db7340671fe7687669efc9ad59fb42caba62aede21"
+    },
+    {
+      "path": "tests/fixtures/g48_g47_modular_composition.json",
+      "change": "A",
+      "git_blob": "275bc6f204e0ffa5efe607b5a5e6299feb6d3e4e",
+      "sha256": "acba9167447a17a71695de045ad5c4c0cd353d461d9ad3f6ed38964ce77c785c"
+    },
+    {
+      "path": "tests/fixtures/g48_http_baseline.json",
+      "change": "A",
+      "git_blob": "2fb02ea0ed7dfb466022e94739f81ac705a0a48e",
+      "sha256": "1235f868393fecf02ab22eec54b0f1dbc63d32518c62bde2150e22125418cccd"
+    },
+    {
+      "path": "tests/test_g48_core_session_policy.py",
+      "change": "A",
+      "git_blob": "7af4d3bfbdd2b00c1cea1b934acfd7a3d7fce11e",
+      "sha256": "4d9ac399c5354a60e4d257f3738b0a6a46885bf7efe67256dc812ae764ea42be"
+    },
+    {
+      "path": "tests/test_g48_dashboard_monitoring_composition.py",
+      "change": "A",
+      "git_blob": "122e1102a30dda49b3109d441db6d977438d7a27",
+      "sha256": "1159f1ab9cc0f4d199f9650d238c669e9a326c1dc3f175f608298bbf917e9c20"
+    },
+    {
+      "path": "tests/test_g48_dashboard_monitoring_http.py",
+      "change": "A",
+      "git_blob": "c5741c7973ed33b60123ce7d897b714e9a2a2309",
+      "sha256": "b242de5ab1fef49087f4751c8a145b80b96591db08397a12174ad9e054c7b6ca"
+    },
+    {
+      "path": "tests/test_g48_dashboard_routes_http.py",
+      "change": "A",
+      "git_blob": "1f0f4b5f440c87bd09167b9f80938543c0f7c9ff",
+      "sha256": "d405a1f33618c71562727468ef1e0fbb08d4ada3cdeb28d33c46236a4aca168c"
+    },
+    {
+      "path": "tests/test_g48_module_monitoring.py",
+      "change": "A",
+      "git_blob": "47025b4cdc67e81846d2f849d2f906635e6e8b22",
+      "sha256": "d13e186cbbc5b803c848b4d72c0aaaab0511bc13cdac248ad103cb8fb9a3d08c"
+    },
+    {
+      "path": "tests/test_g48_oauth_state_process.py",
+      "change": "A",
+      "git_blob": "627b92d1aebc443e9090e64a433108b8d2310986",
+      "sha256": "b754c4461f222a4442ab41cf0209ff99311e98e79a91631a174a017a78b14bd0"
+    },
+    {
+      "path": "tests/test_g48_parity.py",
+      "change": "A",
+      "git_blob": "d0687c80e8b26b01bf831bc2b18e2cce90ddc057",
+      "sha256": "4f0a790b8010ace8dc30a8bde268db77b4e21e401dea31405b79b24ff2d524c0"
+    },
+    {
+      "path": "tests/test_g48_parity_http.py",
+      "change": "A",
+      "git_blob": "80cbebdfc629de1d9720999122e49a8bbdef973f",
+      "sha256": "0640ac1d0e41af48f64d28774f258069fb69322586f7c7c04c59bfe302c05afe"
+    }
+  ],
+  "manifest_self_hash": "omitted to avoid self-reference; identify by Git commit containing manifest"
+}

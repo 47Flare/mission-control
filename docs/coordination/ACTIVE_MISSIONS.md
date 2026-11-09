@@ -59,12 +59,12 @@ Inventário inicial: `docs/core/G48-BASELINE-INVENTORY.json` e `.md` — 52 dife
 
 | Frente | Branch/worktree | Âmbito exclusivo inicial | Estado |
 |---|---|---|---|
-| Inter | `integration/g48-convergencia` / `integration-bo-g48-inter` | composição/loader central, integração, coordenação, relatório e manifesto | ativa |
-| Forge | `feature/g48-core-session` / `integration-bo-g48-forge` | `auth.py`, `core/session_lifecycle.py`, `core/legacy_identity.py`, testes de sessão G48 e relatório Forge | por iniciar |
-| Vega | `feature/g48-dashboard-functions` / `integration-bo-g48-vega` | shell, catálogo e templates Dashboard; testes HTTP Vega | por iniciar; depende do contrato de módulo de Nexus para leitura domínios/incidentes |
-| Aegis | `feature/g48-oauth-state` / `integration-bo-g48-aegis` | `core/oauth.py`, `core/oauth_lab.py`, contrato OAuth state e testes Aegis | por iniciar; Forge aguarda API antes de integrar o fluxo legacy |
-| Nexus | `feature/g48-module-composition` / `integration-bo-g48-nexus` | `legacy_dashboard_composition.py`, `core/legacy_modules/**`, testes de extração | por iniciar; não altera shell nem `auth.py` |
-| Prism | `feature/g48-http-parity` / `integration-bo-g48-prism` | `core/composition_parity.py`, `dev/compare_compositions.py`, testes/matriz de paridade G48 | por iniciar; não altera handlers nem fixtures para forçar igualdade |
+| Inter | `integration/g48-convergencia` / `integration-bo-g48-inter` | composição/loader central, integração, coordenação, relatório e manifesto | concluída; candidata local, relatório e manifesto G48 versionados |
+| Forge | `feature/g48-core-session` / `integration-bo-g48-forge` | `auth.py`, `core/session_lifecycle.py`, `core/legacy_identity.py`, testes de sessão G48 e relatório Forge | concluída e integrada seletivamente; worktree limpa |
+| Vega | `feature/g48-dashboard-functions` / `integration-bo-g48-vega` | shell, catálogo e templates Dashboard; testes HTTP Vega | concluída e integrada seletivamente; worktree limpa |
+| Aegis | `feature/g48-oauth-state` / `integration-bo-g48-aegis` | `core/oauth.py`, `core/oauth_lab.py`, contrato OAuth state e testes Aegis | concluída como capacidade laboratorial; callback operacional não ligado; worktree limpa |
+| Nexus | `feature/g48-module-composition` / `integration-bo-g48-nexus` | `legacy_dashboard_composition.py`, `core/legacy_modules/**`, testes de extração | concluída; source read-only opt-in e policy Superadmin-only; worktree limpa |
+| Prism | `feature/g48-http-parity` / `integration-bo-g48-prism` | `core/composition_parity.py`, `dev/compare_compositions.py`, testes/matriz de paridade G48 | concluída; captura e matriz corrigidas; worktree limpa |
 | Seth | thread independente | auditoria read-only do G47 congelado | concluída: GO condicionado para laboratório; NO-GO para paridade/substituição; OAuth operacional e publicação sem aprovação |
 
 Contrato entre frentes: Nexus documenta o factory/port de leitura sintética antes do consumo por Vega; Aegis publica primeiro o contrato `store/consume` de OAuth com binding de sessão e expiração antes de Forge o ligar ao fluxo legacy. Interfaces e ficheiros partilhados têm um único autor por janela. Todas as mudanças só são integradas pela worktree Inter após commit e revisão.
@@ -75,3 +75,19 @@ Sem push, publicação, CTs, serviços externos, credenciais ou dados reais. Os 
 ### Parecer G47-A recebido
 
 Seth confirmou integridade e proveniência (20 registos sem divergências), repetiu a suite (701/684/17/0) e reproduziu a paridade (52 rotas, 16 módulos, 3 configurações, `equal=false`). O probe multiprocesso SQLite sintético teve um consumidor vencedor e uma recusa, mas o callback legacy continua a injetar `SessionOAuthStateStore`; portanto OAuth state atómico ainda não está integrado operacionalmente. A extração de Resources/Domains continua dependente dos handlers legacy. Paridade total e publicação: NO-GO. Os bloqueios de OAuth ficam com Aegis (contrato/store) e Forge (ligação posterior); as rotas domínios/incidentes ficam Nexus/Vega, com providers sintéticos.
+
+### Fecho G48 — estado final
+
+| Frente | Branch | HEAD de origem final | Estado final |
+|---|---|---|---|
+| Inter | `integration/g48-convergencia` | integração local | concluída; composição, inventário, relatórios e manifesto locais; sem push/publicação |
+| Forge | `feature/g48-core-session` | `920b842097a91cc8fcbe6684648a7c54b99d57fb` | concluída e integrada seletivamente; worktree limpa |
+| Vega | `feature/g48-dashboard-functions` | `8aaf43e8c70c1ffa17a9a8ea94e795b9e0fe013c` | concluída e integrada seletivamente; worktree limpa |
+| Aegis | `feature/g48-oauth-state` | `429b2f3b590b640c8aafa93a09c10eef0abd20d3` | concluída e integrada como capacidade de laboratório; worktree limpa |
+| Nexus | `feature/g48-module-composition` | `b1c91ffffe72120e5806f820bfcd33845c83a2a3` | concluída; fonte read-only opt-in e policy Superadmin corrigida; worktree limpa |
+| Prism | `feature/g48-http-parity` | `8f6680845e66295169fc9c360f21651fd7962c36` | concluída; captura corrigida, proveniência documentada, worktree limpa |
+| Seth | auditoria independente G47 | read-only | concluída; GO condicionado para laboratório, NO-GO para paridade integral/substituição e sem aprovação operacional |
+
+Integração funcional G48: `f37f6c71ccd98f09bccaccac49821173e9b6e908`. Suite final `dev/test.ps1`: 750 executados, 733 aprovados, 17 ignorados, zero falhas/erros. Captura HTTP: 75 inalterados, 3 mudanças de navegação, 2 resolvidos por conteúdo, 4 métodos montados sem conteúdo verificado e 18 recusas esperadas. Da matriz congelada de 52, ficam 16 lacunas reais, 2 revisões quick-actions/CSRF e 3 linhas de callback fora do inventário por verificar. Monitoring permanece desligado no runner normal; OAuth operacional permanece sem integração atómica.
+
+Um primeiro resultado Prism de navegação ficou inválido devido a raiz duplicada em `PYTHONPATH`, que fazia o loader rejeitar `activity_plugin`. A causa foi corrigida sem enfraquecer o loader; o comparator final usa somente a raiz de testes Prism e a worktree central como aplicação e reproduz 75/3. Os 10 testes Linux Filer e 7 Email legacy continuam ignorados, não aprovados. Nenhum serviço, CT, conta real, Google, Stalwart, MariaDB, push ou publicação foi usado.

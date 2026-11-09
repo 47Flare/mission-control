@@ -82,3 +82,14 @@ Cada entrega comunica: nome do agente, branch, caminho da worktree, SHA-base, HE
 ### Parecer G47-A recebido
 
 Seth confirmou integridade e proveniência (20 registos sem divergências), repetiu a suite (701/684/17/0) e reproduziu a paridade (52 rotas, 16 módulos, 3 configurações, `equal=false`). O probe multiprocesso SQLite sintético teve um consumidor vencedor e uma recusa, mas o callback legacy continua a injetar `SessionOAuthStateStore`; portanto OAuth state atómico ainda não está integrado operacionalmente. A extração de Resources/Domains continua dependente dos handlers legacy. Paridade total e publicação: NO-GO. Os bloqueios de OAuth ficam com Aegis (contrato/store) e Forge (ligação posterior); as rotas domínios/incidentes ficam Nexus/Vega, com providers sintéticos.
+
+## Fecho confirmado — G48 Operação Convergência
+
+- Base imutável: `4b6bfd8f23b9b9b1a668147c80f5a6f3d2a34cc9`; integração exclusiva `integration/g48-convergencia`.
+- Entregas especialistas verificadas por commit e worktree: Forge `920b842097a91cc8fcbe6684648a7c54b99d57fb`; Vega `8aaf43e8c70c1ffa17a9a8ea94e795b9e0fe013c`; Aegis `429b2f3b590b640c8aafa93a09c10eef0abd20d3`; Nexus `b1c91ffffe72120e5806f820bfcd33845c83a2a3`; Prism `8f6680845e66295169fc9c360f21651fd7962c36`. Todos os cinco worktrees especializadas foram confirmadas limpas no fecho.
+- O Inter integrou seletivamente: sessão; source de monitoring somente read-only com opt-in laboratorial e policy Superadmin; adapter OAuth state só de laboratório; shell/templates; comparador e fixtures sanitizadas.
+- Suite final: 750/733/17/0. Baseline G47: 701/684/17/0. Os 17 ignorados permanecem separados e pendentes.
+- Redução funcional demonstrada: dois GET (domínios e detalhe de incidente) com HTTP 200 e conteúdo sintético para Superadmin. Clientes/delegados recebem 403, também quando possuem grant genérico `monitoring:view`; quatro HEAD/OPTIONS não contam como features.
+- Paridade total permanece `equal=false`; 16 lacunas reais, duas revisões de quick-actions/CSRF e três callback routes adicionais continuam pendentes/não verificadas. OAuth operational não recebe a store atómica e nenhuma funcionalidade operacional foi ativada.
+- A primeira medição Prism com raiz duplicada em `PYTHONPATH` provocou rejeição segura da origem duplicada de `activity_plugin`; medição corrigida e reproduzida com 75 inalterados, 3 mudanças de navegação, 2 resolvidos, 4 métodos sem conteúdo verificado e 18 recusas esperadas.
+- Commit funcional central: `f37f6c71ccd98f09bccaccac49821173e9b6e908`; relatório/manifesto/coordenação são commit documental posterior. Sem push, publicação, CTs ou serviços reais.
