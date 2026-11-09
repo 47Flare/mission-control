@@ -1,6 +1,8 @@
 """G61 Nexus wiring for Forge's desired plugin state store."""
+import sys
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from flask import Blueprint
 
@@ -42,6 +44,7 @@ class _Store:
         self.stale = stale
         self.applied = []
         self.results = []
+        self.persisted_states = {"example": "disabled"}
 
     def snapshot(self, catalog_ids, default_enabled=()):
         self.catalog_ids = tuple(catalog_ids)
@@ -49,10 +52,19 @@ class _Store:
         return SimpleNamespace(revision=3, desired={"example": self.desired})
 
     def record_applied_snapshot(self, snapshot, actual_manager_states, composition_id):
+        self.assert_terminal_states(actual_manager_states)
         self.applied.append((snapshot, dict(actual_manager_states), composition_id))
         result = not self.stale
         self.results.append(result)
+        if result:
+            self.persisted_states = dict(actual_manager_states)
         return result
+
+    @staticmethod
+    def assert_terminal_states(states):
+        if any(state not in {"enabled", "disabled", "missing"}
+               for state in states.values()):
+            raise AssertionError("Nexus sent a non-terminal manager state to Forge")
 
 
 def _services():
@@ -69,11 +81,31 @@ def _source():
 
 
 class G61PluginStateCompositionTests(unittest.TestCase):
+    def setUp(self):
+        try:
+            import core.plugin_admin  # noqa: F401
+        except ModuleNotFoundError as exc:
+            if exc.name != "core.plugin_admin":
+                raise
+            # Forge/Inter changes are integrated independently; provide the
+            # declared helper contract when running this branch alone.
+            import types
+            module = types.ModuleType("core.plugin_admin")
+
+            def register(app, *, state_store):
+                app.extensions["47flare.plugin_state.store"] = state_store
+
+            module.register_core_plugin_admin_routes = register
+            self.admin_stub = patch.dict(sys.modules, {"core.plugin_admin": module})
+            self.admin_stub.start()
+            self.addCleanup(self.admin_stub.stop)
+
     def _compose(self, store):
         return create_core_app(
             secret_key="synthetic-g61-session-signing-key",
             services=_services(), sources=(_source(),), trusted_plugins={"example"},
-            enabled_plugins={"example"}, plugin_state_store=store)
+            enabled_plugins={"example"}, plugin_state_store=store,
+            host_config={"FLAREBO_LAB": "1"})
 
     def test_desired_enabled_plugin_is_effectively_mounted_and_acknowledged(self):
         store = _Store(True)
@@ -91,16 +123,34 @@ class G61PluginStateCompositionTests(unittest.TestCase):
 
     def test_stale_snapshot_cas_does_not_claim_applied(self):
         store = _Store(True, stale=True)
-        app = self._compose(store)
-        self.assertEqual(app.test_client().get("/g61-example").status_code, 200)
+        with self.assertRaisesRegex(RuntimeError, "changed during composition"):
+            self._compose(store)
         self.assertEqual(len(store.applied), 1)
         self.assertEqual(store.results, [False])
+        self.assertEqual(store.persisted_states, {"example": "disabled"})
+
+    def test_state_store_is_rejected_outside_explicit_lab_host(self):
+        store = _Store(True)
+        with self.assertRaisesRegex(ValueError, "explicit lab host"):
+            create_core_app(
+                secret_key="synthetic-g61-session-signing-key",
+                services=_services(), sources=(_source(),),
+                trusted_plugins={"example"}, plugin_state_store=store,
+                host_config={"FLAREBO_LAB": "0"})
+        self.assertEqual(store.applied, [])
+
+    def test_composition_id_is_exposed_only_after_successful_cas(self):
+        store = _Store(True)
+        app = self._compose(store)
+        self.assertEqual(app.extensions["47flare.plugin_state.composition_id"],
+                         store.applied[0][2])
 
     def test_modular_dashboard_passes_store_opt_in_through_composition(self):
         store = _Store(False)
         app = create_modular_dashboard_app(
             secret_key="synthetic-g61-session-signing-key",
-            services=_services(), plugin_state_store=store)
+            services=_services(), plugin_state_store=store,
+            host_config={"FLAREBO_LAB": "1"})
         self.assertEqual(app.test_client().get("/core/health").status_code, 200)
         self.assertTrue(store.catalog_ids)
         self.assertEqual(len(store.applied), 1)

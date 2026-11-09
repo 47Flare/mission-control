@@ -86,6 +86,8 @@ def mount_core_plugins(app, *, services, sources=(), enabled_plugins=(), trusted
                           app.extensions.get("47flare.plugin_state.store"))
     _defer_plugin_state_apply = (_defer_plugin_state_apply or
                                  app.extensions.get("47flare.plugin_state.defer", False))
+    if plugin_state_store is not None and app.config.get("FLAREBO_LAB") != "1":
+        raise ValueError("plugin state store is restricted to an explicit lab host")
     sources = tuple(sources)
     snapshot = None
     if plugin_state_store is not None:
@@ -100,9 +102,11 @@ def mount_core_plugins(app, *, services, sources=(), enabled_plugins=(), trusted
     manager.activate(enabled_plugins)
     app.extensions["47flare.plugin_manager"] = manager
     if snapshot is not None:
-        actual_states = dict(manager.states)
+        actual_states = {}
         for plugin_id in catalog_ids:
-            actual_states.setdefault(plugin_id, "missing")
+            state = manager.states.get(plugin_id, "missing")
+            actual_states[plugin_id] = (
+                state if state in {"enabled", "missing"} else "disabled")
         app.extensions["47flare.plugin_state.pending"] = (
             plugin_state_store, snapshot, catalog_ids, actual_states, uuid4().hex)
         if not _defer_plugin_state_apply:
@@ -118,7 +122,11 @@ def finalize_core_plugin_state(app):
     store, snapshot, _catalog_ids, actual_states, composition_id = pending
     # A failed/partial manager composition never reaches this function. Keep
     # only terminal manager states; the state store validates coverage and CAS.
-    return store.record_applied_snapshot(snapshot, actual_states, composition_id)
+    applied = store.record_applied_snapshot(snapshot, actual_states, composition_id)
+    if applied is not True:
+        raise RuntimeError("plugin state changed during composition; discard this app")
+    app.extensions["47flare.plugin_state.composition_id"] = composition_id
+    return True
 
 
 def register_core_plugin_admin_routes(app, plugin_state_store):
