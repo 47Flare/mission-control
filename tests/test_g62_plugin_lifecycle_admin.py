@@ -34,6 +34,9 @@ class _SyntheticAuthorization:
 
 
 class _SyntheticCSRF:
+    def token(self):
+        return CSRF_TOKEN
+
     def validate_current_request(self):
         from flask import request
         return request.headers.get("X-CSRF-Token") == CSRF_TOKEN

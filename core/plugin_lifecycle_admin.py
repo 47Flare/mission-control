@@ -149,6 +149,10 @@ def register_core_plugin_lifecycle_routes(
     def lifecycle_status():
         _require_superadmin()
         try:
+            csrf = current_app.extensions.get("47flare.csrf")
+            csrf_token = csrf.token() if csrf is not None else None
+            if not isinstance(csrf_token, str) or len(csrf_token) < 32:
+                abort(503)
             catalog = [{
                 "artifact_id": item.artifact_id,
                 "plugin_id": item.plugin_id,
@@ -164,6 +168,7 @@ def register_core_plugin_lifecycle_routes(
             } for item in service.approved_artifacts.values()]
             payload = {
                 "revision": store.revision(),
+                "csrf": csrf_token,
                 "catalog": catalog,
                 "operations_url": _PREFIX + "/operations",
             }
