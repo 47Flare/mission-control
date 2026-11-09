@@ -7,7 +7,7 @@ from flask import Blueprint
 from core.contracts import AuthorizationDecision, CoreServices, Identity
 from core.dashboard import create_modular_dashboard_app
 from core.plugin_distributions import PluginDistributionError
-from core.plugin_sources import PluginDistributionSpec
+from core import PluginDistributionSpec
 
 
 SPEC = PluginDistributionSpec(
