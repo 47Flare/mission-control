@@ -1,0 +1,177 @@
+{
+  "mission": "47Flare G43",
+  "branch": "integration/g43-dashboard-modular-functional",
+  "worktree": "C:\\Users\\Montas\\Documents\\47flare\\worktrees\\integration-bo-g4-g43",
+  "base": {
+    "branch": "integration/g42-dashboard-liberation",
+    "commit": "437cb164adf9f7d37585ab8402ca99eeda57ddb2"
+  },
+  "commits": [
+    {
+      "phase": "G43.1",
+      "commit": "66e2c68f01f1173c3a4165467350a959c9ce43d9"
+    },
+    {
+      "phase": "G43.2",
+      "commit": "6f3788b90fa10c7200e63c6c2e9f0d913ad173cf"
+    },
+    {
+      "phase": "G43.3",
+      "commit": "23a2118a015b21bbe239efb49137b970d99b4fe8"
+    }
+  ],
+  "files": [
+    {
+      "path": "core/dashboard_lab.py",
+      "category": "core",
+      "git_blob": "798033932b87ee69ed1b94bf473af82069f5fdf9",
+      "sha256": "aa39988e7d4de5ed880de0a57aad7fc8a149376c9da6a9737de9238487c7e26d"
+    },
+    {
+      "path": "core/dashboard_preferences.py",
+      "category": "core",
+      "git_blob": "7afb717c213c5196c70f9d78d88b1873dfd1f99f",
+      "sha256": "0a2d6ba0451724f7a1720e58fd88a6b5f24f9733a6ee14f1f0449222571bc4ad"
+    },
+    {
+      "path": "core/dashboard_shell.py",
+      "category": "core",
+      "git_blob": "49366b98ba628dae4254f4db59da80a5c98eaa46",
+      "sha256": "93f259f1828127904f6f6dab61f0c7702c50779a7185cc8442f0f9e17d003a17"
+    },
+    {
+      "path": "core/dashboard.py",
+      "category": "core",
+      "git_blob": "75fa2bac14b8533619b83cb3a349a2c804e547a8",
+      "sha256": "06fdbd466f7bde5cded9c8f2a39e8cfd25ee111337060c2edc20cf2c5603f39f"
+    },
+    {
+      "path": "core/lab_auth.py",
+      "category": "core",
+      "git_blob": "6b1eabb049ebe60f1944786e2d9ede2734aa2782",
+      "sha256": "2e51cde2a9f255aef24646527fab32fc92838e89fbb033b7ff70ec14dc7328bf"
+    },
+    {
+      "path": "dev/run_local.py",
+      "category": "runner",
+      "git_blob": "37b5c2bf6742ae06b7567f78e2532d9b718daca4",
+      "sha256": "0c266e4372fe7e202c9c24ec827329232e8f805ddf1016e857cb638a74333815"
+    },
+    {
+      "path": "dev/run_tests.py",
+      "category": "runner",
+      "git_blob": "fd33eb81e908bd36ccb009d2ad74c02221e93fd0",
+      "sha256": "a1db81bf1a1c2d93a4adddc27ceed159bb157649a45bf258afa1c81175b88a3f"
+    },
+    {
+      "path": "docs/core/G43-I-REPORT.md",
+      "category": "documentation",
+      "git_blob": "2cd5873b68f315caa38a3a394ed3857b4d69c201",
+      "sha256": "facc303eebf73aa7760fa917cb9daf6b316b731d67c84288927aa8a7c085b8d7"
+    },
+    {
+      "path": "legacy_dashboard_composition.py",
+      "category": "legacy-adapter",
+      "git_blob": "79a1780ef1268d59db63cde08adce0e0d9dbf9df",
+      "sha256": "4dfda5e8d788da794688aa20f307a4344c8a8a5e6eb4f7e7dda90017c76d96d3"
+    },
+    {
+      "path": "templates/_tool_hub.html",
+      "category": "template",
+      "git_blob": "b7f7395fc6d100d83683e177ad27ebfe378979aa",
+      "sha256": "625a67d1b789c5f418832eb78bef083d0e6b0ff5c514ee1472606658b9bd9d17"
+    },
+    {
+      "path": "templates/dashboard_modular.html",
+      "category": "template",
+      "git_blob": "f78c037861c474d4f66429dd32047775901f12bf",
+      "sha256": "ffe66860093aae31db9708ba05883411a3d898cf591441c459ff897dcec2554c"
+    },
+    {
+      "path": "tests/test_modular_dashboard_lab.py",
+      "category": "test",
+      "git_blob": "8d280c869ec8bdd714b0975e0b0ab40f992493f9",
+      "sha256": "8959cc189a4a58cca587473bff8ffa00bb138e9ab3b0a468097d483f19359bf8"
+    }
+  ],
+  "distribution_evidence": [
+    {
+      "plugin": "legacy-activity",
+      "distribution": "47flare-legacy-activity-plugin",
+      "version": "1.0.2",
+      "wheel": "release-lab/g41-activity-dist/47flare_legacy_activity_plugin-1.0.2-py3-none-any.whl",
+      "sha256": "64dba6e4d97c6518cfe4033ef9a9f4658167d15abebfbb29cf82b631395bdc53",
+      "source_commit": "cf04e2a4f08ec351acb83ef1d510ad697bc4383b"
+    },
+    {
+      "plugin": "filer",
+      "distribution": "47flare-filer-plugin",
+      "version": "1.0.1",
+      "wheel": "release-lab/g41.1-filer-9e673ac/update-wheels/47flare_filer_plugin-1.0.1-py3-none-any.whl",
+      "sha256": "4f5f7d42ca02328a92007ad64f32cbfe76453b5f778821ba363f169fe888bee7",
+      "source_commit": "9e673acd70badc2392effde969372ab1fc66b7ff"
+    },
+    {
+      "plugin": "maily",
+      "distribution": "47flare-maily-plugin",
+      "version": "1.2.0",
+      "wheel": "worktrees/agents/maily/dist/g41/47flare_maily_plugin-1.2.0-py3-none-any.whl",
+      "sha256": "4c3b9a22e42ff796a7224e50c5b4b865cf8ac45858918773668a0450a59f7630",
+      "source_commit": "70fe0462f20608c08d0b6a15dacd960b2bedc9f5"
+    },
+    {
+      "plugin": "sql-eler",
+      "distribution": "47flare-database-manager",
+      "version": "1.0.0",
+      "wheel": "release-lab/g41-plugin-dist/sql/47flare_database_manager-1.0.0-py3-none-any.whl",
+      "sha256": "1540e2857e33352ffb0a8abf64e3f51ba21675fb2ac0e465156f8b1114ac77cf",
+      "source_commit": null,
+      "source_commit_status": "não registado no manifesto G41.1"
+    },
+    {
+      "plugin": "ticker",
+      "distribution": "47flare-ticker-plugin",
+      "version": "1.0.1",
+      "wheel": "release-lab/g41-plugin-dist/ticker/47flare_ticker_plugin-1.0.1-py3-none-any.whl",
+      "sha256": "e9f02502810ca9d21e32e13a6d9e7b5ce869f88522a214abdd6ae41ad0e81a9e",
+      "source_commit": null,
+      "source_commit_status": "não registado no manifesto G41.1"
+    }
+  ],
+  "validation": {
+    "full_suite": {
+      "command": "dev/test.ps1",
+      "executed": 628,
+      "passed": 611,
+      "failed": 0,
+      "skipped": 17,
+      "ignored_not_passed": [
+        "10 testes Linux Filer",
+        "7 testes Email legacy"
+      ]
+    },
+    "focused": "29 testes em tests.test_modular_dashboard_lab e tests.test_core_identity_oauth; todos passaram",
+    "installed_plugins": "5 wheels SHA-256 conferidos, instaladas sem rede numa venv descartável e factories carregadas com PYTHONDONTWRITEBYTECODE=1/-B após remoção de pycache",
+    "git_diff_check": "passou"
+  },
+  "adaptations": [
+    "G43.1: runner modular usa a composition root e shell Core, sem mudar o default legacy.",
+    "G43.2: autenticação HTTP sintética usa CoreOAuthFlow e provider falso; guard rails exigem configuração explícita de laboratório.",
+    "G43.3: raiz temporária do runner parametrizável por FLAREBO_LAB_ROOT; harness usa a sandbox descartável. Dashboard unificado mantém clientes/delegados em /dashboard/."
+  ],
+  "contracts_affected": [
+    "Core API 1.1.0",
+    "Plugin Manager e loader G41.1",
+    "Core OAuth/session lifecycle",
+    "Dashboard shell/preferences",
+    "runner e harness local"
+  ],
+  "limitations": [
+    "OAuth Google real, arranque operacional e paridade da publicação não foram verificados.",
+    "Restart real de processo da OAuth store não foi executado.",
+    "A resolução das distribuições recusa pyc sem hash RECORD produzidos por instalação normal; carga demonstrada apenas sem bytecode.",
+    "17 testes permanecem ignorados: Linux Filer (10) e Email legacy (7).",
+    "Nenhum CT, serviço, base de dados real ou credencial foi usado."
+  ],
+  "self_integrity": "Manifesto omite o seu próprio hash para evitar autorreferência; o blob Git do commit documental identifica os bytes finais."
+}
