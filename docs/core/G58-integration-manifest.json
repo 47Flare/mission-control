@@ -71,6 +71,14 @@
       "git_blob": "81b687c25aafbe2f5555e6eaaea36548920cbe71",
       "sha256": "f75635ddcf32b3a8980aad8aab3c813d1fc2fc51f7592a76fb9d13f32e8421ad",
       "purpose": "single-app HTTP journey through synthetic login, account selection, client landing, hosting list/detail, cross-account denial and membership revocation"
+    },
+    {
+      "path": "docs/core/G58-I-REPORT.md",
+      "category": "integration_report",
+      "change": "added",
+      "git_blob": "038aa6b4f2b92be9a5f9c967667c7294fcb9ca14",
+      "sha256": "3b597f97d9fa79730eb932581437ca68f840c9e14a5fe2a742f3ae2ba24b6b58",
+      "purpose": "summary of implementation, validation, comparison and remaining limitations"
     }
   ],
   "validation": {
