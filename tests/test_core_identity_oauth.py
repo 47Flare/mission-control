@@ -58,6 +58,21 @@ class _FailingStateStore:
         return None
 
 
+class _AccountSelection:
+    def contexts(self):
+        return [{"context_client_id": "synthetic-account",
+                 "access_client_id": "synthetic-account"}]
+
+    def current_context(self):
+        return self.contexts()[0]
+
+    def select(self, context_client_id, access_client_id):
+        if (context_client_id, access_client_id) != (
+                "synthetic-account", "synthetic-account"):
+            raise PermissionError("synthetic account denied")
+        return self.current_context()
+
+
 class CoreIdentityOAuthTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="core-oauth-lab-")
@@ -102,7 +117,12 @@ class CoreIdentityOAuthTests(unittest.TestCase):
 
     def test_modular_app_exposes_injected_flow_without_auth_import_or_routes(self):
         self.assertIs(self.app.extensions["47flare.identity.oauth_flow"], self.flow)
-        self.assertNotIn("/auth/google/login", {rule.rule for rule in self.app.url_map.iter_rules()})
+        paths = {rule.rule for rule in self.app.url_map.iter_rules()}
+        self.assertIn("/dashboard/login", paths)
+        self.assertIn("/dashboard/login/google", paths)
+        self.assertIn("/auth/google/callback", paths)
+        self.assertNotIn("/dashboard/client/login", paths)
+        self.assertNotIn("/dashboard/select-account", paths)
         self.assertEqual(self.app.extensions["47flare.dashboard.bootstrap"], "modular-core")
         previous_auth = sys.modules.pop("auth", None)
         try:
@@ -115,6 +135,59 @@ class CoreIdentityOAuthTests(unittest.TestCase):
         finally:
             if previous_auth is not None:
                 sys.modules["auth"] = previous_auth
+
+    def test_injected_flow_mounts_admin_routes_and_uses_modular_template(self):
+        template_folder = str(Path(__file__).resolve().parents[1] / "templates")
+        app = create_modular_dashboard_app(
+            secret_key="synthetic-oauth-session-key-32-bytes-minimum",
+            services=self.app.extensions["47flare.plugin_manager"].services,
+            enabled_plugins=(), oauth_flow=self.flow,
+            template_folder=template_folder,
+        )
+        response = app.test_client().get(
+            "/dashboard/login?next=/dashboard/incidents/" + "a" * 32)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"/dashboard/login/google?next=", response.data)
+        self.assertIn(b"/dashboard/incidents/", response.data)
+
+    def test_injected_flow_mounts_client_routes_only_with_account_port(self):
+        template_folder = str(Path(__file__).resolve().parents[1] / "templates")
+        app = create_modular_dashboard_app(
+            secret_key="synthetic-oauth-session-key-32-bytes-minimum",
+            services=self.app.extensions["47flare.plugin_manager"].services,
+            enabled_plugins=(), oauth_flow=self.flow,
+            account_selection=_AccountSelection(), template_folder=template_folder,
+        )
+        response = app.test_client().get("/dashboard/client/login")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"/dashboard/client/login/google?next=", response.data)
+
+    def test_injected_core_logout_uses_shared_csrf_guard(self):
+        client = self.app.test_client()
+        with client.session_transaction() as state:
+            state[self.sessions.IDENTITY_KEY] = {
+                "subject_id": "synthetic-admin", "account_id": None,
+                "role": "superadmin",
+            }
+            state[self.sessions.EXPIRY_KEY] = self.clock_value[0] + 60
+            state["csrf"] = "synthetic-csrf-token-value-with-sufficient-length"
+        denied = client.post("/dashboard/logout", data={"csrf": "wrong"})
+        self.assertEqual(denied.status_code, 403)
+        accepted = client.post("/dashboard/logout", data={
+            "csrf": "synthetic-csrf-token-value-with-sufficient-length"})
+        self.assertEqual(accepted.status_code, 303)
+        with client.session_transaction() as state:
+            self.assertNotIn(self.sessions.IDENTITY_KEY, state)
+
+    def test_auth_routes_remain_opt_in_without_injected_flow(self):
+        services = self.app.extensions["47flare.plugin_manager"].services
+        app = create_modular_dashboard_app(
+            secret_key="synthetic-oauth-session-key-32-bytes-minimum",
+            services=services, enabled_plugins=(),
+        )
+        paths = {rule.rule for rule in app.url_map.iter_rules()}
+        self.assertNotIn("/dashboard/login", paths)
+        self.assertNotIn("/auth/google/callback", paths)
 
     def test_dashboard_factory_separates_host_and_plugin_configuration(self):
         app = create_modular_dashboard_app(

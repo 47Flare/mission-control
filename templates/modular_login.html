@@ -83,7 +83,7 @@
         <code>{{ target }}</code>
       </p>
     {% endif %}
-    <a class="button" href="{{ url_for('client_google_login' if role == 'client' else 'google_login', next=target) }}">
+    <a class="button" href="{{ url_for('core_auth.client_login_start' if role == 'client' else 'core_auth.admin_login_start', next=target) }}">
       {{ 'Continue with Google' if language == 'en' else 'Continuar com Google' }}
     </a>
     <a class="back" href="/">{{ 'Back to site' if language == 'en' else 'Voltar ao site' }}</a>

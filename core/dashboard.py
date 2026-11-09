@@ -21,7 +21,7 @@ from .plugin_sources import TRUSTED_CORE_PLUGINS, core_plugin_sources
 def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
                                  config=None, template_folder=None,
                                  include_legacy_support=False, csrf_protector=None,
-                                 oauth_flow=None, host_config=None,
+                                 oauth_flow=None, account_selection=None, host_config=None,
                                  include_legacy_dashboard=False,
                                  initialize_legacy_modules=False,
                                  legacy_modules=None, allow_source_tree=False,
@@ -40,6 +40,9 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
         raise ValueError("allow_source_tree must be an explicit boolean")
     if type(include_legacy_monitoring) is not bool:
         raise ValueError("include_legacy_monitoring must be an explicit boolean")
+    if include_legacy_dashboard and account_selection is not None:
+        raise ValueError(
+            "Core client authentication routes cannot coexist with the legacy client portal")
     sources = core_plugin_sources(allow_source_tree=allow_source_tree)
     trusted = set(TRUSTED_CORE_PLUGINS)
     host_values = dict(host_config or {})
@@ -68,6 +71,20 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
             for name in ("start", "callback", "logout", "renew", "expire")):
         # Validate host composition before creating or initializing any plugins.
         raise ValueError("OAuth flow must implement the Core host contract")
+    csrf_guard = csrf_protector or SessionCSRF(
+        session_token_key="csrf", form_token_fields=("csrf", "csrf_token"))
+    auth_blueprint = None
+    if oauth_flow is not None:
+        from .auth_routes import create_auth_blueprint
+        auth_blueprint = create_auth_blueprint(
+            oauth_flow=oauth_flow,
+            identity_service=services.identity,
+            sessions=services.sessions,
+            csrf=csrf_guard,
+            account_selection=account_selection,
+            include_client_routes=(account_selection is not None
+                                   and not include_legacy_dashboard),
+        )
     # Match the established legacy cookie policy: a four-hour absolute
     # permanent-session lifetime, refreshed only when the session changes.
     # Hosts may override either value explicitly through host_config.
@@ -88,8 +105,7 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
         from legacy_dashboard_composition import mount_legacy_dashboard
         manager = mount_legacy_dashboard(
             app,
-            csrf_protector=csrf_protector or SessionCSRF(
-                session_token_key="csrf", form_token_fields=("csrf", "csrf_token")),
+            csrf_protector=csrf_guard,
             additional_sources=sources,
             additional_enabled_plugins=enabled,
             additional_trusted_plugins=trusted,
@@ -97,6 +113,11 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
             initialize_on_startup=initialize_legacy_modules,
             services=services,
         )
+        if auth_blueprint is not None:
+            _register_core_auth_blueprint(
+                app, auth_blueprint,
+                include_client_routes=(account_selection is not None
+                                        and not include_legacy_dashboard))
         from .dashboard_shell import install_modular_dashboard_shell
         install_modular_dashboard_shell(app)
         app.extensions["47flare.dashboard.bootstrap"] = "modular-core-dashboard"
@@ -111,14 +132,41 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
         trusted_plugins=trusted,
         config=config,
         host_config=host_values,
-        csrf_protector=csrf_protector or SessionCSRF(
-            session_token_key="csrf", form_token_fields=("csrf", "csrf_token")),
+        csrf_protector=csrf_guard,
         template_folder=template_folder,
     )
+    if auth_blueprint is not None:
+        _register_core_auth_blueprint(
+            app, auth_blueprint,
+            include_client_routes=(account_selection is not None
+                                   and not include_legacy_dashboard))
     app.extensions["47flare.dashboard.bootstrap"] = "modular-core"
     if oauth_flow is not None:
         app.extensions["47flare.identity.oauth_flow"] = oauth_flow
     return app
+
+
+def _register_core_auth_blueprint(app, blueprint, *, include_client_routes):
+    """Register host authentication only after checking route collisions."""
+    existing = {(rule.rule, method) for rule in app.url_map.iter_rules()
+                for method in rule.methods if method not in {"HEAD", "OPTIONS"}}
+    proposed = {
+        ("/dashboard/login", "GET"),
+        ("/dashboard/login/google", "GET"),
+        ("/auth/google/callback", "GET"),
+        ("/dashboard/logout", "POST"),
+    }
+    if include_client_routes:
+        proposed.update({
+            ("/dashboard/client/login", "GET"),
+            ("/dashboard/client/login/google", "GET"),
+            ("/dashboard/select-account", "GET"),
+            ("/dashboard/select-account", "POST"),
+        })
+    collisions = existing & proposed
+    if collisions:
+        raise ValueError("Core authentication routes collide with existing routes")
+    app.register_blueprint(blueprint)
 
 
 def mount_legacy_support(app, *, csrf_protector=None):

@@ -8,11 +8,11 @@ class ModularLoginTemplateTests(unittest.TestCase):
     def setUp(self):
         self.app = Flask(__name__, template_folder="../templates")
 
-        @self.app.get("/dashboard/login/google", endpoint="google_login")
+        @self.app.get("/dashboard/login/google", endpoint="core_auth.admin_login_start")
         def admin_login():
             return "synthetic admin login endpoint"
 
-        @self.app.get("/dashboard/client/login/google", endpoint="client_google_login")
+        @self.app.get("/dashboard/client/login/google", endpoint="core_auth.client_login_start")
         def client_login():
             return "synthetic client login endpoint"
 

@@ -196,7 +196,8 @@ def install_modular_dashboard_shell(app):
             dashboard_pinned_paths=(read_pins(identity, tools) if pins_ready else []),
             dashboard_pins_enabled=pins_ready,
             dashboard_logout_enabled=(
-                "47flare.lab.oauth_flow" in current_app.extensions),
+                "47flare.lab.oauth_flow" in current_app.extensions
+                or "47flare.identity.oauth_flow" in current_app.extensions),
             client_module_links=data["client_links"],
             ticket_module_access=data["ticket_access"],
             ticket_unread_count=data["unread"], client_context=data["client_context"],
