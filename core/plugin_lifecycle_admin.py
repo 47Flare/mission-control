@@ -67,6 +67,15 @@ def _operation_json(operation):
     }
 
 
+def _installed_snapshot(provider):
+    snapshot = provider()
+    if not isinstance(snapshot, Mapping) or any(
+            not isinstance(key, str) or not isinstance(value, InstalledArtifact)
+            or key != value.plugin_id for key, value in snapshot.items()):
+        raise ValueError("host installed-artifact snapshot is invalid")
+    return dict(snapshot)
+
+
 def _lifecycle_actor_ref(identity):
     secret = current_app.secret_key
     if isinstance(secret, str):
@@ -153,6 +162,13 @@ def register_core_plugin_lifecycle_routes(
             csrf_token = csrf.token() if csrf is not None else None
             if not isinstance(csrf_token, str) or len(csrf_token) < 32:
                 abort(503)
+            installed = _installed_snapshot(installed_provider)
+            applied_history = {}
+            for operation in store.history(limit=500):
+                if operation.state == "succeeded" and operation.result_artifact_id:
+                    versions = applied_history.setdefault(operation.plugin_id, [])
+                    if operation.result_artifact_id not in versions:
+                        versions.append(operation.result_artifact_id)
             catalog = [{
                 "artifact_id": item.artifact_id,
                 "plugin_id": item.plugin_id,
@@ -170,6 +186,13 @@ def register_core_plugin_lifecycle_routes(
                 "revision": store.revision(),
                 "csrf": csrf_token,
                 "catalog": catalog,
+                "installed": [{
+                    "plugin_id": item.plugin_id,
+                    "artifact_id": item.artifact_id,
+                    "version": item.version,
+                    "enabled": item.enabled,
+                } for item in installed.values()],
+                "applied_history": applied_history,
                 "operations_url": _PREFIX + "/operations",
             }
         except HTTPException:
@@ -213,11 +236,7 @@ def register_core_plugin_lifecycle_routes(
                 or re.fullmatch(r"[A-Za-z0-9_-]{16,128}", idempotency_key) is None):
             return _error("invalid_request", 400)
         try:
-            installed = installed_provider()
-            if not isinstance(installed, Mapping) or any(
-                    not isinstance(key, str) or not isinstance(value, InstalledArtifact)
-                    or key != value.plugin_id for key, value in installed.items()):
-                return _error("plugin_lifecycle_unavailable", 503)
+            installed = _installed_snapshot(installed_provider)
             applied = [operation.result_artifact_id
                        for operation in store.history(limit=500)
                        if operation.state == "succeeded"
