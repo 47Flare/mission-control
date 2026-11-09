@@ -119,18 +119,38 @@ class _FunctionalEvidenceHTML(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.text = []
-        self.attributes = []
+        self.data_domains = []
+        self.data_incident_ids = []
         self.timestamps = []
+        self._tag_stack = []
 
     def handle_starttag(self, _tag, attrs):
-        values = [value for _name, value in attrs if value]
-        self.attributes.extend(values)
+        tag = _tag.casefold()
+        attr_map = {name.casefold(): value for name, value in attrs}
+        hidden = ("hidden" in attr_map or attr_map.get("aria-hidden", "").casefold() == "true")
+        ignored = (bool(self._tag_stack and self._tag_stack[-1][1]) or hidden
+                   or tag in {"script", "style", "template"})
+        if tag not in {"area", "base", "br", "col", "embed", "hr", "img",
+                       "input", "link", "meta", "param", "source", "track", "wbr"}:
+            self._tag_stack.append((tag, ignored))
+        if attr_map.get("data-domain"):
+            self.data_domains.append(attr_map["data-domain"])
+        if attr_map.get("data-incident-id"):
+            self.data_incident_ids.append(attr_map["data-incident-id"])
         for name, value in attrs:
-            if name == "datetime" and value:
+            if name.casefold() == "datetime" and value:
                 self.timestamps.append(value)
 
+    def handle_endtag(self, tag):
+        tag = tag.casefold()
+        for index in range(len(self._tag_stack) - 1, -1, -1):
+            if self._tag_stack[index][0] == tag:
+                del self._tag_stack[index:]
+                break
+
     def handle_data(self, data):
-        self.text.append(data)
+        if not self._tag_stack or not self._tag_stack[-1][1]:
+            self.text.append(data)
 
 
 def functional_evidence_from_content(group: str, path: str, body: str) -> dict:
@@ -143,12 +163,17 @@ def functional_evidence_from_content(group: str, path: str, body: str) -> dict:
     parser = _FunctionalEvidenceHTML()
     parser.feed(body or "")
     text = " ".join(parser.text)
-    searchable = " ".join([text, *parser.attributes])
     if group == "domains_read":
         evidence = {}
-        match = re.search(r"[A-Za-z0-9.-]+\.[A-Za-z]{2,}", searchable)
+        domain_pattern = r"[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
+        match = re.search(domain_pattern, text)
         if match:
             evidence["domain"] = match.group(0)
+        else:
+            data_domain = next((value.strip() for value in parser.data_domains
+                                if re.fullmatch(domain_pattern, value.strip())), None)
+            if data_domain:
+                evidence["domain"] = data_domain
         lowered = text.casefold()
         if "disponível" in lowered or "available" in lowered:
             evidence["status"] = "ok"
@@ -164,17 +189,22 @@ def functional_evidence_from_content(group: str, path: str, body: str) -> dict:
     if group == "incident_read":
         evidence = {}
         incident_id = path.rstrip("/").rsplit("/", 1)[-1]
-        if incident_id and incident_id in searchable:
+        if (incident_id and
+                (incident_id in text or incident_id in parser.data_incident_ids)):
             evidence["incident_id"] = incident_id
         for status in ("OFFLINE", "RECOVERED", "DOWN", "UP", "OK"):
             if re.search(rf"(?<![A-Z]){status}(?![A-Z])", text, re.IGNORECASE):
                 evidence["status"] = status.upper()
                 break
-        timestamp = re.search(
-            r"20\d{2}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?"
-            r"(?:Z|[+-]\d{2}:?\d{2})?", text)
+        timestamp = next((value for value in parser.timestamps
+                          if _valid_evidence_timestamp(value)), None)
+        if timestamp is None:
+            timestamp_match = re.search(
+                r"20\d{2}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?"
+                r"(?:Z|[+-]\d{2}:?\d{2})?", text)
+            timestamp = timestamp_match.group(0) if timestamp_match else None
         if timestamp:
-            evidence["confirmed_at"] = timestamp.group(0)
+            evidence["confirmed_at"] = timestamp
         return evidence
     return {}
 

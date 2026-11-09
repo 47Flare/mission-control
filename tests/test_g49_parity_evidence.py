@@ -71,6 +71,51 @@ class G49ParityEvidenceTests(unittest.TestCase):
                 "confirmed_at": "2026-11-09T12:30:00+00:00",
             })
 
+    def test_generic_url_and_attributes_are_not_identity_evidence(self):
+        domain_html = (
+            '<a href="https://loja.example">Abrir domínio</a>'
+            '<div title="loja.example" data-code="loja.example">Sem domínio</div>'
+            '<time datetime="2026-11-09T12:00:00+00:00">09/11/2026</time>'
+            '<strong>Disponível</strong>')
+        domain_evidence = functional_evidence_from_content(
+            "domains_read", "/dashboard/domains", domain_html)
+        self.assertNotIn("domain", domain_evidence)
+        self.assertEqual(domain_evidence["status"], "ok")
+        self.assertEqual(domain_evidence["checked_at"], "2026-11-09T12:00:00+00:00")
+
+        incident_html = (
+            f'<a href="/dashboard/incidents/{INCIDENT_ID}">Abrir incidente</a>'
+            f'<div id="{INCIDENT_ID}" data-id="{INCIDENT_ID}" '
+            f'title="{INCIDENT_ID}">Incidente</div>'
+            '<strong>RECOVERED</strong>'
+            '<time datetime="2026-11-09T12:30:00+00:00">Confirmado</time>')
+        incident_evidence = functional_evidence_from_content(
+            "incident_read", INCIDENT_PATH, incident_html)
+        self.assertNotIn("incident_id", incident_evidence)
+        self.assertEqual(incident_evidence["status"], "RECOVERED")
+        self.assertEqual(incident_evidence["confirmed_at"], "2026-11-09T12:30:00+00:00")
+
+    def test_specific_data_identity_markers_are_valid_evidence(self):
+        domain_html = (
+            '<article data-domain="loja.example"><time '
+            'datetime="2026-11-09T12:00:00+00:00"></time>'
+            '<strong>Available</strong></article>')
+        self.assertEqual(functional_evidence_from_content(
+            "domains_read", "/dashboard/domains", domain_html), {
+                "domain": "loja.example", "status": "ok",
+                "checked_at": "2026-11-09T12:00:00+00:00",
+            })
+
+        incident_html = (
+            f'<article data-incident-id="{INCIDENT_ID}">'
+            '<strong>RECOVERED</strong><time '
+            'datetime="2026-11-09T12:30:00+00:00"></time></article>')
+        self.assertEqual(functional_evidence_from_content(
+            "incident_read", INCIDENT_PATH, incident_html), {
+                "incident_id": INCIDENT_ID, "status": "RECOVERED",
+                "confirmed_at": "2026-11-09T12:30:00+00:00",
+            })
+
     def test_structural_authorization_csrf_and_effects_are_separate(self):
         before = self.case(group="quick_actions_csrf", status=403,
                            authorization="deny", csrf="rejected",

@@ -16,6 +16,10 @@ Não altera políticas de autorização, rotas de produto, serviços nem fixture
 - Um detalhe de incidente requer ID igual ao pedido, estado reconhecido e
   `confirmed_at` ISO com fuso horário. O ID do URL, por si só, não conta como
   conteúdo da resposta.
+- A identidade do domínio e do incidente é extraída apenas de texto visível ou
+  dos atributos semânticos `data-domain`/`data-incident-id`. `href`, `id`,
+  `title`, `data-id` e outros atributos genéricos não contam. `datetime` continua
+  a ser uma fonte válida para timestamps.
 - Cada linha HTTP mantém `result` e `changes` para consumidores existentes e
   acrescenta resultados separados para estrutura, HTTP/conteúdo, autorização,
   CSRF e efeitos. Efeitos sem observação explícita aparecem como
@@ -49,7 +53,7 @@ Com `FLAREBO_LAB=1`, `G48_INCLUDE_LEGACY_MONITORING=1`,
 .\.venv\Scripts\python.exe -m unittest test_g49_parity_evidence test_g48_parity test_g48_parity_http -v
 ```
 
-Resultado: **16 testes aprovados**, zero falhas/erros. Flask emite avisos de
+Resultado: **18 testes aprovados**, zero falhas/erros. Flask emite avisos de
 depreciação de `pkgutil`; não afetam o resultado.
 O CLI `dev/compare_compositions.py` também foi executado com snapshots e casos
 sintéticos; produziu a matriz com as cinco dimensões separadas e marcou como
