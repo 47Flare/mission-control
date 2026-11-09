@@ -1,5 +1,14 @@
 # Estado atual — G47 Operação Sinfonia
 
+## Overlay actual — G52 em desenvolvimento
+
+- Base congelada: G51 `817402c89d7f33c8f9c6f05ba83d272259642e6b`; G51 não será alterada após o pedido de auditoria Seth.
+- Central G52: `integration/g52-continuum`, worktree `integration-bo-g52-inter`, criada limpa exactamente na base G51.
+- Nexus: `feature/g52-account-context-composition`; Aegis: `feature/g52-oauth-valid-callback-lab`; Prism: `feature/g52-auth-parity-journeys`. As três worktrees partem do mesmo SHA, com ownership disjunto.
+- Frentes: composição lab com account-selection port opt-in; callback OAuth válido/replay sintético; journey HTTP pareada e diferenças de autenticação.
+- G51 suite: 814 executados, 797 aprovados, 17 ignorados, 0 falhas/erros. Os 17 ignorados continuam pendentes e não contam como aprovados.
+- Sem OAuth/Google operacional, serviços/CTs, credenciais/dados reais, migrations operacionais, workers, push, publicação ou deploy.
+
 ## Overlay atual — G51 consolidada; auditoria pendente
 
 - Candidata: branch `integration/g51-continuum`, a congelar após o commit final documental; base funcional G50 `4ef013bd65a9d59baf96711f03ad020fab8db18a`, preservada.

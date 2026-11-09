@@ -1,0 +1,46 @@
+{
+  "mission": "47Flare Mission Control G52 — jornadas auth sintéticas",
+  "status": "in_progress",
+  "base_commit": "817402c89d7f33c8f9c6f05ba83d272259642e6b",
+  "branch": "integration/g52-continuum",
+  "worktree": "C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g52-inter",
+  "artifacts": [
+    {
+      "path": "docs/core/G52-I-REPORT.md",
+      "classification": "documentation",
+      "owner": "Inter",
+      "source_commit": null,
+      "git_blob": "0196077e65738638d929feb422de3b54a7d36702",
+      "sha256": "4921a69958599f24a32e1be7e80709123788b51dd2cc913a119f6dc18230db4d",
+      "method": "G52 initial planning checkpoint"
+    },
+    {
+      "path": "docs/coordination/ACTIVE_MISSIONS.md",
+      "classification": "documentation",
+      "owner": "Inter",
+      "source_commit": null,
+      "git_blob": "07c3136c1d39a1da7b8d6b11089a12a2ea8ef982",
+      "sha256": "4f52d01c3faa4dbbd4f3ab8fd049cc3b4605219cd9b4d2c80b5aac2e49a341fe",
+      "method": "G52 initial planning checkpoint"
+    },
+    {
+      "path": "docs/coordination/AGENT_WORKFLOW.md",
+      "classification": "documentation",
+      "owner": "Inter",
+      "source_commit": null,
+      "git_blob": "98a234bc85537d728ba94644b3633af6a59c5a23",
+      "sha256": "bbcc08c781140d342194b92bb58f5dfa6e3023c6fe0e238a23fc6966c2e6b48a",
+      "method": "G52 initial planning checkpoint"
+    },
+    {
+      "path": "docs/architecture/MIGRATION_PROGRESS.md",
+      "classification": "documentation",
+      "owner": "Inter",
+      "source_commit": null,
+      "git_blob": "3f6b3c30a3477516f2840f68300f9848e4df96d8",
+      "sha256": "041693de718fb6abc3cfb2b819ae2004d5c4f569246c09564fc3e4471091d374",
+      "method": "G52 initial planning checkpoint"
+    }
+  ],
+  "self_exclusion": "The manifest excludes its own hash/blob. Hashes prove local content integrity, not publisher authenticity."
+}

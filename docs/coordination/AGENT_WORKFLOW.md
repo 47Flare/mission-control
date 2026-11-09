@@ -1,5 +1,13 @@
 # Fluxo de trabalho dos agentes — G47
 
+## Overlay G52 — jornadas auth sintéticas
+
+- Base G51 congelada: `817402c89d7f33c8f9c6f05ba83d272259642e6b`; G52 `integration/g52-continuum` foi criada a partir desse SHA.
+- Nexus possui apenas a composição `core/dashboard_lab.py`, teste lab account-context e relatório. Aegis possui testes de callback OAuth sintético válido e relatório; eventual alteração `core/lab_auth.py` exige demonstração de necessidade. Prism possui teste novo de journey HTTP pareada e relatório, sem handlers/policies/comparador partilhado.
+- Cada agente trabalha na sua worktree/branch G52, commitada a partir da base idêntica. O Inter revê commits e blobs, integra apenas paths aprovados e corre regressões consolidadas.
+- Não executar fluxo OAuth operacional, contactar Google/serviços/CTs, usar credenciais/dados reais, aplicar migrations operacionais, publicar ou fazer push.
+- 17 testes herdados (10 Linux Filer, 7 Email legacy) permanecem classificados como ignorados até execução autorizada num ambiente adequado.
+
 ## Overlay G51 — consolidada; auditoria Seth pendente
 
 - Candidata central `integration/g51-continuum`, baseada em G50 `4ef013bd65a9d59baf96711f03ad020fab8db18a`; G50 não se altera.

@@ -1,5 +1,13 @@
 # Progresso da migração — G49
 
+## G52 — compor journeys autenticadas de laboratório
+
+- Base G51 congelada: `817402c89d7f33c8f9c6f05ba83d272259642e6b`; G52 é uma geração independente e não altera G51.
+- Lacunas escolhidas: a porta `LegacyAccountSelection` não é ligada automaticamente à composição Dashboard lab; não existe ainda prova de callback OAuth válido por HTTP e replay, nem comparação de journey autenticada pareada.
+- Nexus implementa opt-in exclusivamente sintético para a porta na composição lab; Aegis prova callback válido/state/replay no laboratório; Prism recolhe resultados HTTP pareados sem ajustar políticas para forçar paridade.
+- Critério: manter identidade/membership sob a autoridade existente, demonstrar sessão/CSRF e reportar deltas não verificados. Nenhuma autorização operacional é inferida.
+- A G51 suite passou 814/797/17/0. Os 17 skips (10 Linux Filer, 7 Email legacy) continuam pendentes.
+
 ## G51 — evidência HTTP sintética de autenticação
 
 - Candidata `integration/g51-continuum`, baseada no SHA congelado G50 `4ef013bd65a9d59baf96711f03ad020fab8db18a`; G50 permanece preservada.
