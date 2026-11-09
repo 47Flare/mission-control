@@ -42,9 +42,69 @@ class PluginSourceCatalogTests(unittest.TestCase):
                    side_effect=AssertionError("discovery imported plugin code")):
             sources = core_plugin_sources(allow_source_tree=True)
         by_name = {source.manifest.name: source.manifest for source in sources}
-        self.assertEqual(set(by_name), set(TRUSTED_CORE_PLUGINS))
+        self.assertTrue({"filer", "maily", "sql-eler", "ticker"} <= set(by_name))
+        self.assertLessEqual(set(by_name), set(TRUSTED_CORE_PLUGINS))
+        self.assertIn("hosting", TRUSTED_CORE_PLUGINS)
         self.assertEqual(by_name["ticker"].version, "1.0.1")
         self.assertEqual(by_name["maily"].version, "1.1.0")
+
+    def test_hosting_source_is_allowlisted_scoped_and_lazy(self):
+        import sys
+
+        with tempfile.TemporaryDirectory(prefix="hosting-plugin-source-") as root:
+            package = Path(root) / "hosting_plugin"
+            package.mkdir()
+            (package / "__init__.py").write_text(
+                "raise RuntimeError('disabled hosting package was imported')\n",
+                encoding="utf-8")
+            (package / "manifest.json").write_text(json.dumps({
+                "name": "hosting",
+                "version": "1.0.0",
+                "entrypoint": "hosting_plugin:create_plugin",
+                "api_min": "1.1.0",
+                "api_max": "1.1.0",
+                "dependencies": [],
+            }), encoding="utf-8")
+
+            sources = core_plugin_sources(package_root=root)
+            self.assertEqual([source.manifest.name for source in sources], ["hosting"])
+            source = sources[0]
+            self.assertEqual(source.manifest.entrypoint, "hosting_plugin:create_plugin")
+            self.assertEqual(source.manifest.api_min, "1.1.0")
+            self.assertEqual(source.port_keys, ("hosting",))
+            self.assertTrue(source.initialize_on_startup)
+
+            app = create_core_app(
+                secret_key=b"synthetic-core-key-long-enough-for-tests",
+                services=CoreServices(
+                    identity=_Identity(), authorization=_Authorization(), audit=_Audit()),
+                sources=sources,
+                enabled_plugins=(),
+                trusted_plugins=TRUSTED_CORE_PLUGINS,
+            )
+            manager = app.extensions["47flare.plugin_manager"]
+            self.assertEqual(manager.states["hosting"], "disabled")
+            self.assertNotIn("hosting", manager._instances)
+            self.assertNotIn("hosting_plugin", sys.modules)
+            self.assertEqual(app.test_client().get("/hosting").status_code, 404)
+            self.assertEqual(app.test_client().get("/core/health").status_code, 200)
+
+    def test_absent_hosting_source_is_missing_without_blocking_core(self):
+        with tempfile.TemporaryDirectory(prefix="core-without-hosting-") as root:
+            sources = core_plugin_sources(package_root=root)
+            app = create_core_app(
+                secret_key=b"synthetic-core-key-long-enough-for-tests",
+                services=CoreServices(
+                    identity=_Identity(), authorization=_Authorization(), audit=_Audit()),
+                sources=sources,
+                enabled_plugins={"hosting"},
+                trusted_plugins=TRUSTED_CORE_PLUGINS,
+            )
+        manager = app.extensions["47flare.plugin_manager"]
+        self.assertEqual(manager.states["hosting"], "missing")
+        self.assertEqual(manager.diagnostics["hosting"]["code"], "plugin_not_found")
+        self.assertEqual(app.test_client().get("/hosting").status_code, 404)
+        self.assertEqual(app.test_client().get("/core/health").status_code, 200)
 
     def test_compatible_component_version_is_read_from_its_package(self):
         with tempfile.TemporaryDirectory(prefix="ticker-package-update-") as root:

@@ -71,12 +71,12 @@ class CorePluginCatalogTests(unittest.TestCase):
             config=config,
         )
 
-    def test_catalog_has_four_canonical_lazy_sources(self):
+    def test_catalog_has_four_present_sources_and_hosting_is_allowlisted_optional(self):
         sources = core_plugin_sources(allow_source_tree=True)
         self.assertEqual({source.manifest.name for source in sources},
                          {"filer", "maily", "sql-eler", "ticker"})
         self.assertEqual(TRUSTED_CORE_PLUGINS,
-                         frozenset({"filer", "maily", "sql-eler", "ticker"}))
+                         frozenset({"filer", "maily", "sql-eler", "ticker", "hosting"}))
         # Discovery with no activation must never invoke a package importer.
         from unittest.mock import patch
         with patch("core.plugins.importlib.import_module",
@@ -130,7 +130,9 @@ class CorePluginCatalogTests(unittest.TestCase):
     def test_one_missing_package_does_not_prevent_independent_plugins(self):
         from dataclasses import replace
 
-        for missing_name in TRUSTED_CORE_PLUGINS:
+        source_names = {source.manifest.name
+                        for source in core_plugin_sources(allow_source_tree=True)}
+        for missing_name in source_names:
             with self.subTest(missing=missing_name):
                 sources = tuple(
                     replace(source, loader=lambda: (_ for _ in ()).throw(
@@ -138,12 +140,25 @@ class CorePluginCatalogTests(unittest.TestCase):
                     if source.manifest.name == missing_name else source
                     for source in core_plugin_sources(allow_source_tree=True)
                 )
-                app = self.make_app(TRUSTED_CORE_PLUGINS, sources=sources,
+                app = self.make_app(source_names, sources=sources,
                                     services=_services(maily=True))
                 manager = app.extensions["47flare.plugin_manager"]
                 self.assertEqual(manager.states[missing_name], "failed")
-                self.assertEqual(set(manager._instances), set(TRUSTED_CORE_PLUGINS) - {missing_name})
+                self.assertEqual(set(manager._instances), source_names - {missing_name})
                 self.assertEqual(app.test_client().get("/core/health").status_code, 200)
+
+    def test_hosting_absence_does_not_block_four_available_plugins(self):
+        sources = tuple(source for source in core_plugin_sources(allow_source_tree=True)
+                        if source.manifest.name != "hosting")
+        source_names = {source.manifest.name for source in sources}
+        self.assertEqual(source_names, {"filer", "maily", "sql-eler", "ticker"})
+        app = self.make_app(source_names | {"hosting"}, sources=sources,
+                            services=_services(maily=True))
+        manager = app.extensions["47flare.plugin_manager"]
+        self.assertEqual(manager.states["hosting"], "missing")
+        self.assertEqual(set(manager._instances), source_names)
+        self.assertEqual(app.test_client().get("/hosting").status_code, 404)
+        self.assertEqual(app.test_client().get("/core/health").status_code, 200)
 
     def test_each_real_plugin_activates_alone_and_can_be_omitted(self):
         config = {
@@ -188,19 +203,22 @@ class CorePluginCatalogTests(unittest.TestCase):
         )
         app = self.make_app({"ticker"}, sources=updated)
         manager = app.extensions["47flare.plugin_manager"]
+        source_names = {source.manifest.name for source in sources}
         self.assertEqual(manager.states["ticker"], "enabled")
         self.assertEqual(manager.sources["ticker"].manifest.version, "1.0.1")
-        self.assertEqual(set(manager.sources), set(TRUSTED_CORE_PLUGINS))
+        self.assertEqual(set(manager.sources), source_names)
         self.assertIn("ticker_independent_update.revision", app.view_functions)
         self.assertEqual(app.test_client().get("/ticker/revision").status_code, 200)
-        for name in TRUSTED_CORE_PLUGINS - {"ticker"}:
+        for name in source_names - {"ticker"}:
             original = next(source for source in sources if source.manifest.name == name)
             self.assertIs(manager.sources[name], original)
 
-    def test_all_four_real_packages_compose_together_and_disabled_is_clean(self):
-        app = self.make_app(TRUSTED_CORE_PLUGINS, services=_services(maily=True))
+    def test_all_four_present_real_packages_compose_together_and_disabled_is_clean(self):
+        source_names = {source.manifest.name
+                        for source in core_plugin_sources(allow_source_tree=True)}
+        app = self.make_app(source_names, services=_services(maily=True))
         manager = app.extensions["47flare.plugin_manager"]
-        self.assertEqual(set(manager._instances), set(TRUSTED_CORE_PLUGINS))
+        self.assertEqual(set(manager._instances), source_names)
         self.assertEqual(set(manager.states.values()), {"enabled"})
         stopped = self.make_app(())
         self.assertEqual(stopped.extensions["47flare.plugin_manager"]._instances, {})
