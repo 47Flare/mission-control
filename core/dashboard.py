@@ -205,6 +205,12 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
             include_client_routes=(account_selection is not None
                                    and not include_legacy_dashboard))
     if include_core_dashboard_shell:
+        # The modular client-home route resolves the already validated
+        # selection port from the host app, whether or not legacy blueprints
+        # are mounted. The legacy composition path wires this above; keep the
+        # Core-only composition on the same authenticated selection service.
+        if account_selection is not None:
+            app.extensions["47flare.account_selection"] = account_selection
         _install_dashboard_shell(
             app, dashboard_read_model=dashboard_read_model,
             dashboard_preferences_port=dashboard_preferences_port,
