@@ -70,11 +70,37 @@ registo instalado; não prova quem produziu/publicou a wheel nem autenticidade d
 origem. Essa confiança pertence ao processo de aquisição/allowlist e ao lock.
 
 O Core não instala, atualiza nem executa automaticamente código arbitrário.
-Entry points fora do catálogo fechado, manifests inválidos, versões Core
+Entry points fora do catálogo aprovado pelo host, manifests inválidos, versões Core
 incompatíveis, dependências Python ausentes e packages sombreados são recusados.
 O instalador/lock é responsável por resolver marcadores PEP 508 e intervalos de
 versão das dependências; o loader falha se faltar uma dependência obrigatória
 sem marcador.
+
+### Extensão aprovada pelo host
+
+Desde G60, a configuração do composition root pode acrescentar distribuições
+opcionais através de `core.PluginDistributionSpec` e
+`create_modular_dashboard_app(additional_plugin_specs=...)`. O host declara,
+fora do package do plugin, o ID, nome da distribuição, entry point, módulo,
+manifesto, capabilities `port_keys` e política de inicialização. Esta lista é
+uma aprovação local explícita; o package não pode criar nem ampliar a sua
+própria allowlist.
+
+O Core verifica cada spec com o mesmo resolver e importer de distribuições
+verificáveis. IDs, distribuições ou roots de módulo duplicados/reservados são
+recusados. A descoberta continua limitada às specs entregues pelo host: não há
+varrimento de entry points arbitrários. Uma distribuição ausente ou inválida
+não é importada e permanece indisponível; a composição pode continuar sem ela.
+Instalar uma wheel não ativa o plugin. O host tem de aprovar a spec e selecionar
+o ID em `enabled_plugins`; a ativação ocorre ao construir uma nova aplicação.
+Desativação também exige nova composição/processo, sem hot-unload.
+
+Isto permite adicionar plugins sem editar o código Core por cada ID, mas não
+elimina a aprovação de configuração, a revisão da wheel ou a fixação de hashes
+no processo offline de aquisição. `port_keys` são grants do host, não pedidos
+autorizados pelo manifesto. O exemplo de configuração deve importar
+`PluginDistributionSpec` do Core instalado e fornecer valores revistos pelo
+administrador do host.
 
 ## 3. Instalação, atualização e rollback
 

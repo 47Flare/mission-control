@@ -8,11 +8,15 @@ installed or authenticated distribution.
 from __future__ import annotations
 
 import json
+import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path
+from pathlib import PurePosixPath
 
 from .contracts import PluginManifest
 from .plugin_distributions import (PluginDistributionError,
+                                   canonicalize_name,
                                    load_verified_plugin,
                                    read_verified_manifest,
                                    resolve_installed_plugin)
@@ -40,6 +44,87 @@ _CATALOG = (
 )
 
 _SOURCE_ROOT = Path(__file__).resolve().parent.parent
+
+
+@dataclass(frozen=True)
+class PluginDistributionSpec:
+    """Host-owned approval for one optional installed plugin distribution.
+
+    A plugin package cannot register its own spec. The application owner must
+    supply this declarative approval at composition time. It extends the
+    existing verified loader; it does not discover arbitrary entry points.
+    """
+
+    name: str
+    distribution_name: str
+    entry_point_name: str
+    entry_point_value: str
+    module_name: str
+    manifest_path: str
+    port_keys: tuple[str, ...] = ()
+    initialize_on_startup: bool = True
+
+    def __post_init__(self):
+        if not isinstance(self.name, str) or not re.fullmatch(
+                r"[a-z][a-z0-9-]{0,62}", self.name):
+            raise ValueError("plugin distribution spec has an invalid plugin ID")
+        if (not isinstance(self.distribution_name, str)
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*",
+                                    self.distribution_name)):
+            raise ValueError("plugin distribution spec has an invalid distribution name")
+        if self.entry_point_name != self.name:
+            raise ValueError("plugin distribution spec entry point name must equal plugin ID")
+        if (not isinstance(self.module_name, str)
+                or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*",
+                                    self.module_name)):
+            raise ValueError("plugin distribution spec has an invalid module name")
+        if not isinstance(self.entry_point_value, str):
+            raise ValueError("plugin distribution spec has an invalid entry point")
+        match = re.fullmatch(
+            r"([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*):"
+            r"([A-Za-z_][A-Za-z0-9_]*)", self.entry_point_value)
+        if (match is None or match.group(1) != self.module_name
+                or not isinstance(self.entry_point_name, str)):
+            raise ValueError("plugin distribution spec entry point/module mismatch")
+        path = PurePosixPath(self.manifest_path) if isinstance(self.manifest_path, str) else None
+        if (path is None or path.is_absolute() or not path.parts
+                or ".." in path.parts or "\\" in self.manifest_path
+                or ":" in self.manifest_path
+                or not self.manifest_path.endswith(".json")
+                or path.parts[0] != self.module_name.split(".", 1)[0]):
+            raise ValueError("plugin distribution spec has an unsafe manifest path")
+        if (not isinstance(self.port_keys, tuple)
+                or any(not isinstance(key, str) or not key for key in self.port_keys)
+                or len(set(self.port_keys)) != len(self.port_keys)):
+            raise ValueError("plugin distribution spec has invalid host capability keys")
+        if type(self.initialize_on_startup) is not bool:
+            raise ValueError("plugin distribution spec lifecycle flag must be boolean")
+
+
+def _additional_spec_source(spec):
+    verified = resolve_installed_plugin(
+        distribution_name=spec.distribution_name,
+        entry_point_name=spec.entry_point_name,
+        entry_point_value=spec.entry_point_value,
+        module_name=spec.module_name,
+        manifest_path=spec.manifest_path,
+    )
+    data = read_verified_manifest(verified)
+    manifest = _manifest_for_source(data, spec.name, spec.entry_point_value)
+    if manifest is None:
+        raise PluginDistributionError("approved plugin manifest does not match its host specification")
+    return PluginSource(
+        manifest=manifest,
+        loader=lambda: load_verified_plugin(resolve_installed_plugin(
+            distribution_name=spec.distribution_name,
+            entry_point_name=spec.entry_point_name,
+            entry_point_value=spec.entry_point_value,
+            module_name=spec.module_name,
+            manifest_path=spec.manifest_path,
+        )),
+        port_keys=spec.port_keys,
+        initialize_on_startup=spec.initialize_on_startup,
+    )
 
 
 def _source_loader(module_name, factory_name, expected_file, source_root):
@@ -112,7 +197,8 @@ def _manifest_for_source(data, expected_name, expected_entrypoint):
     )
 
 
-def core_plugin_sources(*, package_root=None, allow_source_tree=False):
+def core_plugin_sources(*, package_root=None, allow_source_tree=False,
+                        additional_plugin_specs=()):
     """Return only allowlisted sources whose metadata and loader agree.
 
     ``package_root`` is a test-only source manifest override. Source-tree
@@ -121,6 +207,23 @@ def core_plugin_sources(*, package_root=None, allow_source_tree=False):
     declared Core entrypoint.
     """
     sources = []
+    specs = tuple(additional_plugin_specs)
+    if any(not isinstance(spec, PluginDistributionSpec) for spec in specs):
+        raise TypeError("additional plugin sources require host-owned PluginDistributionSpec values")
+    static_names = {item[0] for item in _CATALOG}
+    static_distributions = {canonicalize_name(item[1]) for item in _CATALOG}
+    static_module_roots = {item[6].split(".", 1)[0] for item in _CATALOG}
+    extra_names = [spec.name for spec in specs]
+    extra_distributions = [canonicalize_name(spec.distribution_name) for spec in specs]
+    extra_module_roots = [spec.module_name.split(".", 1)[0] for spec in specs]
+    if (len(set(extra_names)) != len(extra_names)
+            or len(set(extra_distributions)) != len(extra_distributions)
+            or len(set(extra_module_roots)) != len(extra_module_roots)
+            or static_names.intersection(extra_names)
+            or static_distributions.intersection(extra_distributions)
+            or static_module_roots.intersection(extra_module_roots)):
+        raise ValueError(
+            "additional plugin specs contain duplicate or reserved plugin, distribution, or module identity")
     for item in _CATALOG:
         (name, dist_name, installed_manifest, source_manifest, ep_name,
          ep_value, module_name, source_module_name, port_keys,
@@ -174,6 +277,16 @@ def core_plugin_sources(*, package_root=None, allow_source_tree=False):
             port_keys=port_keys,
             initialize_on_startup=initialize_on_startup,
         ))
+    for spec in specs:
+        try:
+            source = _additional_spec_source(spec)
+        except PluginDistributionError:
+            # A missing or invalid optional installation is not imported and
+            # does not prevent the Core source catalog from being composed.
+            continue
+        if any(existing.manifest.name == source.manifest.name for existing in sources):
+            raise ValueError("additional plugin spec duplicates a discovered plugin ID")
+        sources.append(source)
     return tuple(sources)
 
 

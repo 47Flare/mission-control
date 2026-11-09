@@ -34,6 +34,7 @@ def _legacy_local_time(value):
 
 
 def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
+                                 additional_plugin_specs=(),
                                  config=None, template_folder=None,
                                  include_legacy_support=False, csrf_protector=None,
                                  oauth_flow=None, account_selection=None, host_config=None,
@@ -48,8 +49,10 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
                                  dashboard_preferences_store=None):
     """Compose an unpublished Dashboard app; activation is explicit and fail-closed.
 
-    Plugin sources are the static Core catalog. ``legacy-support`` is included
-    only when requested. Maily requires the caller to supply its typed service
+    Plugin sources come from the static Core catalog plus any explicit,
+    host-owned PluginDistributionSpec values. Specs extend the existing verified
+    loader and are never inferred from arbitrary installed entry points.
+    ``legacy-support`` is included only when requested. Maily requires the caller to supply its typed service
     bundle, while Filer/SQL adapters remain unavailable unless explicitly
     injected by the host. Legacy monitoring is a separate, read-only lab source:
     it is never selected implicitly and requires a synthetic host port.
@@ -66,8 +69,12 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
         raise ValueError("include_core_client_auth_routes must be an explicit boolean")
     if include_core_dashboard_shell and include_legacy_dashboard:
         raise ValueError("Core dashboard shell opt-in requires a Core-only composition")
-    sources = core_plugin_sources(allow_source_tree=allow_source_tree)
+    additional_plugin_specs = tuple(additional_plugin_specs)
+    sources = core_plugin_sources(
+        allow_source_tree=allow_source_tree,
+        additional_plugin_specs=additional_plugin_specs)
     trusted = set(TRUSTED_CORE_PLUGINS)
+    trusted.update(spec.name for spec in additional_plugin_specs)
     host_values = dict(host_config or {})
     if include_core_client_auth_routes:
         if (not include_legacy_dashboard or host_values.get("FLAREBO_LAB") != "1"
