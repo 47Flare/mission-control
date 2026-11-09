@@ -1,10 +1,10 @@
 # Progresso da migração — G49
 
-## G53 — landing cliente na composição Core-only
+## G53 — landing cliente na composição Core-only (em curso)
 
 - Base G52 congelada: `ae6043d7d64a4b2db6088fd42251f64acf50bf3c`, sem alterações posteriores.
 - Lacuna concreta: o fluxo Core de seleção de conta já pode completar no laboratório, mas a composição `core_only_auth` não instala shell/client landing para o destino `/dashboard/client/`.
-- G53 estudará uma montagem opt-in do shell e rota de landing reutilizando `clients.py` e template modular existente; legacy permanece default e isolado.
+- Nexus implementa uma montagem opt-in do shell e rota de landing reutilizando `clients.py` e o template modular existente; a central ainda não integrou essa alteração. O caminho legacy permanece default e isolado.
 - Prism prova respostas HTTP; Aegis prova contexto e revogação; Nexus implementa a composição. Não declarar módulos operacionais/paridade total.
 
 ## G52 — jornadas autenticadas de laboratório integradas
@@ -12,7 +12,7 @@
 - Base G51 congelada e preservada: `817402c89d7f33c8f9c6f05ba83d272259642e6`; G52 `integration/g52-continuum` foi criada nesse SHA.
 - Nexus montou account selection através de `core.auth_routes` numa variante Core-only lab opt-in; o bootstrap legacy continua no default e o commit intermédio com handlers duplicados não foi integrado. Aegis provou callback válido/replay apenas no OAuth lab. Prism comparou observações HTTP com flow sintético comum no callback válido e fake legacy nos casos inválidos.
 - Suite central G9.3: 820 executados, 803 aprovados, 17 ignorados, zero falhas/erros. Os ignorados (10 Linux Filer + 7 Email legacy) continuam pendentes. `git diff --check` G51→G52 passou.
-- Seth auditou G51 read-only: 10/10 artefactos válidos, GO condicionado sintético e NO-GO OAuth operacional/paridade/substituição/publicação. Auditoria G52 é o próximo checkpoint independente.
+- Seth auditou G51 read-only: 10/10 artefactos válidos, GO condicionado sintético e NO-GO OAuth operacional/paridade/substituição/publicação. Depois, auditou G52 read-only: SHA e worktree exactos, 11/11 artefactos verificados, GO condicionado sintético e NO-GO OAuth operacional/paridade/substituição/publicação; não repetiu a suite.
 - Não inferir segurança OAuth operacional nem paridade total. Sem Google, serviços/CTs, credenciais/dados reais, migrations operacionais, workers, push ou publicação.
 
 ## G51 — evidência HTTP sintética de autenticação
