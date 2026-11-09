@@ -189,16 +189,11 @@ def _install_dashboard_shell(app, *, dashboard_read_model=None,
     preferences_port = dashboard_preferences_port
     if preferences_port is None:
         from .legacy_modules.dashboard_preferences import LegacyDashboardPreferences
-        if dashboard_preferences_store is None:
-            # Keep the compatibility binding at the host composition boundary.
-            # The Core adapter and shell consume only the store/port contracts.
-            import clients
-            from .legacy_modules.dashboard_preferences_store import (
-                SQLiteDashboardPreferencesStore,
-            )
-
-            dashboard_preferences_store = SQLiteDashboardPreferencesStore(clients.connect)
-        preferences_port = LegacyDashboardPreferences(store=dashboard_preferences_store)
+        # The adapter owns a lazy Core SQLite factory by default. Composition
+        # does not import the legacy clients module or open a database.
+        preferences_port = (LegacyDashboardPreferences()
+                            if dashboard_preferences_store is None else
+                            LegacyDashboardPreferences(store=dashboard_preferences_store))
     if not all(callable(getattr(preferences_port, method, None))
                for method in ("read", "update")):
         raise ValueError("Dashboard composition requires a preferences port")

@@ -45,6 +45,29 @@ class G56DashboardPreferencesStoreWiringTests(unittest.TestCase):
             "dashboard_preferences_store",
             inspect.signature(create_modular_dashboard_lab_app).parameters)
 
+    def test_default_host_uses_lazy_core_factory_without_opening_database(self):
+        import ast
+        from pathlib import Path
+        from core.dashboard import _install_dashboard_shell
+        from core.legacy_modules.dashboard_preferences_store import (
+            flask_clients_connection_factory,
+        )
+
+        with patch("sqlite3.connect", side_effect=AssertionError("opened eagerly")) as connect:
+            _install_dashboard_shell(self.app, dashboard_read_model=self.read_model)
+
+        connect.assert_not_called()
+        preferences = self.app.extensions["47flare.dashboard.preferences"]
+        self.assertIs(preferences.store._connection_factory,
+                      flask_clients_connection_factory)
+        source = Path(__file__).resolve().parents[1] / "core" / "dashboard.py"
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        imports = {node.module for node in ast.walk(tree)
+                   if isinstance(node, ast.ImportFrom) and node.module}
+        imports.update(item.name for node in ast.walk(tree)
+                       if isinstance(node, ast.Import) for item in node.names)
+        self.assertNotIn("clients", imports)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
