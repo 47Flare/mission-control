@@ -13,9 +13,9 @@ from pathlib import Path
 
 from .contracts import PluginManifest
 from .plugin_distributions import (PluginDistributionError,
+                                   load_verified_plugin,
                                    read_verified_manifest,
-                                   resolve_installed_plugin,
-                                   verify_loaded_module)
+                                   resolve_installed_plugin)
 from .plugins import PluginSource
 
 
@@ -80,7 +80,6 @@ def _source_loader(module_name, factory_name, expected_file, source_root):
 
 def _distribution_loader(specification):
     def load():
-        import sys as runtime_sys
         verified = resolve_installed_plugin(
             distribution_name=specification[1],
             entry_point_name=specification[4],
@@ -88,14 +87,7 @@ def _distribution_loader(specification):
             module_name=specification[6],
             manifest_path=specification[2],
         )
-        factory = verified.entry_point.load()
-        module = runtime_sys.modules.get(verified.entry_point.module)
-        if module is None:
-            raise PluginDistributionError("entry point did not load its declared module")
-        verify_loaded_module(module, verified)
-        if not callable(factory):
-            raise PluginDistributionError("distribution entry point is not callable")
-        return factory()
+        return load_verified_plugin(verified)
     return load
 
 

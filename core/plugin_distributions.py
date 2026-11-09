@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import importlib.abc
 import importlib.machinery
 import importlib.util
 import json
@@ -14,6 +15,7 @@ import os
 import re
 import sys
 import sysconfig
+import threading
 from dataclasses import dataclass
 from importlib.metadata import Distribution, EntryPoint, distributions
 from pathlib import Path
@@ -40,6 +42,38 @@ class PluginDistribution:
     manifest_file: Path
 
 
+def _recorded_file_bytes(dist: Distribution, relative_path: str, *, require_hash=False):
+    relative = PurePosixPath(relative_path)
+    if relative.is_absolute() or ".." in relative.parts or not relative.parts:
+        raise PluginDistributionError("distribution file record contains an unsafe path")
+    files = dist.files
+    if files is None:
+        raise PluginDistributionError("distribution has no installed file record")
+    matches = [item for item in files if item.as_posix() == relative_path]
+    if len(matches) != 1:
+        raise PluginDistributionError(f"distribution file record is missing or ambiguous: {relative_path}")
+    record = matches[0]
+    path = Path(dist.locate_file(record)).resolve()
+    if not path.is_file():
+        raise PluginDistributionError(f"installed package file is missing: {relative_path}")
+    if require_hash and record.hash is None:
+        raise PluginDistributionError(f"installed file has no RECORD hash: {relative_path}")
+    try:
+        content = path.read_bytes()
+    except OSError as exc:
+        raise PluginDistributionError(f"installed package file cannot be read: {relative_path}") from exc
+    if record.hash is not None:
+        digest_name = record.hash.mode
+        if digest_name not in hashlib.algorithms_available:
+            raise PluginDistributionError(f"unsupported RECORD hash for {relative_path}")
+        actual = base64.urlsafe_b64encode(
+            hashlib.new(digest_name, content).digest()
+        ).rstrip(b"=").decode("ascii")
+        if actual != record.hash.value:
+            raise PluginDistributionError(f"installed file hash mismatch: {relative_path}")
+    return path, content
+
+
 def read_verified_manifest(verified: PluginDistribution) -> dict:
     try:
         data = json.loads(verified.manifest_file.read_text(encoding="utf-8"))
@@ -62,31 +96,184 @@ def _distribution_matches(name: str, installed=None) -> list[Distribution]:
 
 
 def _recorded_file(dist: Distribution, relative_path: str, *, require_hash=False) -> Path:
-    relative = PurePosixPath(relative_path)
-    if relative.is_absolute() or ".." in relative.parts or not relative.parts:
-        raise PluginDistributionError("distribution file record contains an unsafe path")
-    files = dist.files
-    if files is None:
-        raise PluginDistributionError("distribution has no installed file record")
-    matches = [item for item in files if item.as_posix() == relative_path]
-    if len(matches) != 1:
-        raise PluginDistributionError(f"distribution file record is missing or ambiguous: {relative_path}")
-    record = matches[0]
-    path = Path(dist.locate_file(record)).resolve()
-    if not path.is_file():
-        raise PluginDistributionError(f"installed package file is missing: {relative_path}")
-    if require_hash and record.hash is None:
-        raise PluginDistributionError(f"installed file has no RECORD hash: {relative_path}")
-    if record.hash is not None:
-        digest_name = record.hash.mode
-        if digest_name not in hashlib.algorithms_available:
-            raise PluginDistributionError(f"unsupported RECORD hash for {relative_path}")
-        actual = base64.urlsafe_b64encode(
-            hashlib.new(digest_name, path.read_bytes()).digest()
-        ).rstrip(b"=").decode("ascii")
-        if actual != record.hash.value:
-            raise PluginDistributionError(f"installed file hash mismatch: {relative_path}")
-    return path
+    return _recorded_file_bytes(dist, relative_path, require_hash=require_hash)[0]
+
+
+class _VerifiedPluginImporter(importlib.abc.MetaPathFinder, importlib.abc.Loader):
+    """Import a plugin's Python modules only from hash-verified source bytes.
+
+    This finder remains installed for the process lifetime so lazy imports made
+    after factory creation use the same source verification path. CPython cache
+    files are never consulted or executed.
+    """
+
+    def __init__(self, verified: PluginDistribution):
+        self.verified = verified
+        self.top_level = verified.entry_point.module.split(".", 1)[0]
+        self.code_prefix = self.top_level + "/"
+        self.package_root = verified.package_root.resolve()
+        self.modules = {}
+        self._fingerprint = []
+        files = verified.distribution.files or ()
+        for item in files:
+            relative = item.as_posix()
+            if not relative.startswith(self.code_prefix):
+                continue
+            if _is_cache_bytecode(relative):
+                continue
+            path, _ = _recorded_file_bytes(
+                verified.distribution, relative, require_hash=True
+            )
+            if not path.is_relative_to(self.package_root):
+                raise PluginDistributionError("plugin source escapes its verified package root")
+            self._fingerprint.append((relative, item.hash.mode, item.hash.value))
+            if not relative.endswith(".py"):
+                continue
+            parts = list(PurePosixPath(relative).parts)
+            if parts[-1] == "__init__.py":
+                module_parts = parts[:-1]
+                is_package = True
+            else:
+                module_parts = parts[:-1] + [PurePosixPath(parts[-1]).stem]
+                is_package = False
+            module_name = ".".join(module_parts)
+            if not module_name or module_name in self.modules:
+                raise PluginDistributionError("plugin source module is ambiguous")
+            self.modules[module_name] = (relative, path, is_package)
+        if self.top_level not in self.modules:
+            raise PluginDistributionError("plugin distribution has no regular top-level package")
+        self._fingerprint = tuple(sorted(self._fingerprint))
+
+    def matches(self, other: "_VerifiedPluginImporter") -> bool:
+        return (self.top_level == other.top_level
+                and canonicalize_name(self.verified.distribution.metadata.get("Name", ""))
+                == canonicalize_name(other.verified.distribution.metadata.get("Name", ""))
+                and self.verified.distribution.version == other.verified.distribution.version
+                and self.package_root == other.package_root
+                and self._fingerprint == other._fingerprint)
+
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname != self.top_level and not fullname.startswith(self.top_level + "."):
+            return None
+        entry = self.modules.get(fullname)
+        if entry is None:
+            raise ModuleNotFoundError(
+                f"module is not present in verified plugin source: {fullname}", name=fullname
+            )
+        _, source_path, is_package = entry
+        spec = importlib.machinery.ModuleSpec(
+            fullname, self, origin=str(source_path), is_package=is_package
+        )
+        if is_package:
+            spec.submodule_search_locations = [str(source_path.parent)]
+        return spec
+
+    def create_module(self, spec):
+        return None
+
+    def exec_module(self, module):
+        entry = self.modules.get(module.__name__)
+        if entry is None:
+            raise PluginDistributionError("plugin import is outside the verified source map")
+        relative, expected_path, _ = entry
+        path, source = _recorded_file_bytes(
+            self.verified.distribution, relative, require_hash=True
+        )
+        if path != expected_path or not path.is_relative_to(self.package_root):
+            raise PluginDistributionError("plugin source location changed after verification")
+        code = compile(source, str(path), "exec", dont_inherit=True, optimize=-1)
+        exec(code, module.__dict__)
+
+    def is_package(self, fullname):
+        entry = self.modules.get(fullname)
+        return bool(entry and entry[2])
+
+    def get_resource_reader(self, fullname):
+        entry = self.modules.get(fullname)
+        if not entry or not entry[2]:
+            return None
+        return _PackageResourceReader(entry[1].parent)
+
+
+class _PackageResourceReader:
+    """Filesystem resource reader using the public ``files()`` protocol."""
+
+    def __init__(self, package_path: Path):
+        self.package_path = package_path
+
+    def files(self):
+        return self.package_path
+
+    def open_resource(self, resource):
+        if not isinstance(resource, str) or Path(resource).name != resource:
+            raise FileNotFoundError(resource)
+        return (self.package_path / resource).open("rb")
+
+    def resource_path(self, resource):
+        if not isinstance(resource, str) or Path(resource).name != resource:
+            raise FileNotFoundError(resource)
+        path = self.package_path / resource
+        if not path.is_file():
+            raise FileNotFoundError(resource)
+        return str(path)
+
+    def is_resource(self, name):
+        return (isinstance(name, str) and Path(name).name == name
+                and (self.package_path / name).is_file())
+
+    def contents(self):
+        return (item.name for item in self.package_path.iterdir())
+
+
+def _is_cache_bytecode(relative_path: str) -> bool:
+    parts = PurePosixPath(relative_path).parts
+    return len(parts) >= 3 and parts[-2] == "__pycache__" and parts[-1].endswith(".pyc")
+
+
+_VERIFIED_IMPORTERS = {}
+_VERIFIED_IMPORTERS_LOCK = threading.RLock()
+
+
+def _install_verified_importer(verified: PluginDistribution):
+    candidate = _VerifiedPluginImporter(verified)
+    with _VERIFIED_IMPORTERS_LOCK:
+        existing = _VERIFIED_IMPORTERS.get(candidate.top_level)
+        if existing is not None:
+            if not existing.matches(candidate):
+                raise PluginDistributionError("plugin package already belongs to another verified distribution")
+            return existing, False
+        preloaded = [name for name in sys.modules
+                     if name == candidate.top_level or name.startswith(candidate.top_level + ".")]
+        if preloaded:
+            raise PluginDistributionError("plugin package was imported before verified loading")
+        sys.meta_path.insert(0, candidate)
+        _VERIFIED_IMPORTERS[candidate.top_level] = candidate
+    return candidate, True
+
+
+def load_verified_plugin(verified: PluginDistribution):
+    """Load and create a plugin while retaining verified source imports."""
+    importer, is_new = _install_verified_importer(verified)
+    try:
+        factory = verified.entry_point.load()
+        module = sys.modules.get(verified.entry_point.module)
+        if module is None or getattr(module.__spec__, "loader", None) is not importer:
+            raise PluginDistributionError("entry point bypassed the verified source importer")
+        verify_loaded_module(module, verified)
+        if not callable(factory):
+            raise PluginDistributionError("distribution entry point is not callable")
+        return factory()
+    except Exception:
+        if is_new:
+            with _VERIFIED_IMPORTERS_LOCK:
+                for name, loaded in tuple(sys.modules.items()):
+                    if ((name == importer.top_level or name.startswith(importer.top_level + "."))
+                            and getattr(getattr(loaded, "__spec__", None), "loader", None) is importer):
+                        sys.modules.pop(name, None)
+                if importer in sys.meta_path:
+                    sys.meta_path.remove(importer)
+                _VERIFIED_IMPORTERS.pop(importer.top_level, None)
+        raise
 
 
 def _module_file(dist: Distribution, module_name: str) -> Path:
@@ -206,6 +393,11 @@ def resolve_installed_plugin(*, distribution_name: str, entry_point_name: str,
     for item in dist.files or ():
         relative = item.as_posix()
         if relative.startswith(code_prefix):
+            # Wheel installers may write unhashed CPython caches. They are
+            # deliberately excluded from RECORD validation and, more
+            # importantly, the verified importer below never executes them.
+            if _is_cache_bytecode(relative):
+                continue
             _recorded_file(dist, relative, require_hash=True)
     top_level = module_name.split(".", 1)[0]
     parts = len(module_name.split("."))
@@ -221,7 +413,16 @@ def resolve_installed_plugin(*, distribution_name: str, entry_point_name: str,
 
 
 def verify_loaded_module(module, verified: PluginDistribution) -> None:
-    """Recheck code origin after EntryPoint.load, before invoking the factory."""
-    origin = getattr(getattr(module, "__spec__", None), "origin", None)
+    """Recheck verified source origin and importer before invoking a factory."""
+    spec = getattr(module, "__spec__", None)
+    origin = getattr(spec, "origin", None)
     if not origin or Path(origin).resolve() != verified.module_file:
         raise PluginDistributionError("loaded plugin module does not match the verified distribution")
+    top_level = verified.entry_point.module.split(".", 1)[0]
+    importer = _VERIFIED_IMPORTERS.get(top_level)
+    if importer is None or getattr(spec, "loader", None) is not importer:
+        raise PluginDistributionError("plugin module was not loaded from verified source bytes")
+    entry = importer.modules.get(module.__name__)
+    if entry is None or Path(origin).resolve() != entry[1]:
+        raise PluginDistributionError("loaded plugin source is outside the verified import map")
+    _recorded_file_bytes(verified.distribution, entry[0], require_hash=True)

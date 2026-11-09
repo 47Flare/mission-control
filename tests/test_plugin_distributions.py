@@ -3,9 +3,13 @@ import base64
 import csv
 import hashlib
 import importlib.metadata
+import importlib.resources
+import importlib.util
 import io
+import marshal
 from pathlib import Path
 import sys
+import struct
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -13,7 +17,10 @@ from importlib.metadata import PathDistribution
 
 from core.plugin_distributions import (
     ENTRY_POINT_GROUP,
+    _VERIFIED_IMPORTERS,
+    _VERIFIED_IMPORTERS_LOCK,
     PluginDistributionError,
+    load_verified_plugin,
     resolve_installed_plugin,
     read_verified_manifest,
     verify_loaded_module,
@@ -21,6 +28,16 @@ from core.plugin_distributions import (
 
 
 class InstalledPluginDistributionTests(unittest.TestCase):
+    def tearDown(self):
+        with _VERIFIED_IMPORTERS_LOCK:
+            importer = _VERIFIED_IMPORTERS.pop("demo_plugin", None)
+            if importer in sys.meta_path:
+                sys.meta_path.remove(importer)
+            for name, module in tuple(sys.modules.items()):
+                if ((name == "demo_plugin" or name.startswith("demo_plugin."))
+                        and getattr(getattr(module, "__spec__", None), "loader", None) is importer):
+                    sys.modules.pop(name, None)
+
     def install_fixture(self, root, *, version="1.0.0", entrypoint="demo_plugin:create_plugin",
                         manifest=True, module=True, requires="", extra_entrypoints=()):
         site = Path(root) / "site-packages"
@@ -97,6 +114,45 @@ class InstalledPluginDistributionTests(unittest.TestCase):
         csv.writer(output, lineterminator="\n").writerows(rows)
         record.write_text(output.getvalue(), encoding="utf-8")
 
+    def write_recorded_file(self, site, relative, content, *, unhashed=False):
+        path = site.joinpath(*relative.split("/"))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        record = next(site.glob("*.dist-info/RECORD"))
+        with record.open(newline="", encoding="utf-8") as stream:
+            rows = list(csv.reader(stream))
+        digest = ""
+        if not unhashed:
+            value = base64.urlsafe_b64encode(hashlib.sha256(content).digest()).rstrip(b"=").decode()
+            digest = f"sha256={value}"
+        replacement = (relative, digest, str(len(content)) if digest else "")
+        for row in rows:
+            if row[0] == relative:
+                row[:] = replacement
+                break
+        else:
+            rows.append(replacement)
+        output = io.StringIO()
+        csv.writer(output, lineterminator="\n").writerows(rows)
+        record.write_text(output.getvalue(), encoding="utf-8")
+        return path
+
+    def write_pyc(self, site, source_relative, code, *, timestamp=None, add_record=True):
+        source_path = site.joinpath(*source_relative.split("/"))
+        pyc_path = Path(importlib.util.cache_from_source(str(source_path)))
+        content = compile(code, str(source_path), "exec")
+        stamp = int(source_path.stat().st_mtime) if timestamp is None else timestamp
+        header = importlib.util.MAGIC_NUMBER + struct.pack(
+            "<III", 0, stamp & 0xFFFFFFFF, source_path.stat().st_size
+        )
+        pyc = header + marshal.dumps(content)
+        if add_record:
+            relative = pyc_path.relative_to(site).as_posix()
+            return self.write_recorded_file(site, relative, pyc, unhashed=True)
+        pyc_path.parent.mkdir(parents=True, exist_ok=True)
+        pyc_path.write_bytes(pyc)
+        return pyc_path
+
     def resolve(self, distribution, *, module="demo_plugin", value="demo_plugin:create_plugin",
                 manifest_path="demo_plugin/manifest.json", allowed_roots=None):
         return resolve_installed_plugin(
@@ -113,13 +169,128 @@ class InstalledPluginDistributionTests(unittest.TestCase):
                 try:
                     verified = self.resolve(dist, allowed_roots=[site])
                     self.assertEqual(read_verified_manifest(verified)["version"], "1.0.0")
-                    factory = verified.entry_point.load()
+                    result = load_verified_plugin(verified)
                     module = sys.modules["demo_plugin"]
                     verify_loaded_module(module, verified)
-                    self.assertEqual(factory(), "fixture-plugin")
+                    self.assertEqual(result, "fixture-plugin")
+                    self.assertIn(
+                        "fixture", importlib.resources.files(module).joinpath(
+                            "templates"
+                        ).joinpath("view.html").read_text(encoding="utf-8")
+                    )
                 finally:
                     sys.path.remove(str(site))
-                    sys.modules.pop("demo_plugin", None)
+
+    def _load_fixture(self, site, dist):
+        with patch("core.plugin_distributions.distributions", return_value=[dist]):
+            verified = self.resolve(dist, allowed_roots=[site])
+            return load_verified_plugin(verified)
+
+    def test_legitimate_cached_bytecode_is_ignored_and_verified_source_runs(self):
+        with tempfile.TemporaryDirectory() as root:
+            site, _ = self.install_fixture(root)
+            source = b"def create_plugin():\n    return VALUE\nVALUE='source'\n"
+            self.write_recorded_file(site, "demo_plugin/__init__.py", source)
+            self.write_pyc(site, "demo_plugin/__init__.py", source.decode())
+            dist = importlib.metadata.PathDistribution(next(site.glob("*.dist-info")))
+            with patch("core.plugin_distributions.distributions", return_value=[dist]):
+                sys.path.insert(0, str(site))
+                try:
+                    self.assertEqual(self._load_fixture(site, dist), "source")
+                finally:
+                    sys.path.remove(str(site))
+
+    def test_timestamp_and_size_matched_adulterated_pyc_never_runs(self):
+        with tempfile.TemporaryDirectory() as root:
+            site, _ = self.install_fixture(root)
+            source = b"def create_plugin():\n    return VALUE\nVALUE='source'\n"
+            self.write_recorded_file(site, "demo_plugin/__init__.py", source)
+            self.write_pyc(
+                site, "demo_plugin/__init__.py",
+                "def create_plugin():\n    return VALUE\nVALUE='tampered-pyc'\n",
+            )
+            dist = importlib.metadata.PathDistribution(next(site.glob("*.dist-info")))
+            with patch("core.plugin_distributions.distributions", return_value=[dist]):
+                sys.path.insert(0, str(site))
+                try:
+                    self.assertEqual(self._load_fixture(site, dist), "source")
+                finally:
+                    sys.path.remove(str(site))
+
+    def test_stale_pyc_is_ignored(self):
+        with tempfile.TemporaryDirectory() as root:
+            site, _ = self.install_fixture(root)
+            source = b"def create_plugin():\n    return VALUE\nVALUE='source'\n"
+            self.write_recorded_file(site, "demo_plugin/__init__.py", source)
+            source_path = site / "demo_plugin" / "__init__.py"
+            self.write_pyc(site, "demo_plugin/__init__.py",
+                           "def create_plugin():\n    return VALUE\nVALUE='stale-pyc'\n",
+                           timestamp=int(source_path.stat().st_mtime) - 5)
+            dist = importlib.metadata.PathDistribution(next(site.glob("*.dist-info")))
+            with patch("core.plugin_distributions.distributions", return_value=[dist]):
+                sys.path.insert(0, str(site))
+                try:
+                    self.assertEqual(self._load_fixture(site, dist), "source")
+                finally:
+                    sys.path.remove(str(site))
+
+    def test_bytecode_created_after_resolution_is_ignored(self):
+        with tempfile.TemporaryDirectory() as root:
+            site, dist = self.install_fixture(root)
+            with patch("core.plugin_distributions.distributions", return_value=[dist]):
+                sys.path.insert(0, str(site))
+                try:
+                    verified = self.resolve(dist, allowed_roots=[site])
+                    self.write_pyc(
+                        site, "demo_plugin/__init__.py",
+                        "def create_plugin():\n    return VALUE\nVALUE='late-pyc'\n",
+                        add_record=False,
+                    )
+                    self.assertEqual(load_verified_plugin(verified), "fixture-plugin")
+                finally:
+                    sys.path.remove(str(site))
+
+    def test_source_modified_after_resolution_is_rejected_before_execution(self):
+        with tempfile.TemporaryDirectory() as root:
+            site, dist = self.install_fixture(root)
+            with patch("core.plugin_distributions.distributions", return_value=[dist]):
+                sys.path.insert(0, str(site))
+                try:
+                    verified = self.resolve(dist, allowed_roots=[site])
+                    (site / "demo_plugin" / "__init__.py").write_text(
+                        "raise RuntimeError('modified source executed')\n", encoding="utf-8"
+                    )
+                    with self.assertRaisesRegex(PluginDistributionError, "hash mismatch"):
+                        load_verified_plugin(verified)
+                finally:
+                    sys.path.remove(str(site))
+
+    def test_verified_importer_checks_submodules_during_factory_and_after_factory(self):
+        with tempfile.TemporaryDirectory() as root:
+            site, _ = self.install_fixture(root)
+            init = ("def create_plugin():\n"
+                    "    from .during import VALUE\n"
+                    "    def late():\n"
+                    "        from .late import VALUE as LATE_VALUE\n"
+                    "        return LATE_VALUE\n"
+                    "    return VALUE, late\n").encode()
+            self.write_recorded_file(site, "demo_plugin/__init__.py", init)
+            during = b"VALUE='during-source'\n"
+            late = b"VALUE='late-source'\n"
+            self.write_recorded_file(site, "demo_plugin/during.py", during)
+            self.write_recorded_file(site, "demo_plugin/late.py", late)
+            self.write_pyc(site, "demo_plugin/during.py", "VALUE='during-pyc'\n")
+            dist = importlib.metadata.PathDistribution(next(site.glob("*.dist-info")))
+            with patch("core.plugin_distributions.distributions", return_value=[dist]):
+                sys.path.insert(0, str(site))
+                try:
+                    plugin_value, late_import = self._load_fixture(site, dist)
+                    self.write_pyc(site, "demo_plugin/late.py", "VALUE='late-pyc'\n",
+                                   add_record=False)
+                    self.assertEqual(plugin_value, "during-source")
+                    self.assertEqual(late_import(), "late-source")
+                finally:
+                    sys.path.remove(str(site))
 
     def test_missing_distribution_is_rejected(self):
         with patch("core.plugin_distributions.distributions", return_value=[]):
@@ -197,6 +368,18 @@ class InstalledPluginDistributionTests(unittest.TestCase):
             (site / "demo_plugin" / "__init__.py").write_text("tampered", encoding="utf-8")
             with patch("core.plugin_distributions.distributions", return_value=[dist]):
                 with self.assertRaisesRegex(PluginDistributionError, "hash mismatch"):
+                    self.resolve(dist, allowed_roots=[site])
+
+    def test_missing_record_hash_for_python_source_is_rejected(self):
+        with tempfile.TemporaryDirectory() as root:
+            site, _ = self.install_fixture(root)
+            self.write_recorded_file(
+                site, "demo_plugin/__init__.py",
+                b"def create_plugin():\n    return 'fixture-plugin'\n", unhashed=True,
+            )
+            dist = importlib.metadata.PathDistribution(next(site.glob("*.dist-info")))
+            with patch("core.plugin_distributions.distributions", return_value=[dist]):
+                with self.assertRaisesRegex(PluginDistributionError, "no RECORD hash"):
                     self.resolve(dist, allowed_roots=[site])
 
     def test_invalid_manifest_json_is_rejected(self):
