@@ -29,7 +29,13 @@ class AuthlibGoogleProvider:
     def exchange_and_validate(self, code, configuration, nonce):
         # Authlib parses/validates the ID token with the registered discovery
         # metadata and nonce. A userinfo dict alone is never a proof of origin.
-        token = self._remote.authorize_access_token()
+        token = self._remote.authorize_access_token(
+            code=code,
+            claims_options={
+                "iss": {"essential": True, "value": configuration.issuer},
+                "aud": {"essential": True, "value": configuration.client_id},
+            },
+        )
         if not isinstance(token, dict):
             raise ValueError("Authlib returned an invalid token response")
         claims = token.get("userinfo")
@@ -39,8 +45,19 @@ class AuthlibGoogleProvider:
         subject = claims.get("sub")
         verified_nonce = claims.get("nonce")
         email_verified = claims.get("email_verified")
+        raw_audience = claims.get("aud")
+        audience = (raw_audience,) if isinstance(raw_audience, str) else raw_audience
         if (issuer != configuration.issuer or not isinstance(subject, str) or not subject
                 or not isinstance(verified_nonce, str) or verified_nonce != nonce
-                or email_verified is not True):
+                or email_verified is not True or not isinstance(audience, (tuple, list))
+                or configuration.client_id not in audience
+                or any(not isinstance(value, str) or not value for value in audience)):
             raise ValueError("Authlib returned invalid identity claims")
-        return VerifiedOAuthIdentity(issuer, subject, verified_nonce, True)
+        email = claims.get("email")
+        hosted_domain = claims.get("hd")
+        if email is not None and not isinstance(email, str):
+            raise ValueError("Authlib returned invalid email claim")
+        if hosted_domain is not None and not isinstance(hosted_domain, str):
+            raise ValueError("Authlib returned invalid hosted-domain claim")
+        return VerifiedOAuthIdentity(issuer, subject, verified_nonce, True,
+                                     tuple(audience), email, hosted_domain)

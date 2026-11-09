@@ -17,13 +17,15 @@ class _Remote:
 
     def authorize_redirect(self, uri, **kwargs):
         self.calls.append(("start", uri, kwargs))
+        self.nonce = kwargs["nonce"]
         return redirect("https://provider.invalid/auth?state=" + kwargs["state"])
 
     def authorize_access_token(self, **kwargs):
         self.calls.append(("callback", kwargs))
         return {"id_token": "synthetic-signed-id-token",
                 "userinfo": {"iss": "https://issuer.invalid", "sub": "synthetic-user",
-                             "nonce": self.nonce, "email_verified": True}}
+                             "aud": "synthetic-client", "nonce": self.nonce,
+                             "email_verified": True}}
 
 
 class CoreHostAdapterTests(unittest.TestCase):
@@ -111,12 +113,27 @@ class CoreHostAdapterTests(unittest.TestCase):
             def authorize_access_token(self, **kwargs):
                 return {"userinfo": {"iss": "https://issuer.invalid",
                                       "sub": "attacker", "nonce": "n" * 32,
+                                      "aud": "synthetic-client",
                                       "email_verified": True}}
 
         provider = AuthlibGoogleProvider(UnverifiedRemote())
         config = OAuthConfiguration("https://issuer.invalid", "synthetic-client",
                                     "https://dashboard.invalid/callback")
         with self.assertRaisesRegex(ValueError, "validated identity claims"):
+            provider.exchange_and_validate("synthetic-code", config, "n" * 32)
+
+    def test_authlib_adapter_rejects_wrong_audience(self):
+        class WrongAudienceRemote(_Remote):
+            def authorize_access_token(self, **kwargs):
+                return {"id_token": "synthetic", "userinfo": {
+                    "iss": "https://issuer.invalid", "sub": "attacker",
+                    "aud": "another-client", "nonce": "n" * 32,
+                    "email_verified": True}}
+
+        provider = AuthlibGoogleProvider(WrongAudienceRemote())
+        config = OAuthConfiguration("https://issuer.invalid", "synthetic-client",
+                                    "https://dashboard.invalid/callback")
+        with self.assertRaisesRegex(ValueError, "invalid identity claims"):
             provider.exchange_and_validate("synthetic-code", config, "n" * 32)
 
     def test_legacy_and_lab_lifecycles_reuse_the_shared_transition_methods(self):

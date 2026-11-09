@@ -15,6 +15,8 @@ from authlib.integrations.flask_client import OAuth
 from core.contracts import AuthorizationRequest, Identity
 from core.app import create_core_host_app
 from core.authlib_google import AuthlibGoogleProvider
+from core.legacy_identity import LegacyGoogleIdentityResolver
+from core.oauth import CoreOAuthFlow, OAuthConfiguration, OAuthFlowError, SessionOAuthStateStore
 from legacy_dashboard_composition import (
     legacy_support_context_permission,
     legacy_support_event_label,
@@ -48,6 +50,32 @@ google = oauth.register(
     client_kwargs={'scope': 'openid email'},
 )
 google_provider = AuthlibGoogleProvider(google)
+GOOGLE_CALLBACK_URL = 'https://47flare.com/auth/google/callback'
+
+
+def _build_oauth_flow():
+    manager = app.extensions['47flare.plugin_manager']
+    return CoreOAuthFlow(
+        configuration=OAuthConfiguration(
+            issuer='https://accounts.google.com',
+            client_id=config['client_id'],
+            redirect_uri=GOOGLE_CALLBACK_URL,
+            scopes=('openid', 'email'),
+        ),
+        provider=google_provider,
+        identity_resolver=LegacyGoogleIdentityResolver(
+            admin_email=lambda: os.environ.get('FLAREBO_ADMIN_EMAIL'),
+            admin_subject_path=lambda: ROOT / 'admin-subject',
+        ),
+        state_store=SessionOAuthStateStore(max_age_seconds=3600),
+        sessions=manager.services.sessions,
+        identity_service=manager.services.identity,
+        audit=manager.services.audit,
+    )
+
+
+def _oauth_flow():
+    return app.extensions['47flare.identity.oauth_flow']
 
 
 @app.template_filter('local_time')
@@ -364,7 +392,11 @@ def google_login():
     session.permanent=True
     session['login_target']=target
     session['login_mode']='admin'
-    return google.authorize_redirect('https://47flare.com/auth/google/callback', nonce=secrets.token_urlsafe(32))
+    try:
+        return redirect(_oauth_flow().start())
+    except OAuthFlowError:
+        session.clear()
+        return 'Não foi possível iniciar a autenticação. Tenta novamente.', 503
 
 @app.get('/dashboard/client/login')
 def client_login():
@@ -383,54 +415,46 @@ def client_google_login():
     session.permanent = True
     session['client_target'] = target
     session['login_mode'] = 'client'
-    return google.authorize_redirect('https://47flare.com/auth/google/callback', nonce=secrets.token_urlsafe(32))
+    try:
+        return redirect(_oauth_flow().start())
+    except OAuthFlowError:
+        session.clear()
+        return 'Não foi possível iniciar a autenticação. Tenta novamente.', 503
 
 @app.get('/auth/google/callback')
 def callback():
+    mode = session.get('login_mode')
+    if mode not in ('admin', 'client'):
+        session.clear()
+        return 'Autenticação inválida.', 403
+    target = (session.get('client_target', '/dashboard/client/') if mode == 'client'
+              else session.get('login_target', '/dashboard/'))
     try:
-        token = google.authorize_access_token()
-        user = token.get('userinfo')
-        if session.get('login_mode') == 'client':
-            identity = clients.bind_google(user or {})
-            if not identity:
-                session.clear()
-                return 'Conta não autorizada.', 403
-            target = session.get('client_target','/dashboard/client/')
+        _oauth_flow().callback(state=request.args.get('state'),
+                               code=request.args.get('code'))
+        if mode == 'client':
             if not re.fullmatch(r'/dashboard/client/incidents/[0-9a-f]{32}', target):
                 target = '/dashboard/client/'
-            lifecycle = app.extensions['47flare.core.sessions']
-            lifecycle.establish(Identity(str(user['sub']), None, 'client'))
-            contexts=clients.user_contexts(identity['user_id'])
+            user = clients.current_user()
+            contexts=clients.user_contexts(user['id'])
             if not contexts:
-                lifecycle.invalidate()
+                app.extensions['47flare.core.sessions'].invalidate()
                 return 'Conta não autorizada.',403
             if len(contexts)==1:
-                clients.set_user_context(identity['user_id'],contexts[0]['context_client_id'],contexts[0]['access_client_id'])
+                clients.set_user_context(user['id'],contexts[0]['context_client_id'],contexts[0]['access_client_id'])
                 return redirect(target,code=303)
             session['context_target']=target
             return redirect('/dashboard/select-account',code=303)
-        if session.get('login_mode') != 'admin':
-            session.clear()
-            return 'Autenticação inválida.', 403
-        if not user or not os.environ.get('FLAREBO_ADMIN_EMAIL') or user.get('email') != os.environ['FLAREBO_ADMIN_EMAIL'] or user.get('email_verified') is not True or not user.get('sub'):
-            session.clear()
-            return 'Conta não autorizada.', 403
-        subject=user['sub']
-        identity=ROOT / 'admin-subject'
-        try:
-            with identity.open('x') as f:
-                f.write(subject)
-            identity.chmod(0o600)
-        except FileExistsError:
-            if not secrets.compare_digest(identity.read_text(),subject):
-                session.clear()
-                return 'Conta não autorizada.', 403
-        target=session.get('login_target','/dashboard/')
         if not re.fullmatch(r'/dashboard/incidents/[0-9a-f]{32}',target):
             target='/dashboard/'
-        app.extensions['47flare.core.sessions'].establish(
-            Identity(subject, None, 'superadmin'))
         return redirect(target,code=303)
+    except OAuthFlowError as exc:
+        if exc.code == 'identity_not_authorized':
+            session.clear()
+            return 'Conta não autorizada.', 403
+        app.logger.warning('Authentication callback failed (%s)', exc.code)
+        session.clear()
+        return 'Não foi possível validar a autenticação. Tenta novamente.', 503
     except Exception as exc:
         app.logger.warning('Authentication callback failed (%s)', type(exc).__name__)
         session.clear()
@@ -441,9 +465,11 @@ def callback():
 def logout():
     if not (session.get('admin_sub') or session.get('user_id') or session.get('client_id')) or not session.get('csrf') or not secrets.compare_digest(session.get('csrf',''),request.form.get('csrf','')):
         abort(403)
-    app.extensions['47flare.core.sessions'].invalidate()
+    _oauth_flow().logout()
     return redirect('/',code=303)
 
 # Mount retained legacy blueprints and their local initializers through the
 # shared Core Plugin Manager before the WSGI application can serve requests.
 mount_legacy_dashboard(app)
+app.extensions['47flare.identity.oauth_provider'] = google_provider
+app.extensions['47flare.identity.oauth_flow'] = _build_oauth_flow()

@@ -40,7 +40,7 @@ class _Provider:
         self.calls.append(("exchange", code))
         if self.identity is None:
             return VerifiedOAuthIdentity("https://issuer.example.invalid", "user-1",
-                                          nonce, True)
+                                          nonce, True, ("synthetic-client-id",))
         return self.identity(nonce)
 
 
@@ -171,9 +171,14 @@ class CoreIdentityOAuthTests(unittest.TestCase):
                 self.flow.callback(state=state, code="replay")
 
         cases = (
-            lambda nonce: VerifiedOAuthIdentity("https://wrong.invalid", "user-2", nonce, True),
-            lambda nonce: VerifiedOAuthIdentity("https://issuer.example.invalid", "user-2", "wrong", True),
-            lambda nonce: VerifiedOAuthIdentity("https://issuer.example.invalid", "user-2", nonce, False),
+            lambda nonce: VerifiedOAuthIdentity("https://wrong.invalid", "user-2", nonce, True,
+                                                ("synthetic-client-id",)),
+            lambda nonce: VerifiedOAuthIdentity("https://issuer.example.invalid", "user-2", "wrong", True,
+                                                ("synthetic-client-id",)),
+            lambda nonce: VerifiedOAuthIdentity("https://issuer.example.invalid", "user-2", nonce, False,
+                                                ("synthetic-client-id",)),
+            lambda nonce: VerifiedOAuthIdentity("https://issuer.example.invalid", "user-2", nonce, True,
+                                                ("wrong-client-id",)),
             lambda nonce: {"iss": "https://issuer.example.invalid", "sub": "user-2",
                            "nonce": nonce, "email_verified": True},
         )
@@ -186,6 +191,25 @@ class CoreIdentityOAuthTests(unittest.TestCase):
                     self.flow.callback(state=state, code="synthetic-code")
                 self.assertIsNone(self.sessions.current_identity())
         self.provider.identity = None
+
+    def test_identity_service_failure_is_sanitized_and_audited(self):
+        flow = CoreOAuthFlow(
+            configuration=self.flow.configuration,
+            provider=self.provider,
+            identity_resolver=lambda _verified: (_ for _ in ()).throw(
+                RuntimeError("synthetic database detail")),
+            state_store=SessionOAuthStateStore(clock=lambda: self.clock_value[0]),
+            sessions=self.sessions, identity_service=self.sessions, audit=self.sink,
+        )
+        with self.app.test_request_context("/"):
+            url = flow.start()
+            state = parse_qs(urlsplit(url).query)["state"][0]
+            with self.assertRaisesRegex(OAuthFlowError, "identity_service_unavailable") as error:
+                flow.callback(state=state, code="synthetic-code")
+            self.assertNotIn("database detail", str(error.exception))
+        audit = json.dumps(self._audit_rows())
+        self.assertIn("identity_service_unavailable", audit)
+        self.assertNotIn("database detail", audit)
 
     def test_expired_state_and_provider_failures_are_sanitized_and_audited(self):
         with self.app.test_request_context("/"):

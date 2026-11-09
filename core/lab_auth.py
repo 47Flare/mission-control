@@ -137,6 +137,7 @@ class _SyntheticProvider:
         return VerifiedOAuthIdentity(
             issuer=configuration.issuer, subject_id=subject,
             nonce=nonce, email_verified=True,
+            audience=(configuration.client_id,),
         )
 
 

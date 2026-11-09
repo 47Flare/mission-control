@@ -70,6 +70,9 @@ class VerifiedOAuthIdentity:
     subject_id: str
     nonce: str
     email_verified: bool
+    audience: tuple[str, ...] = ()
+    email: str | None = None
+    hosted_domain: str | None = None
 
 
 class SessionOAuthStateStore:
@@ -82,8 +85,8 @@ class SessionOAuthStateStore:
     KEY = "_core_oauth_pending"
 
     def __init__(self, *, clock=None, max_age_seconds=300):
-        if type(max_age_seconds) is not int or not 30 <= max_age_seconds <= 900:
-            raise ValueError("OAuth state lifetime must be between 30 and 900 seconds")
+        if type(max_age_seconds) is not int or not 30 <= max_age_seconds <= 3600:
+            raise ValueError("OAuth state lifetime must be between 30 and 3600 seconds")
         self._clock = clock or (lambda: datetime.now(timezone.utc).timestamp())
         self.max_age_seconds = max_age_seconds
 
@@ -216,6 +219,8 @@ class CoreOAuthFlow:
         if (not isinstance(provider_identity, VerifiedOAuthIdentity)
                 or provider_identity.issuer != self.configuration.issuer
                 or provider_identity.email_verified is not True
+                or not isinstance(provider_identity.audience, tuple)
+                or self.configuration.client_id not in provider_identity.audience
                 or not isinstance(provider_identity.subject_id, str)
                 or not provider_identity.subject_id
                 or not isinstance(provider_identity.nonce, str)
@@ -225,8 +230,12 @@ class CoreOAuthFlow:
             raise OAuthFlowError("invalid_identity")
         try:
             identity = self.identity_resolver(provider_identity)
-        except Exception:
-            identity = None
+        except Exception as exc:
+            self._audit("auth.oauth_failed", {
+                "stage": "identity_resolution", "reason": "identity_service_unavailable",
+                "error_type": type(exc).__name__,
+            })
+            raise OAuthFlowError("identity_service_unavailable") from None
         if (not isinstance(identity, Identity) or identity.authenticated is not True
                 or identity.subject_id != provider_identity.subject_id
                 or identity.role not in {"superadmin", "client"}):
