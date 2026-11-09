@@ -1,4 +1,12 @@
-# Decomposição do legacy — estado G55 e inventário histórico G49
+# Decomposição do legacy — estado G57 e inventário histórico G49
+
+## Overlay atual — G57 ligação de preferências
+
+- O caminho default do store de preferências já não depende diretamente de `clients.connect`; a factory SQLite está no módulo Core `core/legacy_modules/dashboard_preferences_store.py` e recebe o caminho `CLIENTS_DB` do host.
+- A ligação continua a abrir o mesmo ficheiro SQLite e a usar as tabelas/schema legacy. Isto remove uma dependência direta do conector Python, não a dependência física nem a autoridade de dados legacy.
+- A validação de ficheiro existente seguida de `sqlite3.connect` tem uma janela TOCTOU; não declarar equivalente ao modo SQLite `rw` nem independente do filesystem legacy.
+- Suite G57 após adaptação: 887 executados, 870 aprovados, 17 ignorados, zero falhas. Auditoria Seth G57 ainda pendente.
+- Ver [relatório G57](../core/G57-I-REPORT.md) e [manifesto G57](../core/G57-integration-manifest.json).
 
 ## Overlay actual — G55 preferências do Dashboard
 

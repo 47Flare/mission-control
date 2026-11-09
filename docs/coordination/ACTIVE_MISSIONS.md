@@ -1,6 +1,16 @@
 # Estado atual — Operação Libertação Total
 
-## Overlay atual — G55 DashboardPreferencesPort (candidata local; auditoria pendente)
+## Overlay atual — G57 ligação de preferências (implementação integrada; fecho documental)
+
+- Base congelada G56: `642c2649ff36954d08b04645a34697b77b66c29c`; branch G57 `integration/g57-continuum`, worktree `integration-bo-g57-inter`.
+- Inter HEAD antes do fecho documental: `74900f22f3ec9769a374932350c12639a1cfaa2c`. A ligação SQLite foi adaptada após a suite inicial porque o runner G9.3 rejeita a URI genérica `file:...mode=rw`; a suite completa no estado adaptado passou com 887 executados, 870 aprovados, 17 ignorados e zero falhas/erros.
+- Nexus `fd98164e327f0a87ba090451b59e05c7106feb29`, Aegis `c4ad9f65d538d5c4ab5696164c2dac3489461505` e Prism `3ae4e490cd34382f9e597d1cb6413706cdfdab24` foram integrados seletivamente. As três worktrees especializadas estão limpas.
+- O caminho default deixou de chamar diretamente `clients.connect`; continua a usar o mesmo `CLIENTS_DB`, schema e dados legacy. A validação `is_file()` seguida de `sqlite3.connect()` tem uma janela de corrida teórica e não é declarada equivalente a `mode=rw`.
+- A G57 não está auditada por Seth até congelar o SHA final. Parecer anterior G56 continua condicionado a desenvolvimento sintético; não constitui aprovação G57.
+- A suite conserva 17 testes ignorados: 10 Linux Engine/Filer e 7 Email legacy. Sem CTs, serviços reais, OAuth/Google, dados reais, migrations operacionais, push ou publicação.
+- Próximo incremento funcional: jornada cliente completa através do bootstrap modular normal, iniciada numa branch/worktree nova a partir do SHA G57 congelado.
+
+## Histórico — G55 DashboardPreferencesPort (concluída)
 
 - Base congelada G54: `a71ee1a60f530024e327a3c15df6adce53bd3033`; branch `integration/g55-continuum`, worktree `integration-bo-g55-inter`. G54 permanece preservada após auditoria Seth read-only: GO condicionado a validação sintética; um P2 de hash stale no manifesto `ACTIVE_MISSIONS.md`, sem alteração da candidata congelada.
 - Inter é dono da composição e shell (`core/dashboard.py`, `core/dashboard_shell.py`), integração, regressões e documentação central.

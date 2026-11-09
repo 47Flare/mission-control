@@ -1,0 +1,233 @@
+{
+  "mission": "G57 — fábrica de ligação Core para preferências",
+  "schema_version": 1,
+  "base_commit": "642c2649ff36954d08b04645a34697b77b66c29c",
+  "branch": "integration/g57-continuum",
+  "head_before_final_commit": "74900f22f3ec9769a374932350c12639a1cfaa2c",
+  "specialist_commits": {
+    "Nexus": "fd98164e327f0a87ba090451b59e05c7106feb29",
+    "Aegis": "c4ad9f65d538d5c4ab5696164c2dac3489461505",
+    "Prism": "3ae4e490cd34382f9e597d1cb6413706cdfdab24",
+    "Inter": "30ea50264483c212bdeb2533a8ec9f8a17e6cf78"
+  },
+  "integration_commits": [
+    "30ea50264483c212bdeb2533a8ec9f8a17e6cf78",
+    "9198def1f37c87e5dc7df1fe202b37592e3945db",
+    "f6e15f898da959e85a3a68eacfdcbba69075ed63",
+    "74900f22f3ec9769a374932350c12639a1cfaa2c"
+  ],
+  "validation": {
+    "runner": "dev/test.ps1 (G9.3)",
+    "tests_run": 887,
+    "passed": 870,
+    "skipped": 17,
+    "failed": 0,
+    "errors": 0,
+    "focused_nexus": "17 passed on source worktree",
+    "focused_aegis": "3 passed against integrated API",
+    "focused_prism": "2 passed after Nexus integration",
+    "diff_check": "passed",
+    "synthetic_only": true
+  },
+  "limitations": [
+    "Same CLIENTS_DB file and legacy schema remain; no physical storage independence is claimed.",
+    "The is_file() check followed by sqlite3.connect() has a theoretical TOCTOU window and is not race-proof equivalent to SQLite mode=rw.",
+    "17 tests remain skipped: 10 Linux Engine/Filer and 7 legacy Email.",
+    "G57 Seth audit is pending on the frozen final SHA."
+  ],
+  "files": [
+    {
+      "path": "core/dashboard_preferences.py",
+      "change": "M",
+      "category": "runtime_composition_or_storage",
+      "source_commit": "fd98164e327f0a87ba090451b59e05c7106feb29",
+      "source_git_blob": "7422b9fc96dbca1b16bedab5b7b3fce53cfe84b4",
+      "integrated_git_blob": "7422b9fc96dbca1b16bedab5b7b3fce53cfe84b4",
+      "integrated_sha256": "4c08c24412fa26e09109073b36a5f365c2aed572d6c27aee84fb7b9cec0ce72f",
+      "adapted_from_source": false,
+      "byte_identical_to_source": true,
+      "method": "selective integration from committed specialist source; adapted flag records differences"
+    },
+    {
+      "path": "core/dashboard.py",
+      "change": "M",
+      "category": "runtime_composition_or_storage",
+      "source_commit": "30ea50264483c212bdeb2533a8ec9f8a17e6cf78",
+      "source_git_blob": "42920a51a6e4ea61efdefef6080044c70132e137",
+      "integrated_git_blob": "42920a51a6e4ea61efdefef6080044c70132e137",
+      "integrated_sha256": "427d3d4992bbdbbbc0691066bb104305a1d0317d26759cc23bd1a9e307ffa8f6",
+      "adapted_from_source": false,
+      "byte_identical_to_source": true,
+      "method": "selective integration from committed specialist source; adapted flag records differences"
+    },
+    {
+      "path": "core/legacy_modules/dashboard_preferences_store.py",
+      "change": "M",
+      "category": "runtime_composition_or_storage",
+      "source_commit": "fd98164e327f0a87ba090451b59e05c7106feb29",
+      "source_git_blob": "4fe18e92bcb2a660159ad04738cc459cb84ea892",
+      "integrated_git_blob": "49ce882af4f90332cd6d3ec0ec6fca02e6dcf9bb",
+      "integrated_sha256": "241fa258efd671c0f3c4295c22248b7f15cc6b49abcd59bf4fdcff0208bc7a6a",
+      "adapted_from_source": true,
+      "byte_identical_to_source": false,
+      "method": "selective integration from committed specialist source; adapted flag records differences"
+    },
+    {
+      "path": "core/legacy_modules/dashboard_preferences.py",
+      "change": "M",
+      "category": "runtime_composition_or_storage",
+      "source_commit": "fd98164e327f0a87ba090451b59e05c7106feb29",
+      "source_git_blob": "0db2f5a2c90352358b48cfe0c9c1a124c8491297",
+      "integrated_git_blob": "0db2f5a2c90352358b48cfe0c9c1a124c8491297",
+      "integrated_sha256": "088e48dd5fa6896506ce71a1f726d375408392019fa357e666c46194682bca9f",
+      "adapted_from_source": false,
+      "byte_identical_to_source": true,
+      "method": "selective integration from committed specialist source; adapted flag records differences"
+    },
+    {
+      "path": "docs/architecture/LEGACY_DECOMPOSITION.md",
+      "change": "M",
+      "category": "documentation_or_evidence",
+      "source_commit": null,
+      "source_git_blob": null,
+      "integrated_git_blob": "005584fa6f42c69465cc4c55245d1e34d59d4579",
+      "integrated_sha256": "b062aa925e7d164c64d55d1191a61f8b2aa6b2cd87e5e1bab66a29cb79fd71fa",
+      "adapted_from_source": false,
+      "byte_identical_to_source": null,
+      "method": "Inter composition, coordination or report"
+    },
+    {
+      "path": "docs/architecture/MIGRATION_PROGRESS.md",
+      "change": "M",
+      "category": "documentation_or_evidence",
+      "source_commit": null,
+      "source_git_blob": null,
+      "integrated_git_blob": "984d7278a932a573dd943366d8213ee5359412eb",
+      "integrated_sha256": "1ae070db31c1289ec620b1b8f04fe22c20bea56c2850604ef722cb27a0e70323",
+      "adapted_from_source": false,
+      "byte_identical_to_source": null,
+      "method": "Inter composition, coordination or report"
+    },
+    {
+      "path": "docs/coordination/ACTIVE_MISSIONS.md",
+      "change": "M",
+      "category": "documentation_or_evidence",
+      "source_commit": null,
+      "source_git_blob": null,
+      "integrated_git_blob": "3f0e4c46417a53956a66fa981a8b30100fdb3083",
+      "integrated_sha256": "c44034e3e64a6048f3aeff459a03e643604dd597cbfcaaa2b7efc20d71b0ec6b",
+      "adapted_from_source": false,
+      "byte_identical_to_source": null,
+      "method": "Inter composition, coordination or report"
+    },
+    {
+      "path": "docs/core/G57-AEGIS-REVIEW.md",
+      "change": "A",
+      "category": "documentation_or_evidence",
+      "source_commit": "c4ad9f65d538d5c4ab5696164c2dac3489461505",
+      "source_git_blob": "7b43be5c3f827268b9c0f9424ca85b52eab25062",
+      "integrated_git_blob": "8debe2df0061c826c148034a44bd870843922cb7",
+      "integrated_sha256": "fed67d2cb5bd2d0a052e4f256eb324b0014d6090e5045ca21b9984d564c0f98c",
+      "adapted_from_source": true,
+      "byte_identical_to_source": false,
+      "method": "selective integration from committed specialist source; adapted flag records differences"
+    },
+    {
+      "path": "docs/core/G57-I-REPORT.md",
+      "change": "A",
+      "category": "documentation_or_evidence",
+      "source_commit": null,
+      "source_git_blob": null,
+      "integrated_git_blob": "c3b2eccaaaa47f5cd5f122183b3bedc9ad0c581b",
+      "integrated_sha256": "c00e3bf658708df288645777f3c245a04e1c28c20980e50c5abfdd6965d05e98",
+      "adapted_from_source": false,
+      "byte_identical_to_source": null,
+      "method": "Inter composition, coordination or report"
+    },
+    {
+      "path": "docs/core/G57-NEXUS.md",
+      "change": "A",
+      "category": "documentation_or_evidence",
+      "source_commit": "fd98164e327f0a87ba090451b59e05c7106feb29",
+      "source_git_blob": "8c61618de75cc18cfd8ab4fa1d7c02e03eff7daa",
+      "integrated_git_blob": "16d7589521a2b545e70b81ce74987f52dab2ec1f",
+      "integrated_sha256": "e01e04456e62a75edacd332355059f2163a6b7726b64c9961c9d2f8998dd9f74",
+      "adapted_from_source": true,
+      "byte_identical_to_source": false,
+      "method": "selective integration from committed specialist source; adapted flag records differences"
+    },
+    {
+      "path": "docs/core/G57-preferences-connection-parity.json",
+      "change": "A",
+      "category": "documentation_or_evidence",
+      "source_commit": "3ae4e490cd34382f9e597d1cb6413706cdfdab24",
+      "source_git_blob": "f3c36f0bc3b27777bb1218ae4af2031c5a4dac57",
+      "integrated_git_blob": "338ae3ae040a9b046ba4755bb3c93292366d1494",
+      "integrated_sha256": "6a8bb6f0785f8ef3febdf9a4b7127a58a8fb5dd0254e6e67cfb1be7c036763d7",
+      "adapted_from_source": true,
+      "byte_identical_to_source": false,
+      "method": "selective integration from committed specialist source; adapted flag records differences"
+    },
+    {
+      "path": "docs/core/G57-PRISM.md",
+      "change": "A",
+      "category": "documentation_or_evidence",
+      "source_commit": "3ae4e490cd34382f9e597d1cb6413706cdfdab24",
+      "source_git_blob": "3aaf3672e38b0dad2b413301eb4a20e996336c08",
+      "integrated_git_blob": "0c84531dc875477b69f1bf9cd912f24730724a11",
+      "integrated_sha256": "89e06cfc1c0fb796d858c4c95a79969d30f942bca4da7c92b78789c8848cb185",
+      "adapted_from_source": true,
+      "byte_identical_to_source": false,
+      "method": "selective integration from committed specialist source; adapted flag records differences"
+    },
+    {
+      "path": "tests/test_dashboard_preferences_connection.py",
+      "change": "A",
+      "category": "test",
+      "source_commit": "fd98164e327f0a87ba090451b59e05c7106feb29",
+      "source_git_blob": "7a89882ea3b3607f5743cb5f76bd56fac5a825fb",
+      "integrated_git_blob": "7a89882ea3b3607f5743cb5f76bd56fac5a825fb",
+      "integrated_sha256": "53fbad72857105b1eaa8582c141f1912966bc4b72e1ddb005a3b1bcce7dab3b5",
+      "adapted_from_source": false,
+      "byte_identical_to_source": true,
+      "method": "selective integration from committed specialist source; adapted flag records differences"
+    },
+    {
+      "path": "tests/test_g56_dashboard_preferences_store_wiring.py",
+      "change": "M",
+      "category": "test",
+      "source_commit": "30ea50264483c212bdeb2533a8ec9f8a17e6cf78",
+      "source_git_blob": "b9fb76be7ae78eb67e3b93206def82defa4c860a",
+      "integrated_git_blob": "b9fb76be7ae78eb67e3b93206def82defa4c860a",
+      "integrated_sha256": "ba15d8476ffcff1cab90bc99478bcf5b3ac6cba28382ed43215358deac1d26fa",
+      "adapted_from_source": false,
+      "byte_identical_to_source": true,
+      "method": "selective integration from committed specialist source; adapted flag records differences"
+    },
+    {
+      "path": "tests/test_g57_preferences_connection_parity.py",
+      "change": "A",
+      "category": "test",
+      "source_commit": "3ae4e490cd34382f9e597d1cb6413706cdfdab24",
+      "source_git_blob": "e472df770698a97e7eb3c340134aa4810cd17f8f",
+      "integrated_git_blob": "e472df770698a97e7eb3c340134aa4810cd17f8f",
+      "integrated_sha256": "64230b3b076a80392588806372551bf7743aa358014a96734936570924089849",
+      "adapted_from_source": false,
+      "byte_identical_to_source": true,
+      "method": "selective integration from committed specialist source; adapted flag records differences"
+    },
+    {
+      "path": "tests/test_g57_preferences_connection_safety.py",
+      "change": "A",
+      "category": "test",
+      "source_commit": "c4ad9f65d538d5c4ab5696164c2dac3489461505",
+      "source_git_blob": "bf591866181bf1cd00b4ea4211605ac1cd9add35",
+      "integrated_git_blob": "bf591866181bf1cd00b4ea4211605ac1cd9add35",
+      "integrated_sha256": "108497c8357021a86d21def234ee84e55f48d94f31ff5df6eaa5ed99464bfc84",
+      "adapted_from_source": false,
+      "byte_identical_to_source": true,
+      "method": "selective integration from committed specialist source; adapted flag records differences"
+    }
+  ],
+  "manifest_self_hash": "omitted to avoid self-reference"
+}

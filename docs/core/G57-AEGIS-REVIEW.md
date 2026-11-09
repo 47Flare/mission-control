@@ -21,6 +21,12 @@ A ligação aplica `sqlite3.Row`, `foreign_keys=ON` e `busy_timeout=10000`. O co
 do context manager executa dentro da transação da ligação: conclusão normal faz
 commit; exceção faz rollback; a ligação fecha em ambos os casos.
 
+Na integração central, o runner G9.3 recusou a URI SQLite `mode=rw` da origem
+Nexus. O Inter adaptou a abertura para caminho absoluto depois de `Path.is_file()`.
+Os testes provam falha de configuração inexistente no caso normal, mas não
+eliminam a janela teórica entre a verificação do ficheiro e a abertura; esta
+adaptação não é race-proof equivalente a `mode=rw`.
+
 ## Casos de teste
 
 `tests/test_g57_preferences_connection_safety.py` verifica:

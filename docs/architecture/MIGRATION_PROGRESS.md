@@ -1,4 +1,13 @@
-# Progresso da migração — G55 e histórico G49+
+# Progresso da migração — G57 e histórico G49+
+
+## G57 — factory de ligação das preferências
+
+- Base G56 congelada: `642c2649ff36954d08b04645a34697b77b66c29c`.
+- O caminho default da composição deixou de importar/chamar diretamente `clients.connect`; uma factory Core abre o `CLIENTS_DB` configurado e preserva `sqlite3.Row`, FK, timeout e transações.
+- A persistência continua no mesmo ficheiro e schema legacy; não foi criada independência física, migration ou tabela.
+- A adaptação do URI `mode=rw` para caminho absoluto mantém uma verificação prévia `is_file()` por compatibilidade com o audit hook G9.3. Existe uma janela teórica de corrida entre a verificação e a abertura.
+- Suite após adaptação: 887 executados, 870 aprovados, 17 ignorados, zero falhas/erros. Ignorados: 10 Linux Engine/Filer e 7 Email legacy.
+- A auditoria Seth G57 e o commit final aguardam o fecho do manifesto/relatório.
 
 ## G55 — preferências do Dashboard através de port host-owned
 

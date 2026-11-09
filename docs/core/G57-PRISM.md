@@ -7,11 +7,11 @@
 - Artefactos: `tests/test_g57_preferences_connection_parity.py`, `G57-preferences-connection-parity.json`.
 - Os testes usam apenas o `CLIENTS_DB` descartável criado pela fixture `test_panel`, com uma tabela e linhas artificiais próprias.
 
-## Resultado do preflight da API
+## Resultado da integração da API
 
-O contrato indicado pelo Nexus é `flask_clients_connection_factory()` em `core.legacy_modules.dashboard_preferences_store`, como context manager de zero argumentos. Essa função **não existe no snapshot congelado G57**. O módulo observado contém `clients_connection_factory()`, que devolve o context manager `clients.connect()`, e `SQLiteDashboardPreferencesStore`. A composição central deste snapshot constrói o store com `clients.connect`.
+O contrato indicado pelo Nexus é `flask_clients_connection_factory()` em `core.legacy_modules.dashboard_preferences_store`, como context manager de zero argumentos. Essa função não existia na base G56 usada pela worktree Prism. Depois da integração Nexus, o símbolo ficou disponível na central e a composição default passou a usar `LegacyDashboardPreferences` com a factory Core.
 
-Por isso, o teste comparativo foi escrito para executar após a integração Nexus e fica explicitamente ignorado enquanto o símbolo proposto não estiver presente. Não importei código de outra branch nem alterei a API. O teste de baseline `clients.connect` executa já.
+No commit de origem Prism, a factory ainda não existia e o caso comparativo ficou ignorado. Após a integração seletiva Nexus, o símbolo foi disponibilizado, a abertura SQLite foi adaptada para a regra G9.3 e o caso comparativo foi executado contra a implementação central. O teste de baseline continua a confirmar o comportamento de `clients.connect`.
 
 ## Baseline observada
 
@@ -25,12 +25,12 @@ Em `clients.connect`, a fixture confirma:
 - rollback quando uma exceção abandona o bloco;
 - ligação fechada em saída normal.
 
-O teste futuro verifica também o fecho na saída excepcional, a restrição FK efetiva, igualdade de schema/marker artificial e persistência cruzada de commits/rollback entre as duas fábricas.
+O teste comparativo executado verifica também o fecho na saída excepcional, a restrição FK efetiva, igualdade de schema/marker artificial e persistência cruzada de commits/rollback entre as duas fábricas.
 
 ## Interpretação
 
-Não foi possível concluir se a factory Core proposta coincide com `clients.connect`, porque não estava disponível na base executada. Mesmo quando o teste ficar verde, as duas factories apontarem para o mesmo `CLIENTS_DB` demonstrará compatibilidade do contrato de conexão e visibilidade do mesmo schema/dados sintéticos; **não demonstrará independência física do armazenamento**.
+Na fixture sintética, a factory Core e `clients.connect` coincidiram no caminho, row factory, PRAGMAs, schema, marker, commit, rollback e fecho. Isto demonstra compatibilidade do contrato de conexão e visibilidade do mesmo schema/dados sintéticos; **não demonstra independência física do armazenamento**.
 
-## Testes
+## Testes finais integrados
 
-Execução dirigida em Python 3.12.14: 2 casos contabilizados, 1 aprovado, 1 ignorado, 0 falhados. O caso ignorado é a comparação Core pendente da integração Nexus. Não foi executada a suite completa. Não houve ligação a serviços externos, CTs ou bases operacionais.
+Execução dirigida após integração em Python 3.12.14: **2/2 aprovados**, sem ignorados ou falhas. A suite central passou 887 executados, 870 aprovados, 17 ignorados e zero falhas/erros. Não houve ligação a serviços externos, CTs ou bases operacionais.

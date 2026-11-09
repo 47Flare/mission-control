@@ -23,7 +23,8 @@ def flask_clients_connection_factory():
 
     The path is resolved from Flask configuration on each call so hosts can
     inject a different store connection without importing ``clients.py``.
-    The URI ``mode=rw`` prevents SQLite from creating a replacement database.
+    An existing database file is required before opening so a missing legacy
+    path is not silently replaced with an empty preferences database.
     """
     try:
         configured_path = current_app.config.get("CLIENTS_DB")
@@ -38,8 +39,8 @@ def flask_clients_connection_factory():
         path = Path(configured_path)
         if not path.is_file():
             raise RuntimeError("dashboard_preferences_unavailable")
-        uri = path.resolve(strict=True).as_uri() + "?mode=rw"
-        connection = sqlite3.connect(uri, timeout=10, uri=True)
+        resolved_path = path.resolve(strict=True)
+        connection = sqlite3.connect(str(resolved_path), timeout=10)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys=ON")
         connection.execute("PRAGMA busy_timeout=10000")

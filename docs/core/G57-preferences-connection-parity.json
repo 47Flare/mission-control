@@ -12,9 +12,9 @@
   "target_factory": {
     "expected_api_from_Nexus": "core.legacy_modules.dashboard_preferences_store.flask_clients_connection_factory()",
     "present_in_G57_base": false,
-    "observed_module_api": ["clients_connection_factory()", "SQLiteDashboardPreferencesStore(connection_factory)"],
-    "host_binding_in_base": "core/dashboard.py composes SQLiteDashboardPreferencesStore(clients.connect)",
-    "result": "not compared; focused test is skipped until Nexus API is integrated"
+    "observed_integrated_api": ["flask_clients_connection_factory()", "SQLiteDashboardPreferencesStore(connection_factory)"],
+    "host_binding_after_integration": "Core composition provides LegacyDashboardPreferences; its default store uses the configured Core factory",
+    "result": "synthetic compatibility comparison executed after selective Nexus integration and Inter adaptation"
   },
   "clients_connect_baseline": {
     "path": "equals app.config['CLIENTS_DB'] (asserted at runtime; randomized temp path omitted)",
@@ -38,7 +38,7 @@
     ],
     "physical_independence_claim": false
   },
-  "execution": {
+  "execution_on_source_branch": {
     "python": "3.12.14",
     "command": "python -m unittest tests.test_g57_preferences_connection_parity -v",
     "run": 2,
@@ -47,9 +47,18 @@
     "failed": 0,
     "skip_reason": "flask_clients_connection_factory is absent from the frozen G57 base"
   },
+  "execution_after_integration": {
+    "python": "3.12.14",
+    "command": "directed G57 connection parity tests in the integrated G9.3 environment",
+    "run": 2,
+    "passed": 2,
+    "skipped": 0,
+    "failed": 0,
+    "errors": 0
+  },
   "interpretation": [
+    "The integrated synthetic fixture matched path, row factory, pragmas, schema, marker row, commit, rollback and connection closure.",
     "Matching connection configuration and targeting the same file do not prove physical storage independence.",
-    "No equivalence result for the proposed factory is claimed until the API exists and the skipped test executes.",
     "Opening both factories against one CLIENTS_DB is a compatibility/connection-contract check, not an isolation test."
   ]
 }
