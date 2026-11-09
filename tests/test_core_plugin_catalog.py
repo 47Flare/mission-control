@@ -2,8 +2,8 @@
 import unittest
 
 from core import create_core_app
-from core.contracts import (AuthorizationDecision, CoreConfig, CoreServices,
-                            Identity, HostingContext)
+from core.contracts import (AuthorizationDecision, ClientContext, CoreConfig,
+                            CoreServices, Identity, HostingContext)
 from core.plugin_sources import TRUSTED_CORE_PLUGINS, core_plugin_sources
 
 
@@ -63,6 +63,8 @@ def _services(*, filer_adapter=None, maily=False, sql_catalog=None,
         identity=host,
         authorization=host,
         audit=host,
+        client_context=lambda: ClientContext(
+            "synthetic-account", "synthetic-account", False),
         hosting_context=lambda hosting_id: HostingContext(hosting_id, "synthetic-account"),
         plugin_ports=ports,
     )
