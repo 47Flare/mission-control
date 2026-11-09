@@ -53,8 +53,19 @@ O SDK é **PARCIAL**: existe package de exemplo, build offline, instalação, at
 
 Hosting não usa handlers legacy diretamente. A página utiliza a shell/template `client_base.html` fornecida pelo host, e a leitura depende de uma `HostingReadPort` host-owned. Esta porta tem de filtrar e revalidar a conta ativa em cada chamada; o Core route guard autoriza `hosting:view`, mas não prova sozinho a propriedade do recurso. A revogação durante uma leitura concorrente também não foi demonstrada. Não ligar provider operacional sem essas provas. Não há paridade operacional com o Dashboard publicado demonstrada.
 
-## Auditoria e próximo marco
+## Auditorias independentes e próximo marco
 
-O parecer independente Prism é GO condicionado para distribuição offline e uso sintético, NO-GO operacional. A revisão Aegis anterior identificou os mesmos gates de ownership/revogação; a auditoria Seth sobre o SHA congelado desta candidata está pendente.
+O parecer Prism é **GO condicionado** para distribuição offline e validação sintética, e **NO-GO operacional**. As auditorias finais Aegis e Seth foram concluídas sobre o SHA candidato `93f951d396bff37535888b265046662c8c142314` (este commit de relatório/manifesto documenta o resultado; não altera o código auditado).
 
-Próximo passo: congelar o commit, completar auditoria read-only de loader, package, SDK e isolamento; tratar findings relevantes numa geração própria. O Marco C (gestão administrativa) não deve começar antes do fecho dessa revisão e de uma decisão sobre o contrato/revalidação da `HostingReadPort`.
+Seth repetiu a validação das duas wheels pelos hashes registados, instalou-as offline em ambientes descartáveis com o lock aprovado e confirmou `pip check`. Verificou Hosting ativo/desativado/ausente, isolamento sintético, a jornada G59 instalada (1/1), Example (6/6), distribuição/spec Core (5/5) e loader adversarial (21/21). Aegis fez revisão estática independente. Nenhuma das auditorias encontrou bloqueio crítico para uso offline/sintético.
+
+**Bloqueio P2 para qualquer uso operacional:** a `HostingReadPort` tem de filtrar e revalidar a conta atual em cada leitura; não existe prova de um adaptador operacional nem da revogação durante uma leitura em curso. Não ligar um provider real antes de fechar este gate.
+
+Limitações adicionais registadas pelos auditores:
+
+- **P2 — Recursos empacotados:** RECORD/proveniência são verificados na composição/importação, mas o Flask pode servir templates posteriormente através do `root_path` sem voltar a verificar os bytes em cada leitura. O modelo atual assume diretórios de instalação imutáveis; a proteção contra alteração local posterior não foi demonstrada.
+- **P3 — Reprodutibilidade de build Hosting:** as versões de ferramentas usadas foram registadas, mas falta um lock/script de build que fixe e valide o ambiente de construção.
+- **P3 — Diagnóstico:** uma distribuição presente mas inválida pode ser omitida em modo fail-closed e aparecer como `missing`, sem distinguir claramente a causa de invalidez.
+- **P3 — Documentação SDK:** os comandos de build foram generalizados para caminhos relativos ao checkout; o caminho absoluto específico da máquina foi removido.
+
+O loader valida integridade local e proveniência segundo o contrato, não autenticidade do publicador, e plugins continuam no mesmo processo do Core (sem sandbox de processo). Os 17 testes ignorados continuam pendentes; a suite completa reportada foi 913 executados, 896 aprovados, 17 ignorados e zero falhas, sem reprodução pelas auditorias finais. O próximo trabalho deve decidir e testar o contrato da `HostingReadPort`, clarificar a fronteira de confiança dos recursos empacotados e fechar a reprodutibilidade de build antes de qualquer ativação operacional ou do Marco C.

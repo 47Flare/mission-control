@@ -38,7 +38,14 @@
     },
     "Aegis": {
       "branch": "feature/g60-distribution-aegis",
-      "base_review": "read-only initial G60 trust review; final candidate review pending"
+      "final_candidate_sha": "93f951d396bff37535888b265046662c8c142314",
+      "result": "conditional GO for offline/synthetic; operational NO-GO",
+      "findings": [
+        "P2: HostingReadPort must enforce current-account ownership per read; operational adapter and in-flight revocation are unproven.",
+        "P2: package resources are RECORD-verified at composition/import, but later Flask template reads assume immutable installation directories.",
+        "P3: Hosting build environment lacks a pinned build lock/script.",
+        "P3: SDK build documentation previously used machine-specific absolute paths; corrected to checkout-relative instructions."
+      ]
     }
   },
   "wheels": [
@@ -88,9 +95,16 @@
   ],
   "independent_audit": {
     "Prism": "GO condicionado para distribuição offline e funcionalidade sintética; NO-GO operacional.",
-    "Aegis": "final candidate review pending",
-    "Seth": "pending read-only review of frozen candidate SHA"
+    "Aegis": "final candidate 93f951d396bff37535888b265046662c8c142314: conditional GO offline/synthetic; operational NO-GO; findings documented in G60-I-REPORT.md",
+    "Seth": "final candidate 93f951d396bff37535888b265046662c8c142314: conditional GO offline/synthetic; operational NO-GO; independently verified both wheel hashes, offline installs, Hosting states, Example 6/6, Core specs 5/5 and loader adversarial 21/21; did not rerun full suite"
   },
+  "audited_code_candidate": "93f951d396bff37535888b265046662c8c142314",
+  "audit_verification_limits": [
+    "Aegis performed read-only static review and did not independently install or execute wheels.",
+    "Seth independently verified the wheels and targeted scenarios but did not rerun the full suite; 913/896/17/0 remains the Inter-reported suite result.",
+    "Both audits: operational Hosting account isolation and in-flight revocation remain unproven.",
+    "Local RECORD/hash integrity does not establish publisher authenticity; no process sandbox is provided."
+  ],
   "files": [
     {
       "path": "core/__init__.py",
@@ -118,8 +132,8 @@
     },
     {
       "path": "docs/core/G60-I-REPORT.md",
-      "git_blob": "e67b7f2aa3f36a334141a76090da409b8220b675",
-      "sha256": "db0ef7629d467947feef320c1db7bf20c2c89df14df3d17a0628bd6a7da91cee",
+      "git_blob": "6fbf23b93fc76482517ec4163cf0cf14f1f836e4",
+      "sha256": "2cfadaa5ca79624d37f35fb1e38ce3fa2048bd165819e9a2cef2c72ad04cf400",
       "category": "documentation_or_validation_report"
     },
     {
@@ -130,8 +144,8 @@
     },
     {
       "path": "docs/core/PLUGIN_SDK_V1.md",
-      "git_blob": "d72415b11827e070a1ed518a3e49506f705b959e",
-      "sha256": "ca1d28ab450585cbe5b172e8664593bf8ad58c1373f0c9c7340e0331a7f92c99",
+      "git_blob": "ddede657e34a62eea93cdc5b15f2019f12a2cd58",
+      "sha256": "e34dc314689848e4bb6ddbe20cce1917a45f19e3d61c96effa1f9b978be81a30",
       "category": "documentation_or_validation_report"
     },
     {

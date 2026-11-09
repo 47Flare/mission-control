@@ -22,11 +22,13 @@ Uma factory pública `create_plugin()` devolve uma implementação com `register
 Com Python compatível e os requisitos de build disponíveis localmente:
 
 ```powershell
-Set-Location C:\Users\Montas\Documents\47flare
-& .\worktrees\integration-bo-g60-forge\sdk\build_example.ps1 `
+Set-Location C:\path\to\47flare-checkout
+& .\sdk\build_example.ps1 `
   -PythonPath C:\path\to\python.exe `
-  -WheelOutputDirectory C:\Users\Montas\Documents\47flare\release-lab\example-wheel
+  -WheelOutputDirectory C:\path\to\external\example-wheel
 ```
+
+Substitua os caminhos de exemplo por caminhos existentes no seu ambiente. O checkout indicado deve conter o diretório `sdk/`; a saída da wheel deve ficar fora do checkout.
 
 O script exige as versões exatas em `sdk/requirements-build.txt` já presentes no interpretador indicado, fixa `SOURCE_DATE_EPOCH`, aponta `TEMP/TMP` para a saída autorizada e chama pip com `--no-index`; não instala dependências nem contacta PyPI. Com o mesmo source, Python e build lock, o resultado esperado é uma wheel determinista `47flare_example_plugin-1.0.0-py3-none-any.whl` com SHA-256 impresso. Guarde a wheel fora da worktree; não a versione.
 
