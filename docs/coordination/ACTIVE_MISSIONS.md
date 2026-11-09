@@ -5,7 +5,7 @@
 - Base funcional comum: G50 `4ef013bd65a9d59baf96711f03ad020fab8db18a`; branch central `integration/g51-continuum`; G50 preservada.
 - Três frentes úteis e sem paths concorrentes: Nexus (HTTP account-selection), Prism (captura HTTP/paridade auth) e Aegis (OAuth lab entre sessões/replay). Forge e Vega sem tarefas artificiais nesta fatia.
 - Todas as worktrees G51 foram criadas limpas no mesmo SHA-base. O Inter é o único escritor da central.
-- Seth recebeu auditoria read-only G50 exacta; o resultado ainda está pendente.
+- Seth confirmou manifesto G50 22/22 por blob/SHA-256 e deu GO condicionado para desenvolvimento sintético; manteve NO-GO OAuth operacional, paridade/substituição e publicação. A sua execução da suite ficou sem resultado completo; a central já tinha passado 802/785/17/0.
 - Limites mantidos: testes sintéticos, sem Google, CTs, serviços, dados reais, credenciais, migrations operacionais, push, publicação ou deploy.
 
 ## Overlay atual — G50 Composição segura de autenticação

@@ -88,5 +88,5 @@ Não modificar G48/G49, serviços reais, CTs, dados, rede ou configurações ope
 - Nexus testa o contrato AccountSelectionPort através das rotas Flask Core com sessões e autoridade `clients.py` sintéticas.
 - Prism converte evidência de auth declarada em observações de test clients, mantendo as lacunas e diferenças reais explícitas.
 - Aegis testa binding entre sessões, fluxos OAuth simultâneos e replay no bootstrap sintético, sem alterar runtime.
-- A auditoria Seth da G50 está em curso. Nenhuma conclusão G50 será revista sem o parecer no SHA exacto.
+- Seth auditou o SHA G50 exacto: manifesto 22/22 artefactos válidos, GO condicionado para desenvolvimento sintético; OAuth operacional e paridade/substituição permanecem NO-GO. A suite iniciada pelo auditor não teve resultado completo confirmado; a execução G50 central passou 802/785/17/0.
 - Sem OAuth operacional, Google, serviços/CTs, dados reais, credenciais, migrations operacionais, push ou publicação.

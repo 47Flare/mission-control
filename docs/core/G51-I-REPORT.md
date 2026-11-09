@@ -5,7 +5,7 @@
 - Branch: `integration/g51-continuum`.
 - Worktree central: `C:/Users/Montas/Documents/47flare/worktrees/integration-bo-g51-inter`.
 - Base de código congelada: G50 `4ef013bd65a9d59baf96711f03ad020fab8db18a`.
-- A G50 está preservada em `integration/g50-continuum`; a auditoria Seth read-only foi solicitada para esse SHA.
+- A G50 está preservada em `integration/g50-continuum`; Seth auditou esse SHA em modo read-only.
 - As três worktrees especializadas G51 foram criadas limpas exactamente em `4ef013bd65a9d59baf96711f03ad020fab8db18a`.
 - Nesta fase só se registam âmbito, contratos e ownership; não há ainda alteração funcional integrada.
 
@@ -35,7 +35,7 @@ Forge e Vega não recebem tarefas artificiais: os paths de autenticação, sess�
 
 ## Validação herdada
 
-G50: 802 executados, 785 aprovados, 17 ignorados, zero falhas/erros. Os 10 testes Linux Filer e 7 Email legacy continuam pendentes. Seth deu GO condicionado apenas para desenvolvimento sintético à base G49, sem auditar G50 ainda.
+G50: 802 executados, 785 aprovados, 17 ignorados, zero falhas/erros. Os 10 testes Linux Filer e 7 Email legacy continuam pendentes. Seth confirmou 22/22 artefactos do manifesto G50 por blob e SHA-256 e emitiu GO condicionado para desenvolvimento local/sintético; manteve NO-GO para OAuth operacional, paridade/substituição e publicação. O Seth iniciou `dev/test.ps1` na auditoria mas não confirmou o resultado completo; os 802/785/17/0 correspondem à execução central G50.
 
 ## Entrega prevista
 

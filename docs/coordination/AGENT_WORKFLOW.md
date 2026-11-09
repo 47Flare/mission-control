@@ -8,7 +8,7 @@
 - Prism (`feature/g51-auth-http-evidence`) recolhe evidência sintética de test clients e actualiza comparator; não altera handlers/policies nem paths de Nexus.
 - Aegis (`feature/g51-oauth-lab-boundaries`) testa multi-state, binding e replay apenas no bootstrap OAuth laboratorial; não altera runtime.
 - Worktrees especializadas partem do mesmo SHA G50 e têm ownership disjunto. Cada entrega exige commit, relatório, testes e worktree limpa; integração selectiva após revisão.
-- Seth audita G50 read-only enquanto a G51 avança; parecer pendente não equivale a aprovação.
+- Seth concluiu auditoria read-only da G50: manifesto 22/22 blobs/hashes válidos; GO condicionado para desenvolvimento sintético e NO-GO operacional/paridade/publicação. O auditor não confirmou o fim da sua suite; os resultados centralizados 802/785/17/0 são evidência separada.
 - Sem Google, serviços reais, CTs, dados/credenciais, migrations operacionais, push, publicação ou deploy.
 
 ## Overlay G50 — composição auth e redução legacy

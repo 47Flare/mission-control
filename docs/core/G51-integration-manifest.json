@@ -15,7 +15,18 @@
     "reviewer": "Seth",
     "commit": "4ef013bd65a9d59baf96711f03ad020fab8db18a",
     "mode": "read_only",
-    "status": "requested_pending"
+    "status": "completed_conditional_go_synthetic",
+    "manifest_artifacts": 22,
+    "blob_or_sha256_mismatches": 0,
+    "suite_result_confirmed_by_auditor": false,
+    "central_suite_result": {
+      "executed": 802,
+      "passed": 785,
+      "skipped": 17,
+      "failures": 0,
+      "errors": 0
+    },
+    "operational_oauth_parity_publication": "no_go"
   },
   "specialist_worktrees": [
     {
@@ -56,36 +67,36 @@
       "classification": "documentation",
       "owner": "Inter",
       "source_commit": null,
-      "git_blob": "8757951870b87279b9527708385896599095d475",
-      "sha256": "010a49af487ff072e86055abde3f89eb4bfc05dd33998abaabf8b2c864823efe",
-      "method": "integration-authored planning checkpoint"
+      "git_blob": "364b2461d5eaa072aaece093d408a78224e01233",
+      "sha256": "88d1556a3c7d050b954b345c29ce1968861c5d12509d56c34e7bce41b6b7114f",
+      "method": "integration-authored planning checkpoint and audit status update"
     },
     {
       "path": "docs/architecture/MIGRATION_PROGRESS.md",
       "classification": "documentation",
       "owner": "Inter",
       "source_commit": null,
-      "git_blob": "4581385411621635db0031d7e0ca3fdfaa76bebb",
-      "sha256": "27f91f62e00c2397b4635f7688a8e0e8ba8bc060aa1bb20931affad2500d337e",
-      "method": "integration-authored planning checkpoint"
+      "git_blob": "528f91d392432147b1dd07f5ee0f30ed5c701ed5",
+      "sha256": "79feac20417034ca0484734364f8c6aa5a969183209c1a91f3b07bf13883743f",
+      "method": "integration-authored planning checkpoint and audit status update"
     },
     {
       "path": "docs/coordination/ACTIVE_MISSIONS.md",
       "classification": "documentation",
       "owner": "Inter",
       "source_commit": null,
-      "git_blob": "d72e42710cac4d1e19a4fc494992faff9d191375",
-      "sha256": "af10e00f0609c2b3bb2732c83d5d1305ea788613e257840788a29c3185924d47",
-      "method": "integration-authored planning checkpoint"
+      "git_blob": "9d8bab0d2e5ea8ef20438d6b5716cccbbbe519e1",
+      "sha256": "32f245ac1327e252fdeb08a459a369a161c0494a09ae8fbf6dd26b13e3c066be",
+      "method": "integration-authored planning checkpoint and audit status update"
     },
     {
       "path": "docs/coordination/AGENT_WORKFLOW.md",
       "classification": "documentation",
       "owner": "Inter",
       "source_commit": null,
-      "git_blob": "9772db82b81027b06b804626bb76a54cd384428c",
-      "sha256": "a8159289ae65d29c57d27bc10cecfba37c917cae2d879b611f7f153277ecd205",
-      "method": "integration-authored planning checkpoint"
+      "git_blob": "729a9f024b924a76c1f066f5fc945e44366161c0",
+      "sha256": "bafeb165d0be64f1d460939944848e7820d4c1eca11a6fd2bc5ca82879f078e7",
+      "method": "integration-authored planning checkpoint and audit status update"
     }
   ],
   "self_exclusion": "The manifest excludes its own hash/blob to avoid recursive self-reference. Hashes will represent local integrity only, not publisher authenticity."
