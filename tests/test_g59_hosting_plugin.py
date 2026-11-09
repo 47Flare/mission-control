@@ -142,6 +142,8 @@ class G59HostingPluginTests(unittest.TestCase):
             },
         )
         self.assertEqual(self.manager.states["hosting"], "enabled")
+        self.assertEqual(Path(app.blueprints["hosting_plugin"].root_path).resolve(),
+                         (ROOT / "hosting_plugin").resolve())
         self.assertEqual(self.manager.permissions, {"hosting:view"})
         self.assertEqual(self.manager.menus[0]["endpoint"], "hosting_plugin.client_list")
         self.assertEqual(self.manager.menus[0]["permission"], "hosting:view")
@@ -295,6 +297,7 @@ class G59HostingPluginTests(unittest.TestCase):
         self.assertEqual(manifest["entrypoint"],
                          project["project"]["entry-points"][
                              "47flare.core.plugins"]["hosting"])
+        self.assertIn("tzdata>=2024.1", project["project"]["dependencies"])
 
 
 if __name__ == "__main__":

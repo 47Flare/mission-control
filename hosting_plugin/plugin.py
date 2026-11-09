@@ -3,13 +3,25 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import datetime
+from pathlib import Path
 import re
+import sys
 from zoneinfo import ZoneInfo
 
 from flask import Blueprint, abort, render_template
 
 
 _HOSTING_ID = re.compile(r"[0-9a-f]{32}\Z")
+
+
+def _package_root():
+    """Resolve package resources without relying on a loader-provided __file__."""
+    package = sys.modules.get(__package__)
+    spec = getattr(package, "__spec__", None)
+    origin = getattr(spec, "origin", None)
+    if not isinstance(origin, str) or not origin:
+        raise RuntimeError("hosting_package_origin_unavailable")
+    return str(Path(origin).resolve().parent)
 
 
 def _local_time(value):
@@ -94,7 +106,8 @@ class HostingPlugin:
             raise RuntimeError("hosting_identity_service_unavailable")
         self._read_port = port
         blueprint = Blueprint(
-            "hosting_plugin", __name__, template_folder="templates")
+            "hosting_plugin", __name__, root_path=_package_root(),
+            template_folder="templates")
 
         @blueprint.app_template_filter("hosting_local_time")
         def hosting_local_time(value):
