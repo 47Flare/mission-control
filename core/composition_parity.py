@@ -83,33 +83,38 @@ def snapshot_composition(app, *, navigation=None) -> dict:
 def compare_compositions(left: dict, right: dict) -> dict:
     """Report differences; never treats differing route counts as a failure."""
     def route_map(snapshot):
-        return {(route["path"], method): route["endpoint"]
-                for route in snapshot.get("routes", [])
-                for method in route.get("methods", [])}
+        grouped = defaultdict(set)
+        for route in snapshot.get("routes", []):
+            for method in route.get("methods", []):
+                grouped[(route["path"], method)].add(route["endpoint"])
+        return {key: sorted(endpoints) for key, endpoints in grouped.items()}
 
     left_routes = route_map(left)
     right_routes = route_map(right)
     route_keys = set(left_routes) | set(right_routes)
     route_differences = [
         {"path": path, "method": method,
-         "left_endpoint": left_routes.get((path, method)),
-         "right_endpoint": right_routes.get((path, method))}
+         "left_endpoints": left_routes.get((path, method), []),
+         "right_endpoints": right_routes.get((path, method), [])}
         for path, method in sorted(route_keys)
-        if left_routes.get((path, method)) != right_routes.get((path, method))
+        if left_routes.get((path, method), []) != right_routes.get((path, method), [])
     ]
 
     def policy_map(snapshot):
-        return {(item["path"], item["method"]): item["permission"]
-                for item in snapshot.get("route_policies", [])}
+        grouped = defaultdict(set)
+        for item in snapshot.get("route_policies", []):
+            grouped[(item["path"], item["method"])].add(
+                (item["endpoint"], item["permission"]))
+        return {key: sorted(policies) for key, policies in grouped.items()}
 
     left_policies, right_policies = policy_map(left), policy_map(right)
     policy_keys = set(left_policies) | set(right_policies)
     policy_differences = [
         {"path": path, "method": method,
-         "left_permission": left_policies.get((path, method)),
-         "right_permission": right_policies.get((path, method))}
+         "left_policies": left_policies.get((path, method), []),
+         "right_policies": right_policies.get((path, method), [])}
         for path, method in sorted(policy_keys)
-        if left_policies.get((path, method)) != right_policies.get((path, method))
+        if left_policies.get((path, method), []) != right_policies.get((path, method), [])
     ]
 
     def module_map(snapshot):

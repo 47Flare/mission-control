@@ -72,8 +72,8 @@ class CompositionParityTests(unittest.TestCase):
         diff = compare_compositions(left, right)
         route = next(item for item in diff["routes_and_methods"]
                      if item["path"] == "/sample" and item["method"] == "GET")
-        self.assertIsNone(route["left_endpoint"])
-        self.assertEqual(route["right_endpoint"], "g45_parity.view")
+        self.assertEqual(route["left_endpoints"], [])
+        self.assertEqual(route["right_endpoints"], ["g45_parity.view"])
         self.assertIn("sample", {item["name"] for item in diff["modules_and_dependencies"]})
         self.assertEqual(diff["navigation"]["admin"]["left_only"], ["/dashboard/legacy"])
         self.assertEqual(diff["navigation"]["admin"]["right_only"], ["/dashboard/sample"])
@@ -81,6 +81,21 @@ class CompositionParityTests(unittest.TestCase):
                             for item in diff["policies"]))
         self.assertEqual(diff["csrf_gaps"]["right"], [])
         self.assertFalse(diff["equal"])
+
+    def test_diff_preserves_duplicate_path_method_endpoints(self):
+        left = {"routes": [
+            {"path": "/shared", "endpoint": "first", "methods": ["GET"]},
+            {"path": "/shared", "endpoint": "second", "methods": ["GET"]},
+        ]}
+        right = {"routes": [
+            {"path": "/shared", "endpoint": "first", "methods": ["GET"]},
+        ]}
+        difference = compare_compositions(left, right)["routes_and_methods"]
+        self.assertEqual(difference, [{
+            "path": "/shared", "method": "GET",
+            "left_endpoints": ["first", "second"],
+            "right_endpoints": ["first"],
+        }])
 
     def test_snapshot_marks_discovered_disabled_separately_from_absence(self):
         app = self.make_app(enabled=())
