@@ -26,7 +26,8 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
                                  initialize_legacy_modules=False,
                                  legacy_modules=None, allow_source_tree=False,
                                  include_legacy_monitoring=False,
-                                 include_core_dashboard_shell=False):
+                                 include_core_dashboard_shell=False,
+                                 dashboard_read_model=None):
     """Compose an unpublished Dashboard app; activation is explicit and fail-closed.
 
     Plugin sources are the static Core catalog. ``legacy-support`` is included
@@ -128,8 +129,9 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
                 app, auth_blueprint,
                 include_client_routes=(account_selection is not None
                                         and not include_legacy_dashboard))
-        from .dashboard_shell import install_modular_dashboard_shell
-        install_modular_dashboard_shell(app)
+        _install_dashboard_shell(
+            app, dashboard_read_model=dashboard_read_model,
+            include_client_home=False)
         app.extensions["47flare.dashboard.bootstrap"] = "modular-core-dashboard"
         if oauth_flow is not None:
             app.extensions["47flare.identity.oauth_flow"] = oauth_flow
@@ -151,12 +153,32 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
             include_client_routes=(account_selection is not None
                                    and not include_legacy_dashboard))
     if include_core_dashboard_shell:
-        from .dashboard_shell import install_modular_dashboard_shell
-        install_modular_dashboard_shell(app, include_client_home=True)
+        _install_dashboard_shell(
+            app, dashboard_read_model=dashboard_read_model,
+            include_client_home=True)
     app.extensions["47flare.dashboard.bootstrap"] = "modular-core"
     if oauth_flow is not None:
         app.extensions["47flare.identity.oauth_flow"] = oauth_flow
     return app
+
+
+def _install_dashboard_shell(app, *, dashboard_read_model=None,
+                              include_client_home=False):
+    """Inject the host's Dashboard read port before installing Core routes.
+
+    The transitional adapter is selected only at this composition boundary.
+    Independent hosts can supply their own implementation without importing
+    legacy handlers into ``core.dashboard_shell``.
+    """
+    read_model = dashboard_read_model
+    if read_model is None:
+        from .legacy_modules.dashboard_read_model import LegacyDashboardReadModel
+        read_model = LegacyDashboardReadModel()
+    if not callable(getattr(read_model, "read", None)):
+        raise ValueError("Dashboard composition requires a read-model port")
+    app.extensions["47flare.dashboard.read_model"] = read_model
+    from .dashboard_shell import install_modular_dashboard_shell
+    install_modular_dashboard_shell(app, include_client_home=include_client_home)
 
 
 def _register_core_auth_blueprint(app, blueprint, *, include_client_routes):

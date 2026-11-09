@@ -1,3 +1,20 @@
+# Decomposição do legacy — estado G54 e inventário histórico G49
+
+## Overlay actual — G54 Dashboard read model
+
+Base G53: `9a190e54f9bcf9c1bdf503d0c96d49b3faa5f88c`.
+
+- `core/dashboard_shell.py` deixou de importar directamente `clients`, `support` e `tool_catalog` para construir o catálogo e o contexto de landing. A composição host instala a porta `DashboardReadModel` e o adapter transitório `LegacyDashboardReadModel`.
+- O adapter volta a consultar a autoridade Core de identidade, `clients.current_user/current_account_context/user_contexts/client_module_links`, permissões de Support e disponibilidade das rotas em cada pedido. Não mantém cache, não executa SQL próprio nem inicia operações externas.
+- A leitura continua fisicamente dependente dos handlers legacy `clients.py`, `support.py` e `tool_catalog.py`; a extracção é de fronteira e ownership, não independência de implementação.
+- `core/dashboard_preferences.py` permanece ligado directamente a `clients.py` para ler/gravar pins e preferências. `auth.py`, `legacy_dashboard_composition.py` e inicializadores/handlers também permanecem no caminho operacional.
+- G54 acrescenta evidência de sessão/contexto por HTTP e revogação de memberships/delegações antes dos pedidos de landing e Tickets. A paridade completa, OAuth operacional e os 17 testes ignorados permanecem não verificados.
+- Evidência detalhada, origem, resultados e limitações: [relatório G54](../core/G54-I-REPORT.md).
+
+**Próxima fronteira candidata:** `DashboardPreferencesPort`, com escopo derivado da mesma authority, protecção CSRF Core e revalidação de conta/delegação por operação. A implementação deve preservar o comportamento legacy e demonstrar isolamento antes de mover persistência.
+
+---
+
 # Decomposição do legacy — G49 (inventário inicial)
 
 **Base observada:** `3ef09db72bc3d8255c83a051ff1b9d51a9bed243` (`integration/g48-convergencia`).  

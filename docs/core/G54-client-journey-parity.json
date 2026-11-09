@@ -1,0 +1,558 @@
+{
+  "audit_id": "47Flare-G54-Prism-client-journey-parity",
+  "base_commit": "9a190e54f9bcf9c1bdf503d0c96d49b3faa5f88c",
+  "observed_on": "2026-11-09",
+  "environment": {
+    "os": "Windows",
+    "python": "3.12.14",
+    "mode": "Flask test client; synthetic SQLite fixture; finite fake OAuth flow",
+    "external_services": "not contacted"
+  },
+  "route_inventory": {
+    "filter": "Flask URL rules whose path starts /dashboard/client/ or is /dashboard/client/, starts /dashboard/select-account, or starts /dashboard/tickets; HEAD and OPTIONS methods omitted; each URL rule counted once, not once per method.",
+    "legacy_relevant_route_count": 29,
+    "legacy_method_endpoint_pairs": 30,
+    "core_only_g53_relevant_route_count": 12,
+    "core_only_g53_method_endpoint_pairs": 12,
+    "legacy_only_path_patterns": [
+      "/dashboard/client/databases",
+      "/dashboard/client/domains",
+      "/dashboard/client/email",
+      "/dashboard/client/email/<domain>/accounts",
+      "/dashboard/client/email/lab",
+      "/dashboard/client/email/lab/operations",
+      "/dashboard/client/files/<ident>",
+      "/dashboard/client/files/<ident>/content",
+      "/dashboard/client/history",
+      "/dashboard/client/hosting",
+      "/dashboard/client/hosting/<ident>",
+      "/dashboard/client/hosting/<ident>/backups",
+      "/dashboard/client/incidents/<incident_id>",
+      "/dashboard/client/php",
+      "/dashboard/client/php/<ident>",
+      "/dashboard/client/resources",
+      "/dashboard/client/servers"
+    ],
+    "core_only_g53_only_path_patterns": [],
+    "legacy_rules": [
+      {
+        "path": "/dashboard/client/",
+        "endpoint": "clients.client_dashboard",
+        "methods": [
+          "GET"
+        ],
+        "manager_policy": {
+          "GET": "account:access"
+        }
+      },
+      {
+        "path": "/dashboard/client/databases",
+        "endpoint": "databases.client_list",
+        "methods": [
+          "GET"
+        ],
+        "manager_policy": {
+          "GET": "databases:view"
+        }
+      },
+      {
+        "path": "/dashboard/client/domains",
+        "endpoint": "domain_manager.client_list",
+        "methods": [
+          "GET"
+        ],
+        "manager_policy": {
+          "GET": "domains:view"
+        }
+      },
+      {
+        "path": "/dashboard/client/email",
+        "endpoint": "email_manager.client_list",
+        "methods": [
+          "GET"
+        ],
+        "manager_policy": {
+          "GET": "email:view"
+        }
+      },
+      {
+        "path": "/dashboard/client/email/<domain>/accounts",
+        "endpoint": "email_manager.client_create_account",
+        "methods": [
+          "POST"
+        ],
+        "manager_policy": {
+          "POST": "email:manage"
+        }
+      },
+      {
+        "path": "/dashboard/client/email/lab",
+        "endpoint": "email_manager.client_lab",
+        "methods": [
+          "GET"
+        ],
+        "manager_policy": {
+          "GET": "email:view"
+        }
+      },
+      {
+        "path": "/dashboard/client/email/lab/operations",
+        "endpoint": "email_manager.lab_operation",
+        "methods": [
+          "POST"
+        ],
+        "manager_policy": {
+          "POST": "email:manage"
+        }
+      },
+      {
+        "path": "/dashboard/client/files/<ident>",
+        "endpoint": "file_manager.client_files",
+        "methods": [
+          "GET"
+        ],
+        "manager_policy": {
+          "GET": "files:view"
+        }
+      },
+      {
+        "path": "/dashboard/client/files/<ident>/content",
+        "endpoint": "file_manager.client_content",
+        "methods": [
+          "GET"
+        ],
+        "manager_policy": {
+          "GET": "files:view"
+        }
+      },
+      {
+        "path": "/dashboard/client/history",
+        "endpoint": "clients.client_history",
+        "methods": [
+          "GET"
+        ],
+        "manager_policy": {
+          "GET": "monitoring:view"
+        }
+      },
+      {
+        "path": "/dashboard/client/hosting",
+        "endpoint": "hosting.client_list",
+        "methods": [
+          "GET"
+        ],
+        "manager_policy": {
+          "GET": "hosting:view"
+        }
+      },
+      {
+        "path": "/dashboard/client/hosting/<ident>",
+        "endpoint": "hosting.client_detail",
+        "methods": [
+          "GET"
+        ],
+        "manager_policy": {
+          "GET": "hosting:view"
+        }
+      },
+      {
+        "path": "/dashboard/client/hosting/<ident>/backups",
+        "endpoint": "servers.client_backups",
+        "methods": [
+          "GET"
+        ],
+        "manager_policy": {
+          "GET": "hosting:view"
+        }
+      },
+      {
+        "path": "/dashboard/client/incidents/<incident_id>",
+        "endpoint": "clients.client_incident",
+        "methods": [
+          "GET"
+        ],
+        "manager_policy": {
+          "GET": "monitoring:view"
+        }
+      },
+      {
+        "path": "/dashboard/client/login",
+        "endpoint": "client_login",
+        "methods": [
+          "GET"
+        ],
+        "manager_policy": {
+          "GET": null
+        }
+      },
+      {
+        "path": "/dashboard/client/login/google",
+        "endpoint": "client_google_login",
+        "methods": [
+          "GET"
+        ],
+        "manager_policy": {
+          "GET": null
+        }
+      },
+      {
+        "path": "/dashboard/client/php",
+        "endpoint": "php_manager.client_list",
+        "methods": [
+          "GET"
+        ],
+        "manager_policy": {
+          "GET": "php:view"
+        }
+      },
+      {
+        "path": "/dashboard/client/php/<ident>",
+        "endpoint": "php_manager.client_detail",
+        "methods": [
+          "GET",
+          "POST"
+        ],
+        "manager_policy": {
+          "GET": "php:view",
+          "POST": "php:manage"
+        }
+      },
+      {
+        "path": "/dashboard/client/resources",
+        "endpoint": "resources.client_list",
+        "methods": [
+          "GET"
+        ],
+        "manager_policy": {
+          "GET": "resources:view"
+        }
+      },
+      {
+        "path": "/dashboard/client/servers",
+        "endpoint": "servers.client_servers",
+        "methods": [
+          "GET"
+        ],
+        "manager_policy": {
+          "GET": "servers:view"
+        }
+      },
+      {
+        "path": "/dashboard/select-account",
+        "endpoint": "clients.select_account",
+        "methods": [
+          "POST"
+        ],
+        "manager_policy": {
+          "POST": "account:select"
+        }
+      },
+      {
+        "path": "/dashboard/select-account",
+        "endpoint": "clients.select_account_page",
+        "methods": [
+          "GET"
+        ],
+        "manager_policy": {
+          "GET": "account:select"
+        }
+      },
+      {
+        "path": "/dashboard/tickets",
+        "endpoint": "support.ticket_create",
+        "methods": [
+          "POST"
+        ],
+        "manager_policy": {
+          "POST": "support:manage"
+        }
+      },
+      {
+        "path": "/dashboard/tickets",
+        "endpoint": "support.ticket_list",
+        "methods": [
+          "GET"
+        ],
+        "manager_policy": {
+          "GET": "support:view"
+        }
+      },
+      {
+        "path": "/dashboard/tickets/<ticket_id>",
+        "endpoint": "support.ticket_detail",
+        "methods": [
+          "GET"
+        ],
+        "manager_policy": {
+          "GET": "support:view"
+        }
+      },
+      {
+        "path": "/dashboard/tickets/<ticket_id>/reply",
+        "endpoint": "support.ticket_reply",
+        "methods": [
+          "POST"
+        ],
+        "manager_policy": {
+          "POST": "support:manage"
+        }
+      },
+      {
+        "path": "/dashboard/tickets/<ticket_id>/update",
+        "endpoint": "support.ticket_update",
+        "methods": [
+          "POST"
+        ],
+        "manager_policy": {
+          "POST": "support:manage"
+        }
+      },
+      {
+        "path": "/dashboard/tickets/new",
+        "endpoint": "support.ticket_new",
+        "methods": [
+          "GET"
+        ],
+        "manager_policy": {
+          "GET": "support:manage"
+        }
+      },
+      {
+        "path": "/dashboard/tickets/notifications/read",
+        "endpoint": "support.mark_notifications_read",
+        "methods": [
+          "POST"
+        ],
+        "manager_policy": {
+          "POST": "support:view"
+        }
+      }
+    ],
+    "core_only_g53_rules": [
+      {
+        "path": "/dashboard/client/",
+        "endpoint": "core_dashboard_client_home",
+        "methods": [
+          "GET"
+        ],
+        "manager_policy": {
+          "GET": null
+        }
+      },
+      {
+        "path": "/dashboard/client/login",
+        "endpoint": "core_auth.client_login_page",
+        "methods": [
+          "GET"
+        ],
+        "manager_policy": {
+          "GET": null
+        }
+      },
+      {
+        "path": "/dashboard/client/login/google",
+        "endpoint": "core_auth.client_login_start",
+        "methods": [
+          "GET"
+        ],
+        "manager_policy": {
+          "GET": null
+        }
+      },
+      {
+        "path": "/dashboard/select-account",
+        "endpoint": "core_auth.select_account",
+        "methods": [
+          "POST"
+        ],
+        "manager_policy": {
+          "POST": null
+        }
+      },
+      {
+        "path": "/dashboard/select-account",
+        "endpoint": "core_auth.select_account_page",
+        "methods": [
+          "GET"
+        ],
+        "manager_policy": {
+          "GET": null
+        }
+      },
+      {
+        "path": "/dashboard/tickets",
+        "endpoint": "support.ticket_create",
+        "methods": [
+          "POST"
+        ],
+        "manager_policy": {
+          "POST": "support:manage"
+        }
+      },
+      {
+        "path": "/dashboard/tickets",
+        "endpoint": "support.ticket_list",
+        "methods": [
+          "GET"
+        ],
+        "manager_policy": {
+          "GET": "support:view"
+        }
+      },
+      {
+        "path": "/dashboard/tickets/<ticket_id>",
+        "endpoint": "support.ticket_detail",
+        "methods": [
+          "GET"
+        ],
+        "manager_policy": {
+          "GET": "support:view"
+        }
+      },
+      {
+        "path": "/dashboard/tickets/<ticket_id>/reply",
+        "endpoint": "support.ticket_reply",
+        "methods": [
+          "POST"
+        ],
+        "manager_policy": {
+          "POST": "support:manage"
+        }
+      },
+      {
+        "path": "/dashboard/tickets/<ticket_id>/update",
+        "endpoint": "support.ticket_update",
+        "methods": [
+          "POST"
+        ],
+        "manager_policy": {
+          "POST": "support:manage"
+        }
+      },
+      {
+        "path": "/dashboard/tickets/new",
+        "endpoint": "support.ticket_new",
+        "methods": [
+          "GET"
+        ],
+        "manager_policy": {
+          "GET": "support:manage"
+        }
+      },
+      {
+        "path": "/dashboard/tickets/notifications/read",
+        "endpoint": "support.mark_notifications_read",
+        "methods": [
+          "POST"
+        ],
+        "manager_policy": {
+          "POST": "support:view"
+        }
+      }
+    ],
+    "legacy_unique_path_pattern_count": 27,
+    "core_only_g53_unique_path_pattern_count": 10
+  },
+  "journeys": {
+    "direct_account_selection_and_landing": {
+      "legacy": {
+        "GET_select_account": 200,
+        "POST_invalid_csrf": 403,
+        "POST_valid": 303,
+        "redirect": "/dashboard/client/",
+        "GET_landing": 200,
+        "selected_account_label_visible": false,
+        "ticket_link_visible": true,
+        "client_catalog_links": [
+          "/dashboard/client/domains",
+          "/dashboard/client/history",
+          "/dashboard/client/hosting",
+          "/dashboard/client/php",
+          "/dashboard/client/resources",
+          "/dashboard/client/servers"
+        ]
+      },
+      "core_only_g53": {
+        "GET_select_account": 200,
+        "POST_invalid_csrf": 403,
+        "POST_valid": 303,
+        "redirect": "/dashboard/client/",
+        "GET_landing": 200,
+        "selected_account_label_visible": true,
+        "ticket_link_visible": true,
+        "client_catalog_links": []
+      }
+    },
+    "support_tickets_view_only": {
+      "legacy": {
+        "GET_list": 200,
+        "GET_manage_page": 403,
+        "POST_invalid_csrf_create": 403
+      },
+      "core_only_g53": {
+        "GET_list": 200,
+        "GET_manage_page": 403,
+        "POST_invalid_csrf_create": 400
+      }
+    }
+  },
+  "delegation_revocation": {
+    "before": {
+      "legacy_landing": 200,
+      "legacy_context_label_visible": false,
+      "core_landing": 200,
+      "core_context_label_visible": true
+    },
+    "after": {
+      "legacy_landing": 302,
+      "legacy_location": "/dashboard/select-account",
+      "core_landing": 302,
+      "core_location": "/dashboard/select-account",
+      "legacy_ticket_list": 403,
+      "core_ticket_list": 403,
+      "selected_context_retained": false
+    }
+  },
+  "csrf_difference": {
+    "endpoint": "POST /dashboard/tickets",
+    "legacy_status": 403,
+    "core_only_g53_status": 400,
+    "interpretation": "Observed semantic/status divergence: legacy handler and Core guard both reject invalid CSRF, but return different HTTP statuses. Contract/status parity remains pending; no normalization was performed."
+  },
+  "limitations": [
+    "Evidence is synthetic and uses the existing test_panel fixture, which blocks socket and subprocess calls.",
+    "This is route/journey evidence for the exact G53 base, not full product parity.",
+    "Core-only G53 enables only the existing legacy-support adapter; business module routes remain absent.",
+    "The Core lab account-selection/auth flow is a finite fake; no Google OAuth is exercised.",
+    "The complete suite was not run in this Prism task; only the 3 directed tests were run.",
+    "No operational features, services, CTs, real accounts, or customer data were accessed."
+  ],
+  "source_commit": "9a190e54f9bcf9c1bdf503d0c96d49b3faa5f88c",
+  "status": "captured_from_local_synthetic_flask_test_clients",
+  "tests": {
+    "command": ".\\.venv\\Scripts\\python.exe -m unittest discover -s tests -p 'test_g54_client_journey_parity.py' -v",
+    "executed": 3,
+    "passed": 3,
+    "failed": 0,
+    "full_suite": "not_run"
+  },
+  "policy_semantics": {
+    "legacy_account_selection": "Plugin Manager route policy account:select; handler revalidates current user/context and checks CSRF via clients.csrf_required.",
+    "core_only_g53_account_selection": "Host Core auth blueprint, outside plugin route policy metadata; handler checks authenticated client role and Core CSRF guard before account-selection port.",
+    "legacy_client_landing": "Plugin Manager route policy account:access; legacy handler revalidates membership/context via clients.py and redirects to account selection when context is absent.",
+    "core_only_g53_client_landing": "No Plugin Manager route policy metadata; G53 handler checks identity role, account-selection contexts and current selected context before reusing the shared shell.",
+    "tickets": "Both compositions expose support.ticket_list/support.ticket_create with support:view GET and support:manage POST policies; handler-level Support checks remain active."
+  },
+  "catalog_difference": {
+    "legacy_client_links": [
+      "/dashboard/client/domains",
+      "/dashboard/client/history",
+      "/dashboard/client/hosting",
+      "/dashboard/client/php",
+      "/dashboard/client/resources",
+      "/dashboard/client/servers"
+    ],
+    "core_only_g53_client_links": [],
+    "meaning": "On this synthetic fixture, six module paths are visible in the legacy portal and none in the Core-only G53 shell. Tickets and account-switch navigation are visible in both."
+  }
+}

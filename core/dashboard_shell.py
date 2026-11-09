@@ -18,45 +18,25 @@ from .contracts import AuthorizationRequest
 
 
 def _dashboard_data(identity):
-    admin = identity.role == "superadmin"
-    client_links = []
-    client_context = None
-    ticket_access = False
-    ticket_manage = False
-    unread = 0
-    context_count = 0
-    if identity.role == "client":
-        import clients
-        user = clients.current_user()
-        client_context = clients.current_account_context(required=False)
-        context_count = len(clients.user_contexts(user["id"]))
-        if client_context:
-            client_links = [
-                (label, path) for label, path in clients.client_module_links(
-                    client_context["client"]["id"])
-                if _path_available(current_app, path)]
-            import support
-            ticket_access = bool(
-                _path_available(current_app, "/dashboard/tickets")
-                and support.context_permission(client_context, "view"))
-            ticket_manage = bool(ticket_access and support.context_permission(
-                client_context, "manage"))
-            if ticket_access:
-                client_links = list(client_links) + [("Tickets", "/dashboard/tickets")]
-            unread = support.unread_count(context=client_context) if ticket_access else 0
-    elif not admin:
+    # The shell owns rendering and route-level filtering. Reading client,
+    # Support and catalogue data belongs to a host-injected Core port so this
+    # Core module does not import legacy handlers or other plugins.
+    read_model = current_app.extensions.get("47flare.dashboard.read_model")
+    reader = getattr(read_model, "read", None)
+    if not callable(reader):
+        abort(503)
+    data = reader(identity)
+    required = (
+        "tools", "client_links", "client_context", "ticket_access",
+        "ticket_manage", "unread", "context_count", "admin",
+    )
+    if any(not hasattr(data, name) for name in required):
+        raise RuntimeError("dashboard read model returned an invalid result")
+    if data.admin is not (identity.role == "superadmin"):
+        raise RuntimeError("dashboard read model role does not match Core identity")
+    if identity.role not in {"superadmin", "client"}:
         abort(403)
-    from tool_catalog import visible_tools
-    client_paths = {path for _label, path in client_links}
-    tools = visible_tools(
-        admin, client_paths,
-        path_available=lambda path: _path_available(current_app, path))
-    return {
-        "tools": tools, "client_links": client_links,
-        "client_context": client_context, "ticket_access": ticket_access,
-        "ticket_manage": ticket_manage, "unread": unread,
-        "context_count": context_count, "admin": admin,
-    }
+    return {name: getattr(data, name) for name in required}
 
 
 def _path_available(app, path):

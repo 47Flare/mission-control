@@ -18,6 +18,10 @@ class G48DashboardMonitoringHTTPTests(unittest.TestCase):
         provider = MonitoringProvider()
         provider.status["checked_at"] = datetime.now(timezone.utc).isoformat()
         app = helper.make_app(provider=provider, authorized=authorized)
+        # This test mounts the shell outside the production composition root.
+        # Supply the host-owned read port explicitly, as G54 now requires.
+        from core.legacy_modules.dashboard_read_model import LegacyDashboardReadModel
+        app.extensions["47flare.dashboard.read_model"] = LegacyDashboardReadModel()
         install_modular_dashboard_shell(app)
         return helper.admin_client(app)
 

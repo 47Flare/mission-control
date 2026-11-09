@@ -74,6 +74,26 @@ class HostingContextResolver(Protocol):
     def __call__(self, hosting_id: str) -> HostingContext | None: ...
 
 
+@dataclass(frozen=True)
+class DashboardReadData:
+    """Authorized data for one host-rendered Dashboard landing request."""
+
+    tools: tuple[Mapping[str, Any], ...]
+    client_links: tuple[tuple[str, str], ...]
+    client_context: Mapping[str, Any] | None
+    ticket_access: bool
+    ticket_manage: bool
+    unread: int
+    context_count: int
+    admin: bool
+
+
+class DashboardReadModel(Protocol):
+    """Host-owned, request-scoped read port for Dashboard landing data."""
+
+    def read(self, identity: Identity) -> DashboardReadData: ...
+
+
 class AuditSink(Protocol):
     def emit(self, event: str, fields: Mapping[str, Any]) -> None: ...
 

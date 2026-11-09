@@ -1,14 +1,24 @@
 # Estado atual — Operação Libertação Total
 
+## Overlay atual — G54 porta de leitura do Dashboard (em integração)
+
+- Base exacta: G53 congelada `9a190e54f9bcf9c1bdf503d0c96d49b3faa5f88c`; branch `integration/g54-continuum`, worktree `integration-bo-g54-inter`.
+- Ownership: Inter — `core/dashboard.py`, `core/dashboard_shell.py`, manifesto/relatório/coordenação; Nexus — contrato e adapter em `core/contracts.py`, `core/legacy_modules/dashboard_read_model.py`; Aegis — prova de contexto/sessão/revogação; Prism — matriz HTTP e paridade de jornada.
+- Nexus: `feature/g54-dashboard-read-port`, commits `697bffd70c3748974275863009ffd28482a416f9` e `638e6a2b7817ba1c790a4a87571131605550a592`; worktree limpa.
+- Aegis: `feature/g54-session-revocation-evidence`, commits `321e29e8d46cb894cf205040b7430caaec5291c5` e `a7aeb5ccca3eb3bf2cc16606b317e526d3a81322`; worktree limpa.
+- Prism: `feature/g54-client-parity`, entrega em validação; sem runtime sob ownership Prism.
+- A G54 move a leitura do catálogo/contexto para uma porta host-owned e mantém o adapter sobre `clients.py`/`support.py`/`tool_catalog.py`. A independência física permanece pendente. `dashboard_preferences.py` continua dependente de `clients.py`.
+- G53 permanece intocada. Sem serviços reais, Google, CTs, dados/credenciais, migrations operacionais, push ou publicação. Os 17 testes historicamente ignorados mantêm-se pendentes.
+
 ## Overlay atual — G53 jornada de cliente Core-only
 
-- Base: candidata G52 `ae6043d7d64a4b2db6088fd42251f64acf50bf3c`, preservada; auditoria Seth read-only concluída.
-- Central G53: `integration/g53-client-journey`, worktree `integration-bo-g53-inter`, criada no SHA G52 congelado.
-- Commit funcional G53: `5d00714aee6b2b0cadbd46cb4175006daae538db`; segue-se apenas a finalização documental antes de congelar o tip para Seth.
-- Integradas selectivamente as entregas Nexus `e2bd28af4ea218614633441aa9108ba7806518e5`, Prism `2810129770e07e1d0d5aaa6a7b94d24a2df4b1d7` e Aegis `4b849635c4fd61736d7302f1cf3fb4c23c517d79`. Os três ramos de origem ficaram limpos; o manifesto regista blobs e SHA-256.
-- A landing `/dashboard/client/` existe apenas quando a factory Core recebe opt-in explícito em `FLAREBO_LAB=1`, com Core auth e account-selection; o default e o portal legacy não mudam.
-- Suite central: 827 executados, 810 aprovados, 17 ignorados, zero falhas/erros. Os 17 continuam pendentes: 10 Linux Engine/Filer e 7 Email legacy.
-- Sem alterações ao default legacy/OAuth. Apenas fixtures sintéticas; sem Google, serviços, CTs, credenciais/dados reais, migrations operacionais, push ou publicação. Próximo: congelar G53, pedir auditoria Seth read-only e iniciar G54 noutra worktree.
+- Base: candidata G52 `ae6043d7d64a4b2db6088fd42251f64acf50bf3c`, preservada.
+- Central G53: `integration/g53-client-journey` @ `9a190e54f9bcf9c1bdf503d0c96d49b3faa5f88c`, worktree `integration-bo-g53-inter`, limpa e preservada.
+- Integradas selectivamente as entregas Nexus `e2bd28af4ea218614633441aa9108ba7806518e5`, Prism `2810129770e07e1d0d5aaa6a7b94d24a2df4b1d7` e Aegis `4b849635c4fd61736d7302f1cf3fb4c23c517d79`. A landing `/dashboard/client/` mantém opt-in explícito `FLAREBO_LAB=1`; o default legacy e o OAuth operacional não mudaram.
+- Suite G53: 827 executados, 810 aprovados, 17 ignorados, zero falhas/erros. Os 17 continuam pendentes: 10 Linux Engine/Filer e 7 Email legacy.
+- Seth auditou read-only exatamente o SHA G53: 13/13 artefactos de manifesto válidos; GO condicionado para desenvolvimento sintético, NO-GO para OAuth operacional, paridade total, substituição ou publicação.
+- O parecer Seth assinalou que os testes de revogação G53 aceitam vários códigos HTTP; G54 acrescenta provas que fixam a re-seleção de conta e a resposta 403 dos tickets, sem reescrever G53.
+- G54 decorre numa worktree e branch novas a partir do SHA G53; sem Google, serviços, CTs, credenciais/dados reais, migrations operacionais, push ou publicação.
 
 ## Overlay actual — G52 candidata consolidada; auditoria concluída
 

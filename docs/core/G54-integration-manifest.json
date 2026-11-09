@@ -1,0 +1,253 @@
+{
+  "mission": "G54",
+  "base_commit": "9a190e54f9bcf9c1bdf503d0c96d49b3faa5f88c",
+  "integration_branch": "integration/g54-continuum",
+  "integration_worktree": "C:\\Users\\Montas\\Documents\\47flare\\worktrees\\integration-bo-g54-inter",
+  "integration_commit": null,
+  "scope": "Dashboard read-model port, revocation evidence, client journey parity, and explicit host injection. Synthetic development only.",
+  "sources": {
+    "nexus": [
+      "697bffd70c3748974275863009ffd28482a416f9",
+      "638e6a2b7817ba1c790a4a87571131605550a592"
+    ],
+    "aegis": [
+      "321e29e8d46cb894cf205040b7430caaec5291c5",
+      "a7aeb5ccca3eb3bf2cc16606b317e526d3a81322"
+    ],
+    "prism": [
+      "b23c6fd5785df11027e94a19e7db27a2ee752173"
+    ]
+  },
+  "files": [
+    {
+      "path": "core/contracts.py",
+      "category": "integration",
+      "source": {
+        "branch": "feature/g54-dashboard-read-port",
+        "commit": "638e6a2b7817ba1c790a4a87571131605550a592",
+        "git_blob": "81a4c360e3706d01a56909e7f62d6d52acb5d08a",
+        "sha256": "a15affe4a6770f59193482c16b32d0f5adbd4045b4a55507d8149d39abaef655",
+        "matches_integrated_bytes": true
+      },
+      "integrated": {
+        "git_blob": "81a4c360e3706d01a56909e7f62d6d52acb5d08a",
+        "sha256": "a15affe4a6770f59193482c16b32d0f5adbd4045b4a55507d8149d39abaef655"
+      },
+      "note": "Public Core contract: DashboardReadModel and DashboardReadData."
+    },
+    {
+      "path": "core/legacy_modules/dashboard_read_model.py",
+      "category": "integration",
+      "source": {
+        "branch": "feature/g54-dashboard-read-port",
+        "commit": "638e6a2b7817ba1c790a4a87571131605550a592",
+        "git_blob": "e3bd939675a857f6e0d160ea41a4c0301ef84c4f",
+        "sha256": "d259bd8e99a11203579c421bccb269a236e732ac25ed92b425346796e54075eb",
+        "matches_integrated_bytes": true
+      },
+      "integrated": {
+        "git_blob": "e3bd939675a857f6e0d160ea41a4c0301ef84c4f",
+        "sha256": "d259bd8e99a11203579c421bccb269a236e732ac25ed92b425346796e54075eb"
+      },
+      "note": "Transitional request-scoped host adapter; delegates to current authorities."
+    },
+    {
+      "path": "tests/test_dashboard_read_model_port.py",
+      "category": "test",
+      "source": {
+        "branch": "feature/g54-dashboard-read-port",
+        "commit": "638e6a2b7817ba1c790a4a87571131605550a592",
+        "git_blob": "95bf0f36d99189e22017a68f33251bb8fd27b554",
+        "sha256": "832537aab796bddb4a7b0f68946845c141a076a201817a593149f5b1a141954e",
+        "matches_integrated_bytes": true
+      },
+      "integrated": {
+        "git_blob": "95bf0f36d99189e22017a68f33251bb8fd27b554",
+        "sha256": "832537aab796bddb4a7b0f68946845c141a076a201817a593149f5b1a141954e"
+      },
+      "note": "Read-model port contract and identity validation tests."
+    },
+    {
+      "path": "tests/test_g54_client_context_revocation.py",
+      "category": "test",
+      "source": {
+        "branch": "feature/g54-session-revocation-evidence",
+        "commit": "a7aeb5ccca3eb3bf2cc16606b317e526d3a81322",
+        "git_blob": "7e09178e3ad47a1a25d19b716fd8ffd651bc8676",
+        "sha256": "ec0babed2a79760603d168379b3ded651d8e0ba84857d6514fcb81455fcb27a7",
+        "matches_integrated_bytes": true
+      },
+      "integrated": {
+        "git_blob": "7e09178e3ad47a1a25d19b716fd8ffd651bc8676",
+        "sha256": "ec0babed2a79760603d168379b3ded651d8e0ba84857d6514fcb81455fcb27a7"
+      },
+      "note": "HTTP evidence for context and delegation revocation."
+    },
+    {
+      "path": "docs/core/G54-AEGIS-REPORT.md",
+      "category": "documentation",
+      "source": {
+        "branch": "feature/g54-session-revocation-evidence",
+        "commit": "a7aeb5ccca3eb3bf2cc16606b317e526d3a81322",
+        "git_blob": "b885168207097334ab34662cb097cb3420d725fa",
+        "sha256": "2174f8084a06fdfb723760669ce02438c1a937ef7eb3db1ead967ed14be8d9d4",
+        "matches_integrated_bytes": true
+      },
+      "integrated": {
+        "git_blob": "b885168207097334ab34662cb097cb3420d725fa",
+        "sha256": "2174f8084a06fdfb723760669ce02438c1a937ef7eb3db1ead967ed14be8d9d4"
+      },
+      "note": "Aegis findings and test evidence."
+    },
+    {
+      "path": "tests/test_g54_client_journey_parity.py",
+      "category": "test",
+      "source": {
+        "branch": "feature/g54-client-parity",
+        "commit": "b23c6fd5785df11027e94a19e7db27a2ee752173",
+        "git_blob": "998d5aef0afc524e7cfbdef57d8a95b8f98916bf",
+        "sha256": "81125ac033e5a63b630bfc90e73ebc2c30bb68db539917db11f1ca212103e2f5",
+        "matches_integrated_bytes": true
+      },
+      "integrated": {
+        "git_blob": "998d5aef0afc524e7cfbdef57d8a95b8f98916bf",
+        "sha256": "81125ac033e5a63b630bfc90e73ebc2c30bb68db539917db11f1ca212103e2f5"
+      },
+      "note": "Synthetic client journey and parity assertions."
+    },
+    {
+      "path": "docs/core/G54-PRISM.md",
+      "category": "documentation",
+      "source": {
+        "branch": "feature/g54-client-parity",
+        "commit": "b23c6fd5785df11027e94a19e7db27a2ee752173",
+        "git_blob": "633d0027e322c0e9763c8be8b419a06eb91e35f1",
+        "sha256": "5b117726b413a4ceb441611dfef1aed9367a7d2587289ca8cc018c98cdf7d898",
+        "matches_integrated_bytes": true
+      },
+      "integrated": {
+        "git_blob": "633d0027e322c0e9763c8be8b419a06eb91e35f1",
+        "sha256": "5b117726b413a4ceb441611dfef1aed9367a7d2587289ca8cc018c98cdf7d898"
+      },
+      "note": "Parity analysis and scope limits."
+    },
+    {
+      "path": "docs/core/G54-client-journey-parity.json",
+      "category": "evidence",
+      "source": {
+        "branch": "feature/g54-client-parity",
+        "commit": "b23c6fd5785df11027e94a19e7db27a2ee752173",
+        "git_blob": "900224b620ee23b1d8bab39da6e61f1387454abc",
+        "sha256": "bfe5f6ded943491891d39067e4f5fb7a32e0331bab603e737965d49a8db6d4aa",
+        "matches_integrated_bytes": true
+      },
+      "integrated": {
+        "git_blob": "900224b620ee23b1d8bab39da6e61f1387454abc",
+        "sha256": "bfe5f6ded943491891d39067e4f5fb7a32e0331bab603e737965d49a8db6d4aa"
+      },
+      "note": "Machine-readable route and journey comparison."
+    },
+    {
+      "path": "core/dashboard.py",
+      "category": "integration",
+      "source": {
+        "branch": "integration/g54-continuum",
+        "base_commit": "9a190e54f9bcf9c1bdf503d0c96d49b3faa5f88c",
+        "git_blob": "bdfcc94427d6fea634315557059a8f42f7e4add9",
+        "sha256_at_base": "7f3e537336ea9bffc10c5c4589dd88fd767348601e060ebcbb3d007a36fa5198"
+      },
+      "integrated": {
+        "git_blob": "c85a180b369c3ae50db389a486efc3468e0470a5",
+        "sha256": "802ea2c4174535006b9cad35741e1f79765329c5495cba700bafb690ff5175e5"
+      },
+      "note": "Host composition injects read-model port before shell installation."
+    },
+    {
+      "path": "core/dashboard_shell.py",
+      "category": "integration",
+      "source": {
+        "branch": "integration/g54-continuum",
+        "base_commit": "9a190e54f9bcf9c1bdf503d0c96d49b3faa5f88c",
+        "git_blob": "fd36bc125e7b88f7a5f64993024a7cf6815282c6",
+        "sha256_at_base": "79b54969359ba550d6c40e212d4d48954de1c4e51ae58d735dff1a41ae18987a"
+      },
+      "integrated": {
+        "git_blob": "007ceaa44d5c5c8e342589fd1c9f519d081d1011",
+        "sha256": "108221eb9467e5b61a5bacf053807f1ed0707798ee0d696568768657a53847f3"
+      },
+      "note": "Shell reads only the injected port and validates result shape/role."
+    },
+    {
+      "path": "tests/test_g54_dashboard_read_model_boundary.py",
+      "category": "test",
+      "source": {
+        "branch": "integration/g54-continuum",
+        "base_commit": "9a190e54f9bcf9c1bdf503d0c96d49b3faa5f88c",
+        "git_blob": null,
+        "sha256_at_base": null
+      },
+      "integrated": {
+        "git_blob": "9c24d15fde2c754f00f6df2a67766c072f8cfe22",
+        "sha256": "6cf1058dad3018d523a94356f925d30bbab70885cb3f8bfdd3750002691ac025"
+      },
+      "note": "Fail-closed host read-model boundary tests."
+    },
+    {
+      "path": "tests/test_g48_dashboard_monitoring_http.py",
+      "category": "test-adaptation",
+      "source": {
+        "branch": "integration/g54-continuum",
+        "base_commit": "9a190e54f9bcf9c1bdf503d0c96d49b3faa5f88c",
+        "git_blob": "c5741c7973ed33b60123ce7d897b714e9a2a2309",
+        "sha256_at_base": "b242de5ab1fef49087f4751c8a145b80b96591db08397a12174ad9e054c7b6ca"
+      },
+      "integrated": {
+        "git_blob": "494469751587ab197fd87fe42d314772b9dc1722",
+        "sha256": "ba06e4035efd53404dc49393963739b2bcc76050f94320f6fa672c625ce6fa58"
+      },
+      "note": "Synthetic harness now supplies explicit host-owned port; no runtime policy change."
+    },
+    {
+      "path": "docs/architecture/LEGACY_DECOMPOSITION.md",
+      "category": "documentation",
+      "source": {
+        "branch": "integration/g54-continuum",
+        "base_commit": "9a190e54f9bcf9c1bdf503d0c96d49b3faa5f88c",
+        "git_blob": "e9efe65bdca042bee24b883d5992b39bbfa9253c",
+        "sha256_at_base": "e2aec552f5302db3a4befc671600dd991138226be77b565d51b18e2abcb5e750"
+      },
+      "integrated": {
+        "git_blob": "d023e60e1e682a7097bd3d6e7b910022af7043f3",
+        "sha256": "a898d3db4a0bf567d79eded373c9f0cc55336d5e8879fc32e21fbcf3deb65318"
+      },
+      "note": "G54 architecture overlay preserving earlier mission history."
+    },
+    {
+      "path": "docs/coordination/ACTIVE_MISSIONS.md",
+      "category": "coordination",
+      "source": {
+        "branch": "integration/g54-continuum",
+        "base_commit": "9a190e54f9bcf9c1bdf503d0c96d49b3faa5f88c",
+        "git_blob": "ad5e209824f6a41d3f5ce2b5ec22059f3745eca9",
+        "sha256_at_base": "3a81cd1bf3e9df0de8199993146d85f43171b980f8e54f5e09d6bf199a1c3a03"
+      },
+      "integrated": {
+        "git_blob": "5ba7012a9554b560a785b7154a0b0df7c50bb29d",
+        "sha256": "6d5e4c74615f844782d0947a50afcdfff1c0f3899cbc8dc82aa93e77e5c1ac71"
+      },
+      "note": "G54 ownership/status overlay and G53 audit status."
+    }
+  ],
+  "validation": {
+    "full_suite": "840 run, 823 passed, 17 skipped, 0 failures/errors",
+    "targeted_g48_monitoring_http": "13 passed",
+    "tests_skipped_note": "10 Linux Engine/Filer and 7 legacy Email tests remain skipped and are not counted as passing."
+  },
+  "limitations": [
+    "LegacyDashboardReadModel remains a transitional adapter over clients.py, support.py and tool_catalog.py.",
+    "dashboard_preferences.py still depends directly on clients.py.",
+    "Legacy ticket POST invalid-CSRF status is 403 while Core is 400; both reject the request.",
+    "No operational OAuth, service, CT, publication or full route parity is demonstrated."
+  ],
+  "artifacts_note": "G54-I-REPORT.md and this manifest are release artifacts. The report is excluded from files to avoid self-referential hashing; manifest hash is reported after commit."
+}
