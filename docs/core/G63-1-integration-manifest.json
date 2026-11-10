@@ -1,0 +1,196 @@
+{
+  "schema": "47flare.g63-1-integration-manifest.v1",
+  "mission": "G63.1 — Core standalone authentication and first boot",
+  "branch": "integration/g63-1-core-standalone",
+  "base_commit": "d82c1a52458608abf110c979f3137769d5374230",
+  "code_freeze_commit": "33da6084f1e465f188d2b010b5ef54957368417f",
+  "previous_audited_code_commit": "a2758811d088bd0720a70370c5218e30d22c0eae",
+  "commits": [
+    {
+      "sha": "e8189129b6d529f9753f175a1c164c1954d1f4fc",
+      "subject": "feat(core): add standalone local admin auth"
+    },
+    {
+      "sha": "3593e2a949f9fe17b6fe856688ca74cef6fd80bb",
+      "subject": "fix(core): bound dummy password verification"
+    },
+    {
+      "sha": "88f727e342733efa06addea925c06ff9607c3cb7",
+      "subject": "fix(core): align standalone logout CSRF form"
+    },
+    {
+      "sha": "b4f1eeedab7243f55f17a0ae308ab3fee6037a7e",
+      "subject": "feat(core): add standalone no-plugin composition"
+    },
+    {
+      "sha": "abf5a05420b345c196b3189957d4f4c88beda7d9",
+      "subject": "fix(core): omit lifecycle UI in standalone manager"
+    },
+    {
+      "sha": "0d49d3bc6be3f642d0e1b5e622dd0fe0cb275b82",
+      "subject": "test: add standalone Core HTTP journey harness"
+    },
+    {
+      "sha": "85a6408e7234abe529b9f2e9e568ebd6ff5a4455",
+      "subject": "test: fix standalone E2E cleanup checks"
+    },
+    {
+      "sha": "33da6084f1e465f188d2b010b5ef54957368417f",
+      "subject": "test(core): align standalone checks with runner sandbox"
+    }
+  ],
+  "agents": [
+    {
+      "name": "Forge",
+      "branch": "feature/g63-1-forge-auth",
+      "integrated_commits": [
+        "af5e8f91adcdb4c26f0988185de6cd7f39ac2330",
+        "19ecbf9d7017108d88626440cee9a1e9247da41b",
+        "39e09c76e4876fd1e98c1e9dc944545d2765abf0"
+      ]
+    },
+    {
+      "name": "Nexus",
+      "branch": "feature/g63-1-nexus-standalone",
+      "integrated_commits": [
+        "371821f888d8d52c1cc54fff0a505fd03d964fec",
+        "b6774904ff65da29791ea529108708d12cc7fe9c"
+      ]
+    },
+    {
+      "name": "Prism",
+      "branch": "feature/g63-1-prism-e2e",
+      "integrated_commits": [
+        "6d3a46b27a168ab5ed3d7e08ac15878647999fd3",
+        "5d55bbc7be11fa510943e4ccd81ab9c6a6332594"
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "core/app.py",
+      "classification": "Core standalone/auth",
+      "git_blob": "f50cc199ded25fcb72067e1e3eb93c097e05ca3f",
+      "sha256": "28ba1fdb9e2fa625e938629ff30ff2a17924c9cba760e85d78da51df15c7f874"
+    },
+    {
+      "path": "core/dashboard.py",
+      "classification": "Core standalone/auth",
+      "git_blob": "aab74f6e31ce13d2b631327a8a7bc3a7ffd8bd79",
+      "sha256": "ae617ecef44dc307c16c45fb71223c9d0c10b0cf8a756acbf76d8d10284580ed"
+    },
+    {
+      "path": "core/dashboard_shell.py",
+      "classification": "Core standalone/auth",
+      "git_blob": "12e5c94c6ce4a18950b7c8c862bddd047f1e53ad",
+      "sha256": "cebdb1013d30d08bb66521784aaf01eb33921e64272b22c2522ac3eacfe0223c"
+    },
+    {
+      "path": "core/local_auth.py",
+      "classification": "Core standalone/auth",
+      "git_blob": "05db0b7a630f295c619b81f14b9dec592a42d551",
+      "sha256": "706b4fcbd12c63b2b7df1cad8bc0072cbd13d3ce20a439315916fa04fedb7f87"
+    },
+    {
+      "path": "core/local_auth_admin.py",
+      "classification": "Core standalone/auth",
+      "git_blob": "d1177b553453b47c6860f14ea4d063cec2ce0659",
+      "sha256": "7bb7000aa42994d300648dbc57570e83683bef44a7f494b9c12e6360ae1c8739"
+    },
+    {
+      "path": "core/plugin_admin.py",
+      "classification": "Core standalone/auth",
+      "git_blob": "9202c4f49fc18ed0034b5361329ffd45918794f2",
+      "sha256": "6b8b228073436764ffa71c2af66df8232b83f795143681c7ddee2772c84c8c92"
+    },
+    {
+      "path": "core/standalone.py",
+      "classification": "Core standalone/auth",
+      "git_blob": "d671a50e8a1b61b235ca023ebc65964e34175efb",
+      "sha256": "4ed7e1565b1c9673ebf55b92eb5a34ebf02c90541ef48a31116160ea0df6a146"
+    },
+    {
+      "path": "dev/g63_1_standalone_e2e.py",
+      "classification": "harness local E2E",
+      "git_blob": "83ee0dc1b678784b4b2684abea6f9b0b03a36076",
+      "sha256": "e085c4f326d038baa616458c48dacd03481087f77faf9b43a38cc8a4822f4b54"
+    },
+    {
+      "path": "templates/admin_plugins.html",
+      "classification": "template Core",
+      "git_blob": "50e0622e955b68ea850ed9bebd0517795aa24591",
+      "sha256": "546b36ee769d8c0084875384d8b4e73014f6d25b9c2b402455e30ef1f39ed722"
+    },
+    {
+      "path": "templates/client_base.html",
+      "classification": "template Core",
+      "git_blob": "7b25241fde066cf9d2a99ebbd3717d9df151346f",
+      "sha256": "dae56e1e617832a7f7bae1e784a02138e2953b98b980a05c0814704b306c6270"
+    },
+    {
+      "path": "templates/dashboard_modular.html",
+      "classification": "template Core",
+      "git_blob": "0bb8436575b43bdd212c8288bd0e0bbc6ea39cc3",
+      "sha256": "e5f98d63533b802f005bc251d09dfa9ab1611e5805a138acd47a1dc62a31f9b5"
+    },
+    {
+      "path": "templates/standalone_login.html",
+      "classification": "template Core",
+      "git_blob": "c8389f8697bd5a6131f15edf753a20e0620083ae",
+      "sha256": "38cfa742fe4f1d0065cbdb5ce9f0a011520fc29a8a0400e9a0a82f7814218cf8"
+    },
+    {
+      "path": "tests/test_g63_local_auth.py",
+      "classification": "testes sintéticos",
+      "git_blob": "7f9c7fd5341f96172a2388491efdc59d762dcfe9",
+      "sha256": "5be7096243aa13e34fe595dc0e87592df56b378a7437339c54dba079a79d155a"
+    },
+    {
+      "path": "tests/test_standalone_composition.py",
+      "classification": "testes sintéticos",
+      "git_blob": "43400e775f07cc5e74146e9a197c44890c543296",
+      "sha256": "25d9764fc4c38e44445b4ae07438384c2215a52636f419b1ffa6f6a81b2a5631"
+    }
+  ],
+  "validation": {
+    "python": "3.12.14",
+    "dependencies": "17 pins from requirements-dev.txt installed from the verified offline Windows wheelhouse; pip check passed",
+    "consolidated_suite": {
+      "command": "python -I -B dev/run_tests.py in disposable git-archive copy with local .venv",
+      "executed": 990,
+      "passed": 973,
+      "skipped": 17,
+      "failed_or_errored": 0
+    },
+    "focused_after_final_adjustments": {
+      "tests": "tests.test_standalone_composition; tests.test_g61_plugin_state_composition",
+      "executed": 11,
+      "passed": 11,
+      "failed": 0
+    },
+    "http_e2e": {
+      "script": "dev/g63_1_standalone_e2e.py",
+      "actual_process": true,
+      "host": "127.0.0.1",
+      "port": 18770,
+      "flows": 2,
+      "restart_between_flows": true,
+      "result": "PASS",
+      "secret_values_recorded": false
+    },
+    "diff_check": "passed"
+  },
+  "scope": {
+    "optional_plugins": "not installed or imported by standalone composition",
+    "legacy_auth": "auth.py not imported",
+    "operational_services": "not contacted",
+    "ct_installation": "not performed"
+  },
+  "limitations": [
+    "17 ignored tests remain unexecuted, including 10 requiring Linux Engine and 7 legacy Email tests.",
+    "Linux/Python 3.11 and CT filesystem permissions remain unverified.",
+    "Standalone serve uses Flask development server on loopback; not a production service.",
+    "Independent Seth audit of the frozen code is pending.",
+    "Manifest hashes establish local content integrity, not publisher authenticity."
+  ]
+}
