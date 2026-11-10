@@ -196,6 +196,9 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
             "dashboard_modular.html",
             csrf=csrf, dashboard_tools=tools,
             dashboard_role_label="Administração" if admin else "Área de cliente",
+            dashboard_identity_label=(
+                "Superadmin" if admin and "47flare.standalone.root" in current_app.extensions
+                else None),
             dashboard_title="O teu centro de operações" if admin else "A tua conta 47Flare",
             dashboard_intro=("Interfaces disponíveis nesta composição. O estado operacional "
                              "não é consultado por esta página." if admin else
@@ -206,6 +209,8 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
             dashboard_pinned_paths=preferences["pinned_paths"],
             dashboard_pins_enabled=preferences["enabled"],
             dashboard_logout_enabled=(
+                "47flare.identity.local_auth" in current_app.extensions
+                or
                 "47flare.lab.oauth_flow" in current_app.extensions
                 or "47flare.identity.oauth_flow" in current_app.extensions),
             client_module_links=data["client_links"],

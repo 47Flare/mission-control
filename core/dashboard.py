@@ -8,6 +8,7 @@ the host explicitly selects the development-only option.
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from .app import (create_core_app, create_core_host_app, finalize_core_plugin_state,
@@ -16,9 +17,6 @@ from .app import (create_core_app, create_core_host_app, finalize_core_plugin_st
                   register_core_plugin_lifecycle_admin_routes)
 from .contracts import CoreServices
 from .csrf import SessionCSRF
-from .legacy_adapters import (LegacyAudit, LegacyAuthorization, LegacyCSRFGuard,
-                              LegacySessionIdentity, LegacySessionLifecycle, legacy_client_context,
-                              legacy_hosting_context, legacy_support_source)
 from .plugin_sources import TRUSTED_CORE_PLUGINS, core_plugin_sources
 
 
@@ -51,6 +49,8 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
                                  dashboard_preferences_port=None,
                                  dashboard_preferences_store=None,
                                  plugin_state_store=None,
+                                  standalone_root=None,
+                                  local_auth_components=None,
                                  plugin_lifecycle_store=None,
                                  approved_plugin_artifacts=(),
                                  lifecycle_installed_provider=None):
@@ -66,6 +66,43 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
     No operational configuration is inferred here.
     """
     enabled = set(enabled_plugins)
+    additional_plugin_specs = tuple(additional_plugin_specs)
+    host_values = dict(host_config or {})
+    standalone = standalone_root is not None or local_auth_components is not None
+    if standalone:
+        if standalone_root is None or local_auth_components is None:
+            raise ValueError("standalone composition requires an instance root and local auth blueprint")
+        if csrf_protector is None:
+            csrf_protector = getattr(local_auth_components, "csrf", None)
+        elif csrf_protector is not getattr(local_auth_components, "csrf", None):
+            raise ValueError("standalone Core and login routes must share one CSRF protector")
+        root = Path(standalone_root).expanduser()
+        if not root.is_absolute() or root.is_symlink() or not root.is_dir():
+            raise ValueError("standalone instance root must be an existing absolute directory")
+        if (host_values.get("FLAREBO_LAB") == "1" or oauth_flow is not None
+                or account_selection is not None or include_legacy_dashboard
+                or initialize_legacy_modules or include_legacy_support
+                or include_legacy_monitoring or include_core_client_auth_routes
+                or enabled or additional_plugin_specs or allow_source_tree
+                or plugin_lifecycle_store is not None or approved_plugin_artifacts
+                or lifecycle_installed_provider is not None):
+            raise ValueError("standalone composition forbids laboratory, legacy, and optional plugins")
+        if plugin_state_store is None:
+            raise ValueError("standalone composition requires its own plugin-state store")
+        session_service = getattr(services, "sessions", None)
+        if any(not callable(getattr(session_service, method, None))
+               for method in ("establish", "rotate_csrf", "renew", "expire", "invalidate")):
+            raise ValueError("standalone composition requires Core session lifecycle services")
+        if not include_core_dashboard_shell:
+            raise ValueError("standalone composition requires the Core Dashboard shell")
+        sources = ()
+        trusted = set()
+    else:
+        sources = core_plugin_sources(
+            allow_source_tree=allow_source_tree,
+            additional_plugin_specs=additional_plugin_specs)
+        trusted = set(TRUSTED_CORE_PLUGINS)
+        trusted.update(spec.name for spec in additional_plugin_specs)
     if type(allow_source_tree) is not bool:
         raise ValueError("allow_source_tree must be an explicit boolean")
     if type(include_legacy_monitoring) is not bool:
@@ -76,13 +113,6 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
         raise ValueError("include_core_client_auth_routes must be an explicit boolean")
     if include_core_dashboard_shell and include_legacy_dashboard:
         raise ValueError("Core dashboard shell opt-in requires a Core-only composition")
-    additional_plugin_specs = tuple(additional_plugin_specs)
-    sources = core_plugin_sources(
-        allow_source_tree=allow_source_tree,
-        additional_plugin_specs=additional_plugin_specs)
-    trusted = set(TRUSTED_CORE_PLUGINS)
-    trusted.update(spec.name for spec in additional_plugin_specs)
-    host_values = dict(host_config or {})
     if include_core_client_auth_routes:
         if (not include_legacy_dashboard or host_values.get("FLAREBO_LAB") != "1"
                 or oauth_flow is None or account_selection is None):
@@ -104,12 +134,15 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
     elif include_legacy_dashboard and account_selection is not None:
         raise ValueError(
             "Core account selection with legacy routes requires explicit client auth composition")
-    if include_core_dashboard_shell and host_values.get("FLAREBO_LAB") != "1":
+    if (include_core_dashboard_shell and host_values.get("FLAREBO_LAB") != "1"
+            and not standalone):
         raise ValueError("Core dashboard shell opt-in is restricted to the laboratory")
-    if include_core_dashboard_shell and (oauth_flow is None or account_selection is None):
+    if (include_core_dashboard_shell and not standalone
+            and (oauth_flow is None or account_selection is None)):
         raise ValueError(
             "Core client home requires Core authentication and account-selection routes")
     if include_legacy_support:
+        from .legacy_adapters import legacy_support_source
         trusted.add("legacy-support")
         if not include_legacy_dashboard:
             sources += (legacy_support_source(),)
@@ -136,6 +169,14 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
         raise ValueError("OAuth flow must implement the Core host contract")
     csrf_guard = csrf_protector or SessionCSRF(
         session_token_key="csrf", form_token_fields=("csrf", "csrf_token"))
+    if standalone and (
+            getattr(local_auth_components, "services", None) is not services
+            or getattr(local_auth_components, "csrf", None) is not csrf_guard
+            or not callable(getattr(getattr(local_auth_components, "store", None),
+                                   "admin_exists", None))
+            or not callable(getattr(getattr(local_auth_components, "login_blueprint", None),
+                                    "register", None))):
+        raise ValueError("standalone auth components do not match the Core host")
     auth_blueprint = None
     if oauth_flow is not None:
         from .auth_routes import create_auth_blueprint
@@ -149,6 +190,10 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
                                    and (not include_legacy_dashboard
                                         or include_core_client_auth_routes)),
         )
+    elif standalone:
+        if local_auth_components.store.admin_exists() is not True:
+            raise ValueError("standalone Superadmin bootstrap is required before composition")
+        auth_blueprint = local_auth_components.login_blueprint
     # Match the established legacy cookie policy: a four-hour absolute
     # permanent-session lifetime, refreshed only when the session changes.
     # Hosts may override either value explicitly through host_config.
@@ -227,12 +272,17 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
         approved_plugin_artifacts=approved_plugin_artifacts,
         lifecycle_installed_provider=lifecycle_installed_provider,
         _defer_plugin_state_apply=True,
+        _standalone_root=standalone_root,
     )
     if auth_blueprint is not None:
-        _register_core_auth_blueprint(
-            app, auth_blueprint,
-            include_client_routes=(account_selection is not None
-                                   and not include_legacy_dashboard))
+        if standalone:
+            _register_standalone_auth_blueprint(app, auth_blueprint)
+            app.extensions["47flare.identity.local_auth"] = local_auth_components
+        else:
+            _register_core_auth_blueprint(
+                app, auth_blueprint,
+                include_client_routes=(account_selection is not None
+                                       and not include_legacy_dashboard))
     if include_core_dashboard_shell:
         # The modular client-home route resolves the already validated
         # selection port from the host app, whether or not legacy blueprints
@@ -244,7 +294,7 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
             app, dashboard_read_model=dashboard_read_model,
             dashboard_preferences_port=dashboard_preferences_port,
             dashboard_preferences_store=dashboard_preferences_store,
-            include_client_home=True)
+            include_client_home=(account_selection is not None))
     app.extensions["47flare.dashboard.bootstrap"] = "modular-core"
     if oauth_flow is not None:
         app.extensions["47flare.identity.oauth_flow"] = oauth_flow
@@ -311,6 +361,27 @@ def _register_core_auth_blueprint(app, blueprint, *, include_client_routes):
     app.register_blueprint(blueprint)
 
 
+def _register_standalone_auth_blueprint(app, blueprint):
+    """Register host-owned local login routes after strict collision checks."""
+    proposed = {
+        ("/dashboard/login", "GET"),
+        ("/dashboard/login", "POST"),
+        ("/dashboard/logout", "POST"),
+    }
+    before = {(rule.rule, method) for rule in app.url_map.iter_rules()
+              for method in rule.methods if method not in {"HEAD", "OPTIONS"}}
+    if not isinstance(getattr(blueprint, "name", None), str) or not blueprint.name:
+        raise ValueError("standalone authentication requires a named Flask blueprint")
+    existing = before
+    if existing.intersection(proposed):
+        raise ValueError("standalone authentication routes collide with the Core application")
+    app.register_blueprint(blueprint)
+    after = {(rule.rule, method) for rule in app.url_map.iter_rules()
+             for method in rule.methods if method not in {"HEAD", "OPTIONS"}}
+    if after - before != proposed:
+        raise ValueError("standalone authentication blueprint exposes unexpected routes")
+
+
 def mount_legacy_support(app, *, csrf_protector=None):
     """Register the existing Support handlers through Core on a composing host app.
 
@@ -318,6 +389,10 @@ def mount_legacy_support(app, *, csrf_protector=None):
     ``support.py`` authorities as the legacy Dashboard. Call before serving the
     host; callers must discard the app if plugin composition fails.
     """
+    from .legacy_adapters import (LegacyAudit, LegacyAuthorization, LegacyCSRFGuard,
+                                  LegacySessionIdentity, LegacySessionLifecycle,
+                                  legacy_client_context, legacy_hosting_context,
+                                  legacy_support_source)
     services = CoreServices(
         identity=LegacySessionIdentity(),
         authorization=LegacyAuthorization(),

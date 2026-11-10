@@ -2,6 +2,7 @@
 from flask import Flask, jsonify, current_app
 from werkzeug.exceptions import HTTPException
 from uuid import uuid4
+from pathlib import Path
 
 from .contracts import CoreConfig
 from .csrf import SessionCSRF
@@ -43,7 +44,7 @@ def create_core_app(*, secret_key, services, sources=(), enabled_plugins=(), tru
                     config=None, host_config=None, csrf_protector=None, template_folder=None,
                     plugin_state_store=None, plugin_lifecycle_store=None,
                     approved_plugin_artifacts=(), lifecycle_installed_provider=None,
-                    _defer_plugin_state_apply=False):
+                    _defer_plugin_state_apply=False, _standalone_root=None):
     """Build a fresh host app and mount its plugins before returning it.
 
     ``host_config`` is Flask/application configuration. ``config`` remains the
@@ -52,6 +53,11 @@ def create_core_app(*, secret_key, services, sources=(), enabled_plugins=(), tru
     """
     app = create_core_host_app(secret_key=secret_key, config=host_config,
                                template_folder=template_folder)
+    if _standalone_root is not None:
+        root = Path(_standalone_root).expanduser()
+        if not root.is_absolute() or root.is_symlink() or not root.is_dir():
+            raise ValueError("standalone instance root must be an existing absolute directory")
+        app.extensions["47flare.standalone.root"] = root.resolve(strict=True)
     app.add_url_rule("/core/health", "core_health", lambda: jsonify({"status": "ok"}))
     prepare_core_plugin_lifecycle_admin(
         app, store=plugin_lifecycle_store,
@@ -93,8 +99,9 @@ def mount_core_plugins(app, *, services, sources=(), enabled_plugins=(), trusted
                           app.extensions.get("47flare.plugin_state.store"))
     _defer_plugin_state_apply = (_defer_plugin_state_apply or
                                  app.extensions.get("47flare.plugin_state.defer", False))
-    if plugin_state_store is not None and app.config.get("FLAREBO_LAB") != "1":
-        raise ValueError("plugin state store is restricted to an explicit lab host")
+    if (plugin_state_store is not None and app.config.get("FLAREBO_LAB") != "1"
+            and "47flare.standalone.root" not in app.extensions):
+        raise ValueError("plugin state store requires an explicit lab or standalone host")
     if plugin_state_store is not None:
         from .plugin_admin import validate_plugin_state_lab_path
         validate_plugin_state_lab_path(app, plugin_state_store)
@@ -140,8 +147,11 @@ def finalize_core_plugin_state(app):
 
 
 def register_core_plugin_admin_routes(app, plugin_state_store):
-    """Expose synthetic plugin administration only in an explicit lab host."""
-    if plugin_state_store is None or app.config.get("FLAREBO_LAB") != "1":
+    """Expose Plugin Manager routes only in a lab or explicit standalone host."""
+    if plugin_state_store is None:
+        return False
+    if (app.config.get("FLAREBO_LAB") != "1"
+            and "47flare.standalone.root" not in app.extensions):
         return False
     from .plugin_admin import register_core_plugin_admin_routes as register_routes
     register_routes(app, state_store=plugin_state_store)

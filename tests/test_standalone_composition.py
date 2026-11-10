@@ -1,0 +1,216 @@
+import sqlite3
+import sys
+import tempfile
+import types
+import unittest
+import json
+from pathlib import Path
+from unittest.mock import patch
+
+from flask import Blueprint, abort, session
+
+from core.contracts import AuthorizationDecision, CoreServices, Identity
+from core.csrf import SessionCSRF
+from core.standalone import (StandaloneConfigurationError,
+                             create_standalone_app,
+                             initialize_standalone_instance)
+
+
+class _LocalAuthStore:
+    def __init__(self, database_path, *, rate_limit_key=None):
+        self.path = Path(database_path)
+
+    def initialize_schema(self):
+        db = sqlite3.connect(self.path)
+        try:
+            db.execute("CREATE TABLE IF NOT EXISTS standalone_admins (id TEXT PRIMARY KEY)")
+            db.commit()
+        finally:
+            db.close()
+
+    def bootstrap_admin(self, username, password):
+        db = sqlite3.connect(self.path)
+        try:
+            db.execute("INSERT INTO standalone_admins(id) VALUES ('synthetic-admin')")
+            db.commit()
+        finally:
+            db.close()
+
+    def admin_exists(self):
+        if not self.path.is_file():
+            return False
+        db = sqlite3.connect(self.path)
+        try:
+            return db.execute("SELECT 1 FROM standalone_admins LIMIT 1").fetchone() is not None
+        finally:
+            db.close()
+
+    def verify_login(self, username, password, remote_addr=None):
+        return self.admin_exists()
+
+
+class _TestIdentity:
+    def current_identity(self):
+        if session.get("test_admin") is True:
+            return Identity("synthetic-standalone-admin", None, "superadmin", True)
+        return None
+
+
+class _TestAuthorization:
+    def authorize(self, request):
+        return AuthorizationDecision(
+            request.identity.authenticated is True
+            and request.identity.role == "superadmin"
+            and request.permission == "admin:plugins")
+
+
+class _TestAudit:
+    def emit(self, *_args, **_kwargs):
+        return None
+
+
+class _TestSessions:
+    def establish(self, identity):
+        session.clear()
+        session["test_admin"] = True
+        self.rotate_csrf()
+
+    def rotate_csrf(self):
+        return SessionCSRF().rotate()
+
+    def renew(self):
+        return session.get("test_admin") is True
+
+    def expire(self):
+        self.invalidate()
+
+    def invalidate(self):
+        session.clear()
+
+
+def _fake_local_auth_module():
+    module = types.ModuleType("core.local_auth")
+    module.LocalAuthStore = _LocalAuthStore
+
+    def create_local_auth_components(database_path, *, rate_limit_key, csrf=None):
+        csrf = csrf or SessionCSRF()
+        store = _LocalAuthStore(database_path, rate_limit_key=rate_limit_key)
+        identity = _TestIdentity()
+        services = CoreServices(
+            identity=identity,
+            authorization=_TestAuthorization(),
+            audit=_TestAudit(),
+            sessions=_TestSessions(),
+        )
+        blueprint = Blueprint("standalone_local_auth", __name__)
+
+        @blueprint.get("/dashboard/login")
+        def login_page():
+            return "synthetic login form", 200
+
+        @blueprint.post("/dashboard/login")
+        def login_post():
+            if not csrf.validate_current_request():
+                abort(400)
+            session["test_admin"] = True
+            return "ok", 200
+
+        @blueprint.post("/dashboard/logout")
+        def logout_post():
+            if not csrf.validate_current_request():
+                abort(400)
+            services.sessions.invalidate()
+            return "", 204
+
+        return types.SimpleNamespace(
+            services=services, login_blueprint=blueprint, csrf=csrf, store=store)
+
+    module.create_local_auth_components = create_local_auth_components
+    return module
+
+
+class StandaloneCompositionTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(
+            prefix="standalone-core-", dir=Path(__file__).resolve().parents[1])
+        self.root = Path(self.temp.name) / "instance"
+        self.local_auth_patch = patch.dict(
+            sys.modules, {"core.local_auth": _fake_local_auth_module()})
+        self.local_auth_patch.start()
+        self.addCleanup(self.local_auth_patch.stop)
+        self.addCleanup(self.temp.cleanup)
+
+    def _initialized_app(self):
+        initialize_standalone_instance(self.root)
+        _LocalAuthStore(self.root / "standalone.sqlite3").bootstrap_admin(
+            "synthetic-admin", "synthetic-test-password")
+        return create_standalone_app(self.root)
+
+    def test_initialize_creates_private_instance_marker_key_and_separate_stores(self):
+        root = initialize_standalone_instance(self.root)
+        self.assertEqual(root, self.root.resolve())
+        self.assertEqual(
+            json.loads((root / "standalone.json").read_text()),
+            {"format": "47flare-standalone-v1", "database": "standalone.sqlite3",
+             "plugin_state_database": "plugin-state.sqlite", "session_key": "session.key"},
+        )
+        self.assertEqual(len((root / "session.key").read_text().strip()), 64)
+        self.assertTrue((root / "standalone.sqlite3").is_file())
+        self.assertTrue((root / "plugin-state.sqlite").is_file())
+
+    def test_unmanaged_nonempty_root_is_rejected(self):
+        self.root.mkdir()
+        (self.root / "keep.txt").write_text("preserve")
+        with self.assertRaisesRegex(StandaloneConfigurationError, "unmanaged"):
+            initialize_standalone_instance(self.root)
+        self.assertEqual((self.root / "keep.txt").read_text(), "preserve")
+
+    def test_unbootstrapped_instance_fails_before_app_is_returned(self):
+        initialize_standalone_instance(self.root)
+        with self.assertRaisesRegex(StandaloneConfigurationError, "bootstrap a Superadmin"):
+            create_standalone_app(self.root)
+
+    def test_standalone_composes_core_shell_and_read_only_empty_plugin_manager(self):
+        app = self._initialized_app()
+        manager = app.extensions["47flare.plugin_manager"]
+        self.assertEqual(manager.sources, {})
+        self.assertEqual(manager.trusted_plugins, frozenset())
+        self.assertEqual(manager._instances, {})
+        self.assertEqual(manager.states, {})
+        self.assertTrue(app.extensions["47flare.plugin_admin.read_only"])
+        self.assertNotIn("FLAREBO_LAB", app.config)
+        rules = {(rule.rule, method) for rule in app.url_map.iter_rules()
+                 for method in rule.methods if method not in {"HEAD", "OPTIONS"}}
+        self.assertIn(("/dashboard/", "GET"), rules)
+        self.assertIn(("/dashboard/login", "GET"), rules)
+        self.assertIn(("/dashboard/login", "POST"), rules)
+        self.assertIn(("/dashboard/logout", "POST"), rules)
+        self.assertIn(("/dashboard/admin/plugins", "GET"), rules)
+        self.assertIn(("/dashboard/admin/plugins.js", "GET"), rules)
+        self.assertFalse(any(method == "POST" and path.endswith("/state") for path, method in rules))
+        self.assertFalse(any("plugin-lifecycle" in path for path, _method in rules))
+
+    def test_dashboard_manager_and_logout_are_superadmin_only_and_csrf_protected(self):
+        app = self._initialized_app()
+        client = app.test_client()
+        self.assertEqual(client.get("/dashboard/").status_code, 302)
+        self.assertEqual(client.get("/dashboard/admin/plugins").status_code, 401)
+
+        with client.session_transaction() as browser_session:
+            browser_session["test_admin"] = True
+            browser_session["_core_csrf_token"] = "synthetic-csrf-token-for-standalone"
+        dashboard = client.get("/dashboard/")
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertIn(b"Superadmin", dashboard.data)
+        plugins = client.get("/dashboard/admin/plugins")
+        self.assertEqual(plugins.status_code, 200)
+        self.assertIn(b"id=\"plugins-title\"", plugins.data)
+        self.assertEqual(client.post("/dashboard/logout").status_code, 400)
+        logout = client.post("/dashboard/logout", headers={
+            "X-CSRF-Token": "synthetic-csrf-token-for-standalone"})
+        self.assertEqual(logout.status_code, 204)
+        self.assertEqual(client.get("/dashboard/").status_code, 302)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

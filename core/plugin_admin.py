@@ -180,10 +180,14 @@ def _error(code, status):
 
 
 def validate_plugin_state_lab_path(app, state_store):
-    """Require the durable store to be a dedicated file under a host lab root."""
-    if app.config.get("FLAREBO_LAB") != "1":
-        raise ValueError("plugin state store is restricted to an explicit lab host")
-    raw_root = app.config.get("FLAREBO_PLUGIN_STATE_ROOT")
+    """Require a dedicated state DB under an explicit lab or standalone root."""
+    standalone_root = app.extensions.get("47flare.standalone.root")
+    if app.config.get("FLAREBO_LAB") == "1":
+        raw_root = app.config.get("FLAREBO_PLUGIN_STATE_ROOT")
+    elif standalone_root is not None:
+        raw_root = standalone_root
+    else:
+        raise ValueError("plugin state store requires an explicit lab or standalone host")
     store_path = getattr(state_store, "path", None)
     if not isinstance(raw_root, (str, Path)) or not str(raw_root).strip():
         raise ValueError("plugin state store requires an explicit lab root")
@@ -208,13 +212,14 @@ def _composition_defaults(manager, catalog_ids):
 
 
 def register_core_plugin_admin_routes(app, *, state_store):
-    """Add Superadmin plugin controls to an explicitly configured lab host.
+    """Add Superadmin plugin controls to an explicit lab or standalone host.
 
     Schema creation is intentionally absent here. The host must construct and
     initialize a dedicated synthetic store before composing the application.
     """
-    if app.config.get("FLAREBO_LAB") != "1":
-        raise ValueError("plugin administration is restricted to explicit laboratory hosts")
+    standalone_root = app.extensions.get("47flare.standalone.root")
+    if (app.config.get("FLAREBO_LAB") != "1" and standalone_root is None):
+        raise ValueError("plugin administration requires an explicit lab or standalone host")
     validate_plugin_state_lab_path(app, state_store)
     required = ("get", "list", "applied", "history", "request_state",
                 "snapshot", "record_applied_snapshot")
@@ -223,6 +228,11 @@ def register_core_plugin_admin_routes(app, *, state_store):
         raise ValueError("plugin administration requires an explicit host-owned state store")
     if "47flare.plugin_manager" not in app.extensions:
         raise ValueError("plugin administration requires the Core Plugin Manager")
+    manager = app.extensions["47flare.plugin_manager"]
+    if standalone_root is not None:
+        if manager.sources or manager.trusted_plugins:
+            raise ValueError("standalone Plugin Manager requires an empty plugin catalog")
+        return _register_standalone_plugin_admin_read_only(app, state_store)
     if not _TEMPLATES.joinpath("admin_plugins.html").is_file():
         raise ValueError("plugin administration template is unavailable")
     if not _STATIC.joinpath("admin_plugins.js").is_file():
@@ -261,7 +271,8 @@ def register_core_plugin_admin_routes(app, *, state_store):
             raise
         except Exception:
             return _error("plugin_state_unavailable", 503)
-        return _no_store(render_template("admin_plugins.html", plugin_admin_data=data))
+        return _no_store(render_template("admin_plugins.html", plugin_admin_data=data,
+                                         csrf=token))
 
     @blueprint.get("/plugins/<plugin_id>/history")
     def plugin_history(plugin_id):
@@ -370,4 +381,52 @@ def register_core_plugin_admin_routes(app, *, state_store):
     app.add_url_rule("/dashboard/admin/plugins.js", "core_plugin_admin_js",
                      plugins_javascript, methods=["GET"])
     app.extensions["47flare.plugin_admin.enabled"] = True
+    return True
+
+
+def _register_standalone_plugin_admin_read_only(app, state_store):
+    """Expose the existing Plugin Manager empty state without mutation APIs."""
+    if not _TEMPLATES.joinpath("admin_plugins.html").is_file():
+        raise ValueError("plugin administration template is unavailable")
+    if not _STATIC.joinpath("admin_plugins.js").is_file():
+        raise ValueError("plugin administration asset is unavailable")
+    proposed = {("/dashboard/admin/plugins", "GET"),
+                ("/dashboard/admin/plugins.js", "GET")}
+    existing = {(rule.rule, method) for rule in app.url_map.iter_rules()
+                for method in rule.methods if method not in {"HEAD", "OPTIONS"}}
+    if (existing.intersection(proposed)
+            or "core_plugin_admin" in app.blueprints
+            or "core_plugin_admin_js" in app.view_functions):
+        raise ValueError("standalone Plugin Manager route conflicts with the Core application")
+    blueprint = Blueprint("core_plugin_admin", __name__,
+                          template_folder=str(_TEMPLATES))
+
+    @blueprint.get("/plugins")
+    def plugins_page():
+        _require_superadmin()
+        try:
+            token_provider = current_app.extensions.get("47flare.csrf")
+            token = token_provider.token() if token_provider else None
+            if not isinstance(token, str) or len(token) < 32:
+                abort(503)
+            data = {"plugins": [], "csrf": token}
+        except HTTPException:
+            raise
+        except Exception:
+            return _error("plugin_state_unavailable", 503)
+        return _no_store(render_template("admin_plugins.html", plugin_admin_data=data,
+                                         csrf=token))
+
+    app.extensions["47flare.plugin_state.store"] = state_store
+    app.register_blueprint(blueprint, url_prefix="/dashboard/admin")
+
+    def plugins_javascript():
+        _require_superadmin()
+        return _no_store(send_from_directory(_STATIC, "admin_plugins.js",
+                                              mimetype="application/javascript"))
+
+    app.add_url_rule("/dashboard/admin/plugins.js", "core_plugin_admin_js",
+                     plugins_javascript, methods=["GET"])
+    app.extensions["47flare.plugin_admin.enabled"] = True
+    app.extensions["47flare.plugin_admin.read_only"] = True
     return True

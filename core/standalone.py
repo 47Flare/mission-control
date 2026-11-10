@@ -1,0 +1,282 @@
+"""Explicit standalone composition for a single-Core, no-plugin installation.
+
+The instance bootstrap and login adapters own their SQLite database. This
+module only composes their Core services and the existing Dashboard shell.
+It never discovers optional packages, imports ``auth.py`` or enables the G62
+artifact lifecycle API.
+"""
+from __future__ import annotations
+
+import argparse
+import hmac
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import stat
+import sys
+
+from .contracts import DashboardPreferencesSnapshot, DashboardReadData
+from .plugin_state import SQLitePluginStateStore
+
+
+_INSTANCE_FORMAT = "47flare-standalone-v1"
+_INSTANCE_CONFIG = {
+    "format": _INSTANCE_FORMAT,
+    "database": "standalone.sqlite3",
+    "plugin_state_database": "plugin-state.sqlite",
+    "session_key": "session.key",
+}
+_OPTIONAL_PLUGIN_ROOTS = frozenset({
+    "filer_plugin", "maily", "sql_eler", "ticker_gateway", "hosting_plugin",
+    "activity_plugin", "plugins",
+})
+
+
+class StandaloneConfigurationError(RuntimeError):
+    """The standalone instance is absent, unsafe, or incomplete."""
+
+
+def _absolute_instance_root(value: str | Path) -> Path:
+    raw = Path(value).expanduser()
+    if not raw.is_absolute() or ".." in raw.parts:
+        raise StandaloneConfigurationError("instance root must be an absolute normalized path")
+    if raw.is_symlink():
+        raise StandaloneConfigurationError("instance root cannot be a symlink")
+    return raw.resolve(strict=False)
+
+
+def _check_private_path(path: Path, *, directory=False) -> None:
+    if path.is_symlink():
+        raise StandaloneConfigurationError("standalone files cannot be symlinks")
+    if directory:
+        if not path.is_dir():
+            raise StandaloneConfigurationError("standalone root is not a directory")
+    elif not path.is_file():
+        raise StandaloneConfigurationError("standalone instance file is missing")
+    if os.name != "nt":
+        mode = stat.S_IMODE(path.stat().st_mode)
+        if mode & 0o077:
+            raise StandaloneConfigurationError("standalone instance permissions must exclude group and other")
+        if hasattr(os, "geteuid") and path.stat().st_uid != os.geteuid():
+            raise StandaloneConfigurationError("standalone instance must be owned by the current service identity")
+
+
+def _write_new_file(path: Path, data: bytes, mode: int) -> None:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    descriptor = os.open(path, flags, mode)
+    try:
+        with os.fdopen(descriptor, "wb", closefd=False) as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+    finally:
+        os.close(descriptor)
+    if os.name != "nt":
+        os.chmod(path, mode)
+
+
+def _load_instance(root: Path) -> tuple[dict, str]:
+    _check_private_path(root, directory=True)
+    config_path = root / "standalone.json"
+    key_path = root / "session.key"
+    for path in (config_path, key_path):
+        _check_private_path(path)
+    try:
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise StandaloneConfigurationError("standalone configuration is invalid") from exc
+    if config != _INSTANCE_CONFIG:
+        raise StandaloneConfigurationError("standalone configuration does not match the supported format")
+    key = key_path.read_text(encoding="ascii").strip()
+    if not re.fullmatch(r"[0-9a-f]{64}", key):
+        raise StandaloneConfigurationError("standalone session key is invalid")
+    return config, key
+
+
+def initialize_standalone_instance(instance_root: str | Path) -> Path:
+    """Create private standalone files and initialize only dedicated SQLite stores.
+
+    Existing identities and keys are never replaced. If the root already has
+    unrelated content and no standalone marker, initialization fails closed.
+    """
+    root = _absolute_instance_root(instance_root)
+    if not root.parent.is_dir():
+        raise StandaloneConfigurationError("the parent of the standalone root must already exist")
+    if not root.exists():
+        root.mkdir(mode=0o700)
+    elif not (root / "standalone.json").exists() and any(root.iterdir()):
+        raise StandaloneConfigurationError("refusing to initialize a non-empty unmanaged directory")
+    if os.name != "nt":
+        os.chmod(root, 0o700)
+    _check_private_path(root, directory=True)
+
+    config_path = root / "standalone.json"
+    if config_path.exists():
+        _check_private_path(config_path)
+        try:
+            current = json.loads(config_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise StandaloneConfigurationError("existing standalone configuration is invalid") from exc
+        if current != _INSTANCE_CONFIG:
+            raise StandaloneConfigurationError("existing standalone configuration is incompatible")
+    else:
+        _write_new_file(config_path, (json.dumps(_INSTANCE_CONFIG, sort_keys=True) + "\n").encode(), 0o600)
+
+    key_path = root / "session.key"
+    if not key_path.exists():
+        _write_new_file(key_path, (secrets.token_hex(32) + "\n").encode("ascii"), 0o600)
+    _load_instance(root)
+
+    database_path = root / _INSTANCE_CONFIG["database"]
+    plugin_state_path = root / _INSTANCE_CONFIG["plugin_state_database"]
+    for path in (database_path, plugin_state_path):
+        if path.is_symlink():
+            raise StandaloneConfigurationError("standalone database cannot be a symlink")
+
+    old_umask = os.umask(0o077) if os.name != "nt" else None
+    try:
+        from .local_auth import LocalAuthStore
+        LocalAuthStore(database_path).initialize_schema()
+        if os.name != "nt":
+            os.chmod(database_path, 0o600)
+
+        plugin_state = SQLitePluginStateStore(plugin_state_path)
+        plugin_state.initialize_schema()
+        if os.name != "nt":
+            os.chmod(plugin_state_path, 0o600)
+    finally:
+        if old_umask is not None:
+            os.umask(old_umask)
+    return root
+
+
+class _StandaloneDashboardReadModel:
+    """Host-owned, empty Core Dashboard data for the standalone admin only."""
+
+    def read(self, identity):
+        if identity.role != "superadmin" or identity.authenticated is not True:
+            from flask import abort
+            abort(403)
+        return DashboardReadData(
+            tools=({
+                "category": ("Core", "Core"),
+                "name": ("Gestor de plugins", "Plugin Manager"),
+                "description": ("Catálogo instalado nesta instância Core.",
+                                "Installed catalog for this Core instance."),
+                "path": "/dashboard/admin/plugins",
+                "state": "operational",
+                "icon": "◇",
+            },),
+            client_links=(), client_context=None,
+            ticket_access=False, ticket_manage=False, unread=0,
+            context_count=0, admin=True,
+        )
+
+
+class _StandalonePreferences:
+    """Disable optional pin persistence instead of using the legacy database."""
+
+    def read(self, identity, visible_tools):
+        return DashboardPreferencesSnapshot(enabled=False, pinned_paths=())
+
+    def update(self, identity, path, action, visible_tools):
+        raise PermissionError("standalone Dashboard preferences are disabled")
+
+
+def create_standalone_app(instance_root: str | Path):
+    """Compose the real Core Dashboard with local auth and an empty plugin catalog."""
+    root = _absolute_instance_root(instance_root)
+    config, key = _load_instance(root)
+    database_path = root / config["database"]
+    plugin_state_path = root / config["plugin_state_database"]
+    for path in (database_path, plugin_state_path):
+        _check_private_path(path)
+
+    from .local_auth import create_local_auth_components
+    session_key = bytes.fromhex(key)
+    rate_limit_key = hmac.digest(session_key, b"47flare-standalone-rate-limit-v1", "sha256")
+    auth = create_local_auth_components(database_path, rate_limit_key=rate_limit_key)
+    if auth.store.admin_exists() is not True:
+        raise StandaloneConfigurationError("bootstrap a Superadmin before serving the standalone Dashboard")
+    if auth.services.sessions is None:
+        raise StandaloneConfigurationError("standalone Core session lifecycle is unavailable")
+
+    plugin_state = SQLitePluginStateStore(plugin_state_path)
+    if plugin_state.list():
+        raise StandaloneConfigurationError("standalone plugin-state catalog must be empty")
+
+    from .dashboard import create_modular_dashboard_app
+    before_modules = set(sys.modules)
+    app = create_modular_dashboard_app(
+        secret_key=key,
+        services=auth.services,
+        enabled_plugins=(),
+        additional_plugin_specs=(),
+        include_core_dashboard_shell=True,
+        dashboard_read_model=_StandaloneDashboardReadModel(),
+        dashboard_preferences_port=_StandalonePreferences(),
+        plugin_state_store=plugin_state,
+        standalone_root=root,
+        local_auth_components=auth,
+        csrf_protector=auth.csrf,
+        host_config={
+            "SESSION_COOKIE_HTTPONLY": True,
+            "SESSION_COOKIE_SAMESITE": "Lax",
+            # Access is restricted to loopback and the operator's private SSH tunnel.
+            "SESSION_COOKIE_SECURE": False,
+            "SESSION_REFRESH_EACH_REQUEST": False,
+        },
+        template_folder=str(Path(__file__).resolve().parents[1] / "templates"),
+    )
+
+    manager = app.extensions.get("47flare.plugin_manager")
+    if (manager is None or manager.sources or manager.trusted_plugins
+            or manager._instances or manager.states):
+        raise StandaloneConfigurationError("standalone Core composed an unexpected plugin catalog")
+    if "47flare.plugin_admin.read_only" not in app.extensions:
+        raise StandaloneConfigurationError("standalone Plugin Manager is not read-only")
+    if any(module in set(sys.modules) - before_modules
+           for module in {"auth", "legacy_dashboard_composition", *_OPTIONAL_PLUGIN_ROOTS}):
+        raise StandaloneConfigurationError("standalone composition imported legacy or optional code")
+    app.extensions["47flare.standalone.config"] = config
+
+    @app.context_processor
+    def standalone_template_identity():
+        identity = manager.services.identity.current_identity()
+        return {"core_identity_role": identity.role if identity else None}
+
+    return app
+
+
+def _serve(instance_root: str | Path, port: int) -> int:
+    if type(port) is not int or not 1024 <= port <= 65535:
+        raise SystemExit("port must be an integer between 1024 and 65535")
+    app = create_standalone_app(instance_root)
+    app.run(host="127.0.0.1", port=port, debug=False, use_reloader=False,
+            threaded=True)
+    return 0
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m core.standalone")
+    commands = parser.add_subparsers(dest="command", required=True)
+    init = commands.add_parser("init", help="initialize a private Core instance")
+    init.add_argument("--instance-root", required=True)
+    serve = commands.add_parser("serve", help="serve Core on loopback only")
+    serve.add_argument("--instance-root", required=True)
+    serve.add_argument("--port", type=int, default=18770)
+    args = parser.parse_args(argv)
+    if args.command == "init":
+        root = initialize_standalone_instance(args.instance_root)
+        print(f"Standalone Core storage initialized: {root}")
+        print("Bootstrap the first administrator with: python -m core.local_auth_admin bootstrap --database <instance-root>/standalone.sqlite3")
+        return 0
+    return _serve(args.instance_root, args.port)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
