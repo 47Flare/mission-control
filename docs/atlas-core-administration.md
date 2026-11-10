@@ -1,0 +1,28 @@
+# Atlas — Administração inicial do Core
+
+## Implementado nesta candidata
+
+- `core/administration.py` acrescenta um esquema versionado na base SQLite standalone: contas, utilizadores pendentes, memberships, inventário de servidores, métodos de autenticação e auditoria.
+- `core/administration_routes.py` fornece páginas e operações apenas para Superadmin autenticado, com autorização `admin:core`, validação CSRF e respostas sem cache.
+- `templates/core_administration.html` oferece gestão de contas, utilizadores pendentes, memberships, servidores e auditoria no Dashboard, em português e inglês.
+- A composição standalone anuncia cards Core, persiste ações rápidas por identidade estável e permite restaurar os quatro atalhos iniciais. Os cards são filtrados pelo catálogo autorizado do backend.
+- O esquema liga a identidade local já existente pelo mesmo `admin_id` e username, sem escrever na tabela de autenticação nem alterar o password hash.
+- O arranque HTTP exige o esquema preparado. A inicialização explícita da instância (`python -m core.standalone init --instance-root …`) aplica as tabelas aditivas.
+
+Utilizadores são criados em estado `pending`, podem ficar sem email e não recebem passwords, tokens ou credenciais. O Superadmin pode preencher o registo da Patrícia no Dashboard. O inventário de servidores não abre ligações. A interface de permissões não apresenta controlos de atribuição até existirem identidades de cliente e operações que o serviço central possa efetivamente autorizar.
+
+## Reutilização legacy
+
+`clients.py` e as fases Seth de multiutilizador continuam a ser referência para memberships, permissões individuais e delegações. Não são importadas nesta candidata: assumem a base `clients.sqlite3`, sessões e handlers do Dashboard antigo. A adaptação usa IDs estáveis independentes de emails e tabelas `core_*` na base privada standalone.
+
+## Trabalho ainda necessário
+
+- Convites de uso único e autenticação de clientes, seleção de conta e revalidação do estado em cada operação.
+- Autorização central de permissões e respetivos âmbitos, delegações/expiração/revogação, agente técnico e permissões de plugin.
+- Preferências de Dashboard persistidas em SQLite; ainda é necessário mover esta persistência quando o armazenamento principal mudar para MariaDB.
+- Edição/transferência de associação de servidores, limites, catálogo de capacidades declaradas por plugins e apresentação avançada da auditoria.
+- Integração e validação numa release standalone Linux; não testada nem instalada nesta candidata.
+
+## Integração standalone
+
+O CT 47000 foi consultado em modo só de leitura: o serviço standalone estava ativo, corria como `flarecore` e a base reside em `/opt/47flare-core-standalone/instance/standalone.sqlite3`. Ainda não foi feito backup nem escrita no CT. Antes de instalar: rever o pacote/diff, preparar release separada, executar backup SQLite consistente, confirmar rollback e só então inicializar explicitamente o esquema. Não foram alterados outros CTs, serviços, rede, proxy ou Dashboard publicado.

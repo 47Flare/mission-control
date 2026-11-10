@@ -8,6 +8,7 @@ artifact lifecycle API.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import hmac
 import json
 import os
@@ -141,6 +142,8 @@ def initialize_standalone_instance(instance_root: str | Path) -> Path:
     try:
         from .local_auth import LocalAuthStore
         LocalAuthStore(database_path).initialize_schema()
+        from .administration import AdministrationStore
+        AdministrationStore(database_path).initialize_schema()
         if os.name != "nt":
             os.chmod(database_path, 0o600)
 
@@ -170,7 +173,39 @@ class _StandaloneDashboardReadModel:
                 "path": "/dashboard/admin/plugins",
                 "state": "operational",
                 "icon": "◇",
-            },),
+            }, {
+                "category": ("Core", "Core"),
+                "name": ("Clientes e contas", "Clients and accounts"),
+                "description": ("Registar e gerir contas de cliente.",
+                                "Create and manage client accounts."),
+                "path": "/dashboard/admin/core/accounts",
+                "state": "operational",
+                "icon": "◫",
+            }, {
+                "category": ("Core", "Core"),
+                "name": ("Utilizadores", "Users"),
+                "description": ("Registar utilizadores sem distribuir credenciais.",
+                                "Register users without distributing credentials."),
+                "path": "/dashboard/admin/core/users", "state": "operational", "icon": "◎",
+            }, {
+                "category": ("Core", "Core"),
+                "name": ("Servidores", "Servers"),
+                "description": ("Inventário administrativo por conta.",
+                                "Administrative inventory by account."),
+                "path": "/dashboard/admin/core/servers", "state": "operational", "icon": "▤",
+            }, {
+                "category": ("Core", "Core"),
+                "name": ("Permissões", "Permissions"),
+                "description": ("Consultar e gerir atribuições Core.",
+                                "Review and manage Core grants."),
+                "path": "/dashboard/admin/core/permissions", "state": "operational", "icon": "◇",
+            }, {
+                "category": ("Core", "Core"),
+                "name": ("Auditoria", "Audit"),
+                "description": ("Histórico das alterações administrativas.",
+                                "History of administrative changes."),
+                "path": "/dashboard/admin/core/audit", "state": "operational", "icon": "≋",
+            }),
             client_links=(), client_context=None,
             ticket_access=False, ticket_manage=False, unread=0,
             context_count=0, admin=True,
@@ -178,13 +213,33 @@ class _StandaloneDashboardReadModel:
 
 
 class _StandalonePreferences:
-    """Disable optional pin persistence instead of using the legacy database."""
+    """Persist Dashboard pins for the stable Superadmin identity."""
+
+    def __init__(self, store):
+        self.store = store
+
+    @staticmethod
+    def _scope(identity):
+        if (identity.role != "superadmin" or identity.authenticated is not True
+                or not isinstance(identity.subject_id, str) or not identity.subject_id):
+            raise PermissionError("dashboard_preferences_forbidden")
+        principal = "admin:" + hashlib.sha256(identity.subject_id.encode()).hexdigest()
+        from .contracts import DashboardPreferenceScope
+        return DashboardPreferenceScope(principal, "admin", "admin")
 
     def read(self, identity, visible_tools):
-        return DashboardPreferencesSnapshot(enabled=False, pinned_paths=())
+        scope = self._scope(identity)
+        configured, paths = self.store.read_dashboard_pins(scope)
+        visible = {item["path"] for item in visible_tools}
+        defaults = [item["path"] for item in visible_tools[:4]]
+        chosen = paths if configured else defaults
+        return DashboardPreferencesSnapshot(
+            enabled=True, pinned_paths=tuple(path for path in chosen if path in visible))
 
     def update(self, identity, path, action, visible_tools):
-        raise PermissionError("standalone Dashboard preferences are disabled")
+        scope = self._scope(identity)
+        visible = tuple(item["path"] for item in visible_tools)
+        self.store.update_dashboard_pin(scope, path, action, visible, visible[:4])
 
 
 def create_standalone_app(instance_root: str | Path):
@@ -197,9 +252,13 @@ def create_standalone_app(instance_root: str | Path):
         _check_private_path(path)
 
     from .local_auth import create_local_auth_components
+    from .administration import AdministrationStore
     session_key = bytes.fromhex(key)
     rate_limit_key = hmac.digest(session_key, b"47flare-standalone-rate-limit-v1", "sha256")
     auth = create_local_auth_components(database_path, rate_limit_key=rate_limit_key)
+    administration = AdministrationStore(database_path)
+    administration.require_schema()
+    administration.synchronize_local_admins()
     if auth.store.admin_exists() is not True:
         raise StandaloneConfigurationError("bootstrap a Superadmin before serving the standalone Dashboard")
     if auth.services.sessions is None:
@@ -218,7 +277,7 @@ def create_standalone_app(instance_root: str | Path):
         additional_plugin_specs=(),
         include_core_dashboard_shell=True,
         dashboard_read_model=_StandaloneDashboardReadModel(),
-        dashboard_preferences_port=_StandalonePreferences(),
+        dashboard_preferences_port=_StandalonePreferences(administration),
         plugin_state_store=plugin_state,
         standalone_root=root,
         local_auth_components=auth,
@@ -243,6 +302,8 @@ def create_standalone_app(instance_root: str | Path):
            for module in {"auth", "legacy_dashboard_composition", *_OPTIONAL_PLUGIN_ROOTS}):
         raise StandaloneConfigurationError("standalone composition imported legacy or optional code")
     app.extensions["47flare.standalone.config"] = config
+    from .administration_routes import register_administration_routes
+    register_administration_routes(app, administration)
 
     @app.context_processor
     def standalone_template_identity():

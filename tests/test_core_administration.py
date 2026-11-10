@@ -1,0 +1,142 @@
+import tempfile
+import unittest
+from pathlib import Path
+import sqlite3
+
+from core.administration import AdministrationStore
+from core.contracts import DashboardPreferenceScope
+from core.local_auth import LocalAuthStore
+from core.standalone import create_standalone_app, initialize_standalone_instance
+
+
+class CoreAdministrationStoreTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(
+            prefix="core-admin-", dir=Path(__file__).resolve().parents[1])
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name) / "standalone.sqlite3"
+        LocalAuthStore(self.path).initialize_schema()
+        self.store = AdministrationStore(self.path)
+        self.store.initialize_schema()
+        self.actor = "synthetic-superadmin-id"
+
+    def add_account(self, name="Example account"):
+        return self.store.mutate(self.actor, "account_create", {"name": name})
+
+    def test_account_user_membership_grant_and_audit_persist(self):
+        account = self.add_account()
+        user = self.store.mutate(self.actor, "user_create", {
+            "display_name": "Demo User"})
+        self.store.mutate(self.actor, "membership_add", {
+            "account_id": account, "user_id": user, "role": "manager"})
+        snapshot = self.store.snapshot()
+        self.assertEqual(snapshot["accounts"][0]["id"], account)
+        self.assertEqual(snapshot["users"][0]["status"], "pending")
+        self.assertIsNone(snapshot["users"][0]["email"])
+        self.assertTrue(snapshot["users"][0]["id"].startswith("usr_"))
+        self.assertEqual(snapshot["memberships"][0]["role"], "manager")
+        self.assertEqual(len(snapshot["audit"]), 3)
+        self.assertEqual(snapshot["audit"][0]["event"], "membership.created")
+
+    def test_disable_is_soft_and_logged(self):
+        account = self.add_account()
+        self.store.mutate(self.actor, "account_disable", {"id": account})
+        snapshot = self.store.snapshot()
+        self.assertEqual(snapshot["accounts"][0]["status"], "disabled")
+        self.assertEqual(snapshot["audit"][0]["event"], "account.disabled")
+        with self.assertRaisesRegex(ValueError, "record_not_available"):
+            self.store.mutate(self.actor, "server_create", {
+                "account_id": account, "name": "Must not attach"})
+
+    def test_invalid_email_and_unknown_record_do_not_change_state(self):
+        with self.assertRaisesRegex(ValueError, "email_invalid"):
+            self.store.mutate(self.actor, "user_create", {
+                "display_name": "Bad", "email": "not-an-email"})
+        with self.assertRaisesRegex(ValueError, "record_not_found"):
+            self.store.mutate(self.actor, "user_disable", {"id": "missing"})
+        self.assertEqual(self.store.snapshot()["audit"], [])
+
+    def test_server_registration_is_inventory_only_and_needs_account(self):
+        with self.assertRaisesRegex(ValueError, "record_not_available"):
+            self.store.mutate(self.actor, "server_create", {
+                "account_id": "missing", "name": "Unowned"})
+        account = self.add_account()
+        server = self.store.mutate(self.actor, "server_create", {
+            "account_id": account, "name": "Demo node", "endpoint": "host.invalid"})
+        self.assertEqual(self.store.snapshot()["servers"][0]["id"], server)
+
+    def test_dashboard_pins_are_persisted_and_resettable(self):
+        scope = DashboardPreferenceScope("admin:stable-id", "admin", "admin")
+        paths = ("/dashboard/admin/plugins", "/dashboard/admin/core/accounts",
+                 "/dashboard/admin/core/users", "/dashboard/admin/core/servers",
+                 "/dashboard/admin/core/permissions")
+        configured, pins = self.store.read_dashboard_pins(scope)
+        self.assertFalse(configured)
+        self.assertEqual(pins, ())
+        self.store.update_dashboard_pin(scope, paths[2], "unpin", paths, paths[:4])
+        configured, pins = self.store.read_dashboard_pins(scope)
+        self.assertTrue(configured)
+        self.assertNotIn(paths[2], pins)
+        self.store.update_dashboard_pin(scope, "*", "reset", paths, paths[:4])
+        self.assertEqual(self.store.read_dashboard_pins(scope), (True, paths[:4]))
+
+    def test_existing_local_admin_identity_is_linked_without_password_change(self):
+        auth = LocalAuthStore(self.path, rate_limit_key=b"synthetic-rate-limit-key-32-bytes-long")
+        admin_id = auth.bootstrap_admin("flareon", "Synthetic-Long-Test-Passphrase-2030!")
+        db = sqlite3.connect(self.path)
+        try:
+            before = db.execute("SELECT username,password_hash FROM standalone_admins WHERE admin_id=?",
+                                (admin_id,)).fetchone()
+        finally:
+            db.close()
+        self.store.synchronize_local_admins()
+        db = sqlite3.connect(self.path)
+        try:
+            after = db.execute("SELECT username,password_hash FROM standalone_admins WHERE admin_id=?",
+                               (admin_id,)).fetchone()
+            linked = db.execute("SELECT id,username,local_admin_id,role FROM core_users WHERE id=?",
+                                (admin_id,)).fetchone()
+            method = db.execute("SELECT provider,provider_subject FROM core_authentication_methods WHERE user_id=?",
+                                (admin_id,)).fetchone()
+        finally:
+            db.close()
+        self.assertEqual(before, after)
+        self.assertEqual(linked, (admin_id, "flareon", admin_id, "superadmin"))
+        self.assertEqual(method, ("local_password", admin_id))
+
+    def test_standalone_dashboard_exposes_superadmin_route_with_csrf(self):
+        root = Path(self.temp.name) / "instance"
+        initialize_standalone_instance(root)
+        auth = LocalAuthStore(root / "standalone.sqlite3",
+                              rate_limit_key=b"synthetic-admin-test-rate-limit-key-32")
+        auth.bootstrap_admin("owner-admin", "Synthetic-Long-Test-Passphrase-2030!")
+        app = create_standalone_app(root)
+        client = app.test_client()
+        self.assertEqual(client.get("/dashboard/admin/core").status_code, 401)
+        client.get("/dashboard/login")
+        with client.session_transaction() as session:
+            token = session["csrf"]
+        response = client.post("/dashboard/login", data={
+            "username": "owner-admin",
+            "password": "Synthetic-Long-Test-Passphrase-2030!",
+            "csrf": token,
+        })
+        self.assertEqual(response.status_code, 303)
+        page = client.get("/dashboard/admin/core")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"Administra\xc3\xa7\xc3\xa3o do Core", page.data)
+        dashboard = client.get("/dashboard/")
+        self.assertIn(b"Clients and accounts", dashboard.data)
+        denied = client.post("/dashboard/admin/core", data={
+            "action": "account_create", "name": "No CSRF"})
+        self.assertEqual(denied.status_code, 400)
+        with client.session_transaction() as session:
+            token = session["csrf"]
+        saved = client.post("/dashboard/admin/core", data={
+            "csrf": token, "action": "account_create", "name": "Demo account"})
+        self.assertEqual(saved.status_code, 303)
+        self.assertEqual(len(AdministrationStore(root / "standalone.sqlite3").snapshot()["accounts"]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

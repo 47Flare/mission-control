@@ -23,7 +23,9 @@ class _LocalAuthStore:
     def initialize_schema(self):
         db = sqlite3.connect(self.path)
         try:
-            db.execute("CREATE TABLE IF NOT EXISTS standalone_admins (id TEXT PRIMARY KEY)")
+            db.execute("""CREATE TABLE IF NOT EXISTS standalone_admins (
+                admin_id TEXT PRIMARY KEY, username TEXT, active INTEGER,
+                created_at TEXT, updated_at TEXT)""")
             db.commit()
         finally:
             db.close()
@@ -31,7 +33,8 @@ class _LocalAuthStore:
     def bootstrap_admin(self, username, password):
         db = sqlite3.connect(self.path)
         try:
-            db.execute("INSERT INTO standalone_admins(id) VALUES ('synthetic-admin')")
+            db.execute("""INSERT INTO standalone_admins
+                VALUES ('synthetic-admin','synthetic-admin',1,'2026-01-01','2026-01-01')""")
             db.commit()
         finally:
             db.close()
