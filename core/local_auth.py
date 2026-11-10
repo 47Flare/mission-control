@@ -75,7 +75,8 @@ def _verify_password(password: str, encoded: str) -> bool:
             return False
         salt = bytes.fromhex(salt_hex)
         expected = bytes.fromhex(expected_hex)
-        supplied = password if isinstance(password, str) else ""
+        supplied = (password if isinstance(password, str) and len(password) <= _PASSWORD_MAX
+                    else "")
         actual = hashlib.scrypt(
             supplied.encode("utf-8"), salt=salt, n=_SCRYPT_N, r=_SCRYPT_R,
             p=_SCRYPT_P, dklen=_SCRYPT_DKLEN, maxmem=64 * 1024 * 1024)
@@ -85,7 +86,8 @@ def _verify_password(password: str, encoded: str) -> bool:
 
 
 def _dummy_verify(password: str) -> None:
-    supplied = password if isinstance(password, str) else ""
+    supplied = (password[:_PASSWORD_MAX]
+                if isinstance(password, str) else "")
     hashlib.scrypt(
         supplied.encode("utf-8", errors="replace"), salt=_DUMMY_SALT,
         n=_SCRYPT_N, r=_SCRYPT_R, p=_SCRYPT_P, dklen=_SCRYPT_DKLEN,
