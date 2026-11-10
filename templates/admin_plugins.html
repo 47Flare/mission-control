@@ -8,6 +8,7 @@
   <p id="plugin-feedback" role="status" aria-live="polite"></p>
   <div id="plugin-list" class="plugin-list" aria-live="polite"></div>
 </section>
+{% if not plugin_admin_read_only|default(false) %}
 <section id="plugin-lifecycle" class="group plugin-admin plugin-lifecycle" aria-labelledby="plugin-lifecycle-title" hidden>
   <h2 id="plugin-lifecycle-title"><span class="command-pt">Ciclo de vida</span><span class="command-en">Lifecycle</span></h2>
   <p><span class="command-pt">Laboratório: os pedidos ficam em fila para um executor separado. Só uma composição nova pode confirmar o estado aplicado. A remoção retira o plugin da próxima composição; não apaga pacotes nem dados.</span><span class="command-en">Laboratory: requests are queued for a separate executor. Only a new composition can confirm applied state. Removal excludes the plugin from the next composition; it does not delete packages or data.</span></p>
@@ -15,6 +16,7 @@
   <button id="lifecycle-refresh" type="button"><span class="command-pt">Atualizar estado</span><span class="command-en">Refresh status</span></button>
   <div id="lifecycle-list" class="plugin-list" aria-live="polite"></div>
 </section>
+{% endif %}
 <script id="plugin-initial-data" type="application/json">{{ plugin_admin_data|tojson }}</script>
 <script src="/dashboard/admin/plugins.js" defer></script>
 <style>

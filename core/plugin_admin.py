@@ -415,7 +415,7 @@ def _register_standalone_plugin_admin_read_only(app, state_store):
         except Exception:
             return _error("plugin_state_unavailable", 503)
         return _no_store(render_template("admin_plugins.html", plugin_admin_data=data,
-                                         csrf=token))
+                                         csrf=token, plugin_admin_read_only=True))
 
     app.extensions["47flare.plugin_state.store"] = state_store
     app.register_blueprint(blueprint, url_prefix="/dashboard/admin")

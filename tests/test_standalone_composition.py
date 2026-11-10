@@ -189,6 +189,7 @@ class StandaloneCompositionTests(unittest.TestCase):
         self.assertIn(("/dashboard/admin/plugins.js", "GET"), rules)
         self.assertFalse(any(method == "POST" and path.endswith("/state") for path, method in rules))
         self.assertFalse(any("plugin-lifecycle" in path for path, _method in rules))
+        self.assertNotIn(("/dashboard/admin/plugin-lifecycle/status", "GET"), rules)
 
     def test_dashboard_manager_and_logout_are_superadmin_only_and_csrf_protected(self):
         app = self._initialized_app()
@@ -205,6 +206,8 @@ class StandaloneCompositionTests(unittest.TestCase):
         plugins = client.get("/dashboard/admin/plugins")
         self.assertEqual(plugins.status_code, 200)
         self.assertIn(b"id=\"plugins-title\"", plugins.data)
+        self.assertIn(b'id="plugin-initial-data"', plugins.data)
+        self.assertNotIn(b'id="plugin-lifecycle"', plugins.data)
         self.assertEqual(client.post("/dashboard/logout").status_code, 400)
         logout = client.post("/dashboard/logout", headers={
             "X-CSRF-Token": "synthetic-csrf-token-for-standalone"})
