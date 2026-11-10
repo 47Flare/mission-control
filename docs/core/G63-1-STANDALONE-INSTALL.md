@@ -20,7 +20,7 @@ python -m core.local_auth_admin bootstrap --database C:\path\to\private\g63-inst
 python -m core.standalone serve --instance-root C:\path\to\private\g63-instance --port 18770
 ```
 
-O bootstrap pede o identificador e password sem os imprimir; execute-o numa TTY. Não passe a password em argumentos nem a guarde em ficheiros. O comando `serve` aceita apenas portas 1024–65535 e liga exclusivamente a `127.0.0.1`. Abra `http://127.0.0.1:18770/dashboard/login` na mesma máquina. Termine o processo com Ctrl+C.
+O bootstrap pede o identificador e password sem os imprimir; execute-o numa TTY. Não passe a password em argumentos nem a guarde em ficheiros. O comando `serve` aceita apenas portas 1024–65535 e liga exclusivamente a `127.0.0.1`. Abra `http://127.0.0.1:18770/dashboard/login` na mesma máquina. Termine o processo com Ctrl+C. O logout revoga a versão de sessão persistida do Superadmin, desde que corresponda à epoch atual; sessões obsoletas não podem revogar logins mais recentes. Se a revogação não puder ser confirmada na base, o endpoint devolve 503 em vez de declarar o logout concluído.
 
 ## Regras para uma futura instalação no CT
 

@@ -3,7 +3,7 @@
   "mission": "G63.1 — Core standalone authentication and first boot",
   "branch": "integration/g63-1-core-standalone",
   "base_commit": "d82c1a52458608abf110c979f3137769d5374230",
-  "code_freeze_commit": "33da6084f1e465f188d2b010b5ef54957368417f",
+  "code_freeze_commit": "2187ca7ddac19a3ce808404378a5667061fc6c50",
   "previous_audited_code_commit": "a2758811d088bd0720a70370c5218e30d22c0eae",
   "commits": [
     {
@@ -37,6 +37,22 @@
     {
       "sha": "33da6084f1e465f188d2b010b5ef54957368417f",
       "subject": "test(core): align standalone checks with runner sandbox"
+    },
+    {
+      "sha": "d6bacbcc24875bdd17248157a3d9d2a5684c12cb",
+      "subject": "docs(core): record G63.1 standalone validation"
+    },
+    {
+      "sha": "7c788dbe65daa209854def277ca15a4483d68f87",
+      "subject": "fix(core): revoke standalone sessions on logout"
+    },
+    {
+      "sha": "f150f189f59c01d55a81c5365154ef5f4b682fbe",
+      "subject": "fix(core): require persisted logout revocation"
+    },
+    {
+      "sha": "2187ca7ddac19a3ce808404378a5667061fc6c50",
+      "subject": "fix(core): bind logout revocation to session epoch"
     }
   ],
   "agents": [
@@ -88,8 +104,8 @@
     {
       "path": "core/local_auth.py",
       "classification": "Core standalone/auth",
-      "git_blob": "05db0b7a630f295c619b81f14b9dec592a42d551",
-      "sha256": "706b4fcbd12c63b2b7df1cad8bc0072cbd13d3ce20a439315916fa04fedb7f87"
+      "git_blob": "be42a0f78c4cc8f6c40579d6e9f5c3b7b1b47c10",
+      "sha256": "a6a8e22a8175112b35ffcd6fa2829efda29636423b2caba94f17e725010df777"
     },
     {
       "path": "core/local_auth_admin.py",
@@ -111,62 +127,76 @@
     },
     {
       "path": "dev/g63_1_standalone_e2e.py",
-      "classification": "harness local E2E",
+      "classification": "local HTTP harness",
       "git_blob": "83ee0dc1b678784b4b2684abea6f9b0b03a36076",
       "sha256": "e085c4f326d038baa616458c48dacd03481087f77faf9b43a38cc8a4822f4b54"
     },
     {
+      "path": "docs/core/G63-1-I-REPORT.md",
+      "classification": "mission documentation in the code freeze commit",
+      "git_blob": "1d65b8ca6b39cdd0693f88752ed5318bcc127778",
+      "sha256": "8d9e384a239589e4e19f54c0d5a441bcfea8f88cfd739c19501635de829fca1f"
+    },
+    {
+      "path": "docs/core/G63-1-STANDALONE-INSTALL.md",
+      "classification": "mission documentation in the code freeze commit",
+      "git_blob": "cb1c25e4c0fd84ed1445b00b4259e99a56d20325",
+      "sha256": "e9ab712cbde2afccbada8786c1e1888dfd114dc4d94d4fea08705aaf09aba48d"
+    },
+    {
       "path": "templates/admin_plugins.html",
-      "classification": "template Core",
+      "classification": "Core templates",
       "git_blob": "50e0622e955b68ea850ed9bebd0517795aa24591",
       "sha256": "546b36ee769d8c0084875384d8b4e73014f6d25b9c2b402455e30ef1f39ed722"
     },
     {
       "path": "templates/client_base.html",
-      "classification": "template Core",
+      "classification": "Core templates",
       "git_blob": "7b25241fde066cf9d2a99ebbd3717d9df151346f",
       "sha256": "dae56e1e617832a7f7bae1e784a02138e2953b98b980a05c0814704b306c6270"
     },
     {
       "path": "templates/dashboard_modular.html",
-      "classification": "template Core",
+      "classification": "Core templates",
       "git_blob": "0bb8436575b43bdd212c8288bd0e0bbc6ea39cc3",
       "sha256": "e5f98d63533b802f005bc251d09dfa9ab1611e5805a138acd47a1dc62a31f9b5"
     },
     {
       "path": "templates/standalone_login.html",
-      "classification": "template Core",
+      "classification": "Core templates",
       "git_blob": "c8389f8697bd5a6131f15edf753a20e0620083ae",
       "sha256": "38cfa742fe4f1d0065cbdb5ce9f0a011520fc29a8a0400e9a0a82f7814218cf8"
     },
     {
       "path": "tests/test_g63_local_auth.py",
-      "classification": "testes sintéticos",
-      "git_blob": "7f9c7fd5341f96172a2388491efdc59d762dcfe9",
-      "sha256": "5be7096243aa13e34fe595dc0e87592df56b378a7437339c54dba079a79d155a"
+      "classification": "synthetic tests",
+      "git_blob": "03ba9f7e2c78a395196cf0dfa2c7193e0db8f22d",
+      "sha256": "21293a09779d4fc2048d8fc97216c1e45252f3b8522d6498a857fbde57a7c0dd"
     },
     {
       "path": "tests/test_standalone_composition.py",
-      "classification": "testes sintéticos",
+      "classification": "synthetic tests",
       "git_blob": "43400e775f07cc5e74146e9a197c44890c543296",
       "sha256": "25d9764fc4c38e44445b4ae07438384c2215a52636f419b1ffa6f6a81b2a5631"
     }
   ],
+  "documentation": [
+    "docs/core/G63-1-I-REPORT.md",
+    "docs/core/G63-1-STANDALONE-INSTALL.md"
+  ],
   "validation": {
     "python": "3.12.14",
-    "dependencies": "17 pins from requirements-dev.txt installed from the verified offline Windows wheelhouse; pip check passed",
+    "dependencies": "17 exact pins from requirements-dev.txt installed from verified offline Windows wheelhouse; pip check passed",
     "consolidated_suite": {
-      "command": "python -I -B dev/run_tests.py in disposable git-archive copy with local .venv",
-      "executed": 990,
-      "passed": 973,
+      "command": "python -I -B dev/run_tests.py in a disposable git-archive copy with its own .venv",
+      "executed": 993,
+      "passed": 976,
       "skipped": 17,
       "failed_or_errored": 0
     },
-    "focused_after_final_adjustments": {
-      "tests": "tests.test_standalone_composition; tests.test_g61_plugin_state_composition",
-      "executed": 11,
-      "passed": 11,
-      "failed": 0
+    "focused_after_logout_changes": {
+      "tests": "tests.test_g63_local_auth and tests.test_standalone_composition, covered by final consolidated suite",
+      "all_passed": true
     },
     "http_e2e": {
       "script": "dev/g63_1_standalone_e2e.py",
@@ -180,6 +210,14 @@
     },
     "diff_check": "passed"
   },
+  "independent_audit": {
+    "auditor": "Seth",
+    "commit": "2187ca7ddac19a3ce808404378a5667061fc6c50",
+    "result": "GO condicionado apenas para prova local descartável",
+    "read_only": true,
+    "operational_approval": false,
+    "logout_epoch_cas_confirmed": true
+  },
   "scope": {
     "optional_plugins": "not installed or imported by standalone composition",
     "legacy_auth": "auth.py not imported",
@@ -190,7 +228,19 @@
     "17 ignored tests remain unexecuted, including 10 requiring Linux Engine and 7 legacy Email tests.",
     "Linux/Python 3.11 and CT filesystem permissions remain unverified.",
     "Standalone serve uses Flask development server on loopback; not a production service.",
-    "Independent Seth audit of the frozen code is pending.",
     "Manifest hashes establish local content integrity, not publisher authenticity."
-  ]
+  ],
+  "current_documentation": [
+    {
+      "path": "docs/core/G63-1-I-REPORT.md",
+      "git_blob_content_id": "9c203f99cb98b37a69d32b931502e2b12e87f75b",
+      "sha256": "19bb616b1bc95aa75bd48cd2e017ded2c21668729ff56408eeab86329742aa28"
+    },
+    {
+      "path": "docs/core/G63-1-STANDALONE-INSTALL.md",
+      "git_blob_content_id": "5ba9dff6ac5d2fb045618ffd9372613666b405f8",
+      "sha256": "879d6af23fab47bea724967d8b71b2edaebf797c2b5af7c90ffc5efc150038d2"
+    }
+  ],
+  "manifest_hash_note": "The manifest excludes its own hash to avoid recursion; current report and install guide hashes are listed separately."
 }
