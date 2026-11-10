@@ -129,7 +129,7 @@ class StandaloneClientAccess:
             email, password = request.form.get("email", ""), request.form.get("password", "")
             try:
                 authenticated = self.store.authenticate_client(
-                    email, password, rate_key=self.rate_limit_key,
+                    email, password, auth_store=self.auth_store,
                     remote_addr=request.remote_addr)
             except Exception:
                 current_app.logger.error("standalone client authentication unavailable")

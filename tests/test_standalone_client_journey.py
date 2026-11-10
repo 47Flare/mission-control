@@ -116,10 +116,10 @@ class StandaloneClientJourneyTests(unittest.TestCase):
         self.assertFalse(self.store.activate_client(token, password))
         for _ in range(5):
             self.assertIsNone(self.store.authenticate_client(
-                "client@example.test", "Wrong-Synthetic-Passphrase", rate_key=self.key,
+                "client@example.test", "Wrong-Synthetic-Passphrase", auth_store=self.auth,
                 remote_addr="127.0.0.1"))
         self.assertIsNone(self.store.authenticate_client(
-            "client@example.test", password, rate_key=self.key, remote_addr="127.0.0.1"))
+            "client@example.test", password, auth_store=self.auth, remote_addr="127.0.0.1"))
         self.assertIsNone(self.store.select_client_account(user, other))
 
     def test_multi_account_selection_and_disabled_user_invalidate_session(self):

@@ -35,9 +35,9 @@ _SCRYPT_N = 1 << 15
 _SCRYPT_R = 8
 _SCRYPT_P = 1
 _SCRYPT_DKLEN = 32
-_RATE_LIMIT = 5
-_RATE_WINDOW_SECONDS = 900
-_LOCK_SECONDS = 900
+_RATE_WINDOW_SECONDS = 300
+_SOURCE_LIMIT = 30
+_GLOBAL_LIMIT = 120
 _DUMMY_SALT = b"47Flare standalone dummy credential v1"
 _DUMMY_PASSWORD = b"constant invalid credential"
 
@@ -237,10 +237,58 @@ class LocalAuthStore:
             if cursor.rowcount != 1:
                 connection.rollback()
                 return False
+            if self.rate_limit_key is not None:
+                normalized = str(row["admin_id"])
+                username_row = connection.execute(
+                    "SELECT username FROM standalone_admins WHERE admin_id=?", (normalized,)).fetchone()
+                if username_row:
+                    principal = username_row["username"].casefold()
+                    keys = [hmac.new(self.rate_limit_key, (label + principal).encode("utf-8"),
+                                     hashlib.sha256).hexdigest()
+                            for label in ("principal:", "username:", "email:")]
+                    connection.execute(
+                        "DELETE FROM standalone_login_limits WHERE bucket_key IN (?,?,?)", keys)
             actor_ref = hashlib.sha256(row["admin_id"].encode()).hexdigest()
             connection.execute(
                 "INSERT INTO standalone_auth_audit(occurred_at,event,actor_ref,result) "
                 "VALUES(?,?,?,?)", (now,"auth.password_changed",actor_ref,"rotated"))
+            connection.commit()
+            return True
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    def recover_admin_password(self, username: str, new_password: str) -> bool:
+        """Reset password from the separately OS-authorized local recovery TTY."""
+        normalized = _normalize_username(username)
+        encoded = _hash_password(new_password)
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            row = None if normalized is None else connection.execute(
+                "SELECT admin_id,session_version FROM standalone_admins "
+                "WHERE username=? COLLATE NOCASE AND active=1", (normalized,)).fetchone()
+            if row is None:
+                connection.rollback()
+                return False
+            now = _now_iso()
+            changed = connection.execute(
+                "UPDATE standalone_admins SET password_hash=?,session_version=session_version+1,updated_at=? "
+                "WHERE admin_id=? AND session_version=? AND active=1",
+                (encoded, now, row["admin_id"], row["session_version"])).rowcount
+            if changed != 1:
+                connection.rollback()
+                return False
+            principal_keys = [hmac.new(self.rate_limit_key, (label + normalized).encode("utf-8"),
+                hashlib.sha256).hexdigest() for label in ("principal:", "username:", "email:")]
+            connection.execute("DELETE FROM standalone_login_limits WHERE bucket_key IN (?,?,?)",
+                               principal_keys)
+            connection.execute(
+                "INSERT INTO standalone_auth_audit(occurred_at,event,actor_ref,result) VALUES(?,?,?,?)",
+                (now, "auth.password_recovered", hashlib.sha256(row["admin_id"].encode()).hexdigest(),
+                 "local-os-recovery"))
             connection.commit()
             return True
         except Exception:
@@ -287,37 +335,40 @@ class LocalAuthStore:
             raise RuntimeError("standalone_rate_limit_key_missing")
         def key(label: str) -> str:
             return hmac.new(self.rate_limit_key, label.encode("utf-8"), hashlib.sha256).hexdigest()
-        keys = [key("source:" + (remote_addr or "unknown"))]
+        keys = [key("source:" + (remote_addr or "unknown")), key("global:login")]
         if normalized is not None:
-            keys.append(key("username:" + normalized))
+            keys.extend((key("principal:" + normalized), key("username:" + normalized),
+                         key("email:" + normalized)))
         return tuple(keys)
+
+    def _reserve_auth_attempt(self, identifier: str, remote_addr: str | None):
+        normalized = identifier.strip().casefold()[:254] if isinstance(identifier, str) else ""
+        keys = self._bucket_keys(normalized or None, remote_addr)
+        return self._reserve_attempt(keys), keys
 
     def _reserve_attempt(self, bucket_keys: tuple[str, ...]) -> bool:
         now = float(self.clock())
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
-            allowed = True
-            for bucket_key in bucket_keys:
-                row = connection.execute(
+            rows = [connection.execute(
                     "SELECT failures,window_started,locked_until FROM standalone_login_limits "
                     "WHERE bucket_key=?", (bucket_key,)).fetchone()
-                if row is not None and row["locked_until"] > now:
-                    allowed = False
-                    continue
-                if row is not None and now - row["window_started"] < _RATE_WINDOW_SECONDS \
-                        and int(row["failures"]) >= _RATE_LIMIT:
-                    locked_until = now + _LOCK_SECONDS
-                    connection.execute(
-                        "UPDATE standalone_login_limits SET locked_until=? WHERE bucket_key=?",
-                        (locked_until, bucket_key))
-                    allowed = False
-                    continue
-                if row is None or now - row["window_started"] >= _RATE_WINDOW_SECONDS:
-                    failures, window_started = 1, now
-                else:
-                    failures, window_started = int(row["failures"]) + 1, row["window_started"]
+                    for bucket_key in bucket_keys]
+            if any(row is not None and row["locked_until"] > now for row in rows):
+                connection.commit()
+                return False
+            allowed = True
+            for index, (bucket_key, row) in enumerate(zip(bucket_keys, rows)):
+                if index >= 2:
+                    continue  # identity failures are recorded only after bad credentials
+                in_window = row is not None and now - row["window_started"] < _RATE_WINDOW_SECONDS
+                failures = int(row["failures"]) + 1 if in_window else 1
+                window_started = row["window_started"] if in_window else now
                 locked_until = 0
+                limit = _SOURCE_LIMIT if index == 0 else _GLOBAL_LIMIT
+                if failures > limit:
+                    locked_until = now + (300 if index == 0 else 60)
                 connection.execute(
                     "INSERT INTO standalone_login_limits"
                     "(bucket_key,failures,window_started,locked_until) VALUES(?,?,?,?) "
@@ -328,6 +379,36 @@ class LocalAuthStore:
                     allowed = False
             connection.commit()
             return allowed
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    def _record_auth_failure(self, identifier: str | None) -> None:
+        if not identifier or self.rate_limit_key is None:
+            return
+        normalized = identifier.strip().casefold()[:254]
+        if not normalized:
+            return
+        bucket = hmac.new(self.rate_limit_key, ("principal:" + normalized).encode("utf-8"),
+                          hashlib.sha256).hexdigest()
+        now = float(self.clock())
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT failures,window_started,locked_until FROM standalone_login_limits WHERE bucket_key=?",
+                (bucket,)).fetchone()
+            in_window = row is not None and now - row["window_started"] < 86400
+            failures = int(row["failures"]) + 1 if in_window else 1
+            started = now  # window_started is the last failed credential time for principals
+            locked_until = now + min(300 * (2 ** max(0, failures - 3)), 86400) if failures >= 3 else 0
+            connection.execute(
+                "INSERT INTO standalone_login_limits(bucket_key,failures,window_started,locked_until) VALUES(?,?,?,?) "
+                "ON CONFLICT(bucket_key) DO UPDATE SET failures=excluded.failures,window_started=excluded.window_started,locked_until=excluded.locked_until",
+                (bucket, failures, started, locked_until))
+            connection.commit()
         except Exception:
             connection.rollback()
             raise
@@ -348,6 +429,44 @@ class LocalAuthStore:
         finally:
             connection.close()
 
+    def unlock_identity(self, target_id: str, actor_id: str) -> bool:
+        """Clear only one principal's progressive lock; caller must authorize admin and CSRF."""
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            admin = connection.execute(
+                "SELECT username FROM standalone_admins WHERE admin_id=? AND active=1",
+                (target_id,)).fetchone()
+            user = None if admin else connection.execute(
+                "SELECT email,username FROM core_users WHERE id=? AND status!='disabled'",
+                (target_id,)).fetchone()
+            identifier = admin["username"] if admin else (
+                (user["email"] or user["username"]) if user else None)
+            if not identifier or self.rate_limit_key is None:
+                connection.rollback()
+                return False
+            normalized = identifier.strip().casefold()
+            principal_keys = [hmac.new(self.rate_limit_key,
+                (label + normalized).encode("utf-8"), hashlib.sha256).hexdigest()
+                for label in ("principal:", "username:", "email:")]
+            connection.execute(
+                "DELETE FROM standalone_login_limits WHERE bucket_key IN (?,?,?)", principal_keys)
+            now = _now_iso()
+            connection.execute(
+                "INSERT INTO standalone_auth_audit(occurred_at,event,actor_ref,result) VALUES(?,?,?,?)",
+                (now, "auth.login_unlocked", hashlib.sha256(actor_id.encode()).hexdigest(),
+                 "target:" + hashlib.sha256(target_id.encode()).hexdigest()))
+            connection.execute(
+                "INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?, 'auth.login_unlocked','user',?)",
+                (now, actor_id, target_id))
+            connection.commit()
+            return True
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
     def authenticate(self, username: str, password: str, remote_addr: str | None) -> Identity | None:
         normalized = _normalize_username(username)
         keys = self._bucket_keys(normalized, remote_addr)
@@ -359,9 +478,12 @@ class LocalAuthStore:
         row = self._find_admin(normalized)
         if not admitted or row is None:
             _dummy_verify(password)
+            if admitted:
+                self._record_auth_failure(normalized)
             return None
         valid = _verify_password(password, row["password_hash"])
         if not valid or row["active"] != 1 or row["role"] != "superadmin":
+            self._record_auth_failure(normalized)
             return None
         self._clear_attempts(keys)
         return Identity(str(row["admin_id"]), None, "superadmin", True)
@@ -508,7 +630,47 @@ def _create_local_login_blueprint(store, identity, sessions, csrf):
         if identity.current_identity() is not None:
             return redirect("/dashboard/", code=303)
         language = request.accept_languages.best_match(["pt", "en"]) or "pt"
-        return render_template("standalone_login.html", csrf=csrf.token(), language=language)
+        return render_template("standalone_login.html", csrf=csrf.token(), language=language,
+                               password_changed=request.args.get("password_changed") == "1")
+
+    @bp.get("/dashboard/account/password")
+    def password_change_page():
+        active = identity.current_identity()
+        if active is None:
+            return redirect("/dashboard/login", code=303)
+        if active.role != "superadmin":
+            abort(403)
+        return render_template("standalone_password_change.html", csrf=csrf.token())
+
+    @bp.post("/dashboard/account/password")
+    def password_change_submit():
+        active = identity.current_identity()
+        if active is None:
+            abort(401)
+        if active.role != "superadmin":
+            abort(403)
+        if csrf.validate_current_request() is not True:
+            abort(400)
+        current_password = request.form.get("current_password", "")
+        new_password = request.form.get("new_password", "")
+        confirmation = request.form.get("password_confirm", "")
+        if new_password != confirmation:
+            return render_template("standalone_password_change.html", csrf=csrf.token(),
+                                   error="invalid_password"), 400
+        admin = store.get_active_admin(active.subject_id)
+        try:
+            changed = bool(admin and store.change_admin_password(
+                admin["username"], current_password, new_password))
+        except ValueError:
+            changed = False
+        except Exception:
+            current_app.logger.error("standalone password update unavailable")
+            return "O serviço de autenticação está indisponível.", 503
+        if not changed:
+            return render_template("standalone_password_change.html", csrf=csrf.token(),
+                                   error="invalid_password"), 400
+        sessions.invalidate()
+        return redirect("/dashboard/login?password_changed=1", code=303)
 
     @bp.post("/dashboard/login")
     def login_submit():

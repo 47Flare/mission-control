@@ -254,32 +254,10 @@ class AdministrationStore:
         finally:
             db.close()
 
-    def authenticate_client(self, email, password, *, rate_key, remote_addr):
-        import hashlib, hmac, time
+    def authenticate_client(self, email, password, *, auth_store, remote_addr):
         from .local_auth import _dummy_verify, _verify_password
         normalized = email.strip().casefold() if isinstance(email,str) and len(email)<=254 else ""
-        if not isinstance(rate_key,bytes) or len(rate_key)<32:
-            raise RuntimeError("client_rate_limit_key_missing")
-        now = time.time()
-        labels = ("source:"+(remote_addr or "unknown"), "email:"+normalized)
-        keys = [hmac.new(rate_key,label.encode(),hashlib.sha256).hexdigest() for label in labels]
-        db=self._connect()
-        try:
-            db.execute("BEGIN IMMEDIATE")
-            admitted=True
-            for key in keys:
-                row=db.execute("SELECT failures,window_started,locked_until FROM standalone_login_limits WHERE bucket_key=?",(key,)).fetchone()
-                if row and row["locked_until"]>now:
-                    admitted=False
-                elif row and now-row["window_started"]<900 and row["failures"]>=5:
-                    db.execute("UPDATE standalone_login_limits SET locked_until=? WHERE bucket_key=?",(now+900,key)); admitted=False
-                else:
-                    failures=(row["failures"]+1 if row and now-row["window_started"]<900 else 1)
-                    started=(row["window_started"] if row and now-row["window_started"]<900 else now)
-                    db.execute("INSERT INTO standalone_login_limits VALUES(?,?,?,0) ON CONFLICT(bucket_key) DO UPDATE SET failures=excluded.failures,window_started=excluded.window_started,locked_until=0",(key,failures,started))
-            db.commit()
-        finally:
-            db.close()
+        admitted, keys = auth_store._reserve_auth_attempt(normalized, remote_addr)
         db=self._connect()
         try:
             row=db.execute("""SELECT u.id,u.status,c.password_hash,c.session_version FROM core_users u
@@ -287,14 +265,15 @@ class AdministrationStore:
         finally:
             db.close()
         if not admitted or row is None:
-            _dummy_verify(password); return None
+            _dummy_verify(password)
+            if admitted:
+                auth_store._record_auth_failure(normalized)
+            return None
         valid_password = _verify_password(password,row["password_hash"])
         if row["status"]!="active" or not valid_password:
+            auth_store._record_auth_failure(normalized)
             return None
-        db=self._connect()
-        try:
-            db.executemany("DELETE FROM standalone_login_limits WHERE bucket_key=?",((key,) for key in keys))
-        finally: db.close()
+        auth_store._clear_attempts(keys)
         return (row["id"],int(row["session_version"]))
 
     def client_identity(self, user_id, session_version, account_id=None):

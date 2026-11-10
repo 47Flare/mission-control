@@ -59,6 +59,15 @@ def register_administration_routes(app, store, client_access):
         if csrf is None or csrf.validate_current_request() is not True:
             abort(400)
         action = request.form.get("action", "")
+        if action == "auth_unlock":
+            target_id = request.form.get("user_id", "")
+            auth_store = current_app.extensions.get("47flare.local_auth_store")
+            if (not isinstance(target_id, str) or len(target_id) > 64
+                    or auth_store is None):
+                abort(400)
+            if not auth_store.unlock_identity(target_id, identity.subject_id):
+                return no_store(redirect("/dashboard/admin/core/users?error=unlock_unavailable", code=303))
+            return no_store(redirect("/dashboard/admin/core/users?unlocked=1", code=303))
         if len(action) > 40:
             abort(400)
         if action == "user_activation_issue":

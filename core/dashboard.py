@@ -377,6 +377,8 @@ def _register_standalone_auth_blueprint(app, blueprint):
         ("/dashboard/client/resources", "GET"),
         ("/dashboard/client/resources/<resource_id>", "GET"),
         ("/dashboard/logout", "POST"),
+        ("/dashboard/account/password", "GET"),
+        ("/dashboard/account/password", "POST"),
     }
     before = {(rule.rule, method) for rule in app.url_map.iter_rules()
               for method in rule.methods if method not in {"HEAD", "OPTIONS"}}
