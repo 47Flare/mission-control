@@ -487,18 +487,24 @@ def _create_local_login_blueprint(store, identity, sessions, csrf):
     def logout_submit():
         if csrf.validate_current_request() is not True:
             abort(400)
-        actor = identity.current_identity()
-        if actor is not None:
+        admin_id = session.get("standalone_admin_id")
+        if admin_id is not None:
+            if not isinstance(admin_id, str) or not re.fullmatch(r"[0-9a-f]{32}", admin_id):
+                sessions.invalidate()
+                current_app.logger.error("standalone logout identity is invalid")
+                return "O serviço de autenticação está indisponível.", 503
             try:
-                if store.revoke_admin_sessions(actor.subject_id) is not True:
-                    raise RuntimeError("standalone_session_revocation_failed")
+                # The signed cookie supplies only the target key. The store
+                # checks that it still names a Core Superadmin and advances
+                # the authoritative persisted session epoch.
+                store.revoke_admin_sessions(admin_id)
             except Exception:
                 sessions.invalidate()
                 current_app.logger.error("standalone logout revocation failed")
                 return "O serviço de autenticação está indisponível.", 503
         sessions.invalidate()
         store.emit("auth.local_logout", {
-            "actor_hash": actor.subject_id if actor else "anonymous",
+            "actor_hash": admin_id if isinstance(admin_id, str) else "anonymous",
             "result": "logged_out"})
         return redirect("/dashboard/login", code=303)
 

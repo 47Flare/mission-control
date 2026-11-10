@@ -162,6 +162,16 @@ class LocalAuthTests(unittest.TestCase):
         self.assertEqual(self.client.get("/dashboard/").status_code, 302)
         self.assertEqual(other.get("/dashboard/").status_code, 302)
 
+    def test_logout_reports_unavailable_when_session_epoch_cannot_be_revoked(self):
+        self.bootstrap_admin()
+        self.assertEqual(self.login().status_code, 303)
+        token = self.csrf()
+        with patch.object(self.components.store, "revoke_admin_sessions",
+                          side_effect=OSError("db unavailable")):
+            response = self.client.post("/dashboard/logout", data={"csrf": token})
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(self.client.get("/dashboard/").status_code, 302)
+
     def test_authorization_requires_live_superadmin_and_core_admin_permission(self):
         self.bootstrap_admin()
         forged = Identity("invented-admin", None, "superadmin", True)
