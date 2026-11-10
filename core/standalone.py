@@ -220,12 +220,22 @@ class _StandalonePreferences:
 
     @staticmethod
     def _scope(identity):
-        if (identity.role != "superadmin" or identity.authenticated is not True
+        if (identity.role not in {"superadmin", "client"}
+                or identity.authenticated is not True
                 or not isinstance(identity.subject_id, str) or not identity.subject_id):
             raise PermissionError("dashboard_preferences_forbidden")
-        principal = "admin:" + hashlib.sha256(identity.subject_id.encode()).hexdigest()
+        principal_kind = "admin" if identity.role == "superadmin" else "user"
+        principal = principal_kind + ":" + hashlib.sha256(
+            identity.subject_id.encode()).hexdigest()
+        if identity.role == "superadmin":
+            context_id = access_id = "admin"
+        else:
+            if not isinstance(identity.account_id, str) or not identity.account_id:
+                raise PermissionError("dashboard_preferences_forbidden")
+            context_id = access_id = "account:" + hashlib.sha256(
+                identity.account_id.encode()).hexdigest()
         from .contracts import DashboardPreferenceScope
-        return DashboardPreferenceScope(principal, "admin", "admin")
+        return DashboardPreferenceScope(principal, context_id, access_id)
 
     def read(self, identity, visible_tools):
         scope = self._scope(identity)

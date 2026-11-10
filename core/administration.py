@@ -260,10 +260,14 @@ class AdministrationStore:
                 if action == "user_update":
                     display, email = _text(values.get("display_name")), _optional_text(values.get("email", ""), 254) or None
                     if email and not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email): raise ValueError("email_invalid")
-                    cur = db.execute("UPDATE core_users SET display_name=?,email=?,updated_at=? WHERE id=?", (display,email,now,entity_id))
+                    cur = db.execute("""UPDATE core_users SET display_name=?,email=?,updated_at=?
+                        WHERE id=? AND role='client' AND local_admin_id IS NULL""",
+                        (display,email,now,entity_id))
                     event = "user.updated"
                 else:
-                    cur = db.execute("UPDATE core_users SET status='disabled',updated_at=? WHERE id=?", (now,entity_id))
+                    cur = db.execute("""UPDATE core_users SET status='disabled',updated_at=?
+                        WHERE id=? AND role='client' AND local_admin_id IS NULL""",
+                        (now,entity_id))
                     event = "user.disabled"
                 if cur.rowcount != 1: raise ValueError("record_not_found")
                 entity = "user"

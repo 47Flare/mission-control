@@ -4,7 +4,7 @@ from pathlib import Path
 import sqlite3
 
 from core.administration import AdministrationStore
-from core.contracts import DashboardPreferenceScope
+from core.contracts import DashboardPreferenceScope, Identity
 from core.local_auth import LocalAuthStore
 from core.standalone import create_standalone_app, initialize_standalone_instance
 
@@ -56,6 +56,41 @@ class CoreAdministrationStoreTests(unittest.TestCase):
             self.store.mutate(self.actor, "user_disable", {"id": "missing"})
         self.assertEqual(self.store.snapshot()["audit"], [])
 
+    def test_client_ids_are_stable_when_email_changes(self):
+        user = self.store.mutate(self.actor, "user_create", {
+            "display_name": "Demo User", "email": "first@example.test"})
+        self.store.mutate(self.actor, "user_update", {
+            "id": user, "display_name": "Demo User", "email": "second@example.test"})
+        saved = self.store.snapshot()["users"][0]
+        self.assertEqual(saved["id"], user)
+        self.assertEqual(saved["email"], "second@example.test")
+
+    def test_client_mutations_cannot_target_linked_superadmin(self):
+        auth = LocalAuthStore(self.path, rate_limit_key=b"synthetic-rate-limit-key-32-bytes-long")
+        admin_id = auth.bootstrap_admin("flareon", "Synthetic-Long-Test-Passphrase-2030!")
+        self.store.synchronize_local_admins()
+        db = sqlite3.connect(self.path)
+        try:
+            before = db.execute(
+                "SELECT id,display_name,email,role,status FROM core_users WHERE id=?",
+                (admin_id,)).fetchone()
+        finally:
+            db.close()
+        for action, values in (
+                ("user_update", {"id": admin_id, "display_name": "Changed", "email": "x@y.test"}),
+                ("user_disable", {"id": admin_id})):
+            with self.subTest(action=action):
+                with self.assertRaisesRegex(ValueError, "record_not_found"):
+                    self.store.mutate(self.actor, action, values)
+        db = sqlite3.connect(self.path)
+        try:
+            after = db.execute(
+                "SELECT id,display_name,email,role,status FROM core_users WHERE id=?",
+                (admin_id,)).fetchone()
+        finally:
+            db.close()
+        self.assertEqual(after, before)
+
     def test_server_registration_is_inventory_only_and_needs_account(self):
         with self.assertRaisesRegex(ValueError, "record_not_available"):
             self.store.mutate(self.actor, "server_create", {
@@ -79,6 +114,29 @@ class CoreAdministrationStoreTests(unittest.TestCase):
         self.assertNotIn(paths[2], pins)
         self.store.update_dashboard_pin(scope, "*", "reset", paths, paths[:4])
         self.assertEqual(self.store.read_dashboard_pins(scope), (True, paths[:4]))
+
+    def test_dashboard_pins_survive_store_reopen_and_are_principal_scoped(self):
+        first = DashboardPreferenceScope("admin:one", "admin", "admin")
+        second = DashboardPreferenceScope("admin:two", "admin", "admin")
+        paths = ("/dashboard/a", "/dashboard/b", "/dashboard/c")
+        self.store.update_dashboard_pin(first, paths[1], "unpin", paths, paths)
+        reopened = AdministrationStore(self.path)
+        self.assertEqual(reopened.read_dashboard_pins(first), (True, (paths[0], paths[2])))
+        self.assertEqual(reopened.read_dashboard_pins(second), (False, ()))
+
+    def test_standalone_preferences_support_client_identity_and_account_isolation(self):
+        from core.standalone import _StandalonePreferences
+        prefs = _StandalonePreferences(self.store)
+        first = Identity("usr_one", "acc_one", "client")
+        other_account = Identity("usr_one", "acc_two", "client")
+        other_user = Identity("usr_two", "acc_one", "client")
+        tools = ({"path": "/dashboard/client/"}, {"path": "/dashboard/client/servers"})
+        prefs.update(first, tools[1]["path"], "unpin", tools)
+        self.assertEqual(prefs.read(first, tools).pinned_paths, (tools[0]["path"],))
+        self.assertEqual(prefs.read(other_account, tools).pinned_paths,
+                         (tools[0]["path"], tools[1]["path"]))
+        self.assertEqual(prefs.read(other_user, tools).pinned_paths,
+                         (tools[0]["path"], tools[1]["path"]))
 
     def test_existing_local_admin_identity_is_linked_without_password_change(self):
         auth = LocalAuthStore(self.path, rate_limit_key=b"synthetic-rate-limit-key-32-bytes-long")

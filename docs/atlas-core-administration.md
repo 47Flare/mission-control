@@ -30,6 +30,14 @@ Utilizadores são criados em estado `pending`, podem ficar sem email e não rece
 - Edição/transferência de associação de servidores, limites, catálogo de capacidades declaradas por plugins e apresentação avançada da auditoria.
 - Login interativo e validação das rotas protegidas no navegador com a sessão Superadmin.
 
+## Incremento de administração — validação local
+
+- Ações `user_update` e `user_disable` agora restringem a mutação a registos de cliente que não estejam ligados a uma identidade local Superadmin.
+- Os pins do Dashboard aceitam identidades de cliente com chaves isoladas por utilizador e conta; o caminho de autenticação de cliente ainda não está montado nesta composição.
+- Testes sintéticos confirmam que o User ID permanece estável ao alterar email, que as preferências sobrevivem à reabertura da store e que utilizadores/contas diferentes não partilham pins.
+- O commit é apenas candidato local; não foi aplicado à instância standalone. Para publicar faltam o fluxo de ativação/login de cliente, seleção de conta, permissões efetivamente aplicadas às operações e validação browser HTTPS.
+- Validação focal: `test_core_administration`, `test_standalone_composition`, `test_g56_preferences_concurrency` e `test_g55_preferences_security` — 25 testes aprovados com SQLite temporária sintética.
+
 ## Integração standalone
 
 Registo de release e recuperação: [`deployments/atlas-1def33d-20261110.md`](deployments/atlas-1def33d-20261110.md). A release `1def33d` está ativa em `/opt/47flare-core-standalone/releases/atlas-1def33d/app`; a aplicação anterior continua preservada em `/opt/47flare-core-standalone/app`. A SQLite foi inicializada com tabelas aditivas e existe backup consistente privado, cujo hash está no registo. O Gunicorn usa `--no-control-socket` para não tentar criar o socket opcional em diretório root-owned. Validado por HTTP LAN e por reinício. A preparação do perfil WSGI para Caddy HTTPS está em [`deployments/atlas-proxy-https-profile.md`](deployments/atlas-proxy-https-profile.md); permanece inativo até o vhost isolado ter Basic Auth e TLS validados pelo operador Edge.
