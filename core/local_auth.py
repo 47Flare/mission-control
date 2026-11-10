@@ -408,10 +408,13 @@ class LocalAuthStore:
 
 
 class _LocalIdentity:
-    def __init__(self, store: LocalAuthStore):
+    def __init__(self, store: LocalAuthStore, client_access=None):
         self.store = store
+        self.client_access = client_access
 
     def current_identity(self) -> Identity | None:
+        if session.get("standalone_client_id") is not None:
+            return self.client_access.current_identity() if self.client_access else None
         admin_id = session.get("standalone_admin_id")
         session_version = session.get("standalone_session_version")
         if not isinstance(admin_id, str) or type(session_version) is not int:
@@ -441,16 +444,21 @@ def _write_local_identity(store: LocalAuthStore, identity: Identity) -> None:
 
 
 class _LocalAuthorization:
-    def __init__(self, identity_service):
+    def __init__(self, identity_service, client_access=None):
         self.identity_service = identity_service
+        self.client_access = client_access
 
     def authorize(self, request: AuthorizationRequest) -> AuthorizationDecision:
         current = self.identity_service.current_identity()
         supplied = request.identity
         if (current is None or not isinstance(supplied, Identity)
-                or supplied.authenticated is not True
-                or supplied != current or supplied.role != "superadmin"):
+                or supplied.authenticated is not True or supplied != current):
             return AuthorizationDecision(False, "superadmin_required")
+        if current.role == "client":
+            return (self.client_access.authorize(request) if self.client_access
+                    else AuthorizationDecision(False, "client_authorization_unavailable"))
+        if current.role != "superadmin":
+            return AuthorizationDecision(False, "identity_not_authorized")
         if (not isinstance(request.permission, str)
                 or not re.fullmatch(r"admin:[a-z][a-z0-9_-]*", request.permission)):
             return AuthorizationDecision(False, "permission_not_available_in_standalone")
@@ -463,6 +471,7 @@ class LocalAuthComponents:
     login_blueprint: Blueprint
     csrf: SessionCSRF
     store: LocalAuthStore
+    client_access: Any
 
 
 def create_local_auth_components(database_path: str | Path, *, rate_limit_key: bytes | str,
@@ -475,14 +484,20 @@ def create_local_auth_components(database_path: str | Path, *, rate_limit_key: b
         session_token_key="csrf", form_token_fields=("csrf", "csrf_token"))
     if not callable(getattr(csrf, "validate_current_request", None)):
         raise ValueError("standalone_core_csrf_required")
-    identity = _LocalIdentity(store)
+    from .administration import AdministrationStore
+    from .client_access import StandaloneClientAccess
+    admin_store = AdministrationStore(database_path)
+    client_access = StandaloneClientAccess(store=admin_store, auth_store=store,
+                                           rate_limit_key=store.rate_limit_key)
+    identity = _LocalIdentity(store, client_access)
     sessions = HostSessionLifecycle(
         identity_writer=lambda value: _write_local_identity(store, value),
         renewer=lambda: identity.current_identity() is not None)
-    services = CoreServices(identity=identity, authorization=_LocalAuthorization(identity),
+    services = CoreServices(identity=identity, authorization=_LocalAuthorization(identity, client_access),
                             audit=store, sessions=sessions)
     blueprint = _create_local_login_blueprint(store, identity, sessions, csrf)
-    return LocalAuthComponents(services, blueprint, csrf, store)
+    blueprint.register_blueprint(client_access.blueprint(csrf))
+    return LocalAuthComponents(services, blueprint, csrf, store, client_access)
 
 
 def _create_local_login_blueprint(store, identity, sessions, csrf):
@@ -526,6 +541,7 @@ def _create_local_login_blueprint(store, identity, sessions, csrf):
     def logout_submit():
         if csrf.validate_current_request() is not True:
             abort(400)
+        was_client = isinstance(session.get("standalone_client_id"), str)
         admin_id = session.get("standalone_admin_id")
         if admin_id is not None:
             expected_session_version = session.get("standalone_session_version")
@@ -550,7 +566,7 @@ def _create_local_login_blueprint(store, identity, sessions, csrf):
         store.emit("auth.local_logout", {
             "actor_hash": admin_id if isinstance(admin_id, str) else "anonymous",
             "result": "revoked" if revoked else "already_invalid"})
-        return redirect("/dashboard/login", code=303)
+        return redirect("/dashboard/client/login" if was_client else "/dashboard/login", code=303)
 
     return bp
 

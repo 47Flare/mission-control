@@ -158,10 +158,34 @@ def initialize_standalone_instance(instance_root: str | Path) -> Path:
 
 
 class _StandaloneDashboardReadModel:
-    """Host-owned, empty Core Dashboard data for the standalone admin only."""
+    """Core Dashboard projection derived from the current identity and grants."""
+
+    def __init__(self, store, client_access):
+        self.store, self.client_access = store, client_access
 
     def read(self, identity):
-        if identity.role != "superadmin" or identity.authenticated is not True:
+        if identity.authenticated is not True:
+            from flask import abort
+            abort(403)
+        if identity.role == "client":
+            context = self.client_access.current_context()
+            if not context or context["account_id"] != identity.account_id:
+                from flask import abort
+                abort(403)
+            tools = ()
+            if self.store.has_permission(identity.subject_id, identity.account_id, "servers:view"):
+                tools = ({"category": ("Recursos", "Resources"),
+                          "name": ("Servidores", "Servers"),
+                          "description": ("Recursos associados à conta selecionada.",
+                                          "Resources linked to the selected account."),
+                          "path": "/dashboard/client/resources", "state": "operational",
+                          "icon": "▤"},)
+            contexts = self.client_access.contexts()
+            return DashboardReadData(
+                tools=tools, client_links=(), client_context={"client": {"id": identity.account_id,
+                    "name": context["name"]}}, ticket_access=False, ticket_manage=False,
+                unread=0, context_count=len(contexts), admin=False)
+        if identity.role != "superadmin":
             from flask import abort
             abort(403)
         return DashboardReadData(
@@ -286,7 +310,8 @@ def create_standalone_app(instance_root: str | Path):
         enabled_plugins=(),
         additional_plugin_specs=(),
         include_core_dashboard_shell=True,
-        dashboard_read_model=_StandaloneDashboardReadModel(),
+        dashboard_read_model=_StandaloneDashboardReadModel(
+            administration, getattr(auth, "client_access", None)),
         dashboard_preferences_port=_StandalonePreferences(administration),
         plugin_state_store=plugin_state,
         standalone_root=root,
@@ -295,11 +320,12 @@ def create_standalone_app(instance_root: str | Path):
         host_config={
             "SESSION_COOKIE_HTTPONLY": True,
             "SESSION_COOKIE_SAMESITE": "Lax",
-            # Access is restricted to loopback and the operator's private SSH tunnel.
+            # The WSGI entrypoint may set this true only for the trusted HTTPS proxy profile.
             "SESSION_COOKIE_SECURE": False,
             "SESSION_REFRESH_EACH_REQUEST": False,
         },
         template_folder=str(Path(__file__).resolve().parents[1] / "templates"),
+        account_selection=getattr(auth, "client_access", None),
     )
 
     manager = app.extensions.get("47flare.plugin_manager")
@@ -313,7 +339,9 @@ def create_standalone_app(instance_root: str | Path):
         raise StandaloneConfigurationError("standalone composition imported legacy or optional code")
     app.extensions["47flare.standalone.config"] = config
     from .administration_routes import register_administration_routes
-    register_administration_routes(app, administration)
+    register_administration_routes(app, administration, getattr(auth, "client_access", None))
+    if getattr(auth, "client_access", None) is not None:
+        app.extensions["47flare.client_access"] = auth.client_access
 
     @app.context_processor
     def standalone_template_identity():
@@ -337,6 +365,9 @@ def main(argv=None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     init = commands.add_parser("init", help="initialize a private Core instance")
     init.add_argument("--instance-root", required=True)
+    upgrade = commands.add_parser(
+        "upgrade-client-schema", help="apply additive client activation and grant tables")
+    upgrade.add_argument("--instance-root", required=True)
     serve = commands.add_parser("serve", help="serve Core on loopback only")
     serve.add_argument("--instance-root", required=True)
     serve.add_argument("--port", type=int, default=18770)
@@ -345,6 +376,15 @@ def main(argv=None) -> int:
         root = initialize_standalone_instance(args.instance_root)
         print(f"Standalone Core storage initialized: {root}")
         print("Bootstrap the first administrator with: python -m core.local_auth_admin bootstrap --database <instance-root>/standalone.sqlite3")
+        return 0
+    if args.command == "upgrade-client-schema":
+        root = _absolute_instance_root(args.instance_root)
+        config, _key = _load_instance(root)
+        from .administration import AdministrationStore
+        store = AdministrationStore(root / config["database"])
+        store.initialize_schema()
+        store.require_schema()
+        print("Additive client activation and grant tables are ready.")
         return 0
     return _serve(args.instance_root, args.port)
 

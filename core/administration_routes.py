@@ -4,7 +4,7 @@ from flask import abort, current_app, redirect, render_template, request
 from .contracts import AuthorizationDecision, AuthorizationRequest
 
 
-def register_administration_routes(app, store):
+def register_administration_routes(app, store, client_access):
     if "47flare.standalone.root" not in app.extensions:
         raise ValueError("Core administration requires standalone host")
 
@@ -61,6 +61,15 @@ def register_administration_routes(app, store):
         action = request.form.get("action", "")
         if len(action) > 40:
             abort(400)
+        if action == "user_activation_issue":
+            user_id = request.form.get("user_id", "")
+            try:
+                token = client_access.issue_activation(user_id, identity.subject_id)
+            except ValueError as exc:
+                return no_store(redirect("/dashboard/admin/core?error=" + str(exc), code=303))
+            link = request.url_root.rstrip("/") + "/dashboard/activate#" + token
+            response = render_template("core_activation_issued.html", link=link)
+            return no_store(response)
         try:
             store.mutate(identity.subject_id, action, request.form)
         except ValueError as exc:

@@ -80,7 +80,8 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
         if not root.is_absolute() or root.is_symlink() or not root.is_dir():
             raise ValueError("standalone instance root must be an existing absolute directory")
         if (host_values.get("FLAREBO_LAB") == "1" or oauth_flow is not None
-                or account_selection is not None or include_legacy_dashboard
+                or (account_selection is not None and account_selection is not getattr(local_auth_components, "client_access", None))
+                or include_legacy_dashboard
                 or initialize_legacy_modules or include_legacy_support
                 or include_legacy_monitoring or include_core_client_auth_routes
                 or enabled or additional_plugin_specs or allow_source_tree
@@ -366,6 +367,15 @@ def _register_standalone_auth_blueprint(app, blueprint):
     proposed = {
         ("/dashboard/login", "GET"),
         ("/dashboard/login", "POST"),
+        ("/dashboard/client/login", "GET"),
+        ("/dashboard/client/login", "POST"),
+        ("/dashboard/activate", "GET"),
+        ("/dashboard/activate", "POST"),
+        ("/dashboard/client-activation.js", "GET"),
+        ("/dashboard/select-account", "GET"),
+        ("/dashboard/select-account", "POST"),
+        ("/dashboard/client/resources", "GET"),
+        ("/dashboard/client/resources/<resource_id>", "GET"),
         ("/dashboard/logout", "POST"),
     }
     before = {(rule.rule, method) for rule in app.url_map.iter_rules()
@@ -376,9 +386,12 @@ def _register_standalone_auth_blueprint(app, blueprint):
     if existing.intersection(proposed):
         raise ValueError("standalone authentication routes collide with the Core application")
     app.register_blueprint(blueprint)
-    after = {(rule.rule, method) for rule in app.url_map.iter_rules()
-             for method in rule.methods if method not in {"HEAD", "OPTIONS"}}
-    if after - before != proposed:
+    actual = {(rule.rule, method) for rule in app.url_map.iter_rules()
+              for method in rule.methods if method not in {"HEAD", "OPTIONS"}}
+    registered = actual - before
+    required = {("/dashboard/login", "GET"), ("/dashboard/login", "POST"),
+                ("/dashboard/logout", "POST")}
+    if not required.issubset(registered) or not registered.issubset(proposed):
         raise ValueError("standalone authentication blueprint exposes unexpected routes")
 
 
