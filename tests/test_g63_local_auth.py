@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from datetime import timedelta
-import hashlib
 import sqlite3
 import tempfile
 import unittest
@@ -10,7 +9,6 @@ from unittest.mock import patch
 
 from flask import Flask, jsonify, redirect
 
-from core.csrf import SessionCSRF
 from core.contracts import AuthorizationRequest, Identity
 from core.local_auth import LocalAuthStore, create_local_auth_components
 from core.local_auth_admin import bootstrap
@@ -28,7 +26,7 @@ class LocalAuthTests(unittest.TestCase):
         self.store = LocalAuthStore(self.db, rate_limit_key=RATE_KEY)
         self.store.initialize_schema()
         self.components = create_local_auth_components(
-            self.db, rate_limit_key=RATE_KEY, csrf=SessionCSRF())
+            self.db, rate_limit_key=RATE_KEY)
         self.app = Flask(__name__, template_folder=str(Path(__file__).resolve().parents[1] / "templates"))
         self.app.secret_key = "synthetic-g63-session-secret-at-least-32-bytes"
         self.app.config.update(TESTING=True, PERMANENT_SESSION_LIFETIME=timedelta(hours=4),
@@ -58,7 +56,7 @@ class LocalAuthTests(unittest.TestCase):
     def csrf(self):
         self.client.get("/dashboard/login")
         with self.client.session_transaction() as sess:
-            return sess["_core_csrf_token"]
+            return sess["csrf"]
 
     def login(self, username="owner-admin", password=PASSWORD):
         token = self.csrf()
@@ -96,7 +94,7 @@ class LocalAuthTests(unittest.TestCase):
         page = self.client.get("/dashboard/login")
         self.assertEqual(page.status_code, 200)
         with self.client.session_transaction() as sess:
-            old_csrf = sess["_core_csrf_token"]
+            old_csrf = sess["csrf"]
             sess["untrusted-before-login"] = "must-clear"
         denied = self.client.post("/dashboard/login", data={
             "username": "owner-admin", "password": PASSWORD})
@@ -105,7 +103,7 @@ class LocalAuthTests(unittest.TestCase):
         self.assertEqual(response.status_code, 303)
         with self.client.session_transaction() as sess:
             self.assertNotIn("untrusted-before-login", sess)
-            self.assertNotEqual(sess["_core_csrf_token"], old_csrf)
+            self.assertNotEqual(sess["csrf"], old_csrf)
             self.assertEqual(sess["standalone_admin_id"], admin_id)
         dashboard = self.client.get("/dashboard/")
         self.assertEqual(dashboard.status_code, 200)
@@ -138,7 +136,8 @@ class LocalAuthTests(unittest.TestCase):
         missing = self.client.post("/dashboard/logout")
         self.assertEqual(missing.status_code, 400)
         token = self.csrf()
-        logout = self.client.post("/dashboard/logout", headers={"X-CSRF-Token": token})
+        # `_nav.html` submits the token using form field `csrf`.
+        logout = self.client.post("/dashboard/logout", data={"csrf": token})
         self.assertEqual(logout.status_code, 303)
         self.assertEqual(self.client.get("/dashboard/").status_code, 302)
         self.login()
@@ -174,7 +173,7 @@ class LocalAuthTests(unittest.TestCase):
         app2.secret_key = self.app.secret_key
         app2.config.update(TESTING=True, PERMANENT_SESSION_LIFETIME=timedelta(hours=4))
         components2 = create_local_auth_components(
-            self.db, rate_limit_key=RATE_KEY, csrf=SessionCSRF())
+            self.db, rate_limit_key=RATE_KEY)
         app2.extensions["47flare.csrf"] = components2.csrf
         app2.register_blueprint(components2.login_blueprint)
 

@@ -430,7 +430,10 @@ def create_local_auth_components(database_path: str | Path, *, rate_limit_key: b
                                  csrf: SessionCSRF | None = None) -> LocalAuthComponents:
     """Build trusted host ports. Does not create the schema or bootstrap an admin."""
     store = LocalAuthStore(database_path, rate_limit_key=rate_limit_key)
-    csrf = csrf or SessionCSRF()
+    # Match the shared Dashboard form contract while retaining the generic
+    # Core header and login form field accepted by SessionCSRF.
+    csrf = csrf or SessionCSRF(
+        session_token_key="csrf", form_token_fields=("csrf", "csrf_token"))
     if not callable(getattr(csrf, "validate_current_request", None)):
         raise ValueError("standalone_core_csrf_required")
     identity = _LocalIdentity(store)
