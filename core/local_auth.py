@@ -488,6 +488,14 @@ def _create_local_login_blueprint(store, identity, sessions, csrf):
         if csrf.validate_current_request() is not True:
             abort(400)
         actor = identity.current_identity()
+        if actor is not None:
+            try:
+                if store.revoke_admin_sessions(actor.subject_id) is not True:
+                    raise RuntimeError("standalone_session_revocation_failed")
+            except Exception:
+                sessions.invalidate()
+                current_app.logger.error("standalone logout revocation failed")
+                return "O serviço de autenticação está indisponível.", 503
         sessions.invalidate()
         store.emit("auth.local_logout", {
             "actor_hash": actor.subject_id if actor else "anonymous",

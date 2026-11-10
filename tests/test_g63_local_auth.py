@@ -144,6 +144,24 @@ class LocalAuthTests(unittest.TestCase):
         self.assertTrue(self.store.revoke_admin_sessions(admin_id))
         self.assertEqual(self.client.get("/dashboard/").status_code, 302)
 
+    def test_logout_revokes_other_authenticated_sessions_for_same_admin(self):
+        self.bootstrap_admin()
+        self.assertEqual(self.login().status_code, 303)
+        other = self.app.test_client()
+        other.get("/dashboard/login")
+        with other.session_transaction() as browser_session:
+            other_csrf = browser_session["csrf"]
+        self.assertEqual(other.post("/dashboard/login", data={
+            "username": "owner-admin", "password": PASSWORD,
+            "csrf_token": other_csrf}).status_code, 303)
+        self.assertEqual(other.get("/dashboard/").status_code, 200)
+
+        token = self.csrf()
+        logout = self.client.post("/dashboard/logout", data={"csrf": token})
+        self.assertEqual(logout.status_code, 303)
+        self.assertEqual(self.client.get("/dashboard/").status_code, 302)
+        self.assertEqual(other.get("/dashboard/").status_code, 302)
+
     def test_authorization_requires_live_superadmin_and_core_admin_permission(self):
         self.bootstrap_admin()
         forged = Identity("invented-admin", None, "superadmin", True)
