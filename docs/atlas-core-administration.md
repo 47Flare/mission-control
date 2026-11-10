@@ -5,7 +5,7 @@
 - `core/administration.py` acrescenta um esquema versionado na base SQLite standalone: contas, utilizadores pendentes, memberships, inventário de servidores, métodos de autenticação e auditoria.
 - `core/administration_routes.py` fornece páginas e operações apenas para Superadmin autenticado, com autorização `admin:core`, validação CSRF e respostas sem cache.
 - `templates/core_administration.html` oferece gestão de contas, utilizadores pendentes, memberships, servidores e auditoria no Dashboard, em português e inglês.
-- A composição standalone anuncia cards Core, persiste ações rápidas por identidade estável e permite restaurar os quatro atalhos iniciais. Os cards são filtrados pelo catálogo autorizado do backend.
+- A composição standalone anuncia cards Core, persiste ações rápidas por identidade estável e permite restaurar os atalhos iniciais. Os cards seguem o catálogo autorizado do backend.
 - O esquema liga a identidade local já existente pelo mesmo `admin_id` e username, sem escrever na tabela de autenticação nem alterar o password hash.
 - `python -m core.local_auth_admin rotate-password --database <instância>/standalone.sqlite3` permite ao Superadmin trocar a password numa TTY. Exige a password atual, não ecoa nenhuma password, mantém o ID/username, regista auditoria e invalida as sessões anteriores.
 - O arranque HTTP exige o esquema preparado. A inicialização explícita da instância (`python -m core.standalone init --instance-root …`) aplica as tabelas aditivas.
@@ -16,14 +16,20 @@ Utilizadores são criados em estado `pending`, podem ficar sem email e não rece
 
 `clients.py` e as fases Seth de multiutilizador continuam a ser referência para memberships, permissões individuais e delegações. Não são importadas nesta candidata: assumem a base `clients.sqlite3`, sessões e handlers do Dashboard antigo. A adaptação usa IDs estáveis independentes de emails e tabelas `core_*` na base privada standalone.
 
+## Limites funcionais atuais
+
+- O registo de utilizadores fica pendente e não cria credenciais nem convites. A autenticação/seleção de contas de clientes ainda não existe.
+- A secção Permissões é informativa; não permite atribuições. Atribuições só serão expostas quando forem aplicadas pelo serviço central às operações.
+- O Plugin Manager standalone é de leitura. Plugins especializados continuam indisponíveis nesta composição.
+
 ## Trabalho ainda necessário
 
 - Convites de uso único e autenticação de clientes, seleção de conta e revalidação do estado em cada operação.
 - Autorização central de permissões e respetivos âmbitos, delegações/expiração/revogação, agente técnico e permissões de plugin.
-- Preferências de Dashboard persistidas em SQLite; ainda é necessário mover esta persistência quando o armazenamento principal mudar para MariaDB.
+- Preferências de Dashboard persistidas por identidade em SQLite; ainda é necessário mover esta persistência quando o armazenamento principal mudar para MariaDB.
 - Edição/transferência de associação de servidores, limites, catálogo de capacidades declaradas por plugins e apresentação avançada da auditoria.
-- Integração e validação numa release standalone Linux; não testada nem instalada nesta candidata.
+- Login interativo e validação das rotas protegidas no navegador com a sessão Superadmin.
 
 ## Integração standalone
 
-O CT 47000 foi consultado em modo só de leitura: o serviço standalone estava ativo, corria como `flarecore` e a base reside em `/opt/47flare-core-standalone/instance/standalone.sqlite3`. Ainda não foi feito backup nem escrita no CT. Antes de instalar: rever o pacote/diff, preparar release separada, executar backup SQLite consistente, confirmar rollback e só então inicializar explicitamente o esquema. Não foram alterados outros CTs, serviços, rede, proxy ou Dashboard publicado.
+Registo de release e recuperação: [`deployments/atlas-1def33d-20261110.md`](deployments/atlas-1def33d-20261110.md). A release `1def33d` está ativa em `/opt/47flare-core-standalone/releases/atlas-1def33d/app`; a aplicação anterior continua preservada em `/opt/47flare-core-standalone/app`. A SQLite foi inicializada com tabelas aditivas e existe backup consistente privado, cujo hash está no registo. O Gunicorn usa `--no-control-socket` para não tentar criar o socket opcional em diretório root-owned. Validado por HTTP LAN e por reinício. A autenticação real com credencial Superadmin e as rotas protegidas requerem validação humana no navegador.
