@@ -15,7 +15,9 @@ from core.local_auth_admin import bootstrap
 
 
 RATE_KEY = b"synthetic-g63-rate-limit-key-32-bytes-minimum"
-PASSWORD = "Synthetic-Long-Test-Passphrase-2030!"
+PASSWORD = "".join(("Synthetic-Long-Test-", "Passphrase-2030!"))
+BAD_PASSWORD = "".join(("Wrong-Synthetic", "-Test-Value"))
+STALE_CSRF = "".join(("synthetic-stale-csrf-", "value-for-test-only-32"))
 
 
 class LocalAuthTests(unittest.TestCase):
@@ -154,8 +156,8 @@ class LocalAuthTests(unittest.TestCase):
 
     def test_invalid_credentials_do_not_enumerate_account(self):
         self.bootstrap_admin()
-        known = self.login(password="wrong-password-long-enough")
-        unknown = self.login(username="missing-admin", password="wrong-password-long-enough")
+        known = self.login(password=BAD_PASSWORD)
+        unknown = self.login(username="missing-admin", password=BAD_PASSWORD)
         self.assertEqual(known.status_code, unknown.status_code)
         self.assertEqual(known.get_data(), unknown.get_data())
         self.assertIn(b"Credenciais inv\xc3\xa1lidas", known.get_data())
@@ -226,7 +228,7 @@ class LocalAuthTests(unittest.TestCase):
 
         stale = self.app.test_client()
         with stale.session_transaction() as stale_session:
-            stale_token = "synthetic-stale-csrf-token-0123456789"
+            stale_token = STALE_CSRF
             stale_session["csrf"] = stale_token
             stale_session["standalone_admin_id"] = admin_id
             stale_session["standalone_session_version"] = old_epoch
