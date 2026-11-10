@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 import re
+import os
 
 from core.administration import AdministrationStore
 from core.local_auth import LocalAuthStore
@@ -11,7 +12,9 @@ from core.standalone import create_standalone_app, initialize_standalone_instanc
 
 class StandaloneClientJourneyTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="core-client-", dir=Path(__file__).resolve().parents[1])
+        temp_root = Path(os.environ.get(
+            "CORE_CLIENT_TEST_TMP", str(Path(__file__).resolve().parents[1])))
+        self.temp = tempfile.TemporaryDirectory(prefix="core-client-", dir=temp_root)
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name) / "instance"
         initialize_standalone_instance(self.root)
