@@ -1,0 +1,213 @@
+from __future__ import annotations
+
+from datetime import timedelta
+import hashlib
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from flask import Flask, jsonify, redirect
+
+from core.csrf import SessionCSRF
+from core.contracts import AuthorizationRequest, Identity
+from core.local_auth import LocalAuthStore, create_local_auth_components
+from core.local_auth_admin import bootstrap
+
+
+RATE_KEY = b"synthetic-g63-rate-limit-key-32-bytes-minimum"
+PASSWORD = "Synthetic-Long-Test-Passphrase-2030!"
+
+
+class LocalAuthTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="g63-local-auth-")
+        self.root = Path(self.temp.name).resolve()
+        self.db = self.root / "standalone.sqlite3"
+        self.store = LocalAuthStore(self.db, rate_limit_key=RATE_KEY)
+        self.store.initialize_schema()
+        self.components = create_local_auth_components(
+            self.db, rate_limit_key=RATE_KEY, csrf=SessionCSRF())
+        self.app = Flask(__name__, template_folder=str(Path(__file__).resolve().parents[1] / "templates"))
+        self.app.secret_key = "synthetic-g63-session-secret-at-least-32-bytes"
+        self.app.config.update(TESTING=True, PERMANENT_SESSION_LIFETIME=timedelta(hours=4),
+                               SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax")
+        self.app.extensions["47flare.csrf"] = self.components.csrf
+        self.app.register_blueprint(self.components.login_blueprint)
+
+        @self.app.get("/dashboard/")
+        def dashboard():
+            identity = self.components.services.identity.current_identity()
+            if identity is None:
+                return redirect("/dashboard/login")
+            decision = self.components.services.authorization.authorize(
+                type("Request", (), {"identity": identity, "permission": "admin:plugins"})())
+            if not decision.allowed:
+                return "Forbidden", 403
+            return jsonify({"role": identity.role, "subject": identity.subject_id})
+
+        self.client = self.app.test_client()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def bootstrap_admin(self):
+        return self.store.bootstrap_admin("owner-admin", PASSWORD)
+
+    def csrf(self):
+        self.client.get("/dashboard/login")
+        with self.client.session_transaction() as sess:
+            return sess["_core_csrf_token"]
+
+    def login(self, username="owner-admin", password=PASSWORD):
+        token = self.csrf()
+        return self.client.post("/dashboard/login", data={
+            "username": username, "password": password, "csrf_token": token})
+
+    def test_schema_is_explicit_versioned_and_bootstrap_is_one_time(self):
+        connection = sqlite3.connect(self.db)
+        try:
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 1)
+        finally:
+            connection.close()
+        self.assertFalse(self.store.admin_exists())
+        admin_id = self.bootstrap_admin()
+        self.assertTrue(self.store.admin_exists())
+        with self.assertRaisesRegex(RuntimeError, "standalone_admin_already_bootstrapped"):
+            self.store.bootstrap_admin("replacement-admin", PASSWORD)
+        self.assertEqual(self.store.get_active_admin(admin_id)["role"], "superadmin")
+
+    def test_password_is_scrypt_hashed_salted_and_not_stored_in_plaintext(self):
+        self.bootstrap_admin()
+        connection = sqlite3.connect(self.db)
+        try:
+            row = connection.execute(
+                "SELECT password_hash FROM standalone_admins").fetchone()
+        finally:
+            connection.close()
+        self.assertTrue(row[0].startswith("scrypt$n=32768$r=8$p=1$"))
+        self.assertNotIn(PASSWORD, row[0])
+        from core.local_auth import _hash_password
+        self.assertNotEqual(_hash_password(PASSWORD), _hash_password(PASSWORD))
+
+    def test_login_requires_csrf_and_success_rotates_session_then_dashboard_authorizes(self):
+        admin_id = self.bootstrap_admin()
+        page = self.client.get("/dashboard/login")
+        self.assertEqual(page.status_code, 200)
+        with self.client.session_transaction() as sess:
+            old_csrf = sess["_core_csrf_token"]
+            sess["untrusted-before-login"] = "must-clear"
+        denied = self.client.post("/dashboard/login", data={
+            "username": "owner-admin", "password": PASSWORD})
+        self.assertEqual(denied.status_code, 400)
+        response = self.login()
+        self.assertEqual(response.status_code, 303)
+        with self.client.session_transaction() as sess:
+            self.assertNotIn("untrusted-before-login", sess)
+            self.assertNotEqual(sess["_core_csrf_token"], old_csrf)
+            self.assertEqual(sess["standalone_admin_id"], admin_id)
+        dashboard = self.client.get("/dashboard/")
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertEqual(dashboard.get_json()["role"], "superadmin")
+
+    def test_invalid_credentials_do_not_enumerate_account(self):
+        self.bootstrap_admin()
+        known = self.login(password="wrong-password-long-enough")
+        unknown = self.login(username="missing-admin", password="wrong-password-long-enough")
+        self.assertEqual(known.status_code, unknown.status_code)
+        self.assertEqual(known.get_data(), unknown.get_data())
+        self.assertIn(b"Credenciais inv\xc3\xa1lidas", known.get_data())
+
+    def test_rate_limit_is_persistent_atomic_and_cannot_be_bypassed_by_changing_username(self):
+        now = [1000.0]
+        store = LocalAuthStore(self.db, rate_limit_key=RATE_KEY, clock=lambda: now[0])
+        store.initialize_schema()
+        store.bootstrap_admin("owner-admin", PASSWORD)
+        for n in range(5):
+            self.assertIsNone(store.verify_login(f"unknown-{n}", "wrong-password-long-enough",
+                                                 "127.0.0.1"))
+        reopened = LocalAuthStore(self.db, rate_limit_key=RATE_KEY, clock=lambda: now[0])
+        self.assertIsNone(reopened.verify_login("owner-admin", PASSWORD, "127.0.0.1"))
+        now[0] += 901
+        self.assertIsNotNone(reopened.verify_login("owner-admin", PASSWORD, "127.0.0.1"))
+
+    def test_logout_requires_csrf_and_revocation_is_read_from_database(self):
+        admin_id = self.bootstrap_admin()
+        self.assertEqual(self.login().status_code, 303)
+        missing = self.client.post("/dashboard/logout")
+        self.assertEqual(missing.status_code, 400)
+        token = self.csrf()
+        logout = self.client.post("/dashboard/logout", headers={"X-CSRF-Token": token})
+        self.assertEqual(logout.status_code, 303)
+        self.assertEqual(self.client.get("/dashboard/").status_code, 302)
+        self.login()
+        self.assertTrue(self.store.revoke_admin_sessions(admin_id))
+        self.assertEqual(self.client.get("/dashboard/").status_code, 302)
+
+    def test_authorization_requires_live_superadmin_and_core_admin_permission(self):
+        self.bootstrap_admin()
+        forged = Identity("invented-admin", None, "superadmin", True)
+        with self.app.test_request_context("/"):
+            decision = self.components.services.authorization.authorize(
+                AuthorizationRequest(forged, "admin:plugins"))
+        self.assertFalse(decision.allowed)
+        self.assertEqual(self.login().status_code, 303)
+        with self.client:
+            self.client.get("/dashboard/")
+            current = self.components.services.identity.current_identity()
+            allowed = self.components.services.authorization.authorize(
+                AuthorizationRequest(current, "admin:plugins"))
+            denied = self.components.services.authorization.authorize(
+                AuthorizationRequest(current, "hosting:view"))
+        self.assertTrue(allowed.allowed)
+        self.assertFalse(denied.allowed)
+
+    def test_signed_session_and_identity_survive_app_recreation(self):
+        self.bootstrap_admin()
+        self.assertEqual(self.login().status_code, 303)
+        cookie = self.client.get_cookie(self.app.config["SESSION_COOKIE_NAME"])
+        self.assertIsNotNone(cookie)
+
+        app2 = Flask(__name__, template_folder=str(
+            Path(__file__).resolve().parents[1] / "templates"))
+        app2.secret_key = self.app.secret_key
+        app2.config.update(TESTING=True, PERMANENT_SESSION_LIFETIME=timedelta(hours=4))
+        components2 = create_local_auth_components(
+            self.db, rate_limit_key=RATE_KEY, csrf=SessionCSRF())
+        app2.extensions["47flare.csrf"] = components2.csrf
+        app2.register_blueprint(components2.login_blueprint)
+
+        @app2.get("/dashboard/")
+        def dashboard_after_restart():
+            identity = components2.services.identity.current_identity()
+            if identity is None:
+                return redirect("/dashboard/login")
+            return jsonify({"role": identity.role, "subject": identity.subject_id})
+
+        restarted = app2.test_client()
+        restarted.set_cookie(self.app.config["SESSION_COOKIE_NAME"], cookie.value)
+        response = restarted.get("/dashboard/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["role"], "superadmin")
+
+    def test_bootstrap_cli_requires_marker_private_root_and_refuses_second_admin(self):
+        instance = self.root / "instance"
+        instance.mkdir(mode=0o700)
+        marker = instance / "standalone.json"
+        marker.write_text('{"format":"47flare-standalone-v1"}', encoding="utf-8")
+        db = instance / "standalone.sqlite3"
+        with patch("core.local_auth_admin.sys.stdin.isatty", return_value=True), \
+                patch("core.local_auth_admin.sys.stdout.isatty", return_value=True), \
+                patch("builtins.input", return_value="owner-admin"), \
+                patch("core.local_auth_admin.getpass.getpass", side_effect=[PASSWORD, PASSWORD]):
+            self.assertEqual(bootstrap(db), 0)
+        with patch("core.local_auth_admin.sys.stdin.isatty", return_value=True), \
+                patch("core.local_auth_admin.sys.stdout.isatty", return_value=True), \
+                patch("builtins.input", side_effect=AssertionError("must not prompt")):
+            self.assertEqual(bootstrap(db), 3)
+        self.assertTrue(LocalAuthStore(db).has_admin())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

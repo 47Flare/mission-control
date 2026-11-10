@@ -1,0 +1,496 @@
+"""Standalone local administrator authentication over Core identity contracts.
+
+This module owns only the standalone administrator credential store and local
+login boundary. It does not discover plugins, read environment variables, or
+create an account during import or app composition.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import hashlib
+import hmac
+import logging
+import re
+import secrets
+import sqlite3
+import os
+import time
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from flask import Blueprint, abort, current_app, redirect, render_template, request, session
+
+from .contracts import (AuthorizationDecision, AuthorizationRequest, CoreServices,
+                        Identity)
+from .csrf import SessionCSRF
+from .session_lifecycle import HostSessionLifecycle
+
+
+_USERNAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@+-]{2,127}\Z")
+_PASSWORD_MIN = 14
+_PASSWORD_MAX = 1024
+_SCRYPT_N = 1 << 15
+_SCRYPT_R = 8
+_SCRYPT_P = 1
+_SCRYPT_DKLEN = 32
+_RATE_LIMIT = 5
+_RATE_WINDOW_SECONDS = 900
+_LOCK_SECONDS = 900
+_DUMMY_SALT = b"47Flare standalone dummy credential v1"
+_DUMMY_PASSWORD = b"constant invalid credential"
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _normalize_username(value: Any) -> str | None:
+    if not isinstance(value, str) or len(value) > 128:
+        return None
+    normalized = value.strip().casefold()
+    if not _USERNAME.fullmatch(normalized):
+        return None
+    return normalized
+
+
+def _hash_password(password: str, salt: bytes | None = None) -> str:
+    if not isinstance(password, str) or not _PASSWORD_MIN <= len(password) <= _PASSWORD_MAX:
+        raise ValueError("password_length_invalid")
+    if "\x00" in password:
+        raise ValueError("password_invalid")
+    salt = salt or secrets.token_bytes(16)
+    derived = hashlib.scrypt(
+        password.encode("utf-8"), salt=salt, n=_SCRYPT_N, r=_SCRYPT_R,
+        p=_SCRYPT_P, dklen=_SCRYPT_DKLEN, maxmem=64 * 1024 * 1024)
+    return "scrypt$n=32768$r=8$p=1$%s$%s" % (salt.hex(), derived.hex())
+
+
+def _verify_password(password: str, encoded: str) -> bool:
+    try:
+        scheme, n_text, r_text, p_text, salt_hex, expected_hex = encoded.split("$", 5)
+        if (scheme != "scrypt" or n_text != "n=32768" or r_text != "r=8"
+                or p_text != "p=1"):
+            return False
+        salt = bytes.fromhex(salt_hex)
+        expected = bytes.fromhex(expected_hex)
+        supplied = password if isinstance(password, str) else ""
+        actual = hashlib.scrypt(
+            supplied.encode("utf-8"), salt=salt, n=_SCRYPT_N, r=_SCRYPT_R,
+            p=_SCRYPT_P, dklen=_SCRYPT_DKLEN, maxmem=64 * 1024 * 1024)
+        return hmac.compare_digest(actual, expected)
+    except (ValueError, TypeError, UnicodeError):
+        return False
+
+
+def _dummy_verify(password: str) -> None:
+    supplied = password if isinstance(password, str) else ""
+    hashlib.scrypt(
+        supplied.encode("utf-8", errors="replace"), salt=_DUMMY_SALT,
+        n=_SCRYPT_N, r=_SCRYPT_R, p=_SCRYPT_P, dklen=_SCRYPT_DKLEN,
+        maxmem=64 * 1024 * 1024)
+
+
+class LocalAuthStore:
+    """Versioned SQLite store for one standalone instance.
+
+    Schema creation is explicit. Login throttles are keyed with an instance
+    secret and retain only opaque bucket identifiers, never usernames or IPs.
+    """
+
+    SCHEMA_VERSION = 1
+
+    def __init__(self, database_path: str | Path, *, rate_limit_key: bytes | str | None = None,
+                 clock=None):
+        path = Path(database_path)
+        if not path.is_absolute() or path.is_symlink():
+            raise ValueError("standalone_database_path_must_be_absolute_non_symlink")
+        if str(path) == ":memory:":
+            raise ValueError("standalone_database_must_be_persistent")
+        if isinstance(rate_limit_key, str):
+            rate_limit_key = rate_limit_key.encode("utf-8")
+        if rate_limit_key is not None and (not isinstance(rate_limit_key, bytes)
+                                           or len(rate_limit_key) < 32):
+            raise ValueError("rate_limit_key_must_be_at_least_32_bytes")
+        self.path = path
+        self.rate_limit_key = rate_limit_key
+        self.clock = clock or time.time
+
+    def _connect(self):
+        if not self.path.exists():
+            raise RuntimeError("standalone_auth_store_not_initialized")
+        connection = sqlite3.connect(self.path, timeout=5, isolation_level=None)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA busy_timeout=5000")
+        connection.execute("PRAGMA foreign_keys=ON")
+        return connection
+
+    def initialize_schema(self) -> None:
+        """Create the standalone-only schema; never called implicitly by import."""
+        if not self.path.parent.is_dir():
+            raise RuntimeError("standalone_auth_parent_directory_missing")
+        if self.path.is_symlink():
+            raise ValueError("standalone_database_path_must_be_non_symlink")
+        previous_umask = os.umask(0o077)
+        try:
+            connection = sqlite3.connect(self.path, timeout=5, isolation_level=None)
+        finally:
+            os.umask(previous_umask)
+        try:
+            connection.execute("PRAGMA busy_timeout=5000")
+            connection.execute("BEGIN IMMEDIATE")
+            version = connection.execute("PRAGMA user_version").fetchone()[0]
+            if version > self.SCHEMA_VERSION:
+                raise RuntimeError("standalone_auth_schema_newer_than_code")
+            if version == 0:
+                connection.execute("""CREATE TABLE standalone_admins (
+                    admin_id TEXT PRIMARY KEY,
+                    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    password_hash TEXT NOT NULL,
+                    role TEXT NOT NULL CHECK(role='superadmin'),
+                    active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),
+                    session_version INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )""")
+                connection.execute("""CREATE TABLE standalone_login_limits (
+                    bucket_key TEXT PRIMARY KEY,
+                    failures INTEGER NOT NULL CHECK(failures >= 0),
+                    window_started REAL NOT NULL,
+                    locked_until REAL NOT NULL DEFAULT 0
+                )""")
+                connection.execute("""CREATE TABLE standalone_auth_audit (
+                    audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    occurred_at TEXT NOT NULL,
+                    event TEXT NOT NULL,
+                    actor_ref TEXT NOT NULL,
+                    result TEXT NOT NULL
+                )""")
+                connection.execute("PRAGMA user_version=1")
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+        try:
+            self.path.chmod(0o600)
+        except OSError:
+            # Windows ACLs are supplied by the host-owned instance directory.
+            pass
+
+    def bootstrap_admin(self, username: str, password: str) -> str:
+        normalized = _normalize_username(username)
+        if normalized is None:
+            raise ValueError("username_invalid")
+        encoded = _hash_password(password)
+        admin_id = uuid4().hex
+        now = _now_iso()
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            existing = connection.execute(
+                "SELECT 1 FROM standalone_admins LIMIT 1").fetchone()
+            if existing:
+                raise RuntimeError("standalone_admin_already_bootstrapped")
+            connection.execute(
+                "INSERT INTO standalone_admins"
+                "(admin_id,username,password_hash,role,active,session_version,created_at,updated_at)"
+                " VALUES(?,?,?,'superadmin',1,1,?,?)",
+                (admin_id, normalized, encoded, now, now))
+            connection.execute(
+                "INSERT INTO standalone_auth_audit(occurred_at,event,actor_ref,result)"
+                " VALUES(?,?,?,?)", (now, "auth.bootstrap", "local", "created"))
+            connection.commit()
+            return admin_id
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    def has_admin(self) -> bool:
+        connection = self._connect()
+        try:
+            return connection.execute(
+                "SELECT 1 FROM standalone_admins LIMIT 1").fetchone() is not None
+        finally:
+            connection.close()
+
+    def admin_exists(self) -> bool:
+        """Compatibility spelling for the standalone composition root."""
+        return self.has_admin()
+
+    def _find_admin(self, normalized: str | None):
+        if normalized is None:
+            return None
+        connection = self._connect()
+        try:
+            return connection.execute(
+                "SELECT admin_id,username,password_hash,role,active,session_version "
+                "FROM standalone_admins WHERE username=? COLLATE NOCASE",
+                (normalized,)).fetchone()
+        finally:
+            connection.close()
+
+    def get_active_admin(self, admin_id: str):
+        connection = self._connect()
+        try:
+            return connection.execute(
+                "SELECT admin_id,username,role,active,session_version FROM standalone_admins "
+                "WHERE admin_id=? AND active=1 AND role='superadmin'", (admin_id,)).fetchone()
+        finally:
+            connection.close()
+
+    def _bucket_keys(self, normalized: str | None, remote_addr: str | None) -> tuple[str, ...]:
+        if self.rate_limit_key is None:
+            raise RuntimeError("standalone_rate_limit_key_missing")
+        def key(label: str) -> str:
+            return hmac.new(self.rate_limit_key, label.encode("utf-8"), hashlib.sha256).hexdigest()
+        keys = [key("source:" + (remote_addr or "unknown"))]
+        if normalized is not None:
+            keys.append(key("username:" + normalized))
+        return tuple(keys)
+
+    def _reserve_attempt(self, bucket_keys: tuple[str, ...]) -> bool:
+        now = float(self.clock())
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            allowed = True
+            for bucket_key in bucket_keys:
+                row = connection.execute(
+                    "SELECT failures,window_started,locked_until FROM standalone_login_limits "
+                    "WHERE bucket_key=?", (bucket_key,)).fetchone()
+                if row is not None and row["locked_until"] > now:
+                    allowed = False
+                    continue
+                if row is not None and now - row["window_started"] < _RATE_WINDOW_SECONDS \
+                        and int(row["failures"]) >= _RATE_LIMIT:
+                    locked_until = now + _LOCK_SECONDS
+                    connection.execute(
+                        "UPDATE standalone_login_limits SET locked_until=? WHERE bucket_key=?",
+                        (locked_until, bucket_key))
+                    allowed = False
+                    continue
+                if row is None or now - row["window_started"] >= _RATE_WINDOW_SECONDS:
+                    failures, window_started = 1, now
+                else:
+                    failures, window_started = int(row["failures"]) + 1, row["window_started"]
+                locked_until = 0
+                connection.execute(
+                    "INSERT INTO standalone_login_limits"
+                    "(bucket_key,failures,window_started,locked_until) VALUES(?,?,?,?) "
+                    "ON CONFLICT(bucket_key) DO UPDATE SET failures=excluded.failures, "
+                    "window_started=excluded.window_started,locked_until=excluded.locked_until",
+                    (bucket_key, failures, window_started, locked_until))
+                if locked_until:
+                    allowed = False
+            connection.commit()
+            return allowed
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    def _clear_attempts(self, bucket_keys: tuple[str, ...]) -> None:
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.executemany(
+                "DELETE FROM standalone_login_limits WHERE bucket_key=?",
+                ((key,) for key in bucket_keys))
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    def authenticate(self, username: str, password: str, remote_addr: str | None) -> Identity | None:
+        normalized = _normalize_username(username)
+        keys = self._bucket_keys(normalized, remote_addr)
+        try:
+            admitted = self._reserve_attempt(keys)
+        except Exception:
+            _dummy_verify(password)
+            raise
+        row = self._find_admin(normalized)
+        if not admitted or row is None:
+            _dummy_verify(password)
+            return None
+        valid = _verify_password(password, row["password_hash"])
+        if not valid or row["active"] != 1 or row["role"] != "superadmin":
+            return None
+        self._clear_attempts(keys)
+        return Identity(str(row["admin_id"]), None, "superadmin", True)
+
+    def verify_login(self, username: str, password: str,
+                     remote_addr: str | None) -> Identity | None:
+        """Public integration spelling for credential verification."""
+        return self.authenticate(username, password, remote_addr)
+
+    def revoke_admin_sessions(self, admin_id: str) -> bool:
+        """Invalidate every signed cookie for this admin by advancing its DB epoch."""
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            cursor = connection.execute(
+                "UPDATE standalone_admins SET session_version=session_version+1,updated_at=? "
+                "WHERE admin_id=? AND role='superadmin'",
+                (_now_iso(), admin_id))
+            connection.commit()
+            return cursor.rowcount == 1
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    def emit(self, event: str, fields: dict[str, Any] | Any) -> None:
+        if not isinstance(event, str) or not re.fullmatch(r"[a-z][a-z0-9_.-]{0,63}", event):
+            return
+        result = fields.get("result", "recorded") if hasattr(fields, "get") else "recorded"
+        if not isinstance(result, str) or not re.fullmatch(r"[a-z][a-z0-9_.-]{0,63}", result):
+            result = "recorded"
+        actor = fields.get("actor_hash", "anonymous") if hasattr(fields, "get") else "anonymous"
+        actor_ref = hashlib.sha256(str(actor).encode("utf-8", errors="replace")).hexdigest()
+        connection = self._connect()
+        try:
+            connection.execute(
+                "INSERT INTO standalone_auth_audit(occurred_at,event,actor_ref,result) VALUES(?,?,?,?)",
+                (_now_iso(), event, actor_ref, result))
+        finally:
+            connection.close()
+
+
+class _LocalIdentity:
+    def __init__(self, store: LocalAuthStore):
+        self.store = store
+
+    def current_identity(self) -> Identity | None:
+        admin_id = session.get("standalone_admin_id")
+        session_version = session.get("standalone_session_version")
+        if not isinstance(admin_id, str) or type(session_version) is not int:
+            return None
+        try:
+            row = self.store.get_active_admin(admin_id)
+        except Exception:
+            current_app.logger.error("standalone identity store unavailable")
+            return None
+        if row is None or row["session_version"] != session_version:
+            return None
+        # Role and account status always come from the current DB row, not cookie claims.
+        return Identity(str(row["admin_id"]), None, str(row["role"]), True)
+
+
+def _write_local_identity(store: LocalAuthStore, identity: Identity) -> None:
+    if (not isinstance(identity, Identity) or identity.authenticated is not True
+            or identity.role != "superadmin"):
+        raise ValueError("authenticated_superadmin_identity_required")
+    row = store.get_active_admin(identity.subject_id)
+    if row is None or row["role"] != "superadmin":
+        raise ValueError("standalone_superadmin_not_active")
+    session.clear()
+    session.permanent = True
+    session["standalone_admin_id"] = str(row["admin_id"])
+    session["standalone_session_version"] = int(row["session_version"])
+
+
+class _LocalAuthorization:
+    def __init__(self, identity_service):
+        self.identity_service = identity_service
+
+    def authorize(self, request: AuthorizationRequest) -> AuthorizationDecision:
+        current = self.identity_service.current_identity()
+        supplied = request.identity
+        if (current is None or not isinstance(supplied, Identity)
+                or supplied.authenticated is not True
+                or supplied != current or supplied.role != "superadmin"):
+            return AuthorizationDecision(False, "superadmin_required")
+        if (not isinstance(request.permission, str)
+                or not re.fullmatch(r"admin:[a-z][a-z0-9_-]*", request.permission)):
+            return AuthorizationDecision(False, "permission_not_available_in_standalone")
+        return AuthorizationDecision(True)
+
+
+@dataclass(frozen=True)
+class LocalAuthComponents:
+    services: CoreServices
+    login_blueprint: Blueprint
+    csrf: SessionCSRF
+    store: LocalAuthStore
+
+
+def create_local_auth_components(database_path: str | Path, *, rate_limit_key: bytes | str,
+                                 csrf: SessionCSRF | None = None) -> LocalAuthComponents:
+    """Build trusted host ports. Does not create the schema or bootstrap an admin."""
+    store = LocalAuthStore(database_path, rate_limit_key=rate_limit_key)
+    csrf = csrf or SessionCSRF()
+    if not callable(getattr(csrf, "validate_current_request", None)):
+        raise ValueError("standalone_core_csrf_required")
+    identity = _LocalIdentity(store)
+    sessions = HostSessionLifecycle(
+        identity_writer=lambda value: _write_local_identity(store, value),
+        renewer=lambda: identity.current_identity() is not None)
+    services = CoreServices(identity=identity, authorization=_LocalAuthorization(identity),
+                            audit=store, sessions=sessions)
+    blueprint = _create_local_login_blueprint(store, identity, sessions, csrf)
+    return LocalAuthComponents(services, blueprint, csrf, store)
+
+
+def _create_local_login_blueprint(store, identity, sessions, csrf):
+    bp = Blueprint("standalone_local_auth", __name__)
+
+    @bp.get("/dashboard/login")
+    def login_page():
+        if identity.current_identity() is not None:
+            return redirect("/dashboard/", code=303)
+        language = request.accept_languages.best_match(["pt", "en"]) or "pt"
+        return render_template("standalone_login.html", csrf=csrf.token(), language=language)
+
+    @bp.post("/dashboard/login")
+    def login_submit():
+        if csrf.validate_current_request() is not True:
+            abort(400)
+        username = request.form.get("username", "")
+        password = request.form.get("password", "")
+        if len(username) > 128 or len(password) > _PASSWORD_MAX:
+            _dummy_verify(password)
+            return _invalid_credentials()
+        try:
+            authenticated = store.verify_login(username, password, request.remote_addr)
+        except Exception:
+            current_app.logger.error("standalone local authentication unavailable")
+            return "O serviço de autenticação está indisponível.", 503
+        if authenticated is None:
+            store.emit("auth.local_login", {"actor_hash": "anonymous", "result": "denied"})
+            return _invalid_credentials()
+        try:
+            sessions.establish(authenticated)
+            store.emit("auth.local_login", {
+                "actor_hash": authenticated.subject_id, "result": "authenticated"})
+        except Exception:
+            sessions.invalidate()
+            current_app.logger.error("standalone session establishment failed")
+            return "O serviço de autenticação está indisponível.", 503
+        return redirect("/dashboard/", code=303)
+
+    @bp.post("/dashboard/logout")
+    def logout_submit():
+        if csrf.validate_current_request() is not True:
+            abort(400)
+        actor = identity.current_identity()
+        sessions.invalidate()
+        store.emit("auth.local_logout", {
+            "actor_hash": actor.subject_id if actor else "anonymous",
+            "result": "logged_out"})
+        return redirect("/dashboard/login", code=303)
+
+    return bp
+
+
+def _invalid_credentials():
+    return "Credenciais inválidas ou conta indisponível.", 401
