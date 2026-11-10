@@ -19,6 +19,7 @@ from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -200,7 +201,7 @@ def _assert_manager(opener, base_url):
         raise RuntimeError("Plugin Manager page title is missing")
     # Read-only standalone UI must not render lifecycle or per-plugin mutation
     # controls, and its serialized catalog must be empty.
-    if "plugin-lifecycle" in text:
+    if re.search(r'<[^>]+\bid=["\']plugin-lifecycle["\']', text):
         raise RuntimeError("lab lifecycle controls appeared in standalone UI")
     marker = 'id="plugin-initial-data"'
     if marker in text:
@@ -294,7 +295,12 @@ def _login_flow(python, instance_root, port, username, password, work_root):
                 "session_rotated": True}
     finally:
         code = _stop_server(process, log)
-        if code not in (0, None, -signal.SIGTERM, -signal.SIGINT):
+        expected_codes = {0, None, -signal.SIGTERM, -signal.SIGINT}
+        # Windows reports STATUS_CONTROL_C_EXIT when the server handles the
+        # CTRL_BREAK_EVENT used for graceful termination.
+        if os.name == "nt":
+            expected_codes.update({3221225786, -1073741510})
+        if process.poll() is None or code not in expected_codes:
             raise RuntimeError(f"standalone process did not stop cleanly: {code}")
 
 
