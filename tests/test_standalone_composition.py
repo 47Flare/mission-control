@@ -132,7 +132,7 @@ def _fake_local_auth_module():
 class StandaloneCompositionTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(
-            prefix="standalone-core-", dir=Path(__file__).resolve().parents[1])
+            prefix="standalone-core-", dir=tempfile.gettempdir())
         self.root = Path(self.temp.name) / "instance"
         self.local_auth_patch = patch.dict(
             sys.modules, {"core.local_auth": _fake_local_auth_module()})

@@ -101,7 +101,7 @@ def mount_core_plugins(app, *, services, sources=(), enabled_plugins=(), trusted
                                  app.extensions.get("47flare.plugin_state.defer", False))
     if (plugin_state_store is not None and app.config.get("FLAREBO_LAB") != "1"
             and "47flare.standalone.root" not in app.extensions):
-        raise ValueError("plugin state store requires an explicit lab or standalone host")
+        raise ValueError("plugin state store requires an explicit lab host or standalone host")
     if plugin_state_store is not None:
         from .plugin_admin import validate_plugin_state_lab_path
         validate_plugin_state_lab_path(app, plugin_state_store)
