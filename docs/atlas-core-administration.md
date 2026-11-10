@@ -24,7 +24,7 @@ Utilizadores são criados em estado `pending`, podem ficar sem email e não rece
 
 ## Trabalho ainda necessário
 
-- Convites de uso único e autenticação de clientes, seleção de conta e revalidação do estado em cada operação.
+- Convites de uso único e autenticação de clientes, seleção de conta e revalidação do estado em cada operação. A implementação aguarda endpoint HTTPS para o standalone; o endpoint atual é HTTP e a rota `/dashboard/` publicada serve outra aplicação.
 - Autorização central de permissões e respetivos âmbitos, delegações/expiração/revogação, agente técnico e permissões de plugin.
 - Preferências de Dashboard persistidas por identidade em SQLite; ainda é necessário mover esta persistência quando o armazenamento principal mudar para MariaDB.
 - Edição/transferência de associação de servidores, limites, catálogo de capacidades declaradas por plugins e apresentação avançada da auditoria.
@@ -32,4 +32,4 @@ Utilizadores são criados em estado `pending`, podem ficar sem email e não rece
 
 ## Integração standalone
 
-Registo de release e recuperação: [`deployments/atlas-1def33d-20261110.md`](deployments/atlas-1def33d-20261110.md). A release `1def33d` está ativa em `/opt/47flare-core-standalone/releases/atlas-1def33d/app`; a aplicação anterior continua preservada em `/opt/47flare-core-standalone/app`. A SQLite foi inicializada com tabelas aditivas e existe backup consistente privado, cujo hash está no registo. O Gunicorn usa `--no-control-socket` para não tentar criar o socket opcional em diretório root-owned. Validado por HTTP LAN e por reinício. A autenticação real com credencial Superadmin e as rotas protegidas requerem validação humana no navegador.
+Registo de release e recuperação: [`deployments/atlas-1def33d-20261110.md`](deployments/atlas-1def33d-20261110.md). A release `1def33d` está ativa em `/opt/47flare-core-standalone/releases/atlas-1def33d/app`; a aplicação anterior continua preservada em `/opt/47flare-core-standalone/app`. A SQLite foi inicializada com tabelas aditivas e existe backup consistente privado, cujo hash está no registo. O Gunicorn usa `--no-control-socket` para não tentar criar o socket opcional em diretório root-owned. Validado por HTTP LAN e por reinício. A autenticação real com credencial Superadmin e as rotas protegidas requerem validação humana no navegador. A proposta para suportar a próxima jornada de cliente em HTTPS está em [`proposals/standalone-client-https.md`](proposals/standalone-client-https.md); não foram alterados serviços para a preparar.
