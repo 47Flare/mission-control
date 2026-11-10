@@ -9,8 +9,8 @@
 - Cópia staged no CT 47000: `/opt/47flare-core-standalone/releases/atlas-proxy-https-5b7e5ed/`.
 - Perfil ativo antes desta candidata: `lan-http` em `/opt/47flare-core-standalone/releases/atlas-1def33d/app`.
 - Perfil atual: `proxy-https` em `/opt/47flare-core-standalone/releases/atlas-proxy-https-5b7e5ed/app`.
-- O staging da candidata não alterou o serviço; a ativação coordenada está registada abaixo. Não houve alterações a Caddy, DNS, firewall ou SQLite schema.
-- Caddy Basic Auth adicional foi escolhido pelo proprietário e está configurado no vhost privado em disco. Password e hash não estão no repositório nem no artefacto.
+- O staging da candidata não alterou o serviço; a ativação coordenada está registada abaixo. O operador Edge recarregou apenas o Caddy no CT 47001; DNS, firewall e SQLite schema não foram alterados nesta intervenção.
+- Caddy Basic Auth adicional foi escolhido pelo proprietário e está configurado no vhost privado. Password e hash não estão no repositório nem no artefacto.
 - Validação Linux da candidata: 9 testes WSGI passaram; `compileall` passou; pacote não contém bytecode. O login LAN respondeu `200` após o staging; depois da ativação em perfil proxy, a origem LAN direta passou a ser recusada.
 
 ## Perfis
@@ -19,12 +19,11 @@
 - `proxy-https`: requer `FLAREBO_STANDALONE_TRUSTED_PROXY` (IP ou hostname interno resolvível) e `FLAREBO_STANDALONE_PUBLIC_HOST=core.47flare.com`. O WSGI só aceita o peer de proxy resolvido no arranque, exige `X-Forwarded-Proto: https`, valida Host e, se presente, `X-Forwarded-Host`, ignora forwarded metadata não usada e configura `SESSION_COOKIE_SECURE=True`.
 - Host e proxy são configuração de ambiente; nenhum IP foi codificado na aplicação. Para a Edge atual, usar o hostname interno `edge.int.47flare.com` quando a resolução DNS estiver disponível.
 
-## Passo restante do operador do Edge
+## Estado do endpoint público
 
-1. O vhost isolado com Basic Auth foi preparado e `caddy validate` passou; Caddy ainda não foi recarregado.
-2. O Core já está ativo em `proxy-https` e confia no peer Caddy `192.168.1.101`.
-3. O operador Edge pode agora recarregar apenas o Caddy e validar certificado, desafio Basic Auth, Dashboard, Plugin Manager e a rota antiga.
-4. O rollback do perfil Core está descrito abaixo. O rollback do Caddy remove apenas o vhost novo e recarrega apenas o Caddy.
+O operador Edge validou e recarregou apenas o Caddy no CT 47001. HTTPS externo negociou TLS 1.3 com certificado Let's Encrypt. Sem Basic Auth, `/`, `/dashboard/login` e `/dashboard/admin/plugins` devolvem `401`; o Dashboard anterior continua a responder `200` e a porta pública `18770` está fechada. O perfil Core permanece `proxy-https` no CT 47000 e confia no peer `192.168.1.101`.
+
+**A autenticação Basic Auth correta e o login através do vhost ainda não foram validados.** A credencial não está disponível num gestor ligado ao espaço; mantém-se protegida e não foi divulgada. Para concluir o acesso, o proprietário deve ligar o cofre, gerar e guardar uma credencial nova, substituir o hash no vhost, recarregar apenas o Caddy e validar um pedido autenticado e o fluxo de login.
 
 ## Ativação coordenada em CT 47000
 
@@ -38,7 +37,7 @@
 - A partir do CT 47001, com `Host` e headers `X-Forwarded-*` controlados: `/dashboard/login` `200` e cookie marcado `Secure`; `/dashboard/` `302`; Plugin Manager e administração Core sem sessão `401`; esquema HTTP encaminhado `400`; host incorreto `421`.
 - Um pedido direto da estação LAN não proxyada à porta 18770 foi recusado com `403`.
 - A linha de autenticação Superadmin, comparada em memória com o backup SQLite pré-promoção, permaneceu idêntica. SQLite: `integrity_check=ok`.
-- O vhost Basic Auth estava criado e `caddy validate` passou no disco. **O Caddy não foi recarregado**; o hostname HTTPS público e o certificado continuam por validar após o operador Edge fazer o reload. A rota antiga e restantes vhosts não foram alterados nesta ativação.
+- O operador Edge confirmou HTTPS público com TLS 1.3 e certificado Let's Encrypt; pedidos sem Basic Auth dão `401` nas rotas testadas. Não foi validado pedido com credenciais corretas nem login através do vhost. O Dashboard anterior continua `200`; não foram alterados os restantes vhosts.
 
 ### Rollback do Core
 
@@ -46,4 +45,4 @@ Remover apenas `/etc/systemd/system/47flare-core-standalone.service.d/https-prof
 
 ## Limites
 
-O perfil não altera o Caddy e não constitui prova de certificado ou endpoint HTTPS ativo. O ficheiro Caddy e Basic Auth foram validados em disco, mas o desafio Basic Auth e o certificado só podem ser confirmados após o operador Edge fazer o reload. Não inserir no manifesto passwords, hashes Basic Auth, cookies, tokens ou dados da SQLite operacional.
+O perfil Core não altera diretamente o Caddy. HTTPS e a barreira Basic Auth estão ativos, mas a credencial correta e o fluxo autenticado continuam por validar até existir um cofre ligado e ser feita a rotação da credencial. Não inserir no manifesto passwords, hashes Basic Auth, cookies, tokens ou dados da SQLite operacional.
