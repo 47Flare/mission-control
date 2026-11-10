@@ -76,6 +76,49 @@ class LocalAuthTests(unittest.TestCase):
             self.store.bootstrap_admin("replacement-admin", PASSWORD)
         self.assertEqual(self.store.get_active_admin(admin_id)["role"], "superadmin")
 
+    def test_password_rotation_preserves_admin_id_and_invalidates_sessions(self):
+        admin_id = self.bootstrap_admin()
+        with sqlite3.connect(self.db) as db:
+            before = db.execute(
+                "SELECT username,password_hash,session_version FROM standalone_admins "
+                "WHERE admin_id=?", (admin_id,)).fetchone()
+        db.close()
+        changed = self.store.change_admin_password(
+            "owner-admin", PASSWORD, "Replacement-Synthetic-Passphrase-2031!")
+        self.assertTrue(changed)
+        with sqlite3.connect(self.db) as db:
+            after = db.execute(
+                "SELECT username,password_hash,session_version FROM standalone_admins "
+                "WHERE admin_id=?", (admin_id,)).fetchone()
+            audit = db.execute(
+                "SELECT event,result FROM standalone_auth_audit ORDER BY audit_id DESC LIMIT 1"
+            ).fetchone()
+        db.close()
+        self.assertEqual(after[0], before[0])
+        self.assertNotEqual(after[1], before[1])
+        self.assertEqual(after[2], before[2] + 1)
+        self.assertEqual(audit, ("auth.password_changed", "rotated"))
+        self.assertIsNone(self.store.authenticate("owner-admin", PASSWORD, "127.0.0.1"))
+        new_identity = self.store.authenticate(
+            "owner-admin", "Replacement-Synthetic-Passphrase-2031!", "127.0.0.1")
+        self.assertEqual(new_identity.subject_id, admin_id)
+
+    def test_password_rotation_rejects_wrong_current_password_without_changes(self):
+        admin_id = self.bootstrap_admin()
+        with sqlite3.connect(self.db) as db:
+            before = db.execute(
+                "SELECT password_hash,session_version FROM standalone_admins WHERE admin_id=?",
+                (admin_id,)).fetchone()
+        db.close()
+        self.assertFalse(self.store.change_admin_password(
+            "owner-admin", "Wrong-Synthetic-Password", "Replacement-Synthetic-Passphrase-2031!"))
+        with sqlite3.connect(self.db) as db:
+            after = db.execute(
+                "SELECT password_hash,session_version FROM standalone_admins WHERE admin_id=?",
+                (admin_id,)).fetchone()
+        db.close()
+        self.assertEqual(after, before)
+
     def test_password_is_scrypt_hashed_salted_and_not_stored_in_plaintext(self):
         self.bootstrap_admin()
         connection = sqlite3.connect(self.db)

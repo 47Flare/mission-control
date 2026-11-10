@@ -7,6 +7,7 @@
 - `templates/core_administration.html` oferece gestão de contas, utilizadores pendentes, memberships, servidores e auditoria no Dashboard, em português e inglês.
 - A composição standalone anuncia cards Core, persiste ações rápidas por identidade estável e permite restaurar os quatro atalhos iniciais. Os cards são filtrados pelo catálogo autorizado do backend.
 - O esquema liga a identidade local já existente pelo mesmo `admin_id` e username, sem escrever na tabela de autenticação nem alterar o password hash.
+- `python -m core.local_auth_admin rotate-password --database <instância>/standalone.sqlite3` permite ao Superadmin trocar a password numa TTY. Exige a password atual, não ecoa nenhuma password, mantém o ID/username, regista auditoria e invalida as sessões anteriores.
 - O arranque HTTP exige o esquema preparado. A inicialização explícita da instância (`python -m core.standalone init --instance-root …`) aplica as tabelas aditivas.
 
 Utilizadores são criados em estado `pending`, podem ficar sem email e não recebem passwords, tokens ou credenciais. O Superadmin pode preencher o registo da Patrícia no Dashboard. O inventário de servidores não abre ligações. A interface de permissões não apresenta controlos de atribuição até existirem identidades de cliente e operações que o serviço central possa efetivamente autorizar.

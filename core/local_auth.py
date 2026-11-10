@@ -212,6 +212,43 @@ class LocalAuthStore:
         finally:
             connection.close()
 
+    def change_admin_password(self, username: str, current_password: str,
+                              new_password: str) -> bool:
+        """Rotate a local Superadmin password and invalidate every old session."""
+        normalized = _normalize_username(username)
+        encoded = _hash_password(new_password)
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            row = None if normalized is None else connection.execute(
+                "SELECT admin_id,password_hash,active,session_version FROM standalone_admins "
+                "WHERE username=? COLLATE NOCASE", (normalized,)).fetchone()
+            if (row is None or row["active"] != 1
+                    or not _verify_password(current_password, row["password_hash"])):
+                if row is None:
+                    _dummy_verify(current_password)
+                connection.rollback()
+                return False
+            now = _now_iso()
+            cursor = connection.execute(
+                "UPDATE standalone_admins SET password_hash=?,session_version=session_version+1,"
+                "updated_at=? WHERE admin_id=? AND active=1 AND session_version=?",
+                (encoded, now, row["admin_id"], row["session_version"]))
+            if cursor.rowcount != 1:
+                connection.rollback()
+                return False
+            actor_ref = hashlib.sha256(row["admin_id"].encode()).hexdigest()
+            connection.execute(
+                "INSERT INTO standalone_auth_audit(occurred_at,event,actor_ref,result) "
+                "VALUES(?,?,?,?)", (now,"auth.password_changed",actor_ref,"rotated"))
+            connection.commit()
+            return True
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
     def has_admin(self) -> bool:
         connection = self._connect()
         try:
