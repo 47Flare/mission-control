@@ -3,9 +3,15 @@
 ## Estado da preparação
 
 - Branch: `feature/atlas-core-administration`.
+- Commit do código: `5b7e5ed3ad0411a1f48f6a175dc0b42ddbf3949f`.
+- Artefacto: `C:\Users\Montas\Documents\47flare\release-lab\atlas-proxy-https-5b7e5ed\atlas-proxy-https-5b7e5ed.tar.gz`.
+- SHA-256 do artefacto: `5f98dab75f0fafeec8bb871e860083a8c342703ae111571e8b09a9021efb726f`.
+- Cópia staged no CT 47000: `/opt/47flare-core-standalone/releases/atlas-proxy-https-5b7e5ed/`.
+- Estado active: continua em `/opt/47flare-core-standalone/releases/atlas-1def33d/app`, perfil `lan-http`.
 - Perfil ativo antes desta candidata: `lan-http`.
 - Esta alteração prepara um segundo perfil WSGI; não muda o serviço ativo, o Caddy, DNS, firewall, SQLite ou credenciais.
 - Caddy Basic Auth adicional foi escolhido pelo proprietário para o vhost inicial; o segredo dessa camada deve ser provisionado no Caddy por mecanismo privado e nunca incluído no repositório ou artefacto.
+- Validação Linux da candidata: 9 testes WSGI passaram; `compileall` passou; pacote não contém bytecode. Revalidação de preservação: unidade ativa e login LAN responderam `active`/`200` após o staging.
 
 ## Perfis
 
