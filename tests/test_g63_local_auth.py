@@ -141,7 +141,9 @@ class LocalAuthTests(unittest.TestCase):
         self.assertEqual(logout.status_code, 303)
         self.assertEqual(self.client.get("/dashboard/").status_code, 302)
         self.login()
-        self.assertTrue(self.store.revoke_admin_sessions(admin_id))
+        session_version = self.store.get_active_admin(admin_id)["session_version"]
+        self.assertTrue(self.store.revoke_admin_sessions(
+            admin_id, expected_session_version=session_version))
         self.assertEqual(self.client.get("/dashboard/").status_code, 302)
 
     def test_logout_revokes_other_authenticated_sessions_for_same_admin(self):
@@ -161,6 +163,34 @@ class LocalAuthTests(unittest.TestCase):
         self.assertEqual(logout.status_code, 303)
         self.assertEqual(self.client.get("/dashboard/").status_code, 302)
         self.assertEqual(other.get("/dashboard/").status_code, 302)
+
+    def test_stale_signed_session_cannot_revoke_a_newer_login(self):
+        admin_id = self.bootstrap_admin()
+        self.assertEqual(self.login().status_code, 303)
+        original_token = self.csrf()
+        with self.client.session_transaction() as current_session:
+            old_epoch = current_session["standalone_session_version"]
+        self.assertEqual(self.client.post("/dashboard/logout", data={
+            "csrf": original_token}).status_code, 303)
+
+        fresh = self.app.test_client()
+        fresh.get("/dashboard/login")
+        with fresh.session_transaction() as fresh_session:
+            fresh_token = fresh_session["csrf"]
+        self.assertEqual(fresh.post("/dashboard/login", data={
+            "username": "owner-admin", "password": PASSWORD,
+            "csrf_token": fresh_token}).status_code, 303)
+
+        stale = self.app.test_client()
+        with stale.session_transaction() as stale_session:
+            stale_token = "synthetic-stale-csrf-token-0123456789"
+            stale_session["csrf"] = stale_token
+            stale_session["standalone_admin_id"] = admin_id
+            stale_session["standalone_session_version"] = old_epoch
+        stale_logout = stale.post("/dashboard/logout", data={
+            "csrf": stale_token})
+        self.assertEqual(stale_logout.status_code, 303)
+        self.assertEqual(fresh.get("/dashboard/").status_code, 200)
 
     def test_logout_reports_unavailable_when_session_epoch_cannot_be_revoked(self):
         self.bootstrap_admin()

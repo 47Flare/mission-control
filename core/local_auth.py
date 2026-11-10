@@ -334,15 +334,17 @@ class LocalAuthStore:
         """Public integration spelling for credential verification."""
         return self.authenticate(username, password, remote_addr)
 
-    def revoke_admin_sessions(self, admin_id: str) -> bool:
-        """Invalidate every signed cookie for this admin by advancing its DB epoch."""
+    def revoke_admin_sessions(self, admin_id: str, *, expected_session_version: int) -> bool:
+        """Advance the epoch only when the signed session still has the current version."""
+        if type(expected_session_version) is not int or expected_session_version < 1:
+            return False
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
             cursor = connection.execute(
                 "UPDATE standalone_admins SET session_version=session_version+1,updated_at=? "
-                "WHERE admin_id=? AND role='superadmin'",
-                (_now_iso(), admin_id))
+                "WHERE admin_id=? AND role='superadmin' AND active=1 AND session_version=?",
+                (_now_iso(), admin_id, expected_session_version))
             connection.commit()
             return cursor.rowcount == 1
         except Exception:
@@ -489,23 +491,28 @@ def _create_local_login_blueprint(store, identity, sessions, csrf):
             abort(400)
         admin_id = session.get("standalone_admin_id")
         if admin_id is not None:
-            if not isinstance(admin_id, str) or not re.fullmatch(r"[0-9a-f]{32}", admin_id):
+            expected_session_version = session.get("standalone_session_version")
+            if (not isinstance(admin_id, str) or not re.fullmatch(r"[0-9a-f]{32}", admin_id)
+                    or type(expected_session_version) is not int
+                    or expected_session_version < 1):
                 sessions.invalidate()
                 current_app.logger.error("standalone logout identity is invalid")
-                return "O serviço de autenticação está indisponível.", 503
+                return redirect("/dashboard/login", code=303)
             try:
                 # The signed cookie supplies only the target key. The store
-                # checks that it still names a Core Superadmin and advances
-                # the authoritative persisted session epoch.
-                store.revoke_admin_sessions(admin_id)
+                # checks the live role and epoch before advancing authority.
+                revoked = store.revoke_admin_sessions(
+                    admin_id, expected_session_version=expected_session_version)
             except Exception:
                 sessions.invalidate()
                 current_app.logger.error("standalone logout revocation failed")
                 return "O serviço de autenticação está indisponível.", 503
+        else:
+            revoked = False
         sessions.invalidate()
         store.emit("auth.local_logout", {
             "actor_hash": admin_id if isinstance(admin_id, str) else "anonymous",
-            "result": "logged_out"})
+            "result": "revoked" if revoked else "already_invalid"})
         return redirect("/dashboard/login", code=303)
 
     return bp
