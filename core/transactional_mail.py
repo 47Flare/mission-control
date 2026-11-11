@@ -28,6 +28,12 @@ class MailSubmission:
     error_code: str | None = None
 
 
+@dataclass(frozen=True)
+class SMTPAuthCheck:
+    state: str
+    error_code: str | None = None
+
+
 class CoreTransactionalMailer:
     """Small Core transport for operational mail; does not import plugin code."""
 
@@ -74,6 +80,31 @@ class CoreTransactionalMailer:
             "If you were not expecting this invitation, ignore this message.\n"
         )
         return self.submit(message)
+
+    def verify_authentication(self) -> SMTPAuthCheck:
+        """Authenticate to Stalwart over validated TLS without submitting mail."""
+        if not self.configured:
+            return SMTPAuthCheck("unavailable", "smtp_not_configured")
+        factory = self._smtp_factory or smtplib.SMTP_SSL
+        client = None
+        try:
+            client = factory(SMTP_HOST, SMTP_PORT, timeout=self.timeout,
+                             context=ssl.create_default_context())
+            client.ehlo()
+            client.login(self._username, self._password)
+            return SMTPAuthCheck("authenticated")
+        except smtplib.SMTPAuthenticationError:
+            return SMTPAuthCheck("failed", "smtp_auth_rejected")
+        except (smtplib.SMTPException, OSError, socket.timeout, TimeoutError, ssl.SSLError):
+            return SMTPAuthCheck("unavailable", "smtp_connection_failed")
+        except Exception:
+            return SMTPAuthCheck("unavailable", "smtp_connection_failed")
+        finally:
+            if client is not None:
+                try:
+                    client.close()
+                except Exception:
+                    pass
 
     def submit(self, message: EmailMessage) -> MailSubmission:
         """Submit one message; SMTP acceptance is not treated as delivery proof."""
