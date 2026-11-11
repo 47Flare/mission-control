@@ -4,6 +4,42 @@ from flask import abort, current_app, redirect, render_template, request
 from .contracts import AuthorizationDecision, AuthorizationRequest
 
 
+_ADMIN_MESSAGES = {
+    "invalid_input": ("Revê os campos e tenta novamente.", "Check the fields and try again."),
+    "email_invalid": ("Indica um endereço de email válido.", "Enter a valid email address."),
+    "email_required": ("O email é obrigatório para registar um utilizador.", "Email is required to register a user."),
+    "email_already_registered": ("Este email já está associado a um utilizador. Consulta a lista antes de repetir.", "This email is already associated with a user. Check the list before retrying."),
+    "membership_already_exists": ("Este utilizador já está associado a essa conta.", "This user is already associated with that account."),
+    "active_membership_required": ("Associa o utilizador a uma conta ativa antes de enviar o convite.", "Associate the user with an active account before sending the invitation."),
+    "user_not_pending": ("Este utilizador não está pendente de ativação.", "This user is not awaiting activation."),
+    "mail_not_configured": ("O envio de email do Core ainda não está configurado. Não foi criado nem enviado um convite.", "Core email delivery is not configured. No invitation was created or sent."),
+    "activation_uncertain": ("O servidor de email não confirmou o resultado. Não foi repetido automaticamente; usa o reenvio controlado para invalidar a ligação anterior.", "The mail server did not confirm the result. It was not retried automatically; use controlled resend to invalidate the previous link."),
+    "activation_failed": ("O servidor de email recusou o convite. Podes tentar novamente.", "The mail server rejected the invitation. You can try again."),
+    "activation_unavailable": ("O convite não está disponível. Confirma a associação e o estado do utilizador.", "The invitation is unavailable. Check the user's status and account association."),
+    "conflict_or_reference_invalid": ("Não foi possível concluir. Confirma os registos selecionados e tenta novamente.", "The operation could not be completed. Check the selected records and try again."),
+    "record_not_available": ("O registo selecionado já não está disponível.", "The selected record is no longer available."),
+    "record_not_found": ("O registo selecionado não foi encontrado.", "The selected record was not found."),
+    "role_invalid": ("O papel selecionado não é válido.", "The selected role is invalid."),
+    "capability_invalid": ("A permissão selecionada não é válida.", "The selected capability is invalid."),
+    "membership_required": ("Associa o utilizador à conta antes de conceder permissões.", "Associate the user with the account before granting permissions."),
+    "action_invalid": ("A operação pedida não está disponível.", "The requested operation is unavailable."),
+}
+
+_ADMIN_SUCCESSES = {
+    "user_created": ("Utilizador pendente registado.", "Pending user registered."),
+    "activation_sent": ("O servidor SMTP aceitou o convite; a entrega final não é confirmada por este estado.", "The SMTP server accepted the invitation; final delivery is not confirmed by this status."),
+    "activation_already_sent": ("Já existe um convite válido enviado. Não foi enviado outro.", "A valid invitation has already been sent. No second message was sent."),
+    "activation_in_progress": ("O convite está a ser processado. Evita repetir a submissão.", "The invitation is being processed. Do not submit it again."),
+}
+
+
+def _feedback(messages, code, language):
+    pair = messages.get(code)
+    if pair is None:
+        return None
+    return pair[1] if language == "en" else pair[0]
+
+
 def register_administration_routes(app, store, client_access):
     if "47flare.standalone.root" not in app.extensions:
         raise ValueError("Core administration requires standalone host")
@@ -49,7 +85,12 @@ def register_administration_routes(app, store, client_access):
         language = requested_language if requested_language in {"pt", "en"} else (
             request.accept_languages.best_match(["pt", "en"]) or "pt")
         return no_store(render_template("core_administration.html", data=snapshot,
-                                        csrf=csrf, error=request.args.get("error"),
+                                        csrf=csrf,
+                                        error=_feedback(_ADMIN_MESSAGES, request.args.get("error"), language),
+                                        success=_feedback(_ADMIN_SUCCESSES, request.args.get("success"), language),
+                                        mail_available=bool(current_app.extensions.get(
+                                            "47flare.core_transactional_mailer")
+                                            and current_app.extensions["47flare.core_transactional_mailer"].configured),
                                         language=language, section=section))
 
     @app.get("/dashboard/admin/core/superadmins")
@@ -148,21 +189,59 @@ def register_administration_routes(app, store, client_access):
             return no_store(redirect("/dashboard/admin/core/users?unlocked=1", code=303))
         if len(action) > 40:
             abort(400)
-        if action == "user_activation_issue":
+        if action in {"user_activation_send", "user_activation_retry"}:
             user_id = request.form.get("user_id", "")
+            mailer = current_app.extensions.get("47flare.core_transactional_mailer")
+            if mailer is None or not mailer.configured:
+                return no_store(redirect("/dashboard/admin/core/users?error=mail_not_configured", code=303))
             try:
-                token = client_access.issue_activation(user_id, identity.subject_id)
+                reservation = store.prepare_activation_email(
+                    user_id, identity.subject_id,
+                    force_resend=(action == "user_activation_retry"))
             except ValueError as exc:
-                return no_store(redirect("/dashboard/admin/core?error=" + str(exc), code=303))
-            link = request.url_root.rstrip("/") + "/dashboard/activate#" + token
-            response = render_template("core_activation_issued.html", link=link)
-            return no_store(response)
+                code = str(exc)
+                if code not in _ADMIN_MESSAGES:
+                    code = "activation_unavailable"
+                return no_store(redirect("/dashboard/admin/core/users?error=" + code, code=303))
+            state = reservation.get("state")
+            if state == "already_sent":
+                return no_store(redirect("/dashboard/admin/core/users?success=activation_already_sent", code=303))
+            if state == "sending":
+                return no_store(redirect("/dashboard/admin/core/users?success=activation_in_progress", code=303))
+            if state == "uncertain":
+                return no_store(redirect("/dashboard/admin/core/users?error=activation_uncertain", code=303))
+            if state == "failed":
+                return no_store(redirect("/dashboard/admin/core/users?error=activation_failed", code=303))
+            from .transactional_mail import MailSubmission
+            try:
+                result = mailer.send_activation_invite(
+                    recipient=reservation["recipient"], display_name=reservation["display_name"],
+                    token=reservation["token"], expires_at=reservation["expires_at"])
+            except Exception:
+                result = MailSubmission("uncertain", "smtp_result_uncertain")
+            if result.state not in {"sent", "failed", "uncertain"}:
+                result = MailSubmission("uncertain", "smtp_result_uncertain")
+            store.finish_activation_email(reservation["delivery_id"], result.state,
+                                          result.error_code, actor=identity.subject_id)
+            target = "activation_sent" if result.state == "sent" else (
+                "activation_failed" if result.state == "failed" else "activation_uncertain")
+            query_key = "success" if result.state == "sent" else "error"
+            return no_store(redirect(f"/dashboard/admin/core/users?{query_key}={target}", code=303))
         try:
             store.mutate(identity.subject_id, action, request.form)
         except ValueError as exc:
             code = str(exc)
+            if code not in _ADMIN_MESSAGES:
+                code = "conflict_or_reference_invalid" if code == "conflict_or_reference_invalid" else "invalid_input"
+            if action == "user_create" and code == "invalid_input":
+                code = "invalid_input"
+            if action == "user_create":
+                return no_store(redirect("/dashboard/admin/core/users?error=" + code, code=303))
             return no_store(redirect("/dashboard/admin/core?error=" + code, code=303))
         except Exception:
             current_app.logger.error("Core administration change failed")
             return "Core administration change failed.", 503
-        return no_store(redirect("/dashboard/admin/core", code=303))
+        success = "user_created" if action == "user_create" else None
+        target = "/dashboard/admin/core/users" if action == "user_create" else "/dashboard/admin/core"
+        suffix = "?success=user_created" if success else ""
+        return no_store(redirect(target + suffix, code=303))

@@ -26,13 +26,13 @@ class CoreAdministrationStoreTests(unittest.TestCase):
     def test_account_user_membership_grant_and_audit_persist(self):
         account = self.add_account()
         user = self.store.mutate(self.actor, "user_create", {
-            "display_name": "Demo User"})
+            "display_name": "Demo User", "email": "demo.user@example.test"})
         self.store.mutate(self.actor, "membership_add", {
             "account_id": account, "user_id": user, "role": "manager"})
         snapshot = self.store.snapshot()
         self.assertEqual(snapshot["accounts"][0]["id"], account)
         self.assertEqual(snapshot["users"][0]["status"], "pending")
-        self.assertIsNone(snapshot["users"][0]["email"])
+        self.assertEqual(snapshot["users"][0]["email"], "demo.user@example.test")
         self.assertTrue(snapshot["users"][0]["id"].startswith("usr_"))
         self.assertEqual(snapshot["memberships"][0]["role"], "manager")
         self.assertEqual(len(snapshot["audit"]), 3)
@@ -49,12 +49,31 @@ class CoreAdministrationStoreTests(unittest.TestCase):
                 "account_id": account, "name": "Must not attach"})
 
     def test_invalid_email_and_unknown_record_do_not_change_state(self):
+        with self.assertRaisesRegex(ValueError, "email_required"):
+            self.store.mutate(self.actor, "user_create", {
+                "display_name": "No email", "email": ""})
         with self.assertRaisesRegex(ValueError, "email_invalid"):
             self.store.mutate(self.actor, "user_create", {
                 "display_name": "Bad", "email": "not-an-email"})
+        user = self.store.mutate(self.actor, "user_create", {
+            "display_name": "Unique", "email": "unique@example.test"})
+        with self.assertRaisesRegex(ValueError, "email_already_registered"):
+            self.store.mutate(self.actor, "user_create", {
+                "display_name": "Duplicate", "email": "UNIQUE@EXAMPLE.TEST"})
+        self.assertEqual(self.store.snapshot()["users"][0]["id"], user)
         with self.assertRaisesRegex(ValueError, "record_not_found"):
             self.store.mutate(self.actor, "user_disable", {"id": "missing"})
-        self.assertEqual(self.store.snapshot()["audit"], [])
+        self.assertEqual([row["event"] for row in self.store.snapshot()["audit"]], ["user.created"])
+
+    def test_membership_duplicate_is_reported_without_duplicate_row(self):
+        account = self.add_account()
+        user = self.store.mutate(self.actor, "user_create", {
+            "display_name": "Demo", "email": "demo@example.test"})
+        values = {"account_id": account, "user_id": user, "role": "member"}
+        self.store.mutate(self.actor, "membership_add", values)
+        with self.assertRaisesRegex(ValueError, "membership_already_exists"):
+            self.store.mutate(self.actor, "membership_add", values)
+        self.assertEqual(len(self.store.snapshot()["memberships"]), 1)
 
     def test_client_ids_are_stable_when_email_changes(self):
         user = self.store.mutate(self.actor, "user_create", {

@@ -339,6 +339,8 @@ def create_standalone_app(instance_root: str | Path):
         raise StandaloneConfigurationError("standalone composition imported legacy or optional code")
     app.extensions["47flare.standalone.config"] = config
     app.extensions["47flare.local_auth_store"] = auth.store
+    from .transactional_mail import CoreTransactionalMailer
+    app.extensions["47flare.core_transactional_mailer"] = CoreTransactionalMailer.from_environment()
     from .administration_routes import register_administration_routes
     register_administration_routes(app, administration, getattr(auth, "client_access", None))
     if getattr(auth, "client_access", None) is not None:

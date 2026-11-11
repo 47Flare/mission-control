@@ -1,6 +1,8 @@
 """Standalone client activation, login, account context and scoped resources."""
 from __future__ import annotations
 
+from pathlib import Path
+
 from flask import (Blueprint, abort, current_app, redirect, render_template,
                    request, send_from_directory, session)
 
@@ -110,7 +112,8 @@ class StandaloneClientAccess:
 
         @bp.get("/dashboard/client-activation.js")
         def activation_script():
-            return send_from_directory(current_app.static_folder, "client-activation.js",
+            asset_root = Path(__file__).resolve().parents[1] / "static"
+            return send_from_directory(asset_root, "client-activation.js",
                                        mimetype="application/javascript")
 
         @bp.post("/dashboard/activate")

@@ -2,12 +2,25 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
-import re
 import os
 
 from core.administration import AdministrationStore
 from core.local_auth import LocalAuthStore
 from core.standalone import create_standalone_app, initialize_standalone_instance
+
+
+class FakeTransactionalMailer:
+    configured = True
+
+    def __init__(self, states=("sent",)):
+        self.states = list(states)
+        self.calls = []
+
+    def send_activation_invite(self, **values):
+        from core.transactional_mail import MailSubmission
+        self.calls.append(values)
+        state = self.states.pop(0) if self.states else "sent"
+        return MailSubmission(state, "smtp_result_uncertain" if state == "uncertain" else None)
 
 
 class StandaloneClientJourneyTests(unittest.TestCase):
@@ -199,25 +212,92 @@ class StandaloneClientJourneyTests(unittest.TestCase):
         self.store.mutate("owner@example.test", "user_disable", {"id": user})
         self.assertEqual(self.client.get("/dashboard/client/").status_code, 302)
 
-    def test_admin_issues_fragment_activation_link_without_logging_token_in_url(self):
+    def test_admin_sends_one_activation_email_and_repeated_submit_does_not_duplicate(self):
         account = self.store.mutate("owner@example.test", "account_create", {"name": "Synthetic account"})
         user = self.store.mutate("owner@example.test", "user_create", {
             "display_name": "Synthetic Client", "email": "client@example.test"})
         self.store.mutate("owner@example.test", "membership_add", {
             "user_id": user, "account_id": account, "role": "member"})
+        mailer = FakeTransactionalMailer()
+        self.app.extensions["47flare.core_transactional_mailer"] = mailer
         csrf = self.csrf(self.admin, "/dashboard/admin/core/users")
         issued = self.admin.post("/dashboard/admin/core", data={
-            "csrf": csrf, "action": "user_activation_issue", "user_id": user})
-        self.assertEqual(issued.status_code, 200)
+            "csrf": csrf, "action": "user_activation_send", "user_id": user})
+        self.assertEqual(issued.status_code, 303)
+        self.assertEqual(issued.headers["Location"], "/dashboard/admin/core/users?success=activation_sent")
         self.assertEqual(issued.headers.get("Cache-Control"), "no-store")
         self.assertEqual(issued.headers.get("Referrer-Policy"), "no-referrer")
-        match = re.search(rb"/dashboard/activate#([A-Za-z0-9_-]+)", issued.data)
-        self.assertIsNotNone(match)
-        token = match.group(1).decode("ascii")
+        self.assertEqual(len(mailer.calls), 1)
+        token = mailer.calls[0]["token"]
+        self.assertNotIn(token.encode(), issued.data)
+        db = sqlite3.connect(self.path)
+        try:
+            stored = db.execute("SELECT token_hash,consumed_at FROM core_activation_tokens WHERE user_id=?",
+                                (user,)).fetchone()
+            delivery = db.execute("SELECT status,error_code FROM core_activation_deliveries WHERE user_id=?",
+                                  (user,)).fetchone()
+        finally:
+            db.close()
+        import hashlib
+        self.assertEqual(stored, (hashlib.sha256(token.encode()).hexdigest(), None))
+        self.assertEqual(delivery, ("sent", None))
+        repeated = self.admin.post("/dashboard/admin/core", data={
+            "csrf": csrf, "action": "user_activation_send", "user_id": user})
+        self.assertEqual(repeated.status_code, 303)
+        self.assertEqual(repeated.headers["Location"],
+                         "/dashboard/admin/core/users?success=activation_already_sent")
+        self.assertEqual(len(mailer.calls), 1)
         activation_page = self.client.get("/dashboard/activate")
         self.assertEqual(activation_page.status_code, 200)
         self.assertNotIn(token.encode(), activation_page.data)
         self.assertIn(b"/dashboard/client-activation.js", activation_page.data)
+        activation_script = self.client.get("/dashboard/client-activation.js")
+        self.assertEqual(activation_script.status_code, 200)
+        self.assertIn(b"location.hash.slice(1)", activation_script.data)
+
+    def test_failed_delivery_requires_explicit_resend_and_rotates_token(self):
+        account = self.store.mutate("owner@example.test", "account_create", {"name": "Synthetic account"})
+        user = self.store.mutate("owner@example.test", "user_create", {
+            "display_name": "Synthetic Client", "email": "resend@example.test"})
+        self.store.mutate("owner@example.test", "membership_add", {
+            "user_id": user, "account_id": account, "role": "member"})
+        mailer = FakeTransactionalMailer(states=("failed", "sent"))
+        self.app.extensions["47flare.core_transactional_mailer"] = mailer
+        csrf = self.csrf(self.admin, "/dashboard/admin/core/users")
+        failed = self.admin.post("/dashboard/admin/core", data={
+            "csrf": csrf, "action": "user_activation_send", "user_id": user})
+        self.assertIn("error=activation_failed", failed.headers["Location"])
+        old_token = mailer.calls[0]["token"]
+        duplicate = self.admin.post("/dashboard/admin/core", data={
+            "csrf": csrf, "action": "user_activation_send", "user_id": user})
+        self.assertIn("error=activation_failed", duplicate.headers["Location"])
+        self.assertEqual(len(mailer.calls), 1)
+        retried = self.admin.post("/dashboard/admin/core", data={
+            "csrf": csrf, "action": "user_activation_retry", "user_id": user})
+        self.assertIn("success=activation_sent", retried.headers["Location"])
+        self.assertEqual(len(mailer.calls), 2)
+        self.assertNotEqual(old_token, mailer.calls[1]["token"])
+        self.assertFalse(self.store.activate_client(old_token, "Synthetic-Passphrase-2030!"))
+
+    def test_unconfigured_mailer_creates_no_activation_token(self):
+        account = self.store.mutate("owner@example.test", "account_create", {"name": "Synthetic account"})
+        user = self.store.mutate("owner@example.test", "user_create", {
+            "display_name": "Synthetic Client", "email": "pending@example.test"})
+        self.store.mutate("owner@example.test", "membership_add", {
+            "user_id": user, "account_id": account, "role": "member"})
+        class UnconfiguredMailer:
+            configured = False
+        self.app.extensions["47flare.core_transactional_mailer"] = UnconfiguredMailer()
+        response = self.admin.post("/dashboard/admin/core", data={
+            "csrf": self.csrf(self.admin, "/dashboard/admin/core/users"),
+            "action": "user_activation_send", "user_id": user})
+        self.assertIn("error=mail_not_configured", response.headers["Location"])
+        db = sqlite3.connect(self.path)
+        try:
+            count = db.execute("SELECT COUNT(*) FROM core_activation_tokens WHERE user_id=?", (user,)).fetchone()[0]
+        finally:
+            db.close()
+        self.assertEqual(count, 0)
 
     def test_expired_activation_token_is_rejected(self):
         account = self.store.mutate("owner@example.test", "account_create", {"name": "Synthetic account"})

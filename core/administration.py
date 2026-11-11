@@ -42,8 +42,10 @@ def _email(value, *, required=True):
     if not isinstance(value, str) or len(value) > 254:
         raise ValueError("email_invalid")
     value = value.strip()
-    if not value and not required:
-        return None
+    if not value:
+        if not required:
+            return None
+        raise ValueError("email_required")
     if len(value) < 6 or value.count("@") != 1 or any(ch.isspace() for ch in value):
         raise ValueError("email_invalid")
     local, domain = value.rsplit("@", 1)
@@ -82,7 +84,7 @@ class AdministrationStore:
         db = self._connect()
         try:
             row = db.execute("SELECT version FROM core_admin_schema LIMIT 1").fetchone()
-            if row is None or row[0] != 2:
+            if row is None or row[0] != 3:
                 raise RuntimeError("core_admin_schema_not_initialized")
         except sqlite3.OperationalError as exc:
             raise RuntimeError("core_admin_schema_not_initialized") from exc
@@ -127,7 +129,7 @@ class AdministrationStore:
             db.execute("BEGIN IMMEDIATE")
             db.execute("CREATE TABLE IF NOT EXISTS core_admin_schema (version INTEGER NOT NULL)")
             version = db.execute("SELECT version FROM core_admin_schema LIMIT 1").fetchone()
-            if version and version[0] > 2:
+            if version and version[0] > 3:
                 raise RuntimeError("core_admin_schema_newer_than_code")
             statements = ("""
             CREATE TABLE IF NOT EXISTS core_accounts (
@@ -158,6 +160,13 @@ class AdministrationStore:
             CREATE TABLE IF NOT EXISTS core_activation_tokens (
               token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES core_users(id) ON DELETE CASCADE,
               expires_at TEXT NOT NULL, consumed_at TEXT, created_at TEXT NOT NULL)""", """
+            CREATE TABLE IF NOT EXISTS core_activation_deliveries (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              user_id TEXT NOT NULL REFERENCES core_users(id) ON DELETE CASCADE,
+              token_hash TEXT NOT NULL UNIQUE REFERENCES core_activation_tokens(token_hash) ON DELETE CASCADE,
+              status TEXT NOT NULL CHECK(status IN ('sending','sent','failed','uncertain')),
+              error_code TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+              sent_at TEXT)""", """
             CREATE TABLE IF NOT EXISTS core_user_permission_grants (
               user_id TEXT NOT NULL REFERENCES core_users(id) ON DELETE CASCADE,
               account_id TEXT NOT NULL REFERENCES core_accounts(id) ON DELETE CASCADE,
@@ -196,9 +205,9 @@ class AdministrationStore:
               expires_at TEXT NOT NULL, consumed_at TEXT, created_by TEXT NOT NULL,
               created_at TEXT NOT NULL)""")
             if not version:
-                db.execute("INSERT INTO core_admin_schema(version) VALUES(2)")
-            elif version[0] < 2:
-                db.execute("UPDATE core_admin_schema SET version=2")
+                db.execute("INSERT INTO core_admin_schema(version) VALUES(3)")
+            elif version[0] < 3:
+                db.execute("UPDATE core_admin_schema SET version=3")
             db.commit()
             try:
                 self.path.chmod(0o600)
@@ -213,7 +222,7 @@ class AdministrationStore:
     def snapshot(self):
         db = self._connect()
         try:
-            return {key: [dict(row) for row in db.execute(query)] for key, query in {
+            result = {key: [dict(row) for row in db.execute(query)] for key, query in {
                 "accounts": "SELECT * FROM core_accounts ORDER BY name COLLATE NOCASE",
                 "users": "SELECT u.*,COALESCE((SELECT group_concat(provider, ', ') FROM core_authentication_methods m WHERE m.user_id=u.id),'') AS authentication_methods FROM core_users u WHERE role='client' ORDER BY display_name COLLATE NOCASE",
                 "memberships": "SELECT m.*,u.display_name,a.name AS account_name FROM core_memberships m JOIN core_users u ON u.id=m.user_id JOIN core_accounts a ON a.id=m.account_id ORDER BY a.name,u.display_name",
@@ -224,6 +233,14 @@ class AdministrationStore:
                                "FROM core_users u JOIN core_superadmin_state s ON s.user_id=u.id "
                                "ORDER BY s.created_at",
             }.items()}
+            deliveries = [dict(row) for row in db.execute("""SELECT d.user_id,d.status,d.error_code,
+                d.created_at,d.sent_at,t.expires_at,t.consumed_at
+                FROM core_activation_deliveries d JOIN core_activation_tokens t
+                  ON t.token_hash=d.token_hash
+                JOIN (SELECT user_id,MAX(id) AS id FROM core_activation_deliveries GROUP BY user_id) latest
+                  ON latest.id=d.id ORDER BY d.id""")]
+            result["activation_delivery_by_user"] = {row["user_id"]: row for row in deliveries}
+            return result
         finally:
             db.close()
 
@@ -467,6 +484,123 @@ class AdministrationStore:
             if row is None or row["status"]!="active" or row["role"] not in {"superadmin","client"}:
                 return None
             return {"user_id":row["id"],"role":row["role"]}
+        finally:
+            db.close()
+
+    def prepare_activation_email(self, user_id, actor, *, force_resend=False):
+        """Reserve one invite email and token before an SMTP side effect.
+
+        Only a token hash is persisted. Concurrent submissions observe the
+        committed ``sending`` state and cannot enqueue a second message.
+        """
+        from datetime import timedelta
+        user_id = _text(user_id, 64)
+        actor = _text(actor, 200)
+        now_dt = datetime.now(timezone.utc)
+        now = now_dt.isoformat(timespec="seconds")
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            user = db.execute("SELECT id,display_name,email,status,role FROM core_users WHERE id=?",
+                              (user_id,)).fetchone()
+            if not user or user["role"] != "client" or user["status"] != "pending":
+                raise ValueError("user_not_pending")
+            if not user["email"]:
+                raise ValueError("email_required")
+            if not db.execute("""SELECT 1 FROM core_memberships m JOIN core_accounts a ON a.id=m.account_id
+                WHERE m.user_id=? AND a.status='active' LIMIT 1""", (user_id,)).fetchone():
+                raise ValueError("active_membership_required")
+
+            latest = db.execute("""SELECT d.id,d.status,d.created_at,t.expires_at,t.consumed_at
+                FROM core_activation_deliveries d JOIN core_activation_tokens t
+                  ON t.token_hash=d.token_hash
+                WHERE d.user_id=? ORDER BY d.id DESC LIMIT 1""", (user_id,)).fetchone()
+            if latest and latest["status"] == "sending":
+                try:
+                    started = datetime.fromisoformat(latest["created_at"])
+                except (TypeError, ValueError):
+                    started = now_dt - timedelta(hours=1)
+                if now_dt - started < timedelta(minutes=15):
+                    db.commit()
+                    return {"state": "sending"}
+                db.execute("UPDATE core_activation_deliveries SET status='uncertain',error_code='stale_attempt',updated_at=? WHERE id=? AND status='sending'",
+                           (now, latest["id"]))
+                db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?, 'user.activation_email_uncertain','user',?)",
+                           (now, actor, user_id))
+                db.commit()
+                return {"state": "uncertain"}
+            if latest and latest["status"] == "sent" and latest["consumed_at"] is None and not force_resend:
+                try:
+                    not_expired = datetime.fromisoformat(latest["expires_at"]) > now_dt
+                except (TypeError, ValueError):
+                    not_expired = False
+                if not_expired:
+                    db.commit()
+                    return {"state": "already_sent"}
+            if latest and latest["status"] in {"uncertain", "failed"} and not force_resend:
+                db.commit()
+                return {"state": latest["status"]}
+
+            import hashlib
+            import secrets
+            raw = secrets.token_urlsafe(32)
+            digest = hashlib.sha256(raw.encode("ascii")).hexdigest()
+            expires = (now_dt + timedelta(hours=48)).isoformat(timespec="seconds")
+            db.execute("UPDATE core_activation_tokens SET consumed_at=? WHERE user_id=? AND consumed_at IS NULL",
+                       (now, user_id))
+            db.execute("INSERT INTO core_activation_tokens VALUES(?,?,?,NULL,?)",
+                       (digest, user_id, expires, now))
+            cur = db.execute("""INSERT INTO core_activation_deliveries
+                (user_id,token_hash,status,error_code,created_at,updated_at,sent_at)
+                VALUES(?,?,'sending',NULL,?,?,NULL)""", (user_id,digest,now,now))
+            delivery_id = cur.lastrowid
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?, 'user.activation_email_started','user',?)",
+                       (now, actor, user_id))
+            db.commit()
+            return {"state": "queued", "delivery_id": delivery_id, "token": raw,
+                    "recipient": user["email"], "display_name": user["display_name"],
+                    "expires_at": expires}
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def finish_activation_email(self, delivery_id, state, error_code=None, actor="system:mail"):
+        if state not in {"sent", "failed", "uncertain"}:
+            raise ValueError("delivery_state_invalid")
+        allowed_errors = {None, "smtp_rejected", "smtp_recipient_rejected",
+                          "smtp_result_uncertain", "smtp_not_configured", "message_invalid"}
+        if error_code not in allowed_errors:
+            error_code = "smtp_result_uncertain"
+        now = _now()
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT user_id FROM core_activation_deliveries WHERE id=? AND status='sending'",
+                             (delivery_id,)).fetchone()
+            if row is None:
+                db.rollback()
+                return False
+            sent_at = now if state == "sent" else None
+            changed = db.execute("UPDATE core_activation_deliveries SET status=?,error_code=?,updated_at=?,sent_at=? WHERE id=? AND status='sending'",
+                                 (state,error_code,now,sent_at,delivery_id)).rowcount
+            if changed != 1:
+                db.rollback()
+                return False
+            if state == "failed":
+                db.execute("UPDATE core_activation_tokens SET consumed_at=? WHERE token_hash=(SELECT token_hash FROM core_activation_deliveries WHERE id=?) AND consumed_at IS NULL",
+                           (now, delivery_id))
+            event = {"sent": "user.activation_email_sent",
+                     "failed": "user.activation_email_failed",
+                     "uncertain": "user.activation_email_uncertain"}[state]
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,?,'user',?)",
+                       (now,_text(actor,200),event,row["user_id"]))
+            db.commit()
+            return True
+        except Exception:
+            db.rollback()
+            raise
         finally:
             db.close()
 
@@ -722,7 +856,7 @@ class AdministrationStore:
                 entity = "account"
             elif action == "user_create":
                 entity_id, display = "usr_"+uuid4().hex, _text(values.get("display_name"))
-                email = _email(values.get("email", ""), required=False)
+                email = _email(values.get("email", ""), required=True)
                 db.execute("""INSERT INTO core_users
                     (id,username,display_name,email,role,local_admin_id,status,created_at,updated_at)
                     VALUES(?,NULL,?,?, 'client',NULL,'pending',?,?)""",
@@ -731,7 +865,7 @@ class AdministrationStore:
             elif action in ("user_update", "user_disable"):
                 entity_id = _text(values.get("id"), 64)
                 if action == "user_update":
-                    display, email = _text(values.get("display_name")), _email(values.get("email", ""), required=False)
+                    display, email = _text(values.get("display_name")), _email(values.get("email", ""), required=True)
                     cur = db.execute("""UPDATE core_users SET display_name=?,email=?,updated_at=?
                         WHERE id=? AND role='client' AND local_admin_id IS NULL""",
                         (display,email,now,entity_id))
@@ -749,6 +883,9 @@ class AdministrationStore:
                 require_active("core_users", user_id, user=True)
                 role = values.get("role")
                 if role not in ("member","manager"): raise ValueError("role_invalid")
+                if db.execute("SELECT 1 FROM core_memberships WHERE user_id=? AND account_id=?",
+                              (user_id,account_id)).fetchone():
+                    raise ValueError("membership_already_exists")
                 db.execute("INSERT INTO core_memberships VALUES(?,?,?,?)", (user_id,account_id,role,now))
                 entity, event = "membership", "membership.created"
             elif action == "membership_remove":
@@ -796,7 +933,14 @@ class AdministrationStore:
             return entity_id
         except sqlite3.IntegrityError as exc:
             db.rollback()
-            raise ValueError("conflict_or_reference_invalid") from exc
+            detail = str(exc)
+            if "core_users.email" in detail:
+                code = "email_already_registered"
+            elif "core_memberships.user_id" in detail and "core_memberships.account_id" in detail:
+                code = "membership_already_exists"
+            else:
+                code = "conflict_or_reference_invalid"
+            raise ValueError(code) from exc
         except Exception:
             db.rollback()
             raise
