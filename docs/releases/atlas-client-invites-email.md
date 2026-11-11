@@ -1,18 +1,19 @@
-# Atlas client invitation — candidate record
+# Atlas client invitations — standalone release record
 
-- Recorded: 2026-11-11 UTC
+- Updated: 2026-11-11 19:08 UTC
 - Branch: `feature/atlas-client-invites-email`
-- Source baseline: `3dd246e` (previous account-form correction)
-- Previous standalone release observed on CT 47000: `atlas-account-form-6fef25d`
-- Candidate: this branch commit; not installed on CT 47000
-- Reason: require unique client email, avoid duplicate user/membership operations, and deliver one-use activation links through Core-owned transactional mail.
-- Preserved: the live standalone database, existing Superadmin identity, existing account and pending client identity, and the active release. No production records, credentials, or mailboxes were changed.
-- Tests: 31 targeted tests passed using synthetic SQLite, identities, and fake SMTP. Chrome local preview verified account association, invitation flow through fake SMTP, activation from the URL fragment, and client login.
-- Live checks: read-only inspection found one matching active account and one pending client identity, without a membership or activation token. The audit does not record failed POST requests, so the precise failed operation cannot be proven; a repeated user submission rejected as a duplicate email is the most likely explanation.
-- Mail transport: TLS and certificate hostname validation to `mx.47flare.com:465` succeeded from CT 47000. The standalone Core service has no SMTP username/password configured, and SMTP authentication was not attempted. No invitation was sent to a real person.
-- Provisioning: `deploy/standalone/provision_core_smtp.py` prompts without echo, authenticates using verified TLS without submitting a message, and only on success writes a root-only systemd environment file outside the release plus a unit drop-in. It does not restart the service.
-- Backup: no deployment was performed, so no new production backup was created and there is no backup hash for this candidate. Existing backups were left untouched.
-- Rollback: no release switch or schema migration was applied. The prior release remains active; rollback consists of continuing to serve `atlas-account-form-6fef25d`.
-- Publication gate: provision the existing `support@47flare.com` SMTP credential directly to the standalone service environment using the operator's private secret channel. Set `FLAREBO_SMTP_USERNAME=support@47flare.com` and `FLAREBO_SMTP_PASSWORD` outside Git. Verify SMTP authentication without sending a message; do not send any live invitation as part of this promotion. Then create a consistent SQLite backup and hash it before installing the candidate. Never put the secret or backup data in Git.
+- Approved implementation: `ab839f53a3ff42ee5b8b9500815493158e8bd952`
+- Deployed source commit: `b9ab65c13969732e77d10edcf6ca25d346bcb961`
+- Previous active release: `atlas-account-form-6fef25d`
+- Candidate release installed on CT 47000: `atlas-client-invites-email-b9ab65c`
+- Reason: make client invitations use Core-owned SMTP transport with one-use activation tokens and explicit Superadmin action.
+- Preserved: prior release directory; standalone SQLite data and identity/session files; current Superadmin, account associations and pending client identities; existing unit drop-ins. No customer record was created or modified by this rollout. No invitation was sent to any customer.
+- Consistent private backup: `/opt/47flare-core-standalone/backups/atlas-client-invites-email-b9ab65c/standalone.sqlite3` on CT 47000. Created through SQLite online backup API before schema change; `PRAGMA integrity_check` returned `ok`; mode `0600`, root-owned. SHA-256: `a45af3dd177105ee1ce389b8469ef24a36258d2a6479bebe90ae3d71029088ed`. The database file is deliberately not in Git.
+- Schema: only the candidate's additive activation/grant schema was applied after the backup.
+- SMTP: TLS to `mx.47flare.com:465` validates the server certificate. No Core SMTP credential was present, so authentication could not be attempted and real invitation delivery remains disabled (`smtp_not_configured`). `deploy/standalone/provision_core_smtp.py` is installed in the candidate. Run it interactively as root inside CT 47000 to enter the existing `support@47flare.com` password without echo; it authenticates with TLS, sends no message, and writes a root-only environment file only after successful authentication. The script does not restart the service; restart the Core unit afterward to load the environment. Do not place the password in a command, ticket, chat, Git, or log.
+- Tests: 33 targeted tests passed using synthetic SQLite and fake SMTP, including client journey, mail authentication success/rejection, failure handling and token lifecycle. Python compilation passed. The exact general parity test remains failing for six pre-existing `not_verified` route deltas on `/dashboard/brand.svg` and `/dashboard/superadmin-autofill-guard.js` (GET/HEAD/OPTIONS); this candidate does not change those routes or the parity matrix, and the same failure was present before the approved candidate.
+- Live checks: systemd active with exit status 0 and working directory under the candidate release; listener present on `192.168.1.100:18770`; public `https://core.47flare.com/dashboard/login` returned HTTP 200 with TLS verification result 0. Chrome retained the Superadmin session and rendered Dashboard, accounts, users, permissions, audit, servers, and Plugin Manager without generic HTTP errors. No live create/invite form was submitted.
+- Operational features confirmed: Superadmin administration and Plugin Manager remain available; customer invite/activation/login/account-selection flow and grants are exercised by synthetic tests only. SMTP authentication and delivery have not been verified against the live mailbox.
+- Rollback: the previous application remains at `/opt/47flare-core-standalone/releases/atlas-account-form-6fef25d/app`. To switch back, remove `/etc/systemd/system/47flare-core-standalone.service.d/zzzzzzz-atlas-client-invites.conf`, run `systemctl daemon-reload`, then `systemctl restart 47flare-core-standalone.service`. The additive tables are ignored by the previous code. The private backup above is available if data-level recovery is required; stop the service and reconcile any writes made after backup before restoring it.
+- Preserved capability set before this update: Superadmin login, Dashboard launcher, accounts and users administration, servers, permissions, audit and read-only Plugin Manager. Candidate capability added: secure client invitation issuance, 48-hour one-use activation, client login/account association, TLS SMTP sender and interactive authentication-only credential provisioning.
 
-The durable commit containing this record and implementation is the candidate identifier. No customer data or operational backup is included in Git.
