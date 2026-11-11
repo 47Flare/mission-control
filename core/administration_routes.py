@@ -60,15 +60,17 @@ def register_administration_routes(app, store, client_access):
         except Exception:
             current_app.logger.error("Core superadmin read failed")
             return "Core administration is unavailable.", 503
-        return no_store(render_template("core_superadmins.html", data=snapshot,
+        language = request.accept_languages.best_match(["pt", "en"]) or "pt"
+        return no_store(render_template("core_superadmins.html", data=snapshot, language=language,
             csrf=current_app.extensions["47flare.csrf"].token(), error=request.args.get("error"),
             google_enabled=current_app.extensions.get("47flare.google_oidc.enabled") is True,
             google_linked=request.args.get("google") == "linked"))
 
     @app.get("/dashboard/admin/activate")
     def superadmin_activate_page():
-        return no_store(render_template("core_superadmin_activate.html", csrf=current_app.extensions[
-            "47flare.csrf"].token()))
+        return no_store(render_template("core_superadmin_activate.html",
+            csrf=current_app.extensions["47flare.csrf"].token(),
+            language=request.accept_languages.best_match(["pt", "en"]) or "pt"))
 
     @app.post("/dashboard/admin/activate")
     def superadmin_activate_submit():
@@ -77,7 +79,8 @@ def register_administration_routes(app, store, client_access):
             abort(400)
         if request.form.get("password") != request.form.get("password_confirm"):
             return no_store((render_template("core_superadmin_activate.html", csrf=csrf.token(),
-                                             error="password_mismatch"), 400))
+                language=request.accept_languages.best_match(["pt", "en"]) or "pt",
+                error="password_mismatch"), 400))
         try:
             ok = store.activate_superadmin_invite(request.form.get("token", ""),
                                                    request.form.get("password", ""))
@@ -86,7 +89,8 @@ def register_administration_routes(app, store, client_access):
             return "A ativação não está disponível.", 503
         if not ok:
             return no_store((render_template("core_superadmin_activate.html", csrf=csrf.token(),
-                                             error="invite_invalid"), 400))
+                language=request.accept_languages.best_match(["pt", "en"]) or "pt",
+                error="invite_invalid"), 400))
         return no_store(redirect("/dashboard/login?activated=1", code=303))
 
     @app.post("/dashboard/admin/core")
@@ -120,7 +124,8 @@ def register_administration_routes(app, store, client_access):
                     user_id, token = store.issue_superadmin_invite(identity.subject_id,
                         request.form.get("email", ""), request.form.get("display_name", ""))
                     link = request.url_root.rstrip("/") + "/dashboard/admin/activate#" + token
-                    return no_store(render_template("core_superadmin_invite_issued.html", link=link))
+                    return no_store(render_template("core_superadmin_invite_issued.html", link=link,
+                        language=request.accept_languages.best_match(["pt", "en"]) or "pt"))
                 elif action == "superadmin_revoke":
                     store.revoke_superadmin(identity.subject_id, request.form.get("user_id", ""))
                 else:

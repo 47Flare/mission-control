@@ -48,6 +48,14 @@ class StandaloneClientJourneyTests(unittest.TestCase):
         page = self.admin.get("/dashboard/admin/core/superadmins")
         self.assertEqual(page.status_code, 200)
         self.assertIn(b"Gest\xc3\xa3o de Superadmins", page.data)
+        english = self.admin.get("/dashboard/admin/core/superadmins",
+                                 headers={"Accept-Language": "en"})
+        self.assertEqual(english.status_code, 200)
+        self.assertIn(b"Superadmin management", english.data)
+        activation = self.client.get("/dashboard/admin/activate",
+                                     headers={"Accept-Language": "en"})
+        self.assertEqual(activation.status_code, 200)
+        self.assertIn(b"Activate Superadmin account", activation.data)
         token = self.csrf(self.admin, "/dashboard/admin/core/superadmins")
         result = self.admin.post("/dashboard/admin/core", data={
             "csrf_token": token, "action": "superadmin_revoke",
