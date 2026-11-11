@@ -329,6 +329,13 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
 
     static_root = Path(__file__).resolve().parents[1] / "static"
 
+    @app.get("/dashboard/brand.svg", endpoint="core_dashboard_brand_svg")
+    def modular_brand_svg():
+        if not current_app.extensions["47flare.plugin_manager"].services.identity.current_identity():
+            abort(401)
+        return send_from_directory(static_root, "47flare-mark.svg",
+                                   mimetype="image/svg+xml")
+
     @app.get("/dashboard/preferences.js", endpoint="core_dashboard_preferences_js")
     def modular_preferences_js():
         if not current_app.extensions["47flare.plugin_manager"].services.identity.current_identity():
