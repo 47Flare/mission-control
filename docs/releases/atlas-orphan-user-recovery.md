@@ -30,10 +30,19 @@
 - `py_compile` e `git diff --check` passaram.
 - Testes usam exclusivamente SQLite, emails, identidades e SMTP sintéticos.
 
-## Aprovações ainda necessárias
+## Publicação DEV — 2026-11-11
 
-- Esta candidata não foi publicada. Publicar release, fazer backup da base real para uma intervenção de escrita, aplicar a recuperação à identidade indicada e associá-la à conta requerem autorização explícita posterior.
-- Conceder qualquer permissão requer decisão explícita do Superadmin.
-- O envio real do convite exige autorização expressa do proprietário. A configuração SMTP está funcional, mas nenhuma mensagem foi enviada.
-- A sincronização GitHub continua pendente: o credential helper local falhou ao buscar a branch anterior, e a branch remota anterior não apareceu na consulta GitHub. Este commit ficará apenas no repositório local até haver sincronização autenticada, sem force-push.
+- Candidata publicada: commit `9a8da71aeefae32ca9e287a4e006f8ce5db6556f`, release `/opt/47flare-core-standalone/releases/atlas-orphan-user-recovery-9a8da71/app`.
+- O artefacto `git archive` foi comparado no destino por SHA-256: `cf6d678c7b88b1881a7f238e0bcd9521d781f5f6d3ee2343f758c46e6528b7fc`.
+- Backup consistente SQLite, verificado com `integrity_check=ok`: `/opt/47flare-core-standalone/backups/standalone-before-orphan-recovery-20261111T2200Z.sqlite3`; SHA-256 `d9ae909dc1bd3735b8d8cdd3cfb741f6489bc893a1059918e9f6963de2624dab`.
+- Backup privado da unidade, drop-ins e configuração standalone: `/opt/47flare-core-standalone/backups/systemd-before-orphan-recovery-20261111T2200Z.tar.gz`; SHA-256 `1f36c4c83d1d31054ff54170c2b2e390d80df27d18539b4061b8fbf4db6991ea`.
+- A release anterior permanece intacta em `atlas-client-invites-email-b9ab65c`. Rollback: remover o drop-in `zzzzzzzz-atlas-orphan-user-recovery.conf`, executar `systemctl daemon-reload` e reiniciar `47flare-core-standalone.service`.
+- A unidade efetiva corre como `flarecore:flarecore`, carrega `/opt/47flare-core-standalone/releases/atlas-orphan-user-recovery-9a8da71/app/wsgi.py`, e continua a usar a instância de `/opt/47flare-core-standalone/instance` definida em `standalone.json`.
+- Causa do teste local enganador: a firewall `inet g63_core_standalone` só aceita TCP/18770 quando o tráfego entra por `eth1` com origem LAN permitida; o seu `drop` final também apanha pedidos de loopback originados dentro do CT. Caddy no CT 47001 encaminha para `192.168.1.100:18770` e fornece os cabeçalhos HTTPS/host confiáveis. Nenhuma regra de firewall, proxy ou serviço partilhado foi alterada.
+- Verificações: `/dashboard/login` devolve 200 pelo upstream confiável e HTTPS público; as rotas privadas de administração sem sessão devolvem 401. A instância e o domínio público respondem pelo serviço standalone. A página foi atualizada no Chrome e apresenta as ações de recuperação e associação por email da candidata.
+- Regressão: 31 testes focados passaram. Suite completa: 1053 executados, 17 ignorados, 1 falha de paridade já conhecida, limitada a GET/HEAD/OPTIONS em `/dashboard/brand.svg` e `/dashboard/superadmin-autofill-guard.js`.
+- A identidade alvo foi confirmada na base correta como `disabled`, sem credenciais, métodos de autenticação, associação ou grants; a conta correspondente existe uma única vez. Não foi feita escrita nesta identidade durante publicação.
+- SMTP não foi chamado para envio. O proprietário fará o primeiro envio pelo Dashboard.
+- GitHub ainda não sincronizado: `gh auth status` informa token inválido para a conta configurada; `git fetch` falhou no Git Credential Manager (`NtCreateDirectoryObject ... 0xC0000022`/helper sem processo) e SSH não tinha host key verificada. Nenhum token foi impresso, criado ou alterado, e não houve force-push. Commit e branch locais foram preservados.
+- A associação permanece pendente da confirmação de ação exigida pelo fluxo do navegador para ampliar o acesso da conta. Nenhuma permissão foi concedida.
 
