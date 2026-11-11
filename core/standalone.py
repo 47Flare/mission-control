@@ -343,6 +343,11 @@ def create_standalone_app(instance_root: str | Path):
     register_administration_routes(app, administration, getattr(auth, "client_access", None))
     if getattr(auth, "client_access", None) is not None:
         app.extensions["47flare.client_access"] = auth.client_access
+    from .standalone_google import register_standalone_google
+    google_enabled = register_standalone_google(app, root=root,
+        database_path=database_path, store=administration, services=manager.services,
+        client_access=getattr(auth, "client_access", None), csrf=auth.csrf, auth_store=auth.store)
+    app.extensions["47flare.google_oidc.enabled"] = google_enabled
 
     @app.context_processor
     def standalone_template_identity():

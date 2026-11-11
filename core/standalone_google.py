@@ -1,0 +1,167 @@
+"""Optional, explicitly configured Google OIDC support for standalone Core.
+
+The Core never associates a user by email during login. Google ``sub`` is
+resolved only through a user-confirmed authentication-method link.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+
+from flask import Blueprint, abort, current_app, redirect, request, session
+
+from .contracts import Identity
+from .oauth import CoreOAuthFlow, OAuthConfiguration, OAuthFlowError
+from .oauth_state_sqlite import FlaskSessionBoundOAuthStateStore, SQLiteOAuthStateStore
+
+
+GOOGLE_ISSUER = "https://accounts.google.com"
+GOOGLE_CALLBACK = "https://core.47flare.com/auth/google/callback"
+
+
+def _load_config(root):
+    path = Path(root) / "google-oauth.json"
+    if not path.exists():
+        return None
+    from .standalone import _check_private_path
+    _check_private_path(path)
+    try:
+        values = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise RuntimeError("standalone_google_configuration_invalid") from exc
+    if (not isinstance(values, dict) or set(values) != {"client_id", "client_secret", "redirect_uri"}
+            or not isinstance(values["client_id"], str) or not values["client_id"].strip()
+            or not isinstance(values["client_secret"], str) or len(values["client_secret"]) < 16
+            or values["redirect_uri"] != GOOGLE_CALLBACK):
+        raise RuntimeError("standalone_google_configuration_invalid")
+    return values
+
+
+def register_standalone_google(app, *, root, database_path, store, services,
+                               client_access, csrf, auth_store):
+    config = _load_config(root)
+    if config is None:
+        return False
+    try:
+        from authlib.integrations.flask_client import OAuth
+        from .authlib_google import AuthlibGoogleProvider
+    except ImportError as exc:
+        raise RuntimeError("standalone_google_authlib_unavailable") from exc
+    oauth = OAuth(app)
+    remote = oauth.register(
+        name="core_google",
+        client_id=config["client_id"],
+        client_secret=config["client_secret"],
+        server_metadata_url=GOOGLE_ISSUER + "/.well-known/openid-configuration",
+        client_kwargs={"scope": "openid email profile"},
+    )
+    backend = SQLiteOAuthStateStore(
+        lambda: sqlite3.connect(database_path, timeout=5, isolation_level=None))
+    state_store = FlaskSessionBoundOAuthStateStore(backend)
+
+    def resolver(provider_identity):
+        resolved = store.resolve_google_subject(provider_identity.subject_id)
+        if not resolved:
+            return None
+        return Identity(resolved["user_id"], None, resolved["role"], True)
+
+    flow = CoreOAuthFlow(
+        configuration=OAuthConfiguration(GOOGLE_ISSUER, config["client_id"], GOOGLE_CALLBACK),
+        provider=AuthlibGoogleProvider(remote), identity_resolver=resolver,
+        state_store=state_store, sessions=services.sessions,
+        identity_service=services.identity, audit=services.audit)
+    bp = Blueprint("standalone_google_auth", __name__)
+
+    @bp.get("/dashboard/login/google")
+    def admin_login_start():
+        session["standalone_google_login_role"] = "superadmin"
+        try:
+            return redirect(flow.start())
+        except OAuthFlowError:
+            session.pop("standalone_google_login_role", None)
+            return "Não foi possível iniciar a autenticação Google.", 503
+
+    @bp.get("/dashboard/client/login/google")
+    def client_login_start():
+        session["standalone_google_login_role"] = "client"
+        try:
+            return redirect(flow.start())
+        except OAuthFlowError:
+            session.pop("standalone_google_login_role", None)
+            return "Não foi possível iniciar a autenticação Google.", 503
+
+    @bp.post("/dashboard/account/google/link")
+    def google_link_start():
+        identity = services.identity.current_identity()
+        if not isinstance(identity, Identity) or identity.authenticated is not True:
+            abort(401)
+        if identity.role != "superadmin":
+            abort(403)
+        if csrf.validate_current_request() is not True:
+            abort(400)
+        if not auth_store.verify_reauthentication(
+                identity.subject_id, request.form.get("current_password", "")):
+            abort(403)
+        # Store only the canonical internal User ID and role in this session.
+        session["standalone_google_link_user_id"] = identity.subject_id
+        session["standalone_google_link_role"] = identity.role
+        try:
+            return redirect(flow.start())
+        except OAuthFlowError:
+            session.pop("standalone_google_link_user_id", None)
+            session.pop("standalone_google_link_role", None)
+            return "Não foi possível iniciar a associação Google.", 503
+
+    @bp.get("/auth/google/callback")
+    def google_callback():
+        link_user_id = session.pop("standalone_google_link_user_id", None)
+        link_role = session.pop("standalone_google_link_role", None)
+        login_role = session.pop("standalone_google_login_role", None)
+        try:
+            verified = flow.verify_callback(state=request.args.get("state"),
+                                            code=request.args.get("code"))
+            if isinstance(link_user_id, str):
+                current = services.identity.current_identity()
+                if (not isinstance(current, Identity) or current.authenticated is not True
+                        or current.subject_id != link_user_id or current.role != link_role):
+                    abort(401)
+                try:
+                    store.link_google_identity(current.subject_id,
+                                               verified.subject_id, verified.email or "")
+                except ValueError:
+                    abort(403)
+                auth_store.emit("auth.google_linked", {
+                    "actor_hash": current.subject_id, "result": "linked"})
+                return redirect("/dashboard/admin/core/superadmins?google=linked"
+                                if current.role == "superadmin" else "/dashboard/client/", code=303)
+            if login_role not in {"superadmin", "client"}:
+                abort(403)
+            resolved = store.resolve_google_subject(verified.subject_id)
+            if not resolved or resolved["role"] != login_role:
+                auth_store.emit("auth.google_login", {"actor_hash": "anonymous", "result": "denied"})
+                return "Conta Google não associada a um utilizador ativo.", 403
+            identity = Identity(resolved["user_id"], None, resolved["role"], True)
+            if identity.role == "superadmin":
+                services.sessions.establish(identity)
+            elif not client_access.establish_google_identity(identity.subject_id):
+                return "Conta Google não autorizada.", 403
+            auth_store.emit("auth.google_login", {"actor_hash": identity.subject_id,
+                                                   "result": "authenticated"})
+            if identity.role == "superadmin":
+                return redirect("/dashboard/", code=303)
+            contexts = client_access.contexts()
+            if not contexts:
+                services.sessions.invalidate()
+                abort(403)
+            if len(contexts) == 1:
+                client_access.select(contexts[0]["account_id"])
+                return redirect("/dashboard/client/", code=303)
+            return redirect("/dashboard/select-account", code=303)
+        except OAuthFlowError as exc:
+            current_app.logger.warning("Google callback rejected (%s)", exc.code)
+            return "Não foi possível validar a autenticação Google.", 403
+
+    app.register_blueprint(bp)
+    app.extensions["47flare.identity.google_oidc"] = flow
+    return True

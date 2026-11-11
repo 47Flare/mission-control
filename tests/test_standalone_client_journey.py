@@ -21,7 +21,7 @@ class StandaloneClientJourneyTests(unittest.TestCase):
         self.path = self.root / "standalone.sqlite3"
         self.key = b"synthetic-client-journey-rate-limit-key"
         self.auth = LocalAuthStore(self.path, rate_limit_key=self.key)
-        self.auth.bootstrap_admin("flareon", "Synthetic-Superadmin-Passphrase-2030!")
+        self.auth.bootstrap_admin("owner@example.test", "Synthetic-Superadmin-Passphrase-2030!")
         self.app = create_standalone_app(self.root)
         self.app.config.update(TESTING=True, SESSION_COOKIE_SECURE=True)
         self.admin = self.app.test_client()
@@ -37,23 +37,39 @@ class StandaloneClientJourneyTests(unittest.TestCase):
     def login_admin(self):
         token = self.csrf(self.admin, "/dashboard/login")
         response = self.admin.post("/dashboard/login", data={
-            "username": "flareon", "password": "Synthetic-Superadmin-Passphrase-2030!",
+            "username": "owner@example.test", "password": "Synthetic-Superadmin-Passphrase-2030!",
             "csrf": token})
         self.assertEqual(response.status_code, 303)
 
+    def test_superadmin_management_is_private_reauthenticated_and_self_revocation_is_rejected(self):
+        self.assertIn(self.client.get("/dashboard/admin/core/superadmins").status_code,
+                      (401, 403))
+        self.login_admin()
+        page = self.admin.get("/dashboard/admin/core/superadmins")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"Gest\xc3\xa3o de Superadmins", page.data)
+        token = self.csrf(self.admin, "/dashboard/admin/core/superadmins")
+        result = self.admin.post("/dashboard/admin/core", data={
+            "csrf_token": token, "action": "superadmin_revoke",
+            "user_id": self.auth._find_admin("owner@example.test")["admin_id"],
+            "current_password": "Synthetic-Superadmin-Passphrase-2030!"})
+        self.assertEqual(result.status_code, 303)
+        self.assertIn("self_revocation_forbidden", result.headers["Location"])
+        self.assertEqual(self.admin.get("/dashboard/admin/core/superadmins").status_code, 200)
+
     def test_activation_login_account_scope_grants_and_live_revocation(self):
-        account_a = self.store.mutate("flareon", "account_create", {"name": "Synthetic A"})
-        account_b = self.store.mutate("flareon", "account_create", {"name": "Synthetic B"})
-        user = self.store.mutate("flareon", "user_create", {
+        account_a = self.store.mutate("owner@example.test", "account_create", {"name": "Synthetic A"})
+        account_b = self.store.mutate("owner@example.test", "account_create", {"name": "Synthetic B"})
+        user = self.store.mutate("owner@example.test", "user_create", {
             "display_name": "Synthetic Client", "email": "client@example.test"})
-        self.store.mutate("flareon", "membership_add", {
+        self.store.mutate("owner@example.test", "membership_add", {
             "user_id": user, "account_id": account_a, "role": "member"})
-        server_a = self.store.mutate("flareon", "server_create", {
+        server_a = self.store.mutate("owner@example.test", "server_create", {
             "account_id": account_a, "name": "Allowed server"})
-        server_b = self.store.mutate("flareon", "server_create", {
+        server_b = self.store.mutate("owner@example.test", "server_create", {
             "account_id": account_b, "name": "Foreign server"})
 
-        raw_token = self.app.extensions["47flare.client_access"].issue_activation(user, "flareon")
+        raw_token = self.app.extensions["47flare.client_access"].issue_activation(user, "owner@example.test")
         db = sqlite3.connect(self.path)
         try:
             saved_hash, consumed = db.execute(
@@ -84,7 +100,7 @@ class StandaloneClientJourneyTests(unittest.TestCase):
             self.assertEqual(sess["standalone_client_account_id"], account_a)
             self.assertNotIn("standalone_admin_id", sess)
 
-        self.store.mutate("flareon", "permission_grant", {
+        self.store.mutate("owner@example.test", "permission_grant", {
             "user_id": user, "account_id": account_a, "capability": "servers:view"})
         page = self.client.get("/dashboard/client/")
         self.assertEqual(page.status_code, 200)
@@ -94,23 +110,23 @@ class StandaloneClientJourneyTests(unittest.TestCase):
         self.assertNotIn(b"Foreign server", resources.data)
         self.assertEqual(self.client.get("/dashboard/client/resources/" + server_b).status_code, 404)
 
-        self.store.mutate("flareon", "permission_revoke", {
+        self.store.mutate("owner@example.test", "permission_revoke", {
             "user_id": user, "account_id": account_a, "capability": "servers:view"})
         self.assertEqual(self.client.get("/dashboard/client/resources").status_code, 403)
         self.assertEqual(self.client.get("/dashboard/client/resources/" + server_a).status_code, 403)
 
-        self.store.mutate("flareon", "membership_remove", {
+        self.store.mutate("owner@example.test", "membership_remove", {
             "user_id": user, "account_id": account_a})
         self.assertEqual(self.client.get("/dashboard/client/resources").status_code, 403)
 
     def test_account_selector_rejects_unassociated_account_and_login_is_throttled(self):
-        account = self.store.mutate("flareon", "account_create", {"name": "Synthetic account"})
-        other = self.store.mutate("flareon", "account_create", {"name": "Other account"})
-        user = self.store.mutate("flareon", "user_create", {
+        account = self.store.mutate("owner@example.test", "account_create", {"name": "Synthetic account"})
+        other = self.store.mutate("owner@example.test", "account_create", {"name": "Other account"})
+        user = self.store.mutate("owner@example.test", "user_create", {
             "display_name": "Synthetic Client", "email": "client@example.test"})
-        self.store.mutate("flareon", "membership_add", {
+        self.store.mutate("owner@example.test", "membership_add", {
             "user_id": user, "account_id": account, "role": "member"})
-        token = self.app.extensions["47flare.client_access"].issue_activation(user, "flareon")
+        token = self.app.extensions["47flare.client_access"].issue_activation(user, "owner@example.test")
         password = "Synthetic-Client-Passphrase-2030!"
         self.assertTrue(self.store.activate_client(token, password))
         self.assertFalse(self.store.activate_client(token, password))
@@ -123,14 +139,14 @@ class StandaloneClientJourneyTests(unittest.TestCase):
         self.assertIsNone(self.store.select_client_account(user, other))
 
     def test_multi_account_selection_and_disabled_user_invalidate_session(self):
-        account_a = self.store.mutate("flareon", "account_create", {"name": "Synthetic A"})
-        account_b = self.store.mutate("flareon", "account_create", {"name": "Synthetic B"})
-        user = self.store.mutate("flareon", "user_create", {
+        account_a = self.store.mutate("owner@example.test", "account_create", {"name": "Synthetic A"})
+        account_b = self.store.mutate("owner@example.test", "account_create", {"name": "Synthetic B"})
+        user = self.store.mutate("owner@example.test", "user_create", {
             "display_name": "Synthetic Client", "email": "client@example.test"})
         for account in (account_a, account_b):
-            self.store.mutate("flareon", "membership_add", {
+            self.store.mutate("owner@example.test", "membership_add", {
                 "user_id": user, "account_id": account, "role": "member"})
-        token = self.app.extensions["47flare.client_access"].issue_activation(user, "flareon")
+        token = self.app.extensions["47flare.client_access"].issue_activation(user, "owner@example.test")
         password = "Synthetic-Client-Passphrase-2030!"
         self.assertTrue(self.store.activate_client(token, password))
         login = self.client.post("/dashboard/client/login", data={
@@ -152,14 +168,14 @@ class StandaloneClientJourneyTests(unittest.TestCase):
         self.assertEqual(selected.status_code, 303)
         with self.client.session_transaction() as sess:
             self.assertEqual(sess["standalone_client_account_id"], account_b)
-        self.store.mutate("flareon", "user_disable", {"id": user})
+        self.store.mutate("owner@example.test", "user_disable", {"id": user})
         self.assertEqual(self.client.get("/dashboard/client/").status_code, 302)
 
     def test_admin_issues_fragment_activation_link_without_logging_token_in_url(self):
-        account = self.store.mutate("flareon", "account_create", {"name": "Synthetic account"})
-        user = self.store.mutate("flareon", "user_create", {
+        account = self.store.mutate("owner@example.test", "account_create", {"name": "Synthetic account"})
+        user = self.store.mutate("owner@example.test", "user_create", {
             "display_name": "Synthetic Client", "email": "client@example.test"})
-        self.store.mutate("flareon", "membership_add", {
+        self.store.mutate("owner@example.test", "membership_add", {
             "user_id": user, "account_id": account, "role": "member"})
         csrf = self.csrf(self.admin, "/dashboard/admin/core/users")
         issued = self.admin.post("/dashboard/admin/core", data={
@@ -176,12 +192,12 @@ class StandaloneClientJourneyTests(unittest.TestCase):
         self.assertIn(b"/dashboard/client-activation.js", activation_page.data)
 
     def test_expired_activation_token_is_rejected(self):
-        account = self.store.mutate("flareon", "account_create", {"name": "Synthetic account"})
-        user = self.store.mutate("flareon", "user_create", {
+        account = self.store.mutate("owner@example.test", "account_create", {"name": "Synthetic account"})
+        user = self.store.mutate("owner@example.test", "user_create", {
             "display_name": "Synthetic Client", "email": "client@example.test"})
-        self.store.mutate("flareon", "membership_add", {
+        self.store.mutate("owner@example.test", "membership_add", {
             "user_id": user, "account_id": account, "role": "member"})
-        expired = self.store.issue_activation(user, "flareon")
+        expired = self.store.issue_activation(user, "owner@example.test")
         db = sqlite3.connect(self.path)
         try:
             db.execute("UPDATE core_activation_tokens SET expires_at='2000-01-01T00:00:00+00:00' WHERE user_id=?", (user,))

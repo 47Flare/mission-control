@@ -55,14 +55,14 @@ class LocalAuthTests(unittest.TestCase):
         self.temp.cleanup()
 
     def bootstrap_admin(self):
-        return self.store.bootstrap_admin("owner-admin", PASSWORD)
+        return self.store.bootstrap_admin("owner-admin@example.test", PASSWORD)
 
     def csrf(self):
         self.client.get("/dashboard/login")
         with self.client.session_transaction() as sess:
             return sess["csrf"]
 
-    def login(self, username="owner-admin", password=PASSWORD):
+    def login(self, username="owner-admin@example.test", password=PASSWORD):
         token = self.csrf()
         return self.client.post("/dashboard/login", data={
             "username": username, "password": password, "csrf_token": token})
@@ -77,7 +77,7 @@ class LocalAuthTests(unittest.TestCase):
         admin_id = self.bootstrap_admin()
         self.assertTrue(self.store.admin_exists())
         with self.assertRaisesRegex(RuntimeError, "standalone_admin_already_bootstrapped"):
-            self.store.bootstrap_admin("replacement-admin", PASSWORD)
+            self.store.bootstrap_admin("replacement-admin@example.test", PASSWORD)
         self.assertEqual(self.store.get_active_admin(admin_id)["role"], "superadmin")
 
     def test_password_rotation_preserves_admin_id_and_invalidates_sessions(self):
@@ -88,7 +88,7 @@ class LocalAuthTests(unittest.TestCase):
                 "WHERE admin_id=?", (admin_id,)).fetchone()
         db.close()
         changed = self.store.change_admin_password(
-            "owner-admin", PASSWORD, "Replacement-Synthetic-Passphrase-2031!")
+            "owner-admin@example.test", PASSWORD, "Replacement-Synthetic-Passphrase-2031!")
         self.assertTrue(changed)
         with sqlite3.connect(self.db) as db:
             after = db.execute(
@@ -102,9 +102,9 @@ class LocalAuthTests(unittest.TestCase):
         self.assertNotEqual(after[1], before[1])
         self.assertEqual(after[2], before[2] + 1)
         self.assertEqual(audit, ("auth.password_changed", "rotated"))
-        self.assertIsNone(self.store.authenticate("owner-admin", PASSWORD, "127.0.0.1"))
+        self.assertIsNone(self.store.authenticate("owner-admin@example.test", PASSWORD, "127.0.0.1"))
         new_identity = self.store.authenticate(
-            "owner-admin", "Replacement-Synthetic-Passphrase-2031!", "127.0.0.1")
+            "owner-admin@example.test", "Replacement-Synthetic-Passphrase-2031!", "127.0.0.1")
         self.assertEqual(new_identity.subject_id, admin_id)
 
     def test_password_rotation_rejects_wrong_current_password_without_changes(self):
@@ -115,7 +115,7 @@ class LocalAuthTests(unittest.TestCase):
                 (admin_id,)).fetchone()
         db.close()
         self.assertFalse(self.store.change_admin_password(
-            "owner-admin", "Wrong-Synthetic-Password", "Replacement-Synthetic-Passphrase-2031!"))
+            "owner-admin@example.test", "Wrong-Synthetic-Password", "Replacement-Synthetic-Passphrase-2031!"))
         with sqlite3.connect(self.db) as db:
             after = db.execute(
                 "SELECT password_hash,session_version FROM standalone_admins WHERE admin_id=?",
@@ -154,10 +154,10 @@ class LocalAuthTests(unittest.TestCase):
         now = [1000.0]
         store = LocalAuthStore(self.db, rate_limit_key=RATE_KEY, clock=lambda: now[0])
         for _ in range(3):
-            self.assertIsNone(store.verify_login("owner-admin", BAD_PASSWORD, "127.0.0.1"))
-        self.assertIsNone(store.verify_login("owner-admin", PASSWORD, "127.0.0.1"))
+            self.assertIsNone(store.verify_login("owner-admin@example.test", BAD_PASSWORD, "127.0.0.1"))
+        self.assertIsNone(store.verify_login("owner-admin@example.test", PASSWORD, "127.0.0.1"))
         self.assertTrue(store.unlock_identity(admin_id, "synthetic-admin-actor"))
-        self.assertEqual(store.verify_login("owner-admin", PASSWORD, "127.0.0.1").subject_id,
+        self.assertEqual(store.verify_login("owner-admin@example.test", PASSWORD, "127.0.0.1").subject_id,
                          admin_id)
         db = sqlite3.connect(self.db)
         try:
@@ -170,10 +170,10 @@ class LocalAuthTests(unittest.TestCase):
     def test_os_recovery_changes_password_preserves_identity_and_revokes_sessions(self):
         admin_id = self.bootstrap_admin()
         recovered = "OS-Recovered-Synthetic-Passphrase-2032!"
-        self.assertTrue(self.store.recover_admin_password("owner-admin", recovered))
+        self.assertTrue(self.store.recover_admin_password("owner-admin@example.test", recovered))
         self.assertEqual(self.store.get_active_admin(admin_id)["session_version"], 2)
-        self.assertIsNone(self.store.authenticate("owner-admin", PASSWORD, "127.0.0.1"))
-        self.assertEqual(self.store.authenticate("owner-admin", recovered, "127.0.0.1").subject_id,
+        self.assertIsNone(self.store.authenticate("owner-admin@example.test", PASSWORD, "127.0.0.1"))
+        self.assertEqual(self.store.authenticate("owner-admin@example.test", recovered, "127.0.0.1").subject_id,
                          admin_id)
         db = sqlite3.connect(self.db)
         try:
@@ -204,7 +204,7 @@ class LocalAuthTests(unittest.TestCase):
             old_csrf = sess["csrf"]
             sess["untrusted-before-login"] = "must-clear"
         denied = self.client.post("/dashboard/login", data={
-            "username": "owner-admin", "password": PASSWORD})
+            "username": "owner-admin@example.test", "password": PASSWORD})
         self.assertEqual(denied.status_code, 400)
         response = self.login()
         self.assertEqual(response.status_code, 303)
@@ -219,7 +219,7 @@ class LocalAuthTests(unittest.TestCase):
     def test_invalid_credentials_do_not_enumerate_account(self):
         self.bootstrap_admin()
         known = self.login(password=BAD_PASSWORD)
-        unknown = self.login(username="missing-admin", password=BAD_PASSWORD)
+        unknown = self.login(username="missing-admin@example.test", password=BAD_PASSWORD)
         self.assertEqual(known.status_code, unknown.status_code)
         self.assertEqual(known.get_data(), unknown.get_data())
         self.assertIn(b"Credenciais inv\xc3\xa1lidas", known.get_data())
@@ -228,20 +228,20 @@ class LocalAuthTests(unittest.TestCase):
         now = [1000.0]
         store = LocalAuthStore(self.db, rate_limit_key=RATE_KEY, clock=lambda: now[0])
         store.initialize_schema()
-        store.bootstrap_admin("owner-admin", PASSWORD)
+        store.bootstrap_admin("owner-admin@example.test", PASSWORD)
         for _ in range(2):
-            self.assertIsNone(store.verify_login("owner-admin", BAD_PASSWORD, "127.0.0.1"))
-        self.assertIsNotNone(store.verify_login("owner-admin", PASSWORD, "127.0.0.1"))
-        self.assertIsNone(store.verify_login("owner-admin", BAD_PASSWORD, "127.0.0.1"))
+            self.assertIsNone(store.verify_login("owner-admin@example.test", BAD_PASSWORD, "127.0.0.1"))
+        self.assertIsNotNone(store.verify_login("owner-admin@example.test", PASSWORD, "127.0.0.1"))
+        self.assertIsNone(store.verify_login("owner-admin@example.test", BAD_PASSWORD, "127.0.0.1"))
         for _ in range(2):
-            self.assertIsNone(store.verify_login("owner-admin", BAD_PASSWORD, "127.0.0.1"))
+            self.assertIsNone(store.verify_login("owner-admin@example.test", BAD_PASSWORD, "127.0.0.1"))
         reopened = LocalAuthStore(self.db, rate_limit_key=RATE_KEY, clock=lambda: now[0])
-        self.assertIsNone(reopened.verify_login("owner-admin", PASSWORD, "127.0.0.1"))
+        self.assertIsNone(reopened.verify_login("owner-admin@example.test", PASSWORD, "127.0.0.1"))
         now[0] += 300
-        self.assertIsNone(reopened.verify_login("owner-admin", BAD_PASSWORD, "127.0.0.1"))
-        self.assertIsNone(reopened.verify_login("owner-admin", PASSWORD, "127.0.0.1"))
+        self.assertIsNone(reopened.verify_login("owner-admin@example.test", BAD_PASSWORD, "127.0.0.1"))
+        self.assertIsNone(reopened.verify_login("owner-admin@example.test", PASSWORD, "127.0.0.1"))
         now[0] += 600
-        self.assertIsNotNone(reopened.verify_login("owner-admin", PASSWORD, "127.0.0.1"))
+        self.assertIsNotNone(reopened.verify_login("owner-admin@example.test", PASSWORD, "127.0.0.1"))
 
     def test_authentication_flood_limits_source_and_global_buckets(self):
         now = [1000.0]
@@ -293,7 +293,7 @@ class LocalAuthTests(unittest.TestCase):
         with other.session_transaction() as browser_session:
             other_csrf = browser_session["csrf"]
         self.assertEqual(other.post("/dashboard/login", data={
-            "username": "owner-admin", "password": PASSWORD,
+            "username": "owner-admin@example.test", "password": PASSWORD,
             "csrf_token": other_csrf}).status_code, 303)
         self.assertEqual(other.get("/dashboard/").status_code, 200)
 
@@ -317,7 +317,7 @@ class LocalAuthTests(unittest.TestCase):
         with fresh.session_transaction() as fresh_session:
             fresh_token = fresh_session["csrf"]
         self.assertEqual(fresh.post("/dashboard/login", data={
-            "username": "owner-admin", "password": PASSWORD,
+            "username": "owner-admin@example.test", "password": PASSWORD,
             "csrf_token": fresh_token}).status_code, 303)
 
         stale = self.app.test_client()
@@ -395,7 +395,7 @@ class LocalAuthTests(unittest.TestCase):
         db = instance / "standalone.sqlite3"
         with patch("core.local_auth_admin.sys.stdin.isatty", return_value=True), \
                 patch("core.local_auth_admin.sys.stdout.isatty", return_value=True), \
-                patch("builtins.input", return_value="owner-admin"), \
+                patch("builtins.input", return_value="owner-admin@example.test"), \
                 patch("core.local_auth_admin.getpass.getpass", side_effect=[PASSWORD, PASSWORD]):
             self.assertEqual(bootstrap(db), 0)
         with patch("core.local_auth_admin.sys.stdin.isatty", return_value=True), \

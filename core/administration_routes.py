@@ -52,6 +52,43 @@ def register_administration_routes(app, store, client_access):
                                         csrf=csrf, error=request.args.get("error"),
                                         language=language, section=section))
 
+    @app.get("/dashboard/admin/core/superadmins")
+    def core_superadmins_page():
+        require_admin()
+        try:
+            snapshot = store.snapshot()
+        except Exception:
+            current_app.logger.error("Core superadmin read failed")
+            return "Core administration is unavailable.", 503
+        return no_store(render_template("core_superadmins.html", data=snapshot,
+            csrf=current_app.extensions["47flare.csrf"].token(), error=request.args.get("error"),
+            google_enabled=current_app.extensions.get("47flare.google_oidc.enabled") is True,
+            google_linked=request.args.get("google") == "linked"))
+
+    @app.get("/dashboard/admin/activate")
+    def superadmin_activate_page():
+        return no_store(render_template("core_superadmin_activate.html", csrf=current_app.extensions[
+            "47flare.csrf"].token()))
+
+    @app.post("/dashboard/admin/activate")
+    def superadmin_activate_submit():
+        csrf = current_app.extensions.get("47flare.csrf")
+        if csrf is None or csrf.validate_current_request() is not True:
+            abort(400)
+        if request.form.get("password") != request.form.get("password_confirm"):
+            return no_store((render_template("core_superadmin_activate.html", csrf=csrf.token(),
+                                             error="password_mismatch"), 400))
+        try:
+            ok = store.activate_superadmin_invite(request.form.get("token", ""),
+                                                   request.form.get("password", ""))
+        except Exception:
+            current_app.logger.error("Superadmin activation failed")
+            return "A ativação não está disponível.", 503
+        if not ok:
+            return no_store((render_template("core_superadmin_activate.html", csrf=csrf.token(),
+                                             error="invite_invalid"), 400))
+        return no_store(redirect("/dashboard/login?activated=1", code=303))
+
     @app.post("/dashboard/admin/core")
     def core_administration_mutate():
         identity = require_admin()
@@ -59,6 +96,42 @@ def register_administration_routes(app, store, client_access):
         if csrf is None or csrf.validate_current_request() is not True:
             abort(400)
         action = request.form.get("action", "")
+        if action in {"superadmin_email_change", "superadmin_promote", "superadmin_invite",
+                      "superadmin_revoke", "superadmin_invite_revoke"}:
+            auth_store = current_app.extensions.get("47flare.local_auth_store")
+            password = request.form.get("current_password", "")
+            if auth_store is None or not auth_store.verify_reauthentication(
+                    identity.subject_id, password):
+                return no_store(redirect("/dashboard/admin/core/superadmins?error=reauth_failed", code=303))
+            try:
+                if action == "superadmin_email_change":
+                    email = store.set_superadmin_email(identity.subject_id,
+                                                       request.form.get("email", ""))
+                    auth_store.emit("auth.superadmin_email_changed", {
+                        "actor_hash": identity.subject_id, "result": "changed"})
+                    current_app.extensions["47flare.plugin_manager"].services.sessions.invalidate()
+                    return no_store(redirect("/dashboard/login", code=303))
+                if action == "superadmin_promote":
+                    target = request.form.get("user_id", "")
+                    if target == identity.subject_id:
+                        raise ValueError("self_promotion_forbidden")
+                    store.promote_superadmin(identity.subject_id, target)
+                elif action == "superadmin_invite":
+                    user_id, token = store.issue_superadmin_invite(identity.subject_id,
+                        request.form.get("email", ""), request.form.get("display_name", ""))
+                    link = request.url_root.rstrip("/") + "/dashboard/admin/activate#" + token
+                    return no_store(render_template("core_superadmin_invite_issued.html", link=link))
+                elif action == "superadmin_revoke":
+                    store.revoke_superadmin(identity.subject_id, request.form.get("user_id", ""))
+                else:
+                    store.revoke_superadmin_invite(identity.subject_id,
+                                                   request.form.get("user_id", ""))
+            except ValueError as exc:
+                return no_store(redirect("/dashboard/admin/core/superadmins?error=" + str(exc), code=303))
+            except Exception:
+                current_app.logger.error("Core superadmin change failed")
+                return "Core superadmin change failed.", 503
+            return no_store(redirect("/dashboard/admin/core/superadmins", code=303))
         if action == "auth_unlock":
             target_id = request.form.get("user_id", "")
             auth_store = current_app.extensions.get("47flare.local_auth_store")

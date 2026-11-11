@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import getpass
 import json
 import os
 from pathlib import Path
 import sys
 
-from .local_auth import LocalAuthStore
+from .local_auth import LocalAuthStore, _normalize_email
 
 
 def bootstrap(database: str | Path) -> int:
@@ -41,7 +42,7 @@ def bootstrap(database: str | Path) -> int:
         if store.admin_exists():
             print("Bootstrap recusado: já existe uma conta administrativa.", file=sys.stderr)
             return 3
-        username = input("Identificador do Superadmin: ").strip()
+        username = input("Email de login do Superadmin: ").strip()
         password = getpass.getpass("Password: ")
         confirmation = getpass.getpass("Confirmar password: ")
         if password != confirmation:
@@ -85,7 +86,7 @@ def rotate_password(database: str | Path) -> int:
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         print("Rotação recusada: executar numa consola interativa local.", file=sys.stderr)
         return 2
-    username = input("Username do Superadmin: ").strip()
+    username = input("Email de login do Superadmin: ").strip()
     current = getpass.getpass("Password actual: ")
     new = getpass.getpass("Nova password: ")
     confirmation = getpass.getpass("Confirmar nova password: ")
@@ -126,8 +127,8 @@ def unlock_admin_login(database: str | Path) -> int:
         rate_key = __import__("hmac").digest(bytes.fromhex(session_key),
             b"47flare-standalone-rate-limit-v1", "sha256")
         store = LocalAuthStore(path, rate_limit_key=rate_key)
-        username = input("Identificador Superadmin a desbloquear: ").strip()
-        row = store._find_admin(_normalize_username(username))
+        username = input("Email de login do Superadmin a desbloquear: ").strip()
+        row = store._find_admin(_normalize_email(username))
         if row is None or row["active"] != 1:
             print("Recuperação recusada: identidade indisponível.", file=sys.stderr)
             return 3
@@ -165,7 +166,7 @@ def recover_admin_password(database: str | Path) -> int:
         rate_key = hmac.digest(bytes.fromhex(session_key),
                                b"47flare-standalone-rate-limit-v1", "sha256")
         store = LocalAuthStore(path, rate_limit_key=rate_key)
-        username = input("Identificador Superadmin: ").strip()
+        username = input("Email de login do Superadmin: ").strip()
         new_password = getpass.getpass("Nova password: ")
         confirmation = getpass.getpass("Confirmar nova password: ")
         if new_password != confirmation or input("Escreve RECOVER para confirmar: ").strip() != "RECOVER":
@@ -178,6 +179,58 @@ def recover_admin_password(database: str | Path) -> int:
         print("Recuperação falhou; rever o estado privado da instância.", file=sys.stderr)
         return 1
     print("Password recuperada; as sessões anteriores foram invalidadas. Inicia sessão com a nova password.")
+    return 0
+
+
+def migrate_legacy_superadmin_email(database: str | Path) -> int:
+    """One-time explicit rename of the historical flareon login, preserving its ID."""
+    path = Path(database)
+    if (not path.is_absolute() or path.name != "standalone.sqlite3" or path.is_symlink()
+            or not path.parent.is_dir() or path.parent.is_symlink()
+            or not sys.stdin.isatty() or not sys.stdout.isatty()):
+        print("Migração recusada: requer base standalone válida e consola interativa.", file=sys.stderr)
+        return 2
+    try:
+        from .standalone import _load_instance
+        config, _ = _load_instance(path.parent)
+        if config.get("database") != path.name:
+            raise ValueError("instance database mismatch")
+        from .administration import AdministrationStore, _email
+        target_email = _email(getpass.getpass("Novo email de login (entrada oculta): "))
+        confirmation = getpass.getpass("Confirmar email de login (entrada oculta): ")
+        if _email(confirmation) != target_email:
+            print("Migração cancelada.")
+            return 2
+        store = AdministrationStore(path)
+        store.initialize_schema()
+        store.synchronize_local_admins()
+        db = store._connect()
+        try:
+            row = db.execute("SELECT admin_id,updated_at FROM standalone_admins WHERE username='flareon' "
+                             "AND active=1 AND role='superadmin'").fetchone()
+            if row is not None:
+                actor_ref = hashlib.sha256(row["admin_id"].encode("utf-8")).hexdigest()
+                successful_login = db.execute("SELECT occurred_at FROM standalone_auth_audit "
+                    "WHERE actor_ref=? AND event='auth.local_login' AND result='authenticated' "
+                    "ORDER BY audit_id DESC LIMIT 1", (actor_ref,)).fetchone()
+            else:
+                successful_login = None
+        finally:
+            db.close()
+        if (row is None or successful_login is None
+                or successful_login["occurred_at"] < row["updated_at"]):
+            print("Migração recusada: falta autenticação Superadmin posterior à última alteração de credenciais.", file=sys.stderr)
+            return 3
+        print("A operação altera apenas o email de login e preserva o User ID e a password.")
+        if input("Escreve MIGRATE para confirmar: ").strip() != "MIGRATE":
+            print("Migração cancelada.")
+            return 2
+        store.set_superadmin_email(row["admin_id"], target_email,
+                                   expected_login="flareon")
+    except (OSError, ValueError, RuntimeError):
+        print("Migração recusada; rever o estado privado da instância.", file=sys.stderr)
+        return 1
+    print("Email de login atualizado; User ID e password preservados.")
     return 0
 
 
@@ -199,6 +252,9 @@ def main(argv=None) -> int:
         "recover-admin-password", help="recuperar password via TTY local com privilégios OS")
     recover_parser.add_argument("--database", required=True,
                                 help="caminho da DB da instância standalone")
+    email_parser = commands.add_parser(
+        "migrate-superadmin-email", help="alteração única e confirmada do login histórico flareon")
+    email_parser.add_argument("--database", required=True)
     args = parser.parse_args(argv)
     if args.command == "bootstrap":
         return bootstrap(args.database)
@@ -208,6 +264,8 @@ def main(argv=None) -> int:
         return unlock_admin_login(args.database)
     if args.command == "recover-admin-password":
         return recover_admin_password(args.database)
+    if args.command == "migrate-superadmin-email":
+        return migrate_legacy_superadmin_email(args.database)
     return 2
 
 

@@ -9,6 +9,9 @@ from datetime import datetime, timezone
 import re
 import sqlite3
 from uuid import uuid4
+import hashlib
+import secrets
+from datetime import timedelta
 
 
 def _now():
@@ -35,6 +38,31 @@ def _optional_text(value, limit, *, multiline=False):
     return value
 
 
+def _email(value, *, required=True):
+    if not isinstance(value, str) or len(value) > 254:
+        raise ValueError("email_invalid")
+    value = value.strip()
+    if not value and not required:
+        return None
+    if len(value) < 6 or value.count("@") != 1 or any(ch.isspace() for ch in value):
+        raise ValueError("email_invalid")
+    local, domain = value.rsplit("@", 1)
+    if (not local or len(local) > 64 or local.startswith(".") or local.endswith(".")
+            or ".." in local or not re.fullmatch(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+", local)
+            or len(domain) > 253 or domain.startswith(".") or domain.endswith(".")):
+        raise ValueError("email_invalid")
+    try:
+        domain = domain.encode("idna").decode("ascii").lower()
+    except UnicodeError as exc:
+        raise ValueError("email_invalid") from exc
+    labels = domain.split(".")
+    if len(labels) < 2 or any(not re.fullmatch(
+            r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in labels):
+        raise ValueError("email_invalid")
+    # Preserve provider-specific semantics (dots and plus tags are significant).
+    return local.casefold() + "@" + domain
+
+
 class AdministrationStore:
     """SQLite records colocated with standalone authentication state."""
 
@@ -54,7 +82,7 @@ class AdministrationStore:
         db = self._connect()
         try:
             row = db.execute("SELECT version FROM core_admin_schema LIMIT 1").fetchone()
-            if row is None or row[0] != 1:
+            if row is None or row[0] != 2:
                 raise RuntimeError("core_admin_schema_not_initialized")
         except sqlite3.OperationalError as exc:
             raise RuntimeError("core_admin_schema_not_initialized") from exc
@@ -76,6 +104,11 @@ class AdministrationStore:
                     (admin["admin_id"],admin["username"],admin["username"],
                      admin["admin_id"],"active" if admin["active"] else "disabled",
                      admin["created_at"],admin["updated_at"]))
+                if db.execute("SELECT 1 FROM core_superadmin_state WHERE user_id=?",
+                              (admin["admin_id"],)).fetchone() is None:
+                    db.execute("INSERT INTO core_superadmin_state(user_id,origin,created_by,created_at) "
+                               "VALUES(?,'bootstrap','system',?)",
+                               (admin["admin_id"], admin["created_at"]))
                 db.execute("""INSERT OR IGNORE INTO core_authentication_methods
                     (id,user_id,provider,provider_subject,created_at)
                     VALUES(?,?,'local_password',?,?)""",
@@ -94,7 +127,7 @@ class AdministrationStore:
             db.execute("BEGIN IMMEDIATE")
             db.execute("CREATE TABLE IF NOT EXISTS core_admin_schema (version INTEGER NOT NULL)")
             version = db.execute("SELECT version FROM core_admin_schema LIMIT 1").fetchone()
-            if version and version[0] > 1:
+            if version and version[0] > 2:
                 raise RuntimeError("core_admin_schema_newer_than_code")
             statements = ("""
             CREATE TABLE IF NOT EXISTS core_accounts (
@@ -147,11 +180,25 @@ class AdministrationStore:
             CREATE TABLE IF NOT EXISTS core_dashboard_pins (
               principal TEXT NOT NULL, context_id TEXT NOT NULL, access_id TEXT NOT NULL,
               tool_path TEXT NOT NULL, position INTEGER NOT NULL,
-              PRIMARY KEY(principal,context_id,access_id,tool_path))""")
+              PRIMARY KEY(principal,context_id,access_id,tool_path))""", """
+            CREATE TABLE IF NOT EXISTS core_oauth_state (
+              state_hash TEXT PRIMARY KEY, nonce TEXT NOT NULL, binding_hash TEXT NOT NULL,
+              issued_at REAL NOT NULL, expires_at REAL NOT NULL)""")
             for statement in statements:
                 db.execute(statement)
+            db.execute("""CREATE TABLE IF NOT EXISTS core_superadmin_state (
+              user_id TEXT PRIMARY KEY REFERENCES core_users(id), origin TEXT NOT NULL
+                CHECK(origin IN ('bootstrap','promoted','invited')),
+              created_by TEXT NOT NULL, created_at TEXT NOT NULL,
+              revoked_by TEXT, revoked_at TEXT)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS core_superadmin_invites (
+              token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES core_users(id),
+              expires_at TEXT NOT NULL, consumed_at TEXT, created_by TEXT NOT NULL,
+              created_at TEXT NOT NULL)""")
             if not version:
-                db.execute("INSERT INTO core_admin_schema(version) VALUES(1)")
+                db.execute("INSERT INTO core_admin_schema(version) VALUES(2)")
+            elif version[0] < 2:
+                db.execute("UPDATE core_admin_schema SET version=2")
             db.commit()
             try:
                 self.path.chmod(0o600)
@@ -173,7 +220,253 @@ class AdministrationStore:
                 "grants": "SELECT g.*,u.display_name,a.name AS account_name FROM core_user_permission_grants g JOIN core_users u ON u.id=g.user_id JOIN core_accounts a ON a.id=g.account_id WHERE g.revoked_at IS NULL ORDER BY a.name,u.display_name,g.capability",
                 "servers": "SELECT s.*,a.name AS account_name FROM core_servers s JOIN core_accounts a ON a.id=s.account_id ORDER BY s.name",
                 "audit": "SELECT * FROM core_admin_audit ORDER BY id DESC LIMIT 100",
+                "superadmins": "SELECT u.id,u.display_name,u.email,u.role,u.status,s.origin,s.created_at,s.revoked_at "
+                               "FROM core_users u JOIN core_superadmin_state s ON s.user_id=u.id "
+                               "ORDER BY s.created_at",
             }.items()}
+        finally:
+            db.close()
+
+    def set_superadmin_email(self, user_id, email, *, event="superadmin.login_email_changed",
+                             expected_login=None):
+        """Change the login address without changing the permanent principal ID."""
+        email = _email(email)
+        now = _now()
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT local_admin_id,role FROM core_users WHERE id=?",
+                             (user_id,)).fetchone()
+            if row is None or row["role"] != "superadmin" or row["local_admin_id"] != user_id:
+                raise ValueError("superadmin_not_found")
+            current = db.execute("SELECT username FROM standalone_admins WHERE admin_id=?",
+                                 (user_id,)).fetchone()
+            if current is None or (expected_login is not None and current["username"] != expected_login):
+                raise ValueError("superadmin_login_does_not_match")
+            db.execute("UPDATE core_users SET username=?,email=?,updated_at=? WHERE id=?",
+                       (email, email, now, user_id))
+            changed = db.execute("UPDATE standalone_admins SET username=?,session_version=session_version+1,updated_at=? WHERE admin_id=?",
+                                 (email, now, user_id)).rowcount
+            if changed != 1:
+                raise ValueError("superadmin_not_found")
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) "
+                       "VALUES(?,?,?,?,?)", (now,user_id,event,"user",user_id))
+            db.commit()
+            return email
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def promote_superadmin(self, actor, user_id):
+        from .local_auth import _now_iso
+        now = _now_iso()
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            user = db.execute("SELECT * FROM core_users WHERE id=?", (user_id,)).fetchone()
+            credential = db.execute("SELECT password_hash FROM core_client_credentials WHERE user_id=?",
+                                    (user_id,)).fetchone()
+            if (user is None or user["role"] != "client" or user["status"] != "active"
+                    or not user["email"] or credential is None):
+                raise ValueError("promotable_user_required")
+            db.execute("INSERT INTO standalone_admins(admin_id,username,password_hash,role,active,"
+                       "session_version,created_at,updated_at) VALUES(?,?,?,'superadmin',1,1,?,?)",
+                       (user_id,user["email"],credential["password_hash"],now,now))
+            db.execute("UPDATE core_users SET role='superadmin',local_admin_id=?,updated_at=? WHERE id=?",
+                       (user_id,now,user_id))
+            db.execute("UPDATE core_client_credentials SET session_version=session_version+1,updated_at=? WHERE user_id=?",
+                       (now,user_id))
+            db.execute("INSERT INTO core_superadmin_state(user_id,origin,created_by,created_at) "
+                       "VALUES(?,'promoted',?,?) ON CONFLICT(user_id) DO UPDATE SET "
+                       "origin='promoted',created_by=excluded.created_by,created_at=excluded.created_at,"
+                       "revoked_by=NULL,revoked_at=NULL", (user_id,actor,now))
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) "
+                       "VALUES(?,?, 'superadmin.promoted','user',?)", (now,actor,user_id))
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def issue_superadmin_invite(self, actor, email, display_name):
+        email, display_name = _email(email), _text(display_name)
+        raw = secrets.token_urlsafe(32)
+        digest = hashlib.sha256(raw.encode("ascii")).hexdigest()
+        now_dt = datetime.now(timezone.utc)
+        now, expires = now_dt.isoformat(timespec="seconds"), (now_dt + timedelta(hours=48)).isoformat(timespec="seconds")
+        user_id = "usr_" + uuid4().hex
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("INSERT INTO core_users(id,username,display_name,email,role,local_admin_id,status,created_at,updated_at) "
+                       "VALUES(?,NULL,?,?,'superadmin',NULL,'pending',?,?)",
+                       (user_id,display_name,email,now,now))
+            db.execute("INSERT INTO core_superadmin_state(user_id,origin,created_by,created_at) "
+                       "VALUES(?,'invited',?,?)", (user_id,actor,now))
+            db.execute("INSERT INTO core_superadmin_invites(token_hash,user_id,expires_at,consumed_at,created_by,created_at) "
+                       "VALUES(?,?,?,NULL,?,?)", (digest,user_id,expires,actor,now))
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) "
+                       "VALUES(?,?, 'superadmin.invited','user',?)", (now,actor,user_id))
+            db.commit()
+            return user_id, raw
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def activate_superadmin_invite(self, token, password):
+        from .local_auth import _hash_password
+        if not isinstance(token,str) or len(token)>256:
+            return False
+        try:
+            digest=hashlib.sha256(token.encode("ascii")).hexdigest()
+        except UnicodeError:
+            return False
+        # Reject random invalid tokens before the intentionally expensive
+        # password hash, while rechecking atomically before consumption below.
+        probe=self._connect()
+        try:
+            candidate=probe.execute("SELECT 1 FROM core_superadmin_invites i JOIN core_users u ON u.id=i.user_id "
+                "WHERE i.token_hash=? AND i.consumed_at IS NULL AND i.expires_at>? "
+                "AND u.role='superadmin' AND u.status='pending'",(digest,_now())).fetchone()
+        finally:
+            probe.close()
+        if candidate is None:
+            return False
+        try:
+            password_hash=_hash_password(password)
+        except ValueError:
+            return False
+        now=_now(); db=self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            row=db.execute("SELECT i.user_id,u.email FROM core_superadmin_invites i JOIN core_users u ON u.id=i.user_id "
+                           "WHERE i.token_hash=? AND i.consumed_at IS NULL AND i.expires_at>? "
+                           "AND u.role='superadmin' AND u.status='pending'",(digest,now)).fetchone()
+            if row is None:
+                db.rollback(); return False
+            if db.execute("UPDATE core_superadmin_invites SET consumed_at=? WHERE token_hash=? AND consumed_at IS NULL",
+                          (now,digest)).rowcount != 1:
+                db.rollback(); return False
+            user_id,email=row["user_id"],row["email"]
+            db.execute("INSERT INTO standalone_admins(admin_id,username,password_hash,role,active,session_version,created_at,updated_at) "
+                       "VALUES(?,?,?,'superadmin',1,1,?,?)",(user_id,email,password_hash,now,now))
+            db.execute("UPDATE core_users SET local_admin_id=?,status='active',updated_at=? WHERE id=?",
+                       (user_id,now,user_id))
+            db.execute("INSERT INTO core_authentication_methods(id,user_id,provider,provider_subject,created_at) "
+                       "VALUES(?,?,'local_password',?,?)",("auth_"+user_id,user_id,user_id,now))
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) "
+                       "VALUES(?,?,'superadmin.activated','user',?)",(now,user_id,user_id))
+            db.commit(); return True
+        except sqlite3.IntegrityError:
+            db.rollback(); return False
+        except Exception:
+            db.rollback(); raise
+        finally:
+            db.close()
+
+    def revoke_superadmin_invite(self, actor, user_id):
+        now=_now(); db=self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            invite=db.execute("SELECT 1 FROM core_users u JOIN core_superadmin_state s ON s.user_id=u.id "
+                "JOIN core_superadmin_invites i ON i.user_id=u.id WHERE u.id=? AND u.role='superadmin' "
+                "AND u.status='pending' AND s.origin='invited' AND s.revoked_at IS NULL "
+                "AND i.consumed_at IS NULL AND i.expires_at>? LIMIT 1",(user_id,now)).fetchone()
+            if invite is None:
+                raise ValueError("superadmin_invite_not_active")
+            db.execute("UPDATE core_superadmin_invites SET consumed_at=? WHERE user_id=? AND consumed_at IS NULL",
+                       (now,user_id))
+            db.execute("UPDATE core_users SET status='disabled',updated_at=? WHERE id=?",(now,user_id))
+            db.execute("UPDATE core_superadmin_state SET revoked_by=?,revoked_at=? WHERE user_id=?",
+                       (actor,now,user_id))
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) "
+                       "VALUES(?,?, 'superadmin.invite_revoked','user',?)",(now,actor,user_id))
+            db.commit()
+        except Exception:
+            db.rollback(); raise
+        finally:
+            db.close()
+
+    def revoke_superadmin(self, actor, user_id):
+        now=_now(); db=self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            if actor == user_id:
+                raise ValueError("self_revocation_forbidden")
+            active=db.execute("SELECT COUNT(*) FROM standalone_admins WHERE active=1 AND role='superadmin'").fetchone()[0]
+            user=db.execute("SELECT role,status FROM core_users WHERE id=?",(user_id,)).fetchone()
+            origin=db.execute("SELECT origin FROM core_superadmin_state WHERE user_id=? AND revoked_at IS NULL",(user_id,)).fetchone()
+            admin=db.execute("SELECT password_hash FROM standalone_admins WHERE admin_id=? AND active=1",(user_id,)).fetchone()
+            if user is None or user["role"]!="superadmin" or origin is None or admin is None:
+                raise ValueError("superadmin_not_active")
+            if active <= 1:
+                raise ValueError("last_superadmin_required")
+            if origin["origin"] == "promoted":
+                db.execute("INSERT INTO core_client_credentials(user_id,password_hash,session_version,updated_at) "
+                           "VALUES(?,?,2,?) ON CONFLICT(user_id) DO UPDATE SET password_hash=excluded.password_hash,session_version=core_client_credentials.session_version+1,updated_at=excluded.updated_at",
+                           (user_id,admin["password_hash"],now))
+                db.execute("UPDATE core_users SET role='client',local_admin_id=NULL,status='active',updated_at=? WHERE id=?",
+                           (now,user_id))
+                db.execute("DELETE FROM standalone_admins WHERE admin_id=?",(user_id,))
+            else:
+                db.execute("UPDATE standalone_admins SET active=0,session_version=session_version+1,updated_at=? WHERE admin_id=?",
+                           (now,user_id))
+                db.execute("UPDATE core_users SET status='disabled',updated_at=? WHERE id=?",(now,user_id))
+            db.execute("UPDATE core_superadmin_state SET revoked_by=?,revoked_at=? WHERE user_id=?",
+                       (actor,now,user_id))
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) "
+                       "VALUES(?,?, 'superadmin.revoked','user',?)",(now,actor,user_id))
+            db.commit()
+        except Exception:
+            db.rollback(); raise
+        finally:
+            db.close()
+
+    def link_google_identity(self, user_id, google_subject, email):
+        """Link a verified Google sub only after authenticated, CSRF-protected initiation."""
+        email = _email(email)
+        if (not isinstance(google_subject,str) or not 1 <= len(google_subject) <= 255
+                or any(ord(ch) < 33 for ch in google_subject)):
+            raise ValueError("google_subject_invalid")
+        now=_now(); db=self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            user=db.execute("SELECT email,role,status FROM core_users WHERE id=?",(user_id,)).fetchone()
+            if (user is None or user["status"]!="active" or user["role"] not in {"superadmin","client"}
+                    or _email(user["email"] or "",required=False) != email):
+                raise ValueError("google_email_must_match_authenticated_user")
+            existing=db.execute("SELECT user_id FROM core_authentication_methods WHERE provider='google' AND provider_subject=?",
+                                (google_subject,)).fetchone()
+            if existing and existing["user_id"] != user_id:
+                raise ValueError("google_identity_already_linked")
+            if existing is None:
+                db.execute("INSERT INTO core_authentication_methods(id,user_id,provider,provider_subject,created_at) "
+                           "VALUES(?,?,'google',?,?)",("google_"+uuid4().hex,user_id,google_subject,now))
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) "
+                       "VALUES(?,?,'auth.google_linked','user',?)",(now,user_id,user_id))
+            db.commit(); return True
+        except (sqlite3.IntegrityError,ValueError):
+            db.rollback(); raise
+        except Exception:
+            db.rollback(); raise
+        finally:
+            db.close()
+
+    def resolve_google_subject(self, google_subject):
+        """Resolve only a previously linked stable provider sub; email is never a lookup key."""
+        db=self._connect()
+        try:
+            row=db.execute("SELECT u.id,u.role,u.status FROM core_authentication_methods m "
+                "JOIN core_users u ON u.id=m.user_id WHERE m.provider='google' AND m.provider_subject=?",
+                (google_subject,)).fetchone()
+            if row is None or row["status"]!="active" or row["role"] not in {"superadmin","client"}:
+                return None
+            return {"user_id":row["id"],"role":row["role"]}
         finally:
             db.close()
 
@@ -429,8 +722,7 @@ class AdministrationStore:
                 entity = "account"
             elif action == "user_create":
                 entity_id, display = "usr_"+uuid4().hex, _text(values.get("display_name"))
-                email = _optional_text(values.get("email", ""), 254) or None
-                if email and not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email): raise ValueError("email_invalid")
+                email = _email(values.get("email", ""), required=False)
                 db.execute("""INSERT INTO core_users
                     (id,username,display_name,email,role,local_admin_id,status,created_at,updated_at)
                     VALUES(?,NULL,?,?, 'client',NULL,'pending',?,?)""",
@@ -439,8 +731,7 @@ class AdministrationStore:
             elif action in ("user_update", "user_disable"):
                 entity_id = _text(values.get("id"), 64)
                 if action == "user_update":
-                    display, email = _text(values.get("display_name")), _optional_text(values.get("email", ""), 254) or None
-                    if email and not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email): raise ValueError("email_invalid")
+                    display, email = _text(values.get("display_name")), _email(values.get("email", ""), required=False)
                     cur = db.execute("""UPDATE core_users SET display_name=?,email=?,updated_at=?
                         WHERE id=? AND role='client' AND local_admin_id IS NULL""",
                         (display,email,now,entity_id))

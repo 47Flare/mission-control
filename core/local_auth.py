@@ -28,7 +28,6 @@ from .csrf import SessionCSRF
 from .session_lifecycle import HostSessionLifecycle
 
 
-_USERNAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@+-]{2,127}\Z")
 _PASSWORD_MIN = 14
 _PASSWORD_MAX = 1024
 _SCRYPT_N = 1 << 15
@@ -46,13 +45,26 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def _normalize_username(value: Any) -> str | None:
-    if not isinstance(value, str) or len(value) > 128:
+def _normalize_email(value: Any) -> str | None:
+    if not isinstance(value, str) or len(value) > 254:
         return None
-    normalized = value.strip().casefold()
-    if not _USERNAME.fullmatch(normalized):
+    value = value.strip()
+    if len(value) < 6 or value.count("@") != 1 or any(ch.isspace() for ch in value):
         return None
-    return normalized
+    local, domain = value.rsplit("@", 1)
+    if (not local or len(local) > 64 or local.startswith(".") or local.endswith(".")
+            or ".." in local or not re.fullmatch(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+", local)
+            or len(domain) > 253 or domain.startswith(".") or domain.endswith(".")):
+        return None
+    try:
+        domain = domain.encode("idna").decode("ascii").lower()
+    except UnicodeError:
+        return None
+    labels = domain.split(".")
+    if len(labels) < 2 or any(not re.fullmatch(
+            r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in labels):
+        return None
+    return local.casefold() + "@" + domain
 
 
 def _hash_password(password: str, salt: bytes | None = None) -> str:
@@ -183,7 +195,7 @@ class LocalAuthStore:
             pass
 
     def bootstrap_admin(self, username: str, password: str) -> str:
-        normalized = _normalize_username(username)
+        normalized = _normalize_email(username)
         if normalized is None:
             raise ValueError("username_invalid")
         encoded = _hash_password(password)
@@ -215,7 +227,7 @@ class LocalAuthStore:
     def change_admin_password(self, username: str, current_password: str,
                               new_password: str) -> bool:
         """Rotate a local Superadmin password and invalidate every old session."""
-        normalized = _normalize_username(username)
+        normalized = _normalize_email(username)
         encoded = _hash_password(new_password)
         connection = self._connect()
         try:
@@ -262,7 +274,7 @@ class LocalAuthStore:
 
     def recover_admin_password(self, username: str, new_password: str) -> bool:
         """Reset password from the separately OS-authorized local recovery TTY."""
-        normalized = _normalize_username(username)
+        normalized = _normalize_email(username)
         encoded = _hash_password(new_password)
         connection = self._connect()
         try:
@@ -320,6 +332,29 @@ class LocalAuthStore:
                 (normalized,)).fetchone()
         finally:
             connection.close()
+
+    def verify_reauthentication(self, admin_id: str, password: str) -> bool:
+        """Verify a live admin password under the same persistent throttle as login."""
+        connection = self._connect()
+        try:
+            row = connection.execute("SELECT username,password_hash,active,role FROM standalone_admins "
+                                     "WHERE admin_id=?", (admin_id,)).fetchone()
+        finally:
+            connection.close()
+        if row is None:
+            _dummy_verify(password)
+            return False
+        normalized = _normalize_email(row["username"])
+        keys = self._bucket_keys(normalized, None)
+        admitted = self._reserve_attempt(keys)
+        valid = _verify_password(password, row["password_hash"])
+        if not admitted or not valid or row["active"] != 1 or row["role"] != "superadmin":
+            self._record_auth_failure(normalized)
+            self.emit("auth.reauthentication", {"actor_hash": admin_id, "result": "denied"})
+            return False
+        self._clear_attempts(keys)
+        self.emit("auth.reauthentication", {"actor_hash": admin_id, "result": "verified"})
+        return True
 
     def get_active_admin(self, admin_id: str):
         connection = self._connect()
@@ -468,7 +503,7 @@ class LocalAuthStore:
             connection.close()
 
     def authenticate(self, username: str, password: str, remote_addr: str | None) -> Identity | None:
-        normalized = _normalize_username(username)
+        normalized = _normalize_email(username)
         keys = self._bucket_keys(normalized, remote_addr)
         try:
             admitted = self._reserve_attempt(keys)
@@ -631,7 +666,9 @@ def _create_local_login_blueprint(store, identity, sessions, csrf):
             return redirect("/dashboard/", code=303)
         language = request.accept_languages.best_match(["pt", "en"]) or "pt"
         return render_template("standalone_login.html", csrf=csrf.token(), language=language,
-                               password_changed=request.args.get("password_changed") == "1")
+                               password_changed=request.args.get("password_changed") == "1",
+                               google_enabled=current_app.extensions.get(
+                                   "47flare.google_oidc.enabled") is True)
 
     @bp.get("/dashboard/account/password")
     def password_change_page():
@@ -678,7 +715,7 @@ def _create_local_login_blueprint(store, identity, sessions, csrf):
             abort(400)
         username = request.form.get("username", "")
         password = request.form.get("password", "")
-        if len(username) > 128 or len(password) > _PASSWORD_MAX:
+        if len(username) > 254 or len(password) > _PASSWORD_MAX:
             _dummy_verify(password)
             return _invalid_credentials()
         try:

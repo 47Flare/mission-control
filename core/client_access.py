@@ -11,6 +11,23 @@ class StandaloneClientAccess:
     def __init__(self, store, auth_store, rate_limit_key):
         self.store, self.auth_store, self.rate_limit_key = store, auth_store, rate_limit_key
 
+    def establish_google_identity(self, user_id):
+        """Start a client session only for an active Core user with an existing linked sub."""
+        db = self.store._connect()
+        try:
+            row = db.execute("SELECT c.session_version FROM core_users u "
+                "JOIN core_client_credentials c ON c.user_id=u.id "
+                "WHERE u.id=? AND u.role='client' AND u.status='active'", (user_id,)).fetchone()
+        finally:
+            db.close()
+        if row is None:
+            return False
+        session.clear()
+        session.permanent = True
+        session["standalone_client_id"] = user_id
+        session["standalone_client_version"] = int(row["session_version"])
+        return True
+
     def current_identity(self):
         admin_id = session.get("standalone_admin_id")
         version = session.get("standalone_session_version")
@@ -118,7 +135,9 @@ class StandaloneClientAccess:
                 return redirect("/dashboard/select-account", code=303)
             response = current_app.make_response(render_template(
                 "standalone_client_login.html", csrf=csrf.token(), error=None,
-                activated=request.args.get("activated") == "1"))
+                activated=request.args.get("activated") == "1",
+                google_enabled=current_app.extensions.get(
+                    "47flare.google_oidc.enabled") is True))
             response.headers["Cache-Control"] = "no-store"
             return response
 

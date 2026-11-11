@@ -176,6 +176,7 @@ class StandaloneCompositionTests(unittest.TestCase):
     def test_standalone_composes_core_shell_and_read_only_empty_plugin_manager(self):
         app = self._initialized_app()
         manager = app.extensions["47flare.plugin_manager"]
+        self.assertFalse(app.extensions["47flare.google_oidc.enabled"])
         self.assertEqual(manager.sources, {})
         self.assertEqual(manager.trusted_plugins, frozenset())
         self.assertEqual(manager._instances, {})

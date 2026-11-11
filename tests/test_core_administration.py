@@ -67,7 +67,7 @@ class CoreAdministrationStoreTests(unittest.TestCase):
 
     def test_client_mutations_cannot_target_linked_superadmin(self):
         auth = LocalAuthStore(self.path, rate_limit_key=b"synthetic-rate-limit-key-32-bytes-long")
-        admin_id = auth.bootstrap_admin("flareon", "Synthetic-Long-Test-Passphrase-2030!")
+        admin_id = auth.bootstrap_admin("owner@example.test", "Synthetic-Long-Test-Passphrase-2030!")
         self.store.synchronize_local_admins()
         db = sqlite3.connect(self.path)
         try:
@@ -140,7 +140,7 @@ class CoreAdministrationStoreTests(unittest.TestCase):
 
     def test_existing_local_admin_identity_is_linked_without_password_change(self):
         auth = LocalAuthStore(self.path, rate_limit_key=b"synthetic-rate-limit-key-32-bytes-long")
-        admin_id = auth.bootstrap_admin("flareon", "Synthetic-Long-Test-Passphrase-2030!")
+        admin_id = auth.bootstrap_admin("owner@example.test", "Synthetic-Long-Test-Passphrase-2030!")
         db = sqlite3.connect(self.path)
         try:
             before = db.execute("SELECT username,password_hash FROM standalone_admins WHERE admin_id=?",
@@ -159,7 +159,7 @@ class CoreAdministrationStoreTests(unittest.TestCase):
         finally:
             db.close()
         self.assertEqual(before, after)
-        self.assertEqual(linked, (admin_id, "flareon", admin_id, "superadmin"))
+        self.assertEqual(linked, (admin_id, "owner@example.test", admin_id, "superadmin"))
         self.assertEqual(method, ("local_password", admin_id))
 
     def test_standalone_dashboard_exposes_superadmin_route_with_csrf(self):
@@ -167,7 +167,7 @@ class CoreAdministrationStoreTests(unittest.TestCase):
         initialize_standalone_instance(root)
         auth = LocalAuthStore(root / "standalone.sqlite3",
                               rate_limit_key=b"synthetic-admin-test-rate-limit-key-32")
-        auth.bootstrap_admin("owner-admin", "Synthetic-Long-Test-Passphrase-2030!")
+        auth.bootstrap_admin("owner-admin@example.test", "Synthetic-Long-Test-Passphrase-2030!")
         app = create_standalone_app(root)
         client = app.test_client()
         self.assertEqual(client.get("/dashboard/admin/core").status_code, 401)
@@ -175,7 +175,7 @@ class CoreAdministrationStoreTests(unittest.TestCase):
         with client.session_transaction() as session:
             token = session["csrf"]
         response = client.post("/dashboard/login", data={
-            "username": "owner-admin",
+            "username": "owner-admin@example.test",
             "password": "Synthetic-Long-Test-Passphrase-2030!",
             "csrf": token,
         })
