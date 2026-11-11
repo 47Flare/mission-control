@@ -54,6 +54,73 @@ class StandaloneClientJourneyTests(unittest.TestCase):
             "csrf": token})
         self.assertEqual(response.status_code, 303)
 
+    def test_superadmin_recovers_orphan_reuses_email_and_revokes_invite(self):
+        user = self.store.mutate("owner@example.test", "user_create", {
+            "display_name": "Synthetic Client", "email": "recover@example.test"})
+        self.store.mutate("owner@example.test", "user_disable", {"id": user})
+        users_page = self.admin.get("/dashboard/admin/core/users")
+        self.assertEqual(users_page.status_code, 200)
+        self.assertIn(b'name="action" value="user_recover_pending"', users_page.data)
+        accounts_page = self.admin.get("/dashboard/admin/core/accounts")
+        self.assertEqual(accounts_page.status_code, 200)
+        self.assertIn(b'name="action" value="membership_add_by_email"', accounts_page.data)
+        self.assertIn(b'Association does not grant permissions.', accounts_page.data)
+
+        denied = self.admin.post("/dashboard/admin/core", data={
+            "action": "user_recover_pending", "id": user})
+        self.assertEqual(denied.status_code, 400)
+        self.assertEqual(self.store.snapshot()["users"][0]["status"], "disabled")
+
+        recovered = self.admin.post("/dashboard/admin/core", data={
+            "csrf": self.csrf(self.admin, "/dashboard/admin/core/users"),
+            "action": "user_recover_pending", "id": user})
+        self.assertEqual(recovered.status_code, 303)
+        self.assertIn("success=user_recovered_pending", recovered.location)
+        self.assertEqual(self.store.snapshot()["users"][0]["status"], "pending")
+        db = sqlite3.connect(self.path)
+        try:
+            token_count = db.execute(
+                "SELECT COUNT(*) FROM core_activation_tokens WHERE user_id=?", (user,)
+            ).fetchone()[0]
+        finally:
+            db.close()
+        self.assertEqual(token_count, 0)
+        account = self.store.mutate("owner@example.test", "account_create", {
+            "name": "Synthetic account"})
+        associated = self.admin.post("/dashboard/admin/core", data={
+            "csrf": self.csrf(self.admin, "/dashboard/admin/core/accounts"),
+            "action": "membership_add_by_email", "email": "RECOVER@example.test",
+            "account_id": account, "role": "member"})
+        self.assertEqual(associated.status_code, 303)
+        self.assertIn("success=membership_added", associated.location)
+        snapshot = self.store.snapshot()
+        self.assertEqual(len(snapshot["users"]), 1)
+        self.assertEqual(snapshot["users"][0]["id"], user)
+        self.assertEqual(len(snapshot["memberships"]), 1)
+        self.assertEqual(snapshot["grants"], [])
+
+        mailer = FakeTransactionalMailer()
+        self.app.extensions["47flare.core_transactional_mailer"] = mailer
+        sent = self.admin.post("/dashboard/admin/core", data={
+            "csrf": self.csrf(self.admin, "/dashboard/admin/core/users"),
+            "action": "user_activation_send", "user_id": user})
+        self.assertEqual(sent.status_code, 303)
+        self.assertEqual(len(mailer.calls), 1)
+        users_page = self.admin.get("/dashboard/admin/core/users")
+        self.assertIn(b'name="action" value="user_activation_revoke"', users_page.data)
+        revoked = self.admin.post("/dashboard/admin/core", data={
+            "csrf": self.csrf(self.admin, "/dashboard/admin/core/users"),
+            "action": "user_activation_revoke", "user_id": user})
+        self.assertEqual(revoked.status_code, 303)
+        self.assertIn("success=activation_revoked", revoked.location)
+        self.assertFalse(self.store.activate_client(
+            mailer.calls[0]["token"], "Synthetic-Client-Passphrase-2030!"))
+        snapshot = self.store.snapshot()
+        self.assertEqual(snapshot["users"][0]["status"], "pending")
+        self.assertEqual(snapshot["activation_delivery_by_user"][user]["error_code"],
+                         "activation_revoked")
+        self.assertFalse(snapshot["activation_delivery_by_user"][user]["can_revoke"])
+
     def test_superadmin_management_is_private_reauthenticated_and_self_revocation_is_rejected(self):
         self.assertIn(self.client.get("/dashboard/admin/core/superadmins").status_code,
                       (401, 403))

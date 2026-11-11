@@ -224,7 +224,12 @@ class AdministrationStore:
         try:
             result = {key: [dict(row) for row in db.execute(query)] for key, query in {
                 "accounts": "SELECT * FROM core_accounts ORDER BY name COLLATE NOCASE",
-                "users": "SELECT u.*,COALESCE((SELECT group_concat(provider, ', ') FROM core_authentication_methods m WHERE m.user_id=u.id),'') AS authentication_methods FROM core_users u WHERE role='client' ORDER BY display_name COLLATE NOCASE",
+                "users": """SELECT u.*,
+                    COALESCE((SELECT group_concat(provider, ', ') FROM core_authentication_methods m WHERE m.user_id=u.id),'') AS authentication_methods,
+                    EXISTS(SELECT 1 FROM core_client_credentials c WHERE c.user_id=u.id) AS has_client_credentials,
+                    EXISTS(SELECT 1 FROM core_user_permission_grants g WHERE g.user_id=u.id AND g.revoked_at IS NULL) AS has_active_grants,
+                    (SELECT COUNT(*) FROM core_memberships m WHERE m.user_id=u.id) AS membership_count
+                    FROM core_users u WHERE role='client' ORDER BY display_name COLLATE NOCASE""",
                 "memberships": "SELECT m.*,u.display_name,a.name AS account_name FROM core_memberships m JOIN core_users u ON u.id=m.user_id JOIN core_accounts a ON a.id=m.account_id ORDER BY a.name,u.display_name",
                 "grants": "SELECT g.*,u.display_name,a.name AS account_name FROM core_user_permission_grants g JOIN core_users u ON u.id=g.user_id JOIN core_accounts a ON a.id=g.account_id WHERE g.revoked_at IS NULL ORDER BY a.name,u.display_name,g.capability",
                 "servers": "SELECT s.*,a.name AS account_name FROM core_servers s JOIN core_accounts a ON a.id=s.account_id ORDER BY s.name",
@@ -239,6 +244,14 @@ class AdministrationStore:
                   ON t.token_hash=d.token_hash
                 JOIN (SELECT user_id,MAX(id) AS id FROM core_activation_deliveries GROUP BY user_id) latest
                   ON latest.id=d.id ORDER BY d.id""")]
+            now = datetime.now(timezone.utc)
+            for row in deliveries:
+                try:
+                    row["can_revoke"] = (row["status"] != "sending"
+                                          and row["consumed_at"] is None
+                                          and datetime.fromisoformat(row["expires_at"]) > now)
+                except (TypeError, ValueError):
+                    row["can_revoke"] = False
             result["activation_delivery_by_user"] = {row["user_id"]: row for row in deliveries}
             return result
         finally:
@@ -604,6 +617,49 @@ class AdministrationStore:
         finally:
             db.close()
 
+    @staticmethod
+    def _revoke_unconsumed_activation_tokens(db, user_id, actor, now):
+        """Revoke outstanding activation links inside the caller's transaction."""
+        if db.execute("SELECT 1 FROM core_activation_deliveries WHERE user_id=? AND status='sending' LIMIT 1",
+                      (user_id,)).fetchone():
+            raise ValueError("activation_in_progress")
+        token_count = db.execute(
+            "SELECT COUNT(*) FROM core_activation_tokens WHERE user_id=? AND consumed_at IS NULL",
+            (user_id,)).fetchone()[0]
+        if not token_count:
+            return 0
+        db.execute("UPDATE core_activation_deliveries SET error_code='activation_revoked',updated_at=? "
+                   "WHERE user_id=? AND status!='sending' AND token_hash IN "
+                   "(SELECT token_hash FROM core_activation_tokens WHERE user_id=? AND consumed_at IS NULL)",
+                   (now, user_id, user_id))
+        db.execute("UPDATE core_activation_tokens SET consumed_at=? WHERE user_id=? AND consumed_at IS NULL",
+                   (now, user_id))
+        db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) "
+                   "VALUES(?,?, 'user.activation_email_revoked','user',?)",
+                   (now, actor, user_id))
+        return token_count
+
+    def revoke_activation_invite(self, user_id, actor):
+        """Invalidate all outstanding client activation links without changing identity state."""
+        user_id = _text(user_id, 64)
+        actor = _text(actor, 200)
+        now = _now()
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            user = db.execute("SELECT role,status FROM core_users WHERE id=?", (user_id,)).fetchone()
+            if user is None or user["role"] != "client" or user["status"] != "pending":
+                raise ValueError("user_not_pending")
+            if not self._revoke_unconsumed_activation_tokens(db, user_id, actor, now):
+                raise ValueError("activation_not_revocable")
+            db.commit()
+            return True
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
     def issue_activation(self, user_id, actor):
         """Create a one-use activation token; return the raw token once to caller."""
         from datetime import timedelta
@@ -828,6 +884,7 @@ class AdministrationStore:
         now = _now()
         try:
             db.execute("BEGIN IMMEDIATE")
+            result_id = None
 
             def require_active(table, record_id, *, user=False):
                 # Table names are fixed at each call site, never browser input.
@@ -877,6 +934,64 @@ class AdministrationStore:
                     event = "user.disabled"
                 if cur.rowcount != 1: raise ValueError("record_not_found")
                 entity = "user"
+            elif action == "user_recover_pending":
+                entity_id = _text(values.get("id"), 64)
+                user = db.execute("SELECT role,status,local_admin_id FROM core_users WHERE id=?",
+                                  (entity_id,)).fetchone()
+                if (user is None or user["role"] != "client" or user["status"] != "disabled"
+                        or user["local_admin_id"] is not None):
+                    raise ValueError("user_recovery_not_allowed")
+                if (db.execute("SELECT 1 FROM core_authentication_methods WHERE user_id=? LIMIT 1",
+                               (entity_id,)).fetchone()
+                        or db.execute("SELECT 1 FROM core_client_credentials WHERE user_id=? LIMIT 1",
+                                      (entity_id,)).fetchone()
+                        or db.execute("SELECT 1 FROM core_memberships WHERE user_id=? LIMIT 1",
+                                      (entity_id,)).fetchone()
+                        or db.execute("SELECT 1 FROM core_user_permission_grants WHERE user_id=? "
+                                      "AND revoked_at IS NULL LIMIT 1", (entity_id,)).fetchone()):
+                    raise ValueError("user_recovery_requires_review")
+                self._revoke_unconsumed_activation_tokens(db, entity_id, actor, now)
+                cur = db.execute("UPDATE core_users SET status='pending',updated_at=? "
+                                 "WHERE id=? AND role='client' AND status='disabled'",
+                                 (now, entity_id))
+                if cur.rowcount != 1:
+                    raise ValueError("user_recovery_not_allowed")
+                entity, event = "user", "user.recovered_pending"
+            elif action == "membership_add_by_email":
+                account_id = _text(values.get("account_id"), 64)
+                require_active("core_accounts", account_id)
+                email = _email(values.get("email", ""), required=True)
+                role = values.get("role")
+                if role not in ("member", "manager"):
+                    raise ValueError("role_invalid")
+                user = db.execute("SELECT id,role,status FROM core_users "
+                                  "WHERE email=? COLLATE NOCASE", (email,)).fetchone()
+                if user is None:
+                    raw_display = values.get("display_name", "")
+                    if not isinstance(raw_display, str) or not raw_display.strip():
+                        raise ValueError("display_name_required")
+                    display = _text(raw_display)
+                    entity_id = "usr_" + uuid4().hex
+                    db.execute("""INSERT INTO core_users
+                        (id,username,display_name,email,role,local_admin_id,status,created_at,updated_at)
+                        VALUES(?,NULL,?,?, 'client',NULL,'pending',?,?)""",
+                        (entity_id, display, email, now, now))
+                    db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) "
+                               "VALUES(?,?, 'user.created','user',?)", (now, actor, entity_id))
+                    user_id = entity_id
+                else:
+                    if user["role"] != "client":
+                        raise ValueError("email_already_registered")
+                    if user["status"] == "disabled":
+                        raise ValueError("user_recovery_required")
+                    user_id = user["id"]
+                if db.execute("SELECT 1 FROM core_memberships WHERE user_id=? AND account_id=?",
+                              (user_id, account_id)).fetchone():
+                    raise ValueError("membership_already_exists")
+                db.execute("INSERT INTO core_memberships VALUES(?,?,?,?)",
+                           (user_id, account_id, role, now))
+                result_id = user_id
+                entity_id, entity, event = user_id + ":" + account_id, "membership", "membership.created"
             elif action == "membership_add":
                 entity_id, account_id, user_id = uuid4().hex, _text(values.get("account_id"),64), _text(values.get("user_id"),64)
                 require_active("core_accounts", account_id)
@@ -930,7 +1045,7 @@ class AdministrationStore:
                 raise ValueError("action_invalid")
             db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,?,?,?)", (now,actor,event,entity,entity_id))
             db.commit()
-            return entity_id
+            return result_id or entity_id
         except sqlite3.IntegrityError as exc:
             db.rollback()
             detail = str(exc)

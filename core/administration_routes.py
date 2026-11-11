@@ -8,8 +8,14 @@ _ADMIN_MESSAGES = {
     "invalid_input": ("Revê os campos e tenta novamente.", "Check the fields and try again."),
     "email_invalid": ("Indica um endereço de email válido.", "Enter a valid email address."),
     "email_required": ("O email é obrigatório para registar um utilizador.", "Email is required to register a user."),
-    "email_already_registered": ("Este email já está associado a um utilizador. Consulta a lista antes de repetir.", "This email is already associated with a user. Check the list before retrying."),
+    "email_already_registered": ("Este email já pertence a outra identidade do Core.", "This email already belongs to another Core identity."),
+    "display_name_required": ("Indica o nome para criar uma identidade nova.", "Enter a name to create a new identity."),
     "membership_already_exists": ("Este utilizador já está associado a essa conta.", "This user is already associated with that account."),
+    "user_recovery_required": ("Esta identidade está desativada. Recupera-a explicitamente como pendente antes de associar.", "This identity is disabled. Explicitly recover it as pending before associating it."),
+    "user_recovery_not_allowed": ("Esta identidade não está num estado recuperável.", "This identity is not in a recoverable state."),
+    "user_recovery_requires_review": ("A identidade tem autenticação, credenciais, permissões ou associações existentes e precisa de revisão manual.", "This identity has authentication, credentials, permissions, or memberships and needs manual review."),
+    "activation_not_revocable": ("Não existe um convite ativo para revogar.", "There is no active invitation to revoke."),
+    "activation_in_progress": ("O convite está a ser processado; tenta novamente depois de concluído.", "The invitation is being processed; retry after it finishes."),
     "active_membership_required": ("Associa o utilizador a uma conta ativa antes de enviar o convite.", "Associate the user with an active account before sending the invitation."),
     "user_not_pending": ("Este utilizador não está pendente de ativação.", "This user is not awaiting activation."),
     "mail_not_configured": ("O envio de email do Core ainda não está configurado. Não foi criado nem enviado um convite.", "Core email delivery is not configured. No invitation was created or sent."),
@@ -27,6 +33,9 @@ _ADMIN_MESSAGES = {
 
 _ADMIN_SUCCESSES = {
     "user_created": ("Utilizador pendente registado.", "Pending user registered."),
+    "user_recovered_pending": ("Identidade recuperada como pendente. Associa-a a uma conta antes de enviar o convite.", "Identity recovered as pending. Associate it with an account before sending an invitation."),
+    "membership_added": ("Identidade reutilizada ou criada e associada à conta. Não foram concedidas permissões.", "Identity reused or created and associated with the account. No permissions were granted."),
+    "activation_revoked": ("Convite revogado. A ligação anterior já não pode ser utilizada.", "Invitation revoked. The previous link can no longer be used."),
     "activation_sent": ("O servidor SMTP aceitou o convite; a entrega final não é confirmada por este estado.", "The SMTP server accepted the invitation; final delivery is not confirmed by this status."),
     "activation_already_sent": ("Já existe um convite válido enviado. Não foi enviado outro.", "A valid invitation has already been sent. No second message was sent."),
     "activation_in_progress": ("O convite está a ser processado. Evita repetir a submissão.", "The invitation is being processed. Do not submit it again."),
@@ -189,6 +198,17 @@ def register_administration_routes(app, store, client_access):
             return no_store(redirect("/dashboard/admin/core/users?unlocked=1", code=303))
         if len(action) > 40:
             abort(400)
+        if action == "user_activation_revoke":
+            try:
+                store.revoke_activation_invite(request.form.get("user_id", ""),
+                                               identity.subject_id)
+            except ValueError as exc:
+                code = str(exc) if str(exc) in _ADMIN_MESSAGES else "activation_unavailable"
+                return no_store(redirect("/dashboard/admin/core/users?error=" + code, code=303))
+            except Exception:
+                current_app.logger.error("Core invitation revocation failed")
+                return "Core invitation revocation failed.", 503
+            return no_store(redirect("/dashboard/admin/core/users?success=activation_revoked", code=303))
         if action in {"user_activation_send", "user_activation_retry"}:
             user_id = request.form.get("user_id", "")
             mailer = current_app.extensions.get("47flare.core_transactional_mailer")
@@ -235,13 +255,21 @@ def register_administration_routes(app, store, client_access):
                 code = "conflict_or_reference_invalid" if code == "conflict_or_reference_invalid" else "invalid_input"
             if action == "user_create" and code == "invalid_input":
                 code = "invalid_input"
-            if action == "user_create":
+            if action in {"user_create", "user_recover_pending", "user_activation_revoke"}:
                 return no_store(redirect("/dashboard/admin/core/users?error=" + code, code=303))
-            return no_store(redirect("/dashboard/admin/core?error=" + code, code=303))
+            target = ("/dashboard/admin/core/accounts" if action == "membership_add_by_email"
+                      else "/dashboard/admin/core?error=" + code)
+            if action == "membership_add_by_email":
+                return no_store(redirect(target + "?error=" + code, code=303))
+            return no_store(redirect(target, code=303))
         except Exception:
             current_app.logger.error("Core administration change failed")
             return "Core administration change failed.", 503
-        success = "user_created" if action == "user_create" else None
-        target = "/dashboard/admin/core/users" if action == "user_create" else "/dashboard/admin/core"
-        suffix = "?success=user_created" if success else ""
+        success = {"user_create": "user_created",
+                   "user_recover_pending": "user_recovered_pending",
+                   "membership_add_by_email": "membership_added"}.get(action)
+        target = ("/dashboard/admin/core/users" if action in {"user_create", "user_recover_pending"}
+                  else "/dashboard/admin/core/accounts" if action == "membership_add_by_email"
+                  else "/dashboard/admin/core")
+        suffix = "?success=" + success if success else ""
         return no_store(redirect(target + suffix, code=303))
