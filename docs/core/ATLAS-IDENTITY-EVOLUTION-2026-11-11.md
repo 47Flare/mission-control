@@ -76,6 +76,4 @@ Não guardar o ficheiro, valores, tokens ou subjects em Git. Sem esse ficheiro, 
 - Google OAuth: não está ativo porque não existe `google-oauth.json` na instância. No cliente OAuth do Google, autorizar `https://core.47flare.com/auth/google/callback` e instalar o ficheiro privado descrito acima. Enquanto isso, `/dashboard/login/google` e o callback devolvem 404.
 - Basic Auth: removida apenas no vhost `core.47flare.com`; TLS e rotas privadas Core mantidos.
 - Testes locais: suite completa da primeira candidata — 1.032 passaram, 17 ignorados; testes dirigidos finais — 49, mais 14, mais 1 de configuração OIDC e 15 de regressão PT/EN/identidade, todos passaram.
-- Testes locais: 1.032 passaram, 17 ignorados; depois, 49 testes dirigidos e mais 14 testes dirigidos passaram.
-- Google OAuth: ainda não configurado na instância; a ausência de `google-oauth.json` mantém endpoints e botões Google desativados.
 - Validação HTTP da candidata: acrescentar resultados concretos após a atualização.
