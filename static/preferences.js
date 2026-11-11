@@ -135,6 +135,11 @@
     const value = savedTheme === 'dark' || savedTheme === 'light' ? savedTheme : (media.matches ? 'dark' : 'light');
     document.documentElement.dataset.theme=value;
     document.querySelectorAll('[data-theme-choice]').forEach(el => el.setAttribute('aria-pressed', String(el.dataset.themeChoice === (savedTheme || 'auto'))));
+    document.querySelectorAll('[data-theme-toggle]').forEach(el => {
+      const en=document.documentElement.lang==='en';
+      el.setAttribute('aria-label',en?(value==='dark'?'Switch to light theme':'Switch to dark theme'):(value==='dark'?'Mudar para tema claro':'Mudar para tema escuro'));
+      el.title=el.getAttribute('aria-label');
+    });
   }
   function language() {
     const value = savedLang === 'en' || savedLang === 'pt' ? savedLang : (navigator.language.toLowerCase().startsWith('en') ? 'en' : 'pt');
@@ -150,6 +155,8 @@
       if (Object.prototype.hasOwnProperty.call(translations, original)) el.setAttribute('placeholder', value === 'en' ? translations[original] : original);
     });
     document.querySelectorAll('[data-lang-choice]').forEach(el => el.setAttribute('aria-pressed',String(el.dataset.langChoice === value)));
+    document.querySelectorAll('[data-label-pt][data-label-en]').forEach(el => el.setAttribute('data-label',value==='en'?el.dataset.labelEn:el.dataset.labelPt));
+    theme();
   }
   const menus = Array.from(document.querySelectorAll('.dock details'));
   document.addEventListener('click', function(event) {
@@ -159,9 +166,18 @@
       }
     });
     const t=event.target.closest('[data-theme-choice]');
+    const toggle=event.target.closest('[data-theme-toggle]');
     const l=event.target.closest('[data-lang-choice]');
     if(t) { savedTheme=t.dataset.themeChoice === 'auto' ? null : t.dataset.themeChoice; try { if(savedTheme) localStorage.setItem('47flare_theme',savedTheme); else localStorage.removeItem('47flare_theme'); } catch (_) {} theme(); }
+    if(toggle) { const current=document.documentElement.dataset.theme; savedTheme=current==='dark'?'light':'dark'; try { localStorage.setItem('47flare_theme',savedTheme); } catch (_) {} theme(); }
     if(l) { savedLang=l.dataset.langChoice; try { localStorage.setItem('47flare_lang',savedLang); } catch (_) {} language(); }
+    const openAccount=event.target.closest('[data-open-account]');
+    if(openAccount) {
+      const dock=openAccount.closest('.dock');
+      const account=dock && dock.querySelector('details:last-of-type');
+      const category=openAccount.closest('details');
+      if(account) { if(category) category.open=false; account.open=true; account.querySelector('summary').focus(); }
+    }
   });
   menus.forEach(menu => menu.addEventListener('toggle', function() {
     if (menu.open) menus.forEach(other => { if (other !== menu) other.open = false; });
