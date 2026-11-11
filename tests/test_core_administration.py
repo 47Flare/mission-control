@@ -183,6 +183,11 @@ class CoreAdministrationStoreTests(unittest.TestCase):
         page = client.get("/dashboard/admin/core")
         self.assertEqual(page.status_code, 200)
         self.assertIn(b"Administra\xc3\xa7\xc3\xa3o do Core", page.data)
+        accounts_page = client.get("/dashboard/admin/core/accounts")
+        self.assertEqual(accounts_page.status_code, 200)
+        self.assertRegex(accounts_page.data,
+                         rb'<form class="form" method="post" action="/dashboard/admin/core">')
+        self.assertNotIn(b'action="/dashboard/admin/core/accounts"', accounts_page.data)
         dashboard = client.get("/dashboard/")
         self.assertIn(b"Clients and accounts", dashboard.data)
         denied = client.post("/dashboard/admin/core", data={
@@ -191,9 +196,21 @@ class CoreAdministrationStoreTests(unittest.TestCase):
         with client.session_transaction() as session:
             token = session["csrf"]
         saved = client.post("/dashboard/admin/core", data={
-            "csrf": token, "action": "account_create", "name": "Demo account"})
+            "csrf": token, "action": "account_create", "name": "Synthetic account route check"})
         self.assertEqual(saved.status_code, 303)
+        self.assertEqual(saved.headers["Location"], "/dashboard/admin/core")
+        refreshed = client.get("/dashboard/admin/core/accounts")
+        self.assertEqual(refreshed.status_code, 200)
+        self.assertIn(b"Synthetic account route check", refreshed.data)
         self.assertEqual(len(AdministrationStore(root / "standalone.sqlite3").snapshot()["accounts"]), 1)
+        invalid = client.post("/dashboard/admin/core", data={
+            "csrf": token, "action": "account_create", "name": ""})
+        self.assertEqual(invalid.status_code, 303)
+        self.assertIn("error=invalid_input", invalid.headers["Location"])
+        error_page = client.get(invalid.headers["Location"])
+        self.assertEqual(error_page.status_code, 200)
+        self.assertIn(b'class="error"', error_page.data)
+        self.assertNotIn(b"Method Not Allowed", error_page.data)
 
 
 if __name__ == "__main__":
