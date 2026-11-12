@@ -13,7 +13,7 @@ import hashlib
 import secrets
 from datetime import timedelta
 
-from .contracts import ResourceContext
+from .contracts import ResourceContext, ServiceEntitlementResolver
 
 
 def _now():
@@ -70,7 +70,8 @@ def _email(value, *, required=True):
 class AdministrationStore:
     """SQLite records colocated with standalone authentication state."""
 
-    def __init__(self, database_path, *, resource_resolvers=None):
+    def __init__(self, database_path, *, resource_resolvers=None,
+                 service_entitlement_resolver: ServiceEntitlementResolver | None = None):
         self.path = database_path
         if resource_resolvers is None:
             resource_resolvers = {}
@@ -84,6 +85,41 @@ class AdministrationStore:
             if resource_type in self.resource_resolvers:
                 raise ValueError("resource resolver is duplicated")
             self.resource_resolvers[resource_type] = resolver
+        if (service_entitlement_resolver is not None
+                and not callable(service_entitlement_resolver)):
+            raise ValueError("service entitlement resolver is invalid")
+        self.service_entitlement_resolver = service_entitlement_resolver
+
+    def _service_entitles(self, db, account_id, capability, resource_type):
+        resolver = self.service_entitlement_resolver
+        if resolver is None:
+            return False
+        rows = db.execute("""SELECT plugin_id,service_type FROM core_account_services
+            WHERE account_id=? AND status IN ('linked','unprovisioned','active')
+              AND plugin_id IS NOT NULL""", (account_id,)).fetchall()
+        for row in rows:
+            try:
+                declarations = resolver(row["plugin_id"], row["service_type"])
+                if not isinstance(declarations, (list, tuple, set, frozenset)):
+                    continue
+                for item in declarations:
+                    if not isinstance(item, (list, tuple)) or len(item) != 2:
+                        continue
+                    declared_capability = self._capability(item[0])
+                    declared_type = "*" if item[1] == "*" else self._resource_type(item[1])
+                    if (declared_type != "*" and declared_type not in {"servers", "services"}
+                            and declared_type not in self.resource_resolvers):
+                        continue
+                    if (declared_capability == capability
+                            and declared_type in {"*", resource_type}):
+                        return True
+            except (TypeError, ValueError, RuntimeError):
+                # A host adapter is declarative and in-memory. Malformed or
+                # unavailable metadata never creates an account entitlement.
+                continue
+            except Exception:
+                continue
+        return False
 
     def _connect(self):
         if self.path.is_symlink() or not self.path.is_file():
@@ -403,6 +439,29 @@ class AdministrationStore:
                       AND e.package_version=ap.package_version
                     WHERE ap.status='active' AND ap.starts_at<=?
                       AND (ap.ends_at IS NULL OR ap.ends_at>?)""", (now, now))}
+            service_entitlements = set()
+            if self.service_entitlement_resolver is not None:
+                service_rows = db.execute("""SELECT account_id,plugin_id,service_type
+                    FROM core_account_services
+                    WHERE status IN ('linked','unprovisioned','active')
+                      AND plugin_id IS NOT NULL""").fetchall()
+                for service in service_rows:
+                    try:
+                        declared = self.service_entitlement_resolver(
+                            service["plugin_id"], service["service_type"])
+                    except Exception:
+                        continue
+                    if not isinstance(declared, (list, tuple, set, frozenset)):
+                        continue
+                    for item in declared:
+                        try:
+                            cap = self._capability(item[0])
+                            kind = "*" if item[1] == "*" else self._resource_type(item[1])
+                            if (kind == "*" or kind in {"servers", "services"}
+                                    or kind in self.resource_resolvers):
+                                service_entitlements.add((service["account_id"], cap, kind))
+                        except (IndexError, TypeError, ValueError):
+                            continue
             overrides = {(row["account_id"], row["capability"], row["resource_type"]):
                          row["effect"] for row in db.execute(
                 "SELECT account_id,capability,resource_type,effect "
@@ -422,22 +481,29 @@ class AdministrationStore:
                             (account_id, capability, candidate) in entitled
                             for candidate in ({"*"} if resource_type == "*"
                                               else {"*", resource_type}))
+                        service_entitlement = any(
+                            (account_id, capability, candidate) in service_entitlements
+                            for candidate in ({"*"} if resource_type == "*"
+                                              else {"*", resource_type}))
                         has_package_assignment = assignment_counts.get(account_id, 0) > 0
                         if override == "deny":
                             effective, source = False, "deny_override"
                         elif override == "allow":
                             effective, source = True, "account_exception"
                         elif has_package_assignment:
-                            effective = package_entitlement
-                            source = "package" if effective else "not_entitled"
+                            effective = package_entitlement or service_entitlement
+                            source = ("package" if package_entitlement else "service"
+                                      if service_entitlement else "not_entitled")
                         else:
                             # Preserve the existing no-package compatibility rule:
                             # explicit user grants have no package ceiling.
-                            effective, source = True, "no_package_ceiling"
+                            effective = True
+                            source = "service" if service_entitlement else "no_package_ceiling"
                         result.append({
                             "account_id": account_id, "account_name": account["name"],
                             "capability": capability, "resource_type": resource_type,
                             "package_entitlement": package_entitlement,
+                            "service_entitlement": service_entitlement,
                             "override": override, "effective": effective, "source": source,
                         })
             db.commit()
@@ -1147,7 +1213,9 @@ class AdministrationStore:
                   AND (ap.ends_at IS NULL OR ap.ends_at>?) AND e.capability=?
                   AND e.resource_type IN ('*',?) LIMIT 1""",
                 (account_id, _now(), _now(), capability, entitlement_type)).fetchone()
-            if not entitled:
+            service_entitled = self._service_entitles(
+                db, account_id, capability, entitlement_type)
+            if not entitled and not service_entitled:
                 return False
         grant_table = ("core_user_permission_grants" if capability == "servers:view"
                        else "core_plugin_permission_grants")

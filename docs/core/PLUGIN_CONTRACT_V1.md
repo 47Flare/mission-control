@@ -31,6 +31,8 @@ manifest = PluginManifest(
 
 `entrypoint` é informativo e validado; não é executado pelo manager. A composição confiável associa o manifesto a uma factory Python concreta em `PluginSource`. A factory tem de ser lazy: nenhum import do plugin ocorre durante discovery.
 
+Manifestos podem declarar `service_entitlements`, uma mapping de cada `service_type` declarado para pares `{capability, resource_type}`. A capacidade tem de constar de `permissions`; o tipo usa `*` ou um identificador de recurso. Isto declara o direito de conta associado à atribuição explícita desse serviço, não cria grants individuais. O host só devolve estas declarações ao Core enquanto o plugin de origem estiver `enabled`; a autorização continua a exigir grant do utilizador, membership ativo, override aplicável e ownership do recurso. Se a associação, resolver host-owned ou declaração ativa não existir, o resultado é negar.
+
 ## 3. Interfaces públicas
 
 As definições normativas estão em `core/contracts.py`:

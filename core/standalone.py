@@ -367,7 +367,8 @@ class _StandalonePreferences:
 
 
 def create_standalone_app(instance_root: str | Path, *, settings_key_directory=None,
-                          settings_schemas=None, resource_resolvers=None):
+                          settings_schemas=None, resource_resolvers=None,
+                          service_entitlement_resolver=None):
     """Compose standalone Core; typed settings require an explicit host opt-in."""
     root = _absolute_instance_root(instance_root)
     if (settings_key_directory is None) != (settings_schemas is None):
@@ -386,10 +387,11 @@ def create_standalone_app(instance_root: str | Path, *, settings_key_directory=N
     auth_options = {}
     if resource_resolvers is not None:
         auth_options["resource_resolvers"] = resource_resolvers
+    if service_entitlement_resolver is not None:
+        auth_options["service_entitlement_resolver"] = service_entitlement_resolver
     auth = create_local_auth_components(database_path, rate_limit_key=rate_limit_key,
                                         **auth_options)
-    administration = AdministrationStore(database_path,
-                                         resource_resolvers=resource_resolvers)
+    administration = AdministrationStore(database_path, **auth_options)
     administration.require_schema()
     administration.synchronize_local_admins()
     if auth.store.admin_exists() is not True:

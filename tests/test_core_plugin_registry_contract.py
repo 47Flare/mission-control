@@ -67,6 +67,42 @@ class PluginRegistryContractTests(unittest.TestCase):
         self.assertEqual(described["configuration_schema"]["version"], 2)
         self.assertEqual(described["configuration_schema"]["fields"][0]["key"], "region")
 
+    def test_service_entitlements_are_explicit_plugin_declarations(self):
+        base = {"name": "sample", "version": "1.0.0",
+                "entrypoint": "sample_plugin:create_plugin", "api_min": "1.1.0",
+                "api_max": "1.1.0", "permissions": ["sample:view"],
+                "services": ["domains"]}
+        data = {**base, "service_entitlements": {"domains": [
+            {"capability": "sample:view", "resource_type": "domains"}]}}
+        parsed = manifest_from_mapping(data)
+        self.assertEqual(parsed.service_entitlements["domains"],
+                         (("sample:view", "domains"),))
+        described = PluginRegistry([PluginSource(parsed, object())]).describe(
+            "sample", state="enabled")
+        self.assertEqual(described["service_entitlements"]["domains"],
+                         [["sample:view", "domains"]])
+        registry = PluginRegistry([PluginSource(parsed, object())])
+        manager = SimpleNamespace(states={"sample": "enabled"})
+        self.assertEqual(registry.service_entitlements("sample", "domains", manager),
+                         (("sample:view", "domains"),))
+        manager.states["sample"] = "disabled"
+        self.assertEqual(registry.service_entitlements("sample", "domains", manager), ())
+        mutable_manifest = PluginManifest(name="mutable", version="1.0.0",
+            entrypoint="mutable_plugin:create_plugin", permissions=("mutable:view",),
+            services=("domains",), service_entitlements={
+                "domains": (("mutable:view", "*"),)})
+        immutable_registry = PluginRegistry([PluginSource(mutable_manifest, object())])
+        mutable_manifest.service_entitlements["domains"] = (("admin:core", "*"),)
+        self.assertEqual(immutable_registry.service_entitlements(
+            "mutable", "domains", SimpleNamespace(states={"mutable": "enabled"})),
+            (("mutable:view", "*"),))
+        with self.assertRaisesRegex(PluginManifestError, "declared permission"):
+            manifest_from_mapping({**data, "service_entitlements": {"domains": [
+                {"capability": "other:manage", "resource_type": "domains"}]}})
+        with self.assertRaisesRegex(PluginManifestError, "invalid service entitlements"):
+            manifest_from_mapping({**data, "service_entitlements": {"mailbox": [
+                {"capability": "sample:view", "resource_type": "domains"}]}})
+
     def test_typed_configuration_rejects_mismatch_and_secret_defaults(self):
         base = {"name": "sample", "version": "1.0.0",
                 "entrypoint": "sample_plugin:create_plugin", "api_min": "1.1.0",

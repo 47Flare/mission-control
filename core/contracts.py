@@ -192,6 +192,11 @@ class CoreServices:
     resource_context: ResourceContextResolver | None = None
 
 
+ServiceEntitlementResolver = Callable[
+    [str, str], Sequence[tuple[str, str]]
+]
+
+
 @dataclass(frozen=True)
 class PluginManifest:
     name: str
@@ -214,6 +219,10 @@ class PluginManifest:
     email_integrations: tuple[str, ...] = ()
     ai_actions: tuple[str, ...] = ()
     integration_contract: bool = False
+    # Optional capability rights granted by an explicitly associated logical
+    # service. Values are declarations, never user grants; the host must still
+    # confirm that the source plugin is enabled at authorization time.
+    service_entitlements: Mapping[str, tuple[tuple[str, str], ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

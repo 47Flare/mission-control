@@ -18,6 +18,7 @@ _ID = re.compile(r"[a-z][a-z0-9-]{0,62}\Z")
 _VERSION = re.compile(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}\Z")
 _CAPABILITY = re.compile(r"[a-z][a-z0-9_-]*:[a-z][a-z0-9_.-]*\Z")
 _KEY = re.compile(r"[a-z][a-z0-9_.-]{0,79}\Z")
+_RESOURCE_TYPE = re.compile(r"[a-z][a-z0-9_-]{0,62}\Z")
 
 
 class PluginManifestError(ValueError):
@@ -71,6 +72,27 @@ def manifest_from_mapping(data: Mapping) -> PluginManifest:
     if any(value.startswith(("admin:", "core:")) for value in permissions):
         raise PluginManifestError("plugin cannot declare reserved Core permissions")
     services = _string_list(data.get("services", []), "services")
+    raw_service_entitlements = data.get("service_entitlements", {})
+    if not isinstance(raw_service_entitlements, Mapping):
+        raise PluginManifestError("invalid service entitlements")
+    service_entitlements = {}
+    for service_type, declarations in raw_service_entitlements.items():
+        if (not isinstance(service_type, str) or service_type not in services
+                or not isinstance(declarations, list) or len(declarations) > 100):
+            raise PluginManifestError("invalid service entitlements")
+        normalized = []
+        for item in declarations:
+            if not isinstance(item, Mapping) or set(item) != {"capability", "resource_type"}:
+                raise PluginManifestError("invalid service entitlement")
+            capability, resource_type = item["capability"], item["resource_type"]
+            if (not isinstance(capability, str) or capability not in permissions
+                    or not isinstance(resource_type, str)
+                    or (resource_type != "*" and _RESOURCE_TYPE.fullmatch(resource_type) is None)):
+                raise PluginManifestError("service entitlement must use a declared permission and resource type")
+            pair = (capability, resource_type)
+            if pair not in normalized:
+                normalized.append(pair)
+        service_entitlements[service_type] = tuple(normalized)
     schema_version = data.get("configuration_schema_version")
     raw_schema = data.get("configuration_schema")
     configuration_schema = None
@@ -123,6 +145,7 @@ def manifest_from_mapping(data: Mapping) -> PluginManifest:
         name=name, version=version, entrypoint=entrypoint,
         api_min=api_min, api_max=api_max, dependencies=dependencies,
         features=features, permissions=permissions, services=services,
+        service_entitlements=_freeze(service_entitlements),
         navigation=tuple(normalized_navigation), configuration=configuration,
         configuration_schema_version=schema_version,
         configuration_schema=configuration_schema,
@@ -130,7 +153,7 @@ def manifest_from_mapping(data: Mapping) -> PluginManifest:
         integration_contract=any(key in data for key in (
             "features", "permissions", "services", "navigation", "configuration",
             "configuration_schema_version", "configuration_schema",
-            "email_integrations", "ai_actions")))
+            "email_integrations", "ai_actions", "service_entitlements")))
 
 
 class PluginRegistry:
@@ -151,6 +174,10 @@ class PluginRegistry:
                 "features": list(manifest.features),
                 "permissions": list(manifest.permissions),
                 "services": list(manifest.services),
+                "service_entitlements": {
+                    service_type: [{"capability": capability, "resource_type": resource_type}
+                                   for capability, resource_type in declarations]
+                    for service_type, declarations in manifest.service_entitlements.items()},
                 "navigation": list(manifest.navigation),
                 "configuration": list(manifest.configuration),
                 "configuration_schema_version": manifest.configuration_schema_version,
@@ -162,7 +189,11 @@ class PluginRegistry:
             })
             if parsed.name in self._sources:
                 raise PluginManifestError("duplicate plugin ID")
-            self._sources[parsed.name] = source
+            # Retain the validated, normalized immutable manifest. Keeping the
+            # caller's original object would let later mutation change advertised
+            # permissions or service entitlements after validation.
+            self._sources[parsed.name] = PluginSource(
+                parsed, source.loader, tuple(source.port_keys), source.initialize_on_startup)
 
     def describe(self, plugin_id, *, state):
         source = self._sources.get(plugin_id)
@@ -174,6 +205,7 @@ class PluginRegistry:
             "compatibility": {"api_min": manifest.api_min, "api_max": manifest.api_max},
             "features": manifest.features, "permissions": manifest.permissions,
             "services": manifest.services, "navigation": manifest.navigation,
+            "service_entitlements": _plain(manifest.service_entitlements),
             "configuration": manifest.configuration,
             "configuration_schema_version": manifest.configuration_schema_version,
             "configuration_schema": (_plain(manifest.configuration_schema)
@@ -191,3 +223,10 @@ class PluginRegistry:
             if state == "enabled":
                 rows.append(self.describe(plugin_id, state=state))
         return tuple(rows)
+
+    def service_entitlements(self, plugin_id, service_type, manager):
+        """Resolve declarations only while their host-approved plugin is enabled."""
+        source = self._sources.get(plugin_id)
+        if source is None or manager is None or manager.states.get(plugin_id) != "enabled":
+            return ()
+        return source.manifest.service_entitlements.get(service_type, ())

@@ -5,11 +5,13 @@ import unittest
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 from core.administration import AdministrationStore
 from core.local_auth import LocalAuthStore
 from core.plugin_permissions import SQLitePluginPermissionLifecycle
 from core.contracts import PluginManifest, ResourceContext
+from core.plugin_registry import PluginRegistry
 from core.plugins import PluginSource
 
 
@@ -95,6 +97,71 @@ class Core2DomainFoundationTests(unittest.TestCase):
         row = next(item for item in self.store.snapshot()["account_services"] if item["id"] == service)
         self.assertEqual(row["status"], "linked")
         self.assertEqual(row["plugin_id"], None)
+
+    def test_linked_service_entitlement_is_host_declared_and_revocable(self):
+        manifest = PluginManifest(name="domain-manager", version="1.0.0",
+            entrypoint="domain_manager:create_plugin", permissions=("domains:view",),
+            services=("managed-domains",), service_entitlements={
+                "managed-domains": (("domains:view", "*"),)})
+        registry = PluginRegistry([PluginSource(manifest, object())])
+        manager = SimpleNamespace(states={"domain-manager": "enabled"})
+        store = AdministrationStore(self.db, service_entitlement_resolver=
+            lambda plugin_id, service_type: registry.service_entitlements(
+                plugin_id, service_type, manager))
+        account = store.mutate(self.actor, "account_create", {"name": "Service entitlement owner"})
+        foreign_account = store.mutate(self.actor, "account_create", {
+            "name": "Service entitlement foreign account"})
+        user = store.mutate(self.actor, "user_create", {
+            "display_name": "Service entitlement member", "email": "service-right@example.test"})
+        store.mutate(self.actor, "membership_add", {
+            "user_id": user, "account_id": account, "role": "member"})
+        token = store.issue_activation(user, self.actor)
+        self.assertTrue(store.activate_client(token, "Synthetic-Service-Entitlement-Passphrase-2030!"))
+        package = store.create_package(self.actor, "Service based plan", "", [])
+        store.assign_package(self.actor, account, package)
+        store.grant_permission(self.actor, user, account, "domains:view")
+        self.assertFalse(store.has_permission(user, account, "domains:view"))
+        foreign_user = store.mutate(self.actor, "user_create", {
+            "display_name": "Foreign service member", "email": "foreign-service-right@example.test"})
+        store.mutate(self.actor, "membership_add", {
+            "user_id": foreign_user, "account_id": foreign_account, "role": "member"})
+        foreign_token = store.issue_activation(foreign_user, self.actor)
+        self.assertTrue(store.activate_client(
+            foreign_token, "Synthetic-Foreign-Service-Passphrase-2030!"))
+        store.assign_package(self.actor, foreign_account, package)
+        store.grant_permission(self.actor, foreign_user, foreign_account, "domains:view")
+        self.assertFalse(store.has_permission(foreign_user, foreign_account, "domains:view"))
+
+        service_id = store.create_account_service(self.actor, account, "Managed domains",
+            "managed-domains", plugin_id="domain-manager",
+            allowed_services={("domain-manager", "managed-domains")})
+        self.assertTrue(store.has_permission(user, account, "domains:view"))
+        store.revoke_permission(self.actor, user, account, "domains:view")
+        self.assertFalse(store.has_permission(user, account, "domains:view"))
+        store.grant_permission(self.actor, user, account, "domains:view")
+        store.set_account_permission_override(self.actor, account, "domains:view", "*",
+            "deny", "synthetic service entitlement deny")
+        self.assertFalse(store.has_permission(user, account, "domains:view"))
+        store.clear_account_permission_override(self.actor, account, "domains:view", "*")
+        self.assertTrue(store.has_permission(user, account, "domains:view"))
+        decision = next(row for row in store.account_rights_snapshot(
+            ["domains:view"], ["*"]) if row["account_id"] == account)
+        self.assertTrue(decision["service_entitlement"])
+        self.assertEqual(decision["source"], "service")
+        store.set_account_service_status(self.actor, service_id, "suspended")
+        self.assertFalse(store.has_permission(user, account, "domains:view"))
+        second_service_id = store.create_account_service(self.actor, account,
+            "Another managed domains association", "managed-domains",
+            plugin_id="domain-manager",
+            allowed_services={("domain-manager", "managed-domains")})
+        self.assertTrue(store.has_permission(user, account, "domains:view"))
+        manager.states["domain-manager"] = "disabled"
+        self.assertFalse(store.has_permission(user, account, "domains:view"))
+        self.assertFalse(next(row for row in store.account_rights_snapshot(
+            ["domains:view"], ["*"]) if row["account_id"] == account)["service_entitlement"])
+        manager.states["domain-manager"] = "enabled"
+        store.set_account_service_status(self.actor, second_service_id, "ended")
+        self.assertFalse(store.has_permission(user, account, "domains:view"))
 
     def test_capabilities_are_validated_and_never_granted_by_package_creation(self):
         account = self.store.mutate(self.actor, "account_create", {"name": "Synthetic Account"})
