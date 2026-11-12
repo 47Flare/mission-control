@@ -1,0 +1,328 @@
+"""Typed, scoped Core configuration contracts and SQLite persistence."""
+from __future__ import annotations
+
+from contextlib import closing
+from dataclasses import dataclass
+import json
+import re
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Mapping
+from urllib.parse import urlsplit
+
+from .secret_store import SecretStore
+
+
+_PLUGIN = re.compile(r"[a-z][a-z0-9_-]{0,62}\Z")
+_KEY = re.compile(r"[a-z][a-z0-9_.-]{0,79}\Z")
+_SCOPE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@/-]{0,127}\Z")
+_HOST = re.compile(r"(?=.{1,253}\Z)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))*\Z")
+_SCOPES = {"core", "plugin", "account", "user"}
+_TYPES = {"text", "number", "boolean", "select", "url", "hostname",
+          "port", "secret", "resource_ref", "service_ref"}
+
+
+class ConfigurationError(ValueError):
+    """A declarative setting or supplied value is outside the host contract."""
+
+
+class ConfigurationConflict(RuntimeError):
+    """The scope revision changed since the caller's read."""
+
+
+@dataclass(frozen=True)
+class ConfigurationField:
+    key: str
+    field_type: str
+    scopes: tuple[str, ...]
+    required: bool = False
+    default: Any = None
+    minimum: float | None = None
+    maximum: float | None = None
+    options: tuple[str, ...] = ()
+    pattern: str | None = None
+    label: Mapping[str, str] | None = None
+    help_text: Mapping[str, str] | None = None
+
+    @classmethod
+    def from_mapping(cls, value: Mapping[str, Any]) -> "ConfigurationField":
+        allowed = {"key", "type", "scopes", "required", "default", "minimum",
+                   "maximum", "options", "pattern", "label", "help"}
+        if not isinstance(value, Mapping) or set(value) - allowed:
+            raise ConfigurationError("configuration field has unknown properties")
+        key, kind, scopes = value.get("key"), value.get("type"), value.get("scopes")
+        if not isinstance(key, str) or _KEY.fullmatch(key) is None:
+            raise ConfigurationError("configuration key is invalid")
+        if kind not in _TYPES:
+            raise ConfigurationError("configuration type is unsupported")
+        if (not isinstance(scopes, list) or not scopes or len(set(scopes)) != len(scopes)
+                or any(scope not in _SCOPES for scope in scopes)):
+            raise ConfigurationError("configuration scopes are invalid")
+        if type(value.get("required", False)) is not bool:
+            raise ConfigurationError("configuration required flag is invalid")
+        options = value.get("options", [])
+        if (not isinstance(options, list) or len(options) > 100
+                or any(not isinstance(item, str) or not item or len(item) > 100
+                       for item in options) or len(set(options)) != len(options)):
+            raise ConfigurationError("configuration options are invalid")
+        pattern = value.get("pattern")
+        if pattern is not None:
+            if not isinstance(pattern, str) or len(pattern) > 256:
+                raise ConfigurationError("configuration pattern is invalid")
+            try:
+                re.compile(pattern)
+            except re.error as exc:
+                raise ConfigurationError("configuration pattern is invalid") from exc
+        if kind == "select" and not options:
+            raise ConfigurationError("select configuration requires options")
+        if kind != "select" and options:
+            raise ConfigurationError("only select configuration accepts options")
+        for field in ("label", "help"):
+            mapping = value.get(field)
+            if mapping is not None and (not isinstance(mapping, Mapping)
+                    or set(mapping) != {"pt", "en"}
+                    or any(not isinstance(text, str) or len(text) > 200
+                           for text in mapping.values())):
+                raise ConfigurationError(f"configuration {field} must be PT/EN")
+        minimum, maximum = value.get("minimum"), value.get("maximum")
+        if (minimum is not None and (isinstance(minimum, bool) or not isinstance(minimum, (int, float)))
+                or maximum is not None and (isinstance(maximum, bool) or not isinstance(maximum, (int, float)))
+                or minimum is not None and maximum is not None and minimum > maximum):
+            raise ConfigurationError("configuration range is invalid")
+        field = cls(key=key, field_type=kind, scopes=tuple(scopes),
+                    required=value.get("required", False), default=value.get("default"),
+                    minimum=minimum, maximum=maximum, options=tuple(options),
+                    pattern=pattern, label=value.get("label"), help_text=value.get("help"))
+        if field.default is not None:
+            field.validate(field.default)
+        return field
+
+    def validate(self, value: Any) -> Any:
+        if self.field_type == "text":
+            if not isinstance(value, str) or len(value) > 4096:
+                raise ConfigurationError("text setting is invalid")
+            if self.required and not value.strip():
+                raise ConfigurationError("text setting is required")
+            if self.pattern and re.fullmatch(self.pattern, value) is None:
+                raise ConfigurationError("text setting does not match its declared format")
+        elif self.field_type == "number":
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ConfigurationError("number setting is invalid")
+            if self.minimum is not None and value < self.minimum:
+                raise ConfigurationError("number setting is below its minimum")
+            if self.maximum is not None and value > self.maximum:
+                raise ConfigurationError("number setting is above its maximum")
+        elif self.field_type == "boolean":
+            if type(value) is not bool:
+                raise ConfigurationError("boolean setting is invalid")
+        elif self.field_type == "select":
+            if not isinstance(value, str) or value not in self.options:
+                raise ConfigurationError("selection is invalid")
+        elif self.field_type == "port":
+            if type(value) is not int or not 1 <= value <= 65535:
+                raise ConfigurationError("port is invalid")
+        elif self.field_type == "hostname":
+            if not isinstance(value, str) or _HOST.fullmatch(value.rstrip(".")) is None:
+                raise ConfigurationError("hostname is invalid")
+        elif self.field_type == "url":
+            if not isinstance(value, str) or len(value) > 2048:
+                raise ConfigurationError("URL is invalid")
+            parsed = urlsplit(value)
+            if (parsed.scheme not in {"http", "https"} or not parsed.hostname
+                    or parsed.username or parsed.password or parsed.fragment):
+                raise ConfigurationError("URL is invalid")
+        elif self.field_type in {"resource_ref", "service_ref"}:
+            if not isinstance(value, str) or _SCOPE_ID.fullmatch(value) is None:
+                raise ConfigurationError("resource reference is invalid")
+        elif self.field_type == "secret":
+            if not isinstance(value, str) or not value.startswith("sec_"):
+                raise ConfigurationError("secret must be an opaque Secret Store reference")
+        return value
+
+
+@dataclass(frozen=True)
+class ConfigurationSchema:
+    plugin_id: str
+    version: int
+    fields: tuple[ConfigurationField, ...]
+
+    @classmethod
+    def from_mapping(cls, plugin_id: str, version: int,
+                     value: Mapping[str, Any]) -> "ConfigurationSchema":
+        if not isinstance(plugin_id, str) or _PLUGIN.fullmatch(plugin_id) is None:
+            raise ConfigurationError("configuration plugin ID is invalid")
+        if type(version) is not int or version < 1:
+            raise ConfigurationError("configuration schema version is invalid")
+        if not isinstance(value, Mapping) or set(value) != {"version", "fields"}:
+            raise ConfigurationError("configuration schema has invalid shape")
+        if value["version"] != version or not isinstance(value["fields"], list):
+            raise ConfigurationError("configuration schema version is inconsistent")
+        fields = tuple(ConfigurationField.from_mapping(item) for item in value["fields"])
+        if len({item.key for item in fields}) != len(fields):
+            raise ConfigurationError("configuration keys must be unique")
+        return cls(plugin_id, version, fields)
+
+
+class CoreSettingsStore:
+    """Explicitly initialized settings schema with scoped revisions and audit."""
+    schema_version = 1
+
+    def __init__(self, database: str | Path, secret_store: SecretStore | None = None):
+        path = Path(database).expanduser()
+        if not path.is_absolute() or path.is_symlink():
+            raise ValueError("settings database must be an absolute non-symlink path")
+        self.database = path.resolve(strict=False)
+        self.secret_store = secret_store
+
+    def _connect(self):
+        db = sqlite3.connect(str(self.database), timeout=10, isolation_level=None)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("PRAGMA busy_timeout=10000")
+        return db
+
+    def initialize_schema(self) -> None:
+        self.database.parent.mkdir(parents=True, exist_ok=True)
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                db.execute("""CREATE TABLE IF NOT EXISTS core_settings_schema (
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1), version INTEGER NOT NULL)""")
+                row = db.execute("SELECT version FROM core_settings_schema WHERE singleton=1").fetchone()
+                if row and row["version"] != self.schema_version:
+                    raise ConfigurationError("settings schema version is unsupported")
+                db.execute("""CREATE TABLE IF NOT EXISTS core_setting_scopes (
+                    plugin_id TEXT NOT NULL, scope TEXT NOT NULL,
+                    scope_id TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>=0),
+                    updated_at TEXT NOT NULL, PRIMARY KEY(plugin_id,scope,scope_id))""")
+                db.execute("""CREATE TABLE IF NOT EXISTS core_setting_values (
+                    plugin_id TEXT NOT NULL, scope TEXT NOT NULL,
+                    scope_id TEXT NOT NULL, setting_key TEXT NOT NULL,
+                    value_json TEXT NOT NULL, updated_at TEXT NOT NULL,
+                    PRIMARY KEY(plugin_id,scope,scope_id,setting_key),
+                    FOREIGN KEY(plugin_id,scope,scope_id)
+                      REFERENCES core_setting_scopes(plugin_id,scope,scope_id) ON DELETE CASCADE)""")
+                db.execute("""CREATE TABLE IF NOT EXISTS core_settings_audit (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, occurred_at TEXT NOT NULL,
+                    actor_ref TEXT NOT NULL, plugin_id TEXT NOT NULL, scope TEXT NOT NULL,
+                    scope_id TEXT NOT NULL, setting_key TEXT NOT NULL,
+                    action TEXT NOT NULL CHECK(action IN ('created','updated','removed')),
+                    revision INTEGER NOT NULL)""")
+                if row is None:
+                    db.execute("INSERT INTO core_settings_schema(singleton,version) VALUES(1,?)",
+                               (self.schema_version,))
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
+
+    @staticmethod
+    def _scope(plugin_id: str, scope: str, scope_id: str) -> tuple[str, str, str]:
+        if not isinstance(plugin_id, str) or _PLUGIN.fullmatch(plugin_id) is None:
+            raise ConfigurationError("plugin ID is invalid")
+        if scope not in _SCOPES:
+            raise ConfigurationError("settings scope is invalid")
+        if scope in {"core", "plugin"} and scope_id != "global":
+            raise ConfigurationError("global settings require the global scope ID")
+        if scope == "core" and plugin_id != "core":
+            raise ConfigurationError("Core scope belongs to the Core")
+        if scope == "plugin" and plugin_id == "core":
+            raise ConfigurationError("plugin scope requires a plugin ID")
+        if scope in {"account", "user"} and (
+                not isinstance(scope_id, str) or _SCOPE_ID.fullmatch(scope_id) is None):
+            raise ConfigurationError("scoped settings require a valid scope ID")
+        return plugin_id, scope, scope_id
+
+    @staticmethod
+    def _now() -> str:
+        return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    def read(self, schema: ConfigurationSchema, *, scope: str, scope_id: str) -> dict:
+        plugin_id, scope, scope_id = self._scope(schema.plugin_id, scope, scope_id)
+        applicable = {field.key: field for field in schema.fields if scope in field.scopes}
+        with closing(self._connect()) as db:
+            row = db.execute("SELECT revision FROM core_setting_scopes WHERE plugin_id=? AND scope=? AND scope_id=?",
+                             (plugin_id, scope, scope_id)).fetchone()
+            stored = {item["setting_key"]: json.loads(item["value_json"]) for item in db.execute(
+                "SELECT setting_key,value_json FROM core_setting_values WHERE plugin_id=? AND scope=? AND scope_id=?",
+                (plugin_id, scope, scope_id)).fetchall()}
+        values = {}
+        for key, field in applicable.items():
+            value = stored.get(key, field.default)
+            if field.field_type == "secret":
+                configured = bool(value and self.secret_store and self.secret_store.is_configured(
+                    value, plugin_id=plugin_id, scope=scope, scope_id=scope_id, name=key))
+                values[key] = {"configured": configured}
+            else:
+                values[key] = value
+        return {"revision": row["revision"] if row else 0, "values": values,
+                "schema_version": schema.version}
+
+    def write(self, schema: ConfigurationSchema, *, scope: str, scope_id: str,
+              values: Mapping[str, Any], actor_ref: str,
+              expected_revision: int) -> int:
+        plugin_id, scope, scope_id = self._scope(schema.plugin_id, scope, scope_id)
+        if not isinstance(values, Mapping) or not values:
+            raise ConfigurationError("settings update must contain values")
+        if not isinstance(actor_ref, str) or not actor_ref or len(actor_ref) > 200:
+            raise ConfigurationError("settings actor is required")
+        if type(expected_revision) is not int or expected_revision < 0:
+            raise ConfigurationError("expected settings revision is invalid")
+        fields = {field.key: field for field in schema.fields}
+        normalized = {}
+        for key, value in values.items():
+            field = fields.get(key)
+            if field is None or scope not in field.scopes:
+                raise ConfigurationError("setting is not declared for this scope")
+            normalized[key] = field.validate(value)
+            if field.field_type == "secret":
+                if self.secret_store is None or not self.secret_store.is_configured(
+                        value, plugin_id=plugin_id, scope=scope, scope_id=scope_id, name=key):
+                    raise ConfigurationError("secret reference is unavailable in this scope")
+        now = self._now()
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                db.execute("INSERT OR IGNORE INTO core_setting_scopes VALUES(?,?,?,0,?)",
+                           (plugin_id, scope, scope_id, now))
+                row = db.execute("SELECT revision FROM core_setting_scopes WHERE plugin_id=? AND scope=? AND scope_id=?",
+                                 (plugin_id, scope, scope_id)).fetchone()
+                if row["revision"] != expected_revision:
+                    raise ConfigurationConflict("settings revision changed")
+                revision = expected_revision + 1
+                db.execute("UPDATE core_setting_scopes SET revision=?,updated_at=? WHERE plugin_id=? AND scope=? AND scope_id=?",
+                           (revision, now, plugin_id, scope, scope_id))
+                for key, value in normalized.items():
+                    previous = db.execute("SELECT 1 FROM core_setting_values WHERE plugin_id=? AND scope=? AND scope_id=? AND setting_key=?",
+                                          (plugin_id, scope, scope_id, key)).fetchone()
+                    db.execute("""INSERT INTO core_setting_values VALUES(?,?,?,?,?,?)
+                        ON CONFLICT(plugin_id,scope,scope_id,setting_key) DO UPDATE SET
+                        value_json=excluded.value_json,updated_at=excluded.updated_at""",
+                        (plugin_id, scope, scope_id, key,
+                         json.dumps(value, ensure_ascii=False, sort_keys=True,
+                                    separators=(",", ":")), now))
+                    db.execute("""INSERT INTO core_settings_audit
+                        (occurred_at,actor_ref,plugin_id,scope,scope_id,setting_key,action,revision)
+                        VALUES(?,?,?,?,?,?,?,?)""",
+                        (now, actor_ref, plugin_id, scope, scope_id, key,
+                         "updated" if previous else "created", revision))
+                persisted = {item["setting_key"]: json.loads(item["value_json"])
+                             for item in db.execute("""SELECT setting_key,value_json
+                                 FROM core_setting_values WHERE plugin_id=? AND scope=? AND scope_id=?""",
+                                 (plugin_id, scope, scope_id)).fetchall()}
+                for field in schema.fields:
+                    if scope not in field.scopes:
+                        continue
+                    current = persisted.get(field.key, field.default)
+                    if field.required and (current is None or current == ""
+                            or field.field_type == "secret" and (
+                                self.secret_store is None or not self.secret_store.is_configured(
+                                    current, plugin_id=plugin_id, scope=scope,
+                                    scope_id=scope_id, name=field.key))):
+                        raise ConfigurationError("required setting is not configured")
+                db.commit()
+                return revision
+            except Exception:
+                db.rollback()
+                raise

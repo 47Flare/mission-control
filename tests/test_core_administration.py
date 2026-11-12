@@ -13,8 +13,9 @@ from core.standalone import create_standalone_app, initialize_standalone_instanc
 
 class CoreAdministrationStoreTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(
-            prefix="core-admin-", dir=Path(__file__).resolve().parents[1])
+        # The G9 test runner sets tempfile.tempdir to its controlled synthetic
+        # root. Do not place fixture databases alongside the source checkout.
+        self.temp = tempfile.TemporaryDirectory(prefix="core-admin-")
         self.addCleanup(self.temp.cleanup)
         self.path = Path(self.temp.name) / "standalone.sqlite3"
         LocalAuthStore(self.path).initialize_schema()

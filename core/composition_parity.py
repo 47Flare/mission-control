@@ -39,6 +39,14 @@ _G47_ROUTE_CLASSES = {
         "intentional_endpoint_alias",
         "Same static asset URL; endpoint name differs between compositions.",
     ),
+    "/dashboard/brand.svg": (
+        "core_additive_asset",
+        "Identity-gated Core branding asset; it has no legacy route equivalent.",
+    ),
+    "/dashboard/superadmin-autofill-guard.js": (
+        "core_additive_asset",
+        "Identity-gated Core admin security asset; it has no legacy route equivalent.",
+    ),
     "/dashboard/quick-actions": (
         "authorization_divergence",
         "Same action path, but invalid CSRF is rejected as 403 by legacy and 400 by modular; valid admin actions and client denial are tested.",
@@ -84,6 +92,8 @@ _G47_ROUTE_CLASSES = {
 _G48_ROUTE_GROUPS = {
     "/dashboard/": "endpoint_alias",
     "/dashboard/preferences.js": "endpoint_alias",
+    "/dashboard/brand.svg": "core_additive_asset",
+    "/dashboard/superadmin-autofill-guard.js": "core_additive_asset",
     "/dashboard/quick-actions": "quick_actions_csrf",
     "/dashboard/logout": "lab_logout_substitution",
     "/dashboard/login": "legacy_auth_routes",

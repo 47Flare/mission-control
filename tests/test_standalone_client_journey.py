@@ -25,9 +25,11 @@ class FakeTransactionalMailer:
 
 class StandaloneClientJourneyTests(unittest.TestCase):
     def setUp(self):
-        temp_root = Path(os.environ.get(
-            "CORE_CLIENT_TEST_TMP", str(Path(__file__).resolve().parents[1])))
-        self.temp = tempfile.TemporaryDirectory(prefix="core-client-", dir=temp_root)
+        # Respect the controlled temp root established by the isolated runner.
+        # An explicit override remains useful for a separately managed lab.
+        temp_root = os.environ.get("CORE_CLIENT_TEST_TMP")
+        self.temp = tempfile.TemporaryDirectory(
+            prefix="core-client-", dir=Path(temp_root) if temp_root else None)
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name) / "instance"
         initialize_standalone_instance(self.root)

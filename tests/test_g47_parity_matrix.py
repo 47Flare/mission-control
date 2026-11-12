@@ -97,8 +97,23 @@ class G47ParityMatrixTests(unittest.TestCase):
             {row["classification"] for row in matrix},
             {"intentional_endpoint_alias", "authorization_divergence",
              "lab_auth_substitution", "auth_migration_gap", "missing_feature",
-             "harness_dependency"},
+             "harness_dependency", "core_additive_asset"},
         )
+
+    def test_core_additive_assets_are_identity_gated_and_serve_expected_content(self):
+        browser = self.apps["modular"].test_client()
+        for path in ("/dashboard/brand.svg", "/dashboard/superadmin-autofill-guard.js"):
+            with self.subTest(path=path):
+                self.assertEqual(browser.get(path).status_code, 401)
+        admin = self.browser("modular", "admin")
+        brand = admin.get("/dashboard/brand.svg")
+        guard = admin.get("/dashboard/superadmin-autofill-guard.js")
+        self.assertEqual(brand.status_code, 200)
+        self.assertEqual(brand.mimetype, "image/svg+xml")
+        self.assertIn(b"<svg", brand.data)
+        self.assertEqual(guard.status_code, 200)
+        self.assertEqual(guard.mimetype, "application/javascript")
+        self.assertIn(b"data-autofill-guard", guard.data)
 
     def test_unmapped_synthetic_example_is_reported_as_not_verified(self):
         diff = compare_compositions(
