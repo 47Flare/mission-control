@@ -1,7 +1,8 @@
 """Opt-in Superadmin UI for Core and plugin settings.
 
 The routes require a host-provisioned CoreSettingsAccess adapter. Secret values
-are never accepted or rendered here; secret lifecycle remains host-managed.
+are accepted only by dedicated CSRF-protected global settings actions and are
+never rendered back to the browser.
 """
 from __future__ import annotations
 
@@ -168,6 +169,54 @@ def register_core_settings_routes(app, access=None):
             title_pt="Definições da conta e do utilizador",
             title_en="Account and user settings", back_href="/dashboard/",
             form_prefix="/dashboard/settings"))
+
+    @app.post("/dashboard/admin/settings/<plugin_id>/<scope>/secret/<setting_key>",
+              endpoint="core_settings_secret_update")
+    def core_settings_secret_update(plugin_id, scope, setting_key):
+        if csrf.validate_current_request() is not True:
+            abort(400)
+        require_admin()
+        schema = access.schemas.get(plugin_id)
+        if schema is None or scope not in {"core", "plugin"}:
+            abort(404)
+        raw_revision = request.form.get("revision", "")
+        secret_value = request.form.get("secret_value")
+        if not raw_revision.isdecimal() or not isinstance(secret_value, str):
+            return no_store(redirect(url_for("core_settings", error="update_refused"), code=303))
+        try:
+            access.write_secret(plugin_id, setting_key, secret_value, scope=scope,
+                                expected_revision=int(raw_revision))
+        except ConfigurationConflict:
+            return no_store(redirect(url_for("core_settings", error="revision_changed"), code=303))
+        except (ValueError, PermissionError, TypeError):
+            return no_store(redirect(url_for("core_settings", error="update_refused"), code=303))
+        except Exception:
+            current_app.logger.error("Core secret setting update failed")
+            return "Core settings are unavailable.", 503
+        return no_store(redirect(url_for("core_settings", success="updated"), code=303))
+
+    @app.post("/dashboard/admin/settings/<plugin_id>/<scope>/secret/<setting_key>/revoke",
+              endpoint="core_settings_secret_revoke")
+    def core_settings_secret_revoke(plugin_id, scope, setting_key):
+        if csrf.validate_current_request() is not True:
+            abort(400)
+        require_admin()
+        if plugin_id not in access.schemas or scope not in {"core", "plugin"}:
+            abort(404)
+        raw_revision = request.form.get("revision", "")
+        if not raw_revision.isdecimal():
+            return no_store(redirect(url_for("core_settings", error="update_refused"), code=303))
+        try:
+            access.revoke_secret(plugin_id, setting_key, scope=scope,
+                                 expected_revision=int(raw_revision))
+        except ConfigurationConflict:
+            return no_store(redirect(url_for("core_settings", error="revision_changed"), code=303))
+        except (ValueError, PermissionError, TypeError):
+            return no_store(redirect(url_for("core_settings", error="update_refused"), code=303))
+        except Exception:
+            current_app.logger.error("Core secret setting revocation failed")
+            return "Core settings are unavailable.", 503
+        return no_store(redirect(url_for("core_settings", success="updated"), code=303))
 
     @app.post("/dashboard/admin/settings/<plugin_id>/<scope>", endpoint="core_settings_update")
     def core_settings_update(plugin_id, scope):

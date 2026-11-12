@@ -29,7 +29,7 @@
           <label>
             <span>{{ field.label }} <code>{{ field.key }}</code>{% if field.required %} *{% endif %}</span>
             {% if field.type == 'secret' %}
-              <span class="muted" data-pt="Segredo configurado: {{ 'sim' if field.value and field.value.configured else 'não' }}. O valor só pode ser provisionado pelo host." data-en="Secret configured: {{ 'yes' if field.value and field.value.configured else 'no' }}. The value can only be provisioned by the host.">Segredo configurado: {{ 'sim' if field.value and field.value.configured else 'não' }}. O valor só pode ser provisionado pelo host.</span>
+              <span class="muted" data-pt="Segredo configurado: {{ 'sim' if field.value and field.value.configured else 'não' }}. O valor nunca é mostrado." data-en="Secret configured: {{ 'yes' if field.value and field.value.configured else 'no' }}. The value is never displayed.">Segredo configurado: {{ 'sim' if field.value and field.value.configured else 'não' }}. O valor nunca é mostrado.</span>
             {% elif field.type == 'select' %}
               <select name="setting.{{ field.key }}" {% if field.required %}required{% endif %}>
                 {% for option in field.options %}<option value="{{ option }}" {% if field.value == option %}selected{% endif %}>{{ option }}</option>{% endfor %}
@@ -43,6 +43,24 @@
         {% endfor %}
         {% if section.fields|selectattr('type','ne','secret')|list %}<button type="submit"><span data-pt="Guardar alterações" data-en="Save changes">Guardar alterações</span></button>{% endif %}
       </form>
+      {% for field in section.fields if section.scope in ['core', 'plugin'] and field.type == 'secret' %}
+        <form method="post" action="{{ form_prefix }}/{{ section.plugin_id }}/{{ section.scope }}/secret/{{ field.key }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf }}">
+          <input type="hidden" name="revision" value="{{ section.revision }}">
+          <label>
+            <span data-pt="Definir ou rodar {{ field.label }}" data-en="Set or rotate {{ field.label }}">Definir ou rodar {{ field.label }}</span>
+            <input type="password" name="secret_value" required maxlength="65536" autocomplete="new-password">
+          </label>
+          <button type="submit"><span data-pt="Guardar segredo" data-en="Save secret">Guardar segredo</span></button>
+        </form>
+        {% if field.value and field.value.configured %}
+          <form method="post" action="{{ form_prefix }}/{{ section.plugin_id }}/{{ section.scope }}/secret/{{ field.key }}/revoke">
+            <input type="hidden" name="csrf_token" value="{{ csrf }}">
+            <input type="hidden" name="revision" value="{{ section.revision }}">
+            <button type="submit"><span data-pt="Revogar segredo" data-en="Revoke secret">Revogar segredo</span></button>
+          </form>
+        {% endif %}
+      {% endfor %}
     </section>
   {% else %}
     <p class="panel muted"><span data-pt="Não existem schemas de configuração tipados disponíveis." data-en="No typed configuration schemas are available.">Não existem schemas de configuração tipados disponíveis.</span></p>

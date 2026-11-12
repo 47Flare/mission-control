@@ -21,13 +21,15 @@ remetente fora da política deixa o mailer indisponível antes da ligação SMTP
 
 ## Segredo
 
-`mail.smtp_password` é uma referência Secret Store em scope global Core. O
-host provisiona o valor através do `SecretStore`; a UI Core apresenta apenas
-se está configurado. `CoreSettingsStore.resolve_secret_for_host()` só deve ser
-chamado por serviços confiáveis do host e nunca pelo plugin ou por uma rota
-HTTP. O mailer resolve o valor em memória imediatamente antes de autenticar,
-não o conserva no objeto e não o escreve em logs, configuração comum ou
-respostas HTTP.
+`mail.smtp_password` é uma referência Secret Store em scope global Core. Um
+Superadmin pode defini-la, rodá-la ou revogá-la na página Core Settings, numa
+operação POST com CSRF e autorização revalidada dentro da transação. O valor
+vai diretamente para o Secret Store; a configuração comum mantém só a
+referência opaca e a página apresenta apenas se está configurado.
+`CoreSettingsStore.resolve_secret_for_host()` só deve ser chamado por serviços
+confiáveis do host e nunca pelo plugin ou por uma rota HTTP. O mailer resolve
+o valor em memória imediatamente antes de autenticar, não o conserva no objeto
+e não o escreve em logs, configuração comum ou respostas HTTP.
 
 Se o schema Core estiver registado mas a chave, a referência ou o segredo
 estiver indisponível, o mailer permanece indisponível. Não usa credenciais de
@@ -42,8 +44,7 @@ verificação de autenticação, permitindo rotação sem manter password antiga
 memória do mailer. Nenhuma destas alterações inicia worker, valida conexão,
 executa probe ou envia mensagens automaticamente.
 
-Esta integração não fornece ainda formulário para provisionar ou revogar a
-password, allowlist de destinatários, política de egress, API Core genérica de
-email, outbox comum ou templates. Não ativar SMTP real até haver política de
-destinos/egress, chave externa validada e teste autorizado num ambiente
-isolado.
+Continuam pendentes a allowlist de destinatários, política de egress, API Core
+genérica de email, outbox comum e templates. Não ativar SMTP real até haver
+política de destinos/egress, chave externa validada e teste autorizado num
+ambiente isolado.

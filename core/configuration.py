@@ -440,6 +440,136 @@ class CoreSettingsStore:
                 db.rollback()
                 raise
 
+    def write_secret(self, schema: ConfigurationSchema, key: str, value: str, *,
+                     scope: str, scope_id: str, actor_ref: str,
+                     expected_revision: int,
+                     authorize: Callable[[], bool] | None = None) -> int:
+        """Atomically store a secret and its opaque settings reference.
+
+        The settings and Secret Store must share a SQLite database so the
+        encrypted value, reference, and audit rows commit or roll back together.
+        """
+        plugin_id, scope, scope_id = self._scope(schema.plugin_id, scope, scope_id)
+        if (self.secret_store is None
+                or self.secret_store.database != self.database):
+            raise ConfigurationError("atomic Secret Store is unavailable")
+        field = next((item for item in schema.fields if item.key == key), None)
+        if field is None or field.field_type != "secret" or scope not in field.scopes:
+            raise ConfigurationError("secret setting is not declared for this scope")
+        if not isinstance(actor_ref, str) or not actor_ref or len(actor_ref) > 200:
+            raise ConfigurationError("settings actor is required")
+        if type(expected_revision) is not int or expected_revision < 0:
+            raise ConfigurationError("expected settings revision is invalid")
+
+        now = self._now()
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                self._verify_registered_schema_on_connection(db, schema)
+                db.execute("INSERT OR IGNORE INTO core_setting_scopes VALUES(?,?,?,0,?)",
+                           (plugin_id, scope, scope_id, now))
+                row = db.execute("SELECT revision FROM core_setting_scopes WHERE plugin_id=? AND scope=? AND scope_id=?",
+                                 (plugin_id, scope, scope_id)).fetchone()
+                if row["revision"] != expected_revision:
+                    raise ConfigurationConflict("settings revision changed")
+                if authorize is not None and authorize() is not True:
+                    raise PermissionError("settings operation is no longer authorized")
+
+                reference, _secret_revision = self.secret_store._put_in_transaction(
+                    db, plugin_id=plugin_id, scope=scope, scope_id=scope_id,
+                    name=key, value=value, actor_ref=actor_ref)
+                revision = expected_revision + 1
+                db.execute("UPDATE core_setting_scopes SET revision=?,updated_at=? WHERE plugin_id=? AND scope=? AND scope_id=?",
+                           (revision, now, plugin_id, scope, scope_id))
+                previous = db.execute("SELECT 1 FROM core_setting_values WHERE plugin_id=? AND scope=? AND scope_id=? AND setting_key=?",
+                    (plugin_id, scope, scope_id, key)).fetchone()
+                db.execute("""INSERT INTO core_setting_values VALUES(?,?,?,?,?,?)
+                    ON CONFLICT(plugin_id,scope,scope_id,setting_key) DO UPDATE SET
+                    value_json=excluded.value_json,updated_at=excluded.updated_at""",
+                    (plugin_id, scope, scope_id, key,
+                     json.dumps(reference, ensure_ascii=True), now))
+                db.execute("""INSERT INTO core_settings_audit
+                    (occurred_at,actor_ref,plugin_id,scope,scope_id,setting_key,action,revision)
+                    VALUES(?,?,?,?,?,?,?,?)""",
+                    (now, actor_ref, plugin_id, scope, scope_id, key,
+                     "updated" if previous else "created", revision))
+
+                persisted = {item["setting_key"]: json.loads(item["value_json"])
+                    for item in db.execute("""SELECT setting_key,value_json
+                        FROM core_setting_values WHERE plugin_id=? AND scope=? AND scope_id=?""",
+                        (plugin_id, scope, scope_id)).fetchall()}
+                for required_field in schema.fields:
+                    if scope not in required_field.scopes or not required_field.required:
+                        continue
+                    current = persisted.get(required_field.key, required_field.default)
+                    if required_field.field_type == "secret":
+                        configured = (current == reference if required_field.key == key
+                            else bool(self.secret_store and self.secret_store.is_configured(
+                                current, plugin_id=plugin_id, scope=scope,
+                                scope_id=scope_id, name=required_field.key)))
+                        if not configured:
+                            raise ConfigurationError("required setting is not configured")
+                    elif current is None or current == "":
+                        raise ConfigurationError("required setting is not configured")
+                db.commit()
+                return revision
+            except Exception:
+                db.rollback()
+                raise
+
+    def revoke_secret(self, schema: ConfigurationSchema, key: str, *,
+                      scope: str, scope_id: str, actor_ref: str,
+                      expected_revision: int,
+                      authorize: Callable[[], bool] | None = None) -> int:
+        plugin_id, scope, scope_id = self._scope(schema.plugin_id, scope, scope_id)
+        if self.secret_store is None or self.secret_store.database != self.database:
+            raise ConfigurationError("atomic Secret Store is unavailable")
+        field = next((item for item in schema.fields if item.key == key), None)
+        if field is None or field.field_type != "secret" or scope not in field.scopes:
+            raise ConfigurationError("secret setting is not declared for this scope")
+        if field.required:
+            raise ConfigurationError("required secrets cannot be removed")
+        if not isinstance(actor_ref, str) or not actor_ref or len(actor_ref) > 200:
+            raise ConfigurationError("settings actor is required")
+        if type(expected_revision) is not int or expected_revision < 0:
+            raise ConfigurationError("expected settings revision is invalid")
+
+        now = self._now()
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                self._verify_registered_schema_on_connection(db, schema)
+                row = db.execute("SELECT revision FROM core_setting_scopes WHERE plugin_id=? AND scope=? AND scope_id=?",
+                    (plugin_id, scope, scope_id)).fetchone()
+                current_revision = row["revision"] if row else 0
+                if current_revision != expected_revision:
+                    raise ConfigurationConflict("settings revision changed")
+                if authorize is not None and authorize() is not True:
+                    raise PermissionError("settings operation is no longer authorized")
+                setting = db.execute("""SELECT value_json FROM core_setting_values
+                    WHERE plugin_id=? AND scope=? AND scope_id=? AND setting_key=?""",
+                    (plugin_id, scope, scope_id, key)).fetchone()
+                if setting is None:
+                    raise ConfigurationError("secret setting is not configured")
+                reference = json.loads(setting["value_json"])
+                self.secret_store._revoke_in_transaction(db, reference=reference,
+                    plugin_id=plugin_id, scope=scope, scope_id=scope_id,
+                    name=key, actor_ref=actor_ref)
+                revision = expected_revision + 1
+                db.execute("UPDATE core_setting_scopes SET revision=?,updated_at=? WHERE plugin_id=? AND scope=? AND scope_id=?",
+                    (revision, now, plugin_id, scope, scope_id))
+                db.execute("DELETE FROM core_setting_values WHERE plugin_id=? AND scope=? AND scope_id=? AND setting_key=?",
+                    (plugin_id, scope, scope_id, key))
+                db.execute("""INSERT INTO core_settings_audit
+                    (occurred_at,actor_ref,plugin_id,scope,scope_id,setting_key,action,revision)
+                    VALUES(?,?,?,?,?,?,?,?)""",
+                    (now, actor_ref, plugin_id, scope, scope_id, key, "removed", revision))
+                db.commit()
+                return revision
+            except Exception:
+                db.rollback()
+                raise
+
     def _verify_registered_schema_on_connection(self, db, schema):
         try:
             row = db.execute("SELECT schema_version,schema_hash FROM core_setting_definitions WHERE plugin_id=?",
@@ -554,3 +684,39 @@ class CoreSettingsAccess:
                                 values=values, actor_ref=actor,
                                 expected_revision=expected_revision,
                                 authorize=reauthorize)
+
+    def write_secret(self, plugin_id: str, key: str, value: str, *,
+                     scope: str, expected_revision: int) -> int:
+        if scope not in {"core", "plugin"}:
+            raise PermissionError("only Superadmin may configure global secrets")
+        schema, identity, scope_id = self._context(plugin_id, scope)
+        actor = self.actor_ref(identity)
+        if not isinstance(actor, str) or not actor or len(actor) > 200:
+            raise PermissionError("settings actor reference is unavailable")
+
+        def reauthorize():
+            current_schema, current_identity, current_scope_id = self._context(plugin_id, scope)
+            return (current_schema is schema and current_identity == identity
+                    and current_scope_id == scope_id)
+
+        return self.store.write_secret(schema, key, value, scope=scope,
+            scope_id=scope_id, actor_ref=actor, expected_revision=expected_revision,
+            authorize=reauthorize)
+
+    def revoke_secret(self, plugin_id: str, key: str, *, scope: str,
+                      expected_revision: int) -> int:
+        if scope not in {"core", "plugin"}:
+            raise PermissionError("only Superadmin may configure global secrets")
+        schema, identity, scope_id = self._context(plugin_id, scope)
+        actor = self.actor_ref(identity)
+        if not isinstance(actor, str) or not actor or len(actor) > 200:
+            raise PermissionError("settings actor reference is unavailable")
+
+        def reauthorize():
+            current_schema, current_identity, current_scope_id = self._context(plugin_id, scope)
+            return (current_schema is schema and current_identity == identity
+                    and current_scope_id == scope_id)
+
+        return self.store.revoke_secret(schema, key, scope=scope,
+            scope_id=scope_id, actor_ref=actor, expected_revision=expected_revision,
+            authorize=reauthorize)

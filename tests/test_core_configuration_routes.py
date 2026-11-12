@@ -11,7 +11,7 @@ from core.configuration_routes import register_core_settings_routes
 from core.contracts import (AuthorizationDecision, ClientContext, CoreServices,
                             Identity)
 from core.csrf import SessionCSRF
-from core.secret_store import SecretStore
+from core.secret_store import SecretAccessDenied, SecretStore
 
 
 class KeyProvider:
@@ -27,9 +27,9 @@ class CoreSettingsRoutesTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="core-settings-http-")
         self.addCleanup(self.temp.cleanup)
         database = Path(self.temp.name) / "settings.sqlite"
-        secrets = SecretStore(database, KeyProvider())
-        secrets.initialize_schema()
-        self.store = CoreSettingsStore(database, secrets)
+        self.secrets = SecretStore(database, KeyProvider())
+        self.secrets.initialize_schema()
+        self.store = CoreSettingsStore(database, self.secrets)
         self.store.initialize_schema()
         self.schema = ConfigurationSchema.from_mapping("ticker", 1, {"version": 1,
             "fields": [
@@ -43,6 +43,8 @@ class CoreSettingsRoutesTests(unittest.TestCase):
         self.identity = Identity("admin-synthetic", None, "superadmin")
         self.configure_allowed = False
         self.authorization_calls = 0
+        self.admin_authorization_calls = 0
+        self.deny_admin_on_call = None
         self.revoke_on_second_check = False
         self.csrf = SessionCSRF()
         services = CoreServices(
@@ -69,7 +71,11 @@ class CoreSettingsRoutesTests(unittest.TestCase):
 
     def _authorize(self, request):
         if request.permission == "admin:core":
-            return AuthorizationDecision(self.identity.role == "superadmin")
+            self.admin_authorization_calls += 1
+            allowed = self.identity.role == "superadmin"
+            if self.deny_admin_on_call == self.admin_authorization_calls:
+                allowed = False
+            return AuthorizationDecision(allowed)
         if request.permission == "ticker:configure":
             self.authorization_calls += 1
             allowed = self.configure_allowed
@@ -108,6 +114,93 @@ class CoreSettingsRoutesTests(unittest.TestCase):
         self.assertNotIn(reference.encode(), page.data)
         self.assertNotIn(b"synthetic-secret-value", page.data)
         self.assertNotIn(b"setting.smtp_password", page.data)
+
+    def test_admin_can_set_and_rotate_secret_without_leaking_it(self):
+        page = self.client.get("/dashboard/admin/settings")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"/dashboard/admin/settings/ticker/plugin/secret/smtp_password", page.data)
+        self.assertIn(b'type="password" name="secret_value"', page.data)
+        first = "synthetic-first-password"
+        response = self.client.post(
+            "/dashboard/admin/settings/ticker/plugin/secret/smtp_password", data={
+                "csrf_token": self.token, "revision": "0", "secret_value": first})
+        self.assertEqual(response.status_code, 303)
+        self.assertNotIn(first.encode(), response.get_data())
+        snapshot = self.store.read(self.schema, scope="plugin", scope_id="global")
+        self.assertEqual(snapshot["values"]["smtp_password"], {"configured": True})
+        self.assertEqual(self._read_secret("smtp_password"), first)
+        page = self.client.get("/dashboard/admin/settings")
+        self.assertIn(b"Segredo configurado: sim", page.data)
+        self.assertNotIn(first.encode(), page.data)
+
+        second = "synthetic-rotated-password"
+        rotated = self.client.post(
+            "/dashboard/admin/settings/ticker/plugin/secret/smtp_password", data={
+                "csrf_token": self.token, "revision": "1", "secret_value": second})
+        self.assertEqual(rotated.status_code, 303)
+        self.assertEqual(self._read_secret("smtp_password"), second)
+        reference = self._read_reference("smtp_password")
+        stale = self.client.post(
+            "/dashboard/admin/settings/ticker/plugin/secret/smtp_password/revoke", data={
+                "csrf_token": self.token, "revision": "1"})
+        self.assertEqual(stale.status_code, 303)
+        self.assertIn(b"revision_changed", stale.headers["Location"].encode())
+        revoked = self.client.post(
+            "/dashboard/admin/settings/ticker/plugin/secret/smtp_password/revoke", data={
+                "csrf_token": self.token, "revision": "2"})
+        self.assertEqual(revoked.status_code, 303)
+        self.assertFalse(self.store.read(self.schema, scope="plugin", scope_id="global")
+                         ["values"]["smtp_password"]["configured"])
+        with self.assertRaises(SecretAccessDenied):
+            self.secrets.get(reference, plugin_id="ticker", scope="plugin",
+                             scope_id="global", name="smtp_password")
+        self.assertNotIn(second.encode(), revoked.get_data())
+        raw = (self.store.database).read_bytes()
+        self.assertNotIn(first.encode(), raw)
+        self.assertNotIn(second.encode(), raw)
+
+    def _read_reference(self, key):
+        db = self.store._connect()
+        try:
+            import json
+            return json.loads(db.execute("""SELECT value_json FROM core_setting_values
+                WHERE plugin_id='ticker' AND scope='plugin' AND scope_id='global'
+                AND setting_key=?""", (key,)).fetchone()[0])
+        finally:
+            db.close()
+
+    def _read_secret(self, key):
+        return self.secrets.get(self._read_reference(key), plugin_id="ticker",
+            scope="plugin", scope_id="global", name=key)
+
+    def test_secret_route_requires_csrf_and_live_admin_authorization(self):
+        bad_csrf = self.client.post(
+            "/dashboard/admin/settings/ticker/plugin/secret/smtp_password", data={
+                "revision": "0", "secret_value": "synthetic-secret"})
+        self.assertEqual(bad_csrf.status_code, 400)
+        self.admin_authorization_calls = 0
+        self.deny_admin_on_call = 3
+        denied = self.client.post(
+            "/dashboard/admin/settings/ticker/plugin/secret/smtp_password", data={
+                "csrf_token": self.token, "revision": "0",
+                "secret_value": "synthetic-denied-secret"})
+        self.assertEqual(denied.status_code, 303)
+        self.assertFalse(self.store.read(self.schema, scope="plugin",
+            scope_id="global")["values"]["smtp_password"]["configured"])
+
+        created = self.client.post(
+            "/dashboard/admin/settings/ticker/plugin/secret/smtp_password", data={
+                "csrf_token": self.token, "revision": "0",
+                "secret_value": "synthetic-revocation-guard"})
+        self.assertEqual(created.status_code, 303)
+        self.admin_authorization_calls = 0
+        self.deny_admin_on_call = 3
+        denied_revoke = self.client.post(
+            "/dashboard/admin/settings/ticker/plugin/secret/smtp_password/revoke", data={
+                "csrf_token": self.token, "revision": "1"})
+        self.assertEqual(denied_revoke.status_code, 303)
+        self.assertTrue(self.store.read(self.schema, scope="plugin",
+            scope_id="global")["values"]["smtp_password"]["configured"])
 
     def test_client_scoped_settings_use_core_context_and_permission(self):
         self.identity = Identity("client-user", "account-a", "client")

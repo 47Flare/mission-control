@@ -2,6 +2,7 @@
 from contextlib import closing
 from pathlib import Path
 import sqlite3
+import threading
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -212,6 +213,69 @@ class CoreConfigurationTests(unittest.TestCase):
             audit = db.execute("SELECT setting_key,action FROM core_settings_audit").fetchall()
         self.assertEqual(audit, [("mail_password", "created")])
         self.assertNotIn("never-store-in-plain", self.database.read_bytes().decode("latin1"))
+
+    def test_secret_and_settings_reference_commit_atomically(self):
+        core_schema = ConfigurationSchema.from_mapping("core", 1, {"version": 1,
+            "fields": [{"key": "mail_password", "type": "secret", "scopes": ["core"]}]})
+        self.store.register_schema(core_schema)
+        revision = self.store.write_secret(core_schema, "mail_password",
+            "synthetic-atomic-password", scope="core", scope_id="global",
+            actor_ref="admin:synthetic", expected_revision=0,
+            authorize=lambda: True)
+        self.assertEqual(revision, 1)
+        self.assertEqual(self.store.read(core_schema, scope="core", scope_id="global")
+            ["values"]["mail_password"], {"configured": True})
+        self.assertNotIn("synthetic-atomic-password", self.database.read_bytes().decode("latin1"))
+
+    def test_secret_write_rolls_back_when_authorization_or_key_provisioning_fails(self):
+        core_schema = ConfigurationSchema.from_mapping("core", 1, {"version": 1,
+            "fields": [{"key": "mail_password", "type": "secret", "scopes": ["core"]}]})
+        self.store.register_schema(core_schema)
+        with self.assertRaises(PermissionError):
+            self.store.write_secret(core_schema, "mail_password", "synthetic-denied",
+                scope="core", scope_id="global", actor_ref="admin:synthetic",
+                expected_revision=0, authorize=lambda: False)
+        self.secrets.key_provider = type("UnavailableKeys", (), {
+            "active_key": lambda _self: (_ for _ in ()).throw(RuntimeError("synthetic key failure")),
+            "key": lambda _self, _key_id: None,
+        })()
+        with self.assertRaisesRegex(RuntimeError, "synthetic key failure"):
+            self.store.write_secret(core_schema, "mail_password", "synthetic-key-failure",
+                scope="core", scope_id="global", actor_ref="admin:synthetic",
+                expected_revision=0, authorize=lambda: True)
+        self.assertEqual(self.store.read(core_schema, scope="core", scope_id="global")
+            ["revision"], 0)
+        with closing(sqlite3.connect(self.database)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM core_secret_items").fetchone(), (0,))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM core_secret_audit").fetchone(), (0,))
+
+    def test_concurrent_secret_writes_use_settings_revision_cas(self):
+        core_schema = ConfigurationSchema.from_mapping("core", 1, {"version": 1,
+            "fields": [{"key": "mail_password", "type": "secret", "scopes": ["core"]}]})
+        self.store.register_schema(core_schema)
+        barrier = threading.Barrier(2)
+        outcomes = []
+
+        def write(value):
+            barrier.wait()
+            try:
+                outcomes.append(self.store.write_secret(core_schema, "mail_password", value,
+                    scope="core", scope_id="global", actor_ref="admin:synthetic",
+                    expected_revision=0, authorize=lambda: True))
+            except ConfigurationConflict:
+                outcomes.append("conflict")
+
+        threads = [threading.Thread(target=write, args=(value,)) for value in
+                   ("synthetic-concurrent-one", "synthetic-concurrent-two")]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=5)
+        self.assertTrue(all(not thread.is_alive() for thread in threads))
+        self.assertCountEqual(outcomes, [1, "conflict"])
+        with closing(sqlite3.connect(self.database)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM core_secret_items").fetchone(), (1,))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM core_secret_audit").fetchone(), (1,))
 
     def test_schema_initialization_is_idempotent(self):
         self.store.initialize_schema()

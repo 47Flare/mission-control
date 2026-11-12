@@ -324,6 +324,24 @@ class SecretStore:
 
     def put(self, *, plugin_id: str, scope: str, scope_id: str, name: str,
             value: str, actor_ref: str, expected_revision: int | None = None) -> tuple[str, int]:
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            result = self._put_in_transaction(db, plugin_id=plugin_id,
+                scope=scope, scope_id=scope_id, name=name, value=value,
+                actor_ref=actor_ref, expected_revision=expected_revision)
+            db.commit()
+            return result
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def _put_in_transaction(self, db, *, plugin_id: str, scope: str, scope_id: str,
+                            name: str, value: str, actor_ref: str,
+                            expected_revision: int | None = None) -> tuple[str, int]:
+        """Insert or rotate a secret in the caller's transaction (host-internal)."""
         plugin_id, scope, scope_id, name = self._scope(plugin_id, scope, scope_id, name)
         if not isinstance(value, str) or not value or len(value.encode("utf-8")) > 65536:
             raise ValueError("secret value must be non-empty and at most 64 KiB")
@@ -336,41 +354,32 @@ class SecretStore:
         now = self._now()
         reference = _REF_PREFIX + secrets.token_urlsafe(24)
         nonce = os.urandom(12)
-        db = self._connect()
-        try:
-            db.execute("BEGIN IMMEDIATE")
-            old = db.execute("""SELECT * FROM core_secret_items
-                WHERE plugin_id=? AND scope=? AND scope_id=? AND name=? AND status='active'""",
-                (plugin_id, scope, scope_id, name)).fetchone()
-            if old is None:
-                if expected_revision not in (None, 0):
-                    raise SecretConflict("secret revision changed")
-                revision, action = 1, "created"
-                associated = _associated_data(plugin_id, scope, scope_id, name, reference)
-                ciphertext = AESGCM(key).encrypt(nonce, value.encode("utf-8"), associated)
-                db.execute("""INSERT INTO core_secret_items VALUES(?,?,?,?,?,?,?,?,?,'active',?,?)""",
-                    (reference, plugin_id, scope, scope_id, name, key_id, nonce,
-                     ciphertext, revision, now, now))
-            else:
-                if old["status"] != "active":
-                    raise SecretAccessDenied("secret is revoked")
-                if expected_revision is not None and expected_revision != old["revision"]:
-                    raise SecretConflict("secret revision changed")
-                reference, revision, action = old["reference"], old["revision"] + 1, "rotated"
-                associated = _associated_data(plugin_id, scope, scope_id, name, reference)
-                ciphertext = AESGCM(key).encrypt(nonce, value.encode("utf-8"), associated)
-                db.execute("""UPDATE core_secret_items SET key_id=?,nonce=?,ciphertext=?,
-                    revision=?,updated_at=? WHERE reference=?""",
-                    (key_id, nonce, ciphertext, revision, now, reference))
-            self._audit(db, actor_ref, plugin_id, scope, scope_id, name,
-                        action, reference, now)
-            db.commit()
-            return reference, revision
-        except Exception:
-            db.rollback()
-            raise
-        finally:
-            db.close()
+        old = db.execute("""SELECT * FROM core_secret_items
+            WHERE plugin_id=? AND scope=? AND scope_id=? AND name=? AND status='active'""",
+            (plugin_id, scope, scope_id, name)).fetchone()
+        if old is None:
+            if expected_revision not in (None, 0):
+                raise SecretConflict("secret revision changed")
+            revision, action = 1, "created"
+            associated = _associated_data(plugin_id, scope, scope_id, name, reference)
+            ciphertext = AESGCM(key).encrypt(nonce, value.encode("utf-8"), associated)
+            db.execute("""INSERT INTO core_secret_items VALUES(?,?,?,?,?,?,?,?,?,'active',?,?)""",
+                (reference, plugin_id, scope, scope_id, name, key_id, nonce,
+                 ciphertext, revision, now, now))
+        else:
+            if old["status"] != "active":
+                raise SecretAccessDenied("secret is revoked")
+            if expected_revision is not None and expected_revision != old["revision"]:
+                raise SecretConflict("secret revision changed")
+            reference, revision, action = old["reference"], old["revision"] + 1, "rotated"
+            associated = _associated_data(plugin_id, scope, scope_id, name, reference)
+            ciphertext = AESGCM(key).encrypt(nonce, value.encode("utf-8"), associated)
+            db.execute("""UPDATE core_secret_items SET key_id=?,nonce=?,ciphertext=?,
+                revision=?,updated_at=? WHERE reference=?""",
+                (key_id, nonce, ciphertext, revision, now, reference))
+        self._audit(db, actor_ref, plugin_id, scope, scope_id, name,
+                    action, reference, now)
+        return reference, revision
 
     @staticmethod
     def _audit(db, actor_ref, plugin_id, scope, scope_id, name, action, reference, now):
@@ -416,25 +425,36 @@ class SecretStore:
     def revoke(self, reference: str, *, plugin_id: str, scope: str,
                scope_id: str, name: str, actor_ref: str) -> bool:
         plugin_id, scope, scope_id, name = self._scope(plugin_id, scope, scope_id, name)
-        now = self._now()
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
-                row = db.execute("""SELECT reference FROM core_secret_items WHERE reference=?
-                    AND plugin_id=? AND scope=? AND scope_id=? AND name=? AND status='active'""",
-                    (reference, plugin_id, scope, scope_id, name)).fetchone()
-                if row is None:
-                    db.commit()
-                    return False
-                db.execute("UPDATE core_secret_items SET status='revoked',ciphertext=x'',nonce=x'',updated_at=? WHERE reference=?",
-                           (now, reference))
-                self._audit(db, actor_ref, plugin_id, scope, scope_id, name,
-                            "revoked", reference, now)
+                result = self._revoke_in_transaction(db, reference=reference,
+                    plugin_id=plugin_id, scope=scope, scope_id=scope_id,
+                    name=name, actor_ref=actor_ref)
                 db.commit()
-                return True
+                return result
             except Exception:
                 db.rollback()
                 raise
+
+    def _revoke_in_transaction(self, db, *, reference: str, plugin_id: str,
+                               scope: str, scope_id: str, name: str,
+                               actor_ref: str) -> bool:
+        """Revoke one namespaced secret using a caller-owned transaction."""
+        plugin_id, scope, scope_id, name = self._scope(plugin_id, scope, scope_id, name)
+        if not isinstance(reference, str) or not reference.startswith(_REF_PREFIX):
+            return False
+        now = self._now()
+        row = db.execute("""SELECT reference FROM core_secret_items WHERE reference=?
+            AND plugin_id=? AND scope=? AND scope_id=? AND name=? AND status='active'""",
+            (reference, plugin_id, scope, scope_id, name)).fetchone()
+        if row is None:
+            return False
+        db.execute("UPDATE core_secret_items SET status='revoked',ciphertext=x'',nonce=x'',updated_at=? WHERE reference=?",
+                   (now, reference))
+        self._audit(db, actor_ref, plugin_id, scope, scope_id, name,
+                    "revoked", reference, now)
+        return True
 
     def rotate_encryption_key(self, *, actor_ref: str) -> int:
         """Re-encrypt all active rows under the provider's active key atomically.
