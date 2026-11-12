@@ -49,6 +49,7 @@ class CoreEventTests(unittest.TestCase):
             db.execute("DROP TABLE core_event_deliveries")
             db.execute("DROP TABLE core_event_subscriptions")
             db.execute("DROP TABLE core_event_outbox")
+            db.execute("DROP TRIGGER core_admin_audit_to_event_outbox")
             db.execute("UPDATE core_admin_schema SET version=7")
             db.commit()
         with patch("core.administration.initialize_event_tables",
@@ -66,13 +67,19 @@ class CoreEventTests(unittest.TestCase):
 
     def test_domain_mutation_and_event_commit_atomically(self):
         before = self._event_count()
-        with patch("core.administration.emit_on_connection", side_effect=RuntimeError("lab failure")):
-            with self.assertRaisesRegex(RuntimeError, "lab failure"):
-                self.admin.mutate(self.actor, "account_create", {"name": "Atomic test"})
+        with closing(sqlite3.connect(self.db_path)) as db:
+            db.execute("CREATE TRIGGER fail_event_insert BEFORE INSERT ON core_event_outbox "
+                       "BEGIN SELECT RAISE(ABORT,'synthetic event failure'); END")
+            db.commit()
+        with self.assertRaisesRegex(ValueError, "conflict_or_reference_invalid"):
+            self.admin.mutate(self.actor, "account_create", {"name": "Atomic test"})
         with closing(sqlite3.connect(self.db_path)) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM core_accounts").fetchone()[0], 0)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM core_admin_audit").fetchone()[0], 0)
         self.assertEqual(self._event_count(), before)
+        with closing(sqlite3.connect(self.db_path)) as db:
+            db.execute("DROP TRIGGER fail_event_insert")
+            db.commit()
 
         account_id = self.admin.mutate(self.actor, "account_create", {"name": "Committed"})
         with closing(sqlite3.connect(self.db_path)) as db:

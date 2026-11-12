@@ -2095,47 +2095,6 @@ class AdministrationStore:
             else:
                 raise ValueError("action_invalid")
             db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,?,?,?)", (now,actor,event,entity,entity_id))
-            event_types = {
-                "account.created": "core.account.created",
-                "account.updated": "core.account.updated",
-                "account.disabled": "core.account.disabled",
-                "user.created": "core.user.created",
-                "user.updated": "core.user.updated",
-                "user.disabled": "core.user.disabled",
-                "user.recovered_pending": "core.user.recovered_pending",
-                "membership.created": "core.membership.created",
-                "membership.role_changed": "core.membership.role_changed",
-                "membership.revoked": "core.membership.revoked",
-                "permission.granted": "core.permission.granted",
-                "permission.revoked": "core.permission.revoked",
-                "server.created": "core.resource.created",
-                "server.updated": "core.resource.updated",
-            }
-            event_type = event_types.get(event)
-            event_account_id = None
-            subject_ref = entity_id
-            if entity == "account":
-                event_account_id = entity_id
-            elif entity in {"membership", "permission"}:
-                parts = entity_id.split(":")
-                if len(parts) >= 2:
-                    subject_ref, event_account_id = parts[0], parts[1]
-            elif entity == "server":
-                server_owner = db.execute(
-                    "SELECT account_id FROM core_servers WHERE id=?", (entity_id,)).fetchone()
-                if server_owner is not None:
-                    event_account_id = server_owner["account_id"]
-            if event_type:
-                emit_on_connection(db, event_type=event_type, producer="core",
-                    account_id=event_account_id, subject_ref=subject_ref,
-                    payload={"entity_type": entity, "operation": event.split(".")[-1]},
-                    idempotency_key="domain-" + uuid4().hex, occurred_at=now)
-            if action == "account_create_managed":
-                emit_on_connection(db, event_type="core.membership.created",
-                    producer="core", account_id=event_account_id,
-                    subject_ref=manager_id,
-                    payload={"entity_type": "membership", "operation": "created"},
-                    idempotency_key="domain-" + uuid4().hex, occurred_at=now)
             if (action == "user_update" and previous_email is not None
                     and previous_email.casefold() != values.get("email", "").strip().casefold()):
                 emit_on_connection(db, event_type="core.user.email_changed",

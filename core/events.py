@@ -152,6 +152,39 @@ def initialize_event_tables(db):
                "ON core_event_outbox(occurred_at,event_id)")
     db.execute("CREATE INDEX IF NOT EXISTS core_event_delivery_claim_idx "
                "ON core_event_deliveries(plugin_id,state,available_at,lease_until)")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS core_admin_audit_to_event_outbox
+        AFTER INSERT ON core_admin_audit
+        BEGIN
+          INSERT INTO core_event_outbox
+            (event_id,event_type,schema_version,occurred_at,producer,account_id,
+             subject_ref,correlation_id,idempotency_key,payload_json,created_at)
+          VALUES(
+            'evt_' || lower(hex(randomblob(16))),
+            'core.' || NEW.event,
+            1, NEW.occurred_at, 'core',
+            CASE
+              WHEN NEW.entity_type='account' THEN NEW.entity_id
+              WHEN NEW.entity_type='server' THEN
+                (SELECT account_id FROM core_servers WHERE id=NEW.entity_id)
+              WHEN NEW.entity_type IN ('membership','permission') THEN
+                CASE WHEN instr(NEW.entity_id,':')=0 THEN NULL ELSE
+                  CASE WHEN instr(substr(NEW.entity_id,instr(NEW.entity_id,':')+1),':')=0
+                    THEN substr(NEW.entity_id,instr(NEW.entity_id,':')+1)
+                    ELSE substr(substr(NEW.entity_id,instr(NEW.entity_id,':')+1),
+                      1,instr(substr(NEW.entity_id,instr(NEW.entity_id,':')+1),':')-1)
+                  END
+                END
+              WHEN NEW.entity_type='permission_override' THEN
+                substr(NEW.entity_id,1,instr(NEW.entity_id,':')-1)
+              WHEN NEW.entity_type='service' THEN
+                (SELECT account_id FROM core_account_services WHERE id=NEW.entity_id)
+              WHEN NEW.entity_type='account_package' THEN
+                (SELECT account_id FROM core_account_packages WHERE id=NEW.entity_id)
+              ELSE NULL
+            END,
+            NEW.entity_id, NULL, 'admin-audit:' || NEW.id, '{}', NEW.occurred_at
+          );
+        END""")
 
 
 def emit_on_connection(db, *, event_type, producer="core", account_id=None,
