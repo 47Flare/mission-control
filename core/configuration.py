@@ -338,6 +338,36 @@ class CoreSettingsStore:
         return {"revision": row["revision"] if row else 0, "values": values,
                 "schema_version": schema.version}
 
+    def resolve_secret_for_host(self, schema: ConfigurationSchema, key: str, *,
+                                scope: str, scope_id: str) -> str | None:
+        """Resolve a registered secret for trusted host services only.
+
+        This is intentionally separate from ``read``: settings snapshots sent
+        to plugins or HTTP views contain only a configured boolean. Callers
+        must be host-owned code and must never serialize or log the result.
+        """
+        plugin_id, scope, scope_id = self._scope(schema.plugin_id, scope, scope_id)
+        if (plugin_id, scope, scope_id) != ("core", "core", "global"):
+            raise ConfigurationError("host secret resolution is restricted to global Core settings")
+        field = next((item for item in schema.fields if item.key == key), None)
+        if field is None or field.field_type != "secret" or scope not in field.scopes:
+            raise ConfigurationError("host secret field is not declared for this scope")
+        if self.secret_store is None:
+            return None
+        with closing(self._connect()) as db:
+            self._verify_registered_schema_on_connection(db, schema)
+            row = db.execute("""SELECT value_json FROM core_setting_values
+                WHERE plugin_id=? AND scope=? AND scope_id=? AND setting_key=?""",
+                (plugin_id, scope, scope_id, key)).fetchone()
+        if row is None:
+            return None
+        reference = json.loads(row["value_json"])
+        if not self.secret_store.is_configured(reference, plugin_id=plugin_id,
+                scope=scope, scope_id=scope_id, name=key):
+            return None
+        return self.secret_store.get(reference, plugin_id=plugin_id,
+            scope=scope, scope_id=scope_id, name=key)
+
     def write(self, schema: ConfigurationSchema, *, scope: str, scope_id: str,
               values: Mapping[str, Any], actor_ref: str,
               expected_revision: int,

@@ -38,6 +38,10 @@ class SMTPAuthCheck:
     error_code: str | None = None
 
 
+class SMTPCredentialsUnavailable(RuntimeError):
+    """Credentials are absent or unavailable from the configured secret source."""
+
+
 @dataclass(frozen=True)
 class SMTPTransportConfig:
     """Validated transport and sender settings supplied by the Core host."""
@@ -80,13 +84,17 @@ class CoreTransactionalMailer:
 
     def __init__(self, password: str = "", *, username: str | None = None,
                  config: SMTPTransportConfig | None = None, smtp_factory=None,
-                 starttls_factory=None, timeout: float = 12.0):
+                 starttls_factory=None, timeout: float = 12.0,
+                 password_provider=None):
         config = config or SMTPTransportConfig(username=username or SUPPORT_ADDRESS)
         if not isinstance(config, SMTPTransportConfig):
             raise TypeError("SMTP transport configuration is required")
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 1 <= timeout <= 60:
             raise ValueError("smtp_configuration_invalid")
         self._password = password if isinstance(password, str) else ""
+        if password_provider is not None and not callable(password_provider):
+            raise TypeError("SMTP password provider must be callable")
+        self._password_provider = password_provider
         self.config = config
         self._smtp_factory = smtp_factory
         self._starttls_factory = starttls_factory
@@ -109,7 +117,46 @@ class CoreTransactionalMailer:
 
     @property
     def configured(self) -> bool:
-        return bool(self._password)
+        try:
+            return bool(self._current_password())
+        except Exception:
+            return False
+
+    def _current_password(self) -> str:
+        value = (self._password_provider() if self._password_provider is not None
+                 else self._password)
+        if not isinstance(value, str) or not value:
+            raise SMTPCredentialsUnavailable("smtp_credentials_unavailable")
+        return value
+
+    @classmethod
+    def from_core_settings(cls, store, schema):
+        """Build the mailer from a host-registered Core schema.
+
+        A missing secret leaves the mailer dormant; schema or configuration
+        read failures raise for the host to handle fail-closed. It never falls
+        back to environment credentials once this source is selected. The
+        password is resolved just-in-time and never retained in the mailer or
+        exposed through settings snapshots.
+        """
+        from .mail_settings import has_core_mail_settings_schema
+
+        if not has_core_mail_settings_schema(schema):
+            raise ValueError("registered Core mail settings schema is incompatible")
+        snapshot = store.read(schema, scope="core", scope_id="global")
+        values = snapshot["values"]
+        config = SMTPTransportConfig(
+            host=values["mail.smtp_host"],
+            port=values["mail.smtp_port"],
+            security=values["mail.smtp_security"],
+            username=values["mail.smtp_username"],
+            sender_email=values["mail.sender_email"],
+            sender_name=values["mail.sender_name"],
+            public_base_url=values["mail.public_base_url"],
+        )
+        provider = lambda: store.resolve_secret_for_host(
+            schema, "mail.smtp_password", scope="core", scope_id="global")
+        return cls(config=config, password_provider=provider)
 
     def _connect_authenticated(self):
         context = ssl.create_default_context()
@@ -124,7 +171,7 @@ class CoreTransactionalMailer:
             client.ehlo()
             client.starttls(context=context)
             client.ehlo()
-        client.login(self.config.username, self._password)
+        client.login(self.config.username, self._current_password())
         return client
 
     def send_activation_invite(self, *, recipient: str, display_name: str,
@@ -166,6 +213,8 @@ class CoreTransactionalMailer:
             return SMTPAuthCheck("authenticated")
         except smtplib.SMTPAuthenticationError:
             return SMTPAuthCheck("failed", "smtp_auth_rejected")
+        except SMTPCredentialsUnavailable:
+            return SMTPAuthCheck("unavailable", "smtp_not_configured")
         except (smtplib.SMTPException, OSError, socket.timeout, TimeoutError, ssl.SSLError):
             return SMTPAuthCheck("unavailable", "smtp_connection_failed")
         except Exception:
@@ -192,6 +241,8 @@ class CoreTransactionalMailer:
         except (smtplib.SMTPAuthenticationError, smtplib.SMTPRecipientsRefused,
                 smtplib.SMTPSenderRefused, smtplib.SMTPDataError):
             return MailSubmission("failed", "smtp_rejected")
+        except SMTPCredentialsUnavailable:
+            return MailSubmission("unavailable", "smtp_not_configured")
         except (smtplib.SMTPServerDisconnected, socket.timeout, TimeoutError,
                 OSError, ssl.SSLError, smtplib.SMTPException):
             # A disconnect after DATA may mean the server accepted the mail.

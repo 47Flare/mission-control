@@ -1,0 +1,43 @@
+# Core 2.0 — configuração do mailer transacional
+
+## Estado
+
+O mailer standalone pode consumir o schema `core_mail_settings_schema()` em
+`core/mail_settings.py`. A integração é opt-in: o host inclui esse schema no
+`settings_schemas` passado a `initialize_standalone_settings()` e a
+`create_standalone_app()`, usando o mesmo schema registado na SQLite e a chave
+externa já provisionada. O arranque não inicializa nem migra os stores.
+
+O schema contém host, porta, modo TLS (`ssl` ou `starttls`), utilizador,
+remetente, nome de remetente, URL pública e referência do segredo SMTP. Os
+defaults reproduzem os valores legados; ativar Core Settings sem valores
+explícitos não altera por si só o transporte atual.
+
+## Segredo
+
+`mail.smtp_password` é uma referência Secret Store em scope global Core. O
+host provisiona o valor através do `SecretStore`; a UI Core apresenta apenas
+se está configurado. `CoreSettingsStore.resolve_secret_for_host()` só deve ser
+chamado por serviços confiáveis do host e nunca pelo plugin ou por uma rota
+HTTP. O mailer resolve o valor em memória imediatamente antes de autenticar,
+não o conserva no objeto e não o escreve em logs, configuração comum ou
+respostas HTTP.
+
+Se o schema Core estiver registado mas a chave, a referência ou o segredo
+estiver indisponível, o mailer permanece indisponível. Não usa credenciais de
+ambiente como fallback nessa composição. Se Core Settings não estiver
+composto, o fallback `from_environment()` existente mantém compatibilidade.
+
+## Operação e limites
+
+Os valores não secretos são lidos na composição; alterações têm efeito após
+reiniciar/recompor a aplicação. O segredo é lido a cada operação de envio ou
+verificação de autenticação, permitindo rotação sem manter password antiga na
+memória do mailer. Nenhuma destas alterações inicia worker, valida conexão,
+executa probe ou envia mensagens automaticamente.
+
+Esta integração não fornece ainda formulário para provisionar ou revogar a
+password, allowlist de remetentes/destinatários, política de egress, API Core
+genérica de email, outbox comum ou templates. Não ativar SMTP real até haver
+política de destinos/egress, chave externa validada e teste autorizado num
+ambiente isolado.

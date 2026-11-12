@@ -12,7 +12,9 @@ from flask import Blueprint, abort, session
 
 from core.contracts import AuthorizationDecision, CoreServices, Identity
 from core.configuration import ConfigurationSchema, CoreSettingsStore
+from core.mail_settings import core_mail_settings_schema
 from core.csrf import SessionCSRF
+from core.secret_store import FileSecretKeyProvider, SecretStore
 from core.standalone import (StandaloneConfigurationError,
                              create_standalone_app,
                              initialize_standalone_instance,
@@ -240,6 +242,44 @@ class StandaloneCompositionTests(unittest.TestCase):
         self.assertEqual(update.status_code, 303)
         self.assertEqual(settings_store.read(schemas["core"], scope="core",
             scope_id="global")["values"]["display_name"], "Core 2")
+
+    def test_standalone_mailer_uses_opt_in_core_settings_and_secret_store(self):
+        initialize_standalone_instance(self.root)
+        _LocalAuthStore(self.root / "standalone.sqlite3").bootstrap_admin(
+            "synthetic-admin", "synthetic-test-password")
+        key_directory = Path(self.temp.name) / "core-mail-key-material"
+        key_directory.mkdir()
+        key_directory.chmod(0o700)
+        (key_directory / "active-key").write_text("synthetic-mail-key\n", encoding="ascii")
+        (key_directory / "synthetic-mail-key.key").write_bytes(b"s" * 32)
+        (key_directory / "active-key").chmod(0o600)
+        (key_directory / "synthetic-mail-key.key").chmod(0o600)
+        schema = core_mail_settings_schema()
+        schemas = {"core": schema}
+        initialize_standalone_settings(self.root, key_directory, schemas)
+
+        database = self.root / "standalone.sqlite3"
+        secrets_store = SecretStore(database, FileSecretKeyProvider(key_directory))
+        reference, _revision = secrets_store.put(
+            plugin_id="core", scope="core", scope_id="global",
+            name="mail.smtp_password", value="synthetic-secret-password",
+            actor_ref="synthetic-admin")
+        settings_store = CoreSettingsStore(database, secrets_store)
+        settings_store.write(schema, scope="core", scope_id="global",
+            values={"mail.smtp_password": reference}, actor_ref="synthetic-admin",
+            expected_revision=0)
+
+        with patch.dict("os.environ", {"FLAREBO_SMTP_PASSWORD": "must-not-fallback"}):
+            app = create_standalone_app(self.root, settings_key_directory=key_directory,
+                                        settings_schemas=schemas)
+        mailer = app.extensions["47flare.core_transactional_mailer"]
+        self.assertTrue(mailer.configured)
+        self.assertEqual(mailer.config.host, "mx.47flare.com")
+        self.assertEqual(mailer.config.port, 465)
+        self.assertEqual(mailer._password, "")
+        self.assertEqual(mailer._current_password(), "synthetic-secret-password")
+        self.assertEqual(settings_store.read(schema, scope="core", scope_id="global")
+                         ["values"]["mail.smtp_password"], {"configured": True})
 
     def test_settings_key_material_must_be_outside_the_instance(self):
         root = initialize_standalone_instance(self.root)

@@ -471,7 +471,23 @@ def create_standalone_app(instance_root: str | Path, *, settings_key_directory=N
         app.extensions["47flare.core_settings_access"] = settings_access
         app.extensions["47flare.core_settings.enabled"] = True
     from .transactional_mail import CoreTransactionalMailer
-    app.extensions["47flare.core_transactional_mailer"] = CoreTransactionalMailer.from_environment()
+    mailer = None
+    if settings_access is not None:
+        from .mail_settings import has_core_mail_settings_schema
+        core_mail_schema = settings_access.schemas.get("core")
+        if has_core_mail_settings_schema(core_mail_schema):
+            try:
+                mailer = CoreTransactionalMailer.from_core_settings(
+                    settings_access.store, core_mail_schema)
+            except Exception:
+                # Core remains available when its optional mail settings or
+                # external key material are unavailable. Do not fall back to
+                # environment credentials after selecting Core Settings.
+                app.logger.error("Core mail settings unavailable; mailer is dormant")
+                mailer = CoreTransactionalMailer("")
+    if mailer is None:
+        mailer = CoreTransactionalMailer.from_environment()
+    app.extensions["47flare.core_transactional_mailer"] = mailer
     from .administration_routes import register_administration_routes
     register_administration_routes(app, administration, getattr(auth, "client_access", None))
     if getattr(auth, "client_access", None) is not None:
