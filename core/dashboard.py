@@ -84,7 +84,7 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
                 or include_legacy_dashboard
                 or initialize_legacy_modules or include_legacy_support
                 or include_legacy_monitoring or include_core_client_auth_routes
-                or enabled or additional_plugin_specs or allow_source_tree
+                or enabled or allow_source_tree
                 or plugin_lifecycle_store is not None or approved_plugin_artifacts
                 or lifecycle_installed_provider is not None):
             raise ValueError("standalone composition forbids laboratory, legacy, and optional plugins")
@@ -96,8 +96,8 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
             raise ValueError("standalone composition requires Core session lifecycle services")
         if not include_core_dashboard_shell:
             raise ValueError("standalone composition requires the Core Dashboard shell")
-        sources = ()
-        trusted = set()
+        sources = core_plugin_sources(additional_plugin_specs=additional_plugin_specs)
+        trusted = {spec.name for spec in additional_plugin_specs}
     else:
         sources = core_plugin_sources(
             allow_source_tree=allow_source_tree,
@@ -275,6 +275,9 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
         _defer_plugin_state_apply=True,
         _standalone_root=standalone_root,
     )
+    if standalone:
+        app.extensions["47flare.standalone.plugin_catalog"] = tuple(
+            spec.name for spec in additional_plugin_specs)
     if auth_blueprint is not None:
         if standalone:
             _register_standalone_auth_blueprint(app, auth_blueprint)

@@ -72,6 +72,25 @@ class Core2ReferencePluginTests(unittest.TestCase):
         self.assertEqual(inactive.test_client().get("/reference/status").status_code, 404)
         self.assertEqual(inactive.test_client().get("/core/health").status_code, 200)
 
+    def test_plugin_factory_failure_does_not_remove_core_health(self):
+        from core.plugins import PluginSource
+        host = _Host()
+        services = CoreServices(identity=host, authorization=host, audit=host)
+        manifest = _source().manifest
+        failing = PluginSource(manifest, lambda: (_ for _ in ()).throw(RuntimeError("synthetic")))
+        app = create_core_app(
+            secret_key="synthetic-reference-key-for-tests-only-32-bytes",
+            services=services,
+            sources=(failing,),
+            trusted_plugins={"core2-reference"},
+            enabled_plugins={"core2-reference"},
+        )
+        client = app.test_client()
+        self.assertEqual(client.get("/reference/status").status_code, 404)
+        self.assertEqual(client.get("/core/health").status_code, 200)
+        self.assertEqual(app.extensions["47flare.plugin_manager"].states["core2-reference"],
+                         "failed")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

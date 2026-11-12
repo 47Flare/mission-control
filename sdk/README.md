@@ -29,4 +29,4 @@ O package de plugin não tem de importar módulos internos do Core. O host forne
 
 Leia primeiro `docs/core/PLUGIN_SDK_V1.md`. O builder `build_example.ps1` usa `--no-index`, lock de build e diretório externo para o artefacto. A wheel de exemplo não deve ser commitada. O host ainda exige aprovação explícita da distribuição e do `PluginDistributionSpec`. A prova do exemplo Core2 sem permissões próprias está em `sdk/tests/test_core2_reference_plugin.py`.
 
-O SDK e lifecycle têm harnesses laboratoriais. A instância standalone publicada tem uma allowlist vazia e não permite ativação opcional; não use estes exemplos como instrução de instalação operacional.
+O SDK tem harnesses sintéticos. O primeiro exercício operacional no standalone consta em `docs/core/releases/atlas-reference-plugin-standalone.md`; a aprovação do host continua necessária e a wheel nunca se ativa automaticamente.

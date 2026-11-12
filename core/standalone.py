@@ -1,13 +1,14 @@
-"""Explicit standalone composition for a single-Core, no-plugin installation.
+"""Explicit standalone composition for a single-Core installation.
 
 The instance bootstrap and login adapters own their SQLite database. This
 module only composes their Core services and the existing Dashboard shell.
-It never discovers optional packages, imports ``auth.py`` or enables the G62
-artifact lifecycle API.
+Optional packages are loaded only from a private, host-owned allowlist through
+the verified distribution loader; the Web process never installs packages.
 """
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 import hashlib
 import hmac
 import json
@@ -33,6 +34,7 @@ _OPTIONAL_PLUGIN_ROOTS = frozenset({
     "filer_plugin", "maily", "sql_eler", "ticker_gateway", "hosting_plugin",
     "activity_plugin", "plugins",
 })
+_PLUGIN_CATALOG_FILE = "plugins.json"
 
 
 class StandaloneConfigurationError(RuntimeError):
@@ -96,6 +98,45 @@ def _load_instance(root: Path) -> tuple[dict, str]:
     if not re.fullmatch(r"[0-9a-f]{64}", key):
         raise StandaloneConfigurationError("standalone session key is invalid")
     return config, key
+
+
+def _load_plugin_catalog(root: Path):
+    """Read strict host approvals; package metadata alone never enables code."""
+    from .plugin_sources import PluginDistributionSpec
+
+    path = root / _PLUGIN_CATALOG_FILE
+    if not path.exists():
+        return ()
+    _check_private_path(path)
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise StandaloneConfigurationError("standalone plugin catalog is invalid") from exc
+    if not isinstance(payload, dict) or set(payload) != {"format", "plugins"} or payload["format"] != 1:
+        raise StandaloneConfigurationError("standalone plugin catalog has an unsupported format")
+    entries = payload["plugins"]
+    if not isinstance(entries, list) or len(entries) > 64:
+        raise StandaloneConfigurationError("standalone plugin catalog has invalid entries")
+    specs = []
+    for item in entries:
+        if not isinstance(item, dict) or set(item) != {
+                "name", "distribution_name", "entry_point_name", "entry_point_value",
+                "module_name", "manifest_path", "port_keys", "initialize_on_startup"}:
+            raise StandaloneConfigurationError("standalone plugin catalog entry is invalid")
+        if not isinstance(item["port_keys"], list):
+            raise StandaloneConfigurationError("standalone plugin catalog capabilities are invalid")
+        try:
+            specs.append(PluginDistributionSpec(
+                name=item["name"], distribution_name=item["distribution_name"],
+                entry_point_name=item["entry_point_name"],
+                entry_point_value=item["entry_point_value"], module_name=item["module_name"],
+                manifest_path=item["manifest_path"], port_keys=tuple(item["port_keys"]),
+                initialize_on_startup=item["initialize_on_startup"]))
+        except (TypeError, ValueError) as exc:
+            raise StandaloneConfigurationError("standalone plugin catalog entry is invalid") from exc
+    if len({spec.name for spec in specs}) != len(specs):
+        raise StandaloneConfigurationError("standalone plugin catalog contains duplicate IDs")
+    return tuple(specs)
 
 
 def initialize_standalone_instance(instance_root: str | Path) -> Path:
@@ -283,7 +324,7 @@ class _StandalonePreferences:
 
 
 def create_standalone_app(instance_root: str | Path):
-    """Compose the real Core Dashboard with local auth and an empty plugin catalog."""
+    """Compose the real Core Dashboard with host-approved installed plugins."""
     root = _absolute_instance_root(instance_root)
     config, key = _load_instance(root)
     database_path = root / config["database"]
@@ -305,16 +346,27 @@ def create_standalone_app(instance_root: str | Path):
         raise StandaloneConfigurationError("standalone Core session lifecycle is unavailable")
 
     plugin_state = SQLitePluginStateStore(plugin_state_path)
-    if plugin_state.list():
-        raise StandaloneConfigurationError("standalone plugin-state catalog must be empty")
+    plugin_specs = _load_plugin_catalog(root)
+    from .plugin_sources import core_plugin_sources
+    from .plugin_permissions import SQLitePluginPermissionLifecycle
+    approved_sources = core_plugin_sources(additional_plugin_specs=plugin_specs)
+    if {source.manifest.name for source in approved_sources} != {spec.name for spec in plugin_specs}:
+        raise StandaloneConfigurationError("an approved plugin distribution is unavailable or invalid")
+    services = replace(auth.services, plugin_permission_lifecycle=
+                       SQLitePluginPermissionLifecycle(administration, approved_sources))
+    try:
+        auth = replace(auth, services=services)
+    except TypeError:
+        # Lightweight host test doubles need not use the production dataclass.
+        auth.services = services
 
     from .dashboard import create_modular_dashboard_app
     before_modules = set(sys.modules)
     app = create_modular_dashboard_app(
         secret_key=key,
-        services=auth.services,
+        services=services,
         enabled_plugins=(),
-        additional_plugin_specs=(),
+        additional_plugin_specs=plugin_specs,
         include_core_dashboard_shell=True,
         dashboard_read_model=_StandaloneDashboardReadModel(
             administration, getattr(auth, "client_access", None)),
@@ -335,15 +387,19 @@ def create_standalone_app(instance_root: str | Path):
     )
 
     manager = app.extensions.get("47flare.plugin_manager")
-    if (manager is None or manager.sources or manager.trusted_plugins
-            or manager._instances or manager.states):
-        raise StandaloneConfigurationError("standalone Core composed an unexpected plugin catalog")
-    if "47flare.plugin_admin.read_only" not in app.extensions:
-        raise StandaloneConfigurationError("standalone Plugin Manager is not read-only")
+    expected_ids = {spec.name for spec in plugin_specs}
+    if (manager is None or set(manager.trusted_plugins) != expected_ids
+            or set(manager.sources) != expected_ids):
+        raise StandaloneConfigurationError("standalone Core did not compose the approved plugin catalog")
+    if set(manager.states) - expected_ids:
+        raise StandaloneConfigurationError("standalone Core composed an unapproved plugin")
+    if plugin_specs and "47flare.plugin_admin.read_only" in app.extensions:
+        raise StandaloneConfigurationError("standalone Plugin Manager is unexpectedly read-only")
     if any(module in set(sys.modules) - before_modules
            for module in {"auth", "legacy_dashboard_composition", *_OPTIONAL_PLUGIN_ROOTS}):
         raise StandaloneConfigurationError("standalone composition imported legacy or optional code")
     app.extensions["47flare.standalone.config"] = config
+    app.extensions["47flare.standalone.plugin_catalog"] = tuple(spec.name for spec in plugin_specs)
     app.extensions["47flare.local_auth_store"] = auth.store
     from .transactional_mail import CoreTransactionalMailer
     app.extensions["47flare.core_transactional_mailer"] = CoreTransactionalMailer.from_environment()

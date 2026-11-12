@@ -2,7 +2,7 @@
 
 Este documento é a referência de continuidade para agentes que não têm acesso às conversas anteriores. A Fase A estabelece contratos e dados base. O Core continua a ser a autoridade de identidade, sessão, conta e autorização; plugins são extensões opcionais, montadas pelo composition root.
 
-Para desenvolver ou migrar plugins, começar por `PLUGIN_DOCUMENTATION_INDEX.md`. A matriz distingue a biblioteca/validação laboratorial da standalone publicada, que mantém catálogo plugin vazio.
+Para desenvolver ou migrar plugins, começar por `PLUGIN_DOCUMENTATION_INDEX.md`. A standalone aceita apenas distribuições com aprovação declarativa host-owned na configuração privada; não descobre packages arbitrários e não instala código através do Dashboard.
 
 ## Arquitetura
 
@@ -10,7 +10,7 @@ Para desenvolver ou migrar plugins, começar por `PLUGIN_DOCUMENTATION_INDEX.md`
 - `core/plugins.py`: registo staged, policies por endpoint/método, CSRF e composição de plugins.
 - `core/plugin_sources.py`: catálogo fixo do host e carregamento lazy de distribuições verificadas.
 - `core/plugin_registry.py`: valida e projeta metadados de `PluginSource` aprovado; não descobre nem importa código.
-- `core/plugin_state.py` + `core/plugin_admin.py`: estado desejado/aplicado na próxima composição; não faz hot-unload.
+- `core/plugin_state.py` + `core/plugin_admin.py`: estado desejado/aplicado na próxima composição; estado durável no standalone; não faz hot-unload.
 - `core/plugin_lifecycle.py` + `core/plugin_artifact_worker.py`: fila tipada e execução offline de artefactos previamente aprovados. Não aceita caminhos nem comandos do navegador.
 - `core/administration.py`: identidades, contas, associações, grants, auditoria, pacotes e serviços Core.
 - `core/plugin_permissions.py`: adapter host-owned para revogar grants persistentes em desativação/desinstalação.

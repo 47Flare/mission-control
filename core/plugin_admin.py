@@ -234,9 +234,11 @@ def register_core_plugin_admin_routes(app, *, state_store):
         raise ValueError("plugin administration requires the Core Plugin Manager")
     manager = app.extensions["47flare.plugin_manager"]
     if standalone_root is not None:
-        if manager.sources or manager.trusted_plugins:
-            raise ValueError("standalone Plugin Manager requires an empty plugin catalog")
-        return _register_standalone_plugin_admin_read_only(app, state_store)
+        approved = set(app.extensions.get("47flare.standalone.plugin_catalog", ()))
+        if set(manager.trusted_plugins) != approved or set(manager.sources) != approved:
+            raise ValueError("standalone Plugin Manager catalog differs from host approvals")
+        if not approved:
+            return _register_standalone_plugin_admin_read_only(app, state_store)
     if not _TEMPLATES.joinpath("admin_plugins.html").is_file():
         raise ValueError("plugin administration template is unavailable")
     if not _STATIC.joinpath("admin_plugins.js").is_file():

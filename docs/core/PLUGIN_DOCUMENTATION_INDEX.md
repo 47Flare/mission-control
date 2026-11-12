@@ -22,13 +22,13 @@ Este índice é o ponto de entrada autónomo para desenvolver um plugin ou migra
 | Autorização de rota e CSRF | Implementado | guard Core em cada pedido plugin; coberto em aplicações sintéticas |
 | Navegação, menu, pesquisa e cartão | Implementado no shell modular | `add_menu_item`; só entradas ativas e autorizadas aparecem |
 | Pacotes e serviços Core | Implementado na Fase B | versões, associações e validação; serviço não provisiona |
-| Features/capabilities do manifesto para pacotes | Implementado na composição modular | plugins ativos fornecem metadata; standalone publicado não carrega plugins |
-| Catálogo de serviço automático a partir do manifesto | Apenas especificado | criação e associação continuam explícitas no Core |
-| Armazenamento isolado de plugin | Apenas especificado por adapter host | `plugin_ports` existe, mas não há StoragePort genérica |
-| Email comum/templates para plugins | Apenas especificado | `email_integrations` é metadata; mailer de convites é privado ao host |
+| Features/capabilities do manifesto para pacotes | Implementado na composição modular e agora carregável no standalone | a descoberta só aceita distribuição e spec aprovados pelo host |
+| Catálogo de serviço automático a partir do manifesto | Apenas especificado; não bloqueia a referência | criação e associação continuam explícitas no Core |
+| Armazenamento isolado de plugin | Apenas especificado por adapter host | `plugin_ports` existe, mas não há StoragePort genérica; bloqueia plugins que precisem persistir dados próprios no Core |
+| Email comum/templates para plugins | Apenas especificado | `email_integrations` é metadata; mailer de convites é privado ao host; bloqueia integração de email comum, não plugins sem email |
 | Ações de IA | Apenas especificado | `ai_actions` é metadata; nenhum executor existe |
-| Instalação/atualização/removal operacional | Não disponível | UI, journal e worker demonstrados apenas em laboratório |
-| Plugin opcional na standalone publicada | Não disponível por desenho | `create_standalone_app` exige catálogo e allowlist vazios |
+| Instalação/atualização/remoção | Parcial, exercitada no standalone DEV | operação de package é host-side; Plugin Manager gere ativação persistente, não instalação web |
+| Plugin opcional no standalone DEV | Exercitado com `core2-reference` | allowlist privada de `PluginDistributionSpec`; relatório `releases/atlas-reference-plugin-standalone.md` |
 
 ## SDK e plugin de referência
 
@@ -39,4 +39,4 @@ Este índice é o ponto de entrada autónomo para desenvolver um plugin ou migra
 - Builder offline: `sdk/build_example.ps1` e `sdk/requirements-build.txt`.
 - Testes de distribuição e remoção: `sdk/tests/`.
 
-Os exemplos são fixtures de desenvolvimento. Não os ativar na instância standalone operacional.
+O exemplo Core2 foi instalado, ativado e removido no standalone DEV; a referência exata desta prova consta em `docs/core/releases/atlas-reference-plugin-standalone.md`.
