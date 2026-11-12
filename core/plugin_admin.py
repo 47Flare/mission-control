@@ -276,7 +276,10 @@ def register_core_plugin_admin_routes(app, *, state_store):
         except Exception:
             return _error("plugin_state_unavailable", 503)
         return _no_store(render_template("admin_plugins.html", plugin_admin_data=data,
-                                         csrf=token))
+                                         csrf=token,
+                                         event_subscriptions_enabled=bool(
+                                             current_app.extensions.get(
+                                                 "47flare.event_subscription_admin.enabled"))))
 
     @blueprint.get("/plugins/<plugin_id>/history")
     def plugin_history(plugin_id):
@@ -432,7 +435,10 @@ def _register_standalone_plugin_admin_read_only(app, state_store):
         except Exception:
             return _error("plugin_state_unavailable", 503)
         return _no_store(render_template("admin_plugins.html", plugin_admin_data=data,
-                                         csrf=token, plugin_admin_read_only=True))
+                                         csrf=token, plugin_admin_read_only=True,
+                                         event_subscriptions_enabled=bool(
+                                             current_app.extensions.get(
+                                                 "47flare.event_subscription_admin.enabled"))))
 
     app.extensions["47flare.plugin_state.store"] = state_store
     app.register_blueprint(blueprint, url_prefix="/dashboard/admin")

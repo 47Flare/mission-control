@@ -53,7 +53,9 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
                                   local_auth_components=None,
                                  plugin_lifecycle_store=None,
                                  approved_plugin_artifacts=(),
-                                 lifecycle_installed_provider=None):
+                                 lifecycle_installed_provider=None,
+                                 event_subscription_store=None,
+                                 approved_event_subscriptions=None):
     """Compose an unpublished Dashboard app; activation is explicit and fail-closed.
 
     Plugin sources come from the static Core catalog plus any explicit,
@@ -68,6 +70,13 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
     enabled = set(enabled_plugins)
     additional_plugin_specs = tuple(additional_plugin_specs)
     host_values = dict(host_config or {})
+    if ((event_subscription_store is None)
+            != (approved_event_subscriptions is None)):
+        raise ValueError("Core event administration requires both store and host allowlist")
+    if event_subscription_store is not None:
+        from .event_admin import validate_event_subscription_admin_config
+        approved_event_subscriptions = validate_event_subscription_admin_config(
+            event_subscription_store, approved_event_subscriptions)
     standalone = standalone_root is not None or local_auth_components is not None
     if standalone:
         if standalone_root is None or local_auth_components is None:
@@ -86,7 +95,9 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
                 or include_legacy_monitoring or include_core_client_auth_routes
                 or enabled or additional_plugin_specs or allow_source_tree
                 or plugin_lifecycle_store is not None or approved_plugin_artifacts
-                or lifecycle_installed_provider is not None):
+                or lifecycle_installed_provider is not None
+                or event_subscription_store is not None
+                or approved_event_subscriptions is not None):
             raise ValueError("standalone composition forbids laboratory, legacy, and optional plugins")
         if plugin_state_store is None:
             raise ValueError("standalone composition requires its own plugin-state store")
@@ -256,6 +267,11 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
             app.extensions["47flare.identity.oauth_flow"] = oauth_flow
         register_core_plugin_admin_routes(app, plugin_state_store)
         register_core_plugin_lifecycle_admin_routes(app)
+        if event_subscription_store is not None:
+            from .event_admin import register_core_event_subscription_admin_routes
+            register_core_event_subscription_admin_routes(
+                app, event_store=event_subscription_store,
+                approved_event_subscriptions=approved_event_subscriptions)
         finalize_core_plugin_state(app)
         return app
     app = create_core_app(
@@ -272,6 +288,8 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
         plugin_lifecycle_store=plugin_lifecycle_store,
         approved_plugin_artifacts=approved_plugin_artifacts,
         lifecycle_installed_provider=lifecycle_installed_provider,
+        event_subscription_store=event_subscription_store,
+        approved_event_subscriptions=approved_event_subscriptions,
         _defer_plugin_state_apply=True,
         _standalone_root=standalone_root,
     )

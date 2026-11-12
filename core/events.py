@@ -283,6 +283,37 @@ class CoreEventStore:
         finally:
             db.close()
 
+    def subscription_snapshot(self):
+        """Read current subscription state without initializing or mutating schema."""
+        db = self._connect()
+        try:
+            return tuple(dict(row) for row in db.execute(
+                "SELECT plugin_id,event_type,enabled,updated_at "
+                "FROM core_event_subscriptions ORDER BY plugin_id,event_type"))
+        finally:
+            db.close()
+
+    def subscription_history(self, *, plugin_id=None, limit=100):
+        """Return bounded administrative transitions; actor refs are already opaque."""
+        if (type(limit) is not int or not 1 <= limit <= 500
+                or (plugin_id is not None
+                    and (not isinstance(plugin_id, str)
+                         or _PLUGIN_ID.fullmatch(plugin_id) is None))):
+            raise CoreEventError("invalid subscription history query")
+        db = self._connect()
+        try:
+            if plugin_id is None:
+                rows = db.execute("""SELECT id,occurred_at,actor_ref,plugin_id,event_type,action
+                    FROM core_event_subscription_audit ORDER BY id DESC LIMIT ?""",
+                    (limit,)).fetchall()
+            else:
+                rows = db.execute("""SELECT id,occurred_at,actor_ref,plugin_id,event_type,action
+                    FROM core_event_subscription_audit WHERE plugin_id=?
+                    ORDER BY id DESC LIMIT ?""", (plugin_id, limit)).fetchall()
+            return tuple(dict(row) for row in rows)
+        finally:
+            db.close()
+
     def reconcile_subscriptions(self, plugin_id, *, desired_event_types,
                                 approved_event_types, actor_ref):
         """Apply a host-approved manifest projection and audit only actual transitions.

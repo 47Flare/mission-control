@@ -1,0 +1,37 @@
+{% extends 'client_base.html' %}
+{% block title %}Event subscriptions — Core{% endblock %}
+{% block content %}
+<section class="group event-admin" aria-labelledby="event-title">
+  <p><a href="/dashboard/admin/plugins"><span class="command-pt">← Plugins</span><span class="command-en">← Plugins</span></a></p>
+  <h1 id="event-title"><span class="command-pt">Subscriptions de eventos</span><span class="command-en">Event subscriptions</span></h1>
+  <p><span class="command-pt">Apenas tipos declarados por plugins aprovados e autorizados pela política do host podem ser ativados. Esta página gere subscriptions; não inicia workers nem entrega eventos.</span><span class="command-en">Only types declared by approved plugins and allowed by host policy can be enabled. This page manages subscriptions; it does not start workers or dispatch events.</span></p>
+  <p><span class="command-pt">Ao remover uma subscription, entregas pendentes são bloqueadas e não são reativadas automaticamente.</span><span class="command-en">Removing a subscription blocks pending deliveries; they are not automatically re-enabled.</span></p>
+  {% for row in rows %}
+  <article class="event-plugin">
+    <h2>{{ row.plugin_id }}</h2>
+    <p><span class="command-pt">Estado: {{ row.state }}</span><span class="command-en">State: {{ row.state }}</span></p>
+    {% if row.declared or row.current_unlisted %}
+    <form method="post" action="{{ url_for('core_event_subscription_admin.update_event_subscriptions', plugin_id=row.plugin_id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <fieldset>
+        <legend><span class="command-pt">Tipos autorizados</span><span class="command-en">Approved event types</span></legend>
+        {% for event_type in row.approved %}
+        <label><input type="checkbox" name="event_type" value="{{ event_type }}" {% if subscription_states.get(row.plugin_id ~ ':' ~ event_type) %}checked{% endif %} {% if row.state != 'enabled' %}disabled{% endif %}> {{ event_type }}</label><br>
+        {% endfor %}
+      </fieldset>
+      {% if row.unapproved %}<p><span class="command-pt">Declarações fora da política do host (não ativáveis): {{ row.unapproved|join(', ') }}</span><span class="command-en">Declarations outside host policy (cannot be enabled): {{ row.unapproved|join(', ') }}</span></p>{% endif %}
+      {% if row.current_unlisted %}<p><span class="command-pt">Subscriptions atuais sem declaração no manifesto; serão removidas ao guardar: {{ row.current_unlisted|join(', ') }}</span><span class="command-en">Current subscriptions absent from the manifest; saving will remove them: {{ row.current_unlisted|join(', ') }}</span></p>{% endif %}
+      {% if row.state != 'enabled' %}<p><span class="command-pt">Plugin não ativo: pode revogar subscriptions existentes, mas não ativar novas.</span><span class="command-en">Plugin is not active: existing subscriptions may be revoked, but new ones cannot be enabled.</span></p>{% endif %}
+      <button type="submit"><span class="command-pt">Guardar subscriptions</span><span class="command-en">Save subscriptions</span></button>
+    </form>
+    {% else %}<p><span class="command-pt">Sem tipos declarados.</span><span class="command-en">No declared event types.</span></p>{% endif %}
+  </article>
+  {% else %}<p><span class="command-pt">Não há fontes de plugins aprovadas.</span><span class="command-en">There are no approved plugin sources.</span></p>{% endfor %}
+</section>
+<section class="group event-admin" aria-labelledby="event-history-title">
+  <h2 id="event-history-title"><span class="command-pt">Histórico de alterações</span><span class="command-en">Change history</span></h2>
+  {% if history %}<ol>{% for item in history %}<li>{{ item.occurred_at }} — {{ item.plugin_id }} / {{ item.event_type }}: {{ item.action }} ({{ item.actor_ref }})</li>{% endfor %}</ol>
+  {% else %}<p><span class="command-pt">Sem alterações registadas.</span><span class="command-en">No changes recorded.</span></p>{% endif %}
+</section>
+<style>.event-admin h1{font-size:clamp(2rem,5vw,3rem);margin:24px 0 10px}.event-plugin{border:1px solid var(--line);background:var(--panel);border-radius:16px;padding:18px;margin:12px 0}.event-plugin label{display:inline-block;padding:7px 0}.event-plugin button{margin-top:12px}</style>
+{% endblock %}

@@ -51,7 +51,8 @@ def create_core_app(*, secret_key, services, sources=(), enabled_plugins=(), tru
                     _defer_plugin_state_apply=False, _standalone_root=None,
                     mail_service=None, mail_plugin_bindings=None,
                     settings_access=None, settings_plugin_bindings=None,
-                    settings_routes=False):
+                    settings_routes=False, event_subscription_store=None,
+                    approved_event_subscriptions=None):
     """Build a fresh host app and mount its plugins before returning it.
 
     ``host_config`` is Flask/application configuration. ``config`` remains the
@@ -60,6 +61,13 @@ def create_core_app(*, secret_key, services, sources=(), enabled_plugins=(), tru
     """
     app = create_core_host_app(secret_key=secret_key, config=host_config,
                                template_folder=template_folder)
+    if ((event_subscription_store is None)
+            != (approved_event_subscriptions is None)):
+        raise ValueError("Core event administration requires both store and host allowlist")
+    if event_subscription_store is not None:
+        from .event_admin import validate_event_subscription_admin_config
+        approved_event_subscriptions = validate_event_subscription_admin_config(
+            event_subscription_store, approved_event_subscriptions)
     if _standalone_root is not None:
         root = Path(_standalone_root).expanduser()
         if not root.is_absolute() or root.is_symlink() or not root.is_dir():
@@ -87,6 +95,11 @@ def create_core_app(*, secret_key, services, sources=(), enabled_plugins=(), tru
     if not _defer_plugin_state_apply:
         register_core_plugin_admin_routes(app, plugin_state_store)
         finalize_core_plugin_state(app)
+    if event_subscription_store is not None:
+        from .event_admin import register_core_event_subscription_admin_routes
+        register_core_event_subscription_admin_routes(
+            app, event_store=event_subscription_store,
+            approved_event_subscriptions=approved_event_subscriptions)
     if type(settings_routes) is not bool:
         raise ValueError("Core settings route opt-in must be boolean")
     if settings_routes:

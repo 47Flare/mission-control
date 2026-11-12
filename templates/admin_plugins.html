@@ -5,6 +5,7 @@
   <p><a href="/dashboard/">← <span class="command-pt">Visão geral</span><span class="command-en">Overview</span></a></p>
   <h1 id="plugins-title"><span class="command-pt">Plugins</span><span class="command-en">Plugins</span></h1>
   <p><span class="command-pt">Estado pretendido e estado aplicado são apresentados separadamente. Uma alteração pode ficar pendente até ser aplicada pelo processo.</span><span class="command-en">Desired and applied state are shown separately. A change can remain pending until the process applies it.</span></p>
+  {% if event_subscriptions_enabled|default(false) %}<p><a href="/dashboard/admin/event-subscriptions"><span class="command-pt">Gerir subscriptions de eventos</span><span class="command-en">Manage event subscriptions</span></a></p>{% endif %}
   <p id="plugin-feedback" role="status" aria-live="polite"></p>
   <div id="plugin-list" class="plugin-list" aria-live="polite"></div>
 </section>
