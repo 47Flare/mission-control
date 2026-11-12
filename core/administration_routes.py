@@ -109,6 +109,9 @@ def register_administration_routes(app, store, client_access):
                 result.add(capability)
         return tuple(sorted(result))
 
+    def resolvable_resource_types():
+        return tuple(sorted({"*", "servers", "services", *store.resource_resolvers.keys()}))
+
     def declared_services():
         manager = current_app.extensions.get("47flare.plugin_manager")
         rows = []
@@ -132,8 +135,12 @@ def register_administration_routes(app, store, client_access):
             snapshot = store.snapshot()
             permission_catalog = grantable_permissions()
             service_catalog = declared_services()
-            resource_type_catalog = tuple(sorted(
-                {"*", "servers", "services", *store.resource_resolvers.keys()}))
+            resource_type_catalog = resolvable_resource_types()
+            package_entitlement_options = tuple(
+                {"value": capability + "|" + resource_type,
+                 "capability": capability, "resource_type": resource_type}
+                for capability in permission_catalog
+                for resource_type in resource_type_catalog)
             effective_access_rows = []
             active_users = {row["id"]: row for row in snapshot["users"]
                             if row["status"] == "active"}
@@ -170,7 +177,8 @@ def register_administration_routes(app, store, client_access):
                                         resource_type_catalog=resource_type_catalog,
                                         service_catalog=service_catalog,
                                         effective_access_rows=effective_access_rows,
-                                        account_rights_rows=account_rights_rows))
+                                        account_rights_rows=account_rights_rows,
+                                        package_entitlement_options=package_entitlement_options))
 
     @app.get("/dashboard/admin/core/superadmins")
     def core_superadmins_page():
@@ -350,14 +358,30 @@ def register_administration_routes(app, store, client_access):
                       "service_register", "service_status"}:
             allowed = frozenset(grantable_permissions())
             try:
+                submitted_entitlements = request.form.getlist("entitlement")
+                if submitted_entitlements:
+                    entitlements = []
+                    for value in submitted_entitlements:
+                        pair = value.split("|", 1)
+                        if len(pair) != 2:
+                            raise ValueError("package_definition_invalid")
+                        entitlements.append((pair[0], pair[1]))
+                    capabilities = []
+                else:
+                    # Compatibility with older forms and callers: a capability
+                    # without a resource scope remains an account-wide right.
+                    entitlements = None
+                    capabilities = request.form.getlist("capability")
                 if action == "package_create":
                     store.create_package(identity.subject_id, request.form.get("name", ""),
-                        request.form.get("description", ""), request.form.getlist("capability"),
-                        allowed_capabilities=allowed)
+                        request.form.get("description", ""), capabilities,
+                        allowed_capabilities=allowed, entitlements=entitlements,
+                        allowed_resource_types=frozenset(resolvable_resource_types()))
                     success = "package_created"
                 elif action == "package_version":
                     store.create_package_version(identity.subject_id, request.form.get("package_id", ""),
-                        request.form.getlist("capability"), allowed_capabilities=allowed)
+                        capabilities, allowed_capabilities=allowed, entitlements=entitlements,
+                        allowed_resource_types=frozenset(resolvable_resource_types()))
                     success = "package_version_created"
                 elif action == "package_assign":
                     store.assign_package(identity.subject_id, request.form.get("account_id", ""),

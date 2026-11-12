@@ -365,6 +365,28 @@ class StandaloneClientJourneyTests(unittest.TestCase):
         self.assertIn("package.assigned", events)
         self.assertIn("package.assignment_suspended", events)
 
+    def test_package_form_persists_only_resolvable_typed_entitlements(self):
+        account = self.store.mutate("owner@example.test", "account_create", {
+            "name": "Typed package account"})
+        csrf = self.csrf(self.admin, "/dashboard/admin/core/packages")
+        page = self.admin.get("/dashboard/admin/core/packages")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"servers:view", page.data)
+
+        created = self.admin.post("/dashboard/admin/core", data={
+            "csrf": csrf, "action": "package_create", "name": "Typed package",
+            "entitlement": ["servers:view|servers"]})
+        self.assertIn("success=package_created", created.location)
+        package = self.store.snapshot()["packages"][0]
+        self.assertEqual([(row["capability"], row["resource_type"])
+                          for row in self.store.snapshot()["package_entitlements"]],
+                         [("servers:view", "servers")])
+        rejected = self.admin.post("/dashboard/admin/core", data={
+            "csrf": csrf, "action": "package_version", "package_id": package["id"],
+            "entitlement": ["servers:view|not-resolvable"]})
+        self.assertIn("error=resource_scope_unavailable", rejected.location)
+        self.assertEqual(len(self.store.snapshot()["package_entitlements"]), 1)
+
     def test_service_association_uses_active_manifest_and_never_provisions(self):
         manager = self.app.extensions["47flare.plugin_manager"]
         plugin_id = "synthetic-service-plugin"

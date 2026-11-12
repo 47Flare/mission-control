@@ -1372,24 +1372,58 @@ class AdministrationStore:
             raise ValueError("capability_invalid")
         return value
 
-    def create_package(self, actor, name, description, capabilities, *, allowed_capabilities=None):
+    def _normalize_package_entitlements(self, capabilities, entitlements, *,
+                                        allowed_capabilities=None,
+                                        allowed_resource_types=None):
+        if not isinstance(capabilities, (list, tuple)) or len(capabilities) > 100:
+            raise ValueError("package_definition_invalid")
+        pairs = []
+        if entitlements is None:
+            pairs.extend((self._capability(value), "*") for value in capabilities)
+        else:
+            if not isinstance(entitlements, (list, tuple)) or len(entitlements) > 100:
+                raise ValueError("package_definition_invalid")
+            pairs.extend((self._capability(value), "*") for value in capabilities)
+            for item in entitlements:
+                if not isinstance(item, (list, tuple)) or len(item) != 2:
+                    raise ValueError("package_definition_invalid")
+                capability = self._capability(item[0])
+                resource_type = "*" if item[1] == "*" else self._resource_type(item[1])
+                if resource_type != "*" and resource_type not in {"servers", "services"} \
+                        and resource_type not in self.resource_resolvers:
+                    raise ValueError("resource_scope_unavailable")
+                if allowed_resource_types is not None and resource_type not in allowed_resource_types:
+                    raise ValueError("resource_scope_unavailable")
+                pairs.append((capability, resource_type))
+        if len(pairs) > 100:
+            raise ValueError("package_definition_invalid")
+        if allowed_capabilities is not None and not {
+                capability for capability, _ in pairs}.issubset(allowed_capabilities):
+            raise ValueError("capability_invalid")
+        return sorted(set(pairs))
+
+    def create_package(self, actor, name, description, capabilities, *, allowed_capabilities=None,
+                       entitlements=None, allowed_resource_types=None):
         """Create package v1; definitions are immutable and contain no secrets."""
         import json
         actor, name = _text(actor, 200), _text(name)
         description = _optional_text(description, 1000, multiline=True)
-        if not isinstance(capabilities, (list, tuple)) or len(capabilities) > 100:
-            raise ValueError("package_definition_invalid")
-        normalized = sorted({self._capability(x) for x in capabilities})
-        definition = {"capabilities": normalized}
+        entitlement_rows = self._normalize_package_entitlements(
+            capabilities, entitlements, allowed_capabilities=allowed_capabilities,
+            allowed_resource_types=allowed_resource_types)
+        normalized = sorted({capability for capability, _ in entitlement_rows})
+        definition = {"capabilities": normalized, "entitlements": [
+            {"capability": capability, "resource_type": resource_type}
+            for capability, resource_type in entitlement_rows]}
         package_id, now = "pkg_" + uuid4().hex, _now()
         db = self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
-            if allowed_capabilities is not None and not set(normalized).issubset(allowed_capabilities):
-                raise ValueError("capability_invalid")
             db.execute("INSERT INTO core_packages VALUES(?,?,?,'active',?,?)",(package_id,name,description,now,now))
             db.execute("INSERT INTO core_package_versions VALUES(?,1,?,?,?)",(package_id,json.dumps(definition,sort_keys=True,separators=(",",":")),actor,now))
-            db.executemany("INSERT INTO core_package_entitlements VALUES(?,1,?,'*',?)",[(package_id,c,now) for c in normalized])
+            db.executemany("INSERT INTO core_package_entitlements VALUES(?,?,?,?,?)",
+                           [(package_id, 1, capability, resource_type, now)
+                            for capability, resource_type in entitlement_rows])
             db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,'package.created','package',?)",(now,actor,package_id))
             db.commit(); return package_id
         except sqlite3.IntegrityError as exc:
@@ -1397,24 +1431,31 @@ class AdministrationStore:
         except Exception: db.rollback(); raise
         finally: db.close()
 
-    def create_package_version(self, actor, package_id, capabilities, *, allowed_capabilities=None):
+    def create_package_version(self, actor, package_id, capabilities, *, allowed_capabilities=None,
+                               entitlements=None, allowed_resource_types=None):
         """Publish a new immutable package definition without changing existing assignments."""
         import json
         actor, package_id = _text(actor, 200), _text(package_id, 64)
-        if not isinstance(capabilities, (list, tuple)) or len(capabilities) > 100:
-            raise ValueError("package_definition_invalid")
-        normalized = sorted({self._capability(value) for value in capabilities})
+        entitlement_rows = self._normalize_package_entitlements(
+            capabilities, entitlements, allowed_capabilities=allowed_capabilities,
+            allowed_resource_types=allowed_resource_types)
+        normalized = sorted({capability for capability, _ in entitlement_rows})
         now, db = _now(), self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
-            if allowed_capabilities is not None and not set(normalized).issubset(allowed_capabilities):
-                raise ValueError("capability_invalid")
             package = db.execute("SELECT status FROM core_packages WHERE id=?", (package_id,)).fetchone()
             if package is None or package["status"] != "active":
                 raise ValueError("record_not_available")
             version = db.execute("SELECT COALESCE(MAX(version),0)+1 FROM core_package_versions WHERE package_id=?",(package_id,)).fetchone()[0]
-            db.execute("INSERT INTO core_package_versions VALUES(?,?,?,?,?)",(package_id,version,json.dumps({"capabilities":normalized},sort_keys=True,separators=(",",":")),actor,now))
-            db.executemany("INSERT INTO core_package_entitlements VALUES(?,?,?,?,?)",[(package_id,version,cap,"*",now) for cap in normalized])
+            definition = {"capabilities": normalized, "entitlements": [
+                {"capability": capability, "resource_type": resource_type}
+                for capability, resource_type in entitlement_rows]}
+            db.execute("INSERT INTO core_package_versions VALUES(?,?,?,?,?)",
+                       (package_id, version, json.dumps(definition, sort_keys=True,
+                                                        separators=(",", ":")), actor, now))
+            db.executemany("INSERT INTO core_package_entitlements VALUES(?,?,?,?,?)",
+                           [(package_id, version, capability, resource_type, now)
+                            for capability, resource_type in entitlement_rows])
             db.execute("UPDATE core_packages SET updated_at=? WHERE id=?",(now,package_id))
             db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?, 'package.version_created','package',?)",(now,actor,package_id+":"+str(version)))
             db.commit(); return version

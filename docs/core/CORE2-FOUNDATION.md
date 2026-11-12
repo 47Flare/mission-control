@@ -50,7 +50,7 @@ Só IDs aprovados pelo host entram no registry. Identificadores reservados `admi
 
 - `core_packages` é o catálogo. `core_package_versions` guarda definições imutáveis; uma edição cria a próxima versão.
 - `core_account_packages` aponta para uma versão concreta. Uma nova versão não altera atribuições já existentes.
-- `core_package_entitlements` define os direitos base da conta por capacidade e tipo de recurso.
+- `core_package_entitlements` define os direitos base da conta por capacidade e tipo de recurso; definições antigas com `capabilities` continuam a significar âmbito global.
 - `core_account_services` representa apenas um registo/associação Core, com estado explícito; não executa provisionamento.
 - `core_user_permission_grants` mantém a permissão Core atual de inventário. `core_plugin_permission_grants` guarda as permissões de plugins separadamente.
 - A autorização de cliente verifica identidade ativa, associação, conta ativa, grant individual não revogado, direito da conta e disponibilidade do plugin no Plugin Manager.

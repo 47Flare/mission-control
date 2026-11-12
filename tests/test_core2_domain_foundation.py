@@ -41,6 +41,38 @@ class Core2DomainFoundationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "package_already_assigned"):
             self.store.assign_package(self.actor, account, package)
 
+    def test_package_entitlement_can_be_limited_to_a_resolved_resource(self):
+        account = self.store.mutate(self.actor, "account_create", {"name": "Scoped package owner"})
+        other = self.store.mutate(self.actor, "account_create", {"name": "Scoped package other"})
+        user = self.store.mutate(self.actor, "user_create", {
+            "display_name": "Scoped package member", "email": "scoped-package@example.test"})
+        self.store.mutate(self.actor, "membership_add", {
+            "user_id": user, "account_id": account, "role": "member"})
+        token = self.store.issue_activation(user, self.actor)
+        self.assertTrue(self.store.activate_client(token, "Synthetic-Scoped-Package-Passphrase-2030!"))
+        server = self.store.mutate(self.actor, "server_create", {
+            "account_id": account, "name": "Package scoped server"})
+        second_server = self.store.mutate(self.actor, "server_create", {
+            "account_id": account, "name": "Other package scoped server"})
+        foreign_server = self.store.mutate(self.actor, "server_create", {
+            "account_id": other, "name": "Foreign package server"})
+        package = self.store.create_package(self.actor, "Scoped package", "", [],
+            entitlements=[("servers:view", "servers")])
+        self.store.assign_package(self.actor, account, package)
+        self.store.grant_permission(self.actor, user, account, "servers:view",
+            resource_id=server, resource_type="servers")
+
+        self.assertTrue(self.store.has_permission(
+            user, account, "servers:view", server, resource_type="servers"))
+        self.assertFalse(self.store.has_permission(user, account, "servers:view"))
+        self.assertFalse(self.store.has_permission(
+            user, account, "servers:view", second_server, resource_type="servers"))
+        self.assertFalse(self.store.has_permission(
+            user, account, "servers:view", foreign_server, resource_type="servers"))
+        saved = self.store.snapshot()["package_entitlements"]
+        self.assertEqual([(row["capability"], row["resource_type"])
+                          for row in saved], [("servers:view", "servers")])
+
     def test_service_registration_is_only_a_core_record_and_override_deny_wins(self):
         account = self.store.mutate(self.actor, "account_create", {"name": "Synthetic Account"})
         user = self.store.mutate(self.actor, "user_create", {
