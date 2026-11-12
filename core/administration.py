@@ -84,7 +84,10 @@ class AdministrationStore:
         db = self._connect()
         try:
             row = db.execute("SELECT version FROM core_admin_schema LIMIT 1").fetchone()
-            if row is None or row[0] != 5:
+            # Core 2.0 Phase B adds only nullable service linkage and catalog
+            # tables. This rollback release can serve the shared database
+            # without running or reverting that migration.
+            if row is None or not 3 <= row[0] <= 6:
                 raise RuntimeError("core_admin_schema_not_initialized")
         except sqlite3.OperationalError as exc:
             raise RuntimeError("core_admin_schema_not_initialized") from exc
@@ -992,7 +995,10 @@ class AdministrationStore:
         try:
             db.execute("BEGIN IMMEDIATE")
             if not db.execute("SELECT 1 FROM core_accounts WHERE id=? AND status='active'",(account_id,)).fetchone(): raise ValueError("record_not_available")
-            db.execute("INSERT INTO core_account_services VALUES(?,?,?,?,?,?,?,?,?,?)",(service,account_id,name,service_type,status,plugin_id,reference,actor,now,now))
+            db.execute("""INSERT INTO core_account_services
+                (id,account_id,name,service_type,status,plugin_id,reference,created_by,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                (service,account_id,name,service_type,status,plugin_id,reference,actor,now,now))
             db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,'service.registered','service',?)",(now,actor,service))
             db.commit(); return service
         except Exception: db.rollback(); raise
