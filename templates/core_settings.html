@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="{{ 'en' if language == 'en' else 'pt-PT' }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Core settings · 47Flare</title>
+  <style>
+    :root{color-scheme:dark;--bg:#07100f;--panel:#101d1b;--line:#29413d;--text:#eff6f4;--muted:#a8bbb7;--accent:#86d5fa}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif}
+    main{max-width:1000px;margin:auto;padding:24px 18px 80px}a{color:var(--accent)}h1{font-size:clamp(2rem,5vw,3rem)}
+    .panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px;margin:16px 0}
+    label{display:grid;gap:5px;margin:12px 0}.muted{color:var(--muted)}input,select,button{font:inherit;border:1px solid var(--line);border-radius:7px;padding:9px;background:#091311;color:var(--text)}button{cursor:pointer;background:#163630}
+    .notice{border-left:3px solid var(--accent);padding:8px 12px}.error{border-left-color:#ff7777}code{overflow-wrap:anywhere}
+  </style>
+</head>
+<body><main>
+  <p><a href="/dashboard/admin/core">← Administração do Core</a></p>
+  <h1><span data-pt="Configurações do Core" data-en="Core settings">Configurações do Core</span></h1>
+  <p class="muted"><span data-pt="As definições são validadas pelo Core e separadas por âmbito. Segredos nunca são mostrados nesta página." data-en="Settings are validated by Core and isolated by scope. Secrets are never displayed on this page.">As definições são validadas pelo Core e separadas por âmbito. Segredos nunca são mostrados nesta página.</span></p>
+  {% if error %}<p class="notice error" role="alert"><span data-pt="A atualização foi recusada. Confirma a autorização, os valores e a revisão atual." data-en="The update was refused. Check authorization, values, and the current revision.">A atualização foi recusada. Confirma a autorização, os valores e a revisão atual.</span></p>{% endif %}
+  {% if success %}<p class="notice" role="status"><span data-pt="Configuração atualizada." data-en="Settings updated.">Configuração atualizada.</span></p>{% endif %}
+  {% for section in sections %}
+    <section class="panel">
+      <h2>{{ section.plugin_id }} · {{ section.scope }}</h2>
+      <form method="post" action="/dashboard/admin/settings/{{ section.plugin_id }}/{{ section.scope }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf }}">
+        <input type="hidden" name="revision" value="{{ section.revision }}">
+        {% for field in section.fields %}
+          <label>
+            <span>{{ field.label }} <code>{{ field.key }}</code>{% if field.required %} *{% endif %}</span>
+            {% if field.type == 'secret' %}
+              <span class="muted" data-pt="Segredo configurado: {{ 'sim' if field.value and field.value.configured else 'não' }}. O valor só pode ser provisionado pelo host." data-en="Secret configured: {{ 'yes' if field.value and field.value.configured else 'no' }}. The value can only be provisioned by the host.">Segredo configurado: {{ 'sim' if field.value and field.value.configured else 'não' }}. O valor só pode ser provisionado pelo host.</span>
+            {% elif field.type == 'select' %}
+              <select name="setting.{{ field.key }}" {% if field.required %}required{% endif %}>
+                {% for option in field.options %}<option value="{{ option }}" {% if field.value == option %}selected{% endif %}>{{ option }}</option>{% endfor %}
+              </select>
+            {% elif field.type == 'boolean' %}
+              <select name="setting.{{ field.key }}"><option value="" {% if field.value is none %}selected{% endif %}>—</option><option value="true" {% if field.value is true %}selected{% endif %}>true</option><option value="false" {% if field.value is sameas false %}selected{% endif %}>false</option></select>
+            {% else %}
+              <input name="setting.{{ field.key }}" value="{{ field.value if field.value is not none and field.type != 'secret' else field.default if field.default is not none else '' }}" {% if field.required %}required{% endif %} {% if field.type in ['number','port'] %}type="number"{% elif field.type == 'url' %}type="url"{% else %}type="text"{% endif %}>
+            {% endif %}
+          </label>
+        {% endfor %}
+        {% if section.fields|selectattr('type','ne','secret')|list %}<button type="submit"><span data-pt="Guardar alterações" data-en="Save changes">Guardar alterações</span></button>{% endif %}
+      </form>
+    </section>
+  {% else %}
+    <p class="panel muted"><span data-pt="Não existem schemas de configuração tipados disponíveis." data-en="No typed configuration schemas are available.">Não existem schemas de configuração tipados disponíveis.</span></p>
+  {% endfor %}
+</main>
+<script>
+(()=>{const root=document.documentElement;let button=document.getElementById('language-toggle');
+  function setLanguage(lang){root.lang=lang==='en'?'en':'pt-PT';document.querySelectorAll('[data-pt][data-en]').forEach(n=>n.textContent=n.dataset[lang==='en'?'en':'pt']);}
+  const params=new URLSearchParams(location.search);setLanguage(params.get('lang')==='en'?'en':'pt');
+})();
+</script></body></html>

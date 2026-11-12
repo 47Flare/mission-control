@@ -273,3 +273,7 @@ def register_administration_routes(app, store, client_access):
                   else "/dashboard/admin/core")
         suffix = "?success=" + success if success else ""
         return no_store(redirect(target + suffix, code=303))
+
+    if app.extensions.get("47flare.core_settings_access") is not None:
+        from .configuration_routes import register_core_settings_routes
+        register_core_settings_routes(app)

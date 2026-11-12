@@ -351,6 +351,10 @@ class CoreSettingsAccess:
             raise TypeError("settings access requires Core store and services")
         if not isinstance(schemas, Mapping) or not callable(actor_ref):
             raise TypeError("settings schemas and actor resolver are required")
+        for plugin_id, schema in schemas.items():
+            if (not isinstance(plugin_id, str) or not isinstance(schema, ConfigurationSchema)
+                    or schema.plugin_id != plugin_id):
+                raise TypeError("each settings schema must be host-bound to its plugin ID")
         self.store = store
         self.services = services
         self.schemas = dict(schemas)
