@@ -634,7 +634,8 @@ class LocalAuthComponents:
 
 
 def create_local_auth_components(database_path: str | Path, *, rate_limit_key: bytes | str,
-                                 csrf: SessionCSRF | None = None) -> LocalAuthComponents:
+                                 csrf: SessionCSRF | None = None,
+                                 resource_resolvers=None) -> LocalAuthComponents:
     """Build trusted host ports. Does not create the schema or bootstrap an admin."""
     store = LocalAuthStore(database_path, rate_limit_key=rate_limit_key)
     # Match the shared Dashboard form contract while retaining the generic
@@ -645,7 +646,7 @@ def create_local_auth_components(database_path: str | Path, *, rate_limit_key: b
         raise ValueError("standalone_core_csrf_required")
     from .administration import AdministrationStore
     from .client_access import StandaloneClientAccess
-    admin_store = AdministrationStore(database_path)
+    admin_store = AdministrationStore(database_path, resource_resolvers=resource_resolvers)
     client_access = StandaloneClientAccess(store=admin_store, auth_store=store,
                                            rate_limit_key=store.rate_limit_key)
     identity = _LocalIdentity(store, client_access)

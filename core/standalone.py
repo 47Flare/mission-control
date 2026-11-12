@@ -367,7 +367,7 @@ class _StandalonePreferences:
 
 
 def create_standalone_app(instance_root: str | Path, *, settings_key_directory=None,
-                          settings_schemas=None):
+                          settings_schemas=None, resource_resolvers=None):
     """Compose standalone Core; typed settings require an explicit host opt-in."""
     root = _absolute_instance_root(instance_root)
     if (settings_key_directory is None) != (settings_schemas is None):
@@ -383,8 +383,13 @@ def create_standalone_app(instance_root: str | Path, *, settings_key_directory=N
     from .administration import AdministrationStore
     session_key = bytes.fromhex(key)
     rate_limit_key = hmac.digest(session_key, b"47flare-standalone-rate-limit-v1", "sha256")
-    auth = create_local_auth_components(database_path, rate_limit_key=rate_limit_key)
-    administration = AdministrationStore(database_path)
+    auth_options = {}
+    if resource_resolvers is not None:
+        auth_options["resource_resolvers"] = resource_resolvers
+    auth = create_local_auth_components(database_path, rate_limit_key=rate_limit_key,
+                                        **auth_options)
+    administration = AdministrationStore(database_path,
+                                         resource_resolvers=resource_resolvers)
     administration.require_schema()
     administration.synchronize_local_admins()
     if auth.store.admin_exists() is not True:

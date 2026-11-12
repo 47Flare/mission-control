@@ -35,6 +35,9 @@ _ADMIN_MESSAGES = {
     "membership_required": ("Associa o utilizador à conta antes de conceder permissões.", "Associate the user with the account before granting permissions."),
     "resource_not_owned": ("O recurso selecionado não pertence à conta indicada.", "The selected resource does not belong to the selected account."),
     "resource_scope_unavailable": ("Este tipo de recurso ainda não tem um resolvedor Core de propriedade.", "This resource type does not yet have a Core ownership resolver."),
+    "resource_type_required": ("Indica o tipo do recurso para uma concessão específica.", "Select a resource type for a scoped grant."),
+    "resource_type_invalid": ("O tipo do recurso não é válido.", "The resource type is invalid."),
+    "resource_scope_invalid": ("O âmbito indicado não é válido.", "The selected scope is invalid."),
     "action_invalid": ("A operação pedida não está disponível.", "The requested operation is unavailable."),
 }
 
@@ -157,6 +160,8 @@ def register_administration_routes(app, store, client_access):
                                             and current_app.extensions["47flare.core_transactional_mailer"].configured),
                                         language=language, section=section,
                                         permission_catalog=permission_catalog,
+                                        resource_type_catalog=tuple(sorted(
+                                            {"*", "servers", *store.resource_resolvers.keys()})),
                                         service_catalog=service_catalog,
                                         effective_access_rows=effective_access_rows))
 

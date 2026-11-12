@@ -128,7 +128,9 @@ class StandaloneClientAccess:
                 and (manager is None or request_.permission not in manager.permissions)):
             return AuthorizationDecision(False, "plugin_permission_unavailable")
         allowed = self.store.has_permission(identity.subject_id, identity.account_id,
-                                            request_.permission, request_.resource_id)
+                                            request_.permission, request_.resource_id,
+                                            resource_type=(request_.resource_context.resource_type
+                                                if request_.resource_context is not None else None))
         return AuthorizationDecision(allowed, "granted" if allowed else "permission_denied")
 
     def issue_activation(self, user_id, actor):

@@ -38,7 +38,7 @@ Foi tentada uma leitura não destrutiva pelo acesso `node1.ps1` documentado em `
 
 ## Referências de implementação inspecionadas
 
-- `core/administration.py`: `AdministrationStore.initialize_schema()` (schema Core Admin 5), contas, utilizadores, memberships, grants, packages, entitlements, serviços e overrides.
+- `core/administration.py`: `AdministrationStore.initialize_schema()` (schema Core Admin 6), contas, utilizadores, memberships, grants tipados, packages, entitlements, serviços e overrides.
 - `core/administration_routes.py`: `/dashboard/admin/core` e mutações Superadmin com autorização Core e CSRF; a UI cobre memberships e o grant fixo `servers:view`.
 - `core/client_access.py`: revalidação de identidade/membership e `CoreAuthorizationService` para `core:authenticated` e capacidades registadas.
 - `core/contracts.py`: `CoreServices`, `SecretProvider` opcional (somente leitura por nome), `CoreConfig` e `PluginManifest` atual.

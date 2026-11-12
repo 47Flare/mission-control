@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from core.administration import AdministrationStore
 from core.local_auth import LocalAuthStore
 from core.plugin_permissions import SQLitePluginPermissionLifecycle
-from core.contracts import PluginManifest
+from core.contracts import PluginManifest, ResourceContext
 from core.plugins import PluginSource
 
 
@@ -136,6 +138,119 @@ class Core2DomainFoundationTests(unittest.TestCase):
         self.assertFalse(self.store.has_permission(user, account, "example:view"))
         self.store.grant_permission(self.actor, user, account, "example:view")
         self.assertTrue(self.store.has_permission(user, account, "example:view"))
+
+    def test_typed_resource_grants_require_trusted_resolver_and_match_scope(self):
+        account_a = self.store.mutate(self.actor, "account_create", {"name": "Typed owner"})
+        account_b = self.store.mutate(self.actor, "account_create", {"name": "Typed other"})
+        user = self.store.mutate(self.actor, "user_create", {
+            "display_name": "Typed member", "email": "typed@example.test"})
+        self.store.mutate(self.actor, "membership_add", {
+            "user_id": user, "account_id": account_a, "role": "member"})
+        token = self.store.issue_activation(user, self.actor)
+        self.assertTrue(self.store.activate_client(token, "Synthetic-Typed-Passphrase-2030!"))
+
+        def resolve_project(resource_id):
+            if resource_id == "project-7":
+                return ResourceContext("projects", resource_id, account_a, True)
+            if resource_id == "inactive-project":
+                return ResourceContext("projects", resource_id, account_a, False)
+            return None
+
+        def resolve_document(resource_id):
+            return ResourceContext("documents", resource_id, account_a, True) \
+                if resource_id == "project-7" else None
+
+        typed_store = AdministrationStore(self.db, resource_resolvers={
+            "projects": resolve_project, "documents": resolve_document})
+        typed_store.mutate(self.actor, "membership_add", {
+            "user_id": user, "account_id": account_b, "role": "member"})
+        typed_store.grant_permission(self.actor, user, account_a, "example:view",
+                                     resource_type="projects", resource_id="project-7")
+        typed_store.grant_permission(self.actor, user, account_a, "example:view",
+                                     resource_type="documents", resource_id="project-7")
+        self.assertTrue(typed_store.has_permission(
+            user, account_a, "example:view", "project-7", resource_type="projects"))
+        self.assertTrue(typed_store.has_permission(
+            user, account_a, "example:view", "project-7", resource_type="documents"))
+        self.assertFalse(typed_store.has_permission(
+            user, account_a, "example:view", "project-7", resource_type="servers"))
+        self.assertFalse(typed_store.has_permission(
+            user, account_a, "example:view", "inactive-project", resource_type="projects"))
+        with self.assertRaisesRegex(ValueError, "resource_not_owned"):
+            typed_store.grant_permission(self.actor, user, account_b, "example:view",
+                                         resource_type="projects", resource_id="project-7")
+        with self.assertRaisesRegex(ValueError, "resource_scope_unavailable"):
+            self.store.grant_permission(self.actor, user, account_a, "example:view",
+                                        resource_type="projects", resource_id="project-7")
+
+    def test_v5_grant_migration_preserves_rows_and_quarantines_untyped_scope(self):
+        account = self.store.mutate(self.actor, "account_create", {"name": "Migration owner"})
+        user = self.store.mutate(self.actor, "user_create", {
+            "display_name": "Migration user", "email": "migration@example.test"})
+        self.store.mutate(self.actor, "membership_add", {
+            "user_id": user, "account_id": account, "role": "member"})
+        token = self.store.issue_activation(user, self.actor)
+        self.assertTrue(self.store.activate_client(token, "Synthetic-Migration-Passphrase-2030!"))
+        server = self.store.mutate(self.actor, "server_create", {
+            "account_id": account, "name": "Legacy scoped server"})
+        db = sqlite3.connect(self.db)
+        try:
+            db.execute("PRAGMA foreign_keys=OFF")
+            db.execute("DROP TABLE core_user_permission_grants")
+            db.execute("DROP TABLE core_plugin_permission_grants")
+            db.execute("""CREATE TABLE core_user_permission_grants (
+                user_id TEXT NOT NULL REFERENCES core_users(id) ON DELETE CASCADE,
+                account_id TEXT NOT NULL REFERENCES core_accounts(id) ON DELETE CASCADE,
+                capability TEXT NOT NULL CHECK(capability IN ('servers:view')),
+                resource_id TEXT NOT NULL DEFAULT '*', granted_by TEXT NOT NULL,
+                granted_at TEXT NOT NULL, revoked_at TEXT,
+                PRIMARY KEY(user_id,account_id,capability,resource_id))""")
+            db.execute("""CREATE TABLE core_plugin_permission_grants (
+                user_id TEXT NOT NULL REFERENCES core_users(id) ON DELETE CASCADE,
+                account_id TEXT NOT NULL REFERENCES core_accounts(id) ON DELETE CASCADE,
+                capability TEXT NOT NULL, resource_id TEXT NOT NULL DEFAULT '*',
+                granted_by TEXT NOT NULL, granted_at TEXT NOT NULL, revoked_at TEXT,
+                PRIMARY KEY(user_id,account_id,capability,resource_id))""")
+            db.execute("INSERT INTO core_user_permission_grants VALUES(?,?,?, ?,?,?,NULL)",
+                       (user, account, "servers:view", server, self.actor, "legacy-time"))
+            db.execute("INSERT INTO core_plugin_permission_grants VALUES(?,?,?, ?,?,?,NULL)",
+                       (user, account, "example:view", "opaque-old-id", self.actor, "legacy-time"))
+            db.execute("INSERT INTO core_plugin_permission_grants VALUES(?,?,?,'*',?,?,NULL)",
+                       (user, account, "example:account", self.actor, "legacy-time"))
+            db.execute("UPDATE core_admin_schema SET version=5")
+            db.commit()
+        finally:
+            db.close()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            list(executor.map(lambda _: AdministrationStore(self.db).initialize_schema(),
+                              range(2)))
+        self.store.require_schema()
+        self.assertTrue(self.store.has_permission(user, account, "servers:view", server))
+        self.assertFalse(self.store.has_permission(
+            user, account, "example:view", "opaque-old-id", resource_type="projects"))
+        self.assertTrue(self.store.has_permission(user, account, "example:account"))
+        db = sqlite3.connect(self.db)
+        try:
+            version = db.execute("SELECT version FROM core_admin_schema").fetchone()[0]
+            rows = db.execute("SELECT capability,resource_id,resource_type FROM "
+                               "core_plugin_permission_grants ORDER BY capability").fetchall()
+            self.assertEqual(version, 6)
+            self.assertEqual(rows, [
+                ("example:account", "*", "*"),
+                ("example:view", "opaque-old-id", "legacy-untyped")])
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+        finally:
+            db.close()
+        before = rows
+        self.store.initialize_schema()
+        db = sqlite3.connect(self.db)
+        try:
+            self.assertEqual(db.execute("SELECT capability,resource_id,resource_type FROM "
+                                         "core_plugin_permission_grants ORDER BY capability").fetchall(),
+                             before)
+        finally:
+            db.close()
 
 
 if __name__ == "__main__":
