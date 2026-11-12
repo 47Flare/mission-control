@@ -230,3 +230,30 @@ class PluginRegistry:
         if source is None or manager is None or manager.states.get(plugin_id) != "enabled":
             return ()
         return source.manifest.service_entitlements.get(service_type, ())
+
+    def settings_schemas_for_enabled(self, manager):
+        """Return typed schemas only for enabled, host-approved plugin sources.
+
+        This is a read-only projection. It neither registers schemas in a
+        settings store nor loads plugin code; hosts must explicitly approve
+        schema registration/migration before settings become writable.
+        """
+        states = getattr(manager, "states", None)
+        if not isinstance(states, Mapping):
+            raise PluginManifestError("plugin manager state is unavailable")
+        enabled = {plugin_id for plugin_id, state in states.items() if state == "enabled"}
+        if any(plugin_id not in self._sources for plugin_id in enabled):
+            raise PluginManifestError("enabled plugin is not in the host-approved registry")
+        schemas = {}
+        for plugin_id in sorted(enabled):
+            manifest = self._sources[plugin_id].manifest
+            if manifest.configuration_schema is None:
+                continue
+            try:
+                schema = ConfigurationSchema.from_mapping(
+                    plugin_id, manifest.configuration_schema_version,
+                    _plain(manifest.configuration_schema))
+            except (ConfigurationError, TypeError, ValueError) as exc:
+                raise PluginManifestError("approved plugin settings schema is invalid") from exc
+            schemas[plugin_id] = schema
+        return MappingProxyType(schemas)

@@ -67,6 +67,41 @@ class PluginRegistryContractTests(unittest.TestCase):
         self.assertEqual(described["configuration_schema"]["version"], 2)
         self.assertEqual(described["configuration_schema"]["fields"][0]["key"], "region")
 
+    def test_enabled_plugin_settings_projection_is_read_only_and_never_loads_plugins(self):
+        base = {"name": "sample", "version": "1.0.0",
+                "entrypoint": "sample_plugin:create_plugin", "api_min": "1.1.0",
+                "api_max": "1.1.0", "permissions": []}
+        schema = {"version": 2, "fields": [
+            {"key": "region", "type": "select", "scopes": ["plugin"],
+             "options": ["eu", "us"]}]}
+        calls = []
+        approved = PluginSource(manifest_from_mapping({**base,
+            "configuration_schema_version": 2, "configuration_schema": schema}),
+            lambda: calls.append("loaded"))
+        dormant = PluginSource(manifest_from_mapping({**base, "name": "dormant",
+            "entrypoint": "dormant_plugin:create_plugin",
+            "configuration_schema_version": 2, "configuration_schema": schema}),
+            lambda: calls.append("dormant-loaded"))
+        registry = PluginRegistry([approved, dormant])
+
+        projected = registry.settings_schemas_for_enabled(SimpleNamespace(states={
+            "sample": "enabled", "dormant": "disabled"}))
+
+        self.assertEqual(tuple(projected), ("sample",))
+        self.assertEqual(projected["sample"].plugin_id, "sample")
+        self.assertEqual(projected["sample"].version, 2)
+        self.assertEqual(calls, [])
+        with self.assertRaises(TypeError):
+            projected["other"] = projected["sample"]
+
+    def test_enabled_plugin_settings_projection_rejects_unapproved_manager_state(self):
+        source = PluginSource(PluginManifest(
+            "approved", "1.0.0", "approved:create_plugin"), object())
+        registry = PluginRegistry([source])
+        with self.assertRaisesRegex(PluginManifestError, "host-approved"):
+            registry.settings_schemas_for_enabled(SimpleNamespace(states={
+                "unapproved": "enabled"}))
+
     def test_service_entitlements_are_explicit_plugin_declarations(self):
         base = {"name": "sample", "version": "1.0.0",
                 "entrypoint": "sample_plugin:create_plugin", "api_min": "1.1.0",
