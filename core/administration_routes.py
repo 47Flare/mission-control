@@ -78,6 +78,17 @@ def register_administration_routes(app, store, client_access):
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
 
+    def grantable_permissions():
+        manager = current_app.extensions.get("47flare.plugin_manager")
+        registered = getattr(manager, "permissions", ()) if manager is not None else ()
+        result = {"servers:view"}
+        for capability in registered:
+            if (isinstance(capability, str) and ":" in capability
+                    and capability != "core:authenticated"
+                    and not capability.startswith(("core:", "admin:"))):
+                result.add(capability)
+        return tuple(sorted(result))
+
     @app.get("/dashboard/admin/core", defaults={"section": "overview"})
     @app.get("/dashboard/admin/core/<section>")
     def core_administration_page(section):
@@ -100,7 +111,8 @@ def register_administration_routes(app, store, client_access):
                                         mail_available=bool(current_app.extensions.get(
                                             "47flare.core_transactional_mailer")
                                             and current_app.extensions["47flare.core_transactional_mailer"].configured),
-                                        language=language, section=section))
+                                        language=language, section=section,
+                                        permission_catalog=grantable_permissions()))
 
     @app.get("/dashboard/admin/core/superadmins")
     def core_superadmins_page():
@@ -198,6 +210,9 @@ def register_administration_routes(app, store, client_access):
             return no_store(redirect("/dashboard/admin/core/users?unlocked=1", code=303))
         if len(action) > 40:
             abort(400)
+        allowed_permissions = None
+        if action == "permission_grant":
+            allowed_permissions = frozenset(grantable_permissions())
         if action == "user_activation_revoke":
             try:
                 store.revoke_activation_invite(request.form.get("user_id", ""),
@@ -248,7 +263,8 @@ def register_administration_routes(app, store, client_access):
             query_key = "success" if result.state == "sent" else "error"
             return no_store(redirect(f"/dashboard/admin/core/users?{query_key}={target}", code=303))
         try:
-            store.mutate(identity.subject_id, action, request.form)
+            store.mutate(identity.subject_id, action, request.form,
+                         allowed_permissions=allowed_permissions)
         except ValueError as exc:
             code = str(exc)
             if code not in _ADMIN_MESSAGES:

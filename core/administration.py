@@ -1075,7 +1075,7 @@ class AdministrationStore:
         finally:
             db.close()
 
-    def mutate(self, actor, action, values):
+    def mutate(self, actor, action, values, *, allowed_permissions=None):
         actor = _text(actor, 200)
         db = self._connect()
         now = _now()
@@ -1210,6 +1210,9 @@ class AdministrationStore:
             elif action == "permission_grant":
                 user_id,account_id=_text(values.get("user_id"),64),_text(values.get("account_id"),64)
                 capability=self._capability(values.get("capability"))
+                if (allowed_permissions is not None
+                        and capability not in allowed_permissions):
+                    raise ValueError("capability_invalid")
                 if not db.execute("""SELECT 1 FROM core_users u JOIN core_memberships m ON m.user_id=u.id JOIN core_accounts a ON a.id=m.account_id
                     WHERE u.id=? AND u.role='client' AND u.status='active' AND m.account_id=? AND a.status='active'""",(user_id,account_id)).fetchone():
                     raise ValueError("membership_required")

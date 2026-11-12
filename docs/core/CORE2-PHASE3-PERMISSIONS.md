@@ -1,0 +1,22 @@
+# Core 2.0 — Fase 3: capacidades dinâmicas (incremento local)
+
+Estado: **editor dinâmico por conta implementado e testado localmente; não publicado**.
+
+## Comportamento implementado
+
+- O ecrã Core → Permissões constrói a lista a partir das permissões que o Plugin Manager registou na composição ativa, além da permissão legada `servers:view`.
+- `core:authenticated`, capacidades `core:*` e permissões `admin:*` não podem ser concedidas a utilizadores de cliente.
+- A rota rejeita concessões fora da composição ativa e repete essa validação durante a transação de escrita. Associação ativa e integridade dos IDs continuam verificadas pelo store.
+- As concessões são auditadas e persistidas no store Core existente. Direitos de pacote e overrides continuam a ser limites independentes; a concessão individual não substitui esses direitos.
+- A autorização em cada pedido continua a exigir capacidade registada no Plugin Manager, membership ativo, direitos de conta e ausência de deny aplicável. O lifecycle existente revoga grants do plugin ao desativar/remover.
+
+## Limites
+
+- O editor concede atualmente o âmbito da conta (`resource_id='*'`). Embora o modelo e o serviço aceitem referências de recurso, não existe ainda um Resource Registry genérico que prove ownership para listar e autorizar seletores concretos. Não aceitar IDs de recursos do browser como substituto desse contrato.
+- O standalone Core isolado mantém por desenho o catálogo de plugins vazio; neste modo, só apresenta `servers:view`. A lista de capacidades de plugins só existe numa composição que efetivamente registe os plugins aprovados.
+- Esta alteração não altera o CHECK histórico de `core_user_permission_grants`; capacidades de plugins continuam na tabela extensível `core_plugin_permission_grants`.
+- Não foi aplicada migration nem validada uma instalação DEV nesta etapa.
+
+## Testes
+
+O teste HTTP sintético adiciona permissões à composição de laboratório e verifica que o editor as apresenta, omite capacidades reservadas, recusa uma capacidade desconhecida, concede uma capacidade válida e revoga-a. Testes existentes continuam a cobrir pacotes, overrides deny, membership, lifecycle e revogação imediata.

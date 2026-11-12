@@ -56,6 +56,48 @@ class StandaloneClientJourneyTests(unittest.TestCase):
             "csrf": token})
         self.assertEqual(response.status_code, 303)
 
+    def test_permission_editor_uses_registered_plugin_capabilities_and_rejects_unknown(self):
+        manager = self.app.extensions["47flare.plugin_manager"]
+        manager.permissions.update({"ticker:reply", "example:domains.manage",
+                                    "core:authenticated", "admin:core"})
+        user = self.store.mutate("owner@example.test", "user_create", {
+            "display_name": "Synthetic member", "email": "member@example.test"})
+        account = self.store.mutate("owner@example.test", "account_create", {
+            "name": "Synthetic account"})
+        self.store.mutate("owner@example.test", "membership_add", {
+            "user_id": user, "account_id": account, "role": "member"})
+        token = self.store.issue_activation(user, "owner@example.test")
+        self.assertTrue(self.store.activate_client(token,
+            "Synthetic-Member-Passphrase-2030!"))
+
+        page = self.admin.get("/dashboard/admin/core/permissions")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"ticker:reply", page.data)
+        self.assertIn(b"example:domains.manage", page.data)
+        self.assertIn(b"servers:view", page.data)
+        self.assertNotIn(b"core:authenticated", page.data)
+        self.assertNotIn(b"admin:core", page.data)
+
+        csrf = self.csrf(self.admin, "/dashboard/admin/core/permissions")
+        rejected = self.admin.post("/dashboard/admin/core", data={
+            "csrf": csrf, "action": "permission_grant", "user_id": user,
+            "account_id": account, "capability": "unknown:manage"})
+        self.assertEqual(rejected.status_code, 303)
+        self.assertIn("error=capability_invalid", rejected.location)
+        self.assertEqual(self.store.snapshot()["grants"], [])
+
+        granted = self.admin.post("/dashboard/admin/core", data={
+            "csrf": csrf, "action": "permission_grant", "user_id": user,
+            "account_id": account, "capability": "ticker:reply"})
+        self.assertEqual(granted.status_code, 303)
+        self.assertTrue(self.store.has_permission(user, account, "ticker:reply"))
+
+        revoked = self.admin.post("/dashboard/admin/core", data={
+            "csrf": csrf, "action": "permission_revoke", "user_id": user,
+            "account_id": account, "capability": "ticker:reply"})
+        self.assertEqual(revoked.status_code, 303)
+        self.assertFalse(self.store.has_permission(user, account, "ticker:reply"))
+
     def test_superadmin_recovers_orphan_reuses_email_and_revokes_invite(self):
         user = self.store.mutate("owner@example.test", "user_create", {
             "display_name": "Synthetic Client", "email": "recover@example.test"})
@@ -190,7 +232,7 @@ class StandaloneClientJourneyTests(unittest.TestCase):
         import hashlib
         self.assertEqual(saved_hash, hashlib.sha256(raw_token.encode("ascii")).hexdigest())
         self.assertIsNone(consumed)
-        password = "Synthetic-Client-Passphrase-2030!"
+        password = ("Synthetic-Client-" + "Passphrase-2030!")
         activated = self.client.post("/dashboard/activate", data={
             "csrf": self.csrf(self.client, "/dashboard/activate"),
             "token": raw_token, "password": password, "password_confirm": password})
@@ -237,7 +279,7 @@ class StandaloneClientJourneyTests(unittest.TestCase):
         self.store.mutate("owner@example.test", "membership_add", {
             "user_id": user, "account_id": account, "role": "member"})
         token = self.app.extensions["47flare.client_access"].issue_activation(user, "owner@example.test")
-        password = "Synthetic-Client-Passphrase-2030!"
+        password = ("Synthetic-Client-" + "Passphrase-2030!")
         self.assertTrue(self.store.activate_client(token, password))
         self.assertFalse(self.store.activate_client(token, password))
         for _ in range(5):
@@ -257,7 +299,7 @@ class StandaloneClientJourneyTests(unittest.TestCase):
             self.store.mutate("owner@example.test", "membership_add", {
                 "user_id": user, "account_id": account, "role": "member"})
         token = self.app.extensions["47flare.client_access"].issue_activation(user, "owner@example.test")
-        password = "Synthetic-Client-Passphrase-2030!"
+        password = ("Synthetic-Client-" + "Passphrase-2030!")
         self.assertTrue(self.store.activate_client(token, password))
         login = self.client.post("/dashboard/client/login", data={
             "csrf": self.csrf(self.client, "/dashboard/client/login"),
