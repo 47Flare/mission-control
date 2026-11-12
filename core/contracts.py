@@ -191,6 +191,16 @@ class CoreMailEnqueuePort(Protocol):
                 idempotency_key: str) -> "MailOutboxReceipt": ...
 
 
+@runtime_checkable
+class CorePluginSettingsPort(Protocol):
+    """Plugin-scoped account/user settings; global settings remain host-only."""
+
+    def read(self, *, scope: str) -> Mapping[str, Any]: ...
+
+    def write(self, *, scope: str, values: Mapping[str, Any],
+              expected_revision: int) -> int: ...
+
+
 class PluginPermissionLifecycle(Protocol):
     """Permanently revoke a plugin's user grants before deactivate/uninstall."""
 

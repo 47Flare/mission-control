@@ -9,6 +9,7 @@ import re
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
 
@@ -720,3 +721,45 @@ class CoreSettingsAccess:
         return self.store.revoke_secret(schema, key, scope=scope,
             scope_id=scope_id, actor_ref=actor, expected_revision=expected_revision,
             authorize=reauthorize)
+
+    def scoped_plugin_ports(self, bindings: Mapping[str, str]):
+        """Create immutable per-plugin settings ports; never expose Core/global settings."""
+        if not isinstance(bindings, Mapping) or not bindings:
+            raise ConfigurationError("plugin settings bindings are invalid")
+        ports = {}
+        plugin_ids = set()
+        for capability, plugin_id in bindings.items():
+            if (not isinstance(capability, str) or _KEY.fullmatch(capability) is None
+                    or not isinstance(plugin_id, str) or plugin_id == "core"
+                    or _PLUGIN.fullmatch(plugin_id) is None
+                    or plugin_id not in self.schemas):
+                raise ConfigurationError("plugin settings binding is invalid")
+            if plugin_id in plugin_ids:
+                raise ConfigurationError("plugin settings binding is duplicated")
+            plugin_ids.add(plugin_id)
+            ports[capability] = _CorePluginSettingsPort(self, plugin_id)
+        return MappingProxyType(ports)
+
+
+class _CorePluginSettingsPort:
+    """Plugin facade fixed to one schema and limited to account/user scopes."""
+
+    __slots__ = ("_access", "_plugin_id")
+
+    def __init__(self, access: CoreSettingsAccess, plugin_id: str):
+        self._access = access
+        self._plugin_id = plugin_id
+
+    @staticmethod
+    def _scope(scope):
+        if scope not in {"account", "user"}:
+            raise PermissionError("plugins cannot access global settings scopes")
+        return scope
+
+    def read(self, *, scope: str) -> dict:
+        return self._access.read(self._plugin_id, scope=self._scope(scope))
+
+    def write(self, *, scope: str, values: Mapping[str, Any],
+              expected_revision: int) -> int:
+        return self._access.write(self._plugin_id, scope=self._scope(scope),
+                                  values=values, expected_revision=expected_revision)

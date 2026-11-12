@@ -45,6 +45,7 @@ As definições normativas estão em `core/contracts.py`:
 - `ClientContextResolver` e `HostingContextResolver` — funções do host que resolvem as associações no backend; nunca aceitam contexto autoritativo diretamente do browser.
 - `AuditSink.emit(event, fields)` — campos estruturados, sanitizados e sem segredos, tokens, cookies ou payloads desnecessários.
 - `CoreMailEnqueuePort.enqueue(envelope, idempotency_key)` — capacidade opcional do Core para adicionar uma mensagem ao outbox, com produtor fixado pelo host. Não expõe dispatch nem transporte. A ausência deve deixar a função de email indisponível de forma controlada; o tipo runtime-checkable valida apenas a forma do objeto e não constitui autorização nem fronteira de segurança.
+- `CorePluginSettingsPort.read(scope)` / `write(scope, values, expected_revision)` — porto opcional scoped a um único plugin. Só permite scopes `account` e `user`, com contexto, identidade e autorização resolvidos no Core e revalidados na escrita. Não expõe settings globais, resolução de segredos ou escolha de `scope_id`; a composição host-owned liga a capacidade ao mesmo plugin que a allowlist identifica.
 - `CoreConfig.for_plugin(name)` — mapa namespaced para valores não secretos. Credenciais só podem vir de `CoreServices.secrets.get_secret(name)`.
 - `PluginContext` — único ponto de registo permitido ao plugin.
 

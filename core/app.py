@@ -49,7 +49,8 @@ def create_core_app(*, secret_key, services, sources=(), enabled_plugins=(), tru
                     plugin_state_store=None, plugin_lifecycle_store=None,
                     approved_plugin_artifacts=(), lifecycle_installed_provider=None,
                     _defer_plugin_state_apply=False, _standalone_root=None,
-                    mail_service=None, mail_plugin_bindings=None):
+                    mail_service=None, mail_plugin_bindings=None,
+                    settings_access=None, settings_plugin_bindings=None):
     """Build a fresh host app and mount its plugins before returning it.
 
     ``host_config`` is Flask/application configuration. ``config`` remains the
@@ -68,6 +69,9 @@ def create_core_app(*, secret_key, services, sources=(), enabled_plugins=(), tru
     services = _with_mail_plugin_ports(
         services, sources=sources, trusted_plugins=trusted_plugins,
         mail_service=mail_service, bindings=mail_plugin_bindings)
+    services = _with_settings_plugin_ports(
+        services, sources=sources, trusted_plugins=trusted_plugins,
+        settings_access=settings_access, bindings=settings_plugin_bindings)
     app.add_url_rule("/core/health", "core_health", lambda: jsonify({"status": "ok"}))
     prepare_core_plugin_lifecycle_admin(
         app, store=plugin_lifecycle_store,
@@ -121,6 +125,56 @@ def _with_mail_plugin_ports(services, *, sources, trusted_plugins,
         return replace(services, plugin_ports=MappingProxyType(merged))
     except (TypeError, ValueError) as exc:
         raise ValueError("Core mail composition requires immutable CoreServices") from exc
+
+
+def _with_settings_plugin_ports(services, *, sources, trusted_plugins,
+                                settings_access, bindings):
+    """Compose fixed-identity settings ports only for trusted allowlisted plugins."""
+    if settings_access is None and bindings is None:
+        return services
+    if settings_access is None or not isinstance(bindings, Mapping) or not bindings:
+        raise ValueError("Core settings composition requires explicit bindings")
+    factory = getattr(settings_access, "scoped_plugin_ports", None)
+    if not callable(factory):
+        raise ValueError("Core settings access does not provide scoped plugin ports")
+    settings_ports = factory(bindings)
+    if not isinstance(settings_ports, Mapping) or set(settings_ports) != set(bindings):
+        raise ValueError("Core settings access returned invalid scoped ports")
+
+    approved_bindings = {}
+    trusted_sources = []
+    for source in sources:
+        plugin_id = getattr(getattr(source, "manifest", None), "name", None)
+        if plugin_id not in trusted_plugins:
+            continue
+        trusted_sources.append(source)
+        for key in getattr(source, "port_keys", ()):
+            if key in approved_bindings:
+                raise ValueError("Core settings capability is allowlisted by multiple plugins")
+            approved_bindings[key] = plugin_id
+    from types import SimpleNamespace
+    from .plugin_registry import PluginRegistry
+    registry = PluginRegistry(trusted_sources)
+    expected_schemas = registry.settings_schemas_for_enabled(SimpleNamespace(
+        states={plugin_id: "enabled" for plugin_id in bindings.values()}))
+    actual_schemas = getattr(settings_access, "schemas", {})
+    existing = getattr(services, "plugin_ports", {})
+    if not isinstance(existing, Mapping):
+        raise ValueError("Core plugin capabilities must be a mapping")
+    merged = dict(existing)
+    for key, port in settings_ports.items():
+        if approved_bindings.get(key) != bindings[key]:
+            raise ValueError("Core settings capability is not allowlisted for its plugin")
+        if (bindings[key] not in expected_schemas
+                or actual_schemas.get(bindings[key]) != expected_schemas[bindings[key]]):
+            raise ValueError("Core settings schema does not match the approved plugin manifest")
+        if key in merged:
+            raise ValueError("Core settings capability conflicts with an existing host port")
+        merged[key] = port
+    try:
+        return replace(services, plugin_ports=MappingProxyType(merged))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Core settings composition requires immutable CoreServices") from exc
 
 
 def mount_core_plugins(app, *, services, sources=(), enabled_plugins=(), trusted_plugins=(),

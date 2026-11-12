@@ -20,6 +20,8 @@ O composition root standalone aceita a composição opcional de settings apenas 
 
 O Plugin Registry aceita `configuration_schema_version` e `configuration_schema` versionados, valida cada campo com o mesmo contrato tipado e publica-os na descrição administrativa do plugin. `configuration: ["key"]` continua compatível; quando há schema tipado, a lista tem de corresponder exatamente às chaves declaradas. Defaults em campos `secret` são recusados. `PluginRegistry.settings_schemas_for_enabled(manager)` projeta schemas apenas para fontes aprovadas cujo estado aplicado seja `enabled`; devolve um mapa imutável, não carrega plugins nem regista/migra schemas. O host continua a aprovar e registar explicitamente cada versão no `CoreSettingsStore` antes de compor `CoreSettingsAccess`.
 
+`CoreSettingsAccess.scoped_plugin_ports()` cria portos `CorePluginSettingsPort` de identidade fixa. `create_core_app()` pode compô-los através de `settings_plugin_bindings`, validando a fonte confiável, a allowlist da capability e a correspondência da capability ao plugin. O porto plugin só expõe scopes `account` e `user`; leitura e escrita passam pelo serviço Core de autorização, contexto e revogação. Settings globais, operações de segredo e seleção de `scope_id` continuam host-only. A composição é opt-in, sem migrations ou writes no arranque.
+
 ## Testes
 
 Novos testes sintéticos cobrem cifra at-rest, tampering, isolamento por plugin/conta/utilizador, redaction, revogação e substituição após revogação, rotação, migração v1→v2 com preservação e chave ausente; schemas, scopes, validação, default, CAS, conflito concorrente, versão desconhecida e idempotência. Todos usam SQLite temporária e chave falsa, sem rede.
