@@ -13,6 +13,8 @@ import hashlib
 import secrets
 from datetime import timedelta
 
+from .contracts import ResourceContext
+
 
 def _now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -1110,6 +1112,21 @@ class AdministrationStore:
                 return dict(row) if row else None
             return [dict(r) for r in db.execute("SELECT id,name,endpoint,notes FROM core_servers WHERE account_id=? ORDER BY name",(account_id,))]
         finally: db.close()
+
+    def resolve_resource_context(self, resource_id, resource_type=None):
+        """Resolve only resources whose ownership is stored by Core itself."""
+        if resource_type not in (None, "servers") or not isinstance(resource_id, str):
+            return None
+        db = self._connect()
+        try:
+            row = db.execute(
+                "SELECT id,account_id FROM core_servers WHERE id=?", (resource_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            return ResourceContext("servers", row["id"], row["account_id"], True)
+        finally:
+            db.close()
 
     def read_dashboard_pins(self, scope):
         values = (scope.principal, scope.context_id, scope.access_id)

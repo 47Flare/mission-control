@@ -653,7 +653,9 @@ def create_local_auth_components(database_path: str | Path, *, rate_limit_key: b
         identity_writer=lambda value: _write_local_identity(store, value),
         renewer=lambda: identity.current_identity() is not None)
     services = CoreServices(identity=identity, authorization=_LocalAuthorization(identity, client_access),
-                            audit=store, sessions=sessions)
+                            audit=store, sessions=sessions,
+                            client_context=client_access.core_client_context,
+                            resource_context=admin_store.resolve_resource_context)
     blueprint = _create_local_login_blueprint(store, identity, sessions, csrf)
     blueprint.register_blueprint(client_access.blueprint(csrf))
     return LocalAuthComponents(services, blueprint, csrf, store, client_access)

@@ -6,7 +6,8 @@ from pathlib import Path
 from flask import (Blueprint, abort, current_app, redirect, render_template,
                    request, send_from_directory, session)
 
-from .contracts import AuthorizationDecision, AuthorizationRequest, Identity
+from .contracts import (AuthorizationDecision, AuthorizationRequest, ClientContext,
+                        Identity)
 
 
 class StandaloneClientAccess:
@@ -68,6 +69,15 @@ class StandaloneClientAccess:
                  "client": {"id": item["account_id"]},
                  "access_client_id": item["account_id"]} if item else None)
 
+    def core_client_context(self):
+        """Return the live, host-resolved account context for Core route guards."""
+        identity = self.current_identity()
+        if not identity or identity.role != "client" or not identity.account_id:
+            return None
+        if not self.store.select_client_account(identity.subject_id, identity.account_id):
+            return None
+        return ClientContext(identity.account_id, identity.account_id, delegated=False)
+
     def select(self, account_id):
         identity = self.current_identity()
         if not identity or identity.role != "client":
@@ -87,10 +97,31 @@ class StandaloneClientAccess:
             return AuthorizationDecision(bool(request_.permission.startswith("admin:")), "admin_only")
         if identity.role != "client" or not identity.account_id:
             return AuthorizationDecision(False, "permission_denied")
+        if not identity.authenticated:
+            return AuthorizationDecision(False, "identity_not_authenticated")
+        client_context = self.core_client_context()
+        if client_context is None or client_context.access_account_id != identity.account_id:
+            return AuthorizationDecision(False, "client_context_unavailable")
+        if request_.client is not None and request_.client != client_context:
+            return AuthorizationDecision(False, "client_context_mismatch")
         if request_.permission == "core:authenticated":
-            allowed = bool(self.store.select_client_account(identity.subject_id,
-                                                            identity.account_id))
+            allowed = True
             return AuthorizationDecision(allowed, "authenticated" if allowed else "permission_denied")
+        if request_.resource_id is not None:
+            try:
+                resolved = self.store.resolve_resource_context(
+                    request_.resource_id,
+                    request_.resource_context.resource_type
+                    if request_.resource_context is not None else None)
+            except Exception:
+                return AuthorizationDecision(False, "resource_context_unavailable")
+            if (resolved is None
+                    or (request_.resource_context is not None
+                        and request_.resource_context != resolved)
+                    or resolved.resource_id != request_.resource_id
+                    or resolved.owner_account_id != client_context.owner_account_id
+                    or not resolved.active):
+                return AuthorizationDecision(False, "resource_context_mismatch")
         manager = current_app.extensions.get("47flare.plugin_manager")
         if (request_.permission != "servers:view"
                 and (manager is None or request_.permission not in manager.permissions)):

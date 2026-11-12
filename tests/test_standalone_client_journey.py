@@ -6,6 +6,7 @@ import os
 from types import SimpleNamespace
 
 from core.administration import AdministrationStore
+from core.contracts import AuthorizationRequest, ClientContext, ResourceContext
 from core.local_auth import LocalAuthStore
 from core.standalone import create_standalone_app, initialize_standalone_instance
 
@@ -150,6 +151,30 @@ class StandaloneClientJourneyTests(unittest.TestCase):
             "/dashboard/client/resources/" + server_a).status_code, 200)
         self.assertEqual(self.client.get(
             "/dashboard/client/resources/" + server_b).status_code, 403)
+
+        # The Core authorization port must independently re-resolve resource
+        # ownership; callers cannot bypass the route guard with forged context.
+        with self.client:
+            self.client.get("/dashboard/client/")  # retain authenticated request context
+            services = self.app.extensions["47flare.plugin_manager"].services
+            identity = services.identity.current_identity()
+            self.assertEqual(identity.account_id, account_a)
+            resolved = services.resource_context(server_a, "servers")
+            self.assertEqual(resolved, ResourceContext("servers", server_a, account_a, True))
+            self.assertTrue(services.authorization.authorize(AuthorizationRequest(
+                identity, "servers:view", client=services.client_context(),
+                resource_id=server_a, resource_context=resolved)).allowed)
+            forged = ResourceContext("servers", server_a, account_b, True)
+            self.assertFalse(services.authorization.authorize(AuthorizationRequest(
+                identity, "servers:view", client=services.client_context(),
+                resource_id=server_a, resource_context=forged)).allowed)
+            self.assertFalse(services.authorization.authorize(AuthorizationRequest(
+                identity, "servers:view", client=services.client_context(),
+                resource_id=server_b, resource_context=resolved)).allowed)
+            self.assertFalse(services.authorization.authorize(AuthorizationRequest(
+                identity, "servers:view", client=ClientContext(account_b, account_a),
+                resource_id=server_a,
+                resource_context=resolved)).allowed)
         revoked = self.admin.post("/dashboard/admin/core", data={
             "csrf": csrf, "action": "permission_revoke", "user_id": user,
             "account_id": account_a, "capability": "servers:view",
