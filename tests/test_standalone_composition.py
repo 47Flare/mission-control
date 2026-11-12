@@ -306,6 +306,89 @@ class StandaloneCompositionTests(unittest.TestCase):
         with self.assertRaisesRegex(StandaloneConfigurationError, "standalone Core database"):
             create_standalone_app(self.root, mail_template_store=store)
 
+    def test_template_admin_is_opt_in_superadmin_csrf_protected_and_no_store(self):
+        initialize_standalone_instance(self.root)
+        _LocalAuthStore(self.root / "standalone.sqlite3").bootstrap_admin(
+            "synthetic-admin", "synthetic-test-password")
+        store = CoreMailTemplateStore(self.root / "standalone.sqlite3")
+        store.initialize_schema()
+        store.seed_core_defaults()
+        app = create_standalone_app(self.root, mail_template_store=store)
+        client = app.test_client()
+        self.assertEqual(client.get("/dashboard/admin/core/mail-templates").status_code, 401)
+        with client.session_transaction() as browser_session:
+            browser_session["test_admin"] = True
+            browser_session["_core_csrf_token"] = "synthetic-csrf-token-for-standalone"
+        response = client.get("/dashboard/admin/core/mail-templates")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertIn("Pré-visualizar".encode(), response.data)
+        self.assertIn(b"Hist\xc3\xb3rico de vers\xc3\xb5es", response.data)
+        denied = client.post("/dashboard/admin/core/mail-templates/publish", data={})
+        self.assertEqual(denied.status_code, 400)
+
+    def test_template_preview_publish_restore_and_authorization(self):
+        initialize_standalone_instance(self.root)
+        _LocalAuthStore(self.root / "standalone.sqlite3").bootstrap_admin(
+            "synthetic-admin", "synthetic-test-password")
+        database = self.root / "standalone.sqlite3"
+        store = CoreMailTemplateStore(database)
+        store.initialize_schema()
+        store.seed_core_defaults()
+        app = create_standalone_app(self.root, mail_template_store=store)
+        client = app.test_client()
+        with client.session_transaction() as browser_session:
+            browser_session["test_admin"] = True
+            browser_session["_core_csrf_token"] = "synthetic-csrf-token-for-standalone"
+        csrf = "synthetic-csrf-token-for-standalone"
+        definition = {
+            "csrf_token": csrf,
+            "template_id": "core.account_invitation",
+            "expected_active_version": "1",
+            "variables": "name, activation_url",
+            "subject_pt": "Olá {name}", "body_pt": "Olá {name}: {activation_url}",
+            "subject_en": "Hello {name}", "body_en": "Hello {name}: {activation_url}",
+            "example_values": '{"name":"<Lab>","activation_url":"https://example.invalid/x"}',
+        }
+        preview = client.post("/dashboard/admin/core/mail-templates/preview", data=definition)
+        self.assertEqual(preview.status_code, 200)
+        self.assertIn(b"Ol\xc3\xa1 &lt;Lab&gt;", preview.data)
+        self.assertEqual([row["version"] for row in store.versions(
+            "core.account_invitation")], [1])
+        self.assertEqual([row["action"] for row in store.audit(
+            "core.account_invitation")], ["created"])
+
+        manager = app.extensions["47flare.plugin_manager"]
+        original_authorization = manager.services.authorization
+        manager.services = manager.services.__class__(
+            identity=manager.services.identity,
+            authorization=type("DenyAuthorization", (), {
+                "authorize": lambda self, _request: AuthorizationDecision(False)})(),
+            audit=manager.services.audit, sessions=manager.services.sessions)
+        denied = client.post("/dashboard/admin/core/mail-templates/publish", data=definition)
+        self.assertEqual(denied.status_code, 403)
+        self.assertEqual([row["version"] for row in store.versions(
+            "core.account_invitation")], [1])
+        manager.services = manager.services.__class__(
+            identity=manager.services.identity, authorization=original_authorization,
+            audit=manager.services.audit, sessions=manager.services.sessions)
+
+        published = client.post("/dashboard/admin/core/mail-templates/publish", data=definition)
+        self.assertEqual(published.status_code, 303)
+        self.assertEqual([row["version"] for row in store.versions(
+            "core.account_invitation")], [1, 2])
+        stale = dict(definition, expected_active_version="1")
+        conflict = client.post("/dashboard/admin/core/mail-templates/publish", data=stale)
+        self.assertEqual(conflict.status_code, 409)
+        restored = client.post("/dashboard/admin/core/mail-templates/restore", data={
+            "csrf_token": csrf, "template_id": "core.account_invitation",
+            "version": "1", "expected_active_version": "2"})
+        self.assertEqual(restored.status_code, 303)
+        self.assertEqual([item["action"] for item in store.audit(
+            "core.account_invitation")], ["created", "published", "restored"])
+        self.assertEqual(store.render("core.account_invitation", locale="pt",
+            variables={"display_name": "Lab", "activation_url": "https://example.invalid"}).version, 1)
+
     def test_settings_key_material_must_be_outside_the_instance(self):
         root = initialize_standalone_instance(self.root)
         key_directory = root / "keys"
@@ -327,10 +410,12 @@ class StandaloneCompositionTests(unittest.TestCase):
         client = app.test_client()
         self.assertEqual(client.get("/dashboard/").status_code, 302)
         self.assertEqual(client.get("/dashboard/admin/plugins").status_code, 401)
+        self.assertEqual(client.get("/dashboard/admin/core/mail-templates").status_code, 401)
 
         with client.session_transaction() as browser_session:
             browser_session["test_admin"] = True
             browser_session["_core_csrf_token"] = "synthetic-csrf-token-for-standalone"
+        self.assertEqual(client.get("/dashboard/admin/core/mail-templates").status_code, 404)
         dashboard = client.get("/dashboard/")
         self.assertEqual(dashboard.status_code, 200)
         self.assertIn(b"Superadmin", dashboard.data)

@@ -507,6 +507,9 @@ def create_standalone_app(instance_root: str | Path, *, settings_key_directory=N
     app.extensions["47flare.core_transactional_mailer"] = mailer
     from .administration_routes import register_administration_routes
     register_administration_routes(app, administration, getattr(auth, "client_access", None))
+    if mail_template_store is not None:
+        from .mail_template_routes import register_core_mail_template_routes
+        register_core_mail_template_routes(app, mail_template_store)
     if getattr(auth, "client_access", None) is not None:
         app.extensions["47flare.client_access"] = auth.client_access
     from .standalone_google import register_standalone_google

@@ -39,6 +39,12 @@ host pode injetar o store em `CoreTransactionalMailer` e no standalone; o
 arranque só verifica o esquema. Os corpos são texto simples, as variáveis são
 estritas e o HTML alternativo é escapado pelo Core.
 
+Quando o host injeta explicitamente o store na composição standalone, a rota
+`/dashboard/admin/core/mail-templates` oferece edição bilingue PT/EN,
+pré-visualização sintética sem envio, publicação imutável com CAS e restauro
+auditado. A página e todas as mutações exigem identidade Superadmin, permissão
+`admin:core` e CSRF. Sem store opt-in, as rotas não são registadas.
+
 Se o schema Core estiver registado mas a chave, a referência ou o segredo
 estiver indisponível, o mailer permanece indisponível. Não usa credenciais de
 ambiente como fallback nessa composição. Se Core Settings não estiver
@@ -53,8 +59,7 @@ memória do mailer. Nenhuma destas alterações inicia worker, valida conexão,
 executa probe ou envia mensagens automaticamente.
 
 Continuam pendentes a allowlist de destinatários, política de egress, API Core
-genérica de email, outbox comum e interface Superadmin para editar, pré-visualizar
-e restaurar templates (o store persistente e a operação de restauro já existem).
-Não ativar SMTP real até haver
+genérica de email e outbox comum. A interface está implementada localmente, mas
+ainda não validada no DEV publicado. Não ativar SMTP real até haver
 política de destinos/egress, chave externa validada e teste autorizado num
 ambiente isolado.

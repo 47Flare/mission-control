@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="{{ 'en' if language == 'en' else 'pt-PT' }}">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Core · Email templates</title>
+  <style>
+    :root{color-scheme:dark;--bg:#07100f;--panel:#101d1b;--line:#29413d;--text:#eff6f4;--muted:#a8bbb7;--accent:#86d5fa}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif}
+    main{max-width:1100px;margin:auto;padding:24px 18px 80px}a{color:var(--accent)}h1{font-size:clamp(2rem,5vw,3rem)}
+    .panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px;margin:16px 0}
+    label{display:grid;gap:5px;margin:12px 0}input,select,textarea,button{font:inherit;border:1px solid var(--line);border-radius:7px;padding:9px;background:#091311;color:var(--text)}
+    input,select,textarea{width:100%}textarea{min-height:120px;font-family:ui-monospace,monospace}button{cursor:pointer;background:#163630}.muted{color:var(--muted)}
+    .notice{border-left:3px solid var(--accent);padding:8px 12px}.error{border-color:#ff7777}pre{white-space:pre-wrap;overflow-wrap:anywhere}
+    .scroll{overflow:auto}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:8px;border-bottom:1px solid var(--line)}
+  </style>
+</head>
+<body><main>
+  <p><a href="/dashboard/admin/core">← <span data-pt="Administração do Core" data-en="Core administration">Administração do Core</span></a> · <a href="?template={{ template_id }}&lang=pt">PT</a> / <a href="?template={{ template_id }}&lang=en">EN</a></p>
+  <h1><span data-pt="Templates de email" data-en="Email templates">Templates de email</span></h1>
+  <p class="muted" data-pt="Pré-visualizar não envia mensagens. Publicar cria uma versão imutável auditada; restaurar só altera a versão ativa." data-en="Preview does not send messages. Publishing creates an immutable audited version; restore only changes the active version.">Pré-visualizar não envia mensagens. Publicar cria uma versão imutável auditada; restaurar só altera a versão ativa.</p>
+  {% if error %}<p class="notice error" role="alert">{% if error == 'version_conflict' %}<span data-pt="A versão ativa mudou. Atualiza a página e revê as alterações." data-en="The active version changed. Refresh and review your changes.">A versão ativa mudou. Atualiza a página e revê as alterações.</span>{% else %}<span data-pt="Definição inválida; nada foi publicado." data-en="Invalid definition; nothing was published.">Definição inválida; nada foi publicado.</span>{% endif %}</p>{% endif %}
+  {% if success %}<p class="notice" role="status">{% if success == 'published' %}<span data-pt="Nova versão publicada." data-en="New version published.">Nova versão publicada.</span>{% else %}<span data-pt="Versão restaurada." data-en="Version restored.">Versão restaurada.</span>{% endif %}</p>{% endif %}
+  <section class="panel">
+    <form method="get" action="/dashboard/admin/core/mail-templates"><label><span data-pt="Template" data-en="Template">Template</span><select name="template" onchange="this.form.submit()">{% for item in template_ids %}<option value="{{ item }}" {% if item == template_id %}selected{% endif %}>{{ item }}</option>{% endfor %}</select></label><input type="hidden" name="lang" value="{{ language }}"></form>
+    <p><span data-pt="Versão ativa" data-en="Active version">Versão ativa</span>: <strong>{{ source.version }}</strong> (0 significa ainda não publicado)</p>
+    <form method="post" action="/dashboard/admin/core/mail-templates/preview">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="template_id" value="{{ template_id }}"><input type="hidden" name="expected_active_version" value="{{ source.version }}">
+      <label><span data-pt="Variáveis (separadas por vírgulas)" data-en="Variables (comma separated)">Variáveis (separadas por vírgulas)</span><input name="variables" maxlength="1000" value="{{ form_data.get('variables', source.variables|join(', ')) if form_data else source.variables|join(', ') }}"></label>
+      {% for locale in ('pt','en') %}{% set content=source.locales.get(locale,{}) %}
+        <h2>{{ 'Português' if locale == 'pt' else 'English' }}</h2>
+        <label><span data-pt="Assunto" data-en="Subject">Assunto</span><input name="subject_{{ locale }}" maxlength="240" required value="{{ form_data.get('subject_' ~ locale, content.get('subject','')) if form_data else content.get('subject','') }}"></label>
+        <label><span data-pt="Corpo em texto simples" data-en="Plain text body">Corpo em texto simples</span><textarea name="body_{{ locale }}" maxlength="20000" required>{{ form_data.get('body_' ~ locale, content.get('text','')) if form_data else content.get('text','') }}</textarea></label>
+      {% endfor %}
+      <label><span data-pt="Valores sintéticos para preview (JSON)" data-en="Synthetic preview values (JSON)">Valores sintéticos para preview (JSON)</span><textarea name="example_values" maxlength="10000">{{ form_data.get('example_values', example_values) if form_data else example_values }}</textarea></label>
+      <button type="submit" formaction="/dashboard/admin/core/mail-templates/preview"><span data-pt="Pré-visualizar (sem enviar)" data-en="Preview (no sending)">Pré-visualizar (sem enviar)</span></button>
+      <button type="submit" formaction="/dashboard/admin/core/mail-templates/publish" onclick="return confirm('Publicar uma nova versão imutável?')"><span data-pt="Publicar versão" data-en="Publish version">Publicar versão</span></button>
+    </form>
+  </section>
+  {% if preview %}<section class="panel"><h2><span data-pt="Pré-visualização (não enviada)" data-en="Preview (not sent)">Pré-visualização (não enviada)</span></h2>{% for locale, rendered in preview.items() %}<h3>{{ 'Português' if locale == 'pt' else 'English' }}</h3><p><strong>{{ rendered.subject }}</strong></p><pre>{{ rendered.text }}</pre><details><summary>HTML escapado</summary><pre>{{ rendered.html }}</pre></details>{% endfor %}</section>{% endif %}
+  <section class="panel"><h2><span data-pt="Histórico de versões" data-en="Version history">Histórico de versões</span></h2><div class="scroll"><table><thead><tr><th>Versão</th><th>Estado</th><th>Autor</th><th>Data</th><th>Ação</th></tr></thead><tbody>{% for item in versions %}<tr><td>{{ item.version }}</td><td>{{ 'Ativa' if item.active else 'Inativa' }}</td><td>{{ item.actor_ref }}</td><td>{{ item.created_at }}</td><td>{% if not item.active %}<form method="post" action="/dashboard/admin/core/mail-templates/restore"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="template_id" value="{{ template_id }}"><input type="hidden" name="version" value="{{ item.version }}"><input type="hidden" name="expected_active_version" value="{{ source.version }}"><button type="submit"><span data-pt="Restaurar" data-en="Restore">Restaurar</span></button></form>{% endif %}</td></tr>{% else %}<tr><td colspan="5" class="muted">Ainda não existem versões persistidas.</td></tr>{% endfor %}</tbody></table></div></section>
+  <section class="panel"><h2><span data-pt="Auditoria" data-en="Audit">Auditoria</span></h2><div class="scroll"><table><thead><tr><th>Data</th><th>Ator</th><th>Ação</th><th>Versão</th><th>Anterior</th></tr></thead><tbody>{% for item in audit %}<tr><td>{{ item.occurred_at }}</td><td>{{ item.actor_ref }}</td><td>{{ item.action }}</td><td>{{ item.version }}</td><td>{{ item.previous_version or '—' }}</td></tr>{% else %}<tr><td colspan="5" class="muted">Sem operações registadas.</td></tr>{% endfor %}</tbody></table></div></section>
+</main><script>(()=>{const lang={{ language|tojson }};document.documentElement.lang=lang==='en'?'en':'pt-PT';document.querySelectorAll('[data-pt][data-en]').forEach(n=>n.textContent=n.dataset[lang==='en'?'en':'pt']);})();</script></body></html>
