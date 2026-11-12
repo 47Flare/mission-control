@@ -685,12 +685,14 @@ class StandaloneClientJourneyTests(unittest.TestCase):
         self.app.extensions["47flare.core_transactional_mailer"] = mailer
         csrf = self.csrf(self.admin, "/dashboard/admin/core/users")
         issued = self.admin.post("/dashboard/admin/core", data={
-            "csrf": csrf, "action": "user_activation_send", "user_id": user})
+            "csrf": csrf, "action": "user_activation_send", "user_id": user},
+            headers={"Accept-Language": "en"})
         self.assertEqual(issued.status_code, 303)
         self.assertEqual(issued.headers["Location"], "/dashboard/admin/core/users?success=activation_sent")
         self.assertEqual(issued.headers.get("Cache-Control"), "no-store")
         self.assertEqual(issued.headers.get("Referrer-Policy"), "no-referrer")
         self.assertEqual(len(mailer.calls), 1)
+        self.assertEqual(mailer.calls[0]["locale"], "en")
         token = mailer.calls[0]["token"]
         self.assertNotIn(token.encode(), issued.data)
         db = sqlite3.connect(self.path)

@@ -98,7 +98,8 @@ class CoreMailSettingsTests(unittest.TestCase):
         self.assertEqual(sessions[-1].sent[0][0]["From"].addresses[0].addr_spec,
                          "gateway@example.test")
         self.assertIn("https://console.example.test/dashboard/activate#synthetic-token",
-                      sessions[-1].sent[0][0].get_content())
+                      sessions[-1].sent[0][0].get_body(
+                          preferencelist=("plain",)).get_content())
 
         reference = self.store._connect()
         try:

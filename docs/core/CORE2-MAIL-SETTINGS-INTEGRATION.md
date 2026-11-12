@@ -31,6 +31,11 @@ confiáveis do host e nunca pelo plugin ou por uma rota HTTP. O mailer resolve
 o valor em memória imediatamente antes de autenticar, não o conserva no objeto
 e não o escreve em logs, configuração comum ou respostas HTTP.
 
+O convite de ativação usa agora o registry versionado `core.mail_templates`.
+As versões são compostas explicitamente pelo host; os corpos são texto simples,
+as variáveis são estritas e o HTML alternativo é escapado pelo Core. O registry
+suporta PT/EN e não carrega templates de disco nem permite expressões.
+
 Se o schema Core estiver registado mas a chave, a referência ou o segredo
 estiver indisponível, o mailer permanece indisponível. Não usa credenciais de
 ambiente como fallback nessa composição. Se Core Settings não estiver
@@ -45,6 +50,7 @@ memória do mailer. Nenhuma destas alterações inicia worker, valida conexão,
 executa probe ou envia mensagens automaticamente.
 
 Continuam pendentes a allowlist de destinatários, política de egress, API Core
-genérica de email, outbox comum e templates. Não ativar SMTP real até haver
+genérica de email, outbox comum e store/editor/preview/restauro persistentes de
+templates. Não ativar SMTP real até haver
 política de destinos/egress, chave externa validada e teste autorizado num
 ambiente isolado.

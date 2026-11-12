@@ -349,7 +349,8 @@ def register_administration_routes(app, store, client_access):
             try:
                 result = mailer.send_activation_invite(
                     recipient=reservation["recipient"], display_name=reservation["display_name"],
-                    token=reservation["token"], expires_at=reservation["expires_at"])
+                    token=reservation["token"], expires_at=reservation["expires_at"],
+                    locale=request.accept_languages.best_match(["pt", "en"]) or "pt")
             except Exception:
                 result = MailSubmission("uncertain", "smtp_result_uncertain")
             if result.state not in {"sent", "failed", "uncertain"}:

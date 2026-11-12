@@ -6,6 +6,7 @@ from core.transactional_mail import (
     CoreTransactionalMailer, PUBLIC_BASE_URL, SMTP_HOST, SMTP_PORT, SUPPORT_ADDRESS,
     SMTPSenderPolicy, SMTPTransportConfig,
 )
+from core.mail_templates import CoreMailTemplateRegistry
 
 
 class FakeSMTP:
@@ -70,7 +71,7 @@ class CoreTransactionalMailTests(unittest.TestCase):
         message, kwargs = smtp.sent
         self.assertEqual(message["From"], "Lab Core <notifications@lab.invalid>")
         self.assertIn("https://core.lab.invalid/dashboard/activate#synthetic-token",
-                      message.get_content())
+                      message.get_body(preferencelist=("plain",)).get_content())
         self.assertEqual(kwargs["from_addr"], "notifications@lab.invalid")
 
     def test_invalid_environment_configuration_fails_closed(self):
@@ -122,10 +123,34 @@ class CoreTransactionalMailTests(unittest.TestCase):
         self.assertEqual(smtp.sent[1], {"from_addr": SUPPORT_ADDRESS,
                                         "to_addrs": ["synthetic@example.invalid"]})
         message = smtp.sent[0]
-        body = message.get_content()
+        body = message.get_body(preferencelist=("plain",)).get_content()
         self.assertEqual(message["To"], "synthetic@example.invalid")
         self.assertIn(PUBLIC_BASE_URL + "/dashboard/activate#TOKEN", body)
+        self.assertEqual(message.get_content_type(), "multipart/alternative")
+        self.assertEqual(message.get_body(preferencelist=("html",)).get_content_type(), "text/html")
         self.assertTrue(smtp.closed)
+
+    def test_invitation_can_select_english_core_template(self):
+        smtp = FakeSMTP()
+        mailer = CoreTransactionalMailer("synthetic-only", smtp_factory=lambda *a, **k: smtp)
+        result = mailer.send_activation_invite(recipient="synthetic@example.invalid",
+            display_name="Synthetic Client", token="TOKEN", expires_at="2030-01-02",
+            locale="en")
+        self.assertEqual(result.state, "sent")
+        message = smtp.sent[0]
+        self.assertEqual(message["Subject"], "47Flare invitation to Mission Control")
+        self.assertIn("Hello Synthetic Client", message.get_body(preferencelist=("plain",)).get_content())
+
+    def test_missing_registered_template_fails_before_smtp(self):
+        called = []
+        mailer = CoreTransactionalMailer("synthetic-only",
+            smtp_factory=lambda *a, **k: called.append(True),
+            template_registry=CoreMailTemplateRegistry())
+        result = mailer.send_activation_invite(recipient="synthetic@example.invalid",
+            display_name="Synthetic", token="TOKEN", expires_at="2030-01-02")
+        self.assertEqual((result.state, result.error_code),
+                         ("failed", "template_unavailable"))
+        self.assertEqual(called, [])
 
     def test_refusal_and_uncertain_result_are_not_retried(self):
         refused = FakeSMTP(refused={"synthetic@example.invalid": (550, "refused")})

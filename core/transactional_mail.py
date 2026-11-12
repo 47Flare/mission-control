@@ -19,6 +19,8 @@ import ssl
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from .mail_templates import core_mail_templates
+
 
 SUPPORT_ADDRESS = "support@47flare.com"
 SMTP_HOST = "mx.47flare.com"
@@ -107,7 +109,8 @@ class CoreTransactionalMailer:
     def __init__(self, password: str = "", *, username: str | None = None,
                  config: SMTPTransportConfig | None = None, smtp_factory=None,
                  starttls_factory=None, timeout: float = 12.0,
-                 password_provider=None, sender_policy: SMTPSenderPolicy | None = None):
+                 password_provider=None, sender_policy: SMTPSenderPolicy | None = None,
+                 template_registry=None):
         config = config or SMTPTransportConfig(username=username or SUPPORT_ADDRESS)
         if not isinstance(config, SMTPTransportConfig):
             raise TypeError("SMTP transport configuration is required")
@@ -123,6 +126,8 @@ class CoreTransactionalMailer:
         if not sender_policy.allows(config.sender_email):
             raise ValueError("smtp_sender_not_allowed")
         self._password_provider = password_provider
+        self._templates = (core_mail_templates() if template_registry is None
+                           else template_registry)
         self.sender_policy = sender_policy
         self.config = config
         self._smtp_factory = smtp_factory
@@ -206,7 +211,8 @@ class CoreTransactionalMailer:
         return client
 
     def send_activation_invite(self, *, recipient: str, display_name: str,
-                               token: str, expires_at: str) -> MailSubmission:
+                               token: str, expires_at: str,
+                               locale: str = "pt") -> MailSubmission:
         if not self.configured:
             return MailSubmission("unavailable", "smtp_not_configured")
         if (not isinstance(recipient, str) or not recipient or "\n" in recipient
@@ -214,24 +220,21 @@ class CoreTransactionalMailer:
                 or not isinstance(token, str) or not token or "\n" in token):
             return MailSubmission("failed", "message_invalid")
         link = f"{self.config.public_base_url.rstrip('/')}/dashboard/activate#{token}"
+        try:
+            rendered = self._templates.render("core.account_invitation", version=1,
+                locale=locale, variables={"display_name": display_name,
+                                          "activation_url": link})
+        except Exception:
+            return MailSubmission("failed", "template_unavailable")
         message = EmailMessage()
         message["From"] = formataddr((self.config.sender_name, self.config.sender_email))
         message["To"] = recipient
-        message["Subject"] = "Convite da 47Flare para o Mission Control"
+        message["Subject"] = rendered.subject
         message["Date"] = datetime.now(timezone.utc)
         sender_domain = self.config.sender_email.rsplit("@", 1)[1]
         message["Message-ID"] = f"<activation-{uuid4().hex}@{sender_domain}>"
-        message.set_content(
-            f"Olá {display_name},\n\n"
-            "Recebeste um convite da 47Flare para ativar o Mission Control.\n"
-            f"Define a tua password nesta ligação, válida durante 48 horas:\n{link}\n\n"
-            "Se não esperavas este convite, ignora esta mensagem.\n\n"
-            "--- English ---\n"
-            f"Hello {display_name},\n\n"
-            "You have received an invitation from 47Flare to activate Mission Control.\n"
-            f"Set your password using this link, valid for 48 hours:\n{link}\n\n"
-            "If you were not expecting this invitation, ignore this message.\n"
-        )
+        message.set_content(rendered.text)
+        message.add_alternative(rendered.html, subtype="html")
         return self.submit(message)
 
     def verify_authentication(self) -> SMTPAuthCheck:
