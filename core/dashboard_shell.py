@@ -128,7 +128,7 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
                 continue
             plugin_paths.add(href)
             decision = manager.services.authorization.authorize(AuthorizationRequest(
-                identity=identity, permission=item["permission"]))
+                identity=identity, permission=item.get("permission") or "core:authenticated"))
             if decision.allowed is True:
                 existing = next((tool for tool in tools if tool["path"] == href), None)
                 authorized[href] = existing or {
@@ -172,7 +172,7 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
                 continue
             plugin_route_paths.add(href)
             decision = manager.services.authorization.authorize(AuthorizationRequest(
-                identity=identity, permission=item["permission"]))
+                identity=identity, permission=item.get("permission") or "core:authenticated"))
             if decision.allowed is not True:
                 continue
             existing = next((tool for tool in tools if tool["path"] == href), None)

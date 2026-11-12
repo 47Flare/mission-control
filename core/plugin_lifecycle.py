@@ -9,7 +9,7 @@ from __future__ import annotations
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
-from typing import Literal, Mapping, Protocol, Sequence
+from typing import Callable, Literal, Mapping, Protocol, Sequence
 import hashlib
 import json
 import re
@@ -102,6 +102,7 @@ class ApprovedArtifact:
     dependencies: tuple[PluginDependency, ...]
     entry_point: str
     predecessor_artifact_id: str | None = None
+    permissions: tuple[str, ...] = ()
 
     def __post_init__(self):
         _text(self.artifact_id, "artifact ID", pattern=r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
@@ -136,6 +137,13 @@ class ApprovedArtifact:
         if not isinstance(self.dependencies, tuple) or any(
                 not isinstance(item, PluginDependency) for item in self.dependencies):
             raise LifecycleValidationError("invalid artifact dependencies")
+        if (not isinstance(self.permissions, tuple)
+                or any(not isinstance(permission, str) or not re.fullmatch(
+                    r"[a-z][a-z0-9_-]*:[a-z][a-z0-9_.-]*", permission)
+                    or permission.startswith(("admin:", "core:"))
+                    for permission in self.permissions)
+                or len(set(self.permissions)) != len(self.permissions)):
+            raise LifecycleValidationError("invalid artifact permissions")
         dependency_ids = [item.plugin_id for item in self.dependencies]
         if self.plugin_id in dependency_ids or len(set(dependency_ids)) != len(dependency_ids):
             raise LifecycleValidationError("duplicate or self-referential artifact dependency")
@@ -571,13 +579,17 @@ class PluginLifecycleService:
 
     def __init__(self, *, store: SQLitePluginLifecycleStore,
                  approved_artifacts: Sequence[ApprovedArtifact],
-                 core_api_version: str):
+                 core_api_version: str,
+                 permission_revoker: Callable[[str, str], None] | None = None):
         if not isinstance(store, SQLitePluginLifecycleStore):
             raise LifecycleValidationError("a host-owned lifecycle store is required")
         self.store = store
         self.approved_artifacts = validate_approved_catalog(tuple(approved_artifacts))
         self.core_api_version = _version(core_api_version, "Core API version")
         self.core_api_version_text = core_api_version
+        if permission_revoker is not None and not callable(permission_revoker):
+            raise LifecycleValidationError("permission revoker must be host supplied")
+        self.permission_revoker = permission_revoker
 
     def submit(self, *, plugin_id: str, action: LifecycleAction,
                target_artifact_id: str | None, expected_revision: int,
@@ -591,6 +603,14 @@ class PluginLifecycleService:
             core_api_version=self.core_api_version_text,
             previously_applied_artifact_ids=previously_applied_artifact_ids)
         current = installed.get(plugin_id)
+        current_artifact = (self.approved_artifacts.get(current.artifact_id)
+                            if current is not None else None)
+        if action == "remove" and current_artifact and current_artifact.permissions:
+            if self.permission_revoker is None:
+                raise LifecycleValidationError("plugin permission revocation is unavailable")
+            # Revoke before queuing physical uninstall. Reinstallation never
+            # recreates user grants; the owner must issue fresh grants.
+            self.permission_revoker(plugin_id, actor_ref)
         command = LifecycleCommand(
             operation_id=secrets.token_hex(16), plugin_id=plugin_id, action=action,
             expected_revision=expected_revision, target_artifact_id=target_artifact_id)

@@ -4,5 +4,17 @@
   "entrypoint": "flare_example_plugin:create_plugin",
   "api_min": "1.1.0",
   "api_max": "1.1.0",
-  "dependencies": []
+  "dependencies": [],
+  "features": ["example.status"],
+  "permissions": ["example:view", "example:manage"],
+  "services": [],
+  "navigation": [{
+    "key": "example.home",
+    "path": "/example",
+    "label": {"pt": "Exemplo", "en": "Example"},
+    "permission": "example:view"
+  }],
+  "configuration": [],
+  "email_integrations": [],
+  "ai_actions": []
 }

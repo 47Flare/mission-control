@@ -148,6 +148,12 @@ class SecretProvider(Protocol):
     def get_secret(self, name: str) -> str | None: ...
 
 
+class PluginPermissionLifecycle(Protocol):
+    """Permanently revoke a plugin's user grants before deactivate/uninstall."""
+
+    def revoke_plugin_permissions(self, plugin_id: str, actor_ref: str) -> None: ...
+
+
 @dataclass(frozen=True)
 class CoreServices:
     identity: IdentityService
@@ -162,6 +168,7 @@ class CoreServices:
     plugin_ports: Mapping[str, Any] = field(default_factory=dict)
     # Optional transitional adapter; it never owns login or OAuth callbacks.
     sessions: SessionLifecycleService | None = None
+    plugin_permission_lifecycle: PluginPermissionLifecycle | None = None
 
 
 @dataclass(frozen=True)
@@ -172,6 +179,16 @@ class PluginManifest:
     api_min: str = CORE_API_VERSION
     api_max: str = CORE_API_VERSION
     dependencies: tuple[str, ...] = ()
+    # Descriptive integration contract. Empty permissions are valid; any
+    # protected routes still require a Core policy at registration time.
+    features: tuple[str, ...] = ()
+    permissions: tuple[str, ...] = ()
+    services: tuple[str, ...] = ()
+    navigation: tuple[Mapping[str, Any], ...] = ()
+    configuration: tuple[str, ...] = ()
+    email_integrations: tuple[str, ...] = ()
+    ai_actions: tuple[str, ...] = ()
+    integration_contract: bool = False
 
 
 @dataclass(frozen=True)

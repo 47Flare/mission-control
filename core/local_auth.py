@@ -614,6 +614,8 @@ class _LocalAuthorization:
         if current.role == "client":
             return (self.client_access.authorize(request) if self.client_access
                     else AuthorizationDecision(False, "client_authorization_unavailable"))
+        if request.permission == "core:authenticated":
+            return AuthorizationDecision(True, "authenticated")
         if current.role != "superadmin":
             return AuthorizationDecision(False, "identity_not_authorized")
         if (not isinstance(request.permission, str)

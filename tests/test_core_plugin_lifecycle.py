@@ -11,7 +11,8 @@ from core.plugin_lifecycle import (
 
 
 def artifact(artifact_id="reports-1.0.0", version="1.0.0", *, predecessor=None,
-             dependencies=(), core_min="1.1.0", core_max="1.1.0", source_key="reports/1.0.0.whl"):
+             dependencies=(), core_min="1.1.0", core_max="1.1.0", source_key="reports/1.0.0.whl",
+             permissions=()):
     return ApprovedArtifact(
         artifact_id=artifact_id, plugin_id="reports", version=version,
         core_api_min=core_min, core_api_max=core_max,
@@ -19,7 +20,8 @@ def artifact(artifact_id="reports-1.0.0", version="1.0.0", *, predecessor=None,
         module_name="flare_reports", entry_point_name="reports",
         manifest_path="flare_reports/manifest.json",
         source_key=source_key, dependencies=dependencies,
-        entry_point="flare_reports:create_plugin", predecessor_artifact_id=predecessor)
+        entry_point="flare_reports:create_plugin", predecessor_artifact_id=predecessor,
+        permissions=permissions)
 
 
 class PluginLifecycleDomainTests(unittest.TestCase):
@@ -223,6 +225,31 @@ class PluginLifecycleStoreTests(unittest.TestCase):
                            expected_revision=1, installed={},
                            actor_ref="actor-pseudonym-000001",
                            idempotency_key="idempotency-key-0002")
+
+    def test_uninstall_revokes_permission_grants_before_queueing_and_reinstall_needs_fresh_grants(self):
+        revoked = []
+        permissioned = artifact(permissions=("reports:view",))
+        service = PluginLifecycleService(store=self.store, approved_artifacts=(permissioned,),
+            core_api_version="1.1.0",
+            permission_revoker=lambda plugin, actor: revoked.append((plugin, actor)))
+        remove = service.submit(plugin_id="reports", action="remove",
+            target_artifact_id=None, expected_revision=0,
+            installed={"reports": InstalledArtifact("reports", permissioned.artifact_id,
+                                                      permissioned.version)},
+            actor_ref="actor-pseudonym-000001", idempotency_key="uninstall-revoke-key")
+        self.assertEqual(remove.action, "remove")
+        self.assertEqual(revoked, [("reports", "actor-pseudonym-000001")])
+
+    def test_uninstall_fails_closed_if_permission_revoker_is_missing(self):
+        permissioned = artifact(permissions=("reports:view",))
+        service = PluginLifecycleService(store=self.store, approved_artifacts=(permissioned,),
+                                         core_api_version="1.1.0")
+        with self.assertRaisesRegex(LifecycleValidationError, "revocation is unavailable"):
+            service.submit(plugin_id="reports", action="remove", target_artifact_id=None,
+                expected_revision=0,
+                installed={"reports": InstalledArtifact("reports", permissioned.artifact_id,
+                                                          permissioned.version)},
+                actor_ref="actor-pseudonym-000001", idempotency_key="remove-without-revoker")
 
 
 if __name__ == "__main__":

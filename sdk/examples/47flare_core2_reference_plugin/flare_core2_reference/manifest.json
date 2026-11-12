@@ -1,0 +1,20 @@
+{
+  "name": "core2-reference",
+  "version": "1.0.0",
+  "entrypoint": "flare_core2_reference:create_plugin",
+  "api_min": "1.1.0",
+  "api_max": "1.1.0",
+  "dependencies": [],
+  "features": ["reference.status"],
+  "permissions": [],
+  "services": [],
+  "navigation": [{
+    "key": "reference.status",
+    "path": "/reference/status",
+    "label": {"pt": "Estado de referência", "en": "Reference status"},
+    "permission": null
+  }],
+  "configuration": [],
+  "email_integrations": [],
+  "ai_actions": []
+}

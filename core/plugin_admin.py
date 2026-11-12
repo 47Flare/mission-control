@@ -15,6 +15,7 @@ from flask import (Blueprint, abort, current_app, jsonify, render_template,
 from werkzeug.exceptions import HTTPException
 
 from .contracts import AuthorizationDecision, AuthorizationRequest
+from .plugin_registry import PluginRegistry
 from .plugin_state import PluginStateConflict, PluginStateValidationError
 
 
@@ -119,6 +120,7 @@ def _applied_state(store, plugin_id):
 
 def _plugin_rows(manager, store):
     catalog_ids, _dependencies = _source_catalog(manager)
+    registry = PluginRegistry(tuple(manager.sources.values()))
     rows = []
     for plugin_id in catalog_ids:
         source = manager.sources.get(plugin_id)
@@ -134,6 +136,7 @@ def _plugin_rows(manager, store):
         if diagnostic_code not in _SAFE_DIAGNOSTICS:
             diagnostic_code = None
         state = "enabled" if desired_enabled else "disabled"
+        metadata = registry.describe(plugin_id, state=current) if source else None
         rows.append({
             "id": plugin_id,
             "display_name": _DISPLAY_NAMES.get(plugin_id, plugin_id),
@@ -147,6 +150,7 @@ def _plugin_rows(manager, store):
             "revision": persisted.revision,
             "pending": state != applied,
             "diagnostic": diagnostic_code,
+            "manifest": metadata,
         })
     return rows
 
@@ -336,6 +340,19 @@ def register_core_plugin_admin_routes(app, *, state_store):
         current = manager.states.get(plugin_id)
         if enabled and (source is None or current == "incompatible"):
             return _error("plugin_unavailable", 409)
+        if not enabled and current == "enabled":
+            owners = getattr(manager, "permission_owners", {})
+            plugin_permissions = [permission for permission, ids in owners.items()
+                                  if plugin_id in ids]
+            lifecycle = getattr(manager.services, "plugin_permission_lifecycle", None)
+            if plugin_permissions and (lifecycle is None or not callable(
+                    getattr(lifecycle, "revoke_plugin_permissions", None))):
+                return _error("plugin_permission_revocation_unavailable", 503)
+            try:
+                if plugin_permissions:
+                    lifecycle.revoke_plugin_permissions(plugin_id, _safe_actor_id(identity))
+            except Exception:
+                return _error("plugin_permission_revocation_unavailable", 503)
         dependency_defaults = {
             name for name, enabled_by_host in _composition_defaults(
                 manager, catalog_ids).items() if enabled_by_host

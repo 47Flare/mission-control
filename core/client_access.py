@@ -85,11 +85,18 @@ class StandaloneClientAccess:
             return AuthorizationDecision(False, "identity_not_current")
         if identity.role == "superadmin":
             return AuthorizationDecision(bool(request_.permission.startswith("admin:")), "admin_only")
-        if (identity.role != "client" or not identity.account_id
-                or request_.permission != "servers:view"):
+        if identity.role != "client" or not identity.account_id:
             return AuthorizationDecision(False, "permission_denied")
+        if request_.permission == "core:authenticated":
+            allowed = bool(self.store.select_client_account(identity.subject_id,
+                                                            identity.account_id))
+            return AuthorizationDecision(allowed, "authenticated" if allowed else "permission_denied")
+        manager = current_app.extensions.get("47flare.plugin_manager")
+        if (request_.permission != "servers:view"
+                and (manager is None or request_.permission not in manager.permissions)):
+            return AuthorizationDecision(False, "plugin_permission_unavailable")
         allowed = self.store.has_permission(identity.subject_id, identity.account_id,
-                                            "servers:view", request_.resource_id)
+                                            request_.permission, request_.resource_id)
         return AuthorizationDecision(allowed, "granted" if allowed else "permission_denied")
 
     def issue_activation(self, user_id, actor):

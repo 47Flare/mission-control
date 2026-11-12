@@ -15,6 +15,7 @@ from pathlib import Path
 from pathlib import PurePosixPath
 
 from .contracts import PluginManifest
+from .plugin_registry import PluginManifestError, manifest_from_mapping
 from .plugin_distributions import (PluginDistributionError,
                                    canonicalize_name,
                                    load_verified_plugin,
@@ -184,17 +185,11 @@ def _manifest_for_source(data, expected_name, expected_entrypoint):
         return None
     if data.get("entrypoint") != expected_entrypoint:
         return None
-    dependencies = data.get("dependencies", [])
-    if not isinstance(dependencies, list) or any(not isinstance(item, str) for item in dependencies):
+    try:
+        manifest = manifest_from_mapping(data)
+    except PluginManifestError:
         return None
-    return PluginManifest(
-        name=expected_name,
-        version=data.get("version"),
-        entrypoint=expected_entrypoint,
-        api_min=data.get("api_min"),
-        api_max=data.get("api_max"),
-        dependencies=tuple(dependencies),
-    )
+    return manifest if manifest.name == expected_name else None
 
 
 def core_plugin_sources(*, package_root=None, allow_source_tree=False,

@@ -135,18 +135,22 @@ class PluginContext:
 
     def add_menu_item(self, item):
         if not isinstance(item, Mapping) or not all(
-                key in item for key in ("key", "label", "endpoint", "permission")):
-            raise ValueError("menu item requires key, label, endpoint, and permission")
+                key in item for key in ("key", "label", "endpoint")):
+            raise ValueError("menu item requires key, label, and endpoint")
         label = item["label"]
         if not isinstance(label, Mapping) or not all(
                 isinstance(label.get(language), str) for language in ("pt", "en")):
             raise ValueError("menu labels require Portuguese and English text")
-        self.add_permission(item["permission"])
-        self._stage.menus.append(dict(item))
+        permission = item.get("permission")
+        if permission is not None:
+            self.add_permission(permission)
+        normalized = dict(item)
+        normalized["permission"] = permission
+        self._stage.menus.append(normalized)
 
     def add_permission(self, permission):
         if not isinstance(permission, str) or not re.fullmatch(
-                r"[a-z][a-z0-9_-]*:[a-z][a-z0-9_-]*", permission):
+                r"[a-z][a-z0-9_-]*:[a-z][a-z0-9_.-]*", permission):
             raise ValueError("permission must use canonical module:action syntax")
         self._stage.permissions.append(permission)
 
@@ -166,6 +170,7 @@ class PluginManager:
         self.diagnostics = {}
         self.menus = []
         self.permissions = set()
+        self.permission_owners = {}
         self._instances = {}
         self._disabled = set()
         if csrf_protector is None:
@@ -272,7 +277,7 @@ class PluginManager:
                 or len(set(keys)) != len(keys) or existing_keys.intersection(keys)):
             raise PluginFatalError(f"invalid or duplicate menu key in plugin {name}")
         for item in stage.menus:
-            if item["permission"] not in stage.permissions:
+            if item["permission"] is not None and item["permission"] not in stage.permissions:
                 raise PluginFatalError(f"menu permission not registered by plugin {name}")
             if not isinstance(item["endpoint"], str) or "." not in item["endpoint"]:
                 raise PluginFatalError(f"invalid menu endpoint in plugin {name}")
@@ -420,6 +425,16 @@ class PluginManager:
                            for method in ("register", "initialize", "shutdown")):
                     raise PluginInitializationError("plugin lifecycle is incomplete")
                 plugin.register(context)
+                if manifest.integration_contract:
+                    registered_permissions = set(stage.permissions) - {"core:authenticated"}
+                    if not registered_permissions.issubset(set(manifest.permissions)):
+                        raise PluginFatalError(
+                            f"plugin {name} registered a permission absent from its manifest")
+                    declared_navigation = {item["key"] for item in manifest.navigation}
+                    registered_navigation = {item["key"] for item in stage.menus}
+                    if declared_navigation and declared_navigation != registered_navigation:
+                        raise PluginFatalError(
+                            f"plugin {name} navigation does not match its manifest")
                 self._validate_stage(name, stage)
             except PluginFatalError:
                 self._shutdown_plugin(plugin, context)
@@ -531,6 +546,10 @@ class PluginManager:
         for name, plugin, context, stage in candidates:
             self.menus.extend(stage.menus)
             self.permissions.update(stage.permissions)
+            for permission in stage.permissions:
+                if permission == "core:authenticated":
+                    continue
+                self.permission_owners.setdefault(permission, set()).add(name)
             self._instances[name] = (plugin, context)
             self.states[name] = "enabled"
             self.diagnostics[name] = {
