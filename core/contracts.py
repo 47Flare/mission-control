@@ -162,6 +162,15 @@ class AuditSink(Protocol):
     def emit(self, event: str, fields: Mapping[str, Any]) -> None: ...
 
 
+class EventPublisher(Protocol):
+    """Optional host-scoped event publication capability for plugins."""
+
+    def publish(self, event_type: str, *, subject_ref: str,
+                idempotency_key: str, payload: Mapping[str, Any] | None = None,
+                correlation_id: str | None = None,
+                schema_version: int = 1) -> str: ...
+
+
 class SecretProvider(Protocol):
     def get_secret(self, name: str) -> str | None: ...
 

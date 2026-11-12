@@ -30,6 +30,37 @@ class CoreEventError(ValueError):
     """Event data or delivery request violates the Core contract."""
 
 
+class ScopedCoreEventPublisher:
+    """Narrow plugin capability; producer, type allowlist and account are fixed."""
+
+    def __init__(self, store, plugin_id, event_types, account_id=None):
+        if not isinstance(plugin_id, str) or _PLUGIN_ID.fullmatch(plugin_id) is None:
+            raise CoreEventError("invalid plugin ID")
+        allowed = frozenset(event_types)
+        if not allowed:
+            raise CoreEventError("event publisher requires approved types")
+        if any(not isinstance(event_type, str)
+               or _EVENT_TYPE.fullmatch(event_type) is None
+               or not event_type.startswith(plugin_id + ".")
+               for event_type in allowed):
+            raise CoreEventError("plugin event type must use its namespace")
+        if account_id is not None:
+            _text(account_id, "account ID", 64)
+        self._store = store
+        self._plugin_id = plugin_id
+        self._event_types = allowed
+        self._account_id = account_id
+
+    def publish(self, event_type, *, subject_ref, idempotency_key, payload=None,
+                correlation_id=None, schema_version=1):
+        if not isinstance(event_type, str) or event_type not in self._event_types:
+            raise CoreEventError("event type not approved for plugin")
+        return self._store.publish(event_type, subject_ref=subject_ref,
+            idempotency_key=idempotency_key, payload=payload,
+            producer=self._plugin_id, account_id=self._account_id,
+            correlation_id=correlation_id, schema_version=schema_version)
+
+
 @dataclass(frozen=True)
 class CoreEvent:
     event_id: str
@@ -174,6 +205,10 @@ class CoreEventStore:
 
     def __init__(self, database_path):
         self.path = Path(database_path)
+
+    def scoped_publisher(self, plugin_id, *, approved_event_types, account_id=None):
+        """Create a capability for trusted host composition, never for a plugin."""
+        return ScopedCoreEventPublisher(self, plugin_id, approved_event_types, account_id)
 
     def _connect(self):
         if self.path.is_symlink() or not self.path.is_file():

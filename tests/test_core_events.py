@@ -105,6 +105,23 @@ class CoreEventTests(unittest.TestCase):
             self.events.publish("core.test.created", subject_ref="subject-1",
                                 idempotency_key="sensitive", payload={"details": {"api_token": "x"}})
 
+    def test_plugin_publisher_pins_namespace_account_and_idempotency_producer(self):
+        account_id = self.admin.mutate(self.actor, "account_create", {"name": "Publisher scope"})
+        publisher = self.events.scoped_publisher("sample-plugin",
+            approved_event_types={"sample-plugin.record.created"}, account_id=account_id)
+        event_id = publisher.publish("sample-plugin.record.created", subject_ref="record-1",
+                                     idempotency_key="record-1-created")
+        with closing(sqlite3.connect(self.db_path)) as db:
+            row = db.execute("SELECT producer,account_id,event_type FROM core_event_outbox "
+                             "WHERE event_id=?", (event_id,)).fetchone()
+        self.assertEqual(row, ("sample-plugin", account_id, "sample-plugin.record.created"))
+        with self.assertRaisesRegex(CoreEventError, "not approved"):
+            publisher.publish("core.account.disabled", subject_ref="account-a",
+                              idempotency_key="spoof-core")
+        with self.assertRaisesRegex(CoreEventError, "namespace"):
+            self.events.scoped_publisher("sample-plugin",
+                approved_event_types={"core.account.disabled"})
+
     def test_dispatch_requires_enabled_subscription_and_authorization(self):
         self.events.publish("core.test.created", subject_ref="subject-1", idempotency_key="delivery")
         self.events.subscribe("sample-plugin", "core.test.created",
