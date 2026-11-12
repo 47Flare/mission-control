@@ -19,6 +19,7 @@ _VERSION = re.compile(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}\Z")
 _CAPABILITY = re.compile(r"[a-z][a-z0-9_-]*:[a-z][a-z0-9_.-]*\Z")
 _KEY = re.compile(r"[a-z][a-z0-9_.-]{0,79}\Z")
 _RESOURCE_TYPE = re.compile(r"[a-z][a-z0-9_-]{0,62}\Z")
+_EVENT_TYPE = re.compile(r"(?:core|[a-z][a-z0-9-]{0,62})(?:\.[a-z][a-z0-9_-]{0,62}){1,5}\Z")
 
 
 class PluginManifestError(ValueError):
@@ -118,6 +119,14 @@ def manifest_from_mapping(data: Mapping) -> PluginManifest:
     if schema_keys is not None and set(configuration) != set(schema_keys):
         raise PluginManifestError("configuration keys must match the typed schema")
     email_integrations = _string_list(data.get("email_integrations", []), "email integrations")
+    raw_subscriptions = data.get("event_subscriptions", [])
+    if (not isinstance(raw_subscriptions, list) or len(raw_subscriptions) > 100
+            or any(not isinstance(event_type, str)
+                   or _EVENT_TYPE.fullmatch(event_type) is None
+                   for event_type in raw_subscriptions)
+            or len(set(raw_subscriptions)) != len(raw_subscriptions)):
+        raise PluginManifestError("invalid event subscriptions")
+    event_subscriptions = tuple(raw_subscriptions)
     ai_actions = _string_list(data.get("ai_actions", []), "AI actions")
     navigation = data.get("navigation", [])
     if not isinstance(navigation, list) or len(navigation) > 100:
@@ -150,10 +159,12 @@ def manifest_from_mapping(data: Mapping) -> PluginManifest:
         configuration_schema_version=schema_version,
         configuration_schema=configuration_schema,
         email_integrations=email_integrations, ai_actions=ai_actions,
+        event_subscriptions=event_subscriptions,
         integration_contract=any(key in data for key in (
             "features", "permissions", "services", "navigation", "configuration",
             "configuration_schema_version", "configuration_schema",
-            "email_integrations", "ai_actions", "service_entitlements")))
+            "email_integrations", "event_subscriptions", "ai_actions",
+            "service_entitlements")))
 
 
 class PluginRegistry:
@@ -184,6 +195,7 @@ class PluginRegistry:
                 "configuration_schema": (_plain(manifest.configuration_schema)
                                           if manifest.configuration_schema is not None else None),
                 "email_integrations": list(manifest.email_integrations),
+                "event_subscriptions": list(manifest.event_subscriptions),
                 "ai_actions": list(manifest.ai_actions),
             "integration_contract": manifest.integration_contract,
             })
@@ -211,6 +223,7 @@ class PluginRegistry:
             "configuration_schema": (_plain(manifest.configuration_schema)
                                       if manifest.configuration_schema is not None else None),
             "email_integrations": manifest.email_integrations,
+            "event_subscriptions": manifest.event_subscriptions,
             "ai_actions": manifest.ai_actions,
             "state": state,
         }
@@ -257,3 +270,15 @@ class PluginRegistry:
                 raise PluginManifestError("approved plugin settings schema is invalid") from exc
             schemas[plugin_id] = schema
         return MappingProxyType(schemas)
+
+    def event_subscriptions_for_enabled(self, manager):
+        """Project event declarations only for enabled host-approved sources."""
+        states = getattr(manager, "states", None)
+        if not isinstance(states, Mapping):
+            raise PluginManifestError("plugin manager state is unavailable")
+        enabled = {plugin_id for plugin_id, state in states.items() if state == "enabled"}
+        if any(plugin_id not in self._sources for plugin_id in enabled):
+            raise PluginManifestError("enabled plugin is not in the host-approved registry")
+        return MappingProxyType({plugin_id: self._sources[plugin_id].manifest.event_subscriptions
+                                 for plugin_id in sorted(enabled)
+                                 if self._sources[plugin_id].manifest.event_subscriptions})

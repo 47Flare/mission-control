@@ -32,19 +32,20 @@ class CoreEventTests(unittest.TestCase):
         with closing(sqlite3.connect(self.db_path)) as db:
             return db.execute("SELECT COUNT(*) FROM core_event_outbox").fetchone()[0]
 
-    def test_schema_v8_is_additive_and_idempotent(self):
+    def test_schema_v9_is_additive_and_idempotent(self):
         self.admin.initialize_schema()
         self.admin.initialize_schema()
         with closing(sqlite3.connect(self.db_path)) as db:
-            self.assertEqual(db.execute("SELECT version FROM core_admin_schema").fetchone()[0], 8)
+            self.assertEqual(db.execute("SELECT version FROM core_admin_schema").fetchone()[0], 9)
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
             names = {row[0] for row in db.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'")}
             self.assertTrue({"core_event_outbox", "core_event_subscriptions",
-                             "core_event_deliveries"}.issubset(names))
+                             "core_event_deliveries",
+                             "core_event_subscription_audit"}.issubset(names))
 
-    def test_v7_to_v8_migration_is_atomic_and_repeatable(self):
+    def test_v7_to_v9_migration_is_atomic_and_repeatable(self):
         with closing(sqlite3.connect(self.db_path)) as db:
             db.execute("DROP TABLE core_event_deliveries")
             db.execute("DROP TABLE core_event_subscriptions")
@@ -62,8 +63,24 @@ class CoreEventTests(unittest.TestCase):
         self.admin.initialize_schema()
         self.admin.initialize_schema()
         with closing(sqlite3.connect(self.db_path)) as db:
-            self.assertEqual(db.execute("SELECT version FROM core_admin_schema").fetchone()[0], 8)
+            self.assertEqual(db.execute("SELECT version FROM core_admin_schema").fetchone()[0], 9)
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+
+    def test_v8_to_v9_adds_subscription_audit_without_losing_event_rows(self):
+        event_id = self.events.publish("core.test.preserved", subject_ref="subject-1",
+                                       idempotency_key="v8-preservation")
+        with closing(sqlite3.connect(self.db_path)) as db:
+            db.execute("DROP TABLE core_event_subscription_audit")
+            db.execute("UPDATE core_admin_schema SET version=8")
+            db.commit()
+        self.admin.initialize_schema()
+        self.admin.initialize_schema()
+        with closing(sqlite3.connect(self.db_path)) as db:
+            self.assertEqual(db.execute("SELECT version FROM core_admin_schema").fetchone()[0], 9)
+            self.assertEqual(db.execute("SELECT event_id FROM core_event_outbox").fetchone()[0],
+                             event_id)
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
     def test_domain_mutation_and_event_commit_atomically(self):
         before = self._event_count()
@@ -144,6 +161,69 @@ class CoreEventTests(unittest.TestCase):
             plugin_active=lambda _plugin: True, authorize_event=lambda _plugin, _event: False), "blocked")
         self.assertEqual(calls, [])
         self.assertEqual(self.events.delivery_snapshot("sample-plugin")[0]["state"], "blocked")
+
+    def test_manifest_subscription_reconciliation_is_audited_idempotent_and_blocks_pending(self):
+        self.events.publish("core.test.created", subject_ref="subject-1",
+                            idempotency_key="subscription-reconcile")
+        changes = self.events.reconcile_subscriptions("sample-plugin",
+            desired_event_types={"core.test.created"},
+            approved_event_types={"core.test.created"}, actor_ref="admin-synthetic")
+        self.assertEqual(changes, (("core.test.created", "enabled"),))
+        self.assertEqual(self.events.reconcile_subscriptions("sample-plugin",
+            desired_event_types={"core.test.created"},
+            approved_event_types={"core.test.created"}, actor_ref="admin-synthetic"), ())
+        self.assertEqual(self.events.dispatch_once("sample-plugin",
+            lambda _event: (_ for _ in ()).throw(RuntimeError("synthetic")),
+            plugin_active=lambda _plugin: True,
+            authorize_event=lambda _plugin, _event: True), "retry")
+
+        changes = self.events.reconcile_subscriptions("sample-plugin",
+            desired_event_types=(), approved_event_types={"core.test.created"},
+            actor_ref="admin-synthetic")
+        self.assertEqual(changes, (("core.test.created", "disabled"),))
+        self.assertEqual(self.events.delivery_snapshot("sample-plugin")[0]["state"], "blocked")
+        with closing(sqlite3.connect(self.db_path)) as db:
+            audit = db.execute("SELECT actor_ref,event_type,action "
+                "FROM core_event_subscription_audit ORDER BY id").fetchall()
+        self.assertEqual(audit, [
+            ("admin-synthetic", "core.test.created", "enabled"),
+            ("admin-synthetic", "core.test.created", "disabled"),
+        ])
+
+        # Re-enabling is a new explicit transition and does not resurrect revoked delivery.
+        self.events.reconcile_subscriptions("sample-plugin",
+            desired_event_types={"core.test.created"},
+            approved_event_types={"core.test.created"}, actor_ref="admin-synthetic")
+        self.assertEqual(self.events.delivery_snapshot("sample-plugin")[0]["state"], "blocked")
+        self.assertEqual(self.events.dispatch_once("sample-plugin", lambda _event: None,
+            plugin_active=lambda _plugin: True,
+            authorize_event=lambda _plugin, _event: True), "empty")
+
+    def test_manifest_subscription_reconciliation_rejects_unapproved_or_invalid_values(self):
+        with self.assertRaisesRegex(CoreEventError, "not host-approved"):
+            self.events.reconcile_subscriptions("sample-plugin",
+                desired_event_types={"core.unauthorized"},
+                approved_event_types={"core.approved"}, actor_ref="admin-synthetic")
+        with self.assertRaisesRegex(CoreEventError, "subscription actor"):
+            self.events.reconcile_subscriptions("sample-plugin",
+                desired_event_types={"core.approved"},
+                approved_event_types={"core.approved"}, actor_ref="")
+
+    def test_concurrent_subscription_reconciliation_audits_one_transition(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        def reconcile(_):
+            return self.events.reconcile_subscriptions("sample-plugin",
+                desired_event_types={"core.test.concurrent"},
+                approved_event_types={"core.test.concurrent"},
+                actor_ref="admin-synthetic")
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(reconcile, range(8)))
+        self.assertEqual(sum(bool(result) for result in results), 1)
+        with closing(sqlite3.connect(self.db_path)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM core_event_subscription_audit "
+                "WHERE event_type='core.test.concurrent'").fetchone()[0], 1)
 
     def test_concurrent_dispatchers_do_not_run_same_handler_concurrently(self):
         self.events.publish("core.test.created", subject_ref="subject-1", idempotency_key="concurrent")

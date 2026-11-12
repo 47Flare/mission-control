@@ -136,6 +136,13 @@ def initialize_event_tables(db):
         enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
         updated_at TEXT NOT NULL,
         PRIMARY KEY(plugin_id,event_type))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS core_event_subscription_audit (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        occurred_at TEXT NOT NULL,
+        actor_ref TEXT NOT NULL,
+        plugin_id TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        action TEXT NOT NULL CHECK(action IN ('enabled','disabled')))""")
     db.execute("""CREATE TABLE IF NOT EXISTS core_event_deliveries (
         plugin_id TEXT NOT NULL,
         event_id TEXT NOT NULL REFERENCES core_event_outbox(event_id) ON DELETE CASCADE,
@@ -270,6 +277,76 @@ class CoreEventStore:
                   enabled=1,updated_at=excluded.updated_at""",
                 (plugin_id, event_type, now))
             db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def reconcile_subscriptions(self, plugin_id, *, desired_event_types,
+                                approved_event_types, actor_ref):
+        """Apply a host-approved manifest projection and audit only actual transitions.
+
+        This is an explicit administrative/lifecycle operation. It is never
+        called from application startup, plugin import, or event dispatch.
+        Removing a subscription blocks its pending deliveries to prevent later
+        re-enabling from replaying events that were revoked in the meantime.
+        """
+        if not isinstance(plugin_id, str) or _PLUGIN_ID.fullmatch(plugin_id) is None:
+            raise CoreEventError("invalid plugin ID")
+        _text(actor_ref, "subscription actor", 200)
+        try:
+            approved_values = tuple(approved_event_types)
+            desired_values = tuple(desired_event_types)
+        except TypeError as exc:
+            raise CoreEventError("event subscriptions are invalid") from exc
+        if (any(not isinstance(item, str) or _EVENT_TYPE.fullmatch(item) is None
+                for item in approved_values + desired_values)
+                or len(set(approved_values)) != len(approved_values)
+                or len(set(desired_values)) != len(desired_values)):
+            raise CoreEventError("event subscriptions are not host-approved")
+        approved, desired = frozenset(approved_values), frozenset(desired_values)
+        if not desired.issubset(approved):
+            raise CoreEventError("event subscriptions are not host-approved")
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        db = self._connect()
+        transitions = []
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute("SELECT event_type,enabled FROM core_event_subscriptions "
+                              "WHERE plugin_id=?", (plugin_id,)).fetchall()
+            current = {row["event_type"]: bool(row["enabled"]) for row in rows}
+            for event_type in sorted(desired):
+                if current.get(event_type) is True:
+                    continue
+                db.execute("""INSERT INTO core_event_subscriptions
+                    (plugin_id,event_type,enabled,updated_at) VALUES(?,?,1,?)
+                    ON CONFLICT(plugin_id,event_type) DO UPDATE SET
+                      enabled=1,updated_at=excluded.updated_at""",
+                    (plugin_id, event_type, now))
+                action = "enabled"
+                db.execute("""INSERT INTO core_event_subscription_audit
+                    (occurred_at,actor_ref,plugin_id,event_type,action)
+                    VALUES(?,?,?,?,?)""", (now, actor_ref, plugin_id, event_type, action))
+                transitions.append((event_type, action))
+            for event_type, was_enabled in sorted(current.items()):
+                if not was_enabled or event_type in desired:
+                    continue
+                db.execute("UPDATE core_event_subscriptions SET enabled=0,updated_at=? "
+                           "WHERE plugin_id=? AND event_type=?",
+                           (now, plugin_id, event_type))
+                db.execute("""UPDATE core_event_deliveries SET state='blocked',
+                    lease_owner=NULL,lease_until=NULL,last_error='subscription_revoked'
+                    WHERE plugin_id=? AND state IN ('pending','processing') AND event_id IN
+                    (SELECT event_id FROM core_event_outbox WHERE event_type=?)""",
+                    (plugin_id, event_type))
+                db.execute("""INSERT INTO core_event_subscription_audit
+                    (occurred_at,actor_ref,plugin_id,event_type,action)
+                    VALUES(?,?,?,?, 'disabled')""",
+                    (now, actor_ref, plugin_id, event_type))
+                transitions.append((event_type, "disabled"))
+            db.commit()
+            return tuple(transitions)
         except Exception:
             db.rollback()
             raise

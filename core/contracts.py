@@ -252,6 +252,7 @@ class PluginManifest:
     configuration_schema_version: int | None = None
     configuration_schema: Mapping[str, Any] | None = None
     email_integrations: tuple[str, ...] = ()
+    event_subscriptions: tuple[str, ...] = ()
     ai_actions: tuple[str, ...] = ()
     integration_contract: bool = False
     # Optional capability rights granted by an explicitly associated logical

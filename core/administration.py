@@ -196,7 +196,7 @@ class AdministrationStore:
         db = self._connect()
         try:
             row = db.execute("SELECT version FROM core_admin_schema LIMIT 1").fetchone()
-            if row is None or row[0] != 8:
+            if row is None or row[0] != 9:
                 raise RuntimeError("core_admin_schema_not_initialized")
         except sqlite3.OperationalError as exc:
             raise RuntimeError("core_admin_schema_not_initialized") from exc
@@ -241,7 +241,7 @@ class AdministrationStore:
             db.execute("BEGIN IMMEDIATE")
             db.execute("CREATE TABLE IF NOT EXISTS core_admin_schema (version INTEGER NOT NULL)")
             version = db.execute("SELECT version FROM core_admin_schema LIMIT 1").fetchone()
-            if version and version[0] > 8:
+            if version and version[0] > 9:
                 raise RuntimeError("core_admin_schema_newer_than_code")
             statements = ("""
             CREATE TABLE IF NOT EXISTS core_accounts (
@@ -392,6 +392,10 @@ class AdministrationStore:
                 db.execute("UPDATE core_admin_schema SET version=8")
             elif not version:
                 db.execute("UPDATE core_admin_schema SET version=8")
+            if version and version[0] < 9:
+                db.execute("UPDATE core_admin_schema SET version=9")
+            elif not version:
+                db.execute("UPDATE core_admin_schema SET version=9")
             violations = db.execute("PRAGMA foreign_key_check").fetchall()
             if violations:
                 raise RuntimeError("core_admin_schema_foreign_key_violation")

@@ -21,6 +21,7 @@ class PluginRegistryContractTests(unittest.TestCase):
             "navigation": [{"key": "sample.home", "path": "/sample",
                 "label": {"pt": "Amostra", "en": "Sample"}, "permission": None}],
             "configuration": ["sample.region"], "email_integrations": ["sample.notice"],
+            "event_subscriptions": ["core.account.updated", "sample.records.changed"],
             "ai_actions": ["sample.lookup"],
         }
         parsed = manifest_from_mapping(data)
@@ -32,6 +33,10 @@ class PluginRegistryContractTests(unittest.TestCase):
         self.assertEqual(item["id"], "sample")
         self.assertEqual(item["ai_actions"], ("sample.lookup",))
         self.assertIsNone(item["navigation"][0]["permission"])
+        self.assertEqual(item["event_subscriptions"],
+                         ("core.account.updated", "sample.records.changed"))
+        self.assertEqual(registry.event_subscriptions_for_enabled(manager), {
+            "sample": ("core.account.updated", "sample.records.changed")})
         self.assertEqual(registry.active(SimpleNamespace(states={"sample": "missing"})), ())
 
     def test_invalid_or_unowned_manifest_routes_are_rejected(self):
@@ -42,6 +47,8 @@ class PluginRegistryContractTests(unittest.TestCase):
             manifest_from_mapping({**base, "ai_actions": ["../invoke"]})
         with self.assertRaises(PluginManifestError):
             manifest_from_mapping({**base, "permissions": ["admin:core"]})
+        with self.assertRaisesRegex(PluginManifestError, "event subscriptions"):
+            manifest_from_mapping({**base, "event_subscriptions": ["*"]})
         with self.assertRaisesRegex(PluginManifestError, "host-approved"):
             PluginRegistry([SimpleNamespace(manifest=PluginManifest(
                 "sample", "1.0.0", "sample_plugin:create_plugin"), loader=object())])
