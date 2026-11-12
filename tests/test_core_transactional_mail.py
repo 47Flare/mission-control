@@ -1,8 +1,10 @@
 import ssl
 import smtplib
 import unittest
+from unittest.mock import patch
 from core.transactional_mail import (
     CoreTransactionalMailer, PUBLIC_BASE_URL, SMTP_HOST, SMTP_PORT, SUPPORT_ADDRESS,
+    SMTPTransportConfig,
 )
 
 
@@ -14,6 +16,7 @@ class FakeSMTP:
         self.logged_in = None
         self.sent = None
         self.closed = False
+        self.tls_context = None
 
     def ehlo(self):
         return 250, b"ok"
@@ -22,6 +25,10 @@ class FakeSMTP:
         if self.login_error:
             raise self.login_error
         self.logged_in = (username, password)
+
+    def starttls(self, context=None):
+        self.tls_context = context
+        return 220, b"ready"
 
     def send_message(self, message, **kwargs):
         if self.error:
@@ -37,6 +44,54 @@ class FakeSMTP:
 
 
 class CoreTransactionalMailTests(unittest.TestCase):
+    def test_configured_starttls_endpoint_and_sender_are_used_without_network(self):
+        calls = []
+        smtp = FakeSMTP()
+        config = SMTPTransportConfig(host="smtp.lab.invalid", port=587,
+            security="starttls", username="gateway@lab.invalid",
+            sender_email="notifications@lab.invalid", sender_name="Lab Core",
+            public_base_url="https://core.lab.invalid")
+
+        def factory(host, port, **kwargs):
+            calls.append((host, port, kwargs))
+            return smtp
+
+        mailer = CoreTransactionalMailer("synthetic-only", config=config,
+                                        starttls_factory=factory)
+        result = mailer.send_activation_invite(recipient="client@lab.invalid",
+            display_name="Lab User", token="synthetic-token",
+            expires_at="2030-01-02T00:00:00+00:00")
+        self.assertEqual(result.state, "sent")
+        self.assertEqual(calls[0][:2], ("smtp.lab.invalid", 587))
+        self.assertEqual(calls[0][2], {"timeout": 12.0})
+        self.assertIsInstance(smtp.tls_context, ssl.SSLContext)
+        self.assertEqual(smtp.logged_in, ("gateway@lab.invalid", "synthetic-only"))
+        message, kwargs = smtp.sent
+        self.assertEqual(message["From"], "Lab Core <notifications@lab.invalid>")
+        self.assertIn("https://core.lab.invalid/dashboard/activate#synthetic-token",
+                      message.get_content())
+        self.assertEqual(kwargs["from_addr"], "notifications@lab.invalid")
+
+    def test_invalid_environment_configuration_fails_closed(self):
+        with patch.dict("os.environ", {
+                "FLAREBO_SMTP_PASSWORD": "synthetic-only",
+                "FLAREBO_SMTP_PORT": "not-a-port"}, clear=True):
+            mailer = CoreTransactionalMailer.from_environment()
+        called = []
+        mailer._smtp_factory = lambda *args, **kwargs: called.append(True)
+        result = mailer.send_activation_invite(recipient="client@lab.invalid",
+            display_name="Lab", token="synthetic-token",
+            expires_at="2030-01-02T00:00:00+00:00")
+        self.assertEqual((result.state, result.error_code),
+                         ("unavailable", "smtp_not_configured"))
+        self.assertFalse(called)
+
+    def test_transport_configuration_rejects_plaintext_and_header_injection(self):
+        with self.assertRaisesRegex(ValueError, "smtp_configuration_invalid"):
+            SMTPTransportConfig(security="plain")
+        with self.assertRaisesRegex(ValueError, "smtp_configuration_invalid"):
+            SMTPTransportConfig(sender_name="Core\r\nBcc: victim@example.test")
+
     def test_invitation_uses_verified_tls_and_support_identity(self):
         calls = []
         smtp = FakeSMTP()

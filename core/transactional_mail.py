@@ -1,18 +1,22 @@
-"""Core-owned transactional mail over the existing Stalwart SMTP endpoint.
+"""Core-owned transactional mail over a host-configured TLS SMTP transport.
 
-This module is deliberately independent of optional plugins. The SMTP
-credential is supplied by the service environment and is never logged.
+This module is deliberately independent of optional plugins. Legacy defaults
+preserve the existing Stalwart endpoint; a trusted host may inject another
+validated endpoint without changing the mail workflow.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.message import EmailMessage
-from email.utils import formataddr
+from email.utils import formataddr, parseaddr
+import ipaddress
 import os
+import re
 import smtplib
 import socket
 import ssl
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 
@@ -34,24 +38,94 @@ class SMTPAuthCheck:
     error_code: str | None = None
 
 
+@dataclass(frozen=True)
+class SMTPTransportConfig:
+    """Validated transport and sender settings supplied by the Core host."""
+
+    host: str = SMTP_HOST
+    port: int = SMTP_PORT
+    security: str = "ssl"
+    username: str = SUPPORT_ADDRESS
+    sender_email: str = SUPPORT_ADDRESS
+    sender_name: str = "47Flare Mission Control"
+    public_base_url: str = PUBLIC_BASE_URL
+
+    def __post_init__(self):
+        if not isinstance(self.host, str) or not self.host.strip() or len(self.host) > 253:
+            raise ValueError("smtp_configuration_invalid")
+        try:
+            ipaddress.ip_address(self.host.strip("[]"))
+        except ValueError:
+            if re.fullmatch(r"(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))*", self.host) is None:
+                raise ValueError("smtp_configuration_invalid")
+        if type(self.port) is not int or not 1 <= self.port <= 65535:
+            raise ValueError("smtp_configuration_invalid")
+        if self.security not in {"ssl", "starttls"}:
+            raise ValueError("smtp_configuration_invalid")
+        for value in (self.username, self.sender_name):
+            if not isinstance(value, str) or not value or len(value) > 254 or "\r" in value or "\n" in value:
+                raise ValueError("smtp_configuration_invalid")
+        display, address = parseaddr(self.sender_email)
+        if (display or address != self.sender_email or "\r" in address or "\n" in address
+                or re.fullmatch(r"[^\s@<>]+@[^\s@<>]+", address) is None):
+            raise ValueError("smtp_configuration_invalid")
+        parsed = urlsplit(self.public_base_url) if isinstance(self.public_base_url, str) else None
+        if (parsed is None or parsed.scheme != "https" or not parsed.hostname
+                or parsed.username or parsed.password or parsed.query or parsed.fragment):
+            raise ValueError("smtp_configuration_invalid")
+
+
 class CoreTransactionalMailer:
     """Small Core transport for operational mail; does not import plugin code."""
 
-    def __init__(self, password: str = "", *, username: str = SUPPORT_ADDRESS,
-                 smtp_factory=None, timeout: float = 12.0):
+    def __init__(self, password: str = "", *, username: str | None = None,
+                 config: SMTPTransportConfig | None = None, smtp_factory=None,
+                 starttls_factory=None, timeout: float = 12.0):
+        config = config or SMTPTransportConfig(username=username or SUPPORT_ADDRESS)
+        if not isinstance(config, SMTPTransportConfig):
+            raise TypeError("SMTP transport configuration is required")
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 1 <= timeout <= 60:
+            raise ValueError("smtp_configuration_invalid")
         self._password = password if isinstance(password, str) else ""
-        self._username = username
+        self.config = config
         self._smtp_factory = smtp_factory
+        self._starttls_factory = starttls_factory
         self.timeout = timeout
 
     @classmethod
     def from_environment(cls):
-        return cls(os.environ.get("FLAREBO_SMTP_PASSWORD", ""),
-                   username=os.environ.get("FLAREBO_SMTP_USERNAME", SUPPORT_ADDRESS))
+        try:
+            config = SMTPTransportConfig(
+                host=os.environ.get("FLAREBO_SMTP_HOST", SMTP_HOST),
+                port=int(os.environ.get("FLAREBO_SMTP_PORT", str(SMTP_PORT))),
+                security=os.environ.get("FLAREBO_SMTP_SECURITY", "ssl").casefold(),
+                username=os.environ.get("FLAREBO_SMTP_USERNAME", SUPPORT_ADDRESS),
+                sender_email=os.environ.get("FLAREBO_SMTP_SENDER", SUPPORT_ADDRESS),
+                sender_name=os.environ.get("FLAREBO_SMTP_SENDER_NAME", "47Flare Mission Control"),
+                public_base_url=os.environ.get("FLAREBO_PUBLIC_BASE_URL", PUBLIC_BASE_URL))
+        except (TypeError, ValueError):
+            return cls("")
+        return cls(os.environ.get("FLAREBO_SMTP_PASSWORD", ""), config=config)
 
     @property
     def configured(self) -> bool:
-        return bool(self._password and self._username == SUPPORT_ADDRESS)
+        return bool(self._password)
+
+    def _connect_authenticated(self):
+        context = ssl.create_default_context()
+        if self.config.security == "ssl":
+            factory = self._smtp_factory or smtplib.SMTP_SSL
+            client = factory(self.config.host, self.config.port,
+                             timeout=self.timeout, context=context)
+            client.ehlo()
+        else:
+            factory = self._starttls_factory or self._smtp_factory or smtplib.SMTP
+            client = factory(self.config.host, self.config.port, timeout=self.timeout)
+            client.ehlo()
+            client.starttls(context=context)
+            client.ehlo()
+        client.login(self.config.username, self._password)
+        return client
 
     def send_activation_invite(self, *, recipient: str, display_name: str,
                                token: str, expires_at: str) -> MailSubmission:
@@ -61,13 +135,14 @@ class CoreTransactionalMailer:
                 or not isinstance(display_name, str) or "\n" in display_name
                 or not isinstance(token, str) or not token or "\n" in token):
             return MailSubmission("failed", "message_invalid")
-        link = f"{PUBLIC_BASE_URL}/dashboard/activate#{token}"
+        link = f"{self.config.public_base_url.rstrip('/')}/dashboard/activate#{token}"
         message = EmailMessage()
-        message["From"] = formataddr(("47Flare Mission Control", SUPPORT_ADDRESS))
+        message["From"] = formataddr((self.config.sender_name, self.config.sender_email))
         message["To"] = recipient
         message["Subject"] = "Convite da 47Flare para o Mission Control"
         message["Date"] = datetime.now(timezone.utc)
-        message["Message-ID"] = f"<activation-{uuid4().hex}@core.47flare.com>"
+        sender_domain = self.config.sender_email.rsplit("@", 1)[1]
+        message["Message-ID"] = f"<activation-{uuid4().hex}@{sender_domain}>"
         message.set_content(
             f"Olá {display_name},\n\n"
             "Recebeste um convite da 47Flare para ativar o Mission Control.\n"
@@ -85,13 +160,9 @@ class CoreTransactionalMailer:
         """Authenticate to Stalwart over validated TLS without submitting mail."""
         if not self.configured:
             return SMTPAuthCheck("unavailable", "smtp_not_configured")
-        factory = self._smtp_factory or smtplib.SMTP_SSL
         client = None
         try:
-            client = factory(SMTP_HOST, SMTP_PORT, timeout=self.timeout,
-                             context=ssl.create_default_context())
-            client.ehlo()
-            client.login(self._username, self._password)
+            client = self._connect_authenticated()
             return SMTPAuthCheck("authenticated")
         except smtplib.SMTPAuthenticationError:
             return SMTPAuthCheck("failed", "smtp_auth_rejected")
@@ -110,14 +181,10 @@ class CoreTransactionalMailer:
         """Submit one message; SMTP acceptance is not treated as delivery proof."""
         if not self.configured:
             return MailSubmission("unavailable", "smtp_not_configured")
-        factory = self._smtp_factory or smtplib.SMTP_SSL
         client = None
         try:
-            client = factory(SMTP_HOST, SMTP_PORT, timeout=self.timeout,
-                             context=ssl.create_default_context())
-            client.ehlo()
-            client.login(self._username, self._password)
-            refused = client.send_message(message, from_addr=SUPPORT_ADDRESS,
+            client = self._connect_authenticated()
+            refused = client.send_message(message, from_addr=self.config.sender_email,
                                           to_addrs=[message["To"]])
             if refused:
                 return MailSubmission("failed", "smtp_recipient_rejected")
