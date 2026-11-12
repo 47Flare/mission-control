@@ -274,6 +274,8 @@ class CoreSettingsStore:
                         raise ConfigurationError("configuration schema downgrade is not permitted")
                     if schema.version == row["schema_version"] and digest != row["schema_hash"]:
                         raise ConfigurationError("configuration schema changed without a version increase")
+                    if schema.version > row["schema_version"]:
+                        self._validate_schema_upgrade_data(db, schema)
                 db.execute("""INSERT INTO core_setting_definitions VALUES(?,?,?,?)
                     ON CONFLICT(plugin_id) DO UPDATE SET schema_version=excluded.schema_version,
                     schema_hash=excluded.schema_hash,updated_at=excluded.updated_at""",
@@ -282,6 +284,24 @@ class CoreSettingsStore:
             except Exception:
                 db.rollback()
                 raise
+
+    @staticmethod
+    def _validate_schema_upgrade_data(db, schema: ConfigurationSchema) -> None:
+        """Refuse a schema version bump that would orphan or invalidate stored values."""
+        fields = {field.key: field for field in schema.fields}
+        rows = db.execute("""SELECT scope,setting_key,value_json
+            FROM core_setting_values WHERE plugin_id=?""", (schema.plugin_id,)).fetchall()
+        for row in rows:
+            field = fields.get(row["setting_key"])
+            if field is None or row["scope"] not in field.scopes:
+                raise ConfigurationError(
+                    "configuration schema upgrade would orphan stored values")
+            try:
+                value = json.loads(row["value_json"])
+                field.validate(value)
+            except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                raise ConfigurationError(
+                    "configuration schema upgrade is incompatible with stored values") from exc
 
     def verify_registered_schema(self, schema: ConfigurationSchema) -> None:
         if not isinstance(schema, ConfigurationSchema):

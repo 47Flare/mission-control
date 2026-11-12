@@ -335,6 +335,43 @@ class CoreConfigurationTests(unittest.TestCase):
         with self.assertRaises(ConfigurationError):
             self.store.register_schema(first)
 
+    def test_schema_upgrade_rejects_incompatible_values_and_rolls_back_ledger(self):
+        first = ConfigurationSchema.from_mapping("ticker", 1, {"version": 1,
+            "fields": [{"key": "mailbox_port", "type": "text", "scopes": ["plugin"]}]})
+        self.store.register_schema(first)
+        self.store.write(first, scope="plugin", scope_id="global",
+            values={"mailbox_port": "465"}, actor_ref="actor-synthetic", expected_revision=0)
+        changed = ConfigurationSchema.from_mapping("ticker", 2, {"version": 2,
+            "fields": [{"key": "mailbox_port", "type": "port", "scopes": ["plugin"]}]})
+
+        with self.assertRaisesRegex(ConfigurationError, "incompatible with stored values"):
+            self.store.register_schema(changed)
+
+        self.assertEqual(self.store.read(first, scope="plugin", scope_id="global")
+                         ["values"]["mailbox_port"], "465")
+        with closing(sqlite3.connect(self.database)) as db:
+            self.assertEqual(db.execute(
+                "SELECT schema_version FROM core_setting_definitions WHERE plugin_id='ticker'")
+                .fetchone(), (1,))
+
+    def test_schema_upgrade_rejects_removed_populated_fields_but_allows_compatible_retyping(self):
+        first = ConfigurationSchema.from_mapping("ticker", 1, {"version": 1,
+            "fields": [{"key": "region", "type": "text", "scopes": ["plugin"]}]})
+        self.store.register_schema(first)
+        self.store.write(first, scope="plugin", scope_id="global", values={"region": "eu"},
+                         actor_ref="actor-synthetic", expected_revision=0)
+        removed = ConfigurationSchema.from_mapping("ticker", 2,
+            {"version": 2, "fields": []})
+        with self.assertRaisesRegex(ConfigurationError, "orphan stored values"):
+            self.store.register_schema(removed)
+
+        compatible = ConfigurationSchema.from_mapping("ticker", 2, {"version": 2,
+            "fields": [{"key": "region", "type": "select", "scopes": ["plugin"],
+                        "options": ["eu", "us"]}]})
+        self.store.register_schema(compatible)
+        self.assertEqual(self.store.read(compatible, scope="plugin", scope_id="global")
+                         ["values"]["region"], "eu")
+
 
 if __name__ == "__main__":
     unittest.main()
