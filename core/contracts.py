@@ -1,6 +1,10 @@
 """Public Core API v1. Contracts contain no application imports or side effects."""
 from dataclasses import dataclass, field
-from typing import Any, Callable, Literal, Mapping, Protocol, Sequence
+from typing import (TYPE_CHECKING, Any, Callable, Literal, Mapping, Protocol,
+                    Sequence, runtime_checkable)
+
+if TYPE_CHECKING:
+    from .mail_outbox import CoreMailEnvelope, MailOutboxReceipt
 
 CORE_API_VERSION = "1.1.0"
 
@@ -173,6 +177,18 @@ class EventPublisher(Protocol):
 
 class SecretProvider(Protocol):
     def get_secret(self, name: str) -> str | None: ...
+
+
+@runtime_checkable
+class CoreMailEnqueuePort(Protocol):
+    """Public enqueue-only mail capability supplied by the trusted Core host.
+
+    Runtime-checkable conformance describes shape only; it is not an identity,
+    authorization, or same-process security boundary.
+    """
+
+    def enqueue(self, envelope: "CoreMailEnvelope", *,
+                idempotency_key: str) -> "MailOutboxReceipt": ...
 
 
 class PluginPermissionLifecycle(Protocol):

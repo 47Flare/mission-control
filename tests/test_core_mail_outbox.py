@@ -260,6 +260,9 @@ class CoreMailOutboxTests(unittest.TestCase):
         class MailProbe:
             def register(self, context):
                 port = context.services.plugin_ports["sample-mail"]
+                from core.contracts import CoreMailEnqueuePort
+                observed["conforms_to_public_contract"] = isinstance(
+                    port, CoreMailEnqueuePort)
                 observed["has_dispatch"] = hasattr(port, "dispatch_once")
                 receipt = port.enqueue(self.envelope, idempotency_key="app-compose")
                 observed["receipt"] = receipt
@@ -287,6 +290,7 @@ class CoreMailOutboxTests(unittest.TestCase):
 
         self.assertEqual(app.extensions["47flare.plugin_manager"].states["sample"],
                          "enabled")
+        self.assertTrue(observed["conforms_to_public_contract"])
         self.assertFalse(observed["has_dispatch"])
         receipt = observed["receipt"]
         self.assertEqual(receipt.state, "pending")

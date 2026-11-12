@@ -44,6 +44,7 @@ As definições normativas estão em `core/contracts.py`:
 - `SessionLifecycleService` — ciclo de sessão controlado pelo host. O host chama `rotate_csrf()` depois de login, logout, renovação ou mudança de privilégios, e `invalidate()` em logout/revogação. A implementação não decide identidade, expiração nem política de OAuth.
 - `ClientContextResolver` e `HostingContextResolver` — funções do host que resolvem as associações no backend; nunca aceitam contexto autoritativo diretamente do browser.
 - `AuditSink.emit(event, fields)` — campos estruturados, sanitizados e sem segredos, tokens, cookies ou payloads desnecessários.
+- `CoreMailEnqueuePort.enqueue(envelope, idempotency_key)` — capacidade opcional do Core para adicionar uma mensagem ao outbox, com produtor fixado pelo host. Não expõe dispatch nem transporte. A ausência deve deixar a função de email indisponível de forma controlada; o tipo runtime-checkable valida apenas a forma do objeto e não constitui autorização nem fronteira de segurança.
 - `CoreConfig.for_plugin(name)` — mapa namespaced para valores não secretos. Credenciais só podem vir de `CoreServices.secrets.get_secret(name)`.
 - `PluginContext` — único ponto de registo permitido ao plugin.
 
