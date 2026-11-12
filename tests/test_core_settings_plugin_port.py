@@ -71,8 +71,11 @@ class CoreSettingsPluginPortTests(unittest.TestCase):
             secret_key="synthetic-settings-plugin-session-key-32",
             services=self.services, sources=(source,), enabled_plugins=("ticker",),
             trusted_plugins=("ticker",), csrf_protector=SessionCSRF(),
+            host_config={"FLAREBO_LAB": "1"},
+            template_folder=str(Path(__file__).resolve().parents[1] / "templates"),
             settings_access=self.access,
-            settings_plugin_bindings={"ticker-settings": "ticker"})
+            settings_plugin_bindings={"ticker-settings": "ticker"},
+            settings_routes=True)
 
         self.assertEqual(app.extensions["47flare.plugin_manager"].states["ticker"], "enabled")
         self.assertTrue(observed["public_contract"])
@@ -81,6 +84,25 @@ class CoreSettingsPluginPortTests(unittest.TestCase):
         self.assertEqual(observed["revision"], 1)
         self.assertEqual(self.store.read(self.schema, scope="account", scope_id="account-a")
                          ["values"]["account_label"], "Laboratório")
+        client = app.test_client()
+        page = client.get("/dashboard/settings")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("Definições da conta".encode(), page.data)
+        self.assertEqual(client.get("/dashboard/admin/settings").status_code, 403)
+        self.assertEqual(client.post("/dashboard/settings/ticker/account", data={
+            "revision": "1", "setting.account_label": "sem csrf"}).status_code, 400)
+
+    def test_settings_routes_require_explicit_access_and_boolean_opt_in(self):
+        with self.assertRaisesRegex(ValueError, "explicit settings adapter"):
+            create_core_app(
+                secret_key="synthetic-settings-plugin-session-key-32",
+                services=self.services, csrf_protector=SessionCSRF(),
+                host_config={"FLAREBO_LAB": "1"}, settings_routes=True)
+        with self.assertRaisesRegex(ValueError, "must be boolean"):
+            create_core_app(
+                secret_key="synthetic-settings-plugin-session-key-32",
+                services=self.services, csrf_protector=SessionCSRF(),
+                settings_routes=1)
 
     def test_binding_requires_matching_trusted_plugin_and_capability_allowlist(self):
         services = self.services

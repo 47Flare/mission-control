@@ -22,6 +22,8 @@ O Plugin Registry aceita `configuration_schema_version` e `configuration_schema`
 
 `CoreSettingsAccess.scoped_plugin_ports()` cria portos `CorePluginSettingsPort` de identidade fixa. `create_core_app()` pode compô-los através de `settings_plugin_bindings`, validando a fonte confiável, a allowlist da capability e a correspondência da capability ao plugin. O porto plugin só expõe scopes `account` e `user`; leitura e escrita passam pelo serviço Core de autorização, contexto e revogação. Settings globais, operações de segredo e seleção de `scope_id` continuam host-only. A composição é opt-in, sem migrations ou writes no arranque.
 
+O composition root também pode montar as rotas de configuração existentes com `settings_routes=True`, desde que receba `settings_access` e satisfaça o gate do host (instância standalone ou `FLAREBO_LAB=1`). O registo não inicializa stores. As páginas e mutações mantêm os controlos Superadmin/Core, CSRF, autorização e CAS existentes; sem opt-in as rotas não aparecem.
+
 ## Testes
 
 Novos testes sintéticos cobrem cifra at-rest, tampering, isolamento por plugin/conta/utilizador, redaction, revogação e substituição após revogação, rotação, migração v1→v2 com preservação e chave ausente; schemas, scopes, validação, default, CAS, conflito concorrente, versão desconhecida e idempotência. Todos usam SQLite temporária e chave falsa, sem rede.

@@ -50,7 +50,8 @@ def create_core_app(*, secret_key, services, sources=(), enabled_plugins=(), tru
                     approved_plugin_artifacts=(), lifecycle_installed_provider=None,
                     _defer_plugin_state_apply=False, _standalone_root=None,
                     mail_service=None, mail_plugin_bindings=None,
-                    settings_access=None, settings_plugin_bindings=None):
+                    settings_access=None, settings_plugin_bindings=None,
+                    settings_routes=False):
     """Build a fresh host app and mount its plugins before returning it.
 
     ``host_config`` is Flask/application configuration. ``config`` remains the
@@ -86,6 +87,13 @@ def create_core_app(*, secret_key, services, sources=(), enabled_plugins=(), tru
     if not _defer_plugin_state_apply:
         register_core_plugin_admin_routes(app, plugin_state_store)
         finalize_core_plugin_state(app)
+    if type(settings_routes) is not bool:
+        raise ValueError("Core settings route opt-in must be boolean")
+    if settings_routes:
+        if settings_access is None:
+            raise ValueError("Core settings routes require an explicit settings adapter")
+        from .configuration_routes import register_core_settings_routes
+        register_core_settings_routes(app, settings_access)
     register_core_plugin_lifecycle_admin_routes(app)
     return app
 
