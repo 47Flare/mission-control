@@ -14,6 +14,7 @@ import secrets
 from datetime import timedelta
 
 from .contracts import ResourceContext, ServiceEntitlementResolver
+from .events import emit_on_connection, initialize_event_tables
 
 
 def _now():
@@ -195,7 +196,7 @@ class AdministrationStore:
         db = self._connect()
         try:
             row = db.execute("SELECT version FROM core_admin_schema LIMIT 1").fetchone()
-            if row is None or row[0] != 7:
+            if row is None or row[0] != 8:
                 raise RuntimeError("core_admin_schema_not_initialized")
         except sqlite3.OperationalError as exc:
             raise RuntimeError("core_admin_schema_not_initialized") from exc
@@ -240,7 +241,7 @@ class AdministrationStore:
             db.execute("BEGIN IMMEDIATE")
             db.execute("CREATE TABLE IF NOT EXISTS core_admin_schema (version INTEGER NOT NULL)")
             version = db.execute("SELECT version FROM core_admin_schema LIMIT 1").fetchone()
-            if version and version[0] > 7:
+            if version and version[0] > 8:
                 raise RuntimeError("core_admin_schema_newer_than_code")
             statements = ("""
             CREATE TABLE IF NOT EXISTS core_accounts (
@@ -386,6 +387,11 @@ class AdministrationStore:
                 db.execute("UPDATE core_admin_schema SET version=7")
             elif not version:
                 db.execute("UPDATE core_admin_schema SET version=7")
+            initialize_event_tables(db)
+            if version and version[0] < 8:
+                db.execute("UPDATE core_admin_schema SET version=8")
+            elif not version:
+                db.execute("UPDATE core_admin_schema SET version=8")
             violations = db.execute("PRAGMA foreign_key_check").fetchall()
             if violations:
                 raise RuntimeError("core_admin_schema_foreign_key_violation")
@@ -1818,6 +1824,7 @@ class AdministrationStore:
         try:
             db.execute("BEGIN IMMEDIATE")
             result_id = None
+            previous_email = None
 
             def require_active(table, record_id, *, user=False):
                 # Table names are fixed at each call site, never browser input.
@@ -1888,6 +1895,9 @@ class AdministrationStore:
                 entity_id = _text(values.get("id"), 64)
                 if action == "user_update":
                     display, email = _text(values.get("display_name")), _email(values.get("email", ""), required=True)
+                    previous_email_row = db.execute(
+                        "SELECT email FROM core_users WHERE id=?", (entity_id,)).fetchone()
+                    previous_email = previous_email_row["email"] if previous_email_row else None
                     cur = db.execute("""UPDATE core_users SET display_name=?,email=?,updated_at=?
                         WHERE id=? AND role='client' AND local_admin_id IS NULL""",
                         (display,email,now,entity_id))
@@ -2085,6 +2095,53 @@ class AdministrationStore:
             else:
                 raise ValueError("action_invalid")
             db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,?,?,?)", (now,actor,event,entity,entity_id))
+            event_types = {
+                "account.created": "core.account.created",
+                "account.updated": "core.account.updated",
+                "account.disabled": "core.account.disabled",
+                "user.created": "core.user.created",
+                "user.updated": "core.user.updated",
+                "user.disabled": "core.user.disabled",
+                "user.recovered_pending": "core.user.recovered_pending",
+                "membership.created": "core.membership.created",
+                "membership.role_changed": "core.membership.role_changed",
+                "membership.revoked": "core.membership.revoked",
+                "permission.granted": "core.permission.granted",
+                "permission.revoked": "core.permission.revoked",
+                "server.created": "core.resource.created",
+                "server.updated": "core.resource.updated",
+            }
+            event_type = event_types.get(event)
+            event_account_id = None
+            subject_ref = entity_id
+            if entity == "account":
+                event_account_id = entity_id
+            elif entity in {"membership", "permission"}:
+                parts = entity_id.split(":")
+                if len(parts) >= 2:
+                    subject_ref, event_account_id = parts[0], parts[1]
+            elif entity == "server":
+                server_owner = db.execute(
+                    "SELECT account_id FROM core_servers WHERE id=?", (entity_id,)).fetchone()
+                if server_owner is not None:
+                    event_account_id = server_owner["account_id"]
+            if event_type:
+                emit_on_connection(db, event_type=event_type, producer="core",
+                    account_id=event_account_id, subject_ref=subject_ref,
+                    payload={"entity_type": entity, "operation": event.split(".")[-1]},
+                    idempotency_key="domain-" + uuid4().hex, occurred_at=now)
+            if action == "account_create_managed":
+                emit_on_connection(db, event_type="core.membership.created",
+                    producer="core", account_id=event_account_id,
+                    subject_ref=manager_id,
+                    payload={"entity_type": "membership", "operation": "created"},
+                    idempotency_key="domain-" + uuid4().hex, occurred_at=now)
+            if (action == "user_update" and previous_email is not None
+                    and previous_email.casefold() != values.get("email", "").strip().casefold()):
+                emit_on_connection(db, event_type="core.user.email_changed",
+                    producer="core", subject_ref=entity_id,
+                    payload={"email_changed": True},
+                    idempotency_key="email-change-" + uuid4().hex, occurred_at=now)
             db.commit()
             return result_id or entity_id
         except sqlite3.IntegrityError as exc:

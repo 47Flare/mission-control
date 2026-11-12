@@ -381,7 +381,7 @@ class Core2DomainFoundationTests(unittest.TestCase):
             version = db.execute("SELECT version FROM core_admin_schema").fetchone()[0]
             rows = db.execute("SELECT capability,resource_id,resource_type FROM "
                                "core_plugin_permission_grants ORDER BY capability").fetchall()
-            self.assertEqual(version, 7)
+            self.assertEqual(version, 8)
             self.assertEqual(rows, [
                 ("example:account", "*", "*"),
                 ("example:view", "opaque-old-id", "legacy-untyped")])
@@ -424,7 +424,7 @@ class Core2DomainFoundationTests(unittest.TestCase):
         self.assertEqual(rows[unmanaged], "recovery")
         db = sqlite3.connect(self.db)
         try:
-            self.assertEqual(db.execute("SELECT version FROM core_admin_schema").fetchone()[0], 7)
+            self.assertEqual(db.execute("SELECT version FROM core_admin_schema").fetchone()[0], 8)
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
         finally:
