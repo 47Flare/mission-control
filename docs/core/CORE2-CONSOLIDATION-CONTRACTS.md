@@ -1,0 +1,64 @@
+# Core 2.0 — contratos de consolidação (rascunho versionado)
+
+Este documento fixa a direção de compatibilidade para as fases seguintes. É um contrato proposto para implementação nesta branch, não uma promessa de que todas as APIs já existam. Não altera a semântica do Plugin Contract v1.0/API 1.1.0.
+
+## Decisão e autorização
+
+Uma decisão Core é calculada por:
+
+`authenticated identity + active membership + active account rights + explicit user capability grant + resource ownership + plugin applied state + explicit deny + current delegation`.
+
+O resultado é deny se qualquer elemento obrigatório faltar. `deny` explícito prevalece. `allow` de conta nunca cria grant individual. Um manifesto anuncia permissões e requisitos; não atribui acesso. Os recursos vêm de um `ResourceResolver` do Core ou adaptador aprovado; IDs do browser são apenas seletores não confiáveis. Operações externas repetem autorização e resolução de ownership no instante da escrita.
+
+Interface de domínio proposta:
+
+```python
+decision = authorization.authorize(AuthorizationRequest(
+    identity=current_identity,
+    permission="domains.dns.manage",
+    client=active_account_context,
+    resource_id=resource_id,
+))
+```
+
+Capacidades genéricas são namespaced pelo plugin (`<plugin>:<capability>` ou equivalente declarado no manifesto) e aceitam ações distintas; o atalho UI read/manage/custom não altera a decisão backend. Capacidades Core reservadas continuam host-only.
+
+## Configuração
+
+Cada definição contém: `key`, `type`, `scope`, `required`, `default` (quando não secreto), `constraints`, `secret`, `reference_type`, `schema_version`, `label` e texto de ajuda PT/EN. Tipos permitidos: texto, inteiro/número decimal, booleano, enum, URL, hostname, porta, secret reference, resource reference e external-service reference. Validar no Core e pelo plugin; rejeitar chaves/desconhecidos, escopo incorreto e valores fora dos limites.
+
+Âmbitos isolados: Core global; plugin global; plugin + conta; plugin + utilizador. Não existe fallback implícito entre scopes. A resolução efetiva deve devolver origem e revisão, sem valor secreto. Update usa revisão esperada e transação; cada alteração gera auditoria sanitizada.
+
+Manifestos atuais com `configuration: ["key"]` continuam válidos e significam apenas descoberta de chaves sem schema tipado. A forma nova será declarada com `configuration_schema_version` e objetos de campo; loader rejeita schema incompatível sem impedir que o plugin ausente seja ignorado.
+
+## Secret Store
+
+O Core gera uma referência aleatória opaca sem semântica para o cliente. O ciphertext usa AEAD; os metadados autenticados incluem plugin, scope, key id e versão. A chave mestra vem de um ficheiro fora da SQLite, modo restrito e identidade de serviço; a chave nunca vai para backups da base, configuração web, logs ou pacote do plugin.
+
+O host entrega ao plugin uma capability de namespace imutável limitada a plugin e scopes autorizados. O browser só recebe `configured`, referência mascarada não reutilizável e versão; nunca recebe valor ou ciphertext. Substituição cria nova versão atomicamente e revoga a anterior; rotação de chave re-encripta offline com checkpoint, backup validado e sem fallback silencioso. Desativar/remove revoga referências de uso sem apagar automaticamente o material histórico; reinstalar não restaura capacidades. Retenção/eliminação definitiva fica explícita por política e auditada sem valor.
+
+## Serviços externos
+
+`ExternalServiceRef` associa id, tipo, conta proprietária, plugin responsável, estado, hostname/porta/protocolo validados e `credential_ref`; não contém password. Apenas um administrador Core pode associar endpoint a uma conta. Plugin pede operação por adapter aprovado e recebe resultado limitado/sanitizado. Política de rede deve negar loopback, link-local, metadata cloud, ranges privados não aprovados e redirecionamentos para destino diferente; resolução DNS e destino final são revalidados para mitigar rebinding. Allowlist de egress explícita por adapter; nenhuma chamada ao endpoint ocorre ao editar/visualizar formulário.
+
+## Email e templates
+
+`CoreMail.send(message, idempotency_key)` recebe recipient validado, remetente lógico autorizado, template/resolução ou conteúdo, locale e headers permitidos. Retorna `accepted`, `failed`, `uncertain`; estado aceito SMTP não significa entrega. Uma outbox Core durável reserva cada idempotency key antes de submit; resultado incerto não é reenviado automaticamente. A implementação concreta de SMTP e seus segredos são adapter/config do Core, não Maily nem Ticker.
+
+Template é um artefacto versionado com plugin, key, locale, subject, HTML, texto e schema de variáveis. Renderer escapa texto por omissão, proíbe expressão de código, sanitiza HTML de autoria administrativa, aplica URL allowlist, e mantém versão usada no outbox. Preview nunca envia; envio de teste é ação explícita, auditada e destinatário restrito a operador autorizado.
+
+## Eventos
+
+Envelope: `event_id` UUID, `event_type`, `schema_version`, `occurred_at`, `producer`, `account_id` opcional, `subject_ref`, `correlation_id`, `idempotency_key` e `payload` mínimo validado. A criação da mudança de domínio e outbox de evento ocorre na mesma transação local. Entrega é posterior ao commit; consumer mantém `(plugin_id,event_id)` como ledger único, com estado, tentativas e próximo instante. Retry é permitido apenas para entrega do evento e não repete efeito do consumer sem sua chave idempotente. Revogação/desinstalação bloqueia novas entregas; auditoria preserva os factos. Sem broker externo nesta etapa.
+
+## API versionada
+
+Nova superfície REST, sem retirar as rotas HTML: prefixo `/api/v1`; esquemas OpenAPI versionados no repositório e testes contra as mesmas funções de domínio. Sessão/bearer é fornecido pelo Core; autorização usa exatamente as portas Core utilizadas pela UI. Recursos e writes exigem request id/idempotency key conforme operação, ETag/revision quando concorrente, CSRF quando autenticação via cookie e resposta de erro com código estável sem dados internos. Segredos não têm endpoint `GET value`.
+
+## Lifecycle e dados
+
+Instalar não ativa; ativar aplica somente na composição seguinte. Desativar remove rotas e revoga grants efetivos antes de marcar composição aplicada. Remover preserva dados por defeito, remove subscriptions/consumers e invalida referências para futuras chamadas; nenhuma migration ou configuração do plugin é executada por GET. Todos os stores têm owner, versão, retenção, backup e procedimento de compatibilidade definidos antes de qualquer migration DEV.
+
+## Estado de entrega
+
+Estado deste documento: contrato proposto da Fase 1. Contratos atuais v1 continuam os únicos estáveis até cada incremento correspondente ser implementado, testado, documentado e publicado.
