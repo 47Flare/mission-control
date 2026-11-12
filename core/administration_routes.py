@@ -11,6 +11,7 @@ _ADMIN_MESSAGES = {
     "email_already_registered": ("Este email já pertence a outra identidade do Core.", "This email already belongs to another Core identity."),
     "display_name_required": ("Indica o nome para criar uma identidade nova.", "Enter a name to create a new identity."),
     "membership_already_exists": ("Este utilizador já está associado a essa conta.", "This user is already associated with that account."),
+    "membership_role_unchanged": ("O papel escolhido já está atribuído a este utilizador.", "The selected role is already assigned to this user."),
     "user_recovery_required": ("Esta identidade está desativada. Recupera-a explicitamente como pendente antes de associar.", "This identity is disabled. Explicitly recover it as pending before associating it."),
     "user_recovery_not_allowed": ("Esta identidade não está num estado recuperável.", "This identity is not in a recoverable state."),
     "user_recovery_requires_review": ("A identidade tem autenticação, credenciais, permissões ou associações existentes e precisa de revisão manual.", "This identity has authentication, credentials, permissions, or memberships and needs manual review."),
@@ -51,6 +52,7 @@ _ADMIN_SUCCESSES = {
     "user_created": ("Utilizador pendente registado.", "Pending user registered."),
     "user_recovered_pending": ("Identidade recuperada como pendente. Associa-a a uma conta antes de enviar o convite.", "Identity recovered as pending. Associate it with an account before sending an invitation."),
     "membership_added": ("Identidade reutilizada ou criada e associada à conta. Não foram concedidas permissões.", "Identity reused or created and associated with the account. No permissions were granted."),
+    "membership_role_updated": ("Papel da associação atualizado e auditado.", "Membership role updated and audited."),
     "activation_revoked": ("Convite revogado. A ligação anterior já não pode ser utilizada.", "Invitation revoked. The previous link can no longer be used."),
     "activation_sent": ("O servidor SMTP aceitou o convite; a entrega final não é confirmada por este estado.", "The SMTP server accepted the invitation; final delivery is not confirmed by this status."),
     "activation_already_sent": ("Já existe um convite válido enviado. Não foi enviado outro.", "A valid invitation has already been sent. No second message was sent."),
@@ -447,7 +449,8 @@ def register_administration_routes(app, store, client_access):
                                        else "account_created"),
                    "user_create": "user_created",
                    "user_recover_pending": "user_recovered_pending",
-                   "membership_add_by_email": "membership_added"}.get(action)
+                   "membership_add_by_email": "membership_added",
+                   "membership_role_update": "membership_role_updated"}.get(action)
         target = ("/dashboard/admin/core/users" if action in {"user_create", "user_recover_pending"}
                   else "/dashboard/admin/core/accounts" if action == "membership_add_by_email"
                   else "/dashboard/admin/core")

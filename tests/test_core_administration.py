@@ -253,6 +253,28 @@ class CoreAdministrationStoreTests(unittest.TestCase):
         self.assertEqual(before["memberships"], after["memberships"])
         self.assertEqual(before["audit"], after["audit"])
 
+    def test_membership_role_change_is_audited_and_preserves_manager_invariant(self):
+        account = self.add_account("Role change account")
+        first = self.add_active_member(account, "role-first@example.test", "manager")
+        second = self.add_active_member(account, "role-second@example.test")
+        self.store.mutate(self.actor, "membership_role_update", {
+            "account_id": account, "user_id": second, "role": "manager"})
+        roles = {row["user_id"]: row["role"] for row in self.store.snapshot()["memberships"]
+                 if row["account_id"] == account}
+        self.assertEqual(roles[second], "manager")
+        self.assertTrue(any(row["event"] == "membership.role_changed"
+                            for row in self.store.snapshot()["audit"]))
+
+        self.store.mutate(self.actor, "membership_role_update", {
+            "account_id": account, "user_id": first, "role": "member"})
+        before = self.store.snapshot()
+        with self.assertRaisesRegex(ValueError, "last_account_manager_required"):
+            self.store.mutate(self.actor, "membership_role_update", {
+                "account_id": account, "user_id": second, "role": "member"})
+        after = self.store.snapshot()
+        self.assertEqual(before["memberships"], after["memberships"])
+        self.assertEqual(before["audit"], after["audit"])
+
     def test_invalid_email_and_unknown_record_do_not_change_state(self):
         with self.assertRaisesRegex(ValueError, "email_required"):
             self.store.mutate(self.actor, "user_create", {
@@ -655,6 +677,19 @@ class CoreAdministrationStoreTests(unittest.TestCase):
         managed_account = next(row for row in store.snapshot()["accounts"]
                                if row["name"] == "Managed route account")
         self.assertEqual(managed_account["administration_state"], "active")
+        new_member = store.mutate(self.actor, "user_create", {
+            "display_name": "Role route member", "email": "role-route@example.test"})
+        store.mutate(self.actor, "membership_add", {
+            "account_id": managed_account["id"], "user_id": new_member, "role": "member"})
+        role_activation = store.issue_activation(new_member, self.actor)
+        self.assertTrue(store.activate_client(
+            role_activation, "Synthetic-Role-Route-Passphrase-2030!"))
+        role_change = client.post("/dashboard/admin/core", data={
+            "csrf": token, "action": "membership_role_update",
+            "account_id": managed_account["id"], "user_id": new_member, "role": "manager"})
+        self.assertEqual(role_change.status_code, 303)
+        self.assertIn("success=membership_role_updated", role_change.headers["Location"])
+        self.assertEqual(store.account_membership_role(new_member, managed_account["id"]), "manager")
         invalid = client.post("/dashboard/admin/core", data={
             "csrf": token, "action": "account_create", "name": ""})
         self.assertEqual(invalid.status_code, 303)

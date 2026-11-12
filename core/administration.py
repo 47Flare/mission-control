@@ -1989,6 +1989,34 @@ class AdministrationStore:
                 if role == "manager" and user_status == "active":
                     self._mark_account_ready_if_manager_active(db, account_id, actor, now)
                 entity, event = "membership", "membership.created"
+            elif action == "membership_role_update":
+                user_id = _text(values.get("user_id"), 64)
+                account_id = _text(values.get("account_id"), 64)
+                role = values.get("role")
+                if role not in ("member", "manager"):
+                    raise ValueError("role_invalid")
+                membership = db.execute("""SELECT m.role,u.status,a.status AS account_status,
+                    s.state AS administration_state FROM core_memberships m
+                    JOIN core_users u ON u.id=m.user_id
+                    JOIN core_accounts a ON a.id=m.account_id
+                    JOIN core_account_administration_state s ON s.account_id=a.id
+                    WHERE m.user_id=? AND m.account_id=? AND u.role='client'""",
+                    (user_id, account_id)).fetchone()
+                if membership is None:
+                    raise ValueError("record_not_found")
+                if membership["role"] == role:
+                    raise ValueError("membership_role_unchanged")
+                if (membership["role"] == "manager" and role != "manager"
+                        and membership["status"] == "active"
+                        and membership["account_status"] == "active"
+                        and membership["administration_state"] == "active"):
+                    require_other_active_manager(account_id, user_id)
+                db.execute("UPDATE core_memberships SET role=? WHERE user_id=? AND account_id=?",
+                           (role, user_id, account_id))
+                if role == "manager" and membership["status"] == "active":
+                    self._mark_account_ready_if_manager_active(db, account_id, actor, now)
+                entity_id, entity, event = (user_id + ":" + account_id,
+                                            "membership", "membership.role_changed")
             elif action == "membership_remove":
                 user_id, account_id = _text(values.get("user_id"),64), _text(values.get("account_id"),64)
                 membership = db.execute("""SELECT m.role,u.status,a.status AS account_status

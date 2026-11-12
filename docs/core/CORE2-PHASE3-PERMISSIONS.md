@@ -10,6 +10,8 @@ O Superadmin pode criar uma conta em setup para conclusão posterior ou criar co
 
 O estado administrativo não substitui `core_accounts.status`: a conta precisa dos dois estados ativos para estar disponível. A alteração de schema é local e foi testada apenas com SQLite sintética; não foi migrada nem validada no DEV.
 
+Na tabela de associações, o Superadmin pode agora alterar diretamente o papel entre `member` e `manager`. A operação atualiza a linha existente numa transação, regista `membership.role_changed` e não remove/recria a associação nem os grants. Rebaixar o último gestor ativo de conta ativa é recusado; promover um utilizador ativo pode satisfazer o estado de setup/recovery. A rota usa a autorização Superadmin existente e CSRF.
+
 ## Comportamento implementado
 
 - O ecrã Core → Permissões constrói a lista a partir das permissões que o Plugin Manager registou na composição ativa, além da permissão legada `servers:view`.
