@@ -84,7 +84,7 @@ class AdministrationStore:
         db = self._connect()
         try:
             row = db.execute("SELECT version FROM core_admin_schema LIMIT 1").fetchone()
-            if row is None or row[0] != 3:
+            if row is None or row[0] != 4:
                 raise RuntimeError("core_admin_schema_not_initialized")
         except sqlite3.OperationalError as exc:
             raise RuntimeError("core_admin_schema_not_initialized") from exc
@@ -129,7 +129,7 @@ class AdministrationStore:
             db.execute("BEGIN IMMEDIATE")
             db.execute("CREATE TABLE IF NOT EXISTS core_admin_schema (version INTEGER NOT NULL)")
             version = db.execute("SELECT version FROM core_admin_schema LIMIT 1").fetchone()
-            if version and version[0] > 3:
+            if version and version[0] > 4:
                 raise RuntimeError("core_admin_schema_newer_than_code")
             statements = ("""
             CREATE TABLE IF NOT EXISTS core_accounts (
@@ -204,10 +204,51 @@ class AdministrationStore:
               token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES core_users(id),
               expires_at TEXT NOT NULL, consumed_at TEXT, created_by TEXT NOT NULL,
               created_at TEXT NOT NULL)""")
+            # Core 2.0 domain foundation: immutable package versions, account
+            # subscriptions, account-scoped services and explicit overrides.
+            for statement in ("""
+                CREATE TABLE IF NOT EXISTS core_packages (
+                  id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                  description TEXT NOT NULL DEFAULT '', status TEXT NOT NULL
+                    CHECK(status IN ('active','inactive')), created_at TEXT NOT NULL,
+                  updated_at TEXT NOT NULL)""", """
+                CREATE TABLE IF NOT EXISTS core_package_versions (
+                  package_id TEXT NOT NULL REFERENCES core_packages(id),
+                  version INTEGER NOT NULL CHECK(version > 0), definition_json TEXT NOT NULL,
+                  created_by TEXT NOT NULL, created_at TEXT NOT NULL,
+                  PRIMARY KEY(package_id,version))""", """
+                CREATE TABLE IF NOT EXISTS core_account_packages (
+                  id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES core_accounts(id),
+                  package_id TEXT NOT NULL, package_version INTEGER NOT NULL,
+                  status TEXT NOT NULL CHECK(status IN ('active','suspended','ended')),
+                  starts_at TEXT NOT NULL, ends_at TEXT, created_by TEXT NOT NULL,
+                  created_at TEXT NOT NULL,
+                  FOREIGN KEY(package_id,package_version)
+                    REFERENCES core_package_versions(package_id,version),
+                  UNIQUE(account_id,package_id))""", """
+                CREATE TABLE IF NOT EXISTS core_account_services (
+                  id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES core_accounts(id),
+                  name TEXT NOT NULL, service_type TEXT NOT NULL,
+                  status TEXT NOT NULL CHECK(status IN ('linked','unprovisioned','active','suspended','ended')),
+                  plugin_id TEXT, reference TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL,
+                  created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""", """
+                CREATE TABLE IF NOT EXISTS core_package_entitlements (
+                  package_id TEXT NOT NULL, package_version INTEGER NOT NULL,
+                  capability TEXT NOT NULL, resource_type TEXT NOT NULL,
+                  created_at TEXT NOT NULL,
+                  PRIMARY KEY(package_id,package_version,capability,resource_type),
+                  FOREIGN KEY(package_id,package_version)
+                    REFERENCES core_package_versions(package_id,version))""", """
+                CREATE TABLE IF NOT EXISTS core_account_permission_overrides (
+                  account_id TEXT NOT NULL REFERENCES core_accounts(id), capability TEXT NOT NULL,
+                  resource_type TEXT NOT NULL, effect TEXT NOT NULL CHECK(effect IN ('allow','deny')),
+                  reason TEXT NOT NULL, changed_by TEXT NOT NULL, changed_at TEXT NOT NULL,
+                  PRIMARY KEY(account_id,capability,resource_type))"""):
+                db.execute(statement)
             if not version:
-                db.execute("INSERT INTO core_admin_schema(version) VALUES(3)")
-            elif version[0] < 3:
-                db.execute("UPDATE core_admin_schema SET version=3")
+                db.execute("INSERT INTO core_admin_schema(version) VALUES(4)")
+            elif version[0] < 4:
+                db.execute("UPDATE core_admin_schema SET version=4")
             db.commit()
             try:
                 self.path.chmod(0o600)
@@ -237,6 +278,10 @@ class AdministrationStore:
                 "superadmins": "SELECT u.id,u.display_name,u.email,u.role,u.status,s.origin,s.created_at,s.revoked_at "
                                "FROM core_users u JOIN core_superadmin_state s ON s.user_id=u.id "
                                "ORDER BY s.created_at",
+                "packages": "SELECT p.*, (SELECT MAX(version) FROM core_package_versions v WHERE v.package_id=p.id) AS latest_version FROM core_packages p ORDER BY p.name COLLATE NOCASE",
+                "account_packages": "SELECT ap.*,a.name AS account_name,p.name AS package_name FROM core_account_packages ap JOIN core_accounts a ON a.id=ap.account_id JOIN core_packages p ON p.id=ap.package_id ORDER BY a.name,p.name",
+                "account_services": "SELECT s.*,a.name AS account_name FROM core_account_services s JOIN core_accounts a ON a.id=s.account_id ORDER BY a.name,s.name",
+                "package_entitlements": "SELECT e.*,p.name AS package_name FROM core_package_entitlements e JOIN core_packages p ON p.id=e.package_id ORDER BY p.name,e.package_version,e.capability",
             }.items()}
             deliveries = [dict(row) for row in db.execute("""SELECT d.user_id,d.status,d.error_code,
                 d.created_at,d.sent_at,t.expires_at,t.consumed_at
@@ -810,11 +855,96 @@ class AdministrationStore:
     def has_permission(self,user_id,account_id,capability,resource_id=None):
         db=self._connect()
         try:
+            override = db.execute("SELECT effect FROM core_account_permission_overrides WHERE account_id=? AND capability=? AND resource_type IN (?, '*') ORDER BY CASE effect WHEN 'deny' THEN 0 ELSE 1 END, CASE resource_type WHEN ? THEN 0 ELSE 1 END LIMIT 1", (account_id,capability,resource_id or "*",resource_id or "*")).fetchone()
+            if override is not None:
+                if override[0] == "deny":
+                    return False
+                # Explicit account allow still requires a live user membership.
+                member = db.execute("SELECT 1 FROM core_users u JOIN core_memberships m ON m.user_id=u.id JOIN core_accounts a ON a.id=m.account_id WHERE u.id=? AND u.role='client' AND u.status='active' AND m.account_id=? AND a.status='active'",(user_id,account_id)).fetchone()
+                return bool(member)
             return bool(db.execute("""SELECT 1 FROM core_user_permission_grants g JOIN core_users u ON u.id=g.user_id
                 JOIN core_memberships m ON m.user_id=g.user_id AND m.account_id=g.account_id
                 JOIN core_accounts a ON a.id=m.account_id WHERE g.user_id=? AND g.account_id=? AND g.capability=? AND g.revoked_at IS NULL
                 AND u.status='active' AND m.account_id=? AND a.status='active'
                 AND (g.resource_id='*' OR g.resource_id=?)""",(user_id,account_id,capability,account_id,resource_id or "")).fetchone())
+        finally: db.close()
+
+    @staticmethod
+    def _capability(value):
+        value = _text(value, 120)
+        if not re.fullmatch(r"[a-z][a-z0-9_-]*(?::[a-z][a-z0-9_.-]*)?", value):
+            raise ValueError("capability_invalid")
+        return value
+
+    def create_package(self, actor, name, description, capabilities):
+        """Create package v1; definitions are immutable and contain no secrets."""
+        import json
+        actor, name = _text(actor, 200), _text(name)
+        description = _optional_text(description, 1000, multiline=True)
+        if not isinstance(capabilities, (list, tuple)) or len(capabilities) > 100:
+            raise ValueError("package_definition_invalid")
+        normalized = sorted({self._capability(x) for x in capabilities})
+        definition = {"capabilities": normalized}
+        package_id, now = "pkg_" + uuid4().hex, _now()
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("INSERT INTO core_packages VALUES(?,?,?,'active',?,?)",(package_id,name,description,now,now))
+            db.execute("INSERT INTO core_package_versions VALUES(?,1,?,?,?)",(package_id,json.dumps(definition,sort_keys=True,separators=(",",":")),actor,now))
+            db.executemany("INSERT INTO core_package_entitlements VALUES(?,1,?,'*',?)",[(package_id,c,now) for c in normalized])
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,'package.created','package',?)",(now,actor,package_id))
+            db.commit(); return package_id
+        except sqlite3.IntegrityError as exc:
+            db.rollback(); raise ValueError("package_name_already_exists") from exc
+        except Exception: db.rollback(); raise
+        finally: db.close()
+
+    def assign_package(self, actor, account_id, package_id):
+        actor, account_id, package_id = _text(actor,200), _text(account_id,64), _text(package_id,64)
+        now, assignment = _now(), "ap_" + uuid4().hex
+        db=self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            row=db.execute("SELECT p.status,MAX(v.version) AS version FROM core_packages p JOIN core_package_versions v ON v.package_id=p.id WHERE p.id=? GROUP BY p.id",(package_id,)).fetchone()
+            account=db.execute("SELECT status FROM core_accounts WHERE id=?",(account_id,)).fetchone()
+            if row is None or row["status"]!="active" or account is None or account[0]!="active": raise ValueError("record_not_available")
+            db.execute("INSERT INTO core_account_packages VALUES(?,?,?,?,'active',?,NULL,?,?)",(assignment,account_id,package_id,row["version"],now,actor,now))
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,'package.assigned','account_package',?)",(now,actor,assignment))
+            db.commit(); return assignment
+        except sqlite3.IntegrityError as exc:
+            db.rollback(); raise ValueError("package_already_assigned") from exc
+        except Exception: db.rollback(); raise
+        finally: db.close()
+
+    def create_account_service(self, actor, account_id, name, service_type, *, status="unprovisioned", plugin_id=None, reference=""):
+        actor,account_id,name,service_type=_text(actor,200),_text(account_id,64),_text(name),_text(service_type,80)
+        if status not in {"linked","unprovisioned"}: raise ValueError("service_state_invalid")
+        plugin_id=_optional_text(plugin_id or "",80) or None
+        reference=_optional_text(reference,254)
+        service,now="svc_"+uuid4().hex,_now(); db=self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM core_accounts WHERE id=? AND status='active'",(account_id,)).fetchone(): raise ValueError("record_not_available")
+            db.execute("INSERT INTO core_account_services VALUES(?,?,?,?,?,?,?,?,?,?)",(service,account_id,name,service_type,status,plugin_id,reference,actor,now,now))
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,'service.registered','service',?)",(now,actor,service))
+            db.commit(); return service
+        except Exception: db.rollback(); raise
+        finally: db.close()
+
+    def set_account_permission_override(self, actor, account_id, capability, resource_type, effect, reason):
+        actor,account_id=_text(actor,200),_text(account_id,64)
+        capability=AdministrationStore._capability(capability); resource_type=_text(resource_type,120)
+        if effect not in {"allow","deny"}: raise ValueError("permission_effect_invalid")
+        reason=_optional_text(reason,500)
+        if not reason: raise ValueError("permission_reason_required")
+        now=_now(); db=self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM core_accounts WHERE id=?",(account_id,)).fetchone(): raise ValueError("record_not_found")
+            db.execute("INSERT INTO core_account_permission_overrides VALUES(?,?,?,?,?,?,?) ON CONFLICT(account_id,capability,resource_type) DO UPDATE SET effect=excluded.effect,reason=excluded.reason,changed_by=excluded.changed_by,changed_at=excluded.changed_at",(account_id,capability,resource_type,effect,reason,actor,now))
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,?, 'permission_override',?)",(now,actor,"permission.override_"+effect,account_id+":"+capability+":"+resource_type))
+            db.commit()
+        except Exception: db.rollback(); raise
         finally: db.close()
 
     def client_servers(self,user_id,account_id,resource_id=None):
