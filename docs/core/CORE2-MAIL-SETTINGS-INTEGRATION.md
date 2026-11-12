@@ -31,10 +31,13 @@ confiáveis do host e nunca pelo plugin ou por uma rota HTTP. O mailer resolve
 o valor em memória imediatamente antes de autenticar, não o conserva no objeto
 e não o escreve em logs, configuração comum ou respostas HTTP.
 
-O convite de ativação usa agora o registry versionado `core.mail_templates`.
-As versões são compostas explicitamente pelo host; os corpos são texto simples,
-as variáveis são estritas e o HTML alternativo é escapado pelo Core. O registry
-suporta PT/EN e não carrega templates de disco nem permite expressões.
+O convite de ativação usa agora `core.mail_templates`. O registry em memória
+fornece as versões base PT/EN; `CoreMailTemplateStore` permite guardar versões
+em SQLite, publicá-las por compare-and-set, restaurar uma versão anterior e
+auditar as alterações. A inicialização e o seed são operações explícitas. O
+host pode injetar o store em `CoreTransactionalMailer` e no standalone; o
+arranque só verifica o esquema. Os corpos são texto simples, as variáveis são
+estritas e o HTML alternativo é escapado pelo Core.
 
 Se o schema Core estiver registado mas a chave, a referência ou o segredo
 estiver indisponível, o mailer permanece indisponível. Não usa credenciais de
@@ -50,7 +53,8 @@ memória do mailer. Nenhuma destas alterações inicia worker, valida conexão,
 executa probe ou envia mensagens automaticamente.
 
 Continuam pendentes a allowlist de destinatários, política de egress, API Core
-genérica de email, outbox comum e store/editor/preview/restauro persistentes de
-templates. Não ativar SMTP real até haver
+genérica de email, outbox comum e interface Superadmin para editar, pré-visualizar
+e restaurar templates (o store persistente e a operação de restauro já existem).
+Não ativar SMTP real até haver
 política de destinos/egress, chave externa validada e teste autorizado num
 ambiente isolado.

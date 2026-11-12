@@ -12,6 +12,7 @@ from flask import Blueprint, abort, session
 
 from core.contracts import AuthorizationDecision, CoreServices, Identity
 from core.configuration import ConfigurationSchema, CoreSettingsStore
+from core.mail_templates import CoreMailTemplateStore
 from core.mail_settings import core_mail_settings_schema
 from core.csrf import SessionCSRF
 from core.secret_store import FileSecretKeyProvider, SecretStore
@@ -280,6 +281,30 @@ class StandaloneCompositionTests(unittest.TestCase):
         self.assertEqual(mailer._current_password(), "synthetic-secret-password")
         self.assertEqual(settings_store.read(schema, scope="core", scope_id="global")
                          ["values"]["mail.smtp_password"], {"configured": True})
+
+    def test_standalone_uses_explicit_mail_template_store_without_startup_migration(self):
+        initialize_standalone_instance(self.root)
+        _LocalAuthStore(self.root / "standalone.sqlite3").bootstrap_admin(
+            "synthetic-admin", "synthetic-test-password")
+        store = CoreMailTemplateStore(self.root / "standalone.sqlite3")
+        store.initialize_schema()
+        store.seed_core_defaults()
+        with patch.object(CoreMailTemplateStore, "initialize_schema",
+                          side_effect=AssertionError("startup must not migrate templates")):
+            app = create_standalone_app(self.root, mail_template_store=store)
+        self.assertIs(app.extensions["47flare.core_mail_template_store"], store)
+        self.assertIs(app.extensions["47flare.core_transactional_mailer"]._templates, store)
+
+    def test_standalone_rejects_template_store_bound_to_another_database(self):
+        initialize_standalone_instance(self.root)
+        _LocalAuthStore(self.root / "standalone.sqlite3").bootstrap_admin(
+            "synthetic-admin", "synthetic-test-password")
+        other = Path(self.temp.name) / "other.sqlite3"
+        sqlite3.connect(other).close()
+        store = CoreMailTemplateStore(other)
+        store.initialize_schema()
+        with self.assertRaisesRegex(StandaloneConfigurationError, "standalone Core database"):
+            create_standalone_app(self.root, mail_template_store=store)
 
     def test_settings_key_material_must_be_outside_the_instance(self):
         root = initialize_standalone_instance(self.root)

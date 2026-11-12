@@ -1,7 +1,13 @@
 import unittest
+import sqlite3
+import tempfile
+from pathlib import Path
+import threading
+from contextlib import closing
 
 from core.mail_templates import (CoreMailTemplateRegistry, MailTemplate,
-    MailTemplateError, MailTemplateLocale, core_mail_templates)
+    CoreMailTemplateStore, MailTemplateError, MailTemplateLocale,
+    core_mail_templates)
 
 
 class CoreMailTemplateTests(unittest.TestCase):
@@ -54,6 +60,88 @@ class CoreMailTemplateTests(unittest.TestCase):
         registry = CoreMailTemplateRegistry((template,))
         with self.assertRaises(MailTemplateError):
             registry.register(template)
+
+    def test_store_is_explicit_additive_idempotent_and_versioned(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "core.sqlite3"
+            with closing(sqlite3.connect(database)) as db:
+                db.execute("CREATE TABLE existing_core_data (value TEXT)")
+                db.execute("INSERT INTO existing_core_data VALUES('preserve')")
+                db.commit()
+            store = CoreMailTemplateStore(database)
+            with self.assertRaises(MailTemplateError):
+                store.render("core.account_invitation", locale="pt", variables={})
+            with closing(sqlite3.connect(database)) as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM sqlite_master WHERE name='core_mail_template_schema'").fetchone(), (0,))
+            store.initialize_schema()
+            store.initialize_schema()
+            self.assertEqual(store.seed_core_defaults(), (1,))
+            self.assertEqual(store.seed_core_defaults(), (1,))
+            self.assertEqual(store.render("core.account_invitation", locale="pt",
+                variables={"display_name": "Lab", "activation_url": "https://x.invalid"}).version, 1)
+
+            version = store.publish("core.account_invitation", variables=("name",),
+                locales={"en": MailTemplateLocale("Hello {name}", "Hello {name}")},
+                actor_ref="admin:synthetic", expected_active_version=1)
+            self.assertEqual(version, 2)
+            self.assertEqual(store.render("core.account_invitation", locale="en",
+                variables={"name": "Client"}).subject, "Hello Client")
+            self.assertEqual([row["version"] for row in store.versions(
+                "core.account_invitation")], [1, 2])
+            store.restore("core.account_invitation", 1,
+                actor_ref="admin:synthetic", expected_active_version=2)
+            self.assertEqual(store.render("core.account_invitation", locale="pt",
+                variables={"display_name": "Lab", "activation_url": "https://x.invalid"}).version, 1)
+            self.assertEqual([row["action"] for row in store.audit(
+                "core.account_invitation")], ["created", "published", "restored"])
+            with closing(sqlite3.connect(database)) as db:
+                db.execute("PRAGMA foreign_keys=ON")
+                self.assertEqual(db.execute("SELECT value FROM existing_core_data").fetchone(),
+                                 ("preserve",))
+                self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(), ("ok",))
+
+    def test_store_revision_cas_blocks_racing_publishers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "core.sqlite3"
+            sqlite3.connect(database).close()
+            store = CoreMailTemplateStore(database)
+            store.initialize_schema()
+            store.seed_core_defaults()
+            barrier = threading.Barrier(2)
+            outcomes = []
+
+            def publish(subject):
+                barrier.wait()
+                try:
+                    outcomes.append(store.publish("core.account_invitation",
+                        variables=("name",),
+                        locales={"en": MailTemplateLocale(subject, "Hi {name}")},
+                        actor_ref="admin:synthetic", expected_active_version=1))
+                except MailTemplateError:
+                    outcomes.append("conflict")
+
+            threads = [threading.Thread(target=publish, args=(subject,))
+                       for subject in ("A {name}", "B {name}")]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=5)
+            self.assertTrue(all(not thread.is_alive() for thread in threads))
+            self.assertCountEqual(outcomes, [2, "conflict"])
+            self.assertEqual([item["version"] for item in
+                              store.versions("core.account_invitation")], [1, 2])
+
+    def test_store_rejects_stale_restore_without_changing_active_version(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "core.sqlite3"
+            sqlite3.connect(database).close()
+            store = CoreMailTemplateStore(database)
+            store.initialize_schema()
+            store.seed_core_defaults()
+            with self.assertRaises(MailTemplateError):
+                store.restore("core.account_invitation", 1,
+                    actor_ref="admin:synthetic", expected_active_version=9)
+            self.assertTrue(store.versions("core.account_invitation")[0]["active"])
 
 
 if __name__ == "__main__":

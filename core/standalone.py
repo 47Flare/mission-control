@@ -368,7 +368,8 @@ class _StandalonePreferences:
 
 def create_standalone_app(instance_root: str | Path, *, settings_key_directory=None,
                           settings_schemas=None, resource_resolvers=None,
-                          service_entitlement_resolver=None):
+                          service_entitlement_resolver=None,
+                          mail_template_store=None):
     """Compose standalone Core; typed settings require an explicit host opt-in."""
     root = _absolute_instance_root(instance_root)
     if (settings_key_directory is None) != (settings_schemas is None):
@@ -467,6 +468,20 @@ def create_standalone_app(instance_root: str | Path, *, settings_key_directory=N
         raise StandaloneConfigurationError("standalone composition imported legacy or optional code")
     app.extensions["47flare.standalone.config"] = config
     app.extensions["47flare.local_auth_store"] = auth.store
+    if mail_template_store is not None:
+        from .mail_templates import CoreMailTemplateStore
+        if (not isinstance(mail_template_store, CoreMailTemplateStore)
+                or mail_template_store.database != database_path.resolve(strict=False)):
+            raise StandaloneConfigurationError(
+                "Core mail template store must use the standalone Core database")
+        try:
+            mail_template_store.verify_schema()
+        except Exception:
+            # A selected template store is never initialized or replaced at
+            # application startup. Its failure will make only templated mail
+            # unavailable, not prevent the Core Dashboard from starting.
+            app.logger.error("Core mail template store unavailable")
+        app.extensions["47flare.core_mail_template_store"] = mail_template_store
     if settings_access is not None:
         app.extensions["47flare.core_settings_access"] = settings_access
         app.extensions["47flare.core_settings.enabled"] = True
@@ -478,15 +493,17 @@ def create_standalone_app(instance_root: str | Path, *, settings_key_directory=N
         if has_core_mail_settings_schema(core_mail_schema):
             try:
                 mailer = CoreTransactionalMailer.from_core_settings(
-                    settings_access.store, core_mail_schema)
+                    settings_access.store, core_mail_schema,
+                    template_registry=mail_template_store)
             except Exception:
                 # Core remains available when its optional mail settings or
                 # external key material are unavailable. Do not fall back to
                 # environment credentials after selecting Core Settings.
                 app.logger.error("Core mail settings unavailable; mailer is dormant")
-                mailer = CoreTransactionalMailer("")
+                mailer = CoreTransactionalMailer("", template_registry=mail_template_store)
     if mailer is None:
-        mailer = CoreTransactionalMailer.from_environment()
+        mailer = CoreTransactionalMailer.from_environment(
+            template_registry=mail_template_store)
     app.extensions["47flare.core_transactional_mailer"] = mailer
     from .administration_routes import register_administration_routes
     register_administration_routes(app, administration, getattr(auth, "client_access", None))

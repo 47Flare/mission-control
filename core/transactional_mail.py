@@ -135,7 +135,7 @@ class CoreTransactionalMailer:
         self.timeout = timeout
 
     @classmethod
-    def from_environment(cls, *, sender_policy=None):
+    def from_environment(cls, *, sender_policy=None, template_registry=None):
         try:
             config = SMTPTransportConfig(
                 host=os.environ.get("FLAREBO_SMTP_HOST", SMTP_HOST),
@@ -146,7 +146,8 @@ class CoreTransactionalMailer:
                 sender_name=os.environ.get("FLAREBO_SMTP_SENDER_NAME", "47Flare Mission Control"),
                 public_base_url=os.environ.get("FLAREBO_PUBLIC_BASE_URL", PUBLIC_BASE_URL))
             return cls(os.environ.get("FLAREBO_SMTP_PASSWORD", ""), config=config,
-                       sender_policy=sender_policy)
+                       sender_policy=sender_policy,
+                       template_registry=template_registry)
         except (TypeError, ValueError):
             return cls("")
 
@@ -165,7 +166,8 @@ class CoreTransactionalMailer:
         return value
 
     @classmethod
-    def from_core_settings(cls, store, schema, *, sender_policy=None):
+    def from_core_settings(cls, store, schema, *, sender_policy=None,
+                           template_registry=None):
         """Build the mailer from a host-registered Core schema.
 
         A missing secret leaves the mailer dormant; schema or configuration
@@ -192,7 +194,8 @@ class CoreTransactionalMailer:
         provider = lambda: store.resolve_secret_for_host(
             schema, "mail.smtp_password", scope="core", scope_id="global")
         return cls(config=config, password_provider=provider,
-                   sender_policy=sender_policy)
+                   sender_policy=sender_policy,
+                   template_registry=template_registry)
 
     def _connect_authenticated(self):
         context = ssl.create_default_context()
