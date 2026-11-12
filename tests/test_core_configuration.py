@@ -65,6 +65,8 @@ class CoreConfigurationTests(unittest.TestCase):
             "fields": [{"key": "region", "type": "text", "scopes": ["account"]}]})
         core_schema = ConfigurationSchema.from_mapping("core", 1, {"version": 1,
             "fields": [{"key": "name", "type": "text", "scopes": ["core"]}]})
+        self.store.register_schema(account_schema)
+        self.store.register_schema(core_schema)
         return CoreSettingsAccess(self.store, services,
             {"ticker": account_schema, "core": core_schema},
             actor_ref=lambda actor: "actor-synthetic")
@@ -125,6 +127,7 @@ class CoreConfigurationTests(unittest.TestCase):
         self.assertEqual(access.read("core", scope="core")["schema_version"], schema_core.version)
 
     def test_defaults_and_scopes_are_separate(self):
+        self.store.register_schema(self.schema)
         global_values = self.store.read(self.schema, scope="core", scope_id="global")
         self.assertEqual(global_values["revision"], 0)
         self.assertEqual(global_values["values"]["smtp_port"], 465)
@@ -132,6 +135,7 @@ class CoreConfigurationTests(unittest.TestCase):
         plugin_schema = ConfigurationSchema.from_mapping("ticker", 1, {"version": 1,
             "fields": [{"key": "support_mailbox", "type": "text",
                         "scopes": ["plugin"], "default": "support@example.test"}]})
+        self.store.register_schema(plugin_schema)
         self.store.write(plugin_schema, scope="plugin", scope_id="global",
             values={"support_mailbox": "help@example.test"}, actor_ref="admin:synthetic",
             expected_revision=0)
@@ -146,6 +150,7 @@ class CoreConfigurationTests(unittest.TestCase):
             {"key": "mode", "type": "select", "scopes": ["core"], "options": ["tls"]},
             {"key": "endpoint", "type": "url", "scopes": ["core"]},
         ]})
+        self.store.register_schema(bad)
         for values in ({"port": True}, {"port": 70000}, {"mode": "clear"},
                        {"endpoint": "file:///etc/passwd"}, {"not_declared": 1}):
             with self.subTest(values=values), self.assertRaises(ConfigurationError):
@@ -156,6 +161,7 @@ class CoreConfigurationTests(unittest.TestCase):
                 {"key": "mode", "type": "select", "scopes": ["core"]}]})
 
     def test_required_and_scope_validation(self):
+        self.store.register_schema(self.schema)
         with self.assertRaises(ConfigurationError):
             self.store.write(self.schema, scope="core", scope_id="global",
                 values={"smtp_port": 587}, actor_ref="admin:synthetic", expected_revision=0)
@@ -172,6 +178,7 @@ class CoreConfigurationTests(unittest.TestCase):
             self.store.read(self.schema, scope="account", scope_id="")
 
     def test_scope_revision_rejects_stale_concurrent_write(self):
+        self.store.register_schema(self.schema)
         self.store.write(self.schema, scope="core", scope_id="global",
             values={"platform_name": "47Flare"}, actor_ref="admin:synthetic",
             expected_revision=0)
@@ -188,12 +195,14 @@ class CoreConfigurationTests(unittest.TestCase):
         # Core secrets live in Core scope; a plugin's secret cannot be pointed at it.
         plugin_schema = ConfigurationSchema.from_mapping("ticker", 1, {"version": 1,
             "fields": [{"key": "mail_password", "type": "secret", "scopes": ["plugin"]}]})
+        self.store.register_schema(plugin_schema)
         with self.assertRaises(ConfigurationError):
             self.store.write(plugin_schema, scope="plugin", scope_id="global",
                 values={"mail_password": reference}, actor_ref="admin:synthetic",
                 expected_revision=0)
         core_schema = ConfigurationSchema.from_mapping("core", 1, {"version": 1,
             "fields": [{"key": "mail_password", "type": "secret", "scopes": ["core"]}]})
+        self.store.register_schema(core_schema)
         self.store.write(core_schema, scope="core", scope_id="global",
             values={"mail_password": reference}, actor_ref="admin:synthetic",
             expected_revision=0)
@@ -208,7 +217,7 @@ class CoreConfigurationTests(unittest.TestCase):
         self.store.initialize_schema()
         self.store.initialize_schema()
         with closing(sqlite3.connect(self.database)) as db:
-            self.assertEqual(db.execute("SELECT version FROM core_settings_schema").fetchone(), (1,))
+            self.assertEqual(db.execute("SELECT version FROM core_settings_schema").fetchone(), (2,))
 
     def test_unknown_settings_schema_version_fails_closed(self):
         with closing(sqlite3.connect(self.database)) as db:
@@ -216,6 +225,51 @@ class CoreConfigurationTests(unittest.TestCase):
             db.commit()
         with self.assertRaises(ConfigurationError):
             self.store.initialize_schema()
+
+    def test_v1_settings_schema_migrates_additively_and_preserves_rows(self):
+        legacy = Path(self.temp.name) / "legacy-v1.sqlite"
+        with closing(sqlite3.connect(legacy)) as db:
+            db.executescript("""
+                CREATE TABLE core_settings_schema(singleton INTEGER PRIMARY KEY CHECK(singleton=1), version INTEGER NOT NULL);
+                INSERT INTO core_settings_schema VALUES(1,1);
+                CREATE TABLE core_setting_scopes(plugin_id TEXT NOT NULL,scope TEXT NOT NULL,scope_id TEXT NOT NULL,revision INTEGER NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(plugin_id,scope,scope_id));
+                CREATE TABLE core_setting_values(plugin_id TEXT NOT NULL,scope TEXT NOT NULL,scope_id TEXT NOT NULL,setting_key TEXT NOT NULL,value_json TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(plugin_id,scope,scope_id,setting_key),FOREIGN KEY(plugin_id,scope,scope_id) REFERENCES core_setting_scopes(plugin_id,scope,scope_id) ON DELETE CASCADE);
+                CREATE TABLE core_settings_audit(id INTEGER PRIMARY KEY AUTOINCREMENT,occurred_at TEXT NOT NULL,actor_ref TEXT NOT NULL,plugin_id TEXT NOT NULL,scope TEXT NOT NULL,scope_id TEXT NOT NULL,setting_key TEXT NOT NULL,action TEXT NOT NULL,revision INTEGER NOT NULL);
+                INSERT INTO core_setting_scopes VALUES('ticker','plugin','global',1,'synthetic-time');
+                INSERT INTO core_setting_values VALUES('ticker','plugin','global','mailbox','"support@example.test"','synthetic-time');
+                INSERT INTO core_settings_audit(occurred_at,actor_ref,plugin_id,scope,scope_id,setting_key,action,revision) VALUES('synthetic-time','actor-synthetic','ticker','plugin','global','mailbox','created',1);
+            """)
+        legacy_store = CoreSettingsStore(legacy)
+        legacy_store.initialize_schema()
+        legacy_store.verify_schema()
+        upgraded = ConfigurationSchema.from_mapping("ticker", 1, {"version": 1,
+            "fields": [{"key": "mailbox", "type": "text", "scopes": ["plugin"]}]})
+        legacy_store.register_schema(upgraded)
+        result = legacy_store.read(upgraded, scope="plugin", scope_id="global")
+        self.assertEqual(result["revision"], 1)
+        self.assertEqual(result["values"]["mailbox"], "support@example.test")
+        with closing(sqlite3.connect(legacy)) as db:
+            self.assertEqual(db.execute("SELECT version FROM core_settings_schema").fetchone(), (2,))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM core_settings_audit").fetchone(), (1,))
+
+    def test_schema_registration_is_explicit_immutable_per_version_and_upgradeable(self):
+        first = ConfigurationSchema.from_mapping("ticker", 1, {"version": 1,
+            "fields": [{"key": "mailbox", "type": "text", "scopes": ["plugin"]}]})
+        with self.assertRaises(ConfigurationError):
+            self.store.read(first, scope="plugin", scope_id="global")
+        self.store.register_schema(first)
+        changed_without_version = ConfigurationSchema.from_mapping("ticker", 1, {"version": 1,
+            "fields": [{"key": "mailbox", "type": "text", "scopes": ["plugin"],
+                        "default": "support@example.test"}]})
+        with self.assertRaisesRegex(ConfigurationError, "version increase"):
+            self.store.register_schema(changed_without_version)
+        upgraded = ConfigurationSchema.from_mapping("ticker", 2, {"version": 2,
+            "fields": [{"key": "mailbox", "type": "text", "scopes": ["plugin"],
+                        "default": "support@example.test"}]})
+        self.store.register_schema(upgraded)
+        self.assertEqual(self.store.verify_registered_schema(upgraded), None)
+        with self.assertRaises(ConfigurationError):
+            self.store.register_schema(first)
 
 
 if __name__ == "__main__":

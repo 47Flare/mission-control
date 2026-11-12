@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import closing
 from dataclasses import dataclass
 import json
+import hashlib
 import re
 import sqlite3
 from datetime import datetime, timezone
@@ -170,7 +171,7 @@ class ConfigurationSchema:
 
 class CoreSettingsStore:
     """Explicitly initialized settings schema with scoped revisions and audit."""
-    schema_version = 1
+    schema_version = 2
 
     def __init__(self, database: str | Path, secret_store: SecretStore | None = None):
         path = Path(database).expanduser()
@@ -194,7 +195,7 @@ class CoreSettingsStore:
                 db.execute("""CREATE TABLE IF NOT EXISTS core_settings_schema (
                     singleton INTEGER PRIMARY KEY CHECK(singleton=1), version INTEGER NOT NULL)""")
                 row = db.execute("SELECT version FROM core_settings_schema WHERE singleton=1").fetchone()
-                if row and row["version"] != self.schema_version:
+                if row and row["version"] not in {1, self.schema_version}:
                     raise ConfigurationError("settings schema version is unsupported")
                 db.execute("""CREATE TABLE IF NOT EXISTS core_setting_scopes (
                     plugin_id TEXT NOT NULL, scope TEXT NOT NULL,
@@ -213,13 +214,86 @@ class CoreSettingsStore:
                     scope_id TEXT NOT NULL, setting_key TEXT NOT NULL,
                     action TEXT NOT NULL CHECK(action IN ('created','updated','removed')),
                     revision INTEGER NOT NULL)""")
+                db.execute("""CREATE TABLE IF NOT EXISTS core_setting_definitions (
+                    plugin_id TEXT PRIMARY KEY, schema_version INTEGER NOT NULL,
+                    schema_hash TEXT NOT NULL, updated_at TEXT NOT NULL)""")
                 if row is None:
                     db.execute("INSERT INTO core_settings_schema(singleton,version) VALUES(1,?)",
+                               (self.schema_version,))
+                elif row["version"] == 1:
+                    db.execute("UPDATE core_settings_schema SET version=? WHERE singleton=1",
                                (self.schema_version,))
                 db.commit()
             except Exception:
                 db.rollback()
                 raise
+
+    def verify_schema(self) -> None:
+        """Read-only schema gate; never creates or upgrades a settings database."""
+        with closing(self._connect()) as db:
+            try:
+                row = db.execute("SELECT version FROM core_settings_schema WHERE singleton=1").fetchone()
+            except sqlite3.Error as exc:
+                raise ConfigurationError("settings schema is unavailable") from exc
+            if row is None or row["version"] != self.schema_version:
+                raise ConfigurationError("settings schema is unsupported")
+            if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                raise ConfigurationError("settings schema integrity check failed")
+
+    @staticmethod
+    def _schema_hash(schema: ConfigurationSchema) -> str:
+        payload = {"version": schema.version, "fields": [{
+            "key": field.key, "type": field.field_type, "scopes": list(field.scopes),
+            "required": field.required, "default": field.default,
+            "minimum": field.minimum, "maximum": field.maximum,
+            "options": list(field.options), "pattern": field.pattern,
+            "label": dict(field.label) if field.label is not None else None,
+            "help": dict(field.help_text) if field.help_text is not None else None,
+        } for field in schema.fields]}
+        encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True,
+                             separators=(",", ":")).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
+
+    def register_schema(self, schema: ConfigurationSchema) -> None:
+        """Explicitly register a host-approved schema; never called by a read."""
+        if not isinstance(schema, ConfigurationSchema):
+            raise TypeError("a validated configuration schema is required")
+        digest = self._schema_hash(schema)
+        now = self._now()
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                state = db.execute("SELECT version FROM core_settings_schema WHERE singleton=1").fetchone()
+                if state is None or state["version"] != self.schema_version:
+                    raise ConfigurationError("settings schema must be initialized before registration")
+                row = db.execute("SELECT schema_version,schema_hash FROM core_setting_definitions WHERE plugin_id=?",
+                                 (schema.plugin_id,)).fetchone()
+                if row is not None:
+                    if schema.version < row["schema_version"]:
+                        raise ConfigurationError("configuration schema downgrade is not permitted")
+                    if schema.version == row["schema_version"] and digest != row["schema_hash"]:
+                        raise ConfigurationError("configuration schema changed without a version increase")
+                db.execute("""INSERT INTO core_setting_definitions VALUES(?,?,?,?)
+                    ON CONFLICT(plugin_id) DO UPDATE SET schema_version=excluded.schema_version,
+                    schema_hash=excluded.schema_hash,updated_at=excluded.updated_at""",
+                    (schema.plugin_id, schema.version, digest, now))
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
+
+    def verify_registered_schema(self, schema: ConfigurationSchema) -> None:
+        if not isinstance(schema, ConfigurationSchema):
+            raise ConfigurationError("a validated configuration schema is required")
+        with closing(self._connect()) as db:
+            try:
+                row = db.execute("SELECT schema_version,schema_hash FROM core_setting_definitions WHERE plugin_id=?",
+                                 (schema.plugin_id,)).fetchone()
+            except sqlite3.Error as exc:
+                raise ConfigurationError("configuration schema is not registered") from exc
+        if (row is None or row["schema_version"] != schema.version
+                or row["schema_hash"] != self._schema_hash(schema)):
+            raise ConfigurationError("configuration schema is not registered")
 
     @staticmethod
     def _scope(plugin_id: str, scope: str, scope_id: str) -> tuple[str, str, str]:
@@ -246,6 +320,7 @@ class CoreSettingsStore:
         plugin_id, scope, scope_id = self._scope(schema.plugin_id, scope, scope_id)
         applicable = {field.key: field for field in schema.fields if scope in field.scopes}
         with closing(self._connect()) as db:
+            self._verify_registered_schema_on_connection(db, schema)
             row = db.execute("SELECT revision FROM core_setting_scopes WHERE plugin_id=? AND scope=? AND scope_id=?",
                              (plugin_id, scope, scope_id)).fetchone()
             stored = {item["setting_key"]: json.loads(item["value_json"]) for item in db.execute(
@@ -289,6 +364,7 @@ class CoreSettingsStore:
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
+                self._verify_registered_schema_on_connection(db, schema)
                 db.execute("INSERT OR IGNORE INTO core_setting_scopes VALUES(?,?,?,0,?)",
                            (plugin_id, scope, scope_id, now))
                 row = db.execute("SELECT revision FROM core_setting_scopes WHERE plugin_id=? AND scope=? AND scope_id=?",
@@ -334,6 +410,16 @@ class CoreSettingsStore:
                 db.rollback()
                 raise
 
+    def _verify_registered_schema_on_connection(self, db, schema):
+        try:
+            row = db.execute("SELECT schema_version,schema_hash FROM core_setting_definitions WHERE plugin_id=?",
+                             (schema.plugin_id,)).fetchone()
+        except sqlite3.Error as exc:
+            raise ConfigurationError("configuration schema is not registered") from exc
+        if (row is None or row["schema_version"] != schema.version
+                or row["schema_hash"] != self._schema_hash(schema)):
+            raise ConfigurationError("configuration schema is not registered")
+
 
 class CoreSettingsAccess:
     """Authorization adapter that derives setting scope from live Core context.
@@ -355,6 +441,7 @@ class CoreSettingsAccess:
             if (not isinstance(plugin_id, str) or not isinstance(schema, ConfigurationSchema)
                     or schema.plugin_id != plugin_id):
                 raise TypeError("each settings schema must be host-bound to its plugin ID")
+            store.verify_registered_schema(schema)
         self.store = store
         self.services = services
         self.schemas = dict(schemas)

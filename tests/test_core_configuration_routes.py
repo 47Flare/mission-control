@@ -36,6 +36,7 @@ class CoreSettingsRoutesTests(unittest.TestCase):
                  "required": True, "default": "support@example.test"},
                 {"key": "smtp_password", "type": "secret", "scopes": ["plugin"]},
             ]})
+        self.store.register_schema(self.schema)
         self.identity = Identity("admin-synthetic", None, "superadmin")
         self.csrf = SessionCSRF()
         services = CoreServices(

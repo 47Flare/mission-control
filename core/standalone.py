@@ -157,11 +157,71 @@ def initialize_standalone_instance(instance_root: str | Path) -> Path:
     return root
 
 
+def _standalone_settings_components(instance_root, database_path, key_directory, schemas):
+    from collections.abc import Mapping
+    from .configuration import ConfigurationSchema, CoreSettingsStore
+    from .secret_store import FileSecretKeyProvider, SecretStore
+
+    root = _absolute_instance_root(instance_root)
+    raw = Path(key_directory).expanduser()
+    if not raw.is_absolute() or raw.is_symlink():
+        raise StandaloneConfigurationError("Core settings key directory must be external and absolute")
+    try:
+        key_path = raw.resolve(strict=True)
+    except OSError as exc:
+        raise StandaloneConfigurationError("Core settings key directory is unavailable") from exc
+    try:
+        key_path.relative_to(root)
+    except ValueError:
+        pass
+    else:
+        raise StandaloneConfigurationError("Core settings keys must be outside the instance root")
+    if not key_path.is_dir():
+        raise StandaloneConfigurationError("Core settings key directory is invalid")
+    if not isinstance(schemas, Mapping) or not schemas:
+        raise StandaloneConfigurationError("explicit typed Core settings schemas are required")
+    if any(not isinstance(plugin_id, str) or not isinstance(schema, ConfigurationSchema)
+           or schema.plugin_id != plugin_id for plugin_id, schema in schemas.items()):
+        raise StandaloneConfigurationError("Core settings schemas are invalid")
+    expected_uid = os.geteuid() if os.name == "posix" and hasattr(os, "geteuid") else None
+    provider = FileSecretKeyProvider(key_path, expected_uid=expected_uid)
+    try:
+        provider.active_key()
+    except Exception as exc:
+        raise StandaloneConfigurationError("Core settings key material is unavailable") from exc
+    secrets_store = SecretStore(database_path, provider)
+    settings_store = CoreSettingsStore(database_path, secrets_store)
+    return secrets_store, settings_store, dict(schemas)
+
+
+def initialize_standalone_settings(instance_root: str | Path,
+                                   key_directory: str | Path,
+                                   schemas) -> None:
+    """Explicitly initialize settings stores and register trusted schemas.
+
+    This function is never called by standalone startup. The operator/host must
+    provision the external key directory first; retry is additive and idempotent.
+    """
+    root = _absolute_instance_root(instance_root)
+    config, _session_key = _load_instance(root)
+    database_path = root / config["database"]
+    _check_private_path(database_path)
+    secrets_store, settings_store, definitions = _standalone_settings_components(
+        root, database_path, key_directory, schemas)
+    secrets_store.initialize_schema()
+    settings_store.initialize_schema()
+    secrets_store.verify_schema()
+    settings_store.verify_schema()
+    for schema in definitions.values():
+        settings_store.register_schema(schema)
+
+
 class _StandaloneDashboardReadModel:
     """Core Dashboard projection derived from the current identity and grants."""
 
-    def __init__(self, store, client_access):
+    def __init__(self, store, client_access, *, settings_enabled=False):
         self.store, self.client_access = store, client_access
+        self.settings_enabled = settings_enabled
 
     def read(self, identity):
         if identity.authenticated is not True:
@@ -188,8 +248,7 @@ class _StandaloneDashboardReadModel:
         if identity.role != "superadmin":
             from flask import abort
             abort(403)
-        return DashboardReadData(
-            tools=({
+        tools = [{
                 "category": ("Core", "Core"),
                 "name": ("Gestor de plugins", "Plugin Manager"),
                 "description": ("Catálogo instalado nesta instância Core.",
@@ -229,7 +288,17 @@ class _StandaloneDashboardReadModel:
                 "description": ("Histórico das alterações administrativas.",
                                 "History of administrative changes."),
                 "path": "/dashboard/admin/core/audit", "state": "operational", "icon": "≋",
-            }),
+            }]
+        if self.settings_enabled:
+            tools.append({
+                "category": ("Core", "Core"),
+                "name": ("Configurações", "Settings"),
+                "description": ("Configurar definições tipadas do Core.",
+                                "Configure typed Core settings."),
+                "path": "/dashboard/admin/settings", "state": "operational", "icon": "⚙",
+            })
+        return DashboardReadData(
+            tools=tuple(tools),
             client_links=(), client_context=None,
             ticket_access=False, ticket_manage=False, unread=0,
             context_count=0, admin=True,
@@ -276,9 +345,13 @@ class _StandalonePreferences:
         self.store.update_dashboard_pin(scope, path, action, visible, visible[:4])
 
 
-def create_standalone_app(instance_root: str | Path):
-    """Compose the real Core Dashboard with local auth and an empty plugin catalog."""
+def create_standalone_app(instance_root: str | Path, *, settings_key_directory=None,
+                          settings_schemas=None):
+    """Compose standalone Core; typed settings require an explicit host opt-in."""
     root = _absolute_instance_root(instance_root)
+    if (settings_key_directory is None) != (settings_schemas is None):
+        raise StandaloneConfigurationError(
+            "Core settings require both an external key directory and trusted schemas")
     config, key = _load_instance(root)
     database_path = root / config["database"]
     plugin_state_path = root / config["plugin_state_database"]
@@ -298,6 +371,32 @@ def create_standalone_app(instance_root: str | Path):
     if auth.services.sessions is None:
         raise StandaloneConfigurationError("standalone Core session lifecycle is unavailable")
 
+    settings_access = None
+    if settings_key_directory is not None:
+        from .configuration import CoreSettingsAccess
+        try:
+            secrets_store, settings_store, schemas = _standalone_settings_components(
+                root, database_path, settings_key_directory, settings_schemas)
+            secrets_store.verify_schema()
+            settings_store.verify_schema()
+            for schema in schemas.values():
+                settings_store.verify_registered_schema(schema)
+
+            def actor_ref(identity):
+                subject = identity.subject_id
+                if not isinstance(subject, str) or not subject:
+                    raise ValueError("settings actor is unavailable")
+                digest = hmac.new(session_key,
+                    b"47flare:core-settings-audit-actor:" + subject.encode("utf-8"),
+                    "sha256").hexdigest()
+                return "admin-" + digest
+
+            settings_access = CoreSettingsAccess(settings_store, auth.services,
+                                                  schemas, actor_ref)
+        except Exception as exc:
+            raise StandaloneConfigurationError(
+                "explicit Core settings composition failed; stores were not migrated") from exc
+
     plugin_state = SQLitePluginStateStore(plugin_state_path)
     if plugin_state.list():
         raise StandaloneConfigurationError("standalone plugin-state catalog must be empty")
@@ -311,7 +410,8 @@ def create_standalone_app(instance_root: str | Path):
         additional_plugin_specs=(),
         include_core_dashboard_shell=True,
         dashboard_read_model=_StandaloneDashboardReadModel(
-            administration, getattr(auth, "client_access", None)),
+            administration, getattr(auth, "client_access", None),
+            settings_enabled=settings_access is not None),
         dashboard_preferences_port=_StandalonePreferences(administration),
         plugin_state_store=plugin_state,
         standalone_root=root,
@@ -339,6 +439,9 @@ def create_standalone_app(instance_root: str | Path):
         raise StandaloneConfigurationError("standalone composition imported legacy or optional code")
     app.extensions["47flare.standalone.config"] = config
     app.extensions["47flare.local_auth_store"] = auth.store
+    if settings_access is not None:
+        app.extensions["47flare.core_settings_access"] = settings_access
+        app.extensions["47flare.core_settings.enabled"] = True
     from .transactional_mail import CoreTransactionalMailer
     app.extensions["47flare.core_transactional_mailer"] = CoreTransactionalMailer.from_environment()
     from .administration_routes import register_administration_routes

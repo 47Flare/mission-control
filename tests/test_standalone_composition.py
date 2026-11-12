@@ -4,16 +4,19 @@ import tempfile
 import types
 import unittest
 import json
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
 from flask import Blueprint, abort, session
 
 from core.contracts import AuthorizationDecision, CoreServices, Identity
+from core.configuration import ConfigurationSchema, CoreSettingsStore
 from core.csrf import SessionCSRF
 from core.standalone import (StandaloneConfigurationError,
                              create_standalone_app,
-                             initialize_standalone_instance)
+                             initialize_standalone_instance,
+                             initialize_standalone_settings)
 
 
 class _LocalAuthStore:
@@ -64,7 +67,7 @@ class _TestAuthorization:
         return AuthorizationDecision(
             request.identity.authenticated is True
             and request.identity.role == "superadmin"
-            and request.permission == "admin:plugins")
+            and request.permission in {"admin:plugins", "admin:core"})
 
 
 class _TestAudit:
@@ -194,6 +197,65 @@ class StandaloneCompositionTests(unittest.TestCase):
         self.assertFalse(any(method == "POST" and path.endswith("/state") for path, method in rules))
         self.assertFalse(any("plugin-lifecycle" in path for path, _method in rules))
         self.assertNotIn(("/dashboard/admin/plugin-lifecycle/status", "GET"), rules)
+        self.assertNotIn(("/dashboard/admin/settings", "GET"), rules)
+        with closing(sqlite3.connect(self.root / "standalone.sqlite3")) as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='core_settings_schema'").fetchone())
+
+    def test_standalone_settings_are_explicitly_initialized_and_composed_read_only_on_start(self):
+        initialize_standalone_instance(self.root)
+        _LocalAuthStore(self.root / "standalone.sqlite3").bootstrap_admin(
+            "synthetic-admin", "synthetic-test-password")
+        key_directory = Path(self.temp.name) / "core-key-material"
+        key_directory.mkdir()
+        key_directory.chmod(0o700)
+        (key_directory / "active-key").write_text("lab-key-1\n", encoding="ascii")
+        (key_directory / "lab-key-1.key").write_bytes(b"k" * 32)
+        (key_directory / "active-key").chmod(0o600)
+        (key_directory / "lab-key-1.key").chmod(0o600)
+        schemas = {"core": ConfigurationSchema.from_mapping("core", 1, {"version": 1,
+            "fields": [{"key": "display_name", "type": "text", "scopes": ["core"],
+                        "required": True, "default": "47Flare"}]})}
+
+        initialize_standalone_settings(self.root, key_directory, schemas)
+        initialize_standalone_settings(self.root, key_directory, schemas)
+        settings_store = CoreSettingsStore(self.root / "standalone.sqlite3")
+        settings_store.verify_schema()
+        settings_store.verify_registered_schema(schemas["core"])
+        with patch.object(CoreSettingsStore, "initialize_schema",
+                          side_effect=AssertionError("startup must not migrate settings")):
+            app = create_standalone_app(self.root, settings_key_directory=key_directory,
+                                        settings_schemas=schemas)
+        self.assertTrue(app.extensions["47flare.core_settings.enabled"])
+        client = app.test_client()
+        self.assertEqual(client.get("/dashboard/admin/settings").status_code, 401)
+        with client.session_transaction() as browser_session:
+            browser_session["test_admin"] = True
+            browser_session["_core_csrf_token"] = "synthetic-csrf-token-for-standalone"
+        page = client.get("/dashboard/admin/settings")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"47Flare", page.data)
+        update = client.post("/dashboard/admin/settings/core/core", data={
+            "csrf_token": "synthetic-csrf-token-for-standalone",
+            "revision": "0", "setting.display_name": "Core 2"})
+        self.assertEqual(update.status_code, 303)
+        self.assertEqual(settings_store.read(schemas["core"], scope="core",
+            scope_id="global")["values"]["display_name"], "Core 2")
+
+    def test_settings_key_material_must_be_outside_the_instance(self):
+        root = initialize_standalone_instance(self.root)
+        key_directory = root / "keys"
+        key_directory.mkdir()
+        key_directory.chmod(0o700)
+        (key_directory / "active-key").write_text("lab-key-1\n", encoding="ascii")
+        (key_directory / "lab-key-1.key").write_bytes(b"k" * 32)
+        (key_directory / "active-key").chmod(0o600)
+        (key_directory / "lab-key-1.key").chmod(0o600)
+        schemas = {"core": ConfigurationSchema.from_mapping("core", 1, {"version": 1,
+            "fields": [{"key": "display_name", "type": "text", "scopes": ["core"]}]})}
+        with self.assertRaisesRegex(StandaloneConfigurationError, "outside"):
+            initialize_standalone_settings(root, key_directory, schemas)
+        with closing(sqlite3.connect(root / "standalone.sqlite3")) as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='core_settings_schema'").fetchone())
 
     def test_dashboard_manager_and_logout_are_superadmin_only_and_csrf_protected(self):
         app = self._initialized_app()

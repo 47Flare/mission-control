@@ -287,6 +287,18 @@ class SecretStore:
                 db.rollback()
                 raise
 
+    def verify_schema(self) -> None:
+        """Read-only schema gate for hosts that must never migrate on startup."""
+        with closing(self._connect()) as db:
+            try:
+                row = db.execute("SELECT version FROM core_secret_schema WHERE singleton=1").fetchone()
+            except sqlite3.Error as exc:
+                raise SecretUnavailable("secret store schema is unavailable") from exc
+            if row is None or row["version"] != self.schema_version:
+                raise SecretUnavailable("secret store schema is unsupported")
+            if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                raise SecretUnavailable("secret store schema integrity check failed")
+
     @staticmethod
     def _scope(plugin_id: str, scope: str, scope_id: str, name: str) -> tuple[str, str, str, str]:
         plugin_id = _identifier(plugin_id, "plugin ID")
