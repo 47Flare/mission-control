@@ -67,7 +67,8 @@ class StandaloneClientAccess:
         item = self.store.select_client_account(identity.subject_id, identity.account_id)
         return ({"account_id": item["account_id"], "name": item["name"],
                  "client": {"id": item["account_id"]},
-                 "access_client_id": item["account_id"]} if item else None)
+                 "access_client_id": item["account_id"],
+                 "role": item["role"]} if item else None)
 
     def core_client_context(self):
         """Return the live, host-resolved account context for Core route guards."""
@@ -263,6 +264,53 @@ class StandaloneClientAccess:
             if row is None:
                 abort(404)
             return render_template("standalone_client_resources.html", rows=[row])
+
+        @bp.get("/dashboard/client/permissions")
+        def client_account_permissions():
+            identity = self.current_identity()
+            if identity is None or identity.role != "client" or not identity.account_id:
+                return redirect("/dashboard/client/login", code=303)
+            try:
+                snapshot = self.store.delegation_snapshot(
+                    identity.subject_id, identity.account_id)
+            except Exception:
+                current_app.logger.error("client permission delegation read failed")
+                return "A gestão de acessos está indisponível.", 503
+            if snapshot is None:
+                abort(403)
+            return render_template("client_permissions.html", data=snapshot,
+                manager_id=identity.subject_id,
+                csrf=csrf.token(), success=request.args.get("success") == "1",
+                error=request.args.get("error"),
+                language=request.accept_languages.best_match(["pt", "en"]) or "pt")
+
+        @bp.post("/dashboard/client/permissions")
+        def client_account_permissions_mutate():
+            if csrf.validate_current_request() is not True:
+                abort(400)
+            identity = self.current_identity()
+            if identity is None or identity.role != "client" or not identity.account_id:
+                abort(403)
+            action = request.form.get("action", "")
+            target = request.form.get("user_id", "")
+            capability = request.form.get("capability", "")
+            try:
+                if action == "delegate":
+                    self.store.delegate_permission(identity.subject_id, target,
+                                                   identity.account_id, capability)
+                elif action == "revoke":
+                    self.store.revoke_delegated_permission(identity.subject_id, target,
+                                                            identity.account_id, capability)
+                else:
+                    abort(400)
+            except ValueError as exc:
+                current_app.logger.info("client permission delegation rejected (%s)",
+                                        str(exc))
+                return redirect("/dashboard/client/permissions?error=operation", code=303)
+            except Exception:
+                current_app.logger.error("client permission delegation write failed")
+                return "A alteração de acessos está indisponível.", 503
+            return redirect("/dashboard/client/permissions?success=1", code=303)
 
         return bp
 

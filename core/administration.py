@@ -832,10 +832,69 @@ class AdministrationStore:
                 JOIN core_users u ON u.id=m.user_id WHERE m.user_id=? AND u.status='active' AND a.status='active' ORDER BY a.name""",(user_id,))]
         finally: db.close()
 
+    def account_membership_role(self, user_id, account_id):
+        db = self._connect()
+        try:
+            row = db.execute("""SELECT m.role FROM core_users u
+                JOIN core_memberships m ON m.user_id=u.id
+                JOIN core_accounts a ON a.id=m.account_id
+                WHERE u.id=? AND u.role='client' AND u.status='active'
+                  AND m.account_id=? AND a.status='active'""",
+                (user_id, account_id)).fetchone()
+            return row["role"] if row else None
+        finally:
+            db.close()
+
+    def delegation_snapshot(self, manager_id, account_id):
+        """Return only the active manager's account members and delegations."""
+        db = self._connect()
+        try:
+            db.execute("BEGIN")
+            role = db.execute("""SELECT m.role FROM core_users u
+                JOIN core_memberships m ON m.user_id=u.id
+                JOIN core_accounts a ON a.id=m.account_id
+                WHERE u.id=? AND u.role='client' AND u.status='active'
+                  AND m.account_id=? AND a.status='active'""",
+                (manager_id, account_id)).fetchone()
+            if role is None or role["role"] != "manager":
+                return None
+            members = [dict(row) for row in db.execute("""SELECT u.id,u.display_name,u.email,
+                m.role FROM core_users u JOIN core_memberships m ON m.user_id=u.id
+                WHERE m.account_id=? AND u.role='client' AND u.status='active'
+                ORDER BY u.display_name COLLATE NOCASE""", (account_id,))]
+            grants = [dict(row) for row in db.execute("""SELECT capability,resource_id
+                FROM core_user_permission_grants WHERE user_id=? AND account_id=?
+                  AND revoked_at IS NULL
+                UNION ALL
+                SELECT capability,resource_id FROM core_plugin_permission_grants
+                WHERE user_id=? AND account_id=? AND revoked_at IS NULL""",
+                (manager_id, account_id, manager_id, account_id))]
+            capabilities = sorted({row["capability"] for row in grants
+                if row["resource_id"] == "*" and self._has_permission(
+                    db, manager_id, account_id, row["capability"])})
+            delegated = [dict(row) for row in db.execute("""SELECT g.user_id,g.capability,
+                u.display_name FROM core_user_permission_grants g
+                JOIN core_users u ON u.id=g.user_id WHERE g.account_id=?
+                  AND g.granted_by=? AND g.resource_id='*' AND g.revoked_at IS NULL
+                UNION ALL
+                SELECT g.user_id,g.capability,u.display_name
+                FROM core_plugin_permission_grants g JOIN core_users u ON u.id=g.user_id
+                WHERE g.account_id=? AND g.granted_by=? AND g.resource_id='*'
+                  AND g.revoked_at IS NULL ORDER BY capability,display_name""",
+                (account_id, manager_id, account_id, manager_id))]
+            db.commit()
+            return {"members": members, "capabilities": capabilities,
+                    "delegations": delegated}
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
     def select_client_account(self,user_id,account_id):
         db=self._connect()
         try:
-            return db.execute("""SELECT a.id AS account_id,a.name FROM core_memberships m JOIN core_accounts a ON a.id=m.account_id
+            return db.execute("""SELECT a.id AS account_id,a.name,m.role FROM core_memberships m JOIN core_accounts a ON a.id=m.account_id
                 JOIN core_users u ON u.id=m.user_id WHERE m.user_id=? AND m.account_id=? AND u.status='active' AND a.status='active'""",(user_id,account_id)).fetchone()
         finally: db.close()
 
@@ -892,35 +951,169 @@ class AdministrationStore:
         capability=self._capability(capability)
         db=self._connect()
         try:
-            member = db.execute("SELECT 1 FROM core_users u JOIN core_memberships m ON m.user_id=u.id JOIN core_accounts a ON a.id=m.account_id WHERE u.id=? AND u.role='client' AND u.status='active' AND m.account_id=? AND a.status='active'",(user_id,account_id)).fetchone()
-            if not member:
-                return False
-            if resource_id not in (None, "*") and not self._resource_is_owned(db, account_id, capability, resource_id):
-                return False
-            resource_type = "servers" if resource_id not in (None, "*") and capability == "servers:view" else "*"
-            override = db.execute("SELECT effect FROM core_account_permission_overrides WHERE account_id=? AND capability=? AND resource_type IN (?, '*') ORDER BY CASE effect WHEN 'deny' THEN 0 ELSE 1 END, CASE resource_type WHEN ? THEN 0 ELSE 1 END LIMIT 1", (account_id,capability,resource_type,resource_type)).fetchone()
-            if override is not None and override[0] == "deny":
-                return False
-            # Once a customer has entered the package model, an active package
-            # entitlement is the ceiling for every explicit user grant.
-            assignment_count = db.execute("SELECT COUNT(*) FROM core_account_packages WHERE account_id=?",(account_id,)).fetchone()[0]
-            if assignment_count:
-                resource_type = capability.split(":",1)[0]
-                entitled = db.execute("""SELECT 1 FROM core_account_packages ap
-                    JOIN core_packages p ON p.id=ap.package_id AND p.status='active'
-                    JOIN core_package_entitlements e ON e.package_id=ap.package_id AND e.package_version=ap.package_version
-                    WHERE ap.account_id=? AND ap.status='active' AND ap.starts_at<=?
-                      AND (ap.ends_at IS NULL OR ap.ends_at>?) AND e.capability=?
-                      AND e.resource_type IN ('*',?) LIMIT 1""",(account_id,_now(),_now(),capability,resource_type)).fetchone()
-                if not entitled:
-                    return False
-            grant_table = "core_user_permission_grants" if capability == "servers:view" else "core_plugin_permission_grants"
-            return bool(db.execute(f"""SELECT 1 FROM {grant_table} g JOIN core_users u ON u.id=g.user_id
-                JOIN core_memberships m ON m.user_id=g.user_id AND m.account_id=g.account_id
-                JOIN core_accounts a ON a.id=m.account_id WHERE g.user_id=? AND g.account_id=? AND g.capability=? AND g.revoked_at IS NULL
-                AND u.status='active' AND m.account_id=? AND a.status='active'
-                AND (g.resource_id='*' OR g.resource_id=?)""",(user_id,account_id,capability,account_id,resource_id or "")).fetchone())
+            return self._has_permission(db, user_id, account_id, capability, resource_id)
         finally: db.close()
+
+    def _has_permission(self, db, user_id, account_id, capability, resource_id=None,
+                        _seen=None):
+        seen = set() if _seen is None else _seen
+        if user_id in seen:
+            return False
+        seen = seen | {user_id}
+        member = db.execute("""SELECT 1 FROM core_users u
+            JOIN core_memberships m ON m.user_id=u.id
+            JOIN core_accounts a ON a.id=m.account_id
+            WHERE u.id=? AND u.role='client' AND u.status='active'
+              AND m.account_id=? AND a.status='active'""", (user_id, account_id)).fetchone()
+        if not member:
+            return False
+        if resource_id not in (None, "*") and not self._resource_is_owned(
+                db, account_id, capability, resource_id):
+            return False
+        resource_type = ("servers" if resource_id not in (None, "*")
+                         and capability == "servers:view" else "*")
+        override = db.execute("""SELECT effect FROM core_account_permission_overrides
+            WHERE account_id=? AND capability=? AND resource_type IN (?, '*')
+            ORDER BY CASE effect WHEN 'deny' THEN 0 ELSE 1 END,
+                     CASE resource_type WHEN ? THEN 0 ELSE 1 END LIMIT 1""",
+            (account_id, capability, resource_type, resource_type)).fetchone()
+        if override is not None and override[0] == "deny":
+            return False
+        assignment_count = db.execute(
+            "SELECT COUNT(*) FROM core_account_packages WHERE account_id=?",
+            (account_id,)).fetchone()[0]
+        if assignment_count:
+            entitlement_type = capability.split(":", 1)[0]
+            entitled = db.execute("""SELECT 1 FROM core_account_packages ap
+                JOIN core_packages p ON p.id=ap.package_id AND p.status='active'
+                JOIN core_package_entitlements e ON e.package_id=ap.package_id
+                  AND e.package_version=ap.package_version
+                WHERE ap.account_id=? AND ap.status='active' AND ap.starts_at<=?
+                  AND (ap.ends_at IS NULL OR ap.ends_at>?) AND e.capability=?
+                  AND e.resource_type IN ('*',?) LIMIT 1""",
+                (account_id, _now(), _now(), capability, entitlement_type)).fetchone()
+            if not entitled:
+                return False
+        grant_table = ("core_user_permission_grants" if capability == "servers:view"
+                       else "core_plugin_permission_grants")
+        grants = db.execute(f"""SELECT g.granted_by FROM {grant_table} g
+            JOIN core_users u ON u.id=g.user_id
+            JOIN core_memberships m ON m.user_id=g.user_id AND m.account_id=g.account_id
+            JOIN core_accounts a ON a.id=m.account_id
+            WHERE g.user_id=? AND g.account_id=? AND g.capability=?
+              AND g.revoked_at IS NULL AND u.status='active'
+              AND m.account_id=? AND a.status='active'
+              AND (g.resource_id='*' OR g.resource_id=?)""",
+            (user_id, account_id, capability, account_id, resource_id or "")).fetchall()
+        for grant in grants:
+            grantor = db.execute("SELECT role,status FROM core_users WHERE id=?",
+                                 (grant["granted_by"],)).fetchone()
+            # Old installations may contain a grant whose administrative actor
+            # predates the Core identity table; preserve those root grants.
+            if grantor is None:
+                return True
+            if grantor["role"] == "client":
+                manager = db.execute("""SELECT 1 FROM core_memberships
+                    WHERE user_id=? AND account_id=? AND role='manager'""",
+                    (grant["granted_by"], account_id)).fetchone()
+                if manager is None:
+                    continue
+                if self._has_permission(db, grant["granted_by"], account_id,
+                                        capability, resource_id, seen):
+                    return True
+                continue
+            return True
+        return False
+
+    def delegate_permission(self, actor_id, target_user_id, account_id, capability):
+        """Delegate only an account-wide right currently held by an account manager."""
+        actor_id = _text(actor_id, 64)
+        target_user_id = _text(target_user_id, 64)
+        account_id = _text(account_id, 64)
+        capability = self._capability(capability)
+        if capability == "servers:view":
+            table = "core_user_permission_grants"
+        else:
+            table = "core_plugin_permission_grants"
+        now, db = _now(), self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            actor = db.execute("""SELECT u.id FROM core_users u
+                JOIN core_memberships m ON m.user_id=u.id
+                JOIN core_accounts a ON a.id=m.account_id
+                WHERE u.id=? AND u.role='client' AND u.status='active'
+                  AND m.account_id=? AND m.role='manager' AND a.status='active'""",
+                (actor_id, account_id)).fetchone()
+            if actor is None or not self._has_permission(
+                    db, actor_id, account_id, capability):
+                raise ValueError("delegation_not_authorized")
+            target = db.execute("""SELECT 1 FROM core_users u
+                JOIN core_memberships m ON m.user_id=u.id
+                JOIN core_accounts a ON a.id=m.account_id
+                WHERE u.id=? AND u.role='client' AND u.status='active'
+                  AND m.account_id=? AND a.status='active'""",
+                (target_user_id, account_id)).fetchone()
+            if target is None or target_user_id == actor_id:
+                raise ValueError("membership_required")
+            if db.execute(f"SELECT 1 FROM {table} WHERE user_id=? AND account_id=? "
+                          "AND capability=? AND resource_id='*' AND revoked_at IS NULL",
+                          (target_user_id, account_id, capability)).fetchone():
+                raise ValueError("permission_already_granted")
+            db.execute(f"""INSERT INTO {table}
+                (user_id,account_id,capability,resource_id,granted_by,granted_at,revoked_at)
+                VALUES(?,?,?,'*',?,?,NULL)
+                ON CONFLICT(user_id,account_id,capability,resource_id) DO UPDATE SET
+                  granted_by=excluded.granted_by,granted_at=excluded.granted_at,
+                  revoked_at=NULL""",
+                (target_user_id, account_id, capability, actor_id, now))
+            entity_id = f"{target_user_id}:{account_id}:{capability}:*"
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) "
+                       "VALUES(?,?, 'permission.delegated','permission',?)",
+                       (now, actor_id, entity_id))
+            db.commit()
+            return True
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def revoke_delegated_permission(self, actor_id, target_user_id, account_id, capability):
+        """An active manager may revoke only their own account delegation."""
+        actor_id = _text(actor_id, 64)
+        target_user_id = _text(target_user_id, 64)
+        account_id = _text(account_id, 64)
+        capability = self._capability(capability)
+        table = ("core_user_permission_grants" if capability == "servers:view"
+                 else "core_plugin_permission_grants")
+        now, db = _now(), self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            manager = db.execute("""SELECT 1 FROM core_users u
+                JOIN core_memberships m ON m.user_id=u.id
+                JOIN core_accounts a ON a.id=m.account_id
+                WHERE u.id=? AND u.role='client' AND u.status='active'
+                  AND m.account_id=? AND m.role='manager' AND a.status='active'""",
+                (actor_id, account_id)).fetchone()
+            if manager is None:
+                raise ValueError("delegation_not_authorized")
+            changed = db.execute(f"""UPDATE {table} SET revoked_at=?
+                WHERE user_id=? AND account_id=? AND capability=? AND resource_id='*'
+                  AND granted_by=? AND revoked_at IS NULL""",
+                (now, target_user_id, account_id, capability, actor_id)).rowcount
+            if changed != 1:
+                raise ValueError("delegated_permission_not_found")
+            entity_id = f"{target_user_id}:{account_id}:{capability}:*"
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) "
+                       "VALUES(?,?, 'permission.delegation_revoked','permission',?)",
+                       (now, actor_id, entity_id))
+            db.commit()
+            return True
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
 
     @staticmethod
     def _resource_is_owned(db, account_id, capability, resource_id):

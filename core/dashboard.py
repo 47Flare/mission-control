@@ -376,6 +376,8 @@ def _register_standalone_auth_blueprint(app, blueprint):
         ("/dashboard/select-account", "POST"),
         ("/dashboard/client/resources", "GET"),
         ("/dashboard/client/resources/<resource_id>", "GET"),
+        ("/dashboard/client/permissions", "GET"),
+        ("/dashboard/client/permissions", "POST"),
         ("/dashboard/logout", "POST"),
         ("/dashboard/account/password", "GET"),
         ("/dashboard/account/password", "POST"),

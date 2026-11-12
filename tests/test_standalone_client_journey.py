@@ -184,6 +184,60 @@ class StandaloneClientJourneyTests(unittest.TestCase):
         self.assertEqual(self.client.get(
             "/dashboard/client/resources/" + server_a).status_code, 403)
 
+    def test_account_manager_delegation_is_scoped_csrf_protected_and_revocable(self):
+        account = self.store.mutate("owner@example.test", "account_create", {
+            "name": "Delegation account"})
+        manager = self.store.mutate("owner@example.test", "user_create", {
+            "display_name": "Account manager", "email": "manager-delegation@example.test"})
+        member = self.store.mutate("owner@example.test", "user_create", {
+            "display_name": "Account member", "email": "member-delegation@example.test"})
+        self.store.mutate("owner@example.test", "membership_add", {
+            "account_id": account, "user_id": manager, "role": "manager"})
+        self.store.mutate("owner@example.test", "membership_add", {
+            "account_id": account, "user_id": member, "role": "member"})
+        manager_token = self.store.issue_activation(manager, "owner@example.test")
+        member_token = self.store.issue_activation(member, "owner@example.test")
+        manager_password = "Synthetic-Manager-Delegation-Passphrase-2030!"
+        member_password = "Synthetic-Member-Delegation-Passphrase-2030!"
+        self.assertTrue(self.store.activate_client(manager_token, manager_password))
+        self.assertTrue(self.store.activate_client(member_token, member_password))
+        self.store.grant_permission("owner@example.test", manager, account, "demo:read")
+
+        login = self.client.post("/dashboard/client/login", data={
+            "csrf": self.csrf(self.client, "/dashboard/client/login"),
+            "email": "manager-delegation@example.test", "password": manager_password})
+        self.assertEqual(login.status_code, 303)
+        dashboard = self.client.get("/dashboard/client/")
+        self.assertIn(b"/dashboard/client/permissions", dashboard.data)
+        page = self.client.get("/dashboard/client/permissions")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"member-delegation@example.test", page.data)
+        self.assertNotIn(b"foreign@example.test", page.data)
+        self.assertEqual(self.client.post("/dashboard/client/permissions", data={
+            "action": "delegate", "user_id": member,
+            "capability": "demo:read"}).status_code, 400)
+
+        csrf = self.csrf(self.client, "/dashboard/client/permissions")
+        delegated = self.client.post("/dashboard/client/permissions", data={
+            "csrf": csrf, "action": "delegate", "user_id": member,
+            "capability": "demo:read"})
+        self.assertEqual(delegated.status_code, 303)
+        self.assertTrue(self.store.has_permission(member, account, "demo:read"))
+        revoked = self.client.post("/dashboard/client/permissions", data={
+            "csrf": csrf, "action": "revoke", "user_id": member,
+            "capability": "demo:read"})
+        self.assertEqual(revoked.status_code, 303)
+        self.assertFalse(self.store.has_permission(member, account, "demo:read"))
+
+        logout_csrf = self.csrf(self.client, "/dashboard/client/")
+        self.assertEqual(self.client.post("/dashboard/logout", data={
+            "csrf": logout_csrf}).status_code, 303)
+        login_member = self.client.post("/dashboard/client/login", data={
+            "csrf": self.csrf(self.client, "/dashboard/client/login"),
+            "email": "member-delegation@example.test", "password": member_password})
+        self.assertEqual(login_member.status_code, 303)
+        self.assertEqual(self.client.get("/dashboard/client/permissions").status_code, 403)
+
     def test_package_administration_is_dynamic_audited_and_keeps_assigned_version(self):
         manager = self.app.extensions["47flare.plugin_manager"]
         manager.permissions.add("ticker:reply")

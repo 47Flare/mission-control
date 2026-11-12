@@ -26,6 +26,111 @@ class CoreAdministrationStoreTests(unittest.TestCase):
     def add_account(self, name="Example account"):
         return self.store.mutate(self.actor, "account_create", {"name": name})
 
+    def add_active_member(self, account_id, email, role="member"):
+        user_id = self.store.mutate(self.actor, "user_create", {
+            "display_name": email.split("@", 1)[0], "email": email})
+        self.store.mutate(self.actor, "membership_add", {
+            "account_id": account_id, "user_id": user_id, "role": role})
+        token = self.store.issue_activation(user_id, self.actor)
+        self.assertTrue(self.store.activate_client(token, "Synthetic-Long-Passphrase-2030!"))
+        return user_id
+
+    def test_manager_can_delegate_only_current_effective_account_capabilities(self):
+        account = self.add_account()
+        manager = self.add_active_member(account, "manager@example.test", "manager")
+        member = self.add_active_member(account, "member@example.test")
+        foreign = self.add_active_member(self.add_account("Foreign account"),
+                                         "foreign@example.test")
+        self.store.grant_permission(self.actor, manager, account, "demo:read")
+
+        self.assertTrue(self.store.delegate_permission(
+            manager, member, account, "demo:read"))
+        self.assertTrue(self.store.has_permission(member, account, "demo:read"))
+        delegated = [row for row in self.store.snapshot()["grants"]
+                     if row["user_id"] == member and row["capability"] == "demo:read"]
+        self.assertEqual(len(delegated), 1)
+        self.assertEqual(delegated[0]["granted_by"], manager)
+        self.assertTrue(self.store.revoke_delegated_permission(
+            manager, member, account, "demo:read"))
+        self.assertFalse(self.store.has_permission(member, account, "demo:read"))
+
+        with self.assertRaisesRegex(ValueError, "delegation_not_authorized"):
+            self.store.delegate_permission(manager, member, account, "demo:manage")
+        with self.assertRaisesRegex(ValueError, "membership_required"):
+            self.store.delegate_permission(manager, foreign, account, "demo:read")
+        with self.assertRaisesRegex(ValueError, "delegation_not_authorized"):
+            self.store.delegate_permission(member, foreign, account, "demo:read")
+        self.store.delegate_permission(manager, member, account, "demo:read")
+        self.store.revoke_permission(self.actor, manager, account, "demo:read")
+        self.assertFalse(self.store.has_permission(member, account, "demo:read"))
+        events = [row["event"] for row in self.store.snapshot()["audit"]]
+        self.assertIn("permission.delegated", events)
+        self.assertIn("permission.delegation_revoked", events)
+
+    def test_manager_delegation_rechecks_package_right_and_revocation(self):
+        account = self.add_account()
+        manager = self.add_active_member(account, "manager2@example.test", "manager")
+        member = self.add_active_member(account, "member2@example.test")
+        package = self.store.create_package(self.actor, "Read only", "",
+                                            ["demo:other"])
+        self.store.assign_package(self.actor, account, package)
+        self.store.grant_permission(self.actor, manager, account, "demo:read")
+        with self.assertRaisesRegex(ValueError, "delegation_not_authorized"):
+            self.store.delegate_permission(manager, member, account, "demo:read")
+
+        self.store.revoke_permission(self.actor, manager, account, "demo:read")
+        with self.assertRaisesRegex(ValueError, "delegation_not_authorized"):
+            self.store.delegate_permission(manager, member, account, "demo:read")
+
+    def test_manager_cannot_revoke_another_actors_grant(self):
+        account = self.add_account()
+        manager = self.add_active_member(account, "manager3@example.test", "manager")
+        member = self.add_active_member(account, "member3@example.test")
+        self.store.grant_permission(self.actor, manager, account, "demo:read")
+        self.store.grant_permission(self.actor, member, account, "demo:read")
+        with self.assertRaisesRegex(ValueError, "delegated_permission_not_found"):
+            self.store.revoke_delegated_permission(manager, member, account, "demo:read")
+        self.assertTrue(self.store.has_permission(member, account, "demo:read"))
+
+    def test_manager_role_revocation_disables_existing_delegation(self):
+        account = self.add_account()
+        manager = self.add_active_member(account, "demoted-manager@example.test", "manager")
+        member = self.add_active_member(account, "demoted-member@example.test")
+        self.store.grant_permission(self.actor, manager, account, "demo:read")
+        self.store.delegate_permission(manager, member, account, "demo:read")
+        self.assertTrue(self.store.has_permission(member, account, "demo:read"))
+        self.store.mutate(self.actor, "membership_remove", {
+            "user_id": manager, "account_id": account})
+        self.store.mutate(self.actor, "membership_add", {
+            "user_id": manager, "account_id": account, "role": "member"})
+        self.assertFalse(self.store.has_permission(member, account, "demo:read"))
+
+    def test_manager_delegation_racing_source_revocation_fails_closed(self):
+        account = self.add_account()
+        manager = self.add_active_member(account, "racing-manager@example.test", "manager")
+        member = self.add_active_member(account, "racing-member@example.test")
+        self.store.grant_permission(self.actor, manager, account, "demo:read")
+        barrier = Barrier(2)
+
+        def delegate():
+            barrier.wait(timeout=5)
+            try:
+                return self.store.delegate_permission(manager, member, account, "demo:read")
+            except ValueError as exc:
+                return str(exc)
+
+        def revoke_source():
+            barrier.wait(timeout=5)
+            return self.store.revoke_permission(self.actor, manager, account, "demo:read")
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            grant_future = pool.submit(delegate)
+            revoke_future = pool.submit(revoke_source)
+            grant_future.result(timeout=10)
+            self.assertTrue(revoke_future.result(timeout=10))
+        self.assertFalse(self.store.has_permission(manager, account, "demo:read"))
+        self.assertFalse(self.store.has_permission(member, account, "demo:read"))
+
     def test_account_user_membership_grant_and_audit_persist(self):
         account = self.add_account()
         user = self.store.mutate(self.actor, "user_create", {

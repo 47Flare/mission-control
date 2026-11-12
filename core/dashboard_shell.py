@@ -263,6 +263,7 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
                     data["client_context"] and data["ticket_manage"]),
                 dashboard_pinned_paths=preferences["pinned_paths"],
                 dashboard_pins_enabled=preferences["enabled"],
+                dashboard_account_manager=context.get("role") == "manager",
                 dashboard_logout_enabled=(
                     "47flare.lab.oauth_flow" in current_app.extensions
                     or "47flare.identity.oauth_flow" in current_app.extensions),

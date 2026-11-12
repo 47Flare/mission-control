@@ -1,0 +1,24 @@
+{% extends 'client_base.html' %}
+{% block title %}<span class="command-pt">Acessos da conta</span><span class="command-en">Account access</span>{% endblock %}
+{% block content %}
+<p><a href="/dashboard/client/">← <span class="command-pt">Área de cliente</span><span class="command-en">Client area</span></a></p>
+<h1><span class="command-pt">Acessos da conta</span><span class="command-en">Account access</span></h1>
+<p><span class="command-pt">Podes delegar a membros apenas capacidades que já tens e que continuam autorizadas para esta conta. A revogação do teu próprio acesso também retira o acesso delegado.</span><span class="command-en">You can delegate to members only capabilities you already hold and that remain authorized for this account. Revoking your own access also removes delegated access.</span></p>
+{% if success %}<section class="group" role="status"><p><span class="command-pt">Acessos atualizados.</span><span class="command-en">Access updated.</span></p></section>{% endif %}
+{% if error %}<section class="group" role="alert"><p><span class="command-pt">A operação não foi autorizada ou o acesso já não está disponível.</span><span class="command-en">The operation was not authorized or access is no longer available.</span></p></section>{% endif %}
+<section class="group">
+  <h2><span class="command-pt">Delegar uma capacidade</span><span class="command-en">Delegate a capability</span></h2>
+  {% if data.capabilities and data.members|length > 1 %}
+  <form method="post" action="/dashboard/client/permissions" data-disable-while-pending>
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="delegate">
+    <label><span class="command-pt">Membro</span><span class="command-en">Member</span><select name="user_id" required>{% for member in data.members if member.id != manager_id %}<option value="{{ member.id }}">{{ member.display_name }} · {{ member.email }}</option>{% endfor %}</select></label>
+    <label><span class="command-pt">Capacidade que já tens</span><span class="command-en">Capability you already hold</span><select name="capability" required>{% for capability in data.capabilities %}<option value="{{ capability }}">{{ capability }}</option>{% endfor %}</select></label>
+    <button><span class="command-pt">Conceder acesso</span><span class="command-en">Grant access</span></button>
+  </form>
+  {% else %}<p><span class="command-pt">Não há capacidades atualmente delegáveis ou membros ativos nesta conta.</span><span class="command-en">There are no currently delegable capabilities or active members in this account.</span></p>{% endif %}
+</section>
+<section class="group">
+  <h2><span class="command-pt">Acessos delegados por ti</span><span class="command-en">Access delegated by you</span></h2>
+  {% if data.delegations %}<div class="list">{% for grant in data.delegations %}<article class="group"><strong>{{ grant.display_name }}</strong><p>{{ grant.capability }}</p><form method="post" action="/dashboard/client/permissions"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="revoke"><input type="hidden" name="user_id" value="{{ grant.user_id }}"><input type="hidden" name="capability" value="{{ grant.capability }}"><button class="secondary"><span class="command-pt">Revogar</span><span class="command-en">Revoke</span></button></form></article>{% endfor %}</div>{% else %}<p><span class="command-pt">Ainda não delegaste acessos.</span><span class="command-en">You have not delegated access yet.</span></p>{% endif %}
+</section>
+{% endblock %}

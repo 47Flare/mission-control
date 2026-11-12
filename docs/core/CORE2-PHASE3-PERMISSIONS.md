@@ -39,6 +39,12 @@ A secção **Serviços** só permite selecionar serviços declarados por fontes 
 
 O teste sintético usa uma fonte de manifesto falsa, rejeita pares não declarados, confirma persistência sem referência externa, testa suspensão/terminação e verifica a recusa após término. Continua em falta o contrato completo `ExternalServiceRef` com endpoint validado, referência opaca de credencial, política de rede e lifecycle de provisionamento.
 
+## Delegação de capacidades por gestores de conta
+
+Gestores de conta têm uma página própria de acessos no portal do cliente. A conta selecionada vem da sessão Core e nunca de um campo do formulário. O gestor só pode delegar uma capacidade account-wide que já tenha efetivamente, que continue permitida pelos direitos/overrides da conta e apenas a outro membro ativo dessa mesma conta. A revogação só pode atingir concessões registadas por esse gestor. As duas operações revalidam papel, membership, capacidade e estado dentro de `BEGIN IMMEDIATE`, e escrevem auditoria Core. Não há delegação por recurso nesta interface.
+
+Uma concessão efetuada por um gestor mantém `granted_by` como origem. A decisão do destinatário segue a cadeia de concessão: revogar a capacidade do gestor, remover o membership ou retirar-lhe o papel de gestor torna imediatamente ineficazes as delegações descendentes, mesmo que a linha ainda esteja ativa. Ciclos ou cadeia sem concessão raiz falham fechados. O Superadmin continua a ser a única autoridade que altera direitos de pacote, overrides e grants administrativos. Testes sintéticos cobrem conta estrangeira, capacidade ausente, direito de pacote ausente, revogação da delegação e da concessão de origem, demissão do gestor, CSRF e isolamento da página.
+
 ## Testes
 
 O teste HTTP sintético adiciona permissões à composição de laboratório e verifica que o editor as apresenta, omite capacidades reservadas, recusa uma capacidade desconhecida, concede uma capacidade válida e revoga-a. Testes existentes continuam a cobrir pacotes, overrides deny, membership, lifecycle e revogação imediata.
