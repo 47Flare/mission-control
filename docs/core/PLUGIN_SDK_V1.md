@@ -1,6 +1,8 @@
 # SDK mínimo de plugins 47Flare — v1
 
-Estado desta base: **PARCIAL**. O contrato de execução é Core API `1.1.0`; os contratos de manifesto, rota, política, CSRF e lifecycle estão implementados em `core/contracts.py` e `core/plugins.py`. O loader instalado verifica distribuição, entry point, RECORD, localização e imports. A composição confiável continua com catálogo de distribuição fechado. A G61 acrescenta gestão laboratorial do estado pretendido e a sua confirmação numa composição Core nova. A G62 acrescenta uma API laboratorial que enfileira intenções e um worker separado para instalação offline de artefactos previamente aprovados, com confirmação após nova composição. Não existe instalação operacional, descoberta automática de qualquer package instalado, hot-unload ou sandbox de processo.
+Estado desta base: **PARCIAL**. O contrato documental é v1.0 e o contrato de execução é Core API `1.1.0`; manifesto, rotas, políticas, CSRF, lifecycle staged e loader verificado estão implementados na biblioteca e exercitados em laboratório. O catálogo de distribuição continua aprovado explicitamente pelo host. A G61/G62 acrescentam gestão laboratorial de estado e instalação offline, sem transformar o processo Web num instalador operacional. Não existe descoberta automática, hot-unload nem sandbox de processo. A standalone publicada mantém composição e catálogo vazios; não ativa plugins opcionais.
+
+Consulte `PLUGIN_DOCUMENTATION_INDEX.md` para a matriz completa do que está implementado ou apenas especificado e `PLUGIN_MIGRATION_GUIDE_V1.md` para adaptação de módulos BO.
 
 ## Estrutura mínima
 

@@ -1,0 +1,83 @@
+# Core 2.0 — arquitetura atual
+
+**Estado de referência: 12-11-2026.** Este documento descreve o código existente e separa as interfaces de laboratório da composição standalone publicada.
+
+## Responsabilidades
+
+- **Core:** identidade autenticada, sessão, contexto de conta, autorização, CSRF, auditoria, catálogo de pacotes/serviços e composição confiável.
+- **Plugin:** lógica de domínio, validação funcional e recursos próprios. Não cria identidade, sessão, permission engine nem identidade de conta paralelos.
+- **Composition root:** escolhe fontes confiáveis, dependências, portas, configuração, permissões e conjunto ativo. A instalação de um package nunca o ativa por si.
+
+O BO antigo e o Core standalone são hosts distintos. A composição standalone usa a sua própria raiz privada e SQLite; não importa `auth.py` nem reutiliza a base operacional do BO.
+
+## Composição de plugins
+
+O percurso implementado na biblioteca Core é:
+
+1. O host fornece um catálogo explícito de `PluginSource` e IDs confiáveis.
+2. O registry valida manifesto e compatibilidade; não pesquisa diretórios nem importa entrypoints arbitrários.
+3. O loader verificado confirma a distribuição, entry point, manifesto e ficheiros instalados. O import é lazy.
+4. `PluginManager` chama `register(context)` numa nova aplicação, acumula rotas, políticas, permissões e navegação e valida colisões.
+5. O guard Core protege cada pedido plugin com identidade, autorização e CSRF para métodos mutáveis. O host só recebe uma aplicação após composição concluída.
+6. `initialize` e `shutdown` gerem apenas recursos reversíveis definidos pelo plugin. Uma composição ativa não é alterada por hot-unload.
+
+Referências de implementação: `core/contracts.py`, `core/plugin_registry.py`, `core/plugin_sources.py`, `core/plugins.py`, `core/plugin_distributions.py`, `core/dashboard.py` e `core/dashboard_shell.py`.
+
+## Identidade, isolamento e interfaces
+
+O host deriva `Identity` da sessão. `ClientContext` e `HostingContext` são resolvidos no servidor. O browser não determina a conta ativa nem a propriedade do recurso. O Core aplica autorização em cada rota plugin; uma decisão de autorização não substitui CSRF.
+
+Cada `PluginSource` declara `port_keys`. O manager entrega apenas as portas explicitamente permitidas para aquele plugin, numa vista imutável. Isto reduz acesso acidental entre plugins, mas **não é uma sandbox**: plugins carregados executam no mesmo processo Python e têm de ser código confiável e revisto. Uma porta sensível deve fornecer operações tipadas já limitadas ao contexto e aos recursos autorizados; não entregar uma ligação SQLite/Core genérica.
+
+Não existe ainda uma porta Core uniforme para persistência própria de plugins. Até existir, o host tem de aprovar e fornecer um adapter isolado por plugin. O plugin não deve escrever diretamente na SQLite operacional do Core nem ler a configuração ou os dados de outro plugin.
+
+## Contratos e catálogo
+
+O contrato do plugin está em `PLUGIN_CONTRACT_V1.md`; o manifesto anuncia identidade/versão, intervalo Core, dependências, funcionalidades, permissões, serviços, navegação, configuração, integrações de email e ações futuras. Permissões próprias podem ser vazias. `core:authenticated` permite uma rota autenticada no contexto Core, não concede administração.
+
+Os conceitos de produto são distintos:
+
+- `features` descreve funcionalidades e participa na seleção de pacotes;
+- `permissions` anuncia capacidades que o host pode autorizar por utilizador;
+- `services` descreve integrações/serviços do plugin; não provisiona recursos;
+- `navigation` regista entrada PT/EN e a rota correspondente.
+
+O Dashboard Core transforma as entradas de navegação autorizadas em ferramentas de menu/pesquisa/cartões/pins. O menu e o cartão são apresentação; as rotas continuam protegidas no backend.
+
+## Pacotes e serviços
+
+O Core versiona pacotes e associa cada conta a uma versão concreta. Uma edição cria versão nova; não muda atribuições anteriores. Features e capacidades são campos diferentes. O pacote estabelece o teto contratado; não cria grants individuais. A autorização continua a exigir identidade, associação, estado, capacidade disponível, grant individual e ausência de `deny`.
+
+O catálogo de serviços e as associações de conta mantêm registos administrativos. Associar um serviço não executa provisionamento remoto. O manifesto pode anunciar IDs, mas a sincronização automática do manifesto com o catálogo de serviços ainda não é um contrato operacional geral.
+
+Ver `PLUGIN_PACKAGES_SERVICES_V1.md` e `docs/core/CORE2-PHASE-B.md`.
+
+## Estado de implementação
+
+| Área | Código existente | Estado operacional atual |
+|---|---|---|
+| Manifesto e Plugin Registry | Parser, validação, projeção de fontes aprovadas, testes | Implementado na biblioteca Core |
+| Factory e loader | Composição nova, lazy loading e verificação de distribuição | Implementado e exercitado em laboratório/fixtures |
+| Autorização e CSRF de rotas plugin | Guard por pedido, política explícita por rota/método | Implementado e coberto por testes sintéticos |
+| Navegação para shell Core | `add_menu_item`; shell usa entradas autorizadas para menu, pesquisa, cartões e pins | Implementado na composição modular; depende de plugin ativo no host |
+| Pacotes e associação de serviços | Catálogos, versões, associações administrativas e validação de capacidades/features | Implementado no Core 2.0 Phase B; não executa provisioning |
+| Integração manifesto → pacotes | Features/permissões ativas são consultáveis pelo host para validação de pacote | Implementada na rota Phase B da composição modular; a standalone atual não carrega plugins |
+| Integração manifesto → catálogo de serviços | O manifesto anuncia serviços; criação/associação permanece configuração Core | Parcial; não há sincronização automática de catálogo |
+| Ciclo de estado no Plugin Manager | Estado pretendido/aplicado e revogação antes de composição nova | Implementado em harness/laboratório; não existe hot-unload |
+| Instalação/remoção de artefactos | Journal e worker offline com catálogo aprovado | Demonstrado em laboratório; não é instalador operacional publicado |
+| Plugins na instância standalone publicada | `create_standalone_app` exige fontes/allowlist/plugins vazios | **Desativado por desenho**; não activar plugins nesta instância através deste guia |
+| Templates de email comuns | Convite Core usa mailer transacional do host | Não existe API plugin reutilizável nem catálogo central de templates |
+| Armazenamento próprio de plugin | `plugin_ports` permite adapter host-owned isolado | Não existe storage port genérica implementada |
+| Ações IA | Campo descritivo `ai_actions` no manifesto | Apenas metadata; não executa IA nem ações |
+
+O Plugin Manager visível no standalone é read-only e apresenta catálogo vazio. A prova de SDK ou uma wheel presente não altera essa política.
+
+## Referências permanentes
+
+- `PLUGIN_DOCUMENTATION_INDEX.md` — índice e estados dos contratos.
+- `PLUGIN_MIGRATION_GUIDE_V1.md` — migração de módulos do BO.
+- `PLUGIN_PERMISSIONS_ISOLATION_V1.md` — autorização, grants e isolamento.
+- `PLUGIN_PACKAGES_SERVICES_V1.md` — ligação a pacotes e serviços.
+- `PLUGIN_INSTALL_UNINSTALL_V1.md` — ciclo de distribuição e operação.
+- `PLUGIN_SDK_V1.md` e `sdk/README.md` — SDK mínimo e exemplos executáveis.
+- `CORE2-FOUNDATION.md` e `CORE2-PHASE-B.md` — base de dados, administração e publicação DEV.

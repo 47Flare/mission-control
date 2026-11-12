@@ -2,6 +2,8 @@
 
 Este documento é a referência de continuidade para agentes que não têm acesso às conversas anteriores. A Fase A estabelece contratos e dados base. O Core continua a ser a autoridade de identidade, sessão, conta e autorização; plugins são extensões opcionais, montadas pelo composition root.
 
+Para desenvolver ou migrar plugins, começar por `PLUGIN_DOCUMENTATION_INDEX.md`. A matriz distingue a biblioteca/validação laboratorial da standalone publicada, que mantém catálogo plugin vazio.
+
 ## Arquitetura
 
 - `core/contracts.py`: identidade, sessão, autorização e `PluginManifest`.
