@@ -33,6 +33,8 @@ _ADMIN_MESSAGES = {
     "service_not_declared": ("O serviço não está declarado por um plugin ativo.", "The service is not declared by an active plugin."),
     "service_state_invalid": ("O estado do serviço não é válido.", "The service state is invalid."),
     "membership_required": ("Associa o utilizador à conta antes de conceder permissões.", "Associate the user with the account before granting permissions."),
+    "last_account_manager_required": ("A conta ativa precisa de manter pelo menos um gestor ativo. Associa outro gestor antes de remover este acesso.", "An active account must retain at least one active manager. Associate another manager before removing this access."),
+    "account_manager_invalid": ("O gestor inicial tem de ser um utilizador cliente já ativo.", "The initial manager must be an already active client user."),
     "resource_not_owned": ("O recurso selecionado não pertence à conta indicada.", "The selected resource does not belong to the selected account."),
     "resource_scope_unavailable": ("Este tipo de recurso ainda não tem um resolvedor Core de propriedade.", "This resource type does not yet have a Core ownership resolver."),
     "resource_type_required": ("Indica o tipo do recurso para uma concessão específica.", "Select a resource type for a scoped grant."),
@@ -44,6 +46,8 @@ _ADMIN_MESSAGES = {
 }
 
 _ADMIN_SUCCESSES = {
+    "account_created": ("Conta criada em configuração, sem acesso de clientes até existir um gestor ativo.", "Account created in setup; client access remains unavailable until an active manager is assigned."),
+    "account_created_managed": ("Conta criada com gestor ativo e pronta para acesso de clientes.", "Account created with an active manager and ready for client access."),
     "user_created": ("Utilizador pendente registado.", "Pending user registered."),
     "user_recovered_pending": ("Identidade recuperada como pendente. Associa-a a uma conta antes de enviar o convite.", "Identity recovered as pending. Associate it with an account before sending an invitation."),
     "membership_added": ("Identidade reutilizada ou criada e associada à conta. Não foram concedidas permissões.", "Identity reused or created and associated with the account. No permissions were granted."),
@@ -418,7 +422,10 @@ def register_administration_routes(app, store, client_access):
             target_section = "services" if action.startswith("service_") else "packages"
             return no_store(redirect("/dashboard/admin/core/" + target_section + "?success=" + success, code=303))
         try:
-            store.mutate(identity.subject_id, action, request.form,
+            store_action = action
+            if action == "account_create" and request.form.get("manager_user_id", "").strip():
+                store_action = "account_create_managed"
+            store.mutate(identity.subject_id, store_action, request.form,
                          allowed_permissions=allowed_permissions)
         except ValueError as exc:
             code = str(exc)
@@ -436,7 +443,9 @@ def register_administration_routes(app, store, client_access):
         except Exception:
             current_app.logger.error("Core administration change failed")
             return "Core administration change failed.", 503
-        success = {"user_create": "user_created",
+        success = {"account_create": ("account_created_managed" if store_action == "account_create_managed"
+                                       else "account_created"),
+                   "user_create": "user_created",
                    "user_recover_pending": "user_recovered_pending",
                    "membership_add_by_email": "membership_added"}.get(action)
         target = ("/dashboard/admin/core/users" if action in {"user_create", "user_recover_pending"}

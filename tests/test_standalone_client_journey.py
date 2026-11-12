@@ -67,7 +67,7 @@ class StandaloneClientJourneyTests(unittest.TestCase):
         account = self.store.mutate("owner@example.test", "account_create", {
             "name": "Synthetic account"})
         self.store.mutate("owner@example.test", "membership_add", {
-            "user_id": user, "account_id": account, "role": "member"})
+            "user_id": user, "account_id": account, "role": "manager"})
         token = self.store.issue_activation(user, "owner@example.test")
         self.assertTrue(self.store.activate_client(token,
             "Synthetic-Member-Passphrase-2030!"))
@@ -108,7 +108,7 @@ class StandaloneClientJourneyTests(unittest.TestCase):
         user = self.store.mutate("owner@example.test", "user_create", {
             "display_name": "Account rights user", "email": "account-rights@example.test"})
         self.store.mutate("owner@example.test", "membership_add", {
-            "user_id": user, "account_id": account, "role": "member"})
+            "user_id": user, "account_id": account, "role": "manager"})
         token = self.store.issue_activation(user, "owner@example.test")
         password = "Synthetic-Account-Rights-Passphrase-2030!"
         self.assertTrue(self.store.activate_client(token, password))
@@ -170,7 +170,7 @@ class StandaloneClientJourneyTests(unittest.TestCase):
         user = self.store.mutate("owner@example.test", "user_create", {
             "display_name": "Scoped user", "email": "scoped-user@example.test"})
         self.store.mutate("owner@example.test", "membership_add", {
-            "user_id": user, "account_id": account_a, "role": "member"})
+            "user_id": user, "account_id": account_a, "role": "manager"})
         activation = self.store.issue_activation(user, "owner@example.test")
         password = ("Synthetic-Scoped-Client-" + "Passphrase-2030!")
         self.assertTrue(self.store.activate_client(activation, password))
@@ -308,7 +308,7 @@ class StandaloneClientJourneyTests(unittest.TestCase):
         user = self.store.mutate("owner@example.test", "user_create", {
             "display_name": "Package member", "email": "package-member@example.test"})
         self.store.mutate("owner@example.test", "membership_add", {
-            "user_id": user, "account_id": account, "role": "member"})
+            "user_id": user, "account_id": account, "role": "manager"})
         activation = self.store.issue_activation(user, "owner@example.test")
         self.assertTrue(self.store.activate_client(activation,
             "Synthetic-Package-Member-Passphrase-2030!"))
@@ -551,7 +551,7 @@ class StandaloneClientJourneyTests(unittest.TestCase):
         user = self.store.mutate("owner@example.test", "user_create", {
             "display_name": "Synthetic Client", "email": "client@example.test"})
         self.store.mutate("owner@example.test", "membership_add", {
-            "user_id": user, "account_id": account_a, "role": "member"})
+            "user_id": user, "account_id": account_a, "role": "manager"})
         server_a = self.store.mutate("owner@example.test", "server_create", {
             "account_id": account_a, "name": "Allowed server"})
         server_b = self.store.mutate("owner@example.test", "server_create", {
@@ -603,6 +603,13 @@ class StandaloneClientJourneyTests(unittest.TestCase):
         self.assertEqual(self.client.get("/dashboard/client/resources").status_code, 403)
         self.assertEqual(self.client.get("/dashboard/client/resources/" + server_a).status_code, 403)
 
+        remaining_manager = self.store.mutate("owner@example.test", "user_create", {
+            "display_name": "Remaining manager", "email": "remaining-manager@example.test"})
+        self.store.mutate("owner@example.test", "membership_add", {
+            "user_id": remaining_manager, "account_id": account_a, "role": "manager"})
+        manager_token = self.store.issue_activation(remaining_manager, "owner@example.test")
+        self.assertTrue(self.store.activate_client(
+            manager_token, "Synthetic-Remaining-Manager-Passphrase-2030!"))
         self.store.mutate("owner@example.test", "membership_remove", {
             "user_id": user, "account_id": account_a})
         self.assertEqual(self.client.get("/dashboard/client/resources").status_code, 403)
@@ -633,7 +640,7 @@ class StandaloneClientJourneyTests(unittest.TestCase):
             "display_name": "Synthetic Client", "email": "client@example.test"})
         for account in (account_a, account_b):
             self.store.mutate("owner@example.test", "membership_add", {
-                "user_id": user, "account_id": account, "role": "member"})
+                "user_id": user, "account_id": account, "role": "manager"})
         token = self.app.extensions["47flare.client_access"].issue_activation(user, "owner@example.test")
         password = ("Synthetic-Client-" + "Passphrase-2030!")
         self.assertTrue(self.store.activate_client(token, password))
@@ -656,6 +663,15 @@ class StandaloneClientJourneyTests(unittest.TestCase):
         self.assertEqual(selected.status_code, 303)
         with self.client.session_transaction() as sess:
             self.assertEqual(sess["standalone_client_account_id"], account_b)
+        remaining_manager = self.store.mutate("owner@example.test", "user_create", {
+            "display_name": "Remaining multi-account manager",
+            "email": "remaining-multi-manager@example.test"})
+        for account in (account_a, account_b):
+            self.store.mutate("owner@example.test", "membership_add", {
+                "user_id": remaining_manager, "account_id": account, "role": "manager"})
+        manager_token = self.store.issue_activation(remaining_manager, "owner@example.test")
+        self.assertTrue(self.store.activate_client(
+            manager_token, "Synthetic-Multi-Manager-Passphrase-2030!"))
         self.store.mutate("owner@example.test", "user_disable", {"id": user})
         self.assertEqual(self.client.get("/dashboard/client/").status_code, 302)
 

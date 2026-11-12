@@ -49,7 +49,7 @@ class Core2DomainFoundationTests(unittest.TestCase):
         user = self.store.mutate(self.actor, "user_create", {
             "display_name": "Scoped package member", "email": "scoped-package@example.test"})
         self.store.mutate(self.actor, "membership_add", {
-            "user_id": user, "account_id": account, "role": "member"})
+            "user_id": user, "account_id": account, "role": "manager"})
         token = self.store.issue_activation(user, self.actor)
         self.assertTrue(self.store.activate_client(token, "Synthetic-Scoped-Package-Passphrase-2030!"))
         server = self.store.mutate(self.actor, "server_create", {
@@ -80,7 +80,7 @@ class Core2DomainFoundationTests(unittest.TestCase):
         user = self.store.mutate(self.actor, "user_create", {
             "display_name": "Synthetic User", "email": "user@example.test"})
         self.store.mutate(self.actor, "membership_add", {
-            "user_id": user, "account_id": account, "role": "member"})
+            "user_id": user, "account_id": account, "role": "manager"})
         token = self.store.issue_activation(user, self.actor)
         self.assertTrue(self.store.activate_client(token, "Synthetic-Client-Passphrase-2030!"))
         self.store.grant_permission(self.actor, user, account, "servers:view")
@@ -114,7 +114,7 @@ class Core2DomainFoundationTests(unittest.TestCase):
         user = store.mutate(self.actor, "user_create", {
             "display_name": "Service entitlement member", "email": "service-right@example.test"})
         store.mutate(self.actor, "membership_add", {
-            "user_id": user, "account_id": account, "role": "member"})
+            "user_id": user, "account_id": account, "role": "manager"})
         token = store.issue_activation(user, self.actor)
         self.assertTrue(store.activate_client(token, "Synthetic-Service-Entitlement-Passphrase-2030!"))
         package = store.create_package(self.actor, "Service based plan", "", [])
@@ -124,7 +124,7 @@ class Core2DomainFoundationTests(unittest.TestCase):
         foreign_user = store.mutate(self.actor, "user_create", {
             "display_name": "Foreign service member", "email": "foreign-service-right@example.test"})
         store.mutate(self.actor, "membership_add", {
-            "user_id": foreign_user, "account_id": foreign_account, "role": "member"})
+            "user_id": foreign_user, "account_id": foreign_account, "role": "manager"})
         foreign_token = store.issue_activation(foreign_user, self.actor)
         self.assertTrue(store.activate_client(
             foreign_token, "Synthetic-Foreign-Service-Passphrase-2030!"))
@@ -182,7 +182,7 @@ class Core2DomainFoundationTests(unittest.TestCase):
         user = self.store.mutate(self.actor, "user_create", {
             "display_name": "Scoped member", "email": "scoped@example.test"})
         self.store.mutate(self.actor, "membership_add", {
-            "user_id": user, "account_id": account_a, "role": "member"})
+            "user_id": user, "account_id": account_a, "role": "manager"})
         activation = self.store.issue_activation(user, self.actor)
         self.assertTrue(self.store.activate_client(
             activation, "Synthetic-Scoped-Client-Passphrase-2030!"))
@@ -220,7 +220,7 @@ class Core2DomainFoundationTests(unittest.TestCase):
         user = self.store.mutate(self.actor, "user_create", {
             "display_name": "Synthetic User", "email": "user@example.test"})
         self.store.mutate(self.actor, "membership_add", {
-            "user_id": user, "account_id": account, "role": "member"})
+            "user_id": user, "account_id": account, "role": "manager"})
         token = self.store.issue_activation(user, self.actor)
         self.assertTrue(self.store.activate_client(token, "Synthetic-Client-Passphrase-2030!"))
         package = self.store.create_package(self.actor, "Synthetic Example", "", ["example:view"])
@@ -244,7 +244,7 @@ class Core2DomainFoundationTests(unittest.TestCase):
         user = self.store.mutate(self.actor, "user_create", {
             "display_name": "Typed member", "email": "typed@example.test"})
         self.store.mutate(self.actor, "membership_add", {
-            "user_id": user, "account_id": account_a, "role": "member"})
+            "user_id": user, "account_id": account_a, "role": "manager"})
         token = self.store.issue_activation(user, self.actor)
         self.assertTrue(self.store.activate_client(token, "Synthetic-Typed-Passphrase-2030!"))
 
@@ -262,7 +262,7 @@ class Core2DomainFoundationTests(unittest.TestCase):
         typed_store = AdministrationStore(self.db, resource_resolvers={
             "projects": resolve_project, "documents": resolve_document})
         typed_store.mutate(self.actor, "membership_add", {
-            "user_id": user, "account_id": account_b, "role": "member"})
+            "user_id": user, "account_id": account_b, "role": "manager"})
         typed_store.grant_permission(self.actor, user, account_a, "example:view",
                                      resource_type="projects", resource_id="project-7")
         typed_store.grant_permission(self.actor, user, account_a, "example:view",
@@ -298,7 +298,7 @@ class Core2DomainFoundationTests(unittest.TestCase):
         user = self.store.mutate(self.actor, "user_create", {
             "display_name": "Exception user", "email": "exception@example.test"})
         self.store.mutate(self.actor, "membership_add", {
-            "user_id": user, "account_id": account, "role": "member"})
+            "user_id": user, "account_id": account, "role": "manager"})
         token = self.store.issue_activation(user, self.actor)
         self.assertTrue(self.store.activate_client(token, "Synthetic-Exception-Passphrase-2030!"))
         self.store.grant_permission(self.actor, user, account, "example:view")
@@ -334,7 +334,7 @@ class Core2DomainFoundationTests(unittest.TestCase):
         user = self.store.mutate(self.actor, "user_create", {
             "display_name": "Migration user", "email": "migration@example.test"})
         self.store.mutate(self.actor, "membership_add", {
-            "user_id": user, "account_id": account, "role": "member"})
+            "user_id": user, "account_id": account, "role": "manager"})
         token = self.store.issue_activation(user, self.actor)
         self.assertTrue(self.store.activate_client(token, "Synthetic-Migration-Passphrase-2030!"))
         server = self.store.mutate(self.actor, "server_create", {
@@ -381,7 +381,7 @@ class Core2DomainFoundationTests(unittest.TestCase):
             version = db.execute("SELECT version FROM core_admin_schema").fetchone()[0]
             rows = db.execute("SELECT capability,resource_id,resource_type FROM "
                                "core_plugin_permission_grants ORDER BY capability").fetchall()
-            self.assertEqual(version, 6)
+            self.assertEqual(version, 7)
             self.assertEqual(rows, [
                 ("example:account", "*", "*"),
                 ("example:view", "opaque-old-id", "legacy-untyped")])
@@ -395,6 +395,38 @@ class Core2DomainFoundationTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT capability,resource_id,resource_type FROM "
                                          "core_plugin_permission_grants ORDER BY capability").fetchall(),
                              before)
+        finally:
+            db.close()
+
+    def test_schema_v7_migration_marks_ready_accounts_and_quarantines_unmanaged(self):
+        managed = self.store.mutate(self.actor, "account_create", {"name": "Legacy managed"})
+        manager = self.store.mutate(self.actor, "user_create", {
+            "display_name": "Legacy manager", "email": "legacy-manager@example.test"})
+        self.store.mutate(self.actor, "membership_add", {
+            "user_id": manager, "account_id": managed, "role": "manager"})
+        token = self.store.issue_activation(manager, self.actor)
+        self.assertTrue(self.store.activate_client(
+            token, "Synthetic-Legacy-Manager-Passphrase-2030!"))
+        unmanaged = self.store.mutate(self.actor, "account_create", {"name": "Legacy unmanaged"})
+        db = sqlite3.connect(self.db)
+        try:
+            db.execute("DROP TABLE core_account_administration_state")
+            db.execute("UPDATE core_admin_schema SET version=6")
+            db.commit()
+        finally:
+            db.close()
+
+        self.store.initialize_schema()
+        self.store.initialize_schema()
+        rows = {row["id"]: row["administration_state"]
+                for row in self.store.snapshot()["accounts"]}
+        self.assertEqual(rows[managed], "active")
+        self.assertEqual(rows[unmanaged], "recovery")
+        db = sqlite3.connect(self.db)
+        try:
+            self.assertEqual(db.execute("SELECT version FROM core_admin_schema").fetchone()[0], 7)
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
         finally:
             db.close()
 

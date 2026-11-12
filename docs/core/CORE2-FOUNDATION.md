@@ -1,5 +1,9 @@
 # Mission Control Core 2.0 — fundação e continuidade
 
+## Lifecycle administrativo das contas
+
+O Core Admin schema v7 mantém estado administrativo explícito `setup`/`active`/`recovery` por conta. Apenas contas com estado `active`, utilizador cliente ativo e conta operacional ativa são devolvidas nos contextos de cliente e autorizadas por `AdministrationStore._has_permission()`. A migração local promove contas antigas somente quando encontra um gestor cliente ativo; contas sem gestor ficam em recuperação. Contas criadas sem gestor ficam em setup. O Superadmin pode associar um gestor ativo atomicamente na criação ou adicionar/ativar um gestor depois; só então a conta se torna utilizável. Remover o último gestor ativo de uma conta ativa ou desativá-lo é recusado dentro de transação serializada. O estado é alterado apenas pelos fluxos Superadmin e registado na auditoria. Este incremento local não foi publicado nem aplicado a uma base operacional.
+
 Este documento é a referência de continuidade para agentes que não têm acesso às conversas anteriores. A Fase A estabelece contratos e dados base. O Core continua a ser a autoridade de identidade, sessão, conta e autorização; plugins são extensões opcionais, montadas pelo composition root.
 
 ## Arquitetura

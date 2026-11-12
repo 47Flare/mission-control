@@ -131,6 +131,28 @@ class AdministrationStore:
         return db
 
     @staticmethod
+    def _mark_account_ready_if_manager_active(db, account_id, actor, occurred_at):
+        manager = db.execute("""SELECT 1 FROM core_memberships m
+            JOIN core_users u ON u.id=m.user_id
+            JOIN core_accounts a ON a.id=m.account_id
+            WHERE m.account_id=? AND m.role='manager' AND u.role='client'
+              AND u.status='active' AND a.status='active' LIMIT 1""",
+            (account_id,)).fetchone()
+        if manager is None:
+            return False
+        row = db.execute("SELECT state FROM core_account_administration_state WHERE account_id=?",
+                         (account_id,)).fetchone()
+        if row is None or row["state"] == "active":
+            return row is not None
+        db.execute("UPDATE core_account_administration_state SET state='active',changed_by=?,changed_at=? WHERE account_id=?",
+                   (actor, occurred_at, account_id))
+        db.execute("""INSERT INTO core_admin_audit
+            (occurred_at,actor_id,event,entity_type,entity_id)
+            VALUES(?,?,'account.admin_ready','account',?)""",
+            (occurred_at, actor, account_id))
+        return True
+
+    @staticmethod
     def _resource_type(value):
         if not isinstance(value, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", value):
             raise ValueError("resource_type_invalid")
@@ -173,7 +195,7 @@ class AdministrationStore:
         db = self._connect()
         try:
             row = db.execute("SELECT version FROM core_admin_schema LIMIT 1").fetchone()
-            if row is None or row[0] != 6:
+            if row is None or row[0] != 7:
                 raise RuntimeError("core_admin_schema_not_initialized")
         except sqlite3.OperationalError as exc:
             raise RuntimeError("core_admin_schema_not_initialized") from exc
@@ -218,7 +240,7 @@ class AdministrationStore:
             db.execute("BEGIN IMMEDIATE")
             db.execute("CREATE TABLE IF NOT EXISTS core_admin_schema (version INTEGER NOT NULL)")
             version = db.execute("SELECT version FROM core_admin_schema LIMIT 1").fetchone()
-            if version and version[0] > 6:
+            if version and version[0] > 7:
                 raise RuntimeError("core_admin_schema_newer_than_code")
             statements = ("""
             CREATE TABLE IF NOT EXISTS core_accounts (
@@ -347,6 +369,23 @@ class AdministrationStore:
                 db.execute("INSERT INTO core_admin_schema(version) VALUES(6)")
             elif version[0] < 6:
                 db.execute("UPDATE core_admin_schema SET version=6")
+            db.execute("""CREATE TABLE IF NOT EXISTS core_account_administration_state (
+                account_id TEXT PRIMARY KEY REFERENCES core_accounts(id),
+                state TEXT NOT NULL CHECK(state IN ('setup','active','recovery')),
+                changed_by TEXT NOT NULL, changed_at TEXT NOT NULL)""")
+            migration_time = _now()
+            db.execute("""INSERT OR IGNORE INTO core_account_administration_state
+                (account_id,state,changed_by,changed_at)
+                SELECT a.id,CASE WHEN EXISTS(
+                    SELECT 1 FROM core_memberships m JOIN core_users u ON u.id=m.user_id
+                    WHERE m.account_id=a.id AND m.role='manager'
+                      AND u.role='client' AND u.status='active')
+                    THEN 'active' ELSE 'recovery' END,'schema_migration_v7',?
+                FROM core_accounts a""", (migration_time,))
+            if version and version[0] < 7:
+                db.execute("UPDATE core_admin_schema SET version=7")
+            elif not version:
+                db.execute("UPDATE core_admin_schema SET version=7")
             violations = db.execute("PRAGMA foreign_key_check").fetchall()
             if violations:
                 raise RuntimeError("core_admin_schema_foreign_key_violation")
@@ -365,7 +404,9 @@ class AdministrationStore:
         db = self._connect()
         try:
             result = {key: [dict(row) for row in db.execute(query)] for key, query in {
-                "accounts": "SELECT * FROM core_accounts ORDER BY name COLLATE NOCASE",
+                "accounts": """SELECT a.*,s.state AS administration_state
+                    FROM core_accounts a JOIN core_account_administration_state s
+                      ON s.account_id=a.id ORDER BY a.name COLLATE NOCASE""",
                 "users": """SELECT u.*,
                     COALESCE((SELECT group_concat(provider, ', ') FROM core_authentication_methods m WHERE m.user_id=u.id),'') AS authentication_methods,
                     EXISTS(SELECT 1 FROM core_client_credentials c WHERE c.user_id=u.id) AS has_client_credentials,
@@ -982,6 +1023,12 @@ class AdministrationStore:
             db.execute("INSERT INTO core_client_credentials(user_id,password_hash,session_version,updated_at) VALUES(?,?,1,?)",(user_id,encoded,now))
             db.execute("UPDATE core_users SET status='active',updated_at=? WHERE id=? AND status='pending'",(now,user_id))
             db.execute("INSERT INTO core_authentication_methods(id,user_id,provider,provider_subject,created_at) VALUES(?,?,'local_password',?,?)",("auth_"+user_id,user_id,user_id,now))
+            manager_accounts = db.execute("""SELECT m.account_id FROM core_memberships m
+                JOIN core_accounts a ON a.id=m.account_id AND a.status='active'
+                WHERE m.user_id=? AND m.role='manager'""", (user_id,)).fetchall()
+            for membership in manager_accounts:
+                self._mark_account_ready_if_manager_active(
+                    db, membership["account_id"], user_id, now)
             db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,'user.activated','user',?)",(now,user_id,user_id))
             db.commit()
             return True
@@ -1029,7 +1076,9 @@ class AdministrationStore:
         db=self._connect()
         try:
             return [dict(r) for r in db.execute("""SELECT a.id AS account_id,a.name FROM core_memberships m JOIN core_accounts a ON a.id=m.account_id
-                JOIN core_users u ON u.id=m.user_id WHERE m.user_id=? AND u.status='active' AND a.status='active' ORDER BY a.name""",(user_id,))]
+                JOIN core_users u ON u.id=m.user_id JOIN core_account_administration_state s
+                  ON s.account_id=a.id AND s.state='active'
+                WHERE m.user_id=? AND u.status='active' AND a.status='active' ORDER BY a.name""",(user_id,))]
         finally: db.close()
 
     def account_membership_role(self, user_id, account_id):
@@ -1038,6 +1087,8 @@ class AdministrationStore:
             row = db.execute("""SELECT m.role FROM core_users u
                 JOIN core_memberships m ON m.user_id=u.id
                 JOIN core_accounts a ON a.id=m.account_id
+                JOIN core_account_administration_state s
+                  ON s.account_id=a.id AND s.state='active'
                 WHERE u.id=? AND u.role='client' AND u.status='active'
                   AND m.account_id=? AND a.status='active'""",
                 (user_id, account_id)).fetchone()
@@ -1053,6 +1104,8 @@ class AdministrationStore:
             role = db.execute("""SELECT m.role FROM core_users u
                 JOIN core_memberships m ON m.user_id=u.id
                 JOIN core_accounts a ON a.id=m.account_id
+                JOIN core_account_administration_state s
+                  ON s.account_id=a.id AND s.state='active'
                 WHERE u.id=? AND u.role='client' AND u.status='active'
                   AND m.account_id=? AND a.status='active'""",
                 (manager_id, account_id)).fetchone()
@@ -1097,7 +1150,9 @@ class AdministrationStore:
         db=self._connect()
         try:
             return db.execute("""SELECT a.id AS account_id,a.name,m.role FROM core_memberships m JOIN core_accounts a ON a.id=m.account_id
-                JOIN core_users u ON u.id=m.user_id WHERE m.user_id=? AND m.account_id=? AND u.status='active' AND a.status='active'""",(user_id,account_id)).fetchone()
+                JOIN core_users u ON u.id=m.user_id JOIN core_account_administration_state s
+                  ON s.account_id=a.id AND s.state='active'
+                WHERE m.user_id=? AND m.account_id=? AND u.status='active' AND a.status='active'""",(user_id,account_id)).fetchone()
         finally: db.close()
 
     def grant_permission(self,actor,user_id,account_id,capability,*,resource_id="*",
@@ -1109,6 +1164,7 @@ class AdministrationStore:
         try:
             db.execute("BEGIN IMMEDIATE")
             if not db.execute("""SELECT 1 FROM core_users u JOIN core_memberships m ON m.user_id=u.id JOIN core_accounts a ON a.id=m.account_id
+                JOIN core_account_administration_state s ON s.account_id=a.id AND s.state='active'
                 WHERE u.id=? AND u.role='client' AND u.status='active' AND m.account_id=? AND a.status='active'""",(user_id,account_id)).fetchone(): raise ValueError("membership_required")
             self._validate_resource_grant(db, account_id, capability, resource_type, resource_id)
             table = "core_user_permission_grants" if capability == "servers:view" else "core_plugin_permission_grants"
@@ -1184,6 +1240,8 @@ class AdministrationStore:
         member = db.execute("""SELECT 1 FROM core_users u
             JOIN core_memberships m ON m.user_id=u.id
             JOIN core_accounts a ON a.id=m.account_id
+            JOIN core_account_administration_state s
+              ON s.account_id=a.id AND s.state='active'
             WHERE u.id=? AND u.role='client' AND u.status='active'
               AND m.account_id=? AND a.status='active'""", (user_id, account_id)).fetchone()
         if not member:
@@ -1267,6 +1325,8 @@ class AdministrationStore:
             actor = db.execute("""SELECT u.id FROM core_users u
                 JOIN core_memberships m ON m.user_id=u.id
                 JOIN core_accounts a ON a.id=m.account_id
+                JOIN core_account_administration_state s
+                  ON s.account_id=a.id AND s.state='active'
                 WHERE u.id=? AND u.role='client' AND u.status='active'
                   AND m.account_id=? AND m.role='manager' AND a.status='active'""",
                 (actor_id, account_id)).fetchone()
@@ -1276,6 +1336,8 @@ class AdministrationStore:
             target = db.execute("""SELECT 1 FROM core_users u
                 JOIN core_memberships m ON m.user_id=u.id
                 JOIN core_accounts a ON a.id=m.account_id
+                JOIN core_account_administration_state s
+                  ON s.account_id=a.id AND s.state='active'
                 WHERE u.id=? AND u.role='client' AND u.status='active'
                   AND m.account_id=? AND a.status='active'""",
                 (target_user_id, account_id)).fetchone()
@@ -1319,6 +1381,8 @@ class AdministrationStore:
             manager = db.execute("""SELECT 1 FROM core_users u
                 JOIN core_memberships m ON m.user_id=u.id
                 JOIN core_accounts a ON a.id=m.account_id
+                JOIN core_account_administration_state s
+                  ON s.account_id=a.id AND s.state='active'
                 WHERE u.id=? AND u.role='client' AND u.status='active'
                   AND m.account_id=? AND m.role='manager' AND a.status='active'""",
                 (actor_id, account_id)).fetchone()
@@ -1764,10 +1828,42 @@ class AdministrationStore:
                                    not (user and row["status"] == "pending")):
                     raise ValueError("record_not_available")
 
+            def require_other_active_manager(account_id, excluded_user_id):
+                if not db.execute("""SELECT 1 FROM core_memberships m
+                    JOIN core_users u ON u.id=m.user_id
+                    JOIN core_accounts a ON a.id=m.account_id
+                    JOIN core_account_administration_state s
+                      ON s.account_id=a.id AND s.state='active'
+                    WHERE m.account_id=? AND m.user_id<>? AND m.role='manager'
+                      AND u.role='client' AND u.status='active' AND a.status='active'
+                    LIMIT 1""", (account_id, excluded_user_id)).fetchone():
+                    raise ValueError("last_account_manager_required")
+
             entity_id = ""
             if action == "account_create":
                 entity_id, name = "acc_"+uuid4().hex, _text(values.get("name"))
                 db.execute("INSERT INTO core_accounts VALUES(?,?,'active',?,?)", (entity_id,name,now,now))
+                db.execute("INSERT INTO core_account_administration_state VALUES(?,'setup',?,?)",
+                           (entity_id, actor, now))
+                entity, event = "account", "account.created"
+            elif action == "account_create_managed":
+                entity_id, name = "acc_" + uuid4().hex, _text(values.get("name"))
+                manager_id = _text(values.get("manager_user_id"), 64)
+                manager = db.execute("""SELECT id FROM core_users WHERE id=?
+                    AND role='client' AND status='active'""", (manager_id,)).fetchone()
+                if manager is None:
+                    raise ValueError("account_manager_invalid")
+                db.execute("INSERT INTO core_accounts VALUES(?,?,'active',?,?)",
+                           (entity_id, name, now, now))
+                db.execute("INSERT INTO core_account_administration_state VALUES(?,'setup',?,?)",
+                           (entity_id, actor, now))
+                db.execute("INSERT INTO core_memberships VALUES(?,?,'manager',?)",
+                           (manager_id, entity_id, now))
+                self._mark_account_ready_if_manager_active(db, entity_id, actor, now)
+                db.execute("""INSERT INTO core_admin_audit
+                    (occurred_at,actor_id,event,entity_type,entity_id)
+                    VALUES(?,?,'membership.created','membership',?)""",
+                    (now, actor, manager_id + ":" + entity_id))
                 entity, event = "account", "account.created"
             elif action in ("account_update", "account_disable"):
                 entity_id = _text(values.get("id"), 64)
@@ -1797,6 +1893,17 @@ class AdministrationStore:
                         (display,email,now,entity_id))
                     event = "user.updated"
                 else:
+                    managed_accounts = db.execute("""SELECT m.account_id
+                        FROM core_memberships m
+                        JOIN core_users u ON u.id=m.user_id
+                        JOIN core_accounts a ON a.id=m.account_id
+                        JOIN core_account_administration_state s
+                          ON s.account_id=a.id AND s.state='active'
+                        WHERE m.user_id=? AND m.role='manager'
+                          AND u.role='client' AND u.status='active' AND a.status='active'""",
+                        (entity_id,)).fetchall()
+                    for membership in managed_accounts:
+                        require_other_active_manager(membership["account_id"], entity_id)
                     cur = db.execute("""UPDATE core_users SET status='disabled',updated_at=?
                         WHERE id=? AND role='client' AND local_admin_id IS NULL""",
                         (now,entity_id))
@@ -1861,6 +1968,10 @@ class AdministrationStore:
                     raise ValueError("membership_already_exists")
                 db.execute("INSERT INTO core_memberships VALUES(?,?,?,?)",
                            (user_id, account_id, role, now))
+                member_status = db.execute("SELECT status FROM core_users WHERE id=?",
+                                           (user_id,)).fetchone()[0]
+                if role == "manager" and member_status == "active":
+                    self._mark_account_ready_if_manager_active(db, account_id, actor, now)
                 result_id = user_id
                 entity_id, entity, event = user_id + ":" + account_id, "membership", "membership.created"
             elif action == "membership_add":
@@ -1873,9 +1984,23 @@ class AdministrationStore:
                               (user_id,account_id)).fetchone():
                     raise ValueError("membership_already_exists")
                 db.execute("INSERT INTO core_memberships VALUES(?,?,?,?)", (user_id,account_id,role,now))
+                user_status = db.execute("SELECT status FROM core_users WHERE id=?",
+                                         (user_id,)).fetchone()[0]
+                if role == "manager" and user_status == "active":
+                    self._mark_account_ready_if_manager_active(db, account_id, actor, now)
                 entity, event = "membership", "membership.created"
             elif action == "membership_remove":
                 user_id, account_id = _text(values.get("user_id"),64), _text(values.get("account_id"),64)
+                membership = db.execute("""SELECT m.role,u.status,a.status AS account_status
+                    FROM core_memberships m JOIN core_users u ON u.id=m.user_id
+                    JOIN core_accounts a ON a.id=m.account_id
+                    JOIN core_account_administration_state s
+                      ON s.account_id=a.id AND s.state='active'
+                    WHERE m.user_id=? AND m.account_id=?""", (user_id, account_id)).fetchone()
+                if (membership is not None and membership["role"] == "manager"
+                        and membership["status"] == "active"
+                        and membership["account_status"] == "active"):
+                    require_other_active_manager(account_id, user_id)
                 cur = db.execute("DELETE FROM core_memberships WHERE user_id=? AND account_id=?", (user_id,account_id))
                 if cur.rowcount != 1: raise ValueError("record_not_found")
                 entity_id, entity, event = user_id + ":" + account_id, "membership", "membership.revoked"
@@ -1889,6 +2014,7 @@ class AdministrationStore:
                         and capability not in allowed_permissions):
                     raise ValueError("capability_invalid")
                 if not db.execute("""SELECT 1 FROM core_users u JOIN core_memberships m ON m.user_id=u.id JOIN core_accounts a ON a.id=m.account_id
+                    JOIN core_account_administration_state s ON s.account_id=a.id AND s.state='active'
                     WHERE u.id=? AND u.role='client' AND u.status='active' AND m.account_id=? AND a.status='active'""",(user_id,account_id)).fetchone():
                     raise ValueError("membership_required")
                 self._validate_resource_grant(db, account_id, capability, resource_type,

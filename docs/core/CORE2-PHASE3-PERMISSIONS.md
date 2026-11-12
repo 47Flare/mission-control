@@ -2,6 +2,14 @@
 
 Estado: **editor dinâmico por conta implementado e testado localmente; não publicado**.
 
+## Invariante de administração de contas (schema Core Admin v7)
+
+Cada conta tem estado administrativo explícito `setup`, `active` ou `recovery`. A migration aditiva v7 classifica contas antigas como `active` apenas se encontrar um membership de gestor cliente ativo; as restantes ficam em `recovery`. Contas novas sem gestor ficam em `setup`. Os contextos e a autorização dos clientes só incluem contas cujo estado administrativo é `active`, além dos estados normais de utilizador/conta. Assim, grants antigos não tornam uma conta sem gestor utilizável.
+
+O Superadmin pode criar uma conta em setup para conclusão posterior ou criar conta e associar um utilizador cliente ativo como gestor na mesma transação. Associar um gestor pendente mantém o setup; a ativação do utilizador promove a conta atomicamente e audita `account.admin_ready`. Associar um gestor ativo a uma conta em setup/recovery também promove o estado. A remoção de um gestor ativo ou desativação do utilizador é recusada se retirar o último gestor ativo de uma conta ativa; as decisões usam `BEGIN IMMEDIATE`, pelo que operações concorrentes não podem remover ambos. Para recuperar uma conta antiga sem gestor, o Superadmin associa um gestor ativo ou conclui a ativação de um gestor pendente. Nenhuma operação do cliente altera este estado.
+
+O estado administrativo não substitui `core_accounts.status`: a conta precisa dos dois estados ativos para estar disponível. A alteração de schema é local e foi testada apenas com SQLite sintética; não foi migrada nem validada no DEV.
+
 ## Comportamento implementado
 
 - O ecrã Core → Permissões constrói a lista a partir das permissões que o Plugin Manager registou na composição ativa, além da permissão legada `servers:view`.

@@ -95,6 +95,7 @@ class CoreAdministrationStoreTests(unittest.TestCase):
     def test_manager_role_revocation_disables_existing_delegation(self):
         account = self.add_account()
         manager = self.add_active_member(account, "demoted-manager@example.test", "manager")
+        self.add_active_member(account, "remaining-manager@example.test", "manager")
         member = self.add_active_member(account, "demoted-member@example.test")
         self.store.grant_permission(self.actor, manager, account, "demo:read")
         self.store.delegate_permission(manager, member, account, "demo:read")
@@ -155,6 +156,102 @@ class CoreAdministrationStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "record_not_available"):
             self.store.mutate(self.actor, "server_create", {
                 "account_id": account, "name": "Must not attach"})
+
+    def test_last_active_account_manager_cannot_be_removed_or_disabled_concurrently(self):
+        account = self.add_account("Manager invariant account")
+        first = self.add_active_member(account, "first-manager@example.test", "manager")
+        pending = self.store.mutate(self.actor, "user_create", {
+            "display_name": "Pending manager", "email": "pending-manager@example.test"})
+        self.store.mutate(self.actor, "membership_add", {
+            "account_id": account, "user_id": pending, "role": "manager"})
+        before = self.store.snapshot()
+        with self.assertRaisesRegex(ValueError, "last_account_manager_required"):
+            self.store.mutate(self.actor, "membership_remove", {
+                "account_id": account, "user_id": first})
+        with self.assertRaisesRegex(ValueError, "last_account_manager_required"):
+            self.store.mutate(self.actor, "user_disable", {"id": first})
+        self.assertEqual(self.store.snapshot()["memberships"], before["memberships"])
+        self.assertEqual(self.store.snapshot()["audit"], before["audit"])
+
+        second = self.add_active_member(account, "second-manager@example.test", "manager")
+        barrier = Barrier(2)
+
+        def remove_manager(user_id):
+            barrier.wait(timeout=5)
+            try:
+                self.store.mutate(self.actor, "membership_remove", {
+                    "account_id": account, "user_id": user_id})
+                return "removed"
+            except ValueError as exc:
+                return str(exc)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(remove_manager, (first, second)))
+        self.assertCountEqual(results, ["removed", "last_account_manager_required"])
+        final_snapshot = self.store.snapshot()
+        active_user_ids = {row["id"] for row in final_snapshot["users"]
+                           if row["status"] == "active"}
+        remaining = [row for row in final_snapshot["memberships"]
+                     if row["account_id"] == account and row["role"] == "manager"
+                     and row["user_id"] in active_user_ids]
+        self.assertEqual(len(remaining), 1)
+        remaining_id = remaining[0]["user_id"]
+        with self.assertRaisesRegex(ValueError, "last_account_manager_required"):
+            self.store.mutate(self.actor, "user_disable", {"id": remaining_id})
+
+        third = self.add_active_member(account, "third-manager@example.test", "manager")
+        self.store.mutate(self.actor, "user_disable", {"id": remaining_id})
+        self.assertTrue(any(row["id"] == third and row["status"] == "active"
+                            for row in self.store.snapshot()["users"]))
+
+    def test_account_setup_blocks_clients_until_active_manager_is_activated(self):
+        account = self.add_account("Setup gate account")
+        user = self.store.mutate(self.actor, "user_create", {
+            "display_name": "Initial manager", "email": "initial-manager@example.test"})
+        self.store.mutate(self.actor, "membership_add", {
+            "account_id": account, "user_id": user, "role": "manager"})
+        self.assertEqual(self.store.snapshot()["accounts"][0]["administration_state"], "setup")
+        self.assertEqual(self.store.client_contexts(user), [])
+        self.assertIsNone(self.store.account_membership_role(user, account))
+        with self.assertRaisesRegex(ValueError, "membership_required"):
+            self.store.grant_permission(self.actor, user, account, "demo:read")
+
+        token = self.store.issue_activation(user, self.actor)
+        self.assertTrue(self.store.activate_client(token, "Synthetic-Initial-Manager-Passphrase-2030!"))
+        self.assertEqual(self.store.snapshot()["accounts"][0]["administration_state"], "active")
+        self.assertEqual(self.store.client_contexts(user)[0]["account_id"], account)
+        self.assertEqual(self.store.account_membership_role(user, account), "manager")
+
+    def test_account_can_be_created_atomically_with_active_manager(self):
+        existing = self.add_account("Manager identity account")
+        manager = self.add_active_member(existing, "cross-account-manager@example.test", "manager")
+        before = self.store.snapshot()
+        with self.assertRaisesRegex(ValueError, "account_manager_invalid"):
+            self.store.mutate(self.actor, "account_create_managed", {
+                "name": "Must roll back", "manager_user_id": "missing-user"})
+        after = self.store.snapshot()
+        self.assertEqual(before["accounts"], after["accounts"])
+        self.assertEqual(before["audit"], after["audit"])
+        account = self.store.mutate(self.actor, "account_create_managed", {
+            "name": "Managed account", "manager_user_id": manager})
+        state = next(row["administration_state"] for row in self.store.snapshot()["accounts"]
+                     if row["id"] == account)
+        self.assertEqual(state, "active")
+        self.assertEqual(self.store.account_membership_role(manager, account), "manager")
+        self.assertIn(account, {row["account_id"] for row in self.store.client_contexts(manager)})
+        audit = [row["event"] for row in self.store.snapshot()["audit"]]
+        self.assertIn("account.admin_ready", audit)
+
+    def test_last_manager_guard_is_transactional_when_account_active(self):
+        account = self.add_account("Transactional manager guard")
+        manager = self.add_active_member(account, "transaction-guard@example.test", "manager")
+        before = self.store.snapshot()
+        with self.assertRaisesRegex(ValueError, "last_account_manager_required"):
+            self.store.mutate(self.actor, "membership_remove", {
+                "account_id": account, "user_id": manager})
+        after = self.store.snapshot()
+        self.assertEqual(before["memberships"], after["memberships"])
+        self.assertEqual(before["audit"], after["audit"])
 
     def test_invalid_email_and_unknown_record_do_not_change_state(self):
         with self.assertRaisesRegex(ValueError, "email_required"):
@@ -520,6 +617,8 @@ class CoreAdministrationStoreTests(unittest.TestCase):
         self.assertIn(b"Administra\xc3\xa7\xc3\xa3o do Core", page.data)
         accounts_page = client.get("/dashboard/admin/core/accounts")
         self.assertEqual(accounts_page.status_code, 200)
+        self.assertIn(b"Gestor inicial (opcional)", accounts_page.data)
+        self.assertIn(b"recupera\xc3\xa7\xc3\xa3o", accounts_page.data)
         self.assertRegex(accounts_page.data,
                          rb'<form class="form" method="post" action="/dashboard/admin/core">')
         self.assertNotIn(b'action="/dashboard/admin/core/accounts"', accounts_page.data)
@@ -533,11 +632,29 @@ class CoreAdministrationStoreTests(unittest.TestCase):
         saved = client.post("/dashboard/admin/core", data={
             "csrf": token, "action": "account_create", "name": "Synthetic account route check"})
         self.assertEqual(saved.status_code, 303)
-        self.assertEqual(saved.headers["Location"], "/dashboard/admin/core")
+        self.assertEqual(saved.headers["Location"],
+                         "/dashboard/admin/core?success=account_created")
         refreshed = client.get("/dashboard/admin/core/accounts")
         self.assertEqual(refreshed.status_code, 200)
         self.assertIn(b"Synthetic account route check", refreshed.data)
-        self.assertEqual(len(AdministrationStore(root / "standalone.sqlite3").snapshot()["accounts"]), 1)
+        store = AdministrationStore(root / "standalone.sqlite3")
+        self.assertEqual(len(store.snapshot()["accounts"]), 1)
+        self.assertEqual(store.snapshot()["accounts"][0]["administration_state"], "setup")
+        manager = store.mutate(self.actor, "user_create", {
+            "display_name": "Route manager", "email": "route-manager@example.test"})
+        store.mutate(self.actor, "membership_add", {
+            "account_id": store.snapshot()["accounts"][0]["id"],
+            "user_id": manager, "role": "member"})
+        activation = store.issue_activation(manager, self.actor)
+        self.assertTrue(store.activate_client(activation, "Synthetic-Route-Manager-Passphrase-2030!"))
+        managed = client.post("/dashboard/admin/core", data={
+            "csrf": token, "action": "account_create", "name": "Managed route account",
+            "manager_user_id": manager})
+        self.assertEqual(managed.status_code, 303)
+        self.assertIn("success=account_created_managed", managed.headers["Location"])
+        managed_account = next(row for row in store.snapshot()["accounts"]
+                               if row["name"] == "Managed route account")
+        self.assertEqual(managed_account["administration_state"], "active")
         invalid = client.post("/dashboard/admin/core", data={
             "csrf": token, "action": "account_create", "name": ""})
         self.assertEqual(invalid.status_code, 303)

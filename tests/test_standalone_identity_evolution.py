@@ -33,7 +33,7 @@ class StandaloneIdentityEvolutionTests(unittest.TestCase):
         user = self.store.mutate(self.admin_id, "user_create", {
             "display_name": "Synthetic client", "email": email})
         self.store.mutate(self.admin_id, "membership_add", {
-            "user_id": user, "account_id": account, "role": "member"})
+            "user_id": user, "account_id": account, "role": "manager"})
         token = self.store.issue_activation(user, self.admin_id)
         self.assertTrue(self.store.activate_client(token, CLIENT_PASSWORD))
         return user, account
