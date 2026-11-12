@@ -27,6 +27,9 @@ _ADMIN_MESSAGES = {
     "record_not_found": ("O registo selecionado não foi encontrado.", "The selected record was not found."),
     "role_invalid": ("O papel selecionado não é válido.", "The selected role is invalid."),
     "capability_invalid": ("A permissão selecionada não é válida.", "The selected capability is invalid."),
+    "package_name_already_exists": ("Já existe um pacote com esse nome.", "A package with that name already exists."),
+    "package_already_assigned": ("Este pacote já está associado a essa conta.", "This package is already assigned to that account."),
+    "package_assignment_status_invalid": ("O estado da atribuição não é válido.", "The assignment status is invalid."),
     "membership_required": ("Associa o utilizador à conta antes de conceder permissões.", "Associate the user with the account before granting permissions."),
     "action_invalid": ("A operação pedida não está disponível.", "The requested operation is unavailable."),
 }
@@ -39,6 +42,10 @@ _ADMIN_SUCCESSES = {
     "activation_sent": ("O servidor SMTP aceitou o convite; a entrega final não é confirmada por este estado.", "The SMTP server accepted the invitation; final delivery is not confirmed by this status."),
     "activation_already_sent": ("Já existe um convite válido enviado. Não foi enviado outro.", "A valid invitation has already been sent. No second message was sent."),
     "activation_in_progress": ("O convite está a ser processado. Evita repetir a submissão.", "The invitation is being processed. Do not submit it again."),
+    "package_created": ("Pacote criado. A definição inicial é imutável.", "Package created. Its initial definition is immutable."),
+    "package_version_created": ("Nova versão do pacote criada; atribuições existentes mantêm a versão anterior.", "New package version created; existing assignments retain the previous version."),
+    "package_assigned": ("Pacote associado à conta.", "Package assigned to account."),
+    "package_assignment_updated": ("Estado da atribuição atualizado.", "Assignment status updated."),
 }
 
 
@@ -93,10 +100,27 @@ def register_administration_routes(app, store, client_access):
     @app.get("/dashboard/admin/core/<section>")
     def core_administration_page(section):
         identity = require_admin()
-        if section not in {"overview", "accounts", "users", "servers", "permissions", "audit"}:
+        if section not in {"overview", "accounts", "users", "servers", "permissions", "packages", "audit"}:
             abort(404)
         try:
             snapshot = store.snapshot()
+            permission_catalog = grantable_permissions()
+            effective_access_rows = []
+            if section == "packages":
+                active_users = {row["id"]: row for row in snapshot["users"]
+                                if row["status"] == "active"}
+                for membership in snapshot["memberships"]:
+                    user = active_users.get(membership["user_id"])
+                    if user is None:
+                        continue
+                    allowed = [capability for capability in permission_catalog
+                               if store.has_permission(user["id"], membership["account_id"], capability)]
+                    effective_access_rows.append({
+                        "user_id": user["id"], "display_name": user["display_name"],
+                        "account_id": membership["account_id"],
+                        "account_name": membership["account_name"],
+                        "capabilities": allowed,
+                    })
         except Exception:
             current_app.logger.error("Core administration read failed")
             return "Core administration is unavailable.", 503
@@ -112,7 +136,8 @@ def register_administration_routes(app, store, client_access):
                                             "47flare.core_transactional_mailer")
                                             and current_app.extensions["47flare.core_transactional_mailer"].configured),
                                         language=language, section=section,
-                                        permission_catalog=grantable_permissions()))
+                                        permission_catalog=permission_catalog,
+                                        effective_access_rows=effective_access_rows))
 
     @app.get("/dashboard/admin/core/superadmins")
     def core_superadmins_page():
@@ -262,6 +287,33 @@ def register_administration_routes(app, store, client_access):
                 "activation_failed" if result.state == "failed" else "activation_uncertain")
             query_key = "success" if result.state == "sent" else "error"
             return no_store(redirect(f"/dashboard/admin/core/users?{query_key}={target}", code=303))
+        if action in {"package_create", "package_version", "package_assign", "package_assignment_status"}:
+            allowed = frozenset(grantable_permissions())
+            try:
+                if action == "package_create":
+                    store.create_package(identity.subject_id, request.form.get("name", ""),
+                        request.form.get("description", ""), request.form.getlist("capability"),
+                        allowed_capabilities=allowed)
+                    success = "package_created"
+                elif action == "package_version":
+                    store.create_package_version(identity.subject_id, request.form.get("package_id", ""),
+                        request.form.getlist("capability"), allowed_capabilities=allowed)
+                    success = "package_version_created"
+                elif action == "package_assign":
+                    store.assign_package(identity.subject_id, request.form.get("account_id", ""),
+                                         request.form.get("package_id", ""))
+                    success = "package_assigned"
+                else:
+                    store.set_package_assignment_status(identity.subject_id,
+                        request.form.get("assignment_id", ""), request.form.get("status", ""))
+                    success = "package_assignment_updated"
+            except ValueError as exc:
+                code = str(exc) if str(exc) in _ADMIN_MESSAGES else "invalid_input"
+                return no_store(redirect("/dashboard/admin/core/packages?error=" + code, code=303))
+            except Exception:
+                current_app.logger.error("Core package administration change failed")
+                return "Core package administration change failed.", 503
+            return no_store(redirect("/dashboard/admin/core/packages?success=" + success, code=303))
         try:
             store.mutate(identity.subject_id, action, request.form,
                          allowed_permissions=allowed_permissions)

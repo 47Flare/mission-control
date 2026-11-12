@@ -17,6 +17,12 @@ Estado: **editor dinâmico por conta implementado e testado localmente; não pub
 - Esta alteração não altera o CHECK histórico de `core_user_permission_grants`; capacidades de plugins continuam na tabela extensível `core_plugin_permission_grants`.
 - Não foi aplicada migration nem validada uma instalação DEV nesta etapa.
 
+## Gestão de pacotes — incremento local
+
+A secção Superadmin **Pacotes** expõe os serviços de domínio já existentes: criar uma definição inicial, publicar uma versão imutável, atribuir um pacote a uma conta e atualizar o estado da atribuição. As capacidades selecionáveis vêm da composição ativa mais `servers:view`; novas definições e versões são verificadas contra esse catálogo. Cada alteração é transacional e auditada. Uma atribuição conserva a versão que lhe foi atribuída quando o pacote evolui. A interface não provisiona recursos nem invoca plugins. O painel **Acessos efetivos por conta** calcula as capacidades atuais para memberships ativos, aplicando pacote, concessão individual e overrides existentes; não substitui a decisão no pedido nem comprova ownership de um recurso concreto.
+
+O teste HTTP sintético confirma CSRF e autorização Superadmin herdados da rota comum, rejeição de capacidades fora do catálogo, criação, atribuição, nova versão sem atualização retroativa da conta, suspensão, remoção imediata do acesso efetivo e eventos de auditoria. A associação de serviços externos e a vista de direitos efetivos por recurso continuam pendentes; não há ainda Resource Registry para provar ownership.
+
 ## Testes
 
 O teste HTTP sintético adiciona permissões à composição de laboratório e verifica que o editor as apresenta, omite capacidades reservadas, recusa uma capacidade desconhecida, concede uma capacidade válida e revoga-a. Testes existentes continuam a cobrir pacotes, overrides deny, membership, lifecycle e revogação imediata.

@@ -98,6 +98,71 @@ class StandaloneClientJourneyTests(unittest.TestCase):
         self.assertEqual(revoked.status_code, 303)
         self.assertFalse(self.store.has_permission(user, account, "ticker:reply"))
 
+    def test_package_administration_is_dynamic_audited_and_keeps_assigned_version(self):
+        manager = self.app.extensions["47flare.plugin_manager"]
+        manager.permissions.add("ticker:reply")
+        account = self.store.mutate("owner@example.test", "account_create", {
+            "name": "Package account"})
+        user = self.store.mutate("owner@example.test", "user_create", {
+            "display_name": "Package member", "email": "package-member@example.test"})
+        self.store.mutate("owner@example.test", "membership_add", {
+            "user_id": user, "account_id": account, "role": "member"})
+        activation = self.store.issue_activation(user, "owner@example.test")
+        self.assertTrue(self.store.activate_client(activation,
+            "Synthetic-Package-Member-Passphrase-2030!"))
+        csrf = self.csrf(self.admin, "/dashboard/admin/core/packages")
+        page = self.admin.get("/dashboard/admin/core/packages")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"ticker:reply", page.data)
+        self.assertIn(b"account packages and rights", page.data.lower())
+
+        denied = self.admin.post("/dashboard/admin/core", data={
+            "csrf": csrf, "action": "package_create", "name": "Rejected package",
+            "capability": ["unknown:access"]})
+        self.assertIn("error=capability_invalid", denied.location)
+        self.assertEqual(self.store.snapshot()["packages"], [])
+
+        created = self.admin.post("/dashboard/admin/core", data={
+            "csrf": csrf, "action": "package_create", "name": "Support plan",
+            "description": "Synthetic rights", "capability": ["ticker:reply"]})
+        self.assertIn("success=package_created", created.location)
+        package = self.store.snapshot()["packages"][0]
+        assignment_response = self.admin.post("/dashboard/admin/core", data={
+            "csrf": csrf, "action": "package_assign", "account_id": account,
+            "package_id": package["id"]})
+        self.assertIn("success=package_assigned", assignment_response.location)
+        grant_response = self.admin.post("/dashboard/admin/core", data={
+            "csrf": csrf, "action": "permission_grant", "user_id": user,
+            "account_id": account, "capability": "ticker:reply"})
+        self.assertEqual(grant_response.status_code, 303)
+        before_suspend = self.admin.get("/dashboard/admin/core/packages").data
+        effective_before = before_suspend.split(b'id="effective-access"', 1)[1].split(
+            b'id="audit"', 1)[0]
+        self.assertIn(b"ticker:reply", effective_before)
+
+        version_response = self.admin.post("/dashboard/admin/core", data={
+            "csrf": csrf, "action": "package_version", "package_id": package["id"],
+            "capability": []})
+        self.assertIn("success=package_version_created", version_response.location)
+        assignment = self.store.snapshot()["account_packages"][0]
+        self.assertEqual(assignment["package_version"], 1)
+
+        status_response = self.admin.post("/dashboard/admin/core", data={
+            "csrf": csrf, "action": "package_assignment_status",
+            "assignment_id": assignment["id"], "status": "suspended"})
+        self.assertIn("success=package_assignment_updated", status_response.location)
+        final = self.store.snapshot()
+        self.assertEqual(final["account_packages"][0]["status"], "suspended")
+        self.assertFalse(self.store.has_permission(user, account, "ticker:reply"))
+        after_suspend = self.admin.get("/dashboard/admin/core/packages").data
+        effective_after = after_suspend.split(b'id="effective-access"', 1)[1].split(
+            b'id="audit"', 1)[0]
+        self.assertNotIn(b"ticker:reply", effective_after)
+        events = [row["event"] for row in final["audit"]]
+        self.assertIn("package.created", events)
+        self.assertIn("package.assigned", events)
+        self.assertIn("package.assignment_suspended", events)
+
     def test_superadmin_recovers_orphan_reuses_email_and_revokes_invite(self):
         user = self.store.mutate("owner@example.test", "user_create", {
             "display_name": "Synthetic Client", "email": "recover@example.test"})

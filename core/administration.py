@@ -921,7 +921,7 @@ class AdministrationStore:
             raise ValueError("capability_invalid")
         return value
 
-    def create_package(self, actor, name, description, capabilities):
+    def create_package(self, actor, name, description, capabilities, *, allowed_capabilities=None):
         """Create package v1; definitions are immutable and contain no secrets."""
         import json
         actor, name = _text(actor, 200), _text(name)
@@ -934,6 +934,8 @@ class AdministrationStore:
         db = self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
+            if allowed_capabilities is not None and not set(normalized).issubset(allowed_capabilities):
+                raise ValueError("capability_invalid")
             db.execute("INSERT INTO core_packages VALUES(?,?,?,'active',?,?)",(package_id,name,description,now,now))
             db.execute("INSERT INTO core_package_versions VALUES(?,1,?,?,?)",(package_id,json.dumps(definition,sort_keys=True,separators=(",",":")),actor,now))
             db.executemany("INSERT INTO core_package_entitlements VALUES(?,1,?,'*',?)",[(package_id,c,now) for c in normalized])
@@ -944,7 +946,7 @@ class AdministrationStore:
         except Exception: db.rollback(); raise
         finally: db.close()
 
-    def create_package_version(self, actor, package_id, capabilities):
+    def create_package_version(self, actor, package_id, capabilities, *, allowed_capabilities=None):
         """Publish a new immutable package definition without changing existing assignments."""
         import json
         actor, package_id = _text(actor, 200), _text(package_id, 64)
@@ -954,6 +956,8 @@ class AdministrationStore:
         now, db = _now(), self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
+            if allowed_capabilities is not None and not set(normalized).issubset(allowed_capabilities):
+                raise ValueError("capability_invalid")
             package = db.execute("SELECT status FROM core_packages WHERE id=?", (package_id,)).fetchone()
             if package is None or package["status"] != "active":
                 raise ValueError("record_not_available")
@@ -982,6 +986,32 @@ class AdministrationStore:
             db.rollback(); raise ValueError("package_already_assigned") from exc
         except Exception: db.rollback(); raise
         finally: db.close()
+
+    def set_package_assignment_status(self, actor, assignment_id, status):
+        actor, assignment_id = _text(actor, 200), _text(assignment_id, 64)
+        if status not in {"active", "suspended", "ended"}:
+            raise ValueError("package_assignment_status_invalid")
+        now, db = _now(), self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT status FROM core_account_packages WHERE id=?",
+                             (assignment_id,)).fetchone()
+            if row is None:
+                raise ValueError("record_not_found")
+            if row["status"] == status:
+                db.commit()
+                return
+            db.execute("UPDATE core_account_packages SET status=?, ends_at=? WHERE id=?",
+                       (status, now if status == "ended" else None, assignment_id))
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) "
+                       "VALUES(?,?,?,?,?)", (now, actor, "package.assignment_" + status,
+                                               "account_package", assignment_id))
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
 
     def create_account_service(self, actor, account_id, name, service_type, *, status="unprovisioned", plugin_id=None, reference=""):
         actor,account_id,name,service_type=_text(actor,200),_text(account_id,64),_text(name),_text(service_type,80)
