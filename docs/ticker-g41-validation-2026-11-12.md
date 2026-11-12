@@ -3,7 +3,7 @@
 ## Referências
 
 - Branch: `agent/ticker`
-- HEAD validado: `fa78092ca9b3583023655627270dfae15f18319b`
+- HEAD validado: `6451861f9e8b83f8459fe62053f872d931c7432c`
 - Commit de empacotamento: `fa78092` (`Package Ticker as independent installable plugin`)
 - Commit comunicado como referência anterior: `7df4bf748e6e1e92164d23f5bc8601afd6824c1e`, ancestral direto no histórico local.
 
@@ -17,7 +17,7 @@
 
 ## Ensaios de distribuição
 
-Executado `dev/validate_ticker_distribution.py` com Python de build local e a `.venv` isolada da worktree (Python 3.12.14). O procedimento instalou a wheel fora do checkout, testou importação sem Core/Maily/Support, manifesto, parsing MIME, chave idempotente, autorização da rota administrativa e workers inativos. Depois instalou uma versão sintética 1.0.1, reverteu para 1.0.0, desinstalou o pacote e confirmou que o estado de dependências não relacionadas regressou ao baseline.
+Executado novamente `dev/validate_ticker_distribution.py` no HEAD validado, com Python de build local e a `.venv` isolada da worktree (Python 3.12.14). O procedimento construiu a wheel a partir dos fontes atuais, instalou-a fora do checkout, testou importação sem Core/Maily/Support, manifesto, parsing MIME, chave idempotente, autorização da rota administrativa e workers inativos. Depois instalou uma versão sintética 1.0.1, reverteu para 1.0.0, desinstalou o pacote e confirmou que o estado de dependências não relacionadas regressou ao baseline.
 
 - Smoke tests de instalação: aprovados nas versões 1.0.0, 1.0.1 e após rollback para 1.0.0.
 - `pip check`: aprovado antes e depois da instalação/remoção.
@@ -28,7 +28,7 @@ Os testes unitários existentes também cobrem separadamente Ticker sem Maily, s
 
 ## Suite
 
-Executado `dev/test.ps1` na worktree. Resultado: **419 testes executados, 402 aprovados, 0 falhas/erros, 17 ignorados**. A suite terminou com `OK (skipped=17)`; esta execução não preservou uma listagem dos motivos individuais dos skips, pelo que não se atribuem razões não verificadas.
+Executado `dev/test.ps1` na worktree. Resultado: **419 testes executados, 402 aprovados, 0 falhas/erros, 17 ignorados**. Os 17 skips foram identificados: sete testes de operações antigas do Maily, mantidos desligados até existir reconciliação, e dez testes do Filer que requerem o motor Linux.
 
 ## Limites
 
