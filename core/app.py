@@ -1,4 +1,8 @@
 """Side-effect-free Core app factory; legacy dashboard bootstrap is not imported."""
+from collections.abc import Mapping
+from dataclasses import replace
+from types import MappingProxyType
+
 from flask import Flask, jsonify, current_app
 from werkzeug.exceptions import HTTPException
 from uuid import uuid4
@@ -44,7 +48,8 @@ def create_core_app(*, secret_key, services, sources=(), enabled_plugins=(), tru
                     config=None, host_config=None, csrf_protector=None, template_folder=None,
                     plugin_state_store=None, plugin_lifecycle_store=None,
                     approved_plugin_artifacts=(), lifecycle_installed_provider=None,
-                    _defer_plugin_state_apply=False, _standalone_root=None):
+                    _defer_plugin_state_apply=False, _standalone_root=None,
+                    mail_service=None, mail_plugin_bindings=None):
     """Build a fresh host app and mount its plugins before returning it.
 
     ``host_config`` is Flask/application configuration. ``config`` remains the
@@ -58,6 +63,11 @@ def create_core_app(*, secret_key, services, sources=(), enabled_plugins=(), tru
         if not root.is_absolute() or root.is_symlink() or not root.is_dir():
             raise ValueError("standalone instance root must be an existing absolute directory")
         app.extensions["47flare.standalone.root"] = root.resolve(strict=True)
+    sources = tuple(sources)
+    trusted_plugins = frozenset(trusted_plugins)
+    services = _with_mail_plugin_ports(
+        services, sources=sources, trusted_plugins=trusted_plugins,
+        mail_service=mail_service, bindings=mail_plugin_bindings)
     app.add_url_rule("/core/health", "core_health", lambda: jsonify({"status": "ok"}))
     prepare_core_plugin_lifecycle_admin(
         app, store=plugin_lifecycle_store,
@@ -74,6 +84,43 @@ def create_core_app(*, secret_key, services, sources=(), enabled_plugins=(), tru
         finalize_core_plugin_state(app)
     register_core_plugin_lifecycle_admin_routes(app)
     return app
+
+
+def _with_mail_plugin_ports(services, *, sources, trusted_plugins,
+                            mail_service, bindings):
+    """Opt-in host composition of producer-scoped enqueue-only mail ports."""
+    if mail_service is None and bindings is None:
+        return services
+    if mail_service is None or not isinstance(bindings, Mapping) or not bindings:
+        raise ValueError("Core mail composition requires a service and explicit bindings")
+    factory = getattr(mail_service, "scoped_plugin_ports", None)
+    if not callable(factory):
+        raise ValueError("Core mail service does not provide scoped plugin ports")
+
+    existing = getattr(services, "plugin_ports", {})
+    if not isinstance(existing, Mapping):
+        raise ValueError("Core plugin capabilities must be a mapping")
+    mail_ports = factory(bindings)
+    if not isinstance(mail_ports, Mapping) or set(mail_ports) != set(bindings):
+        raise ValueError("Core mail service returned invalid scoped ports")
+
+    approved_keys = {
+        key
+        for source in sources
+        if getattr(getattr(source, "manifest", None), "name", None) in trusted_plugins
+        for key in getattr(source, "port_keys", ())
+    }
+    merged = dict(existing)
+    for key, port in mail_ports.items():
+        if key not in approved_keys:
+            raise ValueError("Core mail capability is not allowlisted by a trusted plugin")
+        if key in merged:
+            raise ValueError("Core mail capability conflicts with an existing host port")
+        merged[key] = port
+    try:
+        return replace(services, plugin_ports=MappingProxyType(merged))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Core mail composition requires immutable CoreServices") from exc
 
 
 def mount_core_plugins(app, *, services, sources=(), enabled_plugins=(), trusted_plugins=(),

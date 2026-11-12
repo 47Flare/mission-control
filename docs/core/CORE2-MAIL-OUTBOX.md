@@ -2,10 +2,12 @@
 
 ## Estado
 
-Primitivas aditivas, explícitas e laboratoriais. Ainda não estão ligadas ao
-registo de plugins, a rotas Flask, ao fluxo de convites, a workers ou a uma
-instância operacional. A importação do módulo não abre bases de dados nem
-transportes; `initialize_schema()` só corre quando o host a invoca.
+Primitivas aditivas, explícitas e laboratoriais. `create_core_app()` aceita
+composição opt-in de portos scoped através de um serviço e bindings fornecidos
+pelo host. Nenhum host de execução, rota Flask, fluxo de convites, worker ou
+instância operacional os compõe nesta base. A importação do módulo não abre
+bases de dados nem transportes; `initialize_schema()` só corre quando o host a
+invoca.
 
 ## Composição e confiança
 
@@ -32,8 +34,9 @@ Manager continua a aplicar essa allowlist. O helper não descobre plugins,
 altera manifestos, concede destinatários ou expõe `dispatch_once`. O host é
 responsável por selecionar explicitamente as bindings e só as compor quando
 dispõe de políticas host-owned de remetente e destinatário. A API de bindings
-é uma primitiva de composição: não está ligada ao standalone nem a um host em
-execução.
+é uma primitiva de composição usada por `create_core_app()`; rejeita bindings
+sem fonte confiável ou sem allowlist. Continua a não estar ligada ao standalone
+nem a um host de execução nesta base.
 
 ## Estado e recuperação
 

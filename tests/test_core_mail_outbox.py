@@ -245,6 +245,82 @@ class CoreMailOutboxTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     service.scoped_plugin_ports(bindings)
 
+    def test_core_app_composes_only_allowlisted_enqueue_port_not_dispatcher(self):
+        from core.app import create_core_app
+        from core.contracts import CORE_API_VERSION, CoreServices, PluginManifest
+        from core.csrf import SessionCSRF
+        from core.plugins import PluginSource
+
+        transport = _SyntheticTransport()
+        mail_service = CoreMailService(
+            self.store, sender_policy=_SenderPolicy(),
+            recipient_policy=_RecipientPolicy(), transport=transport)
+        observed = {}
+
+        class MailProbe:
+            def register(self, context):
+                port = context.services.plugin_ports["sample-mail"]
+                observed["has_dispatch"] = hasattr(port, "dispatch_once")
+                receipt = port.enqueue(self.envelope, idempotency_key="app-compose")
+                observed["receipt"] = receipt
+
+            def initialize(self, _context):
+                pass
+
+            def shutdown(self, _context):
+                pass
+
+        plugin = MailProbe()
+        plugin.envelope = self.envelope()
+        manifest = PluginManifest(
+            name="sample", version="1.0.0", entrypoint="sample:create_plugin",
+            api_min=CORE_API_VERSION, api_max=CORE_API_VERSION)
+        source = PluginSource(manifest, lambda: plugin,
+                              port_keys=("sample-mail",))
+        services = CoreServices(identity=object(), authorization=object(), audit=object())
+        app = create_core_app(
+            secret_key="synthetic-session-key-for-mail-composition",
+            services=services, sources=(source,), enabled_plugins=("sample",),
+            trusted_plugins=("sample",), csrf_protector=SessionCSRF(),
+            mail_service=mail_service,
+            mail_plugin_bindings={"sample-mail": "plugin.sample"})
+
+        self.assertEqual(app.extensions["47flare.plugin_manager"].states["sample"],
+                         "enabled")
+        self.assertFalse(observed["has_dispatch"])
+        receipt = observed["receipt"]
+        self.assertEqual(receipt.state, "pending")
+        self.assertEqual(self.store.metadata(receipt.outbox_id)["producer"],
+                         "plugin.sample")
+        self.assertEqual(transport.messages, [])
+        self.assertEqual(mail_service.dispatch_once(
+            receipt.outbox_id, worker_ref="host:closed").error_code,
+            "mail_dispatch_disabled")
+
+    def test_core_app_refuses_untrusted_or_non_allowlisted_mail_binding(self):
+        from core.app import create_core_app
+        from core.contracts import CORE_API_VERSION, CoreServices, PluginManifest
+        from core.csrf import SessionCSRF
+        from core.plugins import PluginSource
+
+        service = self.service()
+        services = CoreServices(identity=object(), authorization=object(), audit=object())
+        manifest = PluginManifest(
+            name="sample", version="1.0.0", entrypoint="sample:create_plugin",
+            api_min=CORE_API_VERSION, api_max=CORE_API_VERSION)
+        cases = (
+            (PluginSource(manifest, object, port_keys=()), ("sample",)),
+            (PluginSource(manifest, object, port_keys=("mail",)), ()),
+        )
+        for source, trusted in cases:
+            with self.subTest(trusted=trusted, port_keys=source.port_keys):
+                with self.assertRaisesRegex(ValueError, "not allowlisted"):
+                    create_core_app(
+                        secret_key="synthetic-session-key-for-mail-composition",
+                        services=services, sources=(source,), trusted_plugins=trusted,
+                        csrf_protector=SessionCSRF(), mail_service=service,
+                        mail_plugin_bindings={"mail": "plugin.sample"})
+
     def test_explicit_dispatch_rechecks_policy_and_records_smtp_acceptance(self):
         recipient_policy = _RecipientPolicy()
         transport = _SyntheticTransport()
