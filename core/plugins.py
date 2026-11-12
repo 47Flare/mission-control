@@ -7,7 +7,7 @@ import importlib
 from flask import Blueprint, abort, request
 
 from .contracts import (CORE_API_VERSION, AuthorizationDecision, AuthorizationRequest, CoreConfig,
-                        CoreServices, PluginManifest)
+                        CoreServices, PluginManifest, ResourceContext)
 from .csrf import MUTATING_METHODS, SAFE_METHODS
 
 
@@ -212,9 +212,37 @@ class PluginManager:
                        if hosting_id is not None else None)
             if hosting_id is not None and hosting is None:
                 abort(403)
+            resource_id = args.get("resource_id")
+            resource_context = None
+            if resource_id is not None and identity.role == "client":
+                resolver = self.services.resource_context
+                if not isinstance(resource_id, str) or not resource_id or len(resource_id) > 128:
+                    abort(403)
+                if resolver is None or client is None:
+                    abort(403)
+                resource_type = args.get("resource_type")
+                if (resource_type is not None
+                        and (not isinstance(resource_type, str) or not resource_type
+                             or len(resource_type) > 120)):
+                    abort(403)
+                resource_context = resolver(resource_id, resource_type)
+                if (not isinstance(resource_context, ResourceContext)
+                        or resource_context.resource_id != resource_id
+                        or not isinstance(resource_context.resource_type, str)
+                        or not resource_context.resource_type
+                        or (resource_type is not None
+                            and resource_context.resource_type != resource_type)
+                        or not isinstance(resource_context.owner_account_id, str)
+                        or not resource_context.owner_account_id
+                        or resource_context.active is not True
+                        or resource_context.owner_account_id != client.owner_account_id
+                        or (hosting is not None
+                            and resource_context.owner_account_id != hosting.owner_account_id)):
+                    abort(403)
             decision = self.services.authorization.authorize(
                 AuthorizationRequest(identity=identity, permission=permission, client=client,
-                                     hosting=hosting, resource_id=args.get("resource_id")))
+                                     hosting=hosting, resource_id=resource_id,
+                                     resource_context=resource_context))
         except Exception:
             abort(403)
         if not isinstance(decision, AuthorizationDecision) or decision.allowed is not True:

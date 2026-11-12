@@ -27,12 +27,23 @@ class HostingContext:
 
 
 @dataclass(frozen=True)
+class ResourceContext:
+    """Host-resolved resource identity and owner; never constructed from browser claims."""
+
+    resource_type: str
+    resource_id: str
+    owner_account_id: str
+    active: bool = True
+
+
+@dataclass(frozen=True)
 class AuthorizationRequest:
     identity: Identity
     permission: str
     client: ClientContext | None = None
     hosting: HostingContext | None = None
     resource_id: str | None = None
+    resource_context: ResourceContext | None = None
 
 
 @dataclass(frozen=True)
@@ -72,6 +83,13 @@ class ClientContextResolver(Protocol):
 
 class HostingContextResolver(Protocol):
     def __call__(self, hosting_id: str) -> HostingContext | None: ...
+
+
+class ResourceContextResolver(Protocol):
+    """Resolve an opaque resource reference through a trusted host-owned source."""
+
+    def __call__(self, resource_id: str,
+                 resource_type: str | None = None) -> ResourceContext | None: ...
 
 
 @dataclass(frozen=True)
@@ -169,6 +187,9 @@ class CoreServices:
     # Optional transitional adapter; it never owns login or OAuth callbacks.
     sessions: SessionLifecycleService | None = None
     plugin_permission_lifecycle: PluginPermissionLifecycle | None = None
+    # Optional host-owned resolver. Client plugin routes carrying resource_id
+    # fail closed when this port is absent or cannot prove current ownership.
+    resource_context: ResourceContextResolver | None = None
 
 
 @dataclass(frozen=True)

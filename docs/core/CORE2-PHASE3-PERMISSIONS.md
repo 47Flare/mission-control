@@ -27,6 +27,10 @@ O teste HTTP sintético confirma CSRF e autorização Superadmin herdados da rot
 
 O store Core aceita um grant `servers:view` específico apenas se o ID existir em `core_servers` sob a mesma conta; a verificação ocorre na mesma transação da escrita. Cada decisão com `resource_id` específico repete a resolução contra essa tabela, pelo que ID inexistente, servidor de outra conta e grant obsoleto são recusados. A interface Superadmin permite selecionar âmbito de conta ou servidor e revogar exatamente o escopo concedido. Os restantes tipos de recurso são deny-by-default em âmbito específico até existir um resolver de ownership fornecido pelo host; não se infere ownership a partir do prefixo da capacidade.
 
+### Porta host-owned para outros recursos
+
+`CoreServices.resource_context` é uma porta opcional cujo contrato é `ResourceContextResolver(resource_id, resource_type) -> ResourceContext | None`. `ResourceContext` transporta tipo, ID, proprietário e estado ativo, resolvidos pelo host/adaptador confiável. O guard de rotas do Plugin Manager exige esta porta para pedidos de cliente com parâmetro `resource_id`, confirma a correspondência do ID, estado ativo e proprietário igual ao contexto autenticado (e ao contexto de alojamento quando aplicável), e só depois executa a autorização Core. Sem resolver, resultado divergente/inativo, conta diferente ou erro de resolução, a rota falha com 403 antes de chamar a política. O Core não fornece ainda resolvers genéricos para domínios, bases de dados, mailboxes ou serviços; os composition roots têm de injetar adaptadores antes de exporem tais rotas.
+
 ## Associações lógicas de serviços
 
 A secção **Serviços** só permite selecionar serviços declarados por fontes de plugin presentes na composição e cujo estado atual é `enabled`. A operação volta a validar o par `(plugin_id, service_type)` na escrita transacional e grava o estado `unprovisioned`; não aceita endpoint nem credencial, não importa nem invoca o plugin e não altera o serviço externo. A associação pode ser suspensa ou terminada; estados terminados não podem ser reativados. O histórico é auditado.

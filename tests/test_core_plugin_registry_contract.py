@@ -5,7 +5,8 @@ from types import SimpleNamespace
 from flask import Blueprint
 
 from core import create_core_app
-from core.contracts import AuthorizationDecision, CoreServices, Identity, PluginManifest
+from core.contracts import (AuthorizationDecision, ClientContext, CoreServices, Identity,
+                            PluginManifest, ResourceContext)
 from core.plugin_registry import PluginManifestError, PluginRegistry, manifest_from_mapping
 from core.plugins import PluginSource
 
@@ -126,6 +127,80 @@ class PluginRegistryContractTests(unittest.TestCase):
             services=services, sources=[source], trusted_plugins={"reference"},
             enabled_plugins=set())
         self.assertEqual(inactive.test_client().get("/registry-reference").status_code, 404)
+
+    def test_client_resource_routes_require_host_resolved_current_ownership(self):
+        class Host:
+            def __init__(self):
+                self.request = None
+
+            def current_identity(self):
+                return Identity("synthetic-client", "account-a", "client")
+
+            def authorize(self, request):
+                self.request = request
+                return AuthorizationDecision(True)
+
+            def emit(self, *_args):
+                return None
+
+        class Reference:
+            def register(self, context):
+                bp = Blueprint("resource_reference", __name__)
+                bp.add_url_rule("/resource-reference/<resource_type>/<resource_id>", "read",
+                                lambda resource_type, resource_id: "resource-ok")
+                context.add_blueprint(bp, policies={"resource_reference.read": "sample:view"})
+
+            def initialize(self, _context):
+                return None
+
+            def shutdown(self, _context):
+                return None
+
+        source = PluginSource(PluginManifest(
+            "reference", "1.0.0", "reference:create_plugin",
+            permissions=("sample:view",)), Reference)
+
+        def app_for(host, resolver=None):
+            services = CoreServices(identity=host, authorization=host, audit=host,
+                client_context=lambda: ClientContext("account-a", "account-a"),
+                resource_context=resolver)
+            return create_core_app(secret_key="synthetic-resource-resolver-secret-32bytes",
+                services=services, sources=[source], trusted_plugins={"reference"},
+                enabled_plugins={"reference"})
+
+        missing = Host()
+        response = app_for(missing).test_client().get(
+            "/resource-reference/sample-record/res-1")
+        self.assertEqual(response.status_code, 403)
+        self.assertIsNone(missing.request)
+
+        foreign = Host()
+        response = app_for(foreign, lambda _ident, _kind: ResourceContext(
+            "sample-record", "res-1", "account-b")).test_client().get(
+                "/resource-reference/sample-record/res-1")
+        self.assertEqual(response.status_code, 403)
+        self.assertIsNone(foreign.request)
+
+        mismatched = Host()
+        response = app_for(mismatched, lambda _ident, _kind: ResourceContext(
+            "sample-record", "res-other", "account-a")).test_client().get(
+                "/resource-reference/sample-record/res-1")
+        self.assertEqual(response.status_code, 403)
+        self.assertIsNone(mismatched.request)
+
+        type_mismatch = Host()
+        response = app_for(type_mismatch, lambda _ident, _kind: ResourceContext(
+            "different-type", "res-1", "account-a")).test_client().get(
+                "/resource-reference/sample-record/res-1")
+        self.assertEqual(response.status_code, 403)
+        self.assertIsNone(type_mismatch.request)
+
+        owned = Host()
+        resolved = ResourceContext("sample-record", "res-1", "account-a")
+        response = app_for(owned, lambda _ident, kind: resolved if kind == "sample-record" else None
+            ).test_client().get("/resource-reference/sample-record/res-1")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(owned.request.resource_context, resolved)
 
 
 if __name__ == "__main__":
