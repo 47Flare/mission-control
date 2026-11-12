@@ -43,6 +43,28 @@ class SMTPCredentialsUnavailable(RuntimeError):
 
 
 @dataclass(frozen=True)
+class SMTPSenderPolicy:
+    """Host-owned allowlist of sender identities the SMTP adapter may use."""
+
+    allowed_addresses: tuple[str, ...] = (SUPPORT_ADDRESS,)
+
+    def __post_init__(self):
+        if (not isinstance(self.allowed_addresses, tuple) or not self.allowed_addresses
+                or len(set(self.allowed_addresses)) != len(self.allowed_addresses)):
+            raise ValueError("smtp_sender_policy_invalid")
+        for address in self.allowed_addresses:
+            display, parsed = parseaddr(address) if isinstance(address, str) else (None, "")
+            if (display or parsed != address or "\r" in address or "\n" in address
+                    or re.fullmatch(r"[^\s@<>]+@[^\s@<>]+", address) is None):
+                raise ValueError("smtp_sender_policy_invalid")
+
+    def allows(self, address: str) -> bool:
+        return isinstance(address, str) and any(
+            address.casefold() == approved.casefold()
+            for approved in self.allowed_addresses)
+
+
+@dataclass(frozen=True)
 class SMTPTransportConfig:
     """Validated transport and sender settings supplied by the Core host."""
 
@@ -85,7 +107,7 @@ class CoreTransactionalMailer:
     def __init__(self, password: str = "", *, username: str | None = None,
                  config: SMTPTransportConfig | None = None, smtp_factory=None,
                  starttls_factory=None, timeout: float = 12.0,
-                 password_provider=None):
+                 password_provider=None, sender_policy: SMTPSenderPolicy | None = None):
         config = config or SMTPTransportConfig(username=username or SUPPORT_ADDRESS)
         if not isinstance(config, SMTPTransportConfig):
             raise TypeError("SMTP transport configuration is required")
@@ -94,14 +116,21 @@ class CoreTransactionalMailer:
         self._password = password if isinstance(password, str) else ""
         if password_provider is not None and not callable(password_provider):
             raise TypeError("SMTP password provider must be callable")
+        if sender_policy is None:
+            sender_policy = SMTPSenderPolicy()
+        if not isinstance(sender_policy, SMTPSenderPolicy):
+            raise TypeError("host-owned SMTP sender policy is required")
+        if not sender_policy.allows(config.sender_email):
+            raise ValueError("smtp_sender_not_allowed")
         self._password_provider = password_provider
+        self.sender_policy = sender_policy
         self.config = config
         self._smtp_factory = smtp_factory
         self._starttls_factory = starttls_factory
         self.timeout = timeout
 
     @classmethod
-    def from_environment(cls):
+    def from_environment(cls, *, sender_policy=None):
         try:
             config = SMTPTransportConfig(
                 host=os.environ.get("FLAREBO_SMTP_HOST", SMTP_HOST),
@@ -111,9 +140,10 @@ class CoreTransactionalMailer:
                 sender_email=os.environ.get("FLAREBO_SMTP_SENDER", SUPPORT_ADDRESS),
                 sender_name=os.environ.get("FLAREBO_SMTP_SENDER_NAME", "47Flare Mission Control"),
                 public_base_url=os.environ.get("FLAREBO_PUBLIC_BASE_URL", PUBLIC_BASE_URL))
+            return cls(os.environ.get("FLAREBO_SMTP_PASSWORD", ""), config=config,
+                       sender_policy=sender_policy)
         except (TypeError, ValueError):
             return cls("")
-        return cls(os.environ.get("FLAREBO_SMTP_PASSWORD", ""), config=config)
 
     @property
     def configured(self) -> bool:
@@ -130,7 +160,7 @@ class CoreTransactionalMailer:
         return value
 
     @classmethod
-    def from_core_settings(cls, store, schema):
+    def from_core_settings(cls, store, schema, *, sender_policy=None):
         """Build the mailer from a host-registered Core schema.
 
         A missing secret leaves the mailer dormant; schema or configuration
@@ -156,7 +186,8 @@ class CoreTransactionalMailer:
         )
         provider = lambda: store.resolve_secret_for_host(
             schema, "mail.smtp_password", scope="core", scope_id="global")
-        return cls(config=config, password_provider=provider)
+        return cls(config=config, password_provider=provider,
+                   sender_policy=sender_policy)
 
     def _connect_authenticated(self):
         context = ssl.create_default_context()

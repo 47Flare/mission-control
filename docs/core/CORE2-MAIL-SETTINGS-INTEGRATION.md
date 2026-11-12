@@ -13,6 +13,12 @@ remetente, nome de remetente, URL pública e referência do segredo SMTP. Os
 defaults reproduzem os valores legados; ativar Core Settings sem valores
 explícitos não altera por si só o transporte atual.
 
+O campo `mail.sender_email` não constitui autorização para usar esse endereço.
+O mailer aplica uma allowlist de identidades injetada pelo host; por omissão,
+só `support@47flare.com` é aceite. Um host que aprove identidades adicionais
+tem de fornecer explicitamente `SMTPSenderPolicy` durante a composição. Um
+remetente fora da política deixa o mailer indisponível antes da ligação SMTP.
+
 ## Segredo
 
 `mail.smtp_password` é uma referência Secret Store em scope global Core. O
@@ -37,7 +43,7 @@ memória do mailer. Nenhuma destas alterações inicia worker, valida conexão,
 executa probe ou envia mensagens automaticamente.
 
 Esta integração não fornece ainda formulário para provisionar ou revogar a
-password, allowlist de remetentes/destinatários, política de egress, API Core
-genérica de email, outbox comum ou templates. Não ativar SMTP real até haver
-política de destinos/egress, chave externa validada e teste autorizado num
-ambiente isolado.
+password, allowlist de destinatários, política de egress, API Core genérica de
+email, outbox comum ou templates. Não ativar SMTP real até haver política de
+destinos/egress, chave externa validada e teste autorizado num ambiente
+isolado.

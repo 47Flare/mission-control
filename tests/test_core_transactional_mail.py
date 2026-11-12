@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 from core.transactional_mail import (
     CoreTransactionalMailer, PUBLIC_BASE_URL, SMTP_HOST, SMTP_PORT, SUPPORT_ADDRESS,
-    SMTPTransportConfig,
+    SMTPSenderPolicy, SMTPTransportConfig,
 )
 
 
@@ -57,7 +57,8 @@ class CoreTransactionalMailTests(unittest.TestCase):
             return smtp
 
         mailer = CoreTransactionalMailer("synthetic-only", config=config,
-                                        starttls_factory=factory)
+            starttls_factory=factory,
+            sender_policy=SMTPSenderPolicy(("notifications@lab.invalid",)))
         result = mailer.send_activation_invite(recipient="client@lab.invalid",
             display_name="Lab User", token="synthetic-token",
             expires_at="2030-01-02T00:00:00+00:00")
@@ -85,6 +86,14 @@ class CoreTransactionalMailTests(unittest.TestCase):
         self.assertEqual((result.state, result.error_code),
                          ("unavailable", "smtp_not_configured"))
         self.assertFalse(called)
+
+    def test_environment_sender_outside_host_allowlist_fails_closed(self):
+        with patch.dict("os.environ", {
+                "FLAREBO_SMTP_PASSWORD": "synthetic-only",
+                "FLAREBO_SMTP_SENDER": "attacker@example.test"}, clear=True):
+            mailer = CoreTransactionalMailer.from_environment()
+        self.assertFalse(mailer.configured)
+        self.assertEqual(mailer.config.sender_email, SUPPORT_ADDRESS)
 
     def test_transport_configuration_rejects_plaintext_and_header_injection(self):
         with self.assertRaisesRegex(ValueError, "smtp_configuration_invalid"):

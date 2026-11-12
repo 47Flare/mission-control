@@ -7,7 +7,9 @@ import unittest
 from core.configuration import CoreSettingsStore
 from core.mail_settings import core_mail_settings_schema
 from core.secret_store import SecretStore
-from core.transactional_mail import CoreTransactionalMailer, SMTPTransportConfig
+from core.transactional_mail import (
+    CoreTransactionalMailer, SMTPSenderPolicy, SMTPTransportConfig,
+)
 
 
 class SyntheticKeyProvider:
@@ -80,7 +82,8 @@ class CoreMailSettingsTests(unittest.TestCase):
             sessions.append(result)
             return result
 
-        mailer = CoreTransactionalMailer.from_core_settings(self.store, self.schema)
+        mailer = CoreTransactionalMailer.from_core_settings(self.store, self.schema,
+            sender_policy=SMTPSenderPolicy(("gateway@example.test",)))
         mailer._smtp_factory = smtp_factory
         mailer._starttls_factory = smtp_factory
         self.assertTrue(mailer.configured)
@@ -123,6 +126,16 @@ class CoreMailSettingsTests(unittest.TestCase):
             display_name="Synthetic User", token="synthetic-token", expires_at="synthetic")
         self.assertEqual((result.state, result.error_code), ("unavailable", "smtp_not_configured"))
         self.assertEqual(calls, [])
+
+    def test_unapproved_sender_setting_is_rejected_before_transport(self):
+        self.store.write(self.schema, scope="core", scope_id="global", values={
+            "mail.sender_email": "attacker@example.test",
+        }, actor_ref="synthetic-superadmin", expected_revision=0)
+        with self.assertRaisesRegex(ValueError, "smtp_sender_not_allowed"):
+            CoreTransactionalMailer.from_core_settings(self.store, self.schema)
+        approved = SMTPSenderPolicy(("support@47flare.com", "billing@47flare.com"))
+        self.assertTrue(approved.allows("BILLING@47FLARE.COM"))
+        self.assertFalse(approved.allows("attacker@example.test"))
 
     def test_secret_store_read_failure_fails_closed(self):
         self._configure_password("synthetic-password")
