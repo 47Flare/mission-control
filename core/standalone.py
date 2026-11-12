@@ -173,8 +173,14 @@ class _StandaloneDashboardReadModel:
                 from flask import abort
                 abort(403)
             tools = ()
+            tools = ({"category": ("Conta", "Account"),
+                      "name": ("Os meus serviços", "My services"),
+                      "description": ("Serviços associados à conta selecionada.",
+                                      "Services associated with the selected account."),
+                      "path": "/dashboard/client/services", "state": "operational",
+                      "icon": "◇"},)
             if self.store.has_permission(identity.subject_id, identity.account_id, "servers:view"):
-                tools = ({"category": ("Recursos", "Resources"),
+                tools = tools + ({"category": ("Recursos", "Resources"),
                           "name": ("Servidores", "Servers"),
                           "description": ("Recursos associados à conta selecionada.",
                                           "Resources linked to the selected account."),
@@ -202,7 +208,7 @@ class _StandaloneDashboardReadModel:
                 "name": ("Clientes e contas", "Clients and accounts"),
                 "description": ("Registar e gerir contas de cliente.",
                                 "Create and manage client accounts."),
-                "path": "/dashboard/admin/core/accounts",
+                "path": "/dashboard/admin/core/customers",
                 "state": "operational",
                 "icon": "◫",
             }, {
@@ -343,6 +349,8 @@ def create_standalone_app(instance_root: str | Path):
     app.extensions["47flare.core_transactional_mailer"] = CoreTransactionalMailer.from_environment()
     from .administration_routes import register_administration_routes
     register_administration_routes(app, administration, getattr(auth, "client_access", None))
+    from .phase_b_routes import register_phase_b_routes
+    register_phase_b_routes(app, administration)
     if getattr(auth, "client_access", None) is not None:
         app.extensions["47flare.client_access"] = auth.client_access
     from .standalone_google import register_standalone_google

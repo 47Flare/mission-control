@@ -28,6 +28,11 @@ _ADMIN_MESSAGES = {
     "role_invalid": ("O papel selecionado não é válido.", "The selected role is invalid."),
     "capability_invalid": ("A permissão selecionada não é válida.", "The selected capability is invalid."),
     "membership_required": ("Associa o utilizador à conta antes de conceder permissões.", "Associate the user with the account before granting permissions."),
+    "last_account_manager": ("A conta tem de manter pelo menos um administrador ativo.", "The account must retain at least one active administrator."),
+    "capability_unavailable": ("A permissão selecionada não está disponível nesta instância.", "The selected permission is not available in this instance."),
+    "permission_effect_invalid": ("O efeito do override não é válido.", "The permission override effect is invalid."),
+    "permission_reason_required": ("Indica o motivo da exceção de permissão.", "Provide a reason for the permission exception."),
+    "feature_unavailable": ("A funcionalidade selecionada não está disponível nesta instância.", "The selected feature is not available in this instance."),
     "action_invalid": ("A operação pedida não está disponível.", "The requested operation is unavailable."),
 }
 
@@ -35,6 +40,7 @@ _ADMIN_SUCCESSES = {
     "user_created": ("Utilizador pendente registado.", "Pending user registered."),
     "user_recovered_pending": ("Identidade recuperada como pendente. Associa-a a uma conta antes de enviar o convite.", "Identity recovered as pending. Associate it with an account before sending an invitation."),
     "membership_added": ("Identidade reutilizada ou criada e associada à conta. Não foram concedidas permissões.", "Identity reused or created and associated with the account. No permissions were granted."),
+    "membership_role_updated": ("Papel da associação atualizado.", "Membership role updated."),
     "activation_revoked": ("Convite revogado. A ligação anterior já não pode ser utilizada.", "Invitation revoked. The previous link can no longer be used."),
     "activation_sent": ("O servidor SMTP aceitou o convite; a entrega final não é confirmada por este estado.", "The SMTP server accepted the invitation; final delivery is not confirmed by this status."),
     "activation_already_sent": ("Já existe um convite válido enviado. Não foi enviado outro.", "A valid invitation has already been sent. No second message was sent."),
@@ -90,6 +96,11 @@ def register_administration_routes(app, store, client_access):
             current_app.logger.error("Core administration read failed")
             return "Core administration is unavailable.", 503
         csrf = current_app.extensions["47flare.csrf"].token()
+        manager = current_app.extensions.get("47flare.plugin_manager")
+        capabilities = {"servers:view"}
+        if manager is not None:
+            capabilities.update(permission for permission in manager.permissions
+                                if not permission.startswith(("admin:", "core:")))
         requested_language = request.args.get("lang")
         language = requested_language if requested_language in {"pt", "en"} else (
             request.accept_languages.best_match(["pt", "en"]) or "pt")
@@ -100,6 +111,7 @@ def register_administration_routes(app, store, client_access):
                                         mail_available=bool(current_app.extensions.get(
                                             "47flare.core_transactional_mailer")
                                             and current_app.extensions["47flare.core_transactional_mailer"].configured),
+                                        capabilities=sorted(capabilities),
                                         language=language, section=section))
 
     @app.get("/dashboard/admin/core/superadmins")
@@ -196,6 +208,26 @@ def register_administration_routes(app, store, client_access):
             if not auth_store.unlock_identity(target_id, identity.subject_id):
                 return no_store(redirect("/dashboard/admin/core/users?error=unlock_unavailable", code=303))
             return no_store(redirect("/dashboard/admin/core/users?unlocked=1", code=303))
+        if action in {"permission_grant", "permission_override"}:
+            manager = current_app.extensions.get("47flare.plugin_manager")
+            capability = request.form.get("capability", "")
+            available = {"servers:view"} | ({permission for permission in manager.permissions
+                if not permission.startswith(("admin:", "core:"))} if manager else set())
+            if capability not in available:
+                return no_store(redirect("/dashboard/admin/core/permissions?error=capability_unavailable", code=303))
+        if action == "permission_override":
+            try:
+                store.set_account_permission_override(identity.subject_id,
+                    request.form.get("account_id", ""),request.form.get("capability", ""),
+                    request.form.get("resource_type", "*"),request.form.get("effect", ""),
+                    request.form.get("reason", ""))
+            except ValueError as exc:
+                code=str(exc) if str(exc) in _ADMIN_MESSAGES else "invalid_input"
+                return no_store(redirect("/dashboard/admin/core/permissions?error="+code,code=303))
+            except Exception:
+                current_app.logger.error("Core permission override failed")
+                return "Core permission override failed.",503
+            return no_store(redirect("/dashboard/admin/core/permissions?success=permission_override",code=303))
         if len(action) > 40:
             abort(400)
         if action == "user_activation_revoke":
@@ -267,7 +299,11 @@ def register_administration_routes(app, store, client_access):
             return "Core administration change failed.", 503
         success = {"user_create": "user_created",
                    "user_recover_pending": "user_recovered_pending",
-                   "membership_add_by_email": "membership_added"}.get(action)
+                   "membership_add_by_email": "membership_added",
+                   "membership_role_update": "membership_role_updated",
+                   "permission_grant": "permission_granted",
+                   "permission_revoke": "permission_revoked",
+                   "permission_override": "permission_override"}.get(action)
         target = ("/dashboard/admin/core/users" if action in {"user_create", "user_recover_pending"}
                   else "/dashboard/admin/core/accounts" if action == "membership_add_by_email"
                   else "/dashboard/admin/core")

@@ -84,7 +84,7 @@ class AdministrationStore:
         db = self._connect()
         try:
             row = db.execute("SELECT version FROM core_admin_schema LIMIT 1").fetchone()
-            if row is None or row[0] != 5:
+            if row is None or row[0] != 6:
                 raise RuntimeError("core_admin_schema_not_initialized")
         except sqlite3.OperationalError as exc:
             raise RuntimeError("core_admin_schema_not_initialized") from exc
@@ -129,7 +129,7 @@ class AdministrationStore:
             db.execute("BEGIN IMMEDIATE")
             db.execute("CREATE TABLE IF NOT EXISTS core_admin_schema (version INTEGER NOT NULL)")
             version = db.execute("SELECT version FROM core_admin_schema LIMIT 1").fetchone()
-            if version and version[0] > 5:
+            if version and version[0] > 6:
                 raise RuntimeError("core_admin_schema_newer_than_code")
             statements = ("""
             CREATE TABLE IF NOT EXISTS core_accounts (
@@ -251,10 +251,26 @@ class AdministrationStore:
               capability TEXT NOT NULL, resource_id TEXT NOT NULL DEFAULT '*',
               granted_by TEXT NOT NULL, granted_at TEXT NOT NULL, revoked_at TEXT,
               PRIMARY KEY(user_id,account_id,capability,resource_id))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS core_service_catalog (
+              id TEXT PRIMARY KEY, service_key TEXT NOT NULL UNIQUE,
+              name TEXT NOT NULL, service_type TEXT NOT NULL,
+              plugin_id TEXT, status TEXT NOT NULL CHECK(status IN ('active','inactive')),
+              description TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL,
+              created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""")
+            columns = {row[1] for row in db.execute("PRAGMA table_info(core_account_services)")}
+            if "catalog_service_id" not in columns:
+                db.execute("ALTER TABLE core_account_services ADD COLUMN catalog_service_id TEXT REFERENCES core_service_catalog(id)")
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS core_account_services_catalog_unique "
+                       "ON core_account_services(account_id,catalog_service_id) "
+                       "WHERE catalog_service_id IS NOT NULL")
+            db.execute("""CREATE TABLE IF NOT EXISTS core_admin_operations (
+              operation_key TEXT PRIMARY KEY, actor_id TEXT NOT NULL,
+              request_hash TEXT NOT NULL, result_json TEXT NOT NULL,
+              created_at TEXT NOT NULL)""")
             if not version:
-                db.execute("INSERT INTO core_admin_schema(version) VALUES(5)")
-            elif version[0] < 5:
-                db.execute("UPDATE core_admin_schema SET version=5")
+                db.execute("INSERT INTO core_admin_schema(version) VALUES(6)")
+            elif version[0] < 6:
+                db.execute("UPDATE core_admin_schema SET version=6")
             db.commit()
             try:
                 self.path.chmod(0o600)
@@ -277,7 +293,7 @@ class AdministrationStore:
                     EXISTS(SELECT 1 FROM core_user_permission_grants g WHERE g.user_id=u.id AND g.revoked_at IS NULL) AS has_active_grants,
                     (SELECT COUNT(*) FROM core_memberships m WHERE m.user_id=u.id) AS membership_count
                     FROM core_users u WHERE role='client' ORDER BY display_name COLLATE NOCASE""",
-                "memberships": "SELECT m.*,u.display_name,a.name AS account_name FROM core_memberships m JOIN core_users u ON u.id=m.user_id JOIN core_accounts a ON a.id=m.account_id ORDER BY a.name,u.display_name",
+                "memberships": "SELECT m.*,u.display_name,u.status AS user_status,a.name AS account_name,(SELECT COUNT(*) FROM core_memberships mm JOIN core_users uu ON uu.id=mm.user_id WHERE mm.account_id=m.account_id AND mm.role='manager' AND uu.status='active') AS active_manager_count FROM core_memberships m JOIN core_users u ON u.id=m.user_id JOIN core_accounts a ON a.id=m.account_id ORDER BY a.name,u.display_name",
                 "grants": "SELECT g.*,u.display_name,a.name AS account_name FROM core_user_permission_grants g JOIN core_users u ON u.id=g.user_id JOIN core_accounts a ON a.id=g.account_id WHERE g.revoked_at IS NULL ORDER BY a.name,u.display_name,g.capability",
                 "servers": "SELECT s.*,a.name AS account_name FROM core_servers s JOIN core_accounts a ON a.id=s.account_id ORDER BY s.name",
                 "audit": "SELECT * FROM core_admin_audit ORDER BY id DESC LIMIT 100",
@@ -287,8 +303,20 @@ class AdministrationStore:
                 "packages": "SELECT p.*, (SELECT MAX(version) FROM core_package_versions v WHERE v.package_id=p.id) AS latest_version FROM core_packages p ORDER BY p.name COLLATE NOCASE",
                 "account_packages": "SELECT ap.*,a.name AS account_name,p.name AS package_name FROM core_account_packages ap JOIN core_accounts a ON a.id=ap.account_id JOIN core_packages p ON p.id=ap.package_id ORDER BY a.name,p.name",
                 "account_services": "SELECT s.*,a.name AS account_name FROM core_account_services s JOIN core_accounts a ON a.id=s.account_id ORDER BY a.name,s.name",
+                "service_catalog": "SELECT * FROM core_service_catalog ORDER BY name COLLATE NOCASE",
                 "package_entitlements": "SELECT e.*,p.name AS package_name FROM core_package_entitlements e JOIN core_packages p ON p.id=e.package_id ORDER BY p.name,e.package_version,e.capability",
+                "permission_overrides": "SELECT o.*,a.name AS account_name FROM core_account_permission_overrides o JOIN core_accounts a ON a.id=o.account_id ORDER BY a.name,o.capability",
             }.items()}
+            import json
+            for package in result["packages"]:
+                version_row = db.execute("SELECT definition_json FROM core_package_versions WHERE package_id=? AND version=?",
+                                         (package["id"], package["latest_version"])).fetchone()
+                try:
+                    definition = json.loads(version_row[0]) if version_row else {}
+                except (TypeError, ValueError):
+                    definition = {}
+                package["latest_capabilities"] = definition.get("capabilities", [])
+                package["latest_features"] = definition.get("features", [])
             result["grants"].extend(dict(row) for row in db.execute("""SELECT g.*,u.display_name,a.name AS account_name
                 FROM core_plugin_permission_grants g JOIN core_users u ON u.id=g.user_id
                 JOIN core_accounts a ON a.id=g.account_id WHERE g.revoked_at IS NULL
@@ -921,15 +949,16 @@ class AdministrationStore:
             raise ValueError("capability_invalid")
         return value
 
-    def create_package(self, actor, name, description, capabilities):
+    def create_package(self, actor, name, description, capabilities, *, features=(), available_capabilities=None, available_features=None):
         """Create package v1; definitions are immutable and contain no secrets."""
         import json
         actor, name = _text(actor, 200), _text(name)
         description = _optional_text(description, 1000, multiline=True)
         if not isinstance(capabilities, (list, tuple)) or len(capabilities) > 100:
             raise ValueError("package_definition_invalid")
-        normalized = sorted({self._capability(x) for x in capabilities})
-        definition = {"capabilities": normalized}
+        normalized = self._available_capabilities(capabilities, available_capabilities)
+        normalized_features = self._available_features(features, available_features)
+        definition = {"capabilities": normalized, "features": normalized_features}
         package_id, now = "pkg_" + uuid4().hex, _now()
         db = self._connect()
         try:
@@ -944,21 +973,30 @@ class AdministrationStore:
         except Exception: db.rollback(); raise
         finally: db.close()
 
-    def create_package_version(self, actor, package_id, capabilities):
+    def create_package_version(self, actor, package_id, capabilities, *, features=None,
+                               available_capabilities=None, available_features=None):
         """Publish a new immutable package definition without changing existing assignments."""
         import json
         actor, package_id = _text(actor, 200), _text(package_id, 64)
         if not isinstance(capabilities, (list, tuple)) or len(capabilities) > 100:
             raise ValueError("package_definition_invalid")
-        normalized = sorted({self._capability(value) for value in capabilities})
+        normalized = self._available_capabilities(capabilities, available_capabilities)
         now, db = _now(), self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
             package = db.execute("SELECT status FROM core_packages WHERE id=?", (package_id,)).fetchone()
             if package is None or package["status"] != "active":
                 raise ValueError("record_not_available")
+            previous = db.execute("SELECT definition_json FROM core_package_versions WHERE package_id=? ORDER BY version DESC LIMIT 1",
+                                  (package_id,)).fetchone()
+            if features is None:
+                try:
+                    features = json.loads(previous[0]).get("features", []) if previous else []
+                except (TypeError, ValueError):
+                    features = []
+            normalized_features = self._available_features(features, available_features)
             version = db.execute("SELECT COALESCE(MAX(version),0)+1 FROM core_package_versions WHERE package_id=?",(package_id,)).fetchone()[0]
-            db.execute("INSERT INTO core_package_versions VALUES(?,?,?,?,?)",(package_id,version,json.dumps({"capabilities":normalized},sort_keys=True,separators=(",",":")),actor,now))
+            db.execute("INSERT INTO core_package_versions VALUES(?,?,?,?,?)",(package_id,version,json.dumps({"capabilities":normalized,"features":normalized_features},sort_keys=True,separators=(",",":")),actor,now))
             db.executemany("INSERT INTO core_package_entitlements VALUES(?,?,?,?,?)",[(package_id,version,cap,"*",now) for cap in normalized])
             db.execute("UPDATE core_packages SET updated_at=? WHERE id=?",(now,package_id))
             db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?, 'package.version_created','package',?)",(now,actor,package_id+":"+str(version)))
@@ -983,6 +1021,494 @@ class AdministrationStore:
         except Exception: db.rollback(); raise
         finally: db.close()
 
+    @staticmethod
+    def _available_capabilities(values, available):
+        if not isinstance(values, (list, tuple)) or len(values) > 100:
+            raise ValueError("package_definition_invalid")
+        normalized = sorted({AdministrationStore._capability(value) for value in values})
+        allowed = None if available is None else set(available) | {"servers:view"}
+        if allowed is not None and not set(normalized).issubset(allowed):
+            raise ValueError("capability_unavailable")
+        return normalized
+
+    @staticmethod
+    def _available_features(values, available):
+        if not isinstance(values, (list, tuple)) or len(values) > 100:
+            raise ValueError("package_definition_invalid")
+        normalized = sorted(set(values))
+        if any(not isinstance(value, str) or not re.fullmatch(r"[a-z][a-z0-9_.-]{0,99}", value)
+               for value in normalized):
+            raise ValueError("package_definition_invalid")
+        if available is not None and not set(normalized).issubset(set(available)):
+            raise ValueError("feature_unavailable")
+        return normalized
+
+    def create_customer_operation(self, actor, operation_key, values, *, available_capabilities=(), available_features=()):
+        """Atomically create an account, its manager, package and service links.
+
+        The signed-session CSRF token is checked by the route. The independent
+        idempotency key makes browser retries safe, while request hashes prevent
+        a key from being reused for a different customer payload.
+        """
+        import json
+        actor = _text(actor, 200)
+        if not isinstance(operation_key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", operation_key):
+            raise ValueError("operation_key_invalid")
+        account_name = _text(values.get("account_name"))
+        display_name = _text(values.get("display_name"))
+        email = _email(values.get("email", ""))
+        package_id = values.get("package_id", "")
+        custom_name = values.get("custom_package_name", "")
+        capabilities = self._available_capabilities(
+            values.get("capabilities", []), available_capabilities)
+        features = self._available_features(values.get("features", []), available_features)
+        if not isinstance(package_id, str) or len(package_id) > 64:
+            raise ValueError("record_not_available")
+        if not isinstance(custom_name, str):
+            raise ValueError("package_name_invalid")
+        custom_name = _text(custom_name) if not package_id else ""
+        service_ids = values.get("service_ids", [])
+        if not isinstance(service_ids, (list, tuple)) or len(service_ids) > 30:
+            raise ValueError("service_selection_invalid")
+        service_ids = sorted({_text(item, 64) for item in service_ids})
+        new_service = values.get("new_service") or None
+        if new_service is not None:
+            if not isinstance(new_service, dict):
+                raise ValueError("service_invalid")
+            new_service = {
+                "name": _text(new_service.get("name")),
+                "service_type": _text(new_service.get("service_type"), 80),
+                "plugin_id": _optional_text(new_service.get("plugin_id") or "", 80) or None,
+                "reference": _optional_text(new_service.get("reference") or "", 254),
+            }
+            if new_service["plugin_id"] and not re.fullmatch(r"[a-z][a-z0-9-]{0,62}", new_service["plugin_id"]):
+                raise ValueError("plugin_id_invalid")
+        if package_id and (capabilities or features):
+            raise ValueError("package_selection_conflict")
+        request_body = {
+            "account_name": account_name, "display_name": display_name, "email": email,
+            "package_id": package_id or None, "custom_package_name": custom_name or None,
+            "capabilities": capabilities if not package_id else [],
+            "features": features if not package_id else [],
+            "service_ids": service_ids, "new_service": new_service,
+        }
+        canonical = json.dumps(request_body, sort_keys=True, separators=(",", ":"))
+        request_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        now = _now()
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            existing_operation = db.execute(
+                "SELECT actor_id,request_hash,result_json FROM core_admin_operations WHERE operation_key=?",
+                (operation_key,)).fetchone()
+            if existing_operation:
+                if existing_operation["actor_id"] != actor or existing_operation["request_hash"] != request_hash:
+                    raise ValueError("operation_key_conflict")
+                result = json.loads(existing_operation["result_json"])
+                result["replayed"] = True
+                db.commit()
+                return result
+
+            account_id = "acc_" + uuid4().hex
+            db.execute("INSERT INTO core_accounts VALUES(?,?,'active',?,?)",
+                       (account_id, account_name, now, now))
+            user = db.execute("SELECT id,role,status FROM core_users WHERE email=? COLLATE NOCASE",
+                              (email,)).fetchone()
+            if user:
+                if user["role"] != "client":
+                    raise ValueError("email_already_registered")
+                if user["status"] == "disabled":
+                    raise ValueError("user_recovery_required")
+                user_id, user_status = user["id"], user["status"]
+            else:
+                user_id, user_status = "usr_" + uuid4().hex, "pending"
+                db.execute("""INSERT INTO core_users
+                  (id,username,display_name,email,role,local_admin_id,status,created_at,updated_at)
+                  VALUES(?,NULL,?,?, 'client',NULL,'pending',?,?)""",
+                  (user_id, display_name, email, now, now))
+                db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,'user.created','user',?)",
+                           (now, actor, user_id))
+            db.execute("INSERT INTO core_memberships VALUES(?,?, 'manager',?)",
+                       (user_id, account_id, now))
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,'account.created','account',?)",
+                       (now, actor, account_id))
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,'membership.created','membership',?)",
+                       (now, actor, user_id + ":" + account_id))
+
+            if package_id:
+                package = db.execute("""SELECT p.status,MAX(v.version) AS version
+                    FROM core_packages p JOIN core_package_versions v ON v.package_id=p.id
+                    WHERE p.id=? GROUP BY p.id""", (package_id,)).fetchone()
+                if package is None or package["status"] != "active":
+                    raise ValueError("record_not_available")
+                selected_package_id, version = package_id, package["version"]
+            else:
+                definition = json.dumps({"capabilities": capabilities, "features": features}, sort_keys=True,
+                                        separators=(",", ":"))
+                reusable = db.execute("""SELECT p.id,p.status,v.version,v.definition_json
+                    FROM core_packages p JOIN core_package_versions v ON v.package_id=p.id
+                    WHERE p.name=? COLLATE NOCASE ORDER BY v.version DESC LIMIT 1""",
+                    (custom_name,)).fetchone()
+                if reusable:
+                    if reusable["status"] != "active" or reusable["definition_json"] != definition:
+                        raise ValueError("package_name_already_exists")
+                    selected_package_id, version = reusable["id"], reusable["version"]
+                else:
+                    selected_package_id, version = "pkg_" + uuid4().hex, 1
+                    db.execute("INSERT INTO core_packages VALUES(?,?,?,'active',?,?)",
+                               (selected_package_id, custom_name, "Pacote personalizado da conta " + account_name,
+                                now, now))
+                    db.execute("INSERT INTO core_package_versions VALUES(?,1,?,?,?)",
+                               (selected_package_id, definition, actor, now))
+                    db.executemany("INSERT INTO core_package_entitlements VALUES(?,1,?,'*',?)",
+                                   [(selected_package_id, cap, now) for cap in capabilities])
+                    db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,'package.created','package',?)",
+                               (now, actor, selected_package_id))
+            assignment_id = "ap_" + uuid4().hex
+            db.execute("INSERT INTO core_account_packages VALUES(?,?,?,?,'active',?,NULL,?,?)",
+                       (assignment_id, account_id, selected_package_id, version, now, actor, now))
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,'package.assigned','account_package',?)",
+                       (now, actor, assignment_id))
+
+            linked_service_ids = []
+            for catalog_id in service_ids:
+                catalog = db.execute("SELECT id FROM core_service_catalog WHERE id=? AND status='active'",
+                                     (catalog_id,)).fetchone()
+                if catalog is None:
+                    raise ValueError("service_not_available")
+                linked_service_ids.append(catalog_id)
+            if new_service:
+                catalog_id = "sc_" + uuid4().hex
+                service_key = "custom-" + uuid4().hex
+                db.execute("""INSERT INTO core_service_catalog
+                  (id,service_key,name,service_type,plugin_id,status,description,created_by,created_at,updated_at)
+                  VALUES(?,?,?,?,?,'active','',?,?,?)""",
+                  (catalog_id, service_key, new_service["name"], new_service["service_type"],
+                   new_service["plugin_id"], actor, now, now))
+                linked_service_ids.append(catalog_id)
+            for catalog_id in linked_service_ids:
+                catalog = db.execute("SELECT * FROM core_service_catalog WHERE id=?", (catalog_id,)).fetchone()
+                association_id = "svc_" + uuid4().hex
+                reference = new_service["reference"] if new_service and catalog_id == linked_service_ids[-1] else ""
+                db.execute("""INSERT INTO core_account_services
+                  (id,account_id,name,service_type,status,plugin_id,reference,created_by,created_at,updated_at,catalog_service_id)
+                  VALUES(?,?,?,?, 'unprovisioned',?,?,?,?,?,?)""",
+                  (association_id, account_id, catalog["name"], catalog["service_type"],
+                   catalog["plugin_id"], reference, actor, now, now, catalog_id))
+                db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,'service.associated','account_service',?)",
+                           (now, actor, association_id))
+            result = {"account_id": account_id, "user_id": user_id,
+                      "user_status": user_status, "package_id": selected_package_id,
+                      "package_version": version, "assignment_id": assignment_id,
+                      "service_catalog_ids": linked_service_ids, "replayed": False}
+            db.execute("INSERT INTO core_admin_operations VALUES(?,?,?,?,?)",
+                       (operation_key, actor, request_hash,
+                        json.dumps(result, sort_keys=True, separators=(",", ":")), now))
+            db.commit()
+            return result
+        except sqlite3.IntegrityError as exc:
+            db.rollback()
+            detail = str(exc)
+            if "core_users.email" in detail:
+                raise ValueError("email_already_registered") from exc
+            if "core_packages.name" in detail:
+                raise ValueError("package_name_already_exists") from exc
+            if "core_account_services_catalog_unique" in detail:
+                raise ValueError("service_already_associated") from exc
+            raise ValueError("conflict_or_reference_invalid") from exc
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def update_membership_role(self, actor, user_id, account_id, role):
+        actor, user_id, account_id = _text(actor, 200), _text(user_id, 64), _text(account_id, 64)
+        if role not in {"member", "manager"}:
+            raise ValueError("role_invalid")
+        now, db = _now(), self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            current = db.execute("""SELECT m.role,u.status FROM core_memberships m
+                JOIN core_users u ON u.id=m.user_id JOIN core_accounts a ON a.id=m.account_id
+                WHERE m.user_id=? AND m.account_id=? AND a.status='active'""",
+                (user_id, account_id)).fetchone()
+            if current is None:
+                raise ValueError("record_not_found")
+            if current["role"] == "manager" and role != "manager" and current["status"] == "active":
+                other = db.execute("""SELECT COUNT(*) FROM core_memberships m
+                    JOIN core_users u ON u.id=m.user_id
+                    WHERE m.account_id=? AND m.role='manager' AND u.status='active' AND m.user_id!=?""",
+                    (account_id, user_id)).fetchone()[0]
+                if not other:
+                    raise ValueError("last_account_manager")
+            db.execute("UPDATE core_memberships SET role=? WHERE user_id=? AND account_id=?",
+                       (role, user_id, account_id))
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?, 'membership.role_updated','membership',?)",
+                       (now, actor, user_id + ":" + account_id))
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def create_service_catalog_entry(self, actor, name, service_type, *, plugin_id=None, description=""):
+        actor, name, service_type = _text(actor,200), _text(name), _text(service_type,80)
+        plugin_id = _optional_text(plugin_id or "", 80) or None
+        if plugin_id and not re.fullmatch(r"[a-z][a-z0-9-]{0,62}", plugin_id):
+            raise ValueError("plugin_id_invalid")
+        description = _optional_text(description, 1000, multiline=True)
+        now, service_id, key = _now(), "sc_" + uuid4().hex, "custom-" + uuid4().hex
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("INSERT INTO core_service_catalog VALUES(?,?,?,?,?,'active',?,?,?,?)",
+                       (service_id,key,name,service_type,plugin_id,description,actor,now,now))
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,'service.catalog_created','service_catalog',?)",
+                       (now,actor,service_id))
+            db.commit(); return service_id
+        except sqlite3.IntegrityError as exc:
+            db.rollback(); raise ValueError("service_catalog_conflict") from exc
+        except Exception:
+            db.rollback(); raise
+        finally:
+            db.close()
+
+    def update_service_catalog_entry(self, actor, service_id, values):
+        actor, service_id = _text(actor,200), _text(service_id,64)
+        name, service_type = _text(values.get("name")), _text(values.get("service_type"),80)
+        plugin_id = _optional_text(values.get("plugin_id") or "",80) or None
+        if plugin_id and not re.fullmatch(r"[a-z][a-z0-9-]{0,62}",plugin_id):
+            raise ValueError("plugin_id_invalid")
+        description = _optional_text(values.get("description", ""),1000,multiline=True)
+        status = values.get("status")
+        if status is not None and status not in {"active", "inactive"}:
+            raise ValueError("service_state_invalid")
+        now, db = _now(), self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            changed = db.execute("UPDATE core_service_catalog SET name=?,service_type=?,plugin_id=?,description=?,status=COALESCE(?,status),updated_at=? WHERE id=?",
+                                 (name,service_type,plugin_id,description,status,now,service_id)).rowcount
+            if not changed:
+                raise ValueError("record_not_found")
+            db.execute("UPDATE core_account_services SET name=?,service_type=?,plugin_id=?,updated_at=? WHERE catalog_service_id=?",
+                       (name,service_type,plugin_id,now,service_id))
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?, 'service.catalog_updated','service_catalog',?)",
+                       (now,actor,service_id))
+            db.commit()
+        except Exception:
+            db.rollback(); raise
+        finally:
+            db.close()
+
+    def set_service_catalog_status(self, actor, service_id, status):
+        if status not in {"active", "inactive"}:
+            raise ValueError("service_state_invalid")
+        actor, service_id, now = _text(actor,200), _text(service_id,64), _now()
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            changed = db.execute("UPDATE core_service_catalog SET status=?,updated_at=? WHERE id=?",
+                                 (status,now,service_id)).rowcount
+            if not changed:
+                raise ValueError("record_not_found")
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,?,'service_catalog',?)",
+                       (now,actor,"service.catalog_"+status,service_id))
+            db.commit()
+        except Exception:
+            db.rollback(); raise
+        finally:
+            db.close()
+
+    def associate_catalog_service(self, actor, account_id, service_id, *, reference=""):
+        actor, account_id, service_id = _text(actor,200), _text(account_id,64), _text(service_id,64)
+        reference = _optional_text(reference,254)
+        now, association_id, db = _now(), "svc_"+uuid4().hex, self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            account = db.execute("SELECT 1 FROM core_accounts WHERE id=? AND status='active'",
+                                 (account_id,)).fetchone()
+            service = db.execute("SELECT * FROM core_service_catalog WHERE id=? AND status='active'",
+                                 (service_id,)).fetchone()
+            if not account or not service:
+                raise ValueError("record_not_available")
+            db.execute("""INSERT INTO core_account_services
+              (id,account_id,name,service_type,status,plugin_id,reference,created_by,created_at,updated_at,catalog_service_id)
+              VALUES(?,?,?,?,'unprovisioned',?,?,?,?,?,?)""",
+              (association_id,account_id,service["name"],service["service_type"],
+               service["plugin_id"],reference,actor,now,now,service_id))
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,'service.associated','account_service',?)",
+                       (now,actor,association_id))
+            db.commit(); return association_id
+        except sqlite3.IntegrityError as exc:
+            db.rollback(); raise ValueError("service_already_associated") from exc
+        except Exception:
+            db.rollback(); raise
+        finally:
+            db.close()
+
+    def update_account_service(self, actor, association_id, values):
+        actor, association_id = _text(actor,200), _text(association_id,64)
+        allowed_statuses = {"linked", "unprovisioned", "active", "suspended", "ended"}
+        status = values.get("status")
+        if status not in allowed_statuses:
+            raise ValueError("service_state_invalid")
+        reference = _optional_text(values.get("reference", ""),254)
+        now, db = _now(), self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            changed = db.execute("UPDATE core_account_services SET status=?,reference=?,updated_at=? WHERE id=?",
+                                 (status,reference,now,association_id)).rowcount
+            if not changed:
+                raise ValueError("record_not_found")
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?, 'service.association_updated','account_service',?)",
+                       (now,actor,association_id))
+            db.commit()
+        except Exception:
+            db.rollback(); raise
+        finally:
+            db.close()
+
+    def remove_account_service(self, actor, association_id):
+        actor, association_id, now = _text(actor,200), _text(association_id,64), _now()
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT id FROM core_account_services WHERE id=?",
+                             (association_id,)).fetchone()
+            if row is None:
+                raise ValueError("record_not_found")
+            db.execute("DELETE FROM core_account_services WHERE id=?", (association_id,))
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?, 'service.disassociated','account_service',?)",
+                       (now,actor,association_id))
+            db.commit()
+        except Exception:
+            db.rollback(); raise
+        finally:
+            db.close()
+
+    def deactivate_package(self, actor, package_id):
+        actor, package_id, now = _text(actor,200), _text(package_id,64), _now()
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            changed = db.execute("UPDATE core_packages SET status='inactive',updated_at=? WHERE id=? AND status='active'",
+                                 (now,package_id)).rowcount
+            if not changed:
+                raise ValueError("record_not_available")
+            db.execute("UPDATE core_account_packages SET status='suspended' WHERE package_id=? AND status='active'",
+                       (package_id,))
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,'package.deactivated','package',?)",
+                       (now,actor,package_id))
+            db.commit()
+        except Exception:
+            db.rollback(); raise
+        finally:
+            db.close()
+
+    def update_package_assignment_status(self, actor, assignment_id, status):
+        if status not in {"active", "suspended", "ended"}:
+            raise ValueError("package_assignment_state_invalid")
+        actor, assignment_id, now = _text(actor,200), _text(assignment_id,64), _now()
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            changed = db.execute("UPDATE core_account_packages SET status=? WHERE id=?",
+                                 (status,assignment_id)).rowcount
+            if not changed:
+                raise ValueError("record_not_found")
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,?,'account_package',?)",
+                       (now,actor,"package.assignment_"+status,assignment_id))
+            db.commit()
+        except Exception:
+            db.rollback(); raise
+        finally:
+            db.close()
+
+    def duplicate_package(self, actor, package_id, new_name):
+        import json
+        actor, package_id, new_name = _text(actor,200), _text(package_id,64), _text(new_name)
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("""SELECT p.description,v.definition_json FROM core_packages p
+                JOIN core_package_versions v ON v.package_id=p.id
+                WHERE p.id=? ORDER BY v.version DESC LIMIT 1""", (package_id,)).fetchone()
+            if row is None:
+                raise ValueError("record_not_found")
+            package_id_new, now = "pkg_"+uuid4().hex, _now()
+            db.execute("INSERT INTO core_packages VALUES(?,?,?,'active',?,?)",
+                       (package_id_new,new_name,row["description"],now,now))
+            db.execute("INSERT INTO core_package_versions VALUES(?,1,?,?,?)",
+                       (package_id_new,row["definition_json"],actor,now))
+            capabilities = __import__("json").loads(row["definition_json"]).get("capabilities", [])
+            db.executemany("INSERT INTO core_package_entitlements VALUES(?,1,?,'*',?)",
+                           [(package_id_new,cap,now) for cap in capabilities])
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,'package.duplicated','package',?)",
+                       (now,actor,package_id+":"+package_id_new))
+            db.commit(); return package_id_new
+        except sqlite3.IntegrityError as exc:
+            db.rollback(); raise ValueError("package_name_already_exists") from exc
+        except Exception:
+            db.rollback(); raise
+        finally:
+            db.close()
+
+    def update_package(self, actor, package_id, name, description, capabilities, *, features=(), available_capabilities=None, available_features=None):
+        actor, package_id, name = _text(actor,200), _text(package_id,64), _text(name)
+        description = _optional_text(description,1000,multiline=True)
+        capabilities = self._available_capabilities(capabilities,available_capabilities)
+        features = self._available_features(features,available_features)
+        db, now = self._connect(), _now()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            package = db.execute("SELECT status FROM core_packages WHERE id=?",(package_id,)).fetchone()
+            if package is None or package["status"] != "active":
+                raise ValueError("record_not_available")
+            current = db.execute("SELECT MAX(version) FROM core_package_versions WHERE package_id=?",
+                                 (package_id,)).fetchone()[0]
+            if current is None:
+                raise ValueError("record_not_found")
+            definition = __import__("json").dumps({"capabilities":capabilities,"features":features},sort_keys=True,separators=(",",":"))
+            latest = db.execute("SELECT definition_json FROM core_package_versions WHERE package_id=? AND version=?",
+                                (package_id,current)).fetchone()[0]
+            db.execute("UPDATE core_packages SET name=?,description=?,updated_at=? WHERE id=?",
+                       (name,description,now,package_id))
+            if latest != definition:
+                version = current + 1
+                db.execute("INSERT INTO core_package_versions VALUES(?,?,?,?,?)",
+                           (package_id,version,definition,actor,now))
+                db.executemany("INSERT INTO core_package_entitlements VALUES(?,?,?,?,?)",
+                               [(package_id,version,cap,"*",now) for cap in capabilities])
+                db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,'package.version_created','package',?)",
+                           (now,actor,package_id+":"+str(version)))
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,'package.updated','package',?)",
+                       (now,actor,package_id))
+            db.commit(); return (current + 1) if latest != definition else current
+        except sqlite3.IntegrityError as exc:
+            db.rollback(); raise ValueError("package_name_already_exists") from exc
+        except Exception:
+            db.rollback(); raise
+        finally:
+            db.close()
+
+    def client_services(self, user_id, account_id):
+        """Return only services attached to the client's current active account."""
+        db = self._connect()
+        try:
+            if not db.execute("""SELECT 1 FROM core_users u JOIN core_memberships m ON m.user_id=u.id
+                JOIN core_accounts a ON a.id=m.account_id WHERE u.id=? AND u.role='client'
+                AND u.status='active' AND m.account_id=? AND a.status='active'""",
+                (user_id,account_id)).fetchone():
+                return None
+            return [dict(row) for row in db.execute("""SELECT s.id,s.name,s.service_type,s.status,
+                s.plugin_id,s.reference,c.status AS catalog_status,c.description
+                FROM core_account_services s LEFT JOIN core_service_catalog c ON c.id=s.catalog_service_id
+                WHERE s.account_id=? ORDER BY s.name COLLATE NOCASE""",(account_id,))]
+        finally:
+            db.close()
+
     def create_account_service(self, actor, account_id, name, service_type, *, status="unprovisioned", plugin_id=None, reference=""):
         actor,account_id,name,service_type=_text(actor,200),_text(account_id,64),_text(name),_text(service_type,80)
         if status not in {"linked","unprovisioned"}: raise ValueError("service_state_invalid")
@@ -992,7 +1518,7 @@ class AdministrationStore:
         try:
             db.execute("BEGIN IMMEDIATE")
             if not db.execute("SELECT 1 FROM core_accounts WHERE id=? AND status='active'",(account_id,)).fetchone(): raise ValueError("record_not_available")
-            db.execute("INSERT INTO core_account_services VALUES(?,?,?,?,?,?,?,?,?,?)",(service,account_id,name,service_type,status,plugin_id,reference,actor,now,now))
+            db.execute("INSERT INTO core_account_services(id,account_id,name,service_type,status,plugin_id,reference,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",(service,account_id,name,service_type,status,plugin_id,reference,actor,now,now))
             db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,'service.registered','service',?)",(now,actor,service))
             db.commit(); return service
         except Exception: db.rollback(); raise
@@ -1125,6 +1651,22 @@ class AdministrationStore:
                         (display,email,now,entity_id))
                     event = "user.updated"
                 else:
+                    user = db.execute("SELECT status,role FROM core_users WHERE id=?",
+                                      (entity_id,)).fetchone()
+                    if user is None or user["role"] != "client":
+                        raise ValueError("record_not_found")
+                    if user["status"] == "active":
+                        managed_accounts = db.execute("""SELECT m.account_id FROM core_memberships m
+                            JOIN core_accounts a ON a.id=m.account_id
+                            WHERE m.user_id=? AND m.role='manager' AND a.status='active'""",
+                            (entity_id,)).fetchall()
+                        for managed in managed_accounts:
+                            other_managers = db.execute("""SELECT COUNT(*) FROM core_memberships m
+                                JOIN core_users u ON u.id=m.user_id
+                                WHERE m.account_id=? AND m.role='manager' AND u.status='active'
+                                  AND u.id!=?""", (managed["account_id"],entity_id)).fetchone()[0]
+                            if not other_managers:
+                                raise ValueError("last_account_manager")
                     cur = db.execute("""UPDATE core_users SET status='disabled',updated_at=?
                         WHERE id=? AND role='client' AND local_admin_id IS NULL""",
                         (now,entity_id))
@@ -1204,9 +1746,42 @@ class AdministrationStore:
                 entity, event = "membership", "membership.created"
             elif action == "membership_remove":
                 user_id, account_id = _text(values.get("user_id"),64), _text(values.get("account_id"),64)
+                member = db.execute("""SELECT m.role,u.status FROM core_memberships m
+                    JOIN core_users u ON u.id=m.user_id WHERE m.user_id=? AND m.account_id=?""",
+                    (user_id,account_id)).fetchone()
+                if member is None:
+                    raise ValueError("record_not_found")
+                if member["role"] == "manager" and member["status"] == "active":
+                    others = db.execute("""SELECT COUNT(*) FROM core_memberships m
+                        JOIN core_users u ON u.id=m.user_id WHERE m.account_id=?
+                        AND m.role='manager' AND u.status='active' AND m.user_id!=?""",
+                        (account_id,user_id)).fetchone()[0]
+                    if not others:
+                        raise ValueError("last_account_manager")
                 cur = db.execute("DELETE FROM core_memberships WHERE user_id=? AND account_id=?", (user_id,account_id))
                 if cur.rowcount != 1: raise ValueError("record_not_found")
                 entity_id, entity, event = user_id + ":" + account_id, "membership", "membership.revoked"
+            elif action == "membership_role_update":
+                user_id, account_id = _text(values.get("user_id"),64), _text(values.get("account_id"),64)
+                role = values.get("role")
+                if role not in ("member", "manager"):
+                    raise ValueError("role_invalid")
+                member = db.execute("""SELECT m.role,u.status FROM core_memberships m
+                    JOIN core_users u ON u.id=m.user_id JOIN core_accounts a ON a.id=m.account_id
+                    WHERE m.user_id=? AND m.account_id=? AND a.status='active'""",
+                    (user_id,account_id)).fetchone()
+                if member is None:
+                    raise ValueError("record_not_found")
+                if member["role"] == "manager" and role != "manager" and member["status"] == "active":
+                    others = db.execute("""SELECT COUNT(*) FROM core_memberships m
+                        JOIN core_users u ON u.id=m.user_id WHERE m.account_id=?
+                        AND m.role='manager' AND u.status='active' AND m.user_id!=?""",
+                        (account_id,user_id)).fetchone()[0]
+                    if not others:
+                        raise ValueError("last_account_manager")
+                db.execute("UPDATE core_memberships SET role=? WHERE user_id=? AND account_id=?",
+                           (role,user_id,account_id))
+                entity_id, entity, event = user_id + ":" + account_id, "membership", "membership.role_updated"
             elif action == "permission_grant":
                 user_id,account_id=_text(values.get("user_id"),64),_text(values.get("account_id"),64)
                 capability=self._capability(values.get("capability"))
