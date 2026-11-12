@@ -209,10 +209,13 @@ class StandaloneClientAccess:
             identity = self.current_identity()
             if identity is None or identity.role != "client":
                 return redirect("/dashboard/client/login", code=303)
-            decision = self.authorize(AuthorizationRequest(identity, "servers:view"))
-            if not decision.allowed:
-                abort(403)
             rows = self.store.client_servers(identity.subject_id, identity.account_id)
+            if not self.store.has_permission(identity.subject_id, identity.account_id,
+                                             "servers:view"):
+                rows = [row for row in rows if self.store.has_permission(
+                    identity.subject_id, identity.account_id, "servers:view", row["id"])]
+                if not rows:
+                    abort(403)
             return render_template("standalone_client_resources.html", rows=rows)
 
         @bp.get("/dashboard/client/resources/<resource_id>")

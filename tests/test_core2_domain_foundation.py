@@ -75,6 +75,45 @@ class Core2DomainFoundationTests(unittest.TestCase):
         self.store.assign_package(self.actor, account, package)
         self.assertFalse(self.store.has_permission(user, account, "servers:view"))
 
+    def test_resource_scoped_server_grants_resolve_live_account_ownership(self):
+        account_a = self.store.mutate(self.actor, "account_create", {"name": "Resource owner"})
+        account_b = self.store.mutate(self.actor, "account_create", {"name": "Other owner"})
+        user = self.store.mutate(self.actor, "user_create", {
+            "display_name": "Scoped member", "email": "scoped@example.test"})
+        self.store.mutate(self.actor, "membership_add", {
+            "user_id": user, "account_id": account_a, "role": "member"})
+        activation = self.store.issue_activation(user, self.actor)
+        self.assertTrue(self.store.activate_client(
+            activation, "Synthetic-Scoped-Client-Passphrase-2030!"))
+        server_a = self.store.mutate(self.actor, "server_create", {
+            "account_id": account_a, "name": "Owned synthetic server"})
+        server_b = self.store.mutate(self.actor, "server_create", {
+            "account_id": account_b, "name": "Foreign synthetic server"})
+
+        self.store.grant_permission(self.actor, user, account_a, "servers:view",
+                                    resource_id=server_a)
+        self.assertTrue(self.store.has_permission(user, account_a, "servers:view", server_a))
+        self.store.set_account_permission_override(self.actor, account_a,
+            "servers:view", "servers", "deny", "synthetic resource deny")
+        self.assertFalse(self.store.has_permission(user, account_a, "servers:view", server_a))
+        self.store.set_account_permission_override(self.actor, account_a,
+            "servers:view", "servers", "allow", "synthetic resource allow")
+        self.assertTrue(self.store.has_permission(user, account_a, "servers:view", server_a))
+        self.assertFalse(self.store.has_permission(user, account_a, "servers:view", server_b))
+        self.assertFalse(self.store.has_permission(user, account_b, "servers:view", server_a))
+        self.assertFalse(self.store.has_permission(user, account_a, "servers:view", "forged-id"))
+
+        with self.assertRaisesRegex(ValueError, "resource_not_owned"):
+            self.store.grant_permission(self.actor, user, account_a, "servers:view",
+                                        resource_id=server_b)
+        with self.assertRaisesRegex(ValueError, "resource_scope_unavailable"):
+            self.store.grant_permission(self.actor, user, account_a, "example:view",
+                                        resource_id=server_a)
+        self.assertEqual(len(self.store.snapshot()["grants"]), 1)
+        self.assertTrue(self.store.revoke_permission(self.actor, user, account_a,
+            "servers:view", resource_id=server_a))
+        self.assertFalse(self.store.has_permission(user, account_a, "servers:view", server_a))
+
     def test_plugin_deactivation_revokes_grants_and_reinstall_does_not_restore_them(self):
         account = self.store.mutate(self.actor, "account_create", {"name": "Synthetic Account"})
         user = self.store.mutate(self.actor, "user_create", {

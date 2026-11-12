@@ -33,6 +33,8 @@ _ADMIN_MESSAGES = {
     "service_not_declared": ("O serviço não está declarado por um plugin ativo.", "The service is not declared by an active plugin."),
     "service_state_invalid": ("O estado do serviço não é válido.", "The service state is invalid."),
     "membership_required": ("Associa o utilizador à conta antes de conceder permissões.", "Associate the user with the account before granting permissions."),
+    "resource_not_owned": ("O recurso selecionado não pertence à conta indicada.", "The selected resource does not belong to the selected account."),
+    "resource_scope_unavailable": ("Este tipo de recurso ainda não tem um resolvedor Core de propriedade.", "This resource type does not yet have a Core ownership resolver."),
     "action_invalid": ("A operação pedida não está disponível.", "The requested operation is unavailable."),
 }
 

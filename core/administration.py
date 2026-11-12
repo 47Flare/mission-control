@@ -839,28 +839,31 @@ class AdministrationStore:
 
     def grant_permission(self,actor,user_id,account_id,capability,*,resource_id="*"):
         capability=self._capability(capability)
+        resource_id = _text(resource_id, 64)
         now=_now(); db=self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
             if not db.execute("""SELECT 1 FROM core_users u JOIN core_memberships m ON m.user_id=u.id JOIN core_accounts a ON a.id=m.account_id
                 WHERE u.id=? AND u.role='client' AND u.status='active' AND m.account_id=? AND a.status='active'""",(user_id,account_id)).fetchone(): raise ValueError("membership_required")
+            self._validate_resource_grant(db, account_id, capability, resource_id)
             table = "core_user_permission_grants" if capability == "servers:view" else "core_plugin_permission_grants"
             db.execute(f"""INSERT INTO {table}(user_id,account_id,capability,resource_id,granted_by,granted_at,revoked_at)
                 VALUES(?,?,?,?,?,?,NULL) ON CONFLICT(user_id,account_id,capability,resource_id) DO UPDATE SET granted_by=excluded.granted_by,granted_at=excluded.granted_at,revoked_at=NULL""",(user_id,account_id,capability,resource_id,actor,now))
-            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?, 'permission.granted','permission',?)",(now,actor,user_id+":"+account_id+":"+capability))
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?, 'permission.granted','permission',?)",(now,actor,user_id+":"+account_id+":"+capability+":"+resource_id))
             db.commit()
         except Exception: db.rollback(); raise
         finally: db.close()
 
     def revoke_permission(self,actor,user_id,account_id,capability,*,resource_id="*"):
         capability=self._capability(capability)
+        resource_id = _text(resource_id, 64)
         table = "core_user_permission_grants" if capability == "servers:view" else "core_plugin_permission_grants"
         now=_now(); db=self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
             changed=db.execute(f"UPDATE {table} SET revoked_at=? WHERE user_id=? AND account_id=? AND capability=? AND resource_id=? AND revoked_at IS NULL",(now,user_id,account_id,capability,resource_id)).rowcount
             if changed:
-                db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?, 'permission.revoked','permission',?)",(now,actor,user_id+":"+account_id+":"+capability))
+                db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?, 'permission.revoked','permission',?)",(now,actor,user_id+":"+account_id+":"+capability+":"+resource_id))
             db.commit(); return changed==1
         except Exception: db.rollback(); raise
         finally: db.close()
@@ -890,7 +893,10 @@ class AdministrationStore:
             member = db.execute("SELECT 1 FROM core_users u JOIN core_memberships m ON m.user_id=u.id JOIN core_accounts a ON a.id=m.account_id WHERE u.id=? AND u.role='client' AND u.status='active' AND m.account_id=? AND a.status='active'",(user_id,account_id)).fetchone()
             if not member:
                 return False
-            override = db.execute("SELECT effect FROM core_account_permission_overrides WHERE account_id=? AND capability=? AND resource_type IN (?, '*') ORDER BY CASE effect WHEN 'deny' THEN 0 ELSE 1 END, CASE resource_type WHEN ? THEN 0 ELSE 1 END LIMIT 1", (account_id,capability,resource_id or "*",resource_id or "*")).fetchone()
+            if resource_id not in (None, "*") and not self._resource_is_owned(db, account_id, capability, resource_id):
+                return False
+            resource_type = "servers" if resource_id not in (None, "*") and capability == "servers:view" else "*"
+            override = db.execute("SELECT effect FROM core_account_permission_overrides WHERE account_id=? AND capability=? AND resource_type IN (?, '*') ORDER BY CASE effect WHEN 'deny' THEN 0 ELSE 1 END, CASE resource_type WHEN ? THEN 0 ELSE 1 END LIMIT 1", (account_id,capability,resource_type,resource_type)).fetchone()
             if override is not None and override[0] == "deny":
                 return False
             # Once a customer has entered the package model, an active package
@@ -913,6 +919,29 @@ class AdministrationStore:
                 AND u.status='active' AND m.account_id=? AND a.status='active'
                 AND (g.resource_id='*' OR g.resource_id=?)""",(user_id,account_id,capability,account_id,resource_id or "")).fetchone())
         finally: db.close()
+
+    @staticmethod
+    def _resource_is_owned(db, account_id, capability, resource_id):
+        """Resolve ownership only through a Core-owned source of truth.
+
+        The initial Core resource adapter covers servers stored in
+        ``core_servers``. Other plugin resource types remain deny-by-default
+        until their host-owned resolver is registered; a browser ID or grant
+        row alone never proves ownership.
+        """
+        if capability == "servers:view":
+            return db.execute("SELECT 1 FROM core_servers WHERE id=? AND account_id=?",
+                              (resource_id, account_id)).fetchone() is not None
+        return False
+
+    @classmethod
+    def _validate_resource_grant(cls, db, account_id, capability, resource_id):
+        if resource_id == "*":
+            return
+        if capability != "servers:view":
+            raise ValueError("resource_scope_unavailable")
+        if not cls._resource_is_owned(db, account_id, capability, resource_id):
+            raise ValueError("resource_not_owned")
 
     @staticmethod
     def _capability(value):
@@ -1095,6 +1124,19 @@ class AdministrationStore:
         finally:
             db.close()
 
+    def has_server_access(self, user_id, account_id):
+        """Return whether the member can see any server in this account."""
+        if self.has_permission(user_id, account_id, "servers:view"):
+            return True
+        db = self._connect()
+        try:
+            ids = [row[0] for row in db.execute(
+                "SELECT id FROM core_servers WHERE account_id=?", (account_id,))]
+        finally:
+            db.close()
+        return any(self.has_permission(user_id, account_id, "servers:view", ident)
+                   for ident in ids)
+
     def update_dashboard_pin(self, scope, path, action, visible_paths, default_paths):
         if action not in {"pin", "unpin", "reset"}:
             raise ValueError("invalid_pin_action")
@@ -1269,23 +1311,26 @@ class AdministrationStore:
             elif action == "permission_grant":
                 user_id,account_id=_text(values.get("user_id"),64),_text(values.get("account_id"),64)
                 capability=self._capability(values.get("capability"))
+                resource_id=_text(values.get("resource_id", "*"),64)
                 if (allowed_permissions is not None
                         and capability not in allowed_permissions):
                     raise ValueError("capability_invalid")
                 if not db.execute("""SELECT 1 FROM core_users u JOIN core_memberships m ON m.user_id=u.id JOIN core_accounts a ON a.id=m.account_id
                     WHERE u.id=? AND u.role='client' AND u.status='active' AND m.account_id=? AND a.status='active'""",(user_id,account_id)).fetchone():
                     raise ValueError("membership_required")
+                self._validate_resource_grant(db, account_id, capability, resource_id)
                 table = "core_user_permission_grants" if capability == "servers:view" else "core_plugin_permission_grants"
                 db.execute(f"""INSERT INTO {table}(user_id,account_id,capability,resource_id,granted_by,granted_at,revoked_at)
-                    VALUES(?,?,?,'*',?,?,NULL) ON CONFLICT(user_id,account_id,capability,resource_id) DO UPDATE SET granted_by=excluded.granted_by,granted_at=excluded.granted_at,revoked_at=NULL""",(user_id,account_id,capability,actor,now))
-                entity_id,entity,event=user_id+":"+account_id+":"+capability,"permission","permission.granted"
+                    VALUES(?,?,?,?,?,?,NULL) ON CONFLICT(user_id,account_id,capability,resource_id) DO UPDATE SET granted_by=excluded.granted_by,granted_at=excluded.granted_at,revoked_at=NULL""",(user_id,account_id,capability,resource_id,actor,now))
+                entity_id,entity,event=user_id+":"+account_id+":"+capability+":"+resource_id,"permission","permission.granted"
             elif action == "permission_revoke":
                 user_id,account_id=_text(values.get("user_id"),64),_text(values.get("account_id"),64)
                 capability=self._capability(values.get("capability"))
+                resource_id=_text(values.get("resource_id", "*"),64)
                 table = "core_user_permission_grants" if capability == "servers:view" else "core_plugin_permission_grants"
-                cur=db.execute(f"UPDATE {table} SET revoked_at=? WHERE user_id=? AND account_id=? AND capability=? AND resource_id='*' AND revoked_at IS NULL",(now,user_id,account_id,capability))
+                cur=db.execute(f"UPDATE {table} SET revoked_at=? WHERE user_id=? AND account_id=? AND capability=? AND resource_id=? AND revoked_at IS NULL",(now,user_id,account_id,capability,resource_id))
                 if not cur.rowcount: raise ValueError("record_not_found")
-                entity_id,entity,event=user_id+":"+account_id+":"+capability,"permission","permission.revoked"
+                entity_id,entity,event=user_id+":"+account_id+":"+capability+":"+resource_id,"permission","permission.revoked"
             elif action == "server_create":
                 entity_id, account_id = "srv_"+uuid4().hex, _text(values.get("account_id"),64)
                 require_active("core_accounts", account_id)

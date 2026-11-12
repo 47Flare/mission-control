@@ -247,7 +247,7 @@ class _StandaloneDashboardReadModel:
                 from flask import abort
                 abort(403)
             tools = ()
-            if self.store.has_permission(identity.subject_id, identity.account_id, "servers:view"):
+            if self.store.has_server_access(identity.subject_id, identity.account_id):
                 tools = ({"category": ("Recursos", "Resources"),
                           "name": ("Servidores", "Servers"),
                           "description": ("Recursos associados à conta selecionada.",

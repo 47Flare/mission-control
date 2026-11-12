@@ -12,7 +12,7 @@ Estado: **editor dinâmico por conta implementado e testado localmente; não pub
 
 ## Limites
 
-- O editor concede atualmente o âmbito da conta (`resource_id='*'`). Embora o modelo e o serviço aceitem referências de recurso, não existe ainda um Resource Registry genérico que prove ownership para listar e autorizar seletores concretos. Não aceitar IDs de recursos do browser como substituto desse contrato.
+- O editor permite agora concessões `servers:view` à conta inteira ou a um servidor concreto. A associação é validada dentro da transação contra `core_servers`, e a autorização volta a confirmar que o servidor ainda pertence à conta pedida. IDs de outros tipos de recurso continuam sem resolver host-owned e são recusados quando pedidos em escopo específico; não aceitar IDs do browser nem uma linha de grant como prova de ownership.
 - O standalone Core isolado mantém por desenho o catálogo de plugins vazio; neste modo, só apresenta `servers:view`. A lista de capacidades de plugins só existe numa composição que efetivamente registe os plugins aprovados.
 - Esta alteração não altera o CHECK histórico de `core_user_permission_grants`; capacidades de plugins continuam na tabela extensível `core_plugin_permission_grants`.
 - Não foi aplicada migration nem validada uma instalação DEV nesta etapa.
@@ -22,6 +22,10 @@ Estado: **editor dinâmico por conta implementado e testado localmente; não pub
 A secção Superadmin **Pacotes** expõe os serviços de domínio já existentes: criar uma definição inicial, publicar uma versão imutável, atribuir um pacote a uma conta e atualizar o estado da atribuição. As capacidades selecionáveis vêm da composição ativa mais `servers:view`; novas definições e versões são verificadas contra esse catálogo. Cada alteração é transacional e auditada. Uma atribuição conserva a versão que lhe foi atribuída quando o pacote evolui. A interface não provisiona recursos nem invoca plugins. O painel **Acessos efetivos por conta** calcula as capacidades atuais para memberships ativos, aplicando pacote, concessão individual e overrides existentes; não substitui a decisão no pedido nem comprova ownership de um recurso concreto.
 
 O teste HTTP sintético confirma CSRF e autorização Superadmin herdados da rota comum, rejeição de capacidades fora do catálogo, criação, atribuição, nova versão sem atualização retroativa da conta, suspensão, remoção imediata do acesso efetivo e eventos de auditoria. A associação de serviços externos e a vista de direitos efetivos por recurso continuam pendentes; não há ainda Resource Registry para provar ownership.
+
+### Escopo por recurso — servidores
+
+O store Core aceita um grant `servers:view` específico apenas se o ID existir em `core_servers` sob a mesma conta; a verificação ocorre na mesma transação da escrita. Cada decisão com `resource_id` específico repete a resolução contra essa tabela, pelo que ID inexistente, servidor de outra conta e grant obsoleto são recusados. A interface Superadmin permite selecionar âmbito de conta ou servidor e revogar exatamente o escopo concedido. Os restantes tipos de recurso são deny-by-default em âmbito específico até existir um resolver de ownership fornecido pelo host; não se infere ownership a partir do prefixo da capacidade.
 
 ## Associações lógicas de serviços
 

@@ -99,6 +99,66 @@ class StandaloneClientJourneyTests(unittest.TestCase):
         self.assertEqual(revoked.status_code, 303)
         self.assertFalse(self.store.has_permission(user, account, "ticker:reply"))
 
+    def test_permission_editor_scopes_server_grants_to_verified_owner(self):
+        account_a = self.store.mutate("owner@example.test", "account_create", {
+            "name": "Scoped account"})
+        account_b = self.store.mutate("owner@example.test", "account_create", {
+            "name": "Foreign account"})
+        user = self.store.mutate("owner@example.test", "user_create", {
+            "display_name": "Scoped user", "email": "scoped-user@example.test"})
+        self.store.mutate("owner@example.test", "membership_add", {
+            "user_id": user, "account_id": account_a, "role": "member"})
+        activation = self.store.issue_activation(user, "owner@example.test")
+        password = ("Synthetic-Scoped-Client-" + "Passphrase-2030!")
+        self.assertTrue(self.store.activate_client(activation, password))
+        server_a = self.store.mutate("owner@example.test", "server_create", {
+            "account_id": account_a, "name": "Owned server"})
+        server_b = self.store.mutate("owner@example.test", "server_create", {
+            "account_id": account_b, "name": "Foreign server"})
+        page = self.admin.get("/dashboard/admin/core/permissions")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(server_a.encode(), page.data)
+        self.assertIn(server_b.encode(), page.data)
+        csrf = self.csrf(self.admin, "/dashboard/admin/core/permissions")
+
+        accepted = self.admin.post("/dashboard/admin/core", data={
+            "csrf": csrf, "action": "permission_grant", "user_id": user,
+            "account_id": account_a, "capability": "servers:view",
+            "resource_id": server_a})
+        self.assertEqual(accepted.status_code, 303)
+        self.assertTrue(self.store.has_permission(user, account_a, "servers:view", server_a))
+
+        rejected = self.admin.post("/dashboard/admin/core", data={
+            "csrf": csrf, "action": "permission_grant", "user_id": user,
+            "account_id": account_a, "capability": "servers:view",
+            "resource_id": server_b})
+        self.assertIn("error=resource_not_owned", rejected.location)
+        self.assertFalse(self.store.has_permission(user, account_a, "servers:view", server_b))
+
+        login = self.client.post("/dashboard/client/login", data={
+            "csrf": self.csrf(self.client, "/dashboard/client/login"),
+            "email": "scoped-user@example.test", "password": password})
+        self.assertEqual(login.status_code, 303)
+        dashboard = self.client.get("/dashboard/client/")
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertIn(b"/dashboard/client/resources", dashboard.data)
+        resources = self.client.get("/dashboard/client/resources")
+        self.assertEqual(resources.status_code, 200)
+        self.assertIn(b"Owned server", resources.data)
+        self.assertNotIn(b"Foreign server", resources.data)
+        self.assertEqual(self.client.get(
+            "/dashboard/client/resources/" + server_a).status_code, 200)
+        self.assertEqual(self.client.get(
+            "/dashboard/client/resources/" + server_b).status_code, 403)
+        revoked = self.admin.post("/dashboard/admin/core", data={
+            "csrf": csrf, "action": "permission_revoke", "user_id": user,
+            "account_id": account_a, "capability": "servers:view",
+            "resource_id": server_a})
+        self.assertEqual(revoked.status_code, 303)
+        self.assertFalse(self.store.has_permission(user, account_a, "servers:view", server_a))
+        self.assertEqual(self.client.get(
+            "/dashboard/client/resources/" + server_a).status_code, 403)
+
     def test_package_administration_is_dynamic_audited_and_keeps_assigned_version(self):
         manager = self.app.extensions["47flare.plugin_manager"]
         manager.permissions.add("ticker:reply")
@@ -373,7 +433,7 @@ class StandaloneClientJourneyTests(unittest.TestCase):
         self.assertEqual(resources.status_code, 200)
         self.assertIn(b"Allowed server", resources.data)
         self.assertNotIn(b"Foreign server", resources.data)
-        self.assertEqual(self.client.get("/dashboard/client/resources/" + server_b).status_code, 404)
+        self.assertEqual(self.client.get("/dashboard/client/resources/" + server_b).status_code, 403)
 
         self.store.mutate("owner@example.test", "permission_revoke", {
             "user_id": user, "account_id": account_a, "capability": "servers:view"})
