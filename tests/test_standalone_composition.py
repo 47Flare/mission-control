@@ -18,6 +18,7 @@ from core.csrf import SessionCSRF
 from core.secret_store import FileSecretKeyProvider, SecretStore
 from core.standalone import (StandaloneConfigurationError,
                              create_standalone_app,
+                             initialize_standalone_mail_outbox,
                              initialize_standalone_instance,
                              initialize_standalone_settings)
 
@@ -155,6 +156,16 @@ class StandaloneCompositionTests(unittest.TestCase):
             "synthetic-admin", "synthetic-test-password")
         return create_standalone_app(self.root)
 
+    def _synthetic_mail_keyring(self, name="mail-outbox-keyring"):
+        key_directory = Path(self.temp.name) / name
+        key_directory.mkdir()
+        key_directory.chmod(0o700)
+        (key_directory / "active-key").write_text("synthetic-outbox-key\n", encoding="ascii")
+        (key_directory / "synthetic-outbox-key.key").write_bytes(b"o" * 32)
+        (key_directory / "active-key").chmod(0o600)
+        (key_directory / "synthetic-outbox-key.key").chmod(0o600)
+        return key_directory
+
     def test_initialize_creates_private_instance_marker_key_and_separate_stores(self):
         root = initialize_standalone_instance(self.root)
         self.assertEqual(root, self.root.resolve())
@@ -203,6 +214,43 @@ class StandaloneCompositionTests(unittest.TestCase):
         self.assertNotIn(("/dashboard/admin/settings", "GET"), rules)
         with closing(sqlite3.connect(self.root / "standalone.sqlite3")) as db:
             self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='core_settings_schema'").fetchone())
+            self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='core_mail_outbox_schema'").fetchone())
+
+    def test_explicit_mail_outbox_upgrade_is_repeatable_and_preserves_core_data(self):
+        initialize_standalone_instance(self.root)
+        _LocalAuthStore(self.root / "standalone.sqlite3").bootstrap_admin(
+            "synthetic-admin", "synthetic-test-password")
+        database = self.root / "standalone.sqlite3"
+        with closing(sqlite3.connect(database)) as db:
+            before_admins = db.execute("SELECT COUNT(*) FROM standalone_admins").fetchone()[0]
+            before_integrity = db.execute("PRAGMA integrity_check").fetchone()
+        key_directory = self._synthetic_mail_keyring()
+
+        from core.standalone import main
+        args = ["upgrade-mail-outbox", "--instance-root", str(self.root),
+                "--key-directory", str(key_directory)]
+        self.assertEqual(main(args), 0)
+        self.assertEqual(main(args), 0)
+        from core.mail_outbox import CoreMailOutboxStore
+        store = CoreMailOutboxStore(database, FileSecretKeyProvider(key_directory))
+        store.verify_schema()
+        with closing(sqlite3.connect(database)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM standalone_admins").fetchone()[0],
+                             before_admins)
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(), before_integrity)
+            self.assertEqual(db.execute(
+                "SELECT version FROM core_mail_outbox_schema WHERE singleton=1").fetchone(),
+                (1,))
+
+    def test_mail_outbox_upgrade_rejects_in_instance_keyring_before_schema_write(self):
+        initialize_standalone_instance(self.root)
+        key_directory = self.root / "keys"
+        key_directory.mkdir()
+        with self.assertRaisesRegex(StandaloneConfigurationError, "outside"):
+            initialize_standalone_mail_outbox(self.root, key_directory)
+        with closing(sqlite3.connect(self.root / "standalone.sqlite3")) as db:
+            self.assertIsNone(db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='core_mail_outbox_schema'").fetchone())
 
     def test_standalone_settings_are_explicitly_initialized_and_composed_read_only_on_start(self):
         initialize_standalone_instance(self.root)

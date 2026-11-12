@@ -226,6 +226,19 @@ class CoreMailOutboxStore:
         if row is None or row["version"] != self.schema_version:
             raise CoreMailOutboxError("mail_outbox_schema_unsupported")
 
+    def verify_schema(self):
+        """Read-only schema and SQLite integrity verification."""
+        db = self._connect()
+        try:
+            self._verify_schema(db)
+            integrity = db.execute("PRAGMA integrity_check").fetchone()
+            if integrity is None or integrity[0] != "ok":
+                raise CoreMailOutboxError("mail_outbox_integrity_failed")
+            if db.execute("PRAGMA foreign_key_check").fetchall():
+                raise CoreMailOutboxError("mail_outbox_foreign_key_check_failed")
+        finally:
+            db.close()
+
     @staticmethod
     def _text(value, label, maximum=128):
         if (not isinstance(value, str) or not value or len(value) > maximum

@@ -45,12 +45,16 @@ para resultados incertos nesta entrega.
 
 ## Inicialização e limitações
 
-O host tem de provisionar a base SQLite e as chaves históricas antes da
-inicialização explícita do schema. A inicialização é aditiva e transacional,
-mas não está ligada ao bootstrap do Mission Control. HTML deve ser produzido
+O comando administrativo
+`python -m core.standalone upgrade-mail-outbox --instance-root <raiz> --key-directory <chaves>`
+aplica o schema aditivo à SQLite standalone já inicializada. A keyring tem de
+existir fora da raiz, estar protegida e conter uma chave ativa; o comando não
+gera chaves nem cria uma base ausente. A operação é repetível, verifica
+`integrity_check` e `foreign_key_check`, e nunca corre no arranque normal. HTML deve ser produzido
 por templates Core validados antes da criação do envelope. Anexos, entrega,
 ratelimits, gestão de chaves/rotação, reconciliação administrativa e integração
-transacional com Support/Maily ainda não fazem parte deste módulo.
+transacional com Support/Maily ainda não fazem parte deste módulo. O host
+também ainda não compõe `CoreMailService` nem injeta o porto scoped no Registry.
 
 Os testes usam SQLite temporária, chave sintética e transporte falso. Não
 atestam autenticação real, autorização operacional, configuração Stalwart,

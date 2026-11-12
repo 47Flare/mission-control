@@ -216,6 +216,49 @@ def initialize_standalone_settings(instance_root: str | Path,
         settings_store.register_schema(schema)
 
 
+def initialize_standalone_mail_outbox(instance_root: str | Path,
+                                      key_directory: str | Path) -> None:
+    """Explicitly add the Core mail outbox schema to an initialized instance.
+
+    This administrative operation is never called by application startup. It
+    reuses the externally provisioned Core keyring and never creates keys or a
+    missing database.
+    """
+    root = _absolute_instance_root(instance_root)
+    config, _session_key = _load_instance(root)
+    database_path = root / config["database"]
+    _check_private_path(database_path)
+
+    raw = Path(key_directory).expanduser()
+    if not raw.is_absolute() or raw.is_symlink():
+        raise StandaloneConfigurationError("Core mail key directory must be external and absolute")
+    try:
+        key_path = raw.resolve(strict=True)
+        key_path.relative_to(root)
+    except ValueError:
+        pass
+    except OSError as exc:
+        raise StandaloneConfigurationError("Core mail key directory is unavailable") from exc
+    else:
+        raise StandaloneConfigurationError("Core mail keys must be outside the instance root")
+    if not key_path.is_dir():
+        raise StandaloneConfigurationError("Core mail key directory is invalid")
+
+    from .secret_store import FileSecretKeyProvider
+    from .mail_outbox import CoreMailOutboxStore
+    expected_uid = os.geteuid() if os.name == "posix" and hasattr(os, "geteuid") else None
+    provider = FileSecretKeyProvider(key_path, expected_uid=expected_uid)
+    try:
+        provider.active_key()
+        outbox = CoreMailOutboxStore(database_path, provider)
+        outbox.initialize_schema()
+        outbox.verify_schema()
+    except StandaloneConfigurationError:
+        raise
+    except Exception as exc:
+        raise StandaloneConfigurationError("Core mail outbox schema initialization failed") from exc
+
+
 class _StandaloneDashboardReadModel:
     """Core Dashboard projection derived from the current identity and grants."""
 
@@ -543,6 +586,10 @@ def main(argv=None) -> int:
     upgrade = commands.add_parser(
         "upgrade-client-schema", help="apply additive client activation and grant tables")
     upgrade.add_argument("--instance-root", required=True)
+    mail_outbox = commands.add_parser(
+        "upgrade-mail-outbox", help="explicitly initialize the Core mail outbox schema")
+    mail_outbox.add_argument("--instance-root", required=True)
+    mail_outbox.add_argument("--key-directory", required=True)
     serve = commands.add_parser("serve", help="serve Core on loopback only")
     serve.add_argument("--instance-root", required=True)
     serve.add_argument("--port", type=int, default=18770)
@@ -560,6 +607,10 @@ def main(argv=None) -> int:
         store.initialize_schema()
         store.require_schema()
         print("Additive client activation and grant tables are ready.")
+        return 0
+    if args.command == "upgrade-mail-outbox":
+        initialize_standalone_mail_outbox(args.instance_root, args.key_directory)
+        print("Core mail outbox schema is ready; dispatch remains disabled by default.")
         return 0
     return _serve(args.instance_root, args.port)
 
