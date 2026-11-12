@@ -277,6 +277,9 @@ class StandaloneCompositionTests(unittest.TestCase):
                              "reference.status")
             self.assertEqual(browser(app).get("/reference/status").status_code, 200)
             self.assertEqual(app.test_client().get("/reference/status").status_code, 401)
+            dashboard = browser(app).get("/dashboard/")
+            self.assertEqual(dashboard.status_code, 200)
+            self.assertIn(b"Estado", dashboard.data)
             self.assertEqual(app.test_client().get("/core/health").status_code, 200)
 
             disabled = state_change(app, 1, False, "reference-disable-001")

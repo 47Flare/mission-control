@@ -40,7 +40,11 @@ def _dashboard_data(identity):
 
 
 def _path_available(app, path):
-    if not isinstance(path, str) or not path.startswith("/dashboard/"):
+    # Plugin routes may live outside the Dashboard URL prefix. The endpoint
+    # has already come from the trusted route map; still reject network-path
+    # references and only publish paths Flask resolves locally for GET.
+    if (not isinstance(path, str) or not path.startswith("/")
+            or path.startswith("//") or "\\" in path):
         return False
     try:
         app.url_map.bind("localhost").match(path, method="GET")
@@ -132,10 +136,10 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
             if decision.allowed is True:
                 existing = next((tool for tool in tools if tool["path"] == href), None)
                 authorized[href] = existing or {
-                    "category": ["Extensões", "Extensions"],
-                    "name": [item["label"]["pt"], item["label"]["en"]],
-                    "description": ["Interface administrativa do plugin.",
-                                    "Plugin administration interface."],
+                    "category": ("Extensões", "Extensions"),
+                    "name": (item["label"]["pt"], item["label"]["en"]),
+                    "description": ("Interface do plugin.",
+                                    "Plugin interface."),
                     "path": href, "state": "operational", "icon": "◇",
                 }
         tools = [tool for tool in tools if tool["path"] not in plugin_paths]
@@ -177,10 +181,10 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
                 continue
             existing = next((tool for tool in tools if tool["path"] == href), None)
             authorized_plugin_tools[href] = existing or {
-                "category": ["Extensões", "Extensions"],
-                "name": [item["label"]["pt"], item["label"]["en"]],
-                "description": ["Interface administrativa do plugin.",
-                                "Plugin administration interface."],
+                "category": ("Extensões", "Extensions"),
+                "name": (item["label"]["pt"], item["label"]["en"]),
+                "description": ("Interface do plugin.",
+                                "Plugin interface."),
                 "path": href, "state": "operational", "icon": "◇",
             }
 
