@@ -45,6 +45,45 @@ class PluginRegistryContractTests(unittest.TestCase):
             PluginRegistry([SimpleNamespace(manifest=PluginManifest(
                 "sample", "1.0.0", "sample_plugin:create_plugin"), loader=object())])
 
+    def test_typed_configuration_schema_is_validated_and_preserved(self):
+        base = {"name": "sample", "version": "1.0.0",
+                "entrypoint": "sample_plugin:create_plugin", "api_min": "1.1.0",
+                "api_max": "1.1.0", "permissions": []}
+        schema = {"version": 2, "fields": [
+            {"key": "region", "type": "select", "scopes": ["plugin"],
+             "required": True, "options": ["eu", "us"],
+             "label": {"pt": "Região", "en": "Region"}},
+            {"key": "credential", "type": "secret", "scopes": ["plugin"]},
+        ]}
+        parsed = manifest_from_mapping({**base,
+            "configuration_schema_version": 2, "configuration_schema": schema})
+        self.assertEqual(parsed.configuration, ("region", "credential"))
+        self.assertEqual(parsed.configuration_schema_version, 2)
+        with self.assertRaises(TypeError):
+            parsed.configuration_schema["version"] = 3
+        source = PluginSource(parsed, object())
+        described = PluginRegistry([source]).describe("sample", state="disabled")
+        self.assertEqual(described["configuration_schema"]["version"], 2)
+        self.assertEqual(described["configuration_schema"]["fields"][0]["key"], "region")
+
+    def test_typed_configuration_rejects_mismatch_and_secret_defaults(self):
+        base = {"name": "sample", "version": "1.0.0",
+                "entrypoint": "sample_plugin:create_plugin", "api_min": "1.1.0",
+                "api_max": "1.1.0", "permissions": []}
+        schema = {"version": 1, "fields": [
+            {"key": "region", "type": "text", "scopes": ["plugin"]}]}
+        with self.assertRaisesRegex(PluginManifestError, "match"):
+            manifest_from_mapping({**base, "configuration": ["other"],
+                "configuration_schema_version": 1, "configuration_schema": schema})
+        secret_schema = {"version": 1, "fields": [
+            {"key": "credential_ref", "type": "secret", "scopes": ["plugin"],
+             "default": "sec_reference"}]}
+        with self.assertRaisesRegex(PluginManifestError, "invalid"):
+            manifest_from_mapping({**base, "configuration_schema_version": 1,
+                "configuration_schema": secret_schema})
+        with self.assertRaisesRegex(PluginManifestError, "incomplete"):
+            manifest_from_mapping({**base, "configuration_schema_version": 1})
+
     def test_permissionless_plugin_is_authenticated_and_disappears_on_recomposition(self):
         class Host:
             def current_identity(self):

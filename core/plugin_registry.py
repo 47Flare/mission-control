@@ -7,7 +7,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 import re
+from types import MappingProxyType
 
+from .configuration import ConfigurationError, ConfigurationSchema
 from .contracts import PluginManifest
 from .plugins import PluginSource
 
@@ -34,6 +36,22 @@ def _string_list(value, label, *, pattern=_KEY, maximum=100):
     return tuple(normalized)
 
 
+def _freeze(value):
+    if isinstance(value, Mapping):
+        return MappingProxyType({key: _freeze(item) for key, item in value.items()})
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze(item) for item in value)
+    return value
+
+
+def _plain(value):
+    if isinstance(value, Mapping):
+        return {key: _plain(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(item) for item in value]
+    return value
+
+
 def manifest_from_mapping(data: Mapping) -> PluginManifest:
     """Parse all advertised integration points; absent/empty permissions are valid."""
     if not isinstance(data, Mapping):
@@ -53,12 +71,30 @@ def manifest_from_mapping(data: Mapping) -> PluginManifest:
     if any(value.startswith(("admin:", "core:")) for value in permissions):
         raise PluginManifestError("plugin cannot declare reserved Core permissions")
     services = _string_list(data.get("services", []), "services")
-    raw_configuration = data.get("configuration", [])
+    schema_version = data.get("configuration_schema_version")
+    raw_schema = data.get("configuration_schema")
+    configuration_schema = None
+    schema_keys = None
+    if schema_version is not None or raw_schema is not None:
+        if type(schema_version) is not int or not isinstance(raw_schema, Mapping):
+            raise PluginManifestError("typed configuration schema is incomplete")
+        try:
+            parsed_schema = ConfigurationSchema.from_mapping(name, schema_version, raw_schema)
+        except (ConfigurationError, TypeError, ValueError) as exc:
+            raise PluginManifestError("typed configuration schema is invalid") from exc
+        schema_keys = tuple(field.key for field in parsed_schema.fields)
+        configuration_schema = _freeze({
+            "version": parsed_schema.version,
+            "fields": _plain(raw_schema["fields"]),
+        })
+    raw_configuration = data.get("configuration", list(schema_keys or ()))
     if isinstance(raw_configuration, Mapping):
         # Older manifests describe setting schemas as a mapping. The registry
         # advertises only safe key names; values remain host-only metadata.
         raw_configuration = list(raw_configuration)
     configuration = _string_list(raw_configuration, "configuration")
+    if schema_keys is not None and set(configuration) != set(schema_keys):
+        raise PluginManifestError("configuration keys must match the typed schema")
     email_integrations = _string_list(data.get("email_integrations", []), "email integrations")
     ai_actions = _string_list(data.get("ai_actions", []), "AI actions")
     navigation = data.get("navigation", [])
@@ -88,9 +124,12 @@ def manifest_from_mapping(data: Mapping) -> PluginManifest:
         api_min=api_min, api_max=api_max, dependencies=dependencies,
         features=features, permissions=permissions, services=services,
         navigation=tuple(normalized_navigation), configuration=configuration,
+        configuration_schema_version=schema_version,
+        configuration_schema=configuration_schema,
         email_integrations=email_integrations, ai_actions=ai_actions,
         integration_contract=any(key in data for key in (
             "features", "permissions", "services", "navigation", "configuration",
+            "configuration_schema_version", "configuration_schema",
             "email_integrations", "ai_actions")))
 
 
@@ -114,6 +153,9 @@ class PluginRegistry:
                 "services": list(manifest.services),
                 "navigation": list(manifest.navigation),
                 "configuration": list(manifest.configuration),
+                "configuration_schema_version": manifest.configuration_schema_version,
+                "configuration_schema": (_plain(manifest.configuration_schema)
+                                          if manifest.configuration_schema is not None else None),
                 "email_integrations": list(manifest.email_integrations),
                 "ai_actions": list(manifest.ai_actions),
             "integration_contract": manifest.integration_contract,
@@ -133,6 +175,9 @@ class PluginRegistry:
             "features": manifest.features, "permissions": manifest.permissions,
             "services": manifest.services, "navigation": manifest.navigation,
             "configuration": manifest.configuration,
+            "configuration_schema_version": manifest.configuration_schema_version,
+            "configuration_schema": (_plain(manifest.configuration_schema)
+                                      if manifest.configuration_schema is not None else None),
             "email_integrations": manifest.email_integrations,
             "ai_actions": manifest.ai_actions,
             "state": state,

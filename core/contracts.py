@@ -186,6 +186,10 @@ class PluginManifest:
     services: tuple[str, ...] = ()
     navigation: tuple[Mapping[str, Any], ...] = ()
     configuration: tuple[str, ...] = ()
+    # Optional typed schema. Legacy manifests keep using the key-only
+    # `configuration` list and remain valid without this metadata.
+    configuration_schema_version: int | None = None
+    configuration_schema: Mapping[str, Any] | None = None
     email_integrations: tuple[str, ...] = ()
     ai_actions: tuple[str, ...] = ()
     integration_contract: bool = False

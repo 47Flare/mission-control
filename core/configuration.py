@@ -78,6 +78,8 @@ class ConfigurationField:
             raise ConfigurationError("select configuration requires options")
         if kind != "select" and options:
             raise ConfigurationError("only select configuration accepts options")
+        if kind == "secret" and value.get("default") is not None:
+            raise ConfigurationError("secret settings cannot declare defaults")
         for field in ("label", "help"):
             mapping = value.get(field)
             if mapping is not None and (not isinstance(mapping, Mapping)
