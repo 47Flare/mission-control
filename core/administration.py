@@ -79,7 +79,7 @@ class AdministrationStore:
         self.resource_resolvers = {}
         for resource_type, resolver in resource_resolvers.items():
             resource_type = self._resource_type(resource_type)
-            if resource_type in {"servers", "legacy-untyped"} or not callable(resolver):
+            if resource_type in {"servers", "services", "legacy-untyped"} or not callable(resolver):
                 raise ValueError("resource resolver registration is invalid")
             if resource_type in self.resource_resolvers:
                 raise ValueError("resource resolver is duplicated")
@@ -355,6 +355,10 @@ class AdministrationStore:
                 "account_packages": "SELECT ap.*,a.name AS account_name,p.name AS package_name FROM core_account_packages ap JOIN core_accounts a ON a.id=ap.account_id JOIN core_packages p ON p.id=ap.package_id ORDER BY a.name,p.name",
                 "account_services": "SELECT s.*,a.name AS account_name FROM core_account_services s JOIN core_accounts a ON a.id=s.account_id ORDER BY a.name,s.name",
                 "package_entitlements": "SELECT e.*,p.name AS package_name FROM core_package_entitlements e JOIN core_packages p ON p.id=e.package_id ORDER BY p.name,e.package_version,e.capability",
+                "permission_overrides": """SELECT o.*,a.name AS account_name
+                    FROM core_account_permission_overrides o
+                    JOIN core_accounts a ON a.id=o.account_id
+                    ORDER BY a.name,o.capability,o.resource_type""",
             }.items()}
             deliveries = [dict(row) for row in db.execute("""SELECT d.user_id,d.status,d.error_code,
                 d.created_at,d.sent_at,t.expires_at,t.consumed_at
@@ -372,6 +376,75 @@ class AdministrationStore:
                     row["can_revoke"] = False
             result["activation_delivery_by_user"] = {row["user_id"]: row for row in deliveries}
             return result
+        finally:
+            db.close()
+
+    def account_rights_snapshot(self, capabilities, resource_types):
+        """Return account entitlements and explicit exceptions, never user grants."""
+        capabilities = tuple(sorted({self._capability(value) for value in capabilities}))
+        normalized_types = set()
+        for value in resource_types:
+            normalized_types.add("*" if value == "*" else self._resource_type(value))
+        resource_types = tuple(sorted(normalized_types))
+        if not capabilities or not resource_types:
+            return []
+        db = self._connect()
+        try:
+            db.execute("BEGIN")
+            accounts = db.execute("SELECT id,name FROM core_accounts ORDER BY name COLLATE NOCASE").fetchall()
+            assignment_counts = {row[0]: row[1] for row in db.execute(
+                "SELECT account_id,COUNT(*) FROM core_account_packages GROUP BY account_id")}
+            now = _now()
+            entitled = {(row["account_id"], row["capability"], row["resource_type"])
+                for row in db.execute("""SELECT ap.account_id,e.capability,e.resource_type
+                    FROM core_account_packages ap
+                    JOIN core_packages p ON p.id=ap.package_id AND p.status='active'
+                    JOIN core_package_entitlements e ON e.package_id=ap.package_id
+                      AND e.package_version=ap.package_version
+                    WHERE ap.status='active' AND ap.starts_at<=?
+                      AND (ap.ends_at IS NULL OR ap.ends_at>?)""", (now, now))}
+            overrides = {(row["account_id"], row["capability"], row["resource_type"]):
+                         row["effect"] for row in db.execute(
+                "SELECT account_id,capability,resource_type,effect "
+                "FROM core_account_permission_overrides")}
+            result = []
+            for account in accounts:
+                account_id = account["id"]
+                for capability in capabilities:
+                    for resource_type in resource_types:
+                        exact = overrides.get((account_id, capability, resource_type))
+                        wildcard = (None if resource_type == "*" else
+                                    overrides.get((account_id, capability, "*")))
+                        effects = [value for value in (exact, wildcard) if value]
+                        override = ("deny" if "deny" in effects else
+                                    "allow" if effects else None)
+                        package_entitlement = any(
+                            (account_id, capability, candidate) in entitled
+                            for candidate in ({"*"} if resource_type == "*"
+                                              else {"*", resource_type}))
+                        has_package_assignment = assignment_counts.get(account_id, 0) > 0
+                        if override == "deny":
+                            effective, source = False, "deny_override"
+                        elif override == "allow":
+                            effective, source = True, "account_exception"
+                        elif has_package_assignment:
+                            effective = package_entitlement
+                            source = "package" if effective else "not_entitled"
+                        else:
+                            # Preserve the existing no-package compatibility rule:
+                            # explicit user grants have no package ceiling.
+                            effective, source = True, "no_package_ceiling"
+                        result.append({
+                            "account_id": account_id, "account_name": account["name"],
+                            "capability": capability, "resource_type": resource_type,
+                            "package_entitlement": package_entitlement,
+                            "override": override, "effective": effective, "source": source,
+                        })
+            db.commit()
+            return result
+        except Exception:
+            db.rollback()
+            raise
         finally:
             db.close()
 
@@ -1060,10 +1133,11 @@ class AdministrationStore:
             (account_id, capability, resource_type, resource_type)).fetchone()
         if override is not None and override[0] == "deny":
             return False
+        account_exception = override is not None and override[0] == "allow"
         assignment_count = db.execute(
             "SELECT COUNT(*) FROM core_account_packages WHERE account_id=?",
             (account_id,)).fetchone()[0]
-        if assignment_count:
+        if assignment_count and not account_exception:
             entitlement_type = resource_type
             entitled = db.execute("""SELECT 1 FROM core_account_packages ap
                 JOIN core_packages p ON p.id=ap.package_id AND p.status='active'
@@ -1224,16 +1298,23 @@ class AdministrationStore:
 
     def _resolve_resource_context(self, resource_type, resource_id):
         try:
-            if resource_type == "servers":
+            if resource_type in {"servers", "services"}:
                 db = self._connect()
                 try:
-                    row = db.execute(
-                        "SELECT id,account_id FROM core_servers WHERE id=?",
-                        (resource_id,)).fetchone()
+                    if resource_type == "servers":
+                        row = db.execute(
+                            "SELECT id,account_id FROM core_servers WHERE id=?",
+                            (resource_id,)).fetchone()
+                        context = (ResourceContext("servers", row["id"],
+                                    row["account_id"], True) if row else None)
+                    else:
+                        row = db.execute("""SELECT id,account_id,status
+                            FROM core_account_services WHERE id=?""", (resource_id,)).fetchone()
+                        context = (ResourceContext("services", row["id"],
+                                    row["account_id"], row["status"] in {
+                                        "linked", "unprovisioned", "active"}) if row else None)
                 finally:
                     db.close()
-                context = (ResourceContext("servers", row["id"], row["account_id"], True)
-                           if row else None)
             else:
                 resolver = self.resource_resolvers.get(resource_type)
                 context = resolver(resource_id) if resolver else None
@@ -1252,6 +1333,10 @@ class AdministrationStore:
         if resource_type == "servers":
             return db.execute("SELECT 1 FROM core_servers WHERE id=? AND account_id=?",
                               (resource_id, account_id)).fetchone() is not None
+        if resource_type == "services":
+            return db.execute("""SELECT 1 FROM core_account_services
+                WHERE id=? AND account_id=? AND status IN ('linked','unprovisioned','active')""",
+                (resource_id, account_id)).fetchone() is not None
         context = self._resolve_resource_context(resource_type, resource_id)
         return context is not None and context.owner_account_id == account_id
 
@@ -1267,6 +1352,12 @@ class AdministrationStore:
             row = db.execute("SELECT account_id FROM core_servers WHERE id=?",
                              (resource_id,)).fetchone()
             context = ResourceContext("servers", resource_id, row[0], True) if row else None
+        elif resource_type == "services":
+            row = db.execute("""SELECT account_id,status FROM core_account_services
+                WHERE id=?""", (resource_id,)).fetchone()
+            context = (ResourceContext("services", resource_id, row["account_id"],
+                        row["status"] in {"linked", "unprovisioned", "active"})
+                       if row else None)
         else:
             context = self._resolve_resource_context(resource_type, resource_id)
         if context is None:
@@ -1419,7 +1510,11 @@ class AdministrationStore:
 
     def set_account_permission_override(self, actor, account_id, capability, resource_type, effect, reason):
         actor,account_id=_text(actor,200),_text(account_id,64)
-        capability=AdministrationStore._capability(capability); resource_type=_text(resource_type,120)
+        capability=self._capability(capability)
+        resource_type = ("*" if resource_type == "*" else self._resource_type(resource_type))
+        if resource_type != "*" and resource_type not in {"servers", "services"} \
+                and resource_type not in self.resource_resolvers:
+            raise ValueError("resource_scope_unavailable")
         if effect not in {"allow","deny"}: raise ValueError("permission_effect_invalid")
         reason=_optional_text(reason,500)
         if not reason: raise ValueError("permission_reason_required")
@@ -1432,6 +1527,30 @@ class AdministrationStore:
             db.commit()
         except Exception: db.rollback(); raise
         finally: db.close()
+
+    def clear_account_permission_override(self, actor, account_id, capability,
+                                          resource_type):
+        actor, account_id = _text(actor, 200), _text(account_id, 64)
+        capability = self._capability(capability)
+        resource_type = "*" if resource_type == "*" else self._resource_type(resource_type)
+        now, db = _now(), self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            changed = db.execute("""DELETE FROM core_account_permission_overrides
+                WHERE account_id=? AND capability=? AND resource_type=?""",
+                (account_id, capability, resource_type)).rowcount
+            if changed != 1:
+                raise ValueError("record_not_found")
+            db.execute("""INSERT INTO core_admin_audit
+                (occurred_at,actor_id,event,entity_type,entity_id)
+                VALUES(?,?, 'permission.override_cleared','permission_override',?)""",
+                (now, actor, account_id + ":" + capability + ":" + resource_type))
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
 
     def client_servers(self,user_id,account_id,resource_id=None):
         db=self._connect()

@@ -38,6 +38,8 @@ _ADMIN_MESSAGES = {
     "resource_type_required": ("Indica o tipo do recurso para uma concessão específica.", "Select a resource type for a scoped grant."),
     "resource_type_invalid": ("O tipo do recurso não é válido.", "The resource type is invalid."),
     "resource_scope_invalid": ("O âmbito indicado não é válido.", "The selected scope is invalid."),
+    "permission_effect_invalid": ("A decisão de acesso não é válida.", "The access decision is invalid."),
+    "permission_reason_required": ("Indica o motivo da exceção de acesso.", "Provide a reason for the access exception."),
     "action_invalid": ("A operação pedida não está disponível.", "The requested operation is unavailable."),
 }
 
@@ -53,6 +55,8 @@ _ADMIN_SUCCESSES = {
     "package_version_created": ("Nova versão do pacote criada; atribuições existentes mantêm a versão anterior.", "New package version created; existing assignments retain the previous version."),
     "package_assigned": ("Pacote associado à conta.", "Package assigned to account."),
     "package_assignment_updated": ("Estado da atribuição atualizado.", "Assignment status updated."),
+    "account_permission_updated": ("Direito da conta atualizado e auditado.", "Account right updated and audited."),
+    "account_permission_cleared": ("Exceção removida; voltou a aplicar-se o pacote.", "Exception removed; package rights apply again."),
     "service_registered": ("Associação lógica registada como não provisionada; nenhum serviço externo foi alterado.", "Logical association recorded as unprovisioned; no external service was changed."),
     "service_status_updated": ("Estado da associação de serviço atualizado.", "Service association status updated."),
 }
@@ -128,22 +132,25 @@ def register_administration_routes(app, store, client_access):
             snapshot = store.snapshot()
             permission_catalog = grantable_permissions()
             service_catalog = declared_services()
+            resource_type_catalog = tuple(sorted(
+                {"*", "servers", "services", *store.resource_resolvers.keys()}))
             effective_access_rows = []
-            if section == "packages":
-                active_users = {row["id"]: row for row in snapshot["users"]
-                                if row["status"] == "active"}
-                for membership in snapshot["memberships"]:
-                    user = active_users.get(membership["user_id"])
-                    if user is None:
-                        continue
-                    allowed = [capability for capability in permission_catalog
-                               if store.has_permission(user["id"], membership["account_id"], capability)]
-                    effective_access_rows.append({
-                        "user_id": user["id"], "display_name": user["display_name"],
-                        "account_id": membership["account_id"],
-                        "account_name": membership["account_name"],
-                        "capabilities": allowed,
-                    })
+            active_users = {row["id"]: row for row in snapshot["users"]
+                            if row["status"] == "active"}
+            for membership in snapshot["memberships"]:
+                user = active_users.get(membership["user_id"])
+                if user is None:
+                    continue
+                allowed = [capability for capability in permission_catalog
+                           if store.has_permission(user["id"], membership["account_id"], capability)]
+                effective_access_rows.append({
+                    "user_id": user["id"], "display_name": user["display_name"],
+                    "account_id": membership["account_id"],
+                    "account_name": membership["account_name"],
+                    "capabilities": allowed,
+                })
+            account_rights_rows = store.account_rights_snapshot(
+                permission_catalog, resource_type_catalog)
         except Exception:
             current_app.logger.error("Core administration read failed")
             return "Core administration is unavailable.", 503
@@ -160,10 +167,10 @@ def register_administration_routes(app, store, client_access):
                                             and current_app.extensions["47flare.core_transactional_mailer"].configured),
                                         language=language, section=section,
                                         permission_catalog=permission_catalog,
-                                        resource_type_catalog=tuple(sorted(
-                                            {"*", "servers", *store.resource_resolvers.keys()})),
+                                        resource_type_catalog=resource_type_catalog,
                                         service_catalog=service_catalog,
-                                        effective_access_rows=effective_access_rows))
+                                        effective_access_rows=effective_access_rows,
+                                        account_rights_rows=account_rights_rows))
 
     @app.get("/dashboard/admin/core/superadmins")
     def core_superadmins_page():
@@ -213,6 +220,32 @@ def register_administration_routes(app, store, client_access):
         if csrf is None or csrf.validate_current_request() is not True:
             abort(400)
         action = request.form.get("action", "")
+        if action in {"account_permission_override", "account_permission_override_clear"}:
+            capability = request.form.get("capability", "")
+            if capability not in grantable_permissions():
+                return no_store(redirect(
+                    "/dashboard/admin/core/permissions?error=capability_invalid", code=303))
+            try:
+                account_id = request.form.get("account_id", "")
+                resource_type = request.form.get("resource_type", "*")
+                if action == "account_permission_override":
+                    store.set_account_permission_override(
+                        identity.subject_id, account_id, capability, resource_type,
+                        request.form.get("effect", ""), request.form.get("reason", ""))
+                    success = "account_permission_updated"
+                else:
+                    store.clear_account_permission_override(
+                        identity.subject_id, account_id, capability, resource_type)
+                    success = "account_permission_cleared"
+            except ValueError as exc:
+                code = str(exc) if str(exc) in _ADMIN_MESSAGES else "invalid_input"
+                return no_store(redirect(
+                    "/dashboard/admin/core/permissions?error=" + code, code=303))
+            except Exception:
+                current_app.logger.error("Core account permission change failed")
+                return "Core account permission change failed.", 503
+            return no_store(redirect(
+                "/dashboard/admin/core/permissions?success=" + success, code=303))
         if action in {"superadmin_email_change", "superadmin_promote", "superadmin_invite",
                       "superadmin_revoke", "superadmin_invite_revoke"}:
             auth_store = current_app.extensions.get("47flare.local_auth_store")

@@ -182,6 +182,53 @@ class Core2DomainFoundationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "resource_scope_unavailable"):
             self.store.grant_permission(self.actor, user, account_a, "example:view",
                                         resource_type="projects", resource_id="project-7")
+        service = typed_store.create_account_service(
+            self.actor, account_a, "Synthetic logical service", "example-service")
+        typed_store.grant_permission(self.actor, user, account_a, "example:view",
+                                     resource_type="services", resource_id=service)
+        self.assertTrue(typed_store.has_permission(
+            user, account_a, "example:view", service, resource_type="services"))
+        self.assertEqual(typed_store.resolve_resource_context(
+            service, "services"), ResourceContext("services", service, account_a, True))
+        with self.assertRaisesRegex(ValueError, "resource_not_owned"):
+            typed_store.grant_permission(self.actor, user, account_b, "example:view",
+                                         resource_type="services", resource_id=service)
+
+    def test_account_exception_overrides_package_but_user_grant_is_still_required(self):
+        account = self.store.mutate(self.actor, "account_create", {"name": "Exception account"})
+        user = self.store.mutate(self.actor, "user_create", {
+            "display_name": "Exception user", "email": "exception@example.test"})
+        self.store.mutate(self.actor, "membership_add", {
+            "user_id": user, "account_id": account, "role": "member"})
+        token = self.store.issue_activation(user, self.actor)
+        self.assertTrue(self.store.activate_client(token, "Synthetic-Exception-Passphrase-2030!"))
+        self.store.grant_permission(self.actor, user, account, "example:view")
+        package = self.store.create_package(self.actor, "Empty access", "", [])
+        self.store.assign_package(self.actor, account, package)
+        self.assertFalse(self.store.has_permission(user, account, "example:view"))
+
+        self.store.set_account_permission_override(
+            self.actor, account, "example:view", "*", "allow", "synthetic exception")
+        self.assertTrue(self.store.has_permission(user, account, "example:view"))
+        self.store.revoke_permission(self.actor, user, account, "example:view")
+        self.assertFalse(self.store.has_permission(user, account, "example:view"))
+        self.store.grant_permission(self.actor, user, account, "example:view")
+        self.store.set_account_permission_override(
+            self.actor, account, "example:view", "*", "deny", "synthetic deny wins")
+        self.assertFalse(self.store.has_permission(user, account, "example:view"))
+
+        rows = self.store.account_rights_snapshot(
+            ["example:view"], ["*"])
+        decision = next(row for row in rows if row["account_id"] == account)
+        self.assertEqual(decision["override"], "deny")
+        self.assertFalse(decision["effective"])
+        self.store.clear_account_permission_override(
+            self.actor, account, "example:view", "*")
+        self.assertFalse(self.store.has_permission(user, account, "example:view"))
+        events = [row["event"] for row in self.store.snapshot()["audit"]]
+        self.assertIn("permission.override_allow", events)
+        self.assertIn("permission.override_deny", events)
+        self.assertIn("permission.override_cleared", events)
 
     def test_v5_grant_migration_preserves_rows_and_quarantines_untyped_scope(self):
         account = self.store.mutate(self.actor, "account_create", {"name": "Migration owner"})

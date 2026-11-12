@@ -100,6 +100,68 @@ class StandaloneClientJourneyTests(unittest.TestCase):
         self.assertEqual(revoked.status_code, 303)
         self.assertFalse(self.store.has_permission(user, account, "ticker:reply"))
 
+    def test_superadmin_account_rights_editor_is_csrf_protected_and_audited(self):
+        manager = self.app.extensions["47flare.plugin_manager"]
+        manager.permissions.add("example:view")
+        account = self.store.mutate("owner@example.test", "account_create", {
+            "name": "Account rights target"})
+        user = self.store.mutate("owner@example.test", "user_create", {
+            "display_name": "Account rights user", "email": "account-rights@example.test"})
+        self.store.mutate("owner@example.test", "membership_add", {
+            "user_id": user, "account_id": account, "role": "member"})
+        token = self.store.issue_activation(user, "owner@example.test")
+        password = "Synthetic-Account-Rights-Passphrase-2030!"
+        self.assertTrue(self.store.activate_client(token, password))
+        self.store.grant_permission("owner@example.test", user, account, "example:view")
+        package = self.store.create_package("owner@example.test", "No account rights", "", [])
+        self.store.assign_package("owner@example.test", account, package)
+        self.assertFalse(self.store.has_permission(user, account, "example:view"))
+
+        page = self.admin.get("/dashboard/admin/core/permissions")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"Direitos e exce\xc3\xa7\xc3\xb5es da conta", page.data)
+        csrf = self.csrf(self.admin, "/dashboard/admin/core/permissions")
+        missing_csrf = self.admin.post("/dashboard/admin/core", data={
+            "action": "account_permission_override", "account_id": account,
+            "capability": "example:view", "resource_type": "*",
+            "effect": "allow", "reason": "test"})
+        self.assertEqual(missing_csrf.status_code, 400)
+        self.assertFalse(self.store.has_permission(user, account, "example:view"))
+
+        saved = self.admin.post("/dashboard/admin/core", data={
+            "csrf": csrf, "action": "account_permission_override",
+            "account_id": account, "capability": "example:view",
+            "resource_type": "*", "effect": "allow", "reason": "Approved synthetic exception"})
+        self.assertEqual(saved.status_code, 303)
+        self.assertIn("success=account_permission_updated", saved.location)
+        self.assertTrue(self.store.has_permission(user, account, "example:view"))
+
+        denied = self.admin.post("/dashboard/admin/core", data={
+            "csrf": csrf, "action": "account_permission_override",
+            "account_id": account, "capability": "example:view",
+            "resource_type": "*", "effect": "deny", "reason": "Synthetic deny"})
+        self.assertEqual(denied.status_code, 303)
+        self.assertFalse(self.store.has_permission(user, account, "example:view"))
+
+        cleared = self.admin.post("/dashboard/admin/core", data={
+            "csrf": csrf, "action": "account_permission_override_clear",
+            "account_id": account, "capability": "example:view", "resource_type": "*"})
+        self.assertEqual(cleared.status_code, 303)
+        self.assertIn("success=account_permission_cleared", cleared.location)
+        self.assertFalse(self.store.has_permission(user, account, "example:view"))
+        self.assertTrue(any(row["event"] == "permission.override_cleared"
+                            for row in self.store.snapshot()["audit"]))
+        client_login = self.client.post("/dashboard/client/login", data={
+            "csrf": self.csrf(self.client, "/dashboard/client/login"),
+            "email": "account-rights@example.test", "password": password})
+        self.assertEqual(client_login.status_code, 303)
+        denied_client = self.client.post("/dashboard/admin/core", data={
+            "csrf": self.csrf(self.client, "/dashboard/client/"),
+            "action": "account_permission_override", "account_id": account,
+            "capability": "example:view", "resource_type": "*",
+            "effect": "allow", "reason": "must not pass"})
+        self.assertEqual(denied_client.status_code, 403)
+
     def test_permission_editor_scopes_server_grants_to_verified_owner(self):
         account_a = self.store.mutate("owner@example.test", "account_create", {
             "name": "Scoped account"})

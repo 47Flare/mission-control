@@ -22,7 +22,9 @@ confiável.
 
 ## Resolvedores
 
-O Core resolve `servers` diretamente em `core_servers`. Outros tipos só são
+O Core resolve `servers` diretamente em `core_servers` e `services` em
+`core_account_services` (apenas associações não suspensas nem terminadas).
+Outros tipos só são
 aceites quando a composição host injeta um callback confiável em
 `AdministrationStore(resource_resolvers=...)` ou em
 `create_standalone_app(resource_resolvers=...)`. O callback recebe o ID opaco e

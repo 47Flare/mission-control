@@ -7,25 +7,25 @@ Estado: **editor dinâmico por conta implementado e testado localmente; não pub
 - O ecrã Core → Permissões constrói a lista a partir das permissões que o Plugin Manager registou na composição ativa, além da permissão legada `servers:view`.
 - `core:authenticated`, capacidades `core:*` e permissões `admin:*` não podem ser concedidas a utilizadores de cliente.
 - A rota rejeita concessões fora da composição ativa e repete essa validação durante a transação de escrita. Associação ativa e integridade dos IDs continuam verificadas pelo store.
-- As concessões são auditadas e persistidas no store Core existente. Direitos de pacote e overrides continuam a ser limites independentes; a concessão individual não substitui esses direitos.
+- As concessões são auditadas e persistidas no store Core existente. Direitos de conta, grants individuais e ownership continuam separados; uma exceção `allow` altera apenas o direito da conta e nunca concede grant individual.
 - A autorização em cada pedido continua a exigir capacidade registada no Plugin Manager, membership ativo, direitos de conta e ausência de deny aplicável. O lifecycle existente revoga grants do plugin ao desativar/remover.
 
 ## Limites
 
-- O editor permite agora concessões `servers:view` à conta inteira ou a um servidor concreto. A associação é validada dentro da transação contra `core_servers`, e a autorização volta a confirmar que o servidor ainda pertence à conta pedida. IDs de outros tipos de recurso continuam sem resolver host-owned e são recusados quando pedidos em escopo específico; não aceitar IDs do browser nem uma linha de grant como prova de ownership.
+- O editor permite grants globais e tipados. `servers` é resolvido contra `core_servers`; `services` contra `core_account_services`, excluindo estados suspensos/terminados. Outros tipos exigem resolvedor host-owned injetado pela composição. Ownership é revalidado na decisão, e IDs ou grants do browser nunca provam propriedade.
 - O standalone Core isolado mantém por desenho o catálogo de plugins vazio; neste modo, só apresenta `servers:view`. A lista de capacidades de plugins só existe numa composição que efetivamente registe os plugins aprovados.
 - Esta alteração não altera o CHECK histórico de `core_user_permission_grants`; capacidades de plugins continuam na tabela extensível `core_plugin_permission_grants`.
 - Não foi aplicada migration nem validada uma instalação DEV nesta etapa.
 
 ## Gestão de pacotes — incremento local
 
-A secção Superadmin **Pacotes** expõe os serviços de domínio já existentes: criar uma definição inicial, publicar uma versão imutável, atribuir um pacote a uma conta e atualizar o estado da atribuição. As capacidades selecionáveis vêm da composição ativa mais `servers:view`; novas definições e versões são verificadas contra esse catálogo. Cada alteração é transacional e auditada. Uma atribuição conserva a versão que lhe foi atribuída quando o pacote evolui. A interface não provisiona recursos nem invoca plugins. O painel **Acessos efetivos por conta** calcula as capacidades atuais para memberships ativos, aplicando pacote, concessão individual e overrides existentes; não substitui a decisão no pedido nem comprova ownership de um recurso concreto.
+A secção Superadmin **Pacotes** expõe os serviços de domínio já existentes: criar uma definição inicial, publicar uma versão imutável, atribuir um pacote a uma conta e atualizar o estado da atribuição. As capacidades selecionáveis vêm da composição ativa mais `servers:view`; novas definições e versões são verificadas contra esse catálogo. Cada alteração é transacional e auditada. Uma atribuição conserva a versão que lhe foi atribuída quando o pacote evolui. A secção **Direitos e exceções da conta** mostra direitos base e efetivos por tipo de recurso e permite exceções administrativas `allow`/`deny`, com motivo, CSRF e auditoria. `deny` prevalece; `allow` levanta o limite do pacote apenas para a conta e continua a exigir grant individual. Limpar a exceção volta a aplicar o pacote. Sem pacote, mantém-se a compatibilidade histórica em que o pacote não limita grants explícitos. A interface não provisiona recursos nem invoca plugins. O painel **Acessos efetivos por conta** calcula capacidades permitidas para memberships ativos; não substitui a decisão no pedido nem comprova ownership de um recurso concreto.
 
-O teste HTTP sintético confirma CSRF e autorização Superadmin herdados da rota comum, rejeição de capacidades fora do catálogo, criação, atribuição, nova versão sem atualização retroativa da conta, suspensão, remoção imediata do acesso efetivo e eventos de auditoria. A associação de serviços externos e a vista de direitos efetivos por recurso continuam pendentes; não há ainda Resource Registry para provar ownership.
+Os testes HTTP sintéticos confirmam CSRF, autorização Superadmin, exceções allow/deny/clear, rejeição de capacidades fora do catálogo, criação de pacotes, atribuição, versões imutáveis, suspensão, direitos por tipo, isolamento de ownership e auditoria. A origem de direitos baseada em serviços associados e o catálogo geral de recursos continuam pendentes; não há integração operacional nem provisionamento externo.
 
-### Escopo por recurso — servidores
+### Escopo por recurso — resolvers Core e host
 
-O store Core aceita um grant `servers:view` específico apenas se o ID existir em `core_servers` sob a mesma conta; a verificação ocorre na mesma transação da escrita. Cada decisão com `resource_id` específico repete a resolução contra essa tabela, pelo que ID inexistente, servidor de outra conta e grant obsoleto são recusados. A interface Superadmin permite selecionar âmbito de conta ou servidor e revogar exatamente o escopo concedido. Os restantes tipos de recurso são deny-by-default em âmbito específico até existir um resolver de ownership fornecido pelo host; não se infere ownership a partir do prefixo da capacidade.
+O store Core valida tipo e ID na transação de concessão e resolve novamente na autorização. `servers` usa `core_servers`; `services` usa `core_account_services` apenas em estados utilizáveis. Outros tipos precisam de um resolver host-owned que devolva `ResourceContext` coerente. A interface Superadmin lista tipos resolvíveis e revoga exatamente o escopo concedido.
 
 ### Porta host-owned para outros recursos
 
