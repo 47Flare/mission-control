@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "47flare-core2-reference-plugin"
 version = "1.0.0"
-requires-python = ">=3.12"
+requires-python = ">=3.11"
 dependencies = ["Flask==2.2.5"]
 
 [project.entry-points."47flare.core.plugins"]
