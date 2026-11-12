@@ -55,7 +55,10 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
                                  approved_plugin_artifacts=(),
                                  lifecycle_installed_provider=None,
                                  event_subscription_store=None,
-                                 approved_event_subscriptions=None):
+                                 approved_event_subscriptions=None,
+                                 event_publisher_store=None,
+                                 event_publisher_bindings=None,
+                                 approved_plugin_event_types=None):
     """Compose an unpublished Dashboard app; activation is explicit and fail-closed.
 
     Plugin sources come from the static Core catalog plus any explicit,
@@ -97,7 +100,10 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
                 or plugin_lifecycle_store is not None or approved_plugin_artifacts
                 or lifecycle_installed_provider is not None
                 or event_subscription_store is not None
-                or approved_event_subscriptions is not None):
+                or approved_event_subscriptions is not None
+                or event_publisher_store is not None
+                or event_publisher_bindings is not None
+                or approved_plugin_event_types is not None):
             raise ValueError("standalone composition forbids laboratory, legacy, and optional plugins")
         if plugin_state_store is None:
             raise ValueError("standalone composition requires its own plugin-state store")
@@ -174,6 +180,11 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
         trusted.add("legacy-monitoring")
     if "maily" in enabled and "maily" not in services.plugin_ports:
         raise ValueError("Maily activation requires an explicit host service bundle")
+    from .app import _with_event_publisher_plugin_ports
+    services = _with_event_publisher_plugin_ports(
+        services, sources=sources, trusted_plugins=trusted,
+        event_store=event_publisher_store, bindings=event_publisher_bindings,
+        approved_event_types=approved_plugin_event_types)
     if oauth_flow is not None and not all(
             callable(getattr(oauth_flow, name, None))
             for name in ("start", "callback", "logout", "renew", "expire")):

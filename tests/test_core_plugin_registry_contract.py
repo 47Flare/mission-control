@@ -22,6 +22,7 @@ class PluginRegistryContractTests(unittest.TestCase):
                 "label": {"pt": "Amostra", "en": "Sample"}, "permission": None}],
             "configuration": ["sample.region"], "email_integrations": ["sample.notice"],
             "event_subscriptions": ["core.account.updated", "sample.records.changed"],
+            "event_types": ["sample.record.created"],
             "ai_actions": ["sample.lookup"],
         }
         parsed = manifest_from_mapping(data)
@@ -35,6 +36,7 @@ class PluginRegistryContractTests(unittest.TestCase):
         self.assertIsNone(item["navigation"][0]["permission"])
         self.assertEqual(item["event_subscriptions"],
                          ("core.account.updated", "sample.records.changed"))
+        self.assertEqual(item["event_types"], ("sample.record.created",))
         self.assertEqual(registry.event_subscriptions_for_enabled(manager), {
             "sample": ("core.account.updated", "sample.records.changed")})
         self.assertEqual(registry.active(SimpleNamespace(states={"sample": "missing"})), ())

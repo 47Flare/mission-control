@@ -62,3 +62,5 @@ Instalar não ativa; ativar aplica somente na composição seguinte. Desativar r
 ## Estado de entrega
 
 Estado deste documento: contrato proposto da Fase 1. Contratos atuais v1 continuam os únicos estáveis até cada incremento correspondente ser implementado, testado, documentado e publicado.
+
+Publicação por plugins: PluginManifest.event_types declara tipos no namespace do plugin, sem conceder acesso. A composição host-only pode injetar em CoreServices.plugin_ports um publisher global, apenas para plugin confiável, porta pertencente ao plugin e allowlist do host contida na declaração. O plugin não recebe Event Store nem dispatch. Eventos com account_id permanecem indisponíveis até o Core fornecer contexto autenticado derivado do pedido. A composição não publica eventos nem inicia workers.

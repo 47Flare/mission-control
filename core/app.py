@@ -52,7 +52,8 @@ def create_core_app(*, secret_key, services, sources=(), enabled_plugins=(), tru
                     mail_service=None, mail_plugin_bindings=None,
                     settings_access=None, settings_plugin_bindings=None,
                     settings_routes=False, event_subscription_store=None,
-                    approved_event_subscriptions=None):
+                    approved_event_subscriptions=None, event_publisher_store=None,
+                    event_publisher_bindings=None, approved_plugin_event_types=None):
     """Build a fresh host app and mount its plugins before returning it.
 
     ``host_config`` is Flask/application configuration. ``config`` remains the
@@ -81,6 +82,10 @@ def create_core_app(*, secret_key, services, sources=(), enabled_plugins=(), tru
     services = _with_settings_plugin_ports(
         services, sources=sources, trusted_plugins=trusted_plugins,
         settings_access=settings_access, bindings=settings_plugin_bindings)
+    services = _with_event_publisher_plugin_ports(
+        services, sources=sources, trusted_plugins=trusted_plugins,
+        event_store=event_publisher_store, bindings=event_publisher_bindings,
+        approved_event_types=approved_plugin_event_types)
     app.add_url_rule("/core/health", "core_health", lambda: jsonify({"status": "ok"}))
     prepare_core_plugin_lifecycle_admin(
         app, store=plugin_lifecycle_store,
@@ -196,6 +201,78 @@ def _with_settings_plugin_ports(services, *, sources, trusted_plugins,
         return replace(services, plugin_ports=MappingProxyType(merged))
     except (TypeError, ValueError) as exc:
         raise ValueError("Core settings composition requires immutable CoreServices") from exc
+
+
+def _with_event_publisher_plugin_ports(services, *, sources, trusted_plugins,
+                                       event_store, bindings, approved_event_types):
+    """Inject host-approved, producer-scoped event publishers into trusted plugins.
+
+    The plugin receives only a publisher for globally scoped events. Account
+    scope is deliberately absent until Core can derive it from authenticated
+    request context rather than plugin-supplied data.
+    """
+    supplied = (event_store is not None, bindings is not None,
+                approved_event_types is not None)
+    if not any(supplied):
+        return services
+    if (not all(supplied) or not isinstance(bindings, Mapping) or not bindings
+            or not isinstance(approved_event_types, Mapping)):
+        raise ValueError("Core event publisher composition requires store, bindings, and host allowlist")
+    factory = getattr(event_store, "scoped_publisher", None)
+    if not callable(factory):
+        raise ValueError("Core event store does not provide scoped publishers")
+    if any(not isinstance(key, str) or not key for key in bindings):
+        raise ValueError("Core event publisher binding key is invalid")
+    if any(not isinstance(plugin_id, str) or not plugin_id
+           for plugin_id in bindings.values()):
+        raise ValueError("Core event publisher plugin binding is invalid")
+
+    from .events import _EVENT_TYPE
+    approved_by_plugin = {}
+    for plugin_id, event_types in approved_event_types.items():
+        if (not isinstance(plugin_id, str) or not isinstance(event_types, (set, frozenset, tuple, list))
+                or not event_types or len(event_types) > 100
+                or any(not isinstance(item, str) or _EVENT_TYPE.fullmatch(item) is None
+                       or not item.startswith(plugin_id + ".") for item in event_types)
+                or len(set(event_types)) != len(event_types)):
+            raise ValueError("Core event publisher host allowlist is invalid")
+        approved_by_plugin[plugin_id] = frozenset(event_types)
+    if set(approved_by_plugin) != set(bindings.values()):
+        raise ValueError("Core event publisher allowlist must match bound plugins")
+
+    source_by_plugin = {}
+    port_owners = {}
+    for source in sources:
+        manifest = getattr(source, "manifest", None)
+        plugin_id = getattr(manifest, "name", None)
+        if plugin_id in source_by_plugin:
+            raise ValueError("Core event publisher source is ambiguous")
+        source_by_plugin[plugin_id] = source
+        for key in getattr(source, "port_keys", ()):
+            if key in port_owners:
+                raise ValueError("Core event publisher port is owned by multiple plugins")
+            port_owners[key] = plugin_id
+
+    existing = getattr(services, "plugin_ports", {})
+    if not isinstance(existing, Mapping):
+        raise ValueError("Core plugin capabilities must be a mapping")
+    merged = dict(existing)
+    if len(set(bindings.values())) != len(bindings):
+        raise ValueError("Core event publisher bindings cannot reuse a plugin")
+    for key, plugin_id in bindings.items():
+        source = source_by_plugin.get(plugin_id)
+        if (source is None or plugin_id not in trusted_plugins
+                or port_owners.get(key) != plugin_id or key in merged):
+            raise ValueError("Core event publisher binding is not owned by a trusted plugin")
+        declared = frozenset(getattr(source.manifest, "event_types", ()))
+        approved = approved_by_plugin.get(plugin_id, frozenset())
+        if not declared or not approved or not approved.issubset(declared):
+            raise ValueError("Core event publisher types are not declared and host-approved")
+        merged[key] = factory(plugin_id, approved_event_types=approved)
+    try:
+        return replace(services, plugin_ports=MappingProxyType(merged))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Core event publisher composition requires immutable CoreServices") from exc
 
 
 def mount_core_plugins(app, *, services, sources=(), enabled_plugins=(), trusted_plugins=(),

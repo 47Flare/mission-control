@@ -259,6 +259,8 @@ class PluginManifest:
     # service. Values are declarations, never user grants; the host must still
     # confirm that the source plugin is enabled at authorization time.
     service_entitlements: Mapping[str, tuple[tuple[str, str], ...]] = field(default_factory=dict)
+    # Event types the plugin may request from a separately host-authorized publisher.
+    event_types: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
