@@ -81,7 +81,7 @@ python sdk/tests/test_example_core_absent.py
 
 O primeiro harness verifica o package instalado pelo resolver normal, aplicação Core, factory, menu, autorização, CSRF, estado desativado e incompatibilidade. O segundo é executado depois da remoção física e verifica que o Core continua saudável sem imports/rotas do exemplo.
 
-O exemplo demonstra a API e o teste de distribuição usa `PluginDistributionSpec` para validar o package instalado. A aprovação ainda é declarada pelo host (configuração/código de composição confiável); não existe descoberta automática ou instalação através do Dashboard. Não utilizar o exemplo como plugin operacional.
+O plugin `core2-reference` demonstra a API sem permissões próprias e foi instalado operacionalmente no standalone DEV pelo catálogo privado do host; o resultado e os limites estão em `docs/core/releases/atlas-reference-plugin-standalone.md`. O exemplo `47flare_example_plugin` continua destinado ao harness independente. A aprovação é sempre declarada pelo host; não existe descoberta automática ou instalação de packages através do Dashboard.
 
 ## Segurança e lifecycle
 

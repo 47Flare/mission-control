@@ -96,7 +96,7 @@ Quando o Core publicar uma porta de email/template, usa apenas os IDs de templat
 
 O plugin anuncia factory num único entry point `47flare.core.plugins`. Constrói wheel com o script offline do SDK, valida o hash e revê dependências. O composition root tem de aprovar explicitamente `PluginDistributionSpec`, versão, manifesto, portas e IDs confiáveis. A wheel não se aprova nem ativa a si própria.
 
-O runtime da instância Core standalone publicada mantém catálogo vazio e recusa plugins opcionais. Os harnesses de instalação/lifecycle são de laboratório. Não alteres essa composição através deste guia.
+No standalone DEV do CT 47000, o host mantém o catálogo aprovado em `/opt/47flare-core-standalone/instance/plugins.json`; a instância atualmente tem `core2-reference` aprovado, instalado e desativado por omissão após reinstalação. Esta composição é controlada pelo host e não deve ser alterada por um plugin. O primeiro exercício real e os passos exatos estão em `PLUGIN_INSTALL_UNINSTALL_V1.md` e `releases/atlas-reference-plugin-standalone.md`.
 
 ## 8. Testes independentes exigidos
 
@@ -115,3 +115,9 @@ Usa apenas identidade, conta, recursos, providers e segredos sintéticos:
 11. Build determinista, `pip check`, hash do artefacto e teste pós-removal em venv descartável.
 
 Nunca executa estes testes na SQLite operacional. Contratos e comandos estão em `PLUGIN_CONTRACT_V1.md`, `PLUGIN_SDK_V1.md` e `PLUGIN_INSTALL_UNINSTALL_V1.md`.
+
+## 9. Resultado real e limites
+
+O SDK v1 foi exercitado com `core2-reference` no standalone DEV: instalação host-side, catálogo aprovado, ativação no Plugin Manager, navegação autenticada, desativação, remoção e reinstalação desativada. A referência não tem dados de conta próprios; não use o seu endpoint de status como prova de autorização multi-conta de um plugin de negócio. Consulte `releases/atlas-reference-plugin-standalone.md` para hashes, respostas HTTP, testes e rollback.
+
+Armazenamento genérico de plugin e templates/envio comum de email continuam não implementados; são bloqueadores apenas para módulos que dependam dessas portas. A declaração `services` ainda não provisiona nem cria automaticamente serviços do catálogo Core. Não aceda a dados de outro plugin como alternativa.
