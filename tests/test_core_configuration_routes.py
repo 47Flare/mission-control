@@ -8,7 +8,8 @@ from flask import Flask
 
 from core.configuration import ConfigurationSchema, CoreSettingsAccess, CoreSettingsStore
 from core.configuration_routes import register_core_settings_routes
-from core.contracts import AuthorizationDecision, CoreServices, Identity
+from core.contracts import (AuthorizationDecision, ClientContext, CoreServices,
+                            Identity)
 from core.csrf import SessionCSRF
 from core.secret_store import SecretStore
 
@@ -35,15 +36,20 @@ class CoreSettingsRoutesTests(unittest.TestCase):
                 {"key": "mailbox", "type": "text", "scopes": ["plugin"],
                  "required": True, "default": "support@example.test"},
                 {"key": "smtp_password", "type": "secret", "scopes": ["plugin"]},
+                {"key": "account_label", "type": "text", "scopes": ["account"]},
+                {"key": "user_locale", "type": "text", "scopes": ["user"]},
             ]})
         self.store.register_schema(self.schema)
         self.identity = Identity("admin-synthetic", None, "superadmin")
+        self.configure_allowed = False
+        self.authorization_calls = 0
+        self.revoke_on_second_check = False
         self.csrf = SessionCSRF()
         services = CoreServices(
             identity=SimpleNamespace(current_identity=lambda: self.identity),
-            authorization=SimpleNamespace(authorize=lambda request:
-                AuthorizationDecision(request.permission == "admin:core")),
-            audit=SimpleNamespace(emit=lambda *_args: None))
+            authorization=SimpleNamespace(authorize=self._authorize),
+            audit=SimpleNamespace(emit=lambda *_args: None),
+            client_context=lambda: ClientContext("account-a", "account-a"))
         access = CoreSettingsAccess(self.store, services, {"ticker": self.schema},
                                     actor_ref=lambda _identity: "actor-synthetic")
         self.app = Flask(__name__, template_folder=str(
@@ -60,6 +66,17 @@ class CoreSettingsRoutesTests(unittest.TestCase):
 
         self.client = self.app.test_client()
         self.token = self.client.get("/__csrf").get_data(as_text=True)
+
+    def _authorize(self, request):
+        if request.permission == "admin:core":
+            return AuthorizationDecision(self.identity.role == "superadmin")
+        if request.permission == "ticker:configure":
+            self.authorization_calls += 1
+            allowed = self.configure_allowed
+            if self.revoke_on_second_check and self.authorization_calls >= 2:
+                allowed = False
+            return AuthorizationDecision(allowed)
+        return AuthorizationDecision(False)
 
     def test_admin_can_read_and_update_setting_with_csrf(self):
         page = self.client.get("/dashboard/admin/settings")
@@ -91,6 +108,71 @@ class CoreSettingsRoutesTests(unittest.TestCase):
         self.assertNotIn(reference.encode(), page.data)
         self.assertNotIn(b"synthetic-secret-value", page.data)
         self.assertNotIn(b"setting.smtp_password", page.data)
+
+    def test_client_scoped_settings_use_core_context_and_permission(self):
+        self.identity = Identity("client-user", "account-a", "client")
+        self.configure_allowed = True
+        page = self.client.get("/dashboard/settings")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"account_label", page.data)
+        self.assertIn(b"user_locale", page.data)
+        response = self.client.post("/dashboard/settings/ticker/account", data={
+            "csrf_token": self.token, "revision": "0",
+            "setting.account_label": "Conta A"})
+        self.assertEqual(response.status_code, 303)
+        result = self.store.read(self.schema, scope="account", scope_id="account-a")
+        self.assertEqual(result["values"]["account_label"], "Conta A")
+
+    def test_account_settings_are_isolated_and_scope_id_is_not_client_selectable(self):
+        self.identity = Identity("client-user", "account-a", "client")
+        self.configure_allowed = True
+        self.store.write(self.schema, scope="account", scope_id="account-b",
+            values={"account_label": "Private B"}, actor_ref="actor-synthetic",
+            expected_revision=0)
+        page = self.client.get("/dashboard/settings")
+        self.assertEqual(page.status_code, 200)
+        self.assertNotIn(b"Private B", page.data)
+        self.assertEqual(self.client.post("/dashboard/settings/ticker/account", data={
+            "csrf_token": self.token, "revision": "0", "scope_id": "account-b",
+            "setting.account_label": "Attempt B"}).status_code, 303)
+        self.assertEqual(self.store.read(self.schema, scope="account",
+            scope_id="account-b")["values"]["account_label"], "Private B")
+
+    def test_revocation_before_transactional_write_prevents_persistence(self):
+        self.identity = Identity("client-user", "account-a", "client")
+        self.configure_allowed = True
+        self.revoke_on_second_check = True
+        self.authorization_calls = 0
+        response = self.client.post("/dashboard/settings/ticker/account", data={
+            "csrf_token": self.token, "revision": "0",
+            "setting.account_label": "Should not persist"})
+        self.assertEqual(response.status_code, 303)
+        result = self.store.read(self.schema, scope="account", scope_id="account-a")
+        self.assertNotEqual(result["values"]["account_label"], "Should not persist")
+
+    def test_client_without_configure_grant_sees_no_settings_and_cannot_write(self):
+        self.identity = Identity("client-user", "account-a", "client")
+        self.configure_allowed = False
+        page = self.client.get("/dashboard/settings")
+        self.assertEqual(page.status_code, 200)
+        self.assertNotIn(b"account_label", page.data)
+        response = self.client.post("/dashboard/settings/ticker/user", data={
+            "csrf_token": self.token, "revision": "0", "setting.user_locale": "pt"})
+        self.assertEqual(response.status_code, 303)
+        self.assertNotEqual(self.store.read(self.schema, scope="user",
+            scope_id="client-user")["values"]["user_locale"], "pt")
+
+    def test_scoped_route_requires_authenticated_identity_and_rejects_unknown_fields(self):
+        self.identity = Identity("anonymous", "account-a", "client", authenticated=False)
+        self.assertEqual(self.client.get("/dashboard/settings").status_code, 401)
+        self.identity = Identity("client-user", "account-a", "client")
+        self.configure_allowed = True
+        response = self.client.post("/dashboard/settings/ticker/account", data={
+            "csrf_token": self.token, "revision": "0",
+            "setting.undeclared": "should be rejected"})
+        self.assertEqual(response.status_code, 303)
+        result = self.store.read(self.schema, scope="account", scope_id="account-a")
+        self.assertNotEqual(result["values"]["account_label"], "should be rejected")
 
 
 if __name__ == "__main__":

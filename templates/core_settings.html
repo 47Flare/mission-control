@@ -14,15 +14,15 @@
   </style>
 </head>
 <body><main>
-  <p><a href="/dashboard/admin/core">← Administração do Core</a></p>
-  <h1><span data-pt="Configurações do Core" data-en="Core settings">Configurações do Core</span></h1>
+  <p><a href="{{ back_href }}">← <span data-pt="Voltar" data-en="Back">Voltar</span></a></p>
+  <h1><span data-pt="{{ title_pt }}" data-en="{{ title_en }}">{{ title_pt }}</span></h1>
   <p class="muted"><span data-pt="As definições são validadas pelo Core e separadas por âmbito. Segredos nunca são mostrados nesta página." data-en="Settings are validated by Core and isolated by scope. Secrets are never displayed on this page.">As definições são validadas pelo Core e separadas por âmbito. Segredos nunca são mostrados nesta página.</span></p>
   {% if error %}<p class="notice error" role="alert"><span data-pt="A atualização foi recusada. Confirma a autorização, os valores e a revisão atual." data-en="The update was refused. Check authorization, values, and the current revision.">A atualização foi recusada. Confirma a autorização, os valores e a revisão atual.</span></p>{% endif %}
   {% if success %}<p class="notice" role="status"><span data-pt="Configuração atualizada." data-en="Settings updated.">Configuração atualizada.</span></p>{% endif %}
   {% for section in sections %}
     <section class="panel">
       <h2>{{ section.plugin_id }} · {{ section.scope }}</h2>
-      <form method="post" action="/dashboard/admin/settings/{{ section.plugin_id }}/{{ section.scope }}">
+      <form method="post" action="{{ form_prefix }}/{{ section.plugin_id }}/{{ section.scope }}">
         <input type="hidden" name="csrf_token" value="{{ csrf }}">
         <input type="hidden" name="revision" value="{{ section.revision }}">
         {% for field in section.fields %}

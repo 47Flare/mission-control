@@ -8,7 +8,7 @@ from __future__ import annotations
 from flask import (abort, current_app, redirect, render_template, request,
                    url_for)
 
-from .configuration import ConfigurationError
+from .configuration import ConfigurationConflict, ConfigurationError
 from .contracts import AuthorizationDecision, AuthorizationRequest
 
 
@@ -35,7 +35,7 @@ def register_core_settings_routes(app, access=None):
     if csrf is None or not callable(getattr(csrf, "validate_current_request", None)):
         raise ValueError("Core settings routes require host CSRF protection")
 
-    def require_admin():
+    def require_identity():
         manager = current_app.extensions.get("47flare.plugin_manager")
         if manager is None:
             abort(503)
@@ -45,6 +45,10 @@ def register_core_settings_routes(app, access=None):
             abort(403)
         if identity is None or identity.authenticated is not True:
             abort(401)
+        return manager, identity
+
+    def require_admin():
+        manager, identity = require_identity()
         if identity.role != "superadmin":
             abort(403)
         try:
@@ -63,15 +67,19 @@ def register_core_settings_routes(app, access=None):
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
 
-    def sections(language):
+    def sections(language, scopes):
         result = []
         for plugin_id, schema in sorted(access.schemas.items()):
-            for scope in ("core", "plugin"):
+            for scope in scopes:
                 fields = [field for field in schema.fields if scope in field.scopes]
                 if not fields:
                     continue
                 try:
                     snapshot = access.read(plugin_id, scope=scope)
+                except PermissionError:
+                    # Account/user settings are listed only when Core grants
+                    # configure access for the current identity and context.
+                    continue
                 except Exception:
                     current_app.logger.error("Core settings read failed")
                     abort(503)
@@ -93,6 +101,39 @@ def register_core_settings_routes(app, access=None):
                                "fields": rendered})
         return result
 
+    def submitted_values(schema, scope):
+        fields = [field for field in schema.fields if scope in field.scopes]
+        allowed_inputs = {"setting." + field.key for field in fields
+                          if field.field_type != "secret"}
+        submitted_inputs = {key for key in request.form if key.startswith("setting.")}
+        if submitted_inputs - allowed_inputs:
+            raise ConfigurationError("settings form contains undeclared fields")
+        values = {}
+        for field in fields:
+            if field.field_type == "secret":
+                continue
+            raw = request.form.get("setting." + field.key)
+            if field.field_type == "boolean":
+                if raw == "" and not field.required:
+                    continue
+                if raw not in {"true", "false"}:
+                    raise ConfigurationError("invalid boolean setting")
+                value = raw == "true"
+            elif field.field_type in {"number", "port"}:
+                if raw is None:
+                    continue
+                value = (float(raw) if field.field_type == "number" and "." in raw
+                         else int(raw))
+            else:
+                if raw is None:
+                    continue
+                value = raw
+            values[field.key] = field.validate(value)
+        raw_revision = request.form.get("revision", "")
+        if not raw_revision.isdecimal():
+            raise ConfigurationError("invalid settings revision")
+        return values, int(raw_revision)
+
     @app.get("/dashboard/admin/settings", endpoint="core_settings")
     def core_settings():
         require_admin()
@@ -100,13 +141,33 @@ def register_core_settings_routes(app, access=None):
         if language not in {"pt", "en"}:
             language = request.accept_languages.best_match(["pt", "en"]) or "pt"
         try:
-            data = sections(language)
+            data = sections(language, ("core", "plugin"))
         except Exception:
             current_app.logger.error("Core settings page unavailable")
             return "Core settings are unavailable.", 503
         return no_store(render_template("core_settings.html", sections=data,
             language=language, csrf=csrf.token(), error=request.args.get("error"),
-            success=request.args.get("success")))
+            success=request.args.get("success"),
+            title_pt="Configurações do Core", title_en="Core settings",
+            back_href="/dashboard/admin/core", form_prefix="/dashboard/admin/settings"))
+
+    @app.get("/dashboard/settings", endpoint="core_scoped_settings")
+    def core_scoped_settings():
+        require_identity()
+        language = request.args.get("lang")
+        if language not in {"pt", "en"}:
+            language = request.accept_languages.best_match(["pt", "en"]) or "pt"
+        try:
+            data = sections(language, ("account", "user"))
+        except Exception:
+            current_app.logger.error("Scoped Core settings page unavailable")
+            return "Settings are unavailable.", 503
+        return no_store(render_template("core_settings.html", sections=data,
+            language=language, csrf=csrf.token(), error=request.args.get("error"),
+            success=request.args.get("success"),
+            title_pt="Definições da conta e do utilizador",
+            title_en="Account and user settings", back_href="/dashboard/",
+            form_prefix="/dashboard/settings"))
 
     @app.post("/dashboard/admin/settings/<plugin_id>/<scope>", endpoint="core_settings_update")
     def core_settings_update(plugin_id, scope):
@@ -116,39 +177,42 @@ def register_core_settings_routes(app, access=None):
         schema = access.schemas.get(plugin_id)
         if schema is None or scope not in {"core", "plugin"}:
             abort(404)
-        fields = [field for field in schema.fields if scope in field.scopes]
-        values = {}
         try:
-            for field in fields:
-                if field.field_type == "secret":
-                    continue
-                raw = request.form.get("setting." + field.key)
-                if field.field_type == "boolean":
-                    if raw == "" and not field.required:
-                        continue
-                    if raw not in {"true", "false"}:
-                        raise ConfigurationError("invalid boolean setting")
-                    value = raw == "true"
-                elif field.field_type == "number":
-                    if raw is None:
-                        continue
-                    value = float(raw) if "." in raw else int(raw)
-                else:
-                    if raw is None:
-                        continue
-                    value = raw
-                values[field.key] = field.validate(value)
-            raw_revision = request.form.get("revision", "")
-            if not raw_revision.isdecimal():
-                raise ConfigurationError("invalid settings revision")
+            values, revision = submitted_values(schema, scope)
             access.write(plugin_id, scope=scope, values=values,
-                         expected_revision=int(raw_revision))
+                         expected_revision=revision)
+        except ConfigurationConflict:
+            return no_store(redirect(url_for("core_settings", error="revision_changed"), code=303))
         except (ValueError, PermissionError, TypeError):
             return no_store(redirect(url_for("core_settings", error="update_refused"), code=303))
         except Exception:
             current_app.logger.error("Core settings update failed")
             return "Core settings are unavailable.", 503
         return no_store(redirect(url_for("core_settings", success="updated"), code=303))
+
+    @app.post("/dashboard/settings/<plugin_id>/<scope>", endpoint="core_scoped_settings_update")
+    def core_scoped_settings_update(plugin_id, scope):
+        if csrf.validate_current_request() is not True:
+            abort(400)
+        require_identity()
+        schema = access.schemas.get(plugin_id)
+        if schema is None or scope not in {"account", "user"}:
+            abort(404)
+        try:
+            values, revision = submitted_values(schema, scope)
+            access.write(plugin_id, scope=scope, values=values,
+                         expected_revision=revision)
+        except ConfigurationConflict:
+            return no_store(redirect(url_for("core_scoped_settings",
+                error="revision_changed"), code=303))
+        except (ValueError, PermissionError, TypeError):
+            return no_store(redirect(url_for("core_scoped_settings",
+                error="update_refused"), code=303))
+        except Exception:
+            current_app.logger.error("Scoped Core settings update failed")
+            return "Settings are unavailable.", 503
+        return no_store(redirect(url_for("core_scoped_settings",
+            success="updated"), code=303))
 
     app.jinja_env.globals["core_settings_enabled"] = True
     app.extensions["47flare.core_settings_routes.enabled"] = True

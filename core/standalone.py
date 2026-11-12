@@ -219,9 +219,23 @@ def initialize_standalone_settings(instance_root: str | Path,
 class _StandaloneDashboardReadModel:
     """Core Dashboard projection derived from the current identity and grants."""
 
-    def __init__(self, store, client_access, *, settings_enabled=False):
+    def __init__(self, store, client_access, *, settings_access=None):
         self.store, self.client_access = store, client_access
-        self.settings_enabled = settings_enabled
+        self.settings_access = settings_access
+
+    def _has_scoped_settings(self):
+        if self.settings_access is None:
+            return False
+        for plugin_id, schema in self.settings_access.schemas.items():
+            for scope in ("account", "user"):
+                if not any(scope in field.scopes for field in schema.fields):
+                    continue
+                try:
+                    self.settings_access.read(plugin_id, scope=scope)
+                except PermissionError:
+                    continue
+                return True
+        return False
 
     def read(self, identity):
         if identity.authenticated is not True:
@@ -240,6 +254,13 @@ class _StandaloneDashboardReadModel:
                                           "Resources linked to the selected account."),
                           "path": "/dashboard/client/resources", "state": "operational",
                           "icon": "▤"},)
+            if self._has_scoped_settings():
+                tools += ({"category": ("Core", "Core"),
+                           "name": ("Definições", "Settings"),
+                           "description": ("Configurações autorizadas da conta e do utilizador.",
+                                           "Authorized account and user settings."),
+                           "path": "/dashboard/settings", "state": "operational",
+                           "icon": "⚙"},)
             contexts = self.client_access.contexts()
             return DashboardReadData(
                 tools=tools, client_links=(), client_context={"client": {"id": identity.account_id,
@@ -289,7 +310,7 @@ class _StandaloneDashboardReadModel:
                                 "History of administrative changes."),
                 "path": "/dashboard/admin/core/audit", "state": "operational", "icon": "≋",
             }]
-        if self.settings_enabled:
+        if self.settings_access is not None:
             tools.append({
                 "category": ("Core", "Core"),
                 "name": ("Configurações", "Settings"),
@@ -411,7 +432,7 @@ def create_standalone_app(instance_root: str | Path, *, settings_key_directory=N
         include_core_dashboard_shell=True,
         dashboard_read_model=_StandaloneDashboardReadModel(
             administration, getattr(auth, "client_access", None),
-            settings_enabled=settings_access is not None),
+            settings_access=settings_access),
         dashboard_preferences_port=_StandalonePreferences(administration),
         plugin_state_store=plugin_state,
         standalone_root=root,
