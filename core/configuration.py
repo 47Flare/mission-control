@@ -8,10 +8,12 @@ import re
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
 
 from .secret_store import SecretStore
+from .contracts import (AuthorizationDecision, AuthorizationRequest, ClientContext,
+                        CoreServices, Identity)
 
 
 _PLUGIN = re.compile(r"[a-z][a-z0-9_-]{0,62}\Z")
@@ -263,7 +265,8 @@ class CoreSettingsStore:
 
     def write(self, schema: ConfigurationSchema, *, scope: str, scope_id: str,
               values: Mapping[str, Any], actor_ref: str,
-              expected_revision: int) -> int:
+              expected_revision: int,
+              authorize: Callable[[], bool] | None = None) -> int:
         plugin_id, scope, scope_id = self._scope(schema.plugin_id, scope, scope_id)
         if not isinstance(values, Mapping) or not values:
             raise ConfigurationError("settings update must contain values")
@@ -292,6 +295,8 @@ class CoreSettingsStore:
                                  (plugin_id, scope, scope_id)).fetchone()
                 if row["revision"] != expected_revision:
                     raise ConfigurationConflict("settings revision changed")
+                if authorize is not None and authorize() is not True:
+                    raise PermissionError("settings operation is no longer authorized")
                 revision = expected_revision + 1
                 db.execute("UPDATE core_setting_scopes SET revision=?,updated_at=? WHERE plugin_id=? AND scope=? AND scope_id=?",
                            (revision, now, plugin_id, scope, scope_id))
@@ -328,3 +333,103 @@ class CoreSettingsStore:
             except Exception:
                 db.rollback()
                 raise
+
+
+class CoreSettingsAccess:
+    """Authorization adapter that derives setting scope from live Core context.
+
+    Callers cannot choose a scope ID. Global Core/plugin settings require the
+    host's admin:core grant; account/user settings require a plugin-specific
+    configure grant and server-resolved context. Delegations are revalidated
+    immediately before a write is persisted.
+    """
+
+    def __init__(self, store: CoreSettingsStore, services: CoreServices,
+                 schemas: Mapping[str, ConfigurationSchema],
+                 actor_ref: Callable[[Identity], str]):
+        if not isinstance(store, CoreSettingsStore) or not isinstance(services, CoreServices):
+            raise TypeError("settings access requires Core store and services")
+        if not isinstance(schemas, Mapping) or not callable(actor_ref):
+            raise TypeError("settings schemas and actor resolver are required")
+        self.store = store
+        self.services = services
+        self.schemas = dict(schemas)
+        self.actor_ref = actor_ref
+
+    def _context(self, plugin_id: str, scope: str):
+        schema = self.schemas.get(plugin_id)
+        if schema is None or schema.plugin_id != plugin_id:
+            raise ConfigurationError("settings schema is unavailable")
+        try:
+            identity = self.services.identity.current_identity()
+        except Exception as exc:
+            raise PermissionError("settings identity is unavailable") from exc
+        if not isinstance(identity, Identity) or identity.authenticated is not True:
+            raise PermissionError("authenticated Core identity is required")
+        client = None
+        if scope == "core":
+            if plugin_id != "core":
+                raise ConfigurationError("Core scope belongs to the Core")
+            permission, scope_id = "admin:core", "global"
+        elif scope == "plugin":
+            if plugin_id == "core":
+                raise ConfigurationError("plugin scope requires a plugin schema")
+            permission, scope_id = "admin:core", "global"
+        elif scope == "account":
+            if plugin_id == "core" or self.services.client_context is None:
+                raise PermissionError("account settings context is unavailable")
+            try:
+                client = self.services.client_context()
+            except Exception as exc:
+                raise PermissionError("account settings context is unavailable") from exc
+            if not isinstance(client, ClientContext) or not client.owner_account_id:
+                raise PermissionError("account settings context is unavailable")
+            permission, scope_id = f"{plugin_id}:configure", client.owner_account_id
+        elif scope == "user":
+            if plugin_id == "core":
+                raise ConfigurationError("user scope requires a plugin schema")
+            if not isinstance(identity.subject_id, str) or not identity.subject_id:
+                raise PermissionError("user settings identity is unavailable")
+            permission, scope_id = f"{plugin_id}:configure", identity.subject_id
+        else:
+            raise ConfigurationError("settings scope is invalid")
+        if scope in {"core", "plugin"} and identity.role != "superadmin":
+            raise PermissionError("Core settings require a Superadmin identity")
+        try:
+            decision = self.services.authorization.authorize(
+                AuthorizationRequest(identity=identity, permission=permission, client=client))
+        except Exception as exc:
+            raise PermissionError("settings authorization is unavailable") from exc
+        if not isinstance(decision, AuthorizationDecision) or decision.allowed is not True:
+            raise PermissionError("settings operation is not authorized")
+        if decision.delegation_id is not None:
+            delegation = self.services.delegation
+            try:
+                active = delegation is not None and delegation.revalidate(
+                    decision.delegation_id) is True
+            except Exception:
+                active = False
+            if not active:
+                raise PermissionError("settings delegation is no longer active")
+        return schema, identity, scope_id
+
+    def read(self, plugin_id: str, *, scope: str) -> dict:
+        schema, _identity, scope_id = self._context(plugin_id, scope)
+        return self.store.read(schema, scope=scope, scope_id=scope_id)
+
+    def write(self, plugin_id: str, *, scope: str, values: Mapping[str, Any],
+              expected_revision: int) -> int:
+        schema, identity, scope_id = self._context(plugin_id, scope)
+        actor = self.actor_ref(identity)
+        if not isinstance(actor, str) or not actor or len(actor) > 200:
+            raise PermissionError("settings actor reference is unavailable")
+
+        def reauthorize():
+            current_schema, current_identity, current_scope_id = self._context(plugin_id, scope)
+            return (current_schema is schema and current_identity == identity
+                    and current_scope_id == scope_id)
+
+        return self.store.write(schema, scope=scope, scope_id=scope_id,
+                                values=values, actor_ref=actor,
+                                expected_revision=expected_revision,
+                                authorize=reauthorize)

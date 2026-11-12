@@ -4,13 +4,17 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from types import SimpleNamespace
 
 from core.configuration import (
     ConfigurationConflict,
     ConfigurationError,
     ConfigurationSchema,
+    CoreSettingsAccess,
     CoreSettingsStore,
 )
+from core.contracts import (AuthorizationDecision, ClientContext, CoreServices,
+                            Identity)
 from core.secret_store import SecretStore
 
 
@@ -48,6 +52,77 @@ class CoreConfigurationTests(unittest.TestCase):
         self.store = CoreSettingsStore(self.database, self.secrets)
         self.store.initialize_schema()
         self.schema = schema()
+
+    def _access(self, *, identity, authorization, client_context=None, delegation=None):
+        services = CoreServices(
+            identity=SimpleNamespace(current_identity=lambda: identity),
+            authorization=authorization,
+            audit=SimpleNamespace(emit=lambda *_args: None),
+            client_context=client_context,
+            delegation=delegation,
+        )
+        account_schema = ConfigurationSchema.from_mapping("ticker", 1, {"version": 1,
+            "fields": [{"key": "region", "type": "text", "scopes": ["account"]}]})
+        core_schema = ConfigurationSchema.from_mapping("core", 1, {"version": 1,
+            "fields": [{"key": "name", "type": "text", "scopes": ["core"]}]})
+        return CoreSettingsAccess(self.store, services,
+            {"ticker": account_schema, "core": core_schema},
+            actor_ref=lambda actor: "actor-synthetic")
+
+    def test_access_derives_account_scope_and_rejects_browser_scope_id(self):
+        identity = Identity("user-synthetic", "account-a", "client")
+        seen = []
+        access = self._access(identity=identity,
+            authorization=SimpleNamespace(authorize=lambda request: (
+                seen.append(request) or AuthorizationDecision(True))),
+            client_context=lambda: ClientContext("account-a", "account-a"))
+        access.write("ticker", scope="account", values={"region": "eu"},
+                     expected_revision=0)
+        self.assertEqual(access.read("ticker", scope="account")["values"], {"region": "eu"})
+        self.assertEqual(seen[0].client.owner_account_id, "account-a")
+        with self.assertRaises(TypeError):
+            access.read("ticker", scope="account", scope_id="account-b")
+
+    def test_access_denial_and_revocation_inside_write_leave_no_rows(self):
+        identity = Identity("user-synthetic", "account-a", "client")
+        calls = {"auth": 0, "delegation": 0}
+
+        def authorize(_request):
+            calls["auth"] += 1
+            return AuthorizationDecision(True, delegation_id="delegation-synthetic")
+
+        def revalidate(_delegation_id):
+            calls["delegation"] += 1
+            return calls["delegation"] == 1
+
+        access = self._access(identity=identity,
+            authorization=SimpleNamespace(authorize=authorize),
+            client_context=lambda: ClientContext("account-a", "account-a"),
+            delegation=SimpleNamespace(revalidate=revalidate))
+        with self.assertRaises(PermissionError):
+            access.write("ticker", scope="account", values={"region": "eu"},
+                         expected_revision=0)
+        self.assertEqual(self.store.read(
+            ConfigurationSchema.from_mapping("ticker", 1, {"version": 1,
+                "fields": [{"key": "region", "type": "text", "scopes": ["account"]}]}),
+            scope="account", scope_id="account-a")["revision"], 0)
+        with closing(sqlite3.connect(self.database)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM core_settings_audit").fetchone()[0], 0)
+        self.assertEqual(calls, {"auth": 2, "delegation": 2})
+
+    def test_global_configuration_requires_authenticated_superadmin_and_core_grant(self):
+        schema_core = ConfigurationSchema.from_mapping("core", 1, {"version": 1,
+            "fields": [{"key": "name", "type": "text", "scopes": ["core"]}]})
+        client = Identity("user-synthetic", None, "client")
+        access = self._access(identity=client,
+            authorization=SimpleNamespace(authorize=lambda _request: AuthorizationDecision(True)))
+        with self.assertRaises(PermissionError):
+            access.read("core", scope="core")
+        admin = Identity("admin-synthetic", None, "superadmin")
+        access = self._access(identity=admin,
+            authorization=SimpleNamespace(authorize=lambda request: (
+                AuthorizationDecision(request.permission == "admin:core"))))
+        self.assertEqual(access.read("core", scope="core")["schema_version"], schema_core.version)
 
     def test_defaults_and_scopes_are_separate(self):
         global_values = self.store.read(self.schema, scope="core", scope_id="global")
