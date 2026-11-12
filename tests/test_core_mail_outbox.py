@@ -218,6 +218,33 @@ class CoreMailOutboxTests(unittest.TestCase):
         self.assertEqual(self.store.metadata(receipt.outbox_id)["producer"], "plugin.ticker")
         self.assertFalse(hasattr(port, "dispatch_once"))
 
+    def test_host_plugin_port_bindings_are_immutable_and_producer_scoped(self):
+        transport = _SyntheticTransport()
+        service = self.service(transport=transport)
+        ports = service.scoped_plugin_ports({
+            "sample-mail": "plugin.sample",
+            "alerts-mail": "core.alerts",
+        })
+        self.assertEqual(set(ports), {"sample-mail", "alerts-mail"})
+        with self.assertRaises(TypeError):
+            ports["unapproved"] = service.scoped("plugin.unapproved")
+
+        receipt = ports["sample-mail"].enqueue(
+            self.envelope(), idempotency_key="host-binding")
+        self.assertEqual(self.store.metadata(receipt.outbox_id)["producer"],
+                         "plugin.sample")
+        self.assertFalse(hasattr(ports["sample-mail"], "dispatch_once"))
+        self.assertEqual(transport.messages, [])
+
+    def test_host_plugin_port_bindings_reject_invalid_or_reused_producers(self):
+        service = self.service()
+        for bindings in ({}, [], {"bad key": "plugin.sample"},
+                         {"sample-mail": "plugin.sample",
+                          "other-mail": "plugin.sample"}):
+            with self.subTest(bindings=bindings):
+                with self.assertRaises(ValueError):
+                    service.scoped_plugin_ports(bindings)
+
     def test_explicit_dispatch_rechecks_policy_and_records_smtp_acceptance(self):
         recipient_policy = _RecipientPolicy()
         transport = _SyntheticTransport()

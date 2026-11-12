@@ -15,6 +15,8 @@ import re
 import secrets
 import sqlite3
 from pathlib import Path
+from types import MappingProxyType
+from collections.abc import Mapping
 from typing import Protocol
 from uuid import uuid4
 
@@ -505,6 +507,29 @@ class CoreMailService:
         if _ID.fullmatch(producer) is None:
             raise ValueError("mail_producer_invalid")
         return _ScopedCoreMailPort(self, producer)
+
+    def scoped_plugin_ports(self, bindings: Mapping[str, str]):
+        """Build immutable Core ``plugin_ports`` for explicit host bindings.
+
+        Keys must match the capability keys allowlisted by trusted
+        ``PluginSource`` objects. Values are producer identities chosen by the
+        host. The Plugin Manager still applies each source's allowlist, and the
+        returned objects expose enqueue only; dispatch remains host-only.
+        """
+        if not isinstance(bindings, Mapping) or not bindings:
+            raise ValueError("mail_plugin_bindings_invalid")
+        ports = {}
+        producers = set()
+        for capability, producer in bindings.items():
+            if (not isinstance(capability, str) or _ID.fullmatch(capability) is None
+                    or capability in ports):
+                raise ValueError("mail_plugin_capability_invalid")
+            port = self.scoped(producer)
+            if producer in producers:
+                raise ValueError("mail_plugin_producer_duplicated")
+            producers.add(producer)
+            ports[capability] = port
+        return MappingProxyType(ports)
 
     def _recipient_allowed(self, envelope, producer):
         return self._authorization_error(envelope, producer) is None

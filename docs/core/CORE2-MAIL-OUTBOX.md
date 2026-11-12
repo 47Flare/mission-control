@@ -24,6 +24,17 @@ revalidar conta/ticket e revogações. O outbox não autentica atores nem decide
 permissões. A segurança depende de o host não expor o serviço amplo ou o porto
 de dispatch ao plugin.
 
+Para hosts que usam `CoreServices.plugin_ports`,
+`CoreMailService.scoped_plugin_ports(bindings)` produz um mapa imutável de
+chaves de capacidade para portos de enqueue com produtor fixo. As chaves têm
+de coincidir com `PluginSource.port_keys` de fontes confiáveis; o Plugin
+Manager continua a aplicar essa allowlist. O helper não descobre plugins,
+altera manifestos, concede destinatários ou expõe `dispatch_once`. O host é
+responsável por selecionar explicitamente as bindings e só as compor quando
+dispõe de políticas host-owned de remetente e destinatário. A API de bindings
+é uma primitiva de composição: não está ligada ao standalone nem a um host em
+execução.
+
 ## Estado e recuperação
 
 - `pending` pode ser reclamado atomicamente por um só consumidor (`BEGIN
