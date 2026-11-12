@@ -23,6 +23,12 @@ A secção Superadmin **Pacotes** expõe os serviços de domínio já existentes
 
 O teste HTTP sintético confirma CSRF e autorização Superadmin herdados da rota comum, rejeição de capacidades fora do catálogo, criação, atribuição, nova versão sem atualização retroativa da conta, suspensão, remoção imediata do acesso efetivo e eventos de auditoria. A associação de serviços externos e a vista de direitos efetivos por recurso continuam pendentes; não há ainda Resource Registry para provar ownership.
 
+## Associações lógicas de serviços
+
+A secção **Serviços** só permite selecionar serviços declarados por fontes de plugin presentes na composição e cujo estado atual é `enabled`. A operação volta a validar o par `(plugin_id, service_type)` na escrita transacional e grava o estado `unprovisioned`; não aceita endpoint nem credencial, não importa nem invoca o plugin e não altera o serviço externo. A associação pode ser suspensa ou terminada; estados terminados não podem ser reativados. O histórico é auditado.
+
+O teste sintético usa uma fonte de manifesto falsa, rejeita pares não declarados, confirma persistência sem referência externa, testa suspensão/terminação e verifica a recusa após término. Continua em falta o contrato completo `ExternalServiceRef` com endpoint validado, referência opaca de credencial, política de rede e lifecycle de provisionamento.
+
 ## Testes
 
 O teste HTTP sintético adiciona permissões à composição de laboratório e verifica que o editor as apresenta, omite capacidades reservadas, recusa uma capacidade desconhecida, concede uma capacidade válida e revoga-a. Testes existentes continuam a cobrir pacotes, overrides deny, membership, lifecycle e revogação imediata.

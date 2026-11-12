@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 import os
+from types import SimpleNamespace
 
 from core.administration import AdministrationStore
 from core.local_auth import LocalAuthStore
@@ -162,6 +163,53 @@ class StandaloneClientJourneyTests(unittest.TestCase):
         self.assertIn("package.created", events)
         self.assertIn("package.assigned", events)
         self.assertIn("package.assignment_suspended", events)
+
+    def test_service_association_uses_active_manifest_and_never_provisions(self):
+        manager = self.app.extensions["47flare.plugin_manager"]
+        plugin_id = "synthetic-service-plugin"
+        manager.sources[plugin_id] = SimpleNamespace(
+            manifest=SimpleNamespace(services=("mailbox",)))
+        manager.states[plugin_id] = "enabled"
+        account = self.store.mutate("owner@example.test", "account_create", {
+            "name": "Service account"})
+        page = self.admin.get("/dashboard/admin/core/services")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"synthetic-service-plugin", page.data)
+        self.assertIn(b"mailbox", page.data)
+        self.assertIn(b"does not contact plugins", page.data.lower())
+        csrf = self.csrf(self.admin, "/dashboard/admin/core/services")
+
+        rejected = self.admin.post("/dashboard/admin/core", data={
+            "csrf": csrf, "action": "service_register", "account_id": account,
+            "name": "Invalid service", "service_key": "unknown|mailbox"})
+        self.assertIn("error=service_not_declared", rejected.location)
+        self.assertEqual(self.store.snapshot()["account_services"], [])
+
+        created = self.admin.post("/dashboard/admin/core", data={
+            "csrf": csrf, "action": "service_register", "account_id": account,
+            "name": "Support mailbox association",
+            "service_key": plugin_id + "|mailbox"})
+        self.assertIn("success=service_registered", created.location)
+        row = self.store.snapshot()["account_services"][0]
+        self.assertEqual(row["status"], "unprovisioned")
+        self.assertEqual(row["plugin_id"], plugin_id)
+        self.assertEqual(row["service_type"], "mailbox")
+        self.assertEqual(row["reference"], "")
+
+        suspended = self.admin.post("/dashboard/admin/core", data={
+            "csrf": csrf, "action": "service_status", "service_id": row["id"],
+            "status": "suspended"})
+        self.assertIn("success=service_status_updated", suspended.location)
+        ended = self.admin.post("/dashboard/admin/core", data={
+            "csrf": csrf, "action": "service_status", "service_id": row["id"],
+            "status": "ended"})
+        self.assertIn("success=service_status_updated", ended.location)
+        cannot_reactivate = self.admin.post("/dashboard/admin/core", data={
+            "csrf": csrf, "action": "service_status", "service_id": row["id"],
+            "status": "suspended"})
+        self.assertIn("error=service_state_invalid", cannot_reactivate.location)
+        self.assertEqual(self.store.snapshot()["account_services"][0]["status"], "ended")
+        self.assertEqual(self.client.get("/dashboard/admin/core/services").status_code, 401)
 
     def test_superadmin_recovers_orphan_reuses_email_and_revokes_invite(self):
         user = self.store.mutate("owner@example.test", "user_create", {

@@ -1013,7 +1013,7 @@ class AdministrationStore:
         finally:
             db.close()
 
-    def create_account_service(self, actor, account_id, name, service_type, *, status="unprovisioned", plugin_id=None, reference=""):
+    def create_account_service(self, actor, account_id, name, service_type, *, status="unprovisioned", plugin_id=None, reference="", allowed_services=None):
         actor,account_id,name,service_type=_text(actor,200),_text(account_id,64),_text(name),_text(service_type,80)
         if status not in {"linked","unprovisioned"}: raise ValueError("service_state_invalid")
         plugin_id=_optional_text(plugin_id or "",80) or None
@@ -1021,12 +1021,41 @@ class AdministrationStore:
         service,now="svc_"+uuid4().hex,_now(); db=self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
+            if allowed_services is not None and (plugin_id, service_type) not in allowed_services:
+                raise ValueError("service_not_declared")
             if not db.execute("SELECT 1 FROM core_accounts WHERE id=? AND status='active'",(account_id,)).fetchone(): raise ValueError("record_not_available")
             db.execute("INSERT INTO core_account_services VALUES(?,?,?,?,?,?,?,?,?,?)",(service,account_id,name,service_type,status,plugin_id,reference,actor,now,now))
             db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,'service.registered','service',?)",(now,actor,service))
             db.commit(); return service
         except Exception: db.rollback(); raise
         finally: db.close()
+
+    def set_account_service_status(self, actor, service_id, status):
+        actor, service_id = _text(actor, 200), _text(service_id, 64)
+        if status not in {"suspended", "ended"}:
+            raise ValueError("service_state_invalid")
+        now, db = _now(), self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT status FROM core_account_services WHERE id=?",
+                             (service_id,)).fetchone()
+            if row is None:
+                raise ValueError("record_not_found")
+            if row["status"] == "ended" and status != "ended":
+                raise ValueError("service_state_invalid")
+            if row["status"] == status:
+                db.commit()
+                return
+            db.execute("UPDATE core_account_services SET status=?,updated_at=? WHERE id=?",
+                       (status, now, service_id))
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) "
+                       "VALUES(?,?,?,?,?)", (now, actor, "service." + status, "service", service_id))
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
 
     def set_account_permission_override(self, actor, account_id, capability, resource_type, effect, reason):
         actor,account_id=_text(actor,200),_text(account_id,64)

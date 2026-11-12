@@ -30,6 +30,8 @@ _ADMIN_MESSAGES = {
     "package_name_already_exists": ("Já existe um pacote com esse nome.", "A package with that name already exists."),
     "package_already_assigned": ("Este pacote já está associado a essa conta.", "This package is already assigned to that account."),
     "package_assignment_status_invalid": ("O estado da atribuição não é válido.", "The assignment status is invalid."),
+    "service_not_declared": ("O serviço não está declarado por um plugin ativo.", "The service is not declared by an active plugin."),
+    "service_state_invalid": ("O estado do serviço não é válido.", "The service state is invalid."),
     "membership_required": ("Associa o utilizador à conta antes de conceder permissões.", "Associate the user with the account before granting permissions."),
     "action_invalid": ("A operação pedida não está disponível.", "The requested operation is unavailable."),
 }
@@ -46,6 +48,8 @@ _ADMIN_SUCCESSES = {
     "package_version_created": ("Nova versão do pacote criada; atribuições existentes mantêm a versão anterior.", "New package version created; existing assignments retain the previous version."),
     "package_assigned": ("Pacote associado à conta.", "Package assigned to account."),
     "package_assignment_updated": ("Estado da atribuição atualizado.", "Assignment status updated."),
+    "service_registered": ("Associação lógica registada como não provisionada; nenhum serviço externo foi alterado.", "Logical association recorded as unprovisioned; no external service was changed."),
+    "service_status_updated": ("Estado da associação de serviço atualizado.", "Service association status updated."),
 }
 
 
@@ -96,15 +100,29 @@ def register_administration_routes(app, store, client_access):
                 result.add(capability)
         return tuple(sorted(result))
 
+    def declared_services():
+        manager = current_app.extensions.get("47flare.plugin_manager")
+        rows = []
+        if manager is None:
+            return tuple()
+        for plugin_id, source in getattr(manager, "sources", {}).items():
+            if manager.states.get(plugin_id) != "enabled":
+                continue
+            for service_type in getattr(source.manifest, "services", ()):
+                rows.append({"plugin_id": plugin_id, "service_type": service_type,
+                             "key": plugin_id + "|" + service_type})
+        return tuple(sorted(rows, key=lambda row: (row["plugin_id"], row["service_type"])))
+
     @app.get("/dashboard/admin/core", defaults={"section": "overview"})
     @app.get("/dashboard/admin/core/<section>")
     def core_administration_page(section):
         identity = require_admin()
-        if section not in {"overview", "accounts", "users", "servers", "permissions", "packages", "audit"}:
+        if section not in {"overview", "accounts", "users", "servers", "permissions", "packages", "services", "audit"}:
             abort(404)
         try:
             snapshot = store.snapshot()
             permission_catalog = grantable_permissions()
+            service_catalog = declared_services()
             effective_access_rows = []
             if section == "packages":
                 active_users = {row["id"]: row for row in snapshot["users"]
@@ -137,6 +155,7 @@ def register_administration_routes(app, store, client_access):
                                             and current_app.extensions["47flare.core_transactional_mailer"].configured),
                                         language=language, section=section,
                                         permission_catalog=permission_catalog,
+                                        service_catalog=service_catalog,
                                         effective_access_rows=effective_access_rows))
 
     @app.get("/dashboard/admin/core/superadmins")
@@ -287,7 +306,8 @@ def register_administration_routes(app, store, client_access):
                 "activation_failed" if result.state == "failed" else "activation_uncertain")
             query_key = "success" if result.state == "sent" else "error"
             return no_store(redirect(f"/dashboard/admin/core/users?{query_key}={target}", code=303))
-        if action in {"package_create", "package_version", "package_assign", "package_assignment_status"}:
+        if action in {"package_create", "package_version", "package_assign", "package_assignment_status",
+                      "service_register", "service_status"}:
             allowed = frozenset(grantable_permissions())
             try:
                 if action == "package_create":
@@ -303,17 +323,36 @@ def register_administration_routes(app, store, client_access):
                     store.assign_package(identity.subject_id, request.form.get("account_id", ""),
                                          request.form.get("package_id", ""))
                     success = "package_assigned"
-                else:
+                elif action == "package_assignment_status":
                     store.set_package_assignment_status(identity.subject_id,
                         request.form.get("assignment_id", ""), request.form.get("status", ""))
                     success = "package_assignment_updated"
+                elif action == "service_register":
+                    service_key = request.form.get("service_key", "").split("|", 1)
+                    if len(service_key) != 2:
+                        raise ValueError("service_not_declared")
+                    plugin_id, service_type = service_key
+                    current_service_catalog = declared_services()
+                    allowed_services = frozenset((row["plugin_id"], row["service_type"])
+                                                 for row in current_service_catalog)
+                    store.create_account_service(identity.subject_id,
+                        request.form.get("account_id", ""), request.form.get("name", ""),
+                        service_type, status="unprovisioned", plugin_id=plugin_id,
+                        allowed_services=allowed_services)
+                    success = "service_registered"
+                else:
+                    store.set_account_service_status(identity.subject_id,
+                        request.form.get("service_id", ""), request.form.get("status", ""))
+                    success = "service_status_updated"
             except ValueError as exc:
                 code = str(exc) if str(exc) in _ADMIN_MESSAGES else "invalid_input"
-                return no_store(redirect("/dashboard/admin/core/packages?error=" + code, code=303))
+                target_section = "services" if action.startswith("service_") else "packages"
+                return no_store(redirect("/dashboard/admin/core/" + target_section + "?error=" + code, code=303))
             except Exception:
                 current_app.logger.error("Core package administration change failed")
                 return "Core package administration change failed.", 503
-            return no_store(redirect("/dashboard/admin/core/packages?success=" + success, code=303))
+            target_section = "services" if action.startswith("service_") else "packages"
+            return no_store(redirect("/dashboard/admin/core/" + target_section + "?success=" + success, code=303))
         try:
             store.mutate(identity.subject_id, action, request.form,
                          allowed_permissions=allowed_permissions)
