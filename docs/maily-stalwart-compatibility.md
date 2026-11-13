@@ -144,7 +144,10 @@ e não foram ensaiados num servidor real.
 - Ensaio adicional isolado contra `feature/atlas-plugin-settings-contract`
   (`ea7a5b2086b64e8524b3e8ab64587c581dfcc35e`): manifesto aceite, ativação por
   `PluginManager` e leitura de valores/segredo cifrado via vista scoped passaram;
-  foram usados apenas fixtures e store SQLite descartável em `devdata`.
+  foram usados apenas fixtures e store SQLite descartável em `devdata`. A
+  verificação foi repetida em 13-11-2026 e voltou a passar. Um teste Maily
+  adicional também constrói o adaptador dentro de um pedido e confirma que este
+  consome URL e chave da vista scoped injetada; não faz chamadas de rede.
 - Validação focada mais recente em 13-11-2026, após ligar a rota real de criação
   de caixas a um journal remoto separado: **137 passaram, 7 ignorados e 23
   subtestes** nos grupos `test_mail_stalwart_engine`,
