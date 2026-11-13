@@ -3,8 +3,11 @@ import unittest
 import sqlite3
 import builtins
 import importlib.util
+import json
 import sys
+import tomllib
 from contextlib import contextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -43,11 +46,41 @@ class _Repo:
 
 
 class MailyPluginTests(unittest.TestCase):
+    def test_distribution_metadata_matches_g41_core_catalog_contract(self):
+        root = Path(__file__).parents[1]
+        project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+        manifest = json.loads((root / "maily" / "plugin-manifest.json").read_text(encoding="utf-8"))
+        distribution = json.loads((root / "maily" / "distribution-manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(project["project"]["name"], "47flare-maily-plugin")
+        self.assertGreaterEqual(tuple(map(int, project["project"]["requires-python"].removeprefix(">=").split("."))), (3, 11))
+        self.assertEqual(project["project"]["entry-points"]["47flare.core.plugins"],
+                         {"maily": "maily.plugin:create_plugin"})
+        self.assertEqual((manifest["name"], manifest["version"], manifest["entrypoint"]),
+                         ("maily", project["project"]["version"], "maily.plugin:create_plugin"))
+        self.assertEqual((manifest["api_min"], manifest["api_max"]), ("1.1.0", "1.1.0"))
+        self.assertEqual(manifest["dependencies"], [])
+        self.assertEqual(manifest["lifecycle"], ["register", "initialize", "shutdown"])
+        self.assertEqual(set(manifest["permissions"]), {
+            "email:view", "email:manage", "settings:infrastructure-view",
+            "settings:infrastructure-manage",
+        })
+        self.assertEqual({item["key"] for item in manifest["navigation"]},
+                         {"maily.email", "maily.settings.mail"})
+        self.assertEqual(manifest["ai_actions"], [])
+        self.assertEqual(manifest["services"], ["email"])
+        self.assertEqual(manifest["configuration"], [
+            "stalwart.api_url", "stalwart.api_key", "mail.connection_test_enabled"
+        ])
+        self.assertEqual(manifest["configuration_schema_version"], 1)
+        self.assertEqual(distribution["distribution"], project["project"]["name"])
+        self.assertEqual(distribution["entry_point_group"], "47flare.core.plugins")
+
     def test_core_controls_explicit_activation_and_plugin_has_no_enabled_default(self):
         self.assertFalse(hasattr(CoreMailyPlugin(),'enabled'))
         manifest=manifest_data()
-        self.assertEqual((manifest['name'],manifest['api_min'],manifest['api_max']),
-                         ('maily','1.1.0','1.1.0'))
+        from maily import __version__
+        self.assertEqual((manifest['name'],manifest['version'],manifest['api_min'],manifest['api_max']),
+                         ('maily',__version__,'1.1.0','1.1.0'))
         # Core's activate(enabled=()) does not call a loader. This verifies the
         # Maily factory is a zero-side-effect lazy target, not a second registry.
         with patch('maily.plugin.create_email_blueprints',side_effect=AssertionError('factory imported routes')):
@@ -59,11 +92,16 @@ class MailyPluginTests(unittest.TestCase):
         from maily.plugin import _CoreAuditAdapter, _CoreConfigurationAdapter
         events=[]
         class Secrets:
-            def get_secret(self,name): return 'host-secret' if name=='provider.key' else None
-        config=_CoreConfigurationAdapter({'mode':'read-only','provider.key':'must-not-be-used'},Secrets())
+            def get_secret(self,name): return 'host-secret' if name in {'provider.key','stalwart.api_key'} else None
+        config=_CoreConfigurationAdapter({'mode':'read-only','provider.key':'must-not-be-used',
+            'stalwart.api_url':'https://mx.example.test',
+            'mail.connection_test_enabled':False},Secrets())
         self.assertEqual(config.get('mode'),'read-only')
         self.assertEqual(config.get_secret('provider.key'),'host-secret')
         self.assertEqual(config.get_secret('missing'),'')
+        self.assertEqual(config.get('STALWART_API_URL'),'https://mx.example.test')
+        self.assertIs(config.get('MAIL_CONNECTION_TEST_ENABLED'),False)
+        self.assertEqual(config.get_secret('STALWART_API_KEY'),'host-secret')
         _CoreAuditAdapter(SimpleNamespace(emit=lambda event,fields:events.append((event,fields)))).record(
             'operator','inventory_read','domain:example.test','ok')
         self.assertEqual(events,[('maily.inventory_read',{
@@ -106,6 +144,12 @@ class MailyPluginTests(unittest.TestCase):
         blueprints=(email_read,email_manage,settings_read,settings_manage)
         for blueprint in blueprints:
             app.register_blueprint(blueprint)
+        for template in (
+            'maily/client_base.html','maily/email.html','maily/email_domain.html',
+            'maily/email_error.html','maily/email_lab.html','maily/client_email.html',
+            'maily/settings.html','maily/settings_mail.html',
+        ):
+            self.assertTrue(app.jinja_env.get_template(template),template)
         routes={(rule.rule,method,rule.endpoint)
                 for rule in app.url_map.iter_rules() for method in rule.methods
                 if method not in {'HEAD','OPTIONS'}}
@@ -238,10 +282,6 @@ class MailyPluginTests(unittest.TestCase):
         package=Path(__file__).parents[1]/'maily'
         forbidden={'email_manager','settings','auth','clients'}
         for path in package.rglob('*.py'):
-            # The legacy bootstrap bridge intentionally delegates to clients;
-            # it is not imported by CoreMailyPlugin or the modular factory.
-            if path.relative_to(package).as_posix() == 'legacy_host.py':
-                continue
             tree=ast.parse(path.read_text(encoding='utf-8'))
             for node in ast.walk(tree):
                 names=[]
@@ -250,10 +290,6 @@ class MailyPluginTests(unittest.TestCase):
                     names=[node.module.split('.')[0]]
                 self.assertFalse(forbidden.intersection(names),
                                  f"{path.relative_to(package)} imports a root module")
-        plugin_tree=ast.parse((package/'plugin.py').read_text(encoding='utf-8'))
-        plugin_imports={node.module.split('.')[0] for node in ast.walk(plugin_tree)
-                        if isinstance(node,ast.ImportFrom) and node.module}
-        self.assertNotIn('legacy_host',plugin_imports)
 
     def test_initialize_does_not_touch_repository_or_services(self):
         services=make_legacy_test_services()

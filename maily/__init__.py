@@ -1,4 +1,5 @@
 """Public package boundary for the independently loaded Maily plugin."""
+__version__ = "1.3.0"
 from .contracts import EmailMailbox, MailyPublicAPI, MailyServices, EmailRepositoryPort
 from .api import PublicEmailAPI
 from .plugin import CoreMailyPlugin, MailyCompatibilityError, create_plugin, manifest_data
@@ -13,4 +14,5 @@ __all__ = [
     "create_email_blueprints", "create_settings_blueprints",
     "email_manager_module", "settings_module", "mail_engine_module",
     "stalwart_write_module",
+    "__version__",
 ]

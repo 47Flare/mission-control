@@ -1,0 +1,30 @@
+{
+  "distribution": "47flare-maily-plugin",
+  "version": "1.3.0",
+  "core_api": {
+    "minimum": "1.1.0",
+    "maximum": "1.1.0"
+  },
+  "entry_point_group": "47flare.core.plugins",
+  "entry_point": "maily.plugin:create_plugin",
+  "included": [
+    "maily plugin lifecycle and contracts",
+    "Email and Settings handlers",
+    "transactional engine and use cases",
+    "Stalwart adapters",
+    "plugin-manifest.json",
+    "namespaced templates under maily/templates/maily"
+  ],
+  "not_included": [
+    "Core or Dashboard implementation",
+    "Ticker or Support Center",
+    "root compatibility facades",
+    "credentials, OAuth files, operational databases or customer data"
+  ],
+  "operational_defaults": {
+    "stalwart_writes": false,
+    "mail_connection_test": false,
+    "network_during_import_or_initialize": false,
+    "migrations_during_import_or_initialize": false
+  }
+}
