@@ -125,8 +125,9 @@ e não foram ensaiados num servidor real.
   server-rendered, passou também `pip check` e renderização isolada em inglês; o
   pacote inclui os oito templates Maily. SHA-256: `a10ea3ab678fdd32ddc62d2b1ff0ab937ffe9097c697746bff668c316c792311`.
 - A camada de apresentação resolve `?lang=pt|en`, cookie `47flare_lang` e
-  `Accept-Language`, persiste escolhas explícitas e expõe o controlo de tema do
-  shell Core, com fallback para `prefers-color-scheme`. As vistas administrativas,
+  `Accept-Language`, persiste escolhas explícitas e partilha as preferências de
+  idioma/tema do Core, com fallback para `prefers-color-scheme`; não herda a dock
+  global. As vistas administrativas,
   de cliente, definições, erro e laboratório apresentam texto em PT/EN no
   servidor. Conteúdo fornecido dinamicamente pelo Stalwart e identificadores de
   operações/auditoria permanecem na forma recebida.
@@ -238,6 +239,14 @@ configuração resultante pelo adaptador Stalwart. Também verifica o catálogo 
 features de pacote e confirma que as permissões `settings:*` ainda surgem como
 opções de pacote. Não usa o host Mission Control nem faz pedidos de rede.
 
+As páginas Maily ainda não herdam o shell visual global: `maily/client_base.html`
+é um documento HTML completo e não inclui a dock global. Embora use o mesmo
+`/dashboard/preferences.js` e as mesmas preferências locais de idioma/tema, isso
+não equivale a integrar a navegação global. O Core expõe actualmente a página
+completa `dashboard_modular.html`, sem template-base ou API de composição para
+conteúdo de rotas de plugins. Não se deve duplicar a dock no Maily. A integração
+visual end-to-end no host DEV permanece por validar.
+
 O catálogo `core.plugin_sources._CATALOG` é uma allowlist fixa em código Core.
 O Maily já consta dela, mas o registo de qualquer plugin novo continua a exigir
 alteração do Core ou configuração explícita do host. Além disso, o teste
@@ -297,6 +306,13 @@ externos):
    Maily mantém as permissões para registo das rotas, mas limita as `features`
    do manifesto aos catálogos de leitura acessíveis a clientes. O Core precisa
    de metadados de audiência reutilizáveis para esta distinção.
+9. Expor um contrato genérico de página/fragmento para plugins, com layout-base
+   renderizado pelo Core que mantenha a dock, navegação, idioma, tema e contexto
+   de autorização. O plugin deve poder fornecer conteúdo para o corpo da página
+   sem emitir um segundo documento HTML nem copiar a navegação do host. O actual
+   `dashboard_modular.html` é uma página completa, não um layout extensível;
+   templates Maily confirmam que as rotas funcionam, mas não que a navegação
+   global persista ao entrar numa página do plugin.
 
 O Maily mantém as escritas reais bloqueadas. `JmapWriteAdapter` implementa
 criação, activação/desactivação e remoção de domínios; também implementa operações de
@@ -317,8 +333,8 @@ nenhuma escrita foi ensaiada numa instância descartável 1.1.0.
 
 Lacunas Core ainda relevantes: endpoint/egress seguro para múltiplos servidores,
 entitlements `email_domain` resolvidos pelo Core, integração runtime da vista
-de configuração scoped no host DEV e owner/contrato de migrations para o schema
-do plugin no Core modular. O journal remoto usa `EmailRepositoryPort`, mas a
+de configuração scoped no host DEV, layout partilhado para páginas de plugins e
+owner/contrato de migrations para o schema do plugin no Core modular. O journal remoto usa `EmailRepositoryPort`, mas a
 criação do respetivo schema permanece no inicializador legacy; não é executada
 por `CoreMailyPlugin.initialize`, conforme o contrato Core. As rotas de criação
 de caixas admin/cliente e de quota, alias, suspensão e eliminação permanecem
