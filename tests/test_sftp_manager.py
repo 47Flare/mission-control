@@ -37,7 +37,9 @@ def public_key(byte=7):
 HOSTING = SftpHosting(
     hosting_id="hosting-1", client_id="client-1", name="Site A",
     primary_domain="a.example.test", server_id="server-1", server_name="Lab server",
-    endpoint="sftp7.example.test", port=2222, state="ACTIVE", management_state="ready",
+    endpoint="sftp7.example.test", port=2222,
+    host_key_fingerprint="SHA256:" + "A" * 43,
+    state="ACTIVE", management_state="ready",
     capabilities=frozenset({"sftp", "public_key_auth", "restricted_account"}),
     administrative_ref="hostref-1",
 )
@@ -174,6 +176,12 @@ class SftpManagerServiceTests(unittest.TestCase):
             "port_forwarding": False, "operations": ["create_access"]}
         with self.assertRaises(SftpHostingUnavailable):
             self.manager.create_access(HOSTING, "test", public_key(), str(uuid.uuid4()))
+        self.assertEqual(self.agent.calls, [])
+
+    def test_unpinned_server_host_key_blocks_access_creation(self):
+        with self.assertRaises(SftpHostingUnavailable):
+            self.manager.create_access(replace(HOSTING, host_key_fingerprint=None),
+                "test", public_key(), str(uuid.uuid4()))
         self.assertEqual(self.agent.calls, [])
 
     def test_timeout_leaves_pending_and_requires_reconciliation(self):
@@ -479,6 +487,7 @@ class CoreCompositionTests(unittest.TestCase):
         self.assertIn(b"SFTP access", index.data)
         self.assertEqual(detail.status_code, 200)
         self.assertIn(b"Ed25519", detail.data)
+        self.assertIn(b"SHA256:", detail.data)
         self.assertIn(b'name="csrf_token"', detail.data)
 
     def test_superadmin_admin_inventory_and_agent_status_routes_are_scoped(self):

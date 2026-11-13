@@ -36,7 +36,7 @@ O bundle é construído no composition root e só contém capacidades aprovadas 
 - `list_for_admin() -> Sequence[SftpHosting]`: só chamado por handler cuja identidade é Superadmin e cuja rota tem `sftp-manager:view`.
 - `resolve(client_id, hosting_id) -> SftpHosting | None`: pesquisa exata e não ambígua, sem enumerar tabelas privadas do Domainer.
 
-`SftpHosting` tem `hosting_id`, `client_id`, nome/domínio, `server_id`, nome do servidor, endpoint SFTP estável, porta, estado, estado de gestão, capacidades e `administrative_ref`. Este último é um identificador opaco e validado (não um path). O resolver só declara `management_state="ready"` quando o alojamento e servidor estão ativos, existe agente autorizado, endpoint está configurado e o servidor garante autenticação por chave pública e conta restrita. Servidores externos sem agente retornam estado não configurado/indisponível.
+`SftpHosting` tem `hosting_id`, `client_id`, nome/domínio, `server_id`, nome do servidor, endpoint SFTP estável, porta, fingerprint SSH host key pinado (`SHA256:`), estado, estado de gestão, capacidades e `administrative_ref`. Este último é um identificador opaco e validado (não um path). O resolver só declara `management_state="ready"` quando o alojamento e servidor estão ativos, existe agente autorizado, endpoint e host key fingerprint foram configurados por canal administrativo confiável e o servidor garante autenticação por chave pública e conta restrita. O plugin recusa operações sem fingerprint válido e mostra-o para comparação no cliente SFTP. Servidores externos sem agente retornam estado não configurado/indisponível.
 
 O Core `hosting_context(hosting_id)` tem de devolver o proprietário do mesmo alojamento. O plugin usa `ClientContext.owner_account_id` para procurar inventário; o Core avalia separadamente `access_account_id` e delegações. O plugin rejeita discrepância entre `HostingContext.owner_account_id` e `SftpHosting.client_id`. O domínio principal e endpoint são dados explícitos do inventário; não derivar endpoint do registo A do domínio.
 
@@ -50,6 +50,7 @@ Implementação persistente, plugin-owned e transacional, injetada pelo host. `s
 - `create_access(server_id, administrative_ref, operation_id, public_key) -> AgentResult`
 - `revoke_access(server_id, access_id, operation_id) -> AgentResult`
 - `replace_key(server_id, access_id, operation_id, public_key) -> AgentResult`
+- `list_accesses(server_id, administrative_ref) -> Sequence[Mapping]`
 - `status(server_id) -> Mapping`
 
 `AgentResult` só confirma sucesso quando `status="applied"` e repete exatamente `operation_id`; `username` é obrigatório na criação. Timeout/resultado ambíguo deixa a operação pendente e é exposto sem detalhes internos. O agente deve autenticar/cifrar a ligação, autorizar o servidor chamador, rejeitar replay/ID reutilizado com payload diferente, persistir idempotência e não expor endpoint de shell/comando. O agente resolve `administrative_ref` no inventário local e deriva o diretório; qualquer path vindo do plugin/cliente é proibido.
@@ -74,7 +75,7 @@ Requisito para Domainer/Core: publicar um resolver host-owned `SftpHostingResolv
 
 ## Fases e estado real
 
-Implementado nesta branch: package do plugin, manifesto, UI PT/EN responsiva, permissões/rotas SDK, validação de chave, serviço de aplicação, repositório SQLite plugin-owned (setup explícito), idempotência e serialização transacional, ciclo de criação/revogação/substituição via adapters e auditoria Core com campos sanitizados.
+Implementado nesta branch: package do plugin, manifesto, UI PT/EN responsiva, permissões/rotas SDK, validação de chave e host key fingerprint pinado, serviço de aplicação, repositório SQLite plugin-owned (setup explícito), idempotência e serialização transacional, ciclo de criação/revogação/substituição via adapters e auditoria Core com campos sanitizados. Wheel construída e testada isoladamente; 50 testes passaram.
 
 Simulado em testes: Core ports, inventário, armazenamento e agente. Não é integração real nem prova de instalação/funcionamento em Linux.
 

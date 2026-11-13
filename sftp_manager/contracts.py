@@ -15,6 +15,7 @@ class SftpHosting:
     server_name: str
     endpoint: str
     port: int
+    host_key_fingerprint: str | None
     state: str
     management_state: str
     capabilities: frozenset[str]

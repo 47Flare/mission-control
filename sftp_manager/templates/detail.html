@@ -17,6 +17,8 @@
       <p class="intro">{% if lang == 'pt' %}Ligação direta por SFTP. Só é aceite autenticação por chave Ed25519.{% else %}Direct SFTP connection. Ed25519 key authentication only.{% endif %}</p></div></header>
     <section class="connection"><h2>{% if lang == 'pt' %}Dados de ligação{% else %}Connection details{% endif %}</h2>
       <dl><div><dt>Host</dt><dd>{{ row.endpoint }}</dd></div><div><dt>{% if lang == 'pt' %}Porta{% else %}Port{% endif %}</dt><dd>{{ row.port }}</dd></div></dl>
+      <p><strong>{% if lang == 'pt' %}Fingerprint da host key SSH{% else %}SSH host key fingerprint{% endif %}</strong><br><code>{{ row.host_key_fingerprint or ('Não configurada' if lang == 'pt' else 'Not configured') }}</code></p>
+      <p>{% if lang == 'pt' %}Compara este fingerprint com o apresentado pelo cliente SFTP antes de aceitar a host key.{% else %}Compare this fingerprint with the one shown by your SFTP client before trusting the host key.{% endif %}</p>
       <p>{% if lang == 'pt' %}Configura estes dados no FileZilla ou WinSCP e seleciona a tua chave privada local. O Dashboard não participa nas transferências.{% else %}Enter these details in FileZilla or WinSCP and select your local private key. The Dashboard does not handle file transfers.{% endif %}</p>
     </section>
     {% if row.available %}<section class="panel"><h2>{% if lang == 'pt' %}Criar acesso{% else %}Create access{% endif %}</h2>

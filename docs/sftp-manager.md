@@ -4,7 +4,7 @@ Este é um plugin Atlas independente para acessos SFTP autenticados exclusivamen
 
 ## Estado desta versão
 
-O package, manifesto, rotas SDK, UI PT/EN, autorização, validação do formato Ed25519, repositório SQLite plugin-owned (inicialização explícita), máquina de operações por adapters e auditoria Core estão implementados. Os adapters de inventário e agente usados em testes são artificiais. Não existe agente Linux nesta entrega; sem integração host configurada o serviço devolve indisponível. Nenhum servidor ou alojamento real foi alterado.
+O package, manifesto, rotas SDK, UI PT/EN, autorização, validação do formato Ed25519 e do fingerprint pinado da host key, repositório SQLite plugin-owned (inicialização explícita), máquina de operações por adapters e auditoria Core estão implementados. Os adapters de inventário e agente usados em testes são artificiais. Não existe agente Linux nesta entrega; sem integração host configurada o serviço devolve indisponível. Nenhum servidor ou alojamento real foi alterado.
 
 O Core `1.1.0` fornece identidade, autorização, hosting context, CSRF, auditoria de escrita e `plugin_ports`. Não fornece store plugin-owned nem instalação operacional de plugin. A integração completa está especificada em `SFTP_MANAGER_INTEGRATION_CONTRACT.md`.
 
@@ -18,4 +18,4 @@ Não há mitigação antimineração no plugin. Conteúdo carregado pode ser exe
 
 ## Testes
 
-Foram aprovados 25 testes do SFTP Manager e 23 testes dos contratos Core/Plugin Manager (48 no total), com fixtures sintéticas. O build da wheel não foi executado porque o Python disponível não inclui as versões offline fixadas de `setuptools` e `wheel`. A prova Linux não foi executada: `wsl --status` devolveu `E_ACCESSDENIED` e Docker não está instalado. Não houve instalação da wheel nem teste real FileZilla/WinSCP.
+Passaram 27 testes do SFTP Manager no código-fonte e 50 testes (27 do plugin + 23 contratos Core/Plugin Manager) contra a wheel instalada isoladamente, com fixtures sintéticas. A wheel `47flare_sftp_manager-0.1.0-py3-none-any.whl` tem SHA-256 `2642fcca589016c2c54301604f243a590eec9929cfe5e7a17ed4e402fd17b356`; artefactos estão numa venv descartável ignorada e não foram versionados. A prova Linux não foi executada: após elevação, `wsl --status` confirmou que a Plataforma de Máquina Virtual e o componente WSL necessário não estão ativos; Docker não está instalado. Não houve teste real FileZilla/WinSCP.

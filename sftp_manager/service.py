@@ -151,6 +151,9 @@ class SftpManager:
             raise SftpHostingUnavailable("SFTP management is unavailable for this server.")
         if not self._valid_endpoint(hosting.endpoint) or not isinstance(hosting.port, int) or not 1 <= hosting.port <= 65535:
             raise SftpHostingUnavailable("SFTP endpoint is not configured correctly.")
+        if not isinstance(hosting.host_key_fingerprint, str) or not re.fullmatch(
+                r"SHA256:[A-Za-z0-9+/]{43}", hosting.host_key_fingerprint):
+            raise SftpHostingUnavailable("SSH server host key is not pinned in the authorized inventory.")
         if not isinstance(hosting.administrative_ref, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", hosting.administrative_ref):
             raise SftpHostingUnavailable("Administrative hosting reference is not valid.")
 

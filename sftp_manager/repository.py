@@ -208,7 +208,6 @@ class SQLiteAccessRepository:
 
     def _secure_file(self):
         if os.name != "nt":
-            os.chmod(self.path.parent, 0o700)
             os.chmod(self.path, 0o600)
 
     @staticmethod

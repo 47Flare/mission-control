@@ -106,7 +106,8 @@ class SftpManagerPlugin:
                 return jsonify(error="sftp_manager_unavailable"), 503
             result = {"access": self._public_access(record),
                 "connection": {"host": hosting.endpoint, "port": hosting.port,
-                               "username": record.username}}
+                               "username": record.username,
+                               "host_key_fingerprint": hosting.host_key_fingerprint}}
             if request.is_json:
                 return jsonify(result), 201
             return render_template("created.html", row=self._hosting_row(hosting, (),
@@ -361,7 +362,8 @@ class SftpManagerPlugin:
         return {"id": hosting.hosting_id, "client_id": hosting.client_id,
             "name": hosting.name, "domain": hosting.primary_domain or "—",
             "server": hosting.server_name, "endpoint": hosting.endpoint,
-            "port": hosting.port, "state": hosting.state,
+            "port": hosting.port, "host_key_fingerprint": hosting.host_key_fingerprint,
+            "state": hosting.state,
             "available": available, "accesses": accesses,
             "admin": admin}
 
