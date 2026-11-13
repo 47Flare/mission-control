@@ -25,10 +25,11 @@ the host's plugin scoped `context.settings` view and keeps a fail closed
 compatibility path for the earlier `CoreConfig` and `SecretProvider` contract.
 The JMAP write workflows and opaque string IDs are covered by synthetic tests,
 but no real write has been exercised against Stalwart 1.1.0. A superadmin route
-for account quota, aliases, suspension and guarded deletion is present, but
-those actions use a separate actor-keyed journal with read-based reconciliation;
-replaying an uncertain request does not resend it. The operational flags remain
-false.
+for account quota, aliases, suspension, guarded deletion and password reset is
+present. Operations use a separate actor-keyed journal with read-based
+reconciliation; replaying an uncertain request does not resend it. Passwords
+are never stored in that journal, and reset acceptance does not claim a tested
+login. The operational flags remain false.
 This adapter has not yet been run inside the new settings provider composition.
 The new Core lifecycle does not run the legacy schema initializer, and the
 current Maily/Core ports have no plugin migration owner; a host-managed schema

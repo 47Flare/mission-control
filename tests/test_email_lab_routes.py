@@ -189,6 +189,25 @@ class EmailLabRoutesTests(unittest.TestCase):
         provider.set_quota.assert_called_once()
         self.assertEqual(provider.read_individual_identity.call_count,2)
 
+    def test_credential_reset_journals_no_secret_and_never_replays_same_key(self):
+        from unittest.mock import Mock
+        provider=Mock()
+        provider.read_individual_identity.return_value={'id':'acct-opaque','emails':['info@'+self.DOMAIN]}
+        provider.set_account_password_jmap.return_value={'id':'acct-opaque','state':'confirmed'}
+        secret='Synthetic-Reset-Password-2026!'
+        key='6'*32
+        with f.app.app_context():
+            result=remote_ops.execute_password_reset(provider,'superadmin-subject',key,self.DOMAIN,
+                'info@'+self.DOMAIN,'acct-opaque',secret)
+        self.assertEqual(result['state'],'accepted_unverified')
+        with f.app.app_context(),self.assertRaises(remote_ops.OperationConflict):
+            remote_ops.execute_password_reset(provider,'superadmin-subject',key,self.DOMAIN,
+                'info@'+self.DOMAIN,'acct-opaque','Different-Password-2026!')
+        provider.set_account_password_jmap.assert_called_once_with('acct-opaque',secret)
+        with f.app.app_context(),clients.connect() as db:
+            persisted=str(db.execute('SELECT * FROM maily_remote_operations WHERE id=?',(result['id'],)).fetchone())
+        self.assertNotIn(secret,persisted)
+
     def test_csrf_and_client_id_spoofing_fail_closed(self):
         bad=self.admin.post('/dashboard/email/lab/operations',headers=f.H,
             data={**self.base,'csrf':'invalid','action':'create_domain','domain':'other.example.test'})
