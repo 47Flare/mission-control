@@ -92,6 +92,11 @@ _MESSAGE_TRANSLATIONS = {
     "A caixa tem utilização conhecida e não pode ser eliminada no laboratório.": "The mailbox has known usage and cannot be deleted in the lab.",
     "É necessário obter utilização atual antes de reduzir a quota.": "Current usage must be retrieved before reducing the quota.",
     "A operação simulada não foi concluída; consulte o estado no diário.": "The simulated operation did not complete; check its status in the journal.",
+    "O resultado ficou por reconciliar. Use o mesmo pedido para consultar o estado; não será reenviado automaticamente.":
+        "The result is awaiting reconciliation. Use the same request to check its state; it will not be resent automatically.",
+    "A operação foi recusada, a chave conflita ou existe outra ação por reconciliar.":
+        "The operation was rejected, the key conflicts, or another action is awaiting reconciliation.",
+    "A operação JMAP não foi confirmada pelo servidor.": "The JMAP operation was not confirmed by the server.",
 }
 
 
