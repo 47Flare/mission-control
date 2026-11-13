@@ -37,6 +37,7 @@ Antes de começar, regista as versões do Plugin Contract, Core API e extensões
 - Pacotes e serviços: [`PLUGIN_PACKAGES_SERVICES_V1.md`](PLUGIN_PACKAGES_SERVICES_V1.md)
 - Migração de módulos BO: [`PLUGIN_MIGRATION_GUIDE_V1.md`](PLUGIN_MIGRATION_GUIDE_V1.md)
 - Instalação, ciclo de vida e testes: [`PLUGIN_INSTALL_UNINSTALL_V1.md`](PLUGIN_INSTALL_UNINSTALL_V1.md)
+- Infraestrutura operacional partilhada (estado e limites): [`PLUGIN_HOST_INFRASTRUCTURE_V1.md`](PLUGIN_HOST_INFRASTRUCTURE_V1.md). As extensões desta branch ainda não estão publicadas no DEV; valida o commit remoto e release antes de as usar.
 - Capacidades genéricas de armazenamento, contexto Superadmin e resolução de serviço: [`PLUGIN_HOST_CAPABILITIES_V1.md`](PLUGIN_HOST_CAPABILITIES_V1.md). Esta extensão está implementada nesta branch Atlas, mas ainda não publicada no DEV.
 - Referência sem permissões próprias: [`sdk/examples/47flare_core2_reference_plugin/`](../../sdk/examples/47flare_core2_reference_plugin/)
 - Exemplo com permissões próprias, GET/POST e CSRF: [`sdk/examples/47flare_example_plugin/`](../../sdk/examples/47flare_example_plugin/)

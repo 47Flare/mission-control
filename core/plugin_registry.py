@@ -72,6 +72,23 @@ def manifest_from_mapping(data: Mapping) -> PluginManifest:
     email_integrations = _string_list(data.get("email_integrations", []), "email integrations")
     email_templates = _string_list(data.get("email_templates", []), "email templates")
     events = _string_list(data.get("events", []), "events")
+    raw_tasks = data.get("periodic_tasks", [])
+    if not isinstance(raw_tasks, list) or len(raw_tasks) > 50:
+        raise PluginManifestError("invalid periodic tasks")
+    periodic_tasks = []
+    seen_tasks = set()
+    for item in raw_tasks:
+        if (not isinstance(item, Mapping)
+                or set(item) != {"id", "interval_seconds", "timeout_seconds"}
+                or not isinstance(item.get("id"), str)
+                or _KEY.fullmatch(item["id"]) is None or item["id"] in seen_tasks
+                or type(item.get("interval_seconds")) is not int
+                or not 10 <= item["interval_seconds"] <= 86400
+                or type(item.get("timeout_seconds")) is not int
+                or not 1 <= item["timeout_seconds"] <= min(3600, item["interval_seconds"])):
+            raise PluginManifestError("invalid periodic task declaration")
+        seen_tasks.add(item["id"])
+        periodic_tasks.append(dict(item))
     ai_actions = _string_list(data.get("ai_actions", []), "AI actions")
     raw_assistant_actions = data.get("assistant_actions", [])
     if not isinstance(raw_assistant_actions, list) or len(raw_assistant_actions) > 100:
@@ -183,7 +200,7 @@ def manifest_from_mapping(data: Mapping) -> PluginManifest:
         features=features, permissions=permissions, services=services,
         navigation=tuple(normalized_navigation), configuration=configuration,
         email_integrations=email_integrations, email_templates=email_templates,
-        events=events, ai_actions=ai_actions,
+        events=events, periodic_tasks=tuple(periodic_tasks), ai_actions=ai_actions,
         assistant_actions=tuple(assistant_actions),
         configuration_schema=configuration_schema,
         resource_registry_version=resource_registry_version,
@@ -191,7 +208,7 @@ def manifest_from_mapping(data: Mapping) -> PluginManifest:
         resource_relations=tuple(resource_relations),
         integration_contract=any(key in data for key in (
             "features", "permissions", "services", "navigation", "configuration",
-            "configuration_schema", "email_integrations", "email_templates", "events",
+            "configuration_schema", "email_integrations", "email_templates", "events", "periodic_tasks",
             "ai_actions", "assistant_actions", "resource_registry")))
 
 

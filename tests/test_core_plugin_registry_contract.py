@@ -11,6 +11,18 @@ from core.plugins import PluginSource
 
 
 class PluginRegistryContractTests(unittest.TestCase):
+    def test_manifest_periodic_tasks_are_bounded_and_additive(self):
+        base = {"name": "sample", "version": "1.0.0",
+                "entrypoint": "sample_plugin:create_plugin", "api_min": "1.1.0",
+                "api_max": "1.1.0", "permissions": []}
+        parsed = manifest_from_mapping({**base, "periodic_tasks": [
+            {"id": "refresh", "interval_seconds": 60, "timeout_seconds": 20}]})
+        self.assertEqual(parsed.periodic_tasks[0]["id"], "refresh")
+        self.assertEqual(manifest_from_mapping(base).periodic_tasks, ())
+        with self.assertRaises(PluginManifestError):
+            manifest_from_mapping({**base, "periodic_tasks": [
+                {"id": "refresh", "interval_seconds": 60, "timeout_seconds": 61}]})
+
     def test_manifest_supports_permissions_as_optional_and_describes_integrations(self):
         data = {
             "name": "sample", "version": "1.2.3",

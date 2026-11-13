@@ -81,6 +81,8 @@ class PluginStorage(Protocol):
     """Private SQLite storage bound by the host to one approved plugin."""
     def connect(self) -> Any: ...
     def transaction(self, mode: str = "IMMEDIATE") -> Any: ...
+    def migrate(self, migrations: Mapping[int, Callable], *,
+                target_version: int | None = None) -> int: ...
 
 
 class PluginStorageProvider(Protocol):
@@ -184,8 +186,24 @@ class PluginConfigurationProvider(Protocol):
 
 
 class PluginAccountDirectory(Protocol):
-    """Plugin-scoped, Superadmin-authorized minimal account directory."""
+    """Plugin-scoped account resolution without client account enumeration."""
     def list_active(self) -> Sequence[Mapping[str, str]]: ...
+    def selected(self, *, permission: str) -> ClientContext | None: ...
+    def resolve(self, account_id: str, *, permission: str | None = None,
+                context: ClientContext | None = None) -> ClientContext | None: ...
+    def exists(self, account_id: str, *, permission: str | None = None,
+               context: ClientContext | None = None) -> bool: ...
+
+
+class PluginEventPublisher(Protocol):
+    """Publish one declared event for the currently authorized account."""
+    def publish(self, event_type: str, *, idempotency_key: str,
+                permission: str, payload: Mapping[str, Any]) -> str: ...
+
+
+class PeriodicTaskRegistration(Protocol):
+    """Register only a manifest-declared callback for the host worker."""
+    def register_periodic_task(self, task_id: str, handler: Callable[[], Any]) -> None: ...
 
 
 class ResourceRegistryView(Protocol):
@@ -206,8 +224,6 @@ class ResourceRegistryView(Protocol):
                           *, permission: str) -> Sequence[Mapping[str, Any]]: ...
     def own_services(self, *, permission: str | None = None,
                      context: ClientContext | None = None) -> Sequence[Mapping[str, Any]]: ...
-    def resolve_service_id(self, service_key: str, *, permission: str | None = None,
-                           context: ClientContext | None = None) -> str | None: ...
     def resolve_service_id(self, service_key: str, *, permission: str | None = None,
                            context: ClientContext | None = None) -> str | None: ...
 
@@ -262,6 +278,7 @@ class PluginManifest:
     resource_relations: tuple[Mapping[str, Any], ...] = ()
     email_templates: tuple[str, ...] = ()
     events: tuple[str, ...] = ()
+    periodic_tasks: tuple[Mapping[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)

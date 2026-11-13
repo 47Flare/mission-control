@@ -377,9 +377,21 @@ def create_standalone_app(instance_root: str | Path):
     account_context = SuperadminAccountContextResolver(
         auth.services.identity, auth.services.authorization,
         administration.account_is_active)
+    client_context = getattr(auth.services, "client_context", None) or (lambda: None)
+    from .plugin_events import SQLitePluginEventOutbox
+    event_outbox = SQLitePluginEventOutbox(
+        root / "plugin-events.sqlite3", identity=auth.services.identity,
+        authorization=auth.services.authorization,
+        client_context=client_context,
+        account_is_active=administration.account_is_active,
+        audit=auth.services.audit)
     account_directory = SuperadminAccountDirectory(
         auth.services.identity, auth.services.authorization,
-        administration.active_accounts_for_plugin_admin)
+        administration.active_accounts_for_plugin_admin,
+        resolve_admin_context=account_context,
+        client_context=client_context,
+        account_is_active=administration.account_is_active,
+        audit=auth.services.audit)
     plugin_specs = _load_plugin_catalog(root)
     from .plugin_sources import core_plugin_sources
     from .plugin_permissions import SQLitePluginPermissionLifecycle
@@ -396,6 +408,7 @@ def create_standalone_app(instance_root: str | Path):
             "core.plugin_storage": plugin_storage,
             "core.account_context": account_context,
             "core.account_directory": account_directory,
+            "core.events": event_outbox,
         })
     try:
         auth = replace(auth, services=services)
@@ -444,6 +457,7 @@ def create_standalone_app(instance_root: str | Path):
     app.extensions["47flare.standalone.config"] = config
     app.extensions["47flare.plugin_configuration.store"] = plugin_config
     app.extensions["47flare.resource_registry"] = resource_registry
+    app.extensions["47flare.plugin_event_outbox"] = event_outbox
     app.extensions["47flare.standalone.plugin_catalog"] = tuple(spec.name for spec in plugin_specs)
     app.extensions["47flare.local_auth_store"] = auth.store
     from .transactional_mail import CoreTransactionalMailer

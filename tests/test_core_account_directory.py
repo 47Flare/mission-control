@@ -2,8 +2,8 @@ import unittest
 from flask import Flask
 
 from core.account_directory import SuperadminAccountDirectory
-from core.contracts import (AuthorizationDecision, CoreServices, Identity,
-                            PluginManifest)
+from core.contracts import (AuthorizationDecision, ClientContext, CoreServices,
+                            Identity, PluginManifest)
 from core.csrf import SessionCSRF
 from core.plugins import PluginManager, PluginSource
 
@@ -12,61 +12,102 @@ class Host:
     def __init__(self):
         self.role = "superadmin"
         self.allowed = True
+        self.account = "acct-a"
+        self.accounts = {"acct-a": {"id": "acct-a", "name": "A"},
+                         "acct-b": {"id": "acct-b", "name": "B"}}
+        self.events = []
 
     def current_identity(self):
-        return Identity("admin-1", None, self.role)
+        return Identity("admin-1" if self.role == "superadmin" else "client-1",
+                        None if self.role == "superadmin" else self.account,
+                        self.role)
 
     def authorize(self, request):
         return AuthorizationDecision(self.allowed)
 
+    def current_context(self):
+        if self.role != "client" or self.account not in self.accounts:
+            return None
+        return ClientContext(self.account, self.account)
+
+    def admin_context(self, account_id):
+        if self.role != "superadmin" or not self.allowed or account_id not in self.accounts:
+            return None
+        return ClientContext(account_id, account_id, delegated=True)
+
+    def list_active(self):
+        return tuple(self.accounts.values())
+
+    def active(self, account_id):
+        return account_id in self.accounts
+
+    def emit(self, event, fields):
+        self.events.append((event, fields))
+
+    def directory(self):
+        return SuperadminAccountDirectory(
+            self, self, self.list_active, resolve_admin_context=self.admin_context,
+            client_context=self.current_context, account_is_active=self.active,
+            audit=self)
+
 
 class AccountDirectoryTests(unittest.TestCase):
-    def test_lists_only_minimal_active_projection_for_superadmin(self):
+    def test_superadmin_lists_minimal_active_projection_and_resolves(self):
         host = Host()
-        directory = SuperadminAccountDirectory(
-            host, host, lambda: ({"id": "acct-a", "name": "A", "status": "active"},))
-        rows = directory.for_plugin("sample").list_active()
-        self.assertEqual(rows, ({"id": "acct-a", "name": "A"},))
+        listing = host.directory().for_plugin("sample", ("sample:manage",))
+        self.assertEqual(listing.list_active(), (
+            {"id": "acct-a", "name": "A"}, {"id": "acct-b", "name": "B"}))
+        self.assertEqual(listing.resolve("acct-b"),
+                         ClientContext("acct-b", "acct-b", delegated=True))
+        self.assertTrue(host.events)
+        self.assertFalse(listing.exists("missing"))
 
-    def test_client_and_unauthorized_superadmin_are_denied(self):
+    def test_client_can_only_resolve_selected_authorized_account(self):
         host = Host()
-        listing = SuperadminAccountDirectory(host, host, lambda: ()).for_plugin("sample")
         host.role = "client"
+        listing = host.directory().for_plugin("sample", ("sample:view",))
+        self.assertEqual(listing.selected(permission="sample:view"),
+                         ClientContext("acct-a", "acct-a"))
+        self.assertTrue(listing.exists("acct-a", permission="sample:view"))
+        self.assertFalse(listing.exists("acct-b", permission="sample:view"))
         with self.assertRaises(PermissionError):
-            listing.list_active()
-        host.role = "superadmin"
+            listing.selected(permission="other:view")
         host.allowed = False
+        self.assertIsNone(listing.selected(permission="sample:view"))
         with self.assertRaises(PermissionError):
             listing.list_active()
 
-    def test_plugin_manager_injects_account_directory_only_when_allowlisted(self):
+    def test_manager_injects_directory_only_for_host_allowlisted_plugin(self):
         host = Host()
-        capability = SuperadminAccountDirectory(host, host,
-            lambda: ({"id": "acct-a", "name": "A"},))
+        host.role = "client"
+        capability = host.directory()
         services = CoreServices(identity=host, authorization=host, audit=host,
+                                client_context=host.current_context,
                                 plugin_ports={"core.account_directory": capability})
 
         class Reader:
             def __init__(self): self.value = None
             def register(self, context):
                 port = context.services.plugin_ports.get("core.account_directory")
-                self.value = port.list_active() if port else None
+                self.value = port.selected(permission="sample:view") if port else None
             def initialize(self, _context): pass
             def shutdown(self, _context): pass
 
+        manifest = PluginManifest("sample", "1.0.0", "sample:create_plugin",
+                                  permissions=("sample:view",))
         reader = Reader()
-        source = PluginSource(PluginManifest("sample", "1.0.0", "sample:create_plugin"),
-                              lambda: reader, port_keys=("core.account_directory",))
+        source = PluginSource(manifest, lambda: reader,
+                              port_keys=("core.account_directory",))
         manager = PluginManager(Flask("account-directory"), services,
                                 trusted_plugins=("sample",), csrf_protector=SessionCSRF())
         manager.discover((source,))
         manager.activate(("sample",))
-        self.assertEqual(reader.value, ({"id": "acct-a", "name": "A"},))
+        self.assertEqual(reader.value, ClientContext("acct-a", "acct-a"))
 
         denied_reader = Reader()
         denied = PluginManager(Flask("account-directory-denied"), services,
                                trusted_plugins=("sample",), csrf_protector=SessionCSRF())
-        denied.discover((PluginSource(source.manifest, lambda: denied_reader),))
+        denied.discover((PluginSource(manifest, lambda: denied_reader),))
         denied.activate(("sample",))
         self.assertIsNone(denied_reader.value)
 

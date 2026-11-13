@@ -106,6 +106,7 @@ class _Staged:
     menus: list[dict] = field(default_factory=list)
     permissions: list[str] = field(default_factory=list)
     assistant_actions: dict[str, object] = field(default_factory=dict)
+    periodic_tasks: dict[str, object] = field(default_factory=dict)
 
 
 class PluginContext:
@@ -119,9 +120,12 @@ class PluginContext:
         self._stage = stage
         self.settings = getattr(services, "plugin_configuration", None)
         self.resources = getattr(services, "resources", None)
+        self.events = getattr(services, "plugin_ports", {}).get("core.events")
         self._assistant_action_ids = frozenset(
             item.get("id") for item in getattr(manifest, "assistant_actions", ()))
         self._approved_assistant_actions = frozenset(approved_assistant_actions)
+        self._periodic_task_declarations = {
+            item.get("id"): item for item in getattr(manifest, "periodic_tasks", ())}
 
     def add_blueprint(self, blueprint, **options):
         if not isinstance(blueprint, Blueprint):
@@ -194,6 +198,14 @@ class PluginContext:
         self._stage.assistant_actions[action_id] = handler
         return True
 
+    def register_periodic_task(self, task_id, handler):
+        """Register only a declared callback; execution belongs to a host worker."""
+        if task_id not in self._periodic_task_declarations or not callable(handler):
+            raise ValueError("periodic_task_not_declared")
+        if task_id in self._stage.periodic_tasks:
+            raise ValueError("periodic_task_duplicate")
+        self._stage.periodic_tasks[task_id] = handler
+
 
 class PluginManager:
     def __init__(self, app, services, config=None, *, trusted_plugins=(), csrf_protector=None):
@@ -214,6 +226,7 @@ class PluginManager:
         self._instances = {}
         self.assistant_action_handlers = {}
         self.assistant_actions = {}
+        self.periodic_tasks = {}
         self._disabled = set()
         if csrf_protector is None:
             raise ValueError("Core requires a CSRF protector")
@@ -314,6 +327,21 @@ class PluginManager:
                 raise PluginCompatibilityError(f"invalid dependency identifier for {manifest.name}")
         if not isinstance(manifest.assistant_actions, tuple):
             raise PluginCompatibilityError(f"invalid assistant action list for {manifest.name}")
+        if not isinstance(manifest.periodic_tasks, tuple):
+            raise PluginCompatibilityError(f"invalid periodic task list for {manifest.name}")
+        task_ids = set()
+        for task in manifest.periodic_tasks:
+            if (not isinstance(task, Mapping)
+                    or set(task) != {"id", "interval_seconds", "timeout_seconds"}
+                    or not isinstance(task.get("id"), str)
+                    or re.fullmatch(r"[a-z][a-z0-9_.-]{0,79}", task["id"]) is None
+                    or task["id"] in task_ids
+                    or type(task.get("interval_seconds")) is not int
+                    or not 10 <= task["interval_seconds"] <= 86400
+                    or type(task.get("timeout_seconds")) is not int
+                    or not 1 <= task["timeout_seconds"] <= min(3600, task["interval_seconds"])):
+                raise PluginCompatibilityError(f"invalid periodic task declaration for {manifest.name}")
+            task_ids.add(task["id"])
         seen_action_ids = set()
         try:
             for item in manifest.assistant_actions:
@@ -362,6 +390,10 @@ class PluginManager:
         if set(stage.assistant_actions) != set(source.approved_assistant_actions):
             raise PluginFatalError(
                 f"approved assistant actions were not fully registered by plugin {name}")
+        declared_tasks = {item["id"] for item in source.manifest.periodic_tasks}
+        if set(stage.periodic_tasks) != declared_tasks:
+            raise PluginFatalError(
+                f"periodic task registrations do not match manifest for {name}")
 
     def _scoped_services(self, source):
         ports = self._plugin_ports
@@ -373,7 +405,15 @@ class PluginManager:
                 scope = getattr(capability, "for_plugin", None)
                 # Providers use this optional hook to bind a generic capability
                 # to the allowlisted plugin before it crosses the boundary.
-                allowed[key] = scope(source.manifest.name) if callable(scope) else capability
+                if callable(scope) and key == "core.account_directory":
+                    allowed[key] = scope(source.manifest.name,
+                                         source.manifest.permissions)
+                elif callable(scope) and key == "core.events":
+                    allowed[key] = scope(source.manifest.name,
+                                         source.manifest.events,
+                                         source.manifest.permissions)
+                else:
+                    allowed[key] = scope(source.manifest.name) if callable(scope) else capability
         configuration = getattr(self.services, "plugin_configuration", None)
         scoped_configuration = (configuration.for_plugin(
                                     source.manifest.name,
@@ -685,6 +725,8 @@ class PluginManager:
                 qualified_id = f"{name}.{local_id}"
                 self.assistant_actions[qualified_id] = declared_actions[local_id]
                 self.assistant_action_handlers[qualified_id] = handler
+            for task_id, handler in stage.periodic_tasks.items():
+                self.periodic_tasks[f"{name}:{task_id}"] = handler
             self._instances[name] = (plugin, context)
             self.states[name] = "enabled"
             self.diagnostics[name] = {

@@ -1,7 +1,9 @@
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 import unittest
 
 from core.contracts import AuthorizationDecision, CoreServices, Identity, PluginManifest
@@ -77,6 +79,50 @@ class PluginStorageTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 self.provider.for_plugin(invalid)
 
+    def test_versioned_migrations_are_atomic_and_idempotent(self):
+        store = self.provider.for_plugin("alpha")
+        migrations = {
+            1: lambda db: db.execute("CREATE TABLE records(id INTEGER PRIMARY KEY, value TEXT)"),
+            2: lambda db: db.execute("ALTER TABLE records ADD COLUMN updated INTEGER NOT NULL DEFAULT 0"),
+        }
+        self.assertEqual(store.migrate(migrations), 2)
+        self.assertEqual(store.migrate(migrations), 2)
+        self.assertEqual(store.migrate({1: migrations[1], 2: migrations[2]}, target_version=2), 2)
+        with self.assertRaises(PluginStorageError):
+            self.provider.for_plugin("beta").migrate({1: migrations[1]}, target_version=2)
+        bad = {3: lambda db: (db.execute("INSERT INTO records(value) VALUES('rolled back')"),
+                              (_ for _ in ()).throw(RuntimeError("migration failed")))}
+        with self.assertRaises(RuntimeError):
+            store.migrate({1: migrations[1], 2: migrations[2], **bad}, target_version=3)
+        db = store.connect()
+        try:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM records").fetchone()[0], 0)
+        finally:
+            db.close()
+
+    def test_concurrent_writes_are_serialized_and_backup_is_consistent(self):
+        store = self.provider.for_plugin("alpha")
+        store.migrate({1: lambda db: db.execute(
+            "CREATE TABLE counter(value INTEGER NOT NULL)")}, target_version=1)
+        with store.transaction() as db:
+            db.execute("INSERT INTO counter VALUES(0)")
+
+        def increment(_):
+            with store.transaction() as db:
+                db.execute("UPDATE counter SET value=value+1")
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(increment, range(20)))
+        backup = self.provider.backup_to(self.root / "private-backup")
+        self.assertEqual(set(backup), {"alpha"})
+        snap = sqlite3.connect(backup["alpha"]["path"])
+        try:
+            self.assertEqual(snap.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            self.assertEqual(snap.execute("SELECT value FROM counter").fetchone()[0], 20)
+        finally:
+            snap.close()
+
     def test_plugin_manager_binds_storage_only_for_host_approved_sources(self):
         captured = {}
 
@@ -110,6 +156,7 @@ class PluginStorageTests(unittest.TestCase):
         handle = captured["approved"]["core.plugin_storage"]
         self.assertEqual(type(handle).__name__, "SQLitePluginStorage")
         self.assertFalse(hasattr(handle, "for_plugin"))
+        self.assertFalse(hasattr(handle, "backup_to"))
         self.assertEqual(dict(captured["unapproved"]), {})
         with handle.transaction() as db:
             db.execute("CREATE TABLE private_records(value TEXT)")

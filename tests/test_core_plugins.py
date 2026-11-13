@@ -70,6 +70,32 @@ def manifest(name, version="1.0.0", **kwargs):
 
 
 class PluginManagerTests(unittest.TestCase):
+    def test_manifest_declared_periodic_callback_is_registered_for_worker_only(self):
+        handler = lambda: None
+        class Periodic(FakePlugin):
+            def register(self, context):
+                super().register(context)
+                context.register_periodic_task("refresh", handler)
+        source = PluginSource(manifest("sample", periodic_tasks=(
+            {"id": "refresh", "interval_seconds": 60, "timeout_seconds": 20},)),
+            Periodic)
+        app = make_app(services=services(), sources=[source], trusted_plugins=["sample"],
+                       enabled_plugins=["sample"])
+        manager = app.extensions["47flare.plugin_manager"]
+        self.assertIs(manager.periodic_tasks["sample:refresh"], handler)
+
+    def test_undeclared_periodic_callback_is_rejected(self):
+        class Periodic(FakePlugin):
+            def register(self, context):
+                super().register(context)
+                context.register_periodic_task("refresh", lambda: None)
+        source = PluginSource(manifest("sample"), Periodic)
+        app = make_app(services=services(), sources=[source], trusted_plugins=["sample"],
+                       enabled_plugins=["sample"])
+        manager = app.extensions["47flare.plugin_manager"]
+        self.assertEqual(manager.states["sample"], "failed")
+        self.assertNotIn("sample:refresh", manager.periodic_tasks)
+
     def test_core_factory_rejects_weak_session_key(self):
         with self.assertRaises(ValueError):
             create_core_app(secret_key="weak", services=services())
