@@ -26,7 +26,7 @@ Este índice é o ponto de entrada autónomo para desenvolver um plugin ou migra
 | Catálogo de serviço automático a partir do manifesto | Apenas especificado; não bloqueia a referência | criação e associação continuam explícitas no Core |
 | Armazenamento isolado de plugin | Apenas especificado por adapter host | `plugin_ports` existe, mas não há StoragePort genérica; bloqueia plugins que precisem persistir dados próprios no Core |
 | Email comum/templates para plugins | Apenas especificado | `email_integrations` é metadata; mailer de convites é privado ao host; bloqueia integração de email comum, não plugins sem email |
-| Ações de IA | Apenas especificado | `ai_actions` é metadata; nenhum executor existe |
+| Ações de IA / assistentes | Parcial/experimental | `ai_actions` v1 continua metadata; `assistant_actions` tipado, aprovação host e broker sintético em `PLUGIN_ASSISTANT_ACTIONS_EXPERIMENTAL.md`; API REST, confirmação persistente, idempotência e handoff da pesquisa ainda não existem |
 | Instalação/atualização/remoção | Parcial, exercitada no standalone DEV | operação de package é host-side; Plugin Manager gere ativação persistente, não instalação web |
 | Plugin opcional no standalone DEV | Exercitado com `core2-reference` | allowlist privada de `PluginDistributionSpec`; relatório `releases/atlas-reference-plugin-standalone.md` |
 

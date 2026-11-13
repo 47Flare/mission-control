@@ -10,6 +10,7 @@ import re
 
 from .contracts import PluginManifest
 from .plugins import PluginSource
+from .assistant_actions import parse_assistant_action
 
 
 _ID = re.compile(r"[a-z][a-z0-9-]{0,62}\Z")
@@ -61,6 +62,22 @@ def manifest_from_mapping(data: Mapping) -> PluginManifest:
     configuration = _string_list(raw_configuration, "configuration")
     email_integrations = _string_list(data.get("email_integrations", []), "email integrations")
     ai_actions = _string_list(data.get("ai_actions", []), "AI actions")
+    raw_assistant_actions = data.get("assistant_actions", [])
+    if not isinstance(raw_assistant_actions, list) or len(raw_assistant_actions) > 100:
+        raise PluginManifestError("invalid assistant actions")
+    assistant_actions = []
+    seen_action_ids = set()
+    for action in raw_assistant_actions:
+        try:
+            parsed_action = parse_assistant_action(
+                action, plugin_id=name, plugin_permissions=permissions)
+        except (TypeError, ValueError) as exc:
+            raise PluginManifestError("invalid assistant action") from exc
+        local_id = parsed_action.id.split(".", 1)[1]
+        if local_id in seen_action_ids:
+            raise PluginManifestError("duplicate assistant action ID")
+        seen_action_ids.add(local_id)
+        assistant_actions.append(dict(action))
     navigation = data.get("navigation", [])
     if not isinstance(navigation, list) or len(navigation) > 100:
         raise PluginManifestError("invalid navigation")
@@ -89,9 +106,10 @@ def manifest_from_mapping(data: Mapping) -> PluginManifest:
         features=features, permissions=permissions, services=services,
         navigation=tuple(normalized_navigation), configuration=configuration,
         email_integrations=email_integrations, ai_actions=ai_actions,
+        assistant_actions=tuple(assistant_actions),
         integration_contract=any(key in data for key in (
             "features", "permissions", "services", "navigation", "configuration",
-            "email_integrations", "ai_actions")))
+            "email_integrations", "ai_actions", "assistant_actions")))
 
 
 class PluginRegistry:
@@ -116,6 +134,7 @@ class PluginRegistry:
                 "configuration": list(manifest.configuration),
                 "email_integrations": list(manifest.email_integrations),
                 "ai_actions": list(manifest.ai_actions),
+                "assistant_actions": [dict(item) for item in manifest.assistant_actions],
             "integration_contract": manifest.integration_contract,
             })
             if parsed.name in self._sources:
@@ -127,6 +146,7 @@ class PluginRegistry:
         if source is None:
             return None
         manifest = source.manifest
+        approved_actions = set(source.approved_assistant_actions)
         return {
             "id": manifest.name, "version": manifest.version,
             "compatibility": {"api_min": manifest.api_min, "api_max": manifest.api_max},
@@ -135,6 +155,9 @@ class PluginRegistry:
             "configuration": manifest.configuration,
             "email_integrations": manifest.email_integrations,
             "ai_actions": manifest.ai_actions,
+            "assistant_actions": tuple(
+                dict(item) for item in manifest.assistant_actions
+                if item.get("id") in approved_actions),
             "state": state,
         }
 

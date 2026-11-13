@@ -33,6 +33,8 @@ class AuthorizationRequest:
     client: ClientContext | None = None
     hosting: HostingContext | None = None
     resource_id: str | None = None
+    # Optional extension for resource-scoped plugin actions; default preserves v1 callers.
+    resource_type: str | None = None
 
 
 @dataclass(frozen=True)
@@ -189,6 +191,8 @@ class PluginManifest:
     email_integrations: tuple[str, ...] = ()
     ai_actions: tuple[str, ...] = ()
     integration_contract: bool = False
+    # Experimental typed action metadata; legacy ai_actions remains unchanged.
+    assistant_actions: tuple[Mapping[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)

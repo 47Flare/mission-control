@@ -101,3 +101,11 @@ O plugin `core2-reference` demonstra a API sem permissões próprias e foi insta
 ## Exemplo
 
 `/example` devolve `{"plugin":"example","status":"ok"}` e exige `example:view`; não expõe dados de identidade. `POST /example/action` exige `example:manage` e o guard CSRF central. A rota aparece no menu só porque o manager publicou a entrada; o menu nunca é controlo de autorização.
+
+## Ações invocáveis por assistentes (experimental)
+
+O campo histórico `ai_actions` continua a ser uma lista de identificadores descritivos. Para o novo contrato tipado opcional, consulte [Ações para assistentes — contrato experimental](PLUGIN_ASSISTANT_ACTIONS_EXPERIMENTAL.md). Um manifesto v1 sem `assistant_actions` mantém compatibilidade integral.
+
+Uma ação declara schema de parâmetros estrito, capability, scope, resource type, risco, efeito, confirmação e resultado esperado PT/EN. A capability tem de existir em `permissions`; declarar uma ação não a concede. O host aprova IDs de ações em `PluginSource.approved_assistant_actions`. O plugin regista o handler através de `context.register_assistant_action(...)`; ações não aprovadas não aparecem. O Core/broker revalida identidade, conta, autorização e recurso em cada execução.
+
+Este contrato ainda é experimental: não há endpoint REST, confirmação persistente, ledger idempotente, integração operacional de pacote/serviço nem handoff da pesquisa. O store em memória só serve a testes. Não adicionar IA ou chamada externa ao Core e não assumir que a declaração torna a ação operacional.

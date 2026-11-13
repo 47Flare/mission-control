@@ -68,7 +68,7 @@ Ver `PLUGIN_PACKAGES_SERVICES_V1.md` e `docs/core/CORE2-PHASE-B.md`.
 | Plugins na instância standalone publicada | `create_standalone_app` exige fontes/allowlist/plugins vazios | **Desativado por desenho**; não activar plugins nesta instância através deste guia |
 | Templates de email comuns | Convite Core usa mailer transacional do host | Não existe API plugin reutilizável nem catálogo central de templates |
 | Armazenamento próprio de plugin | `plugin_ports` permite adapter host-owned isolado | Não existe storage port genérica implementada |
-| Ações IA | Campo descritivo `ai_actions` no manifesto | Apenas metadata; não executa IA nem ações |
+| Ações de assistente | `ai_actions` v1 e extensão separada `assistant_actions` | `ai_actions` continua metadata; ações tipadas/broker são experimentais, sem endpoint, confirmação persistente ou handoff; ver `PLUGIN_ASSISTANT_ACTIONS_EXPERIMENTAL.md` |
 
 O Plugin Manager visível no standalone é read-only e apresenta catálogo vazio. A prova de SDK ou uma wheel presente não altera essa política.
 
