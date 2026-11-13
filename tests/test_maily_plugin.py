@@ -279,6 +279,72 @@ class MailyPluginTests(unittest.TestCase):
         self.assertIn(b'<html lang="pt-PT">', portuguese.data)
         self.assertNotIn("47flare_lang=", portuguese.headers.get("Set-Cookie", ""))
 
+    def test_maily_admin_client_and_settings_views_render_in_both_languages(self):
+        from maily.handlers.email_manager import create_plugin_blueprints
+        from maily.handlers.settings import create_plugin_blueprints as settings_blueprints
+        email_read, _ = create_plugin_blueprints()
+        settings_read, _ = settings_blueprints()
+        app = Flask("maily_localized_views")
+        app.testing = True
+        for blueprint in (email_read, settings_read):
+            app.register_blueprint(blueprint)
+
+        @app.get("/__maily_localized_fixture/<view>")
+        def localized_fixture(view):
+            from flask import render_template, request
+            if view == "admin":
+                return render_template("maily/email.html", sync_status="available", synced_at=None,
+                    q="", owner="", lab_ui_enabled=False, csrf="fixture", creation_domains=[], domains=[])
+            if view == "client":
+                return render_template("maily/client_email.html", sync_status="unavailable", synced_at=None,
+                    lab_ui_enabled=False, domains=[], observed_accounts=[], accounts=[], dns_by_domain={},
+                    dns_status_by_domain={})
+            if view == "domain":
+                return render_template("maily/email_domain.html", row={"domain":"example.test","client_name":None},
+                    accounts=[],aliases={},live_accounts=[],live_mailing_lists=[],mailing_lists_status="unavailable",
+                    live_dns=[],dns_status="unavailable",sync_status="available",synced_at=None,
+                    inventory_source="stalwart",dns_status_by_domain={},audit_rows=[])
+            if view == "settings":
+                return render_template("maily/settings_mail.html", message=None, endpoint="indisponível",
+                    credential_source="Não disponível", last=None, diagnostic_enabled=False, csrf="fixture")
+            if view == "lab":
+                return render_template("maily/email_lab.html", admin=True, manage=True,
+                    client_id="fixture-client", customers=[],
+                    domains=[{"domain":"example.test","state":"active","quota_bytes":1000}],
+                    accounts=[{"id":"acct","address":"info@example.test","quota_bytes":1000,
+                               "used_bytes":12,"state":"active"}], aliases=[], operations=[],
+                    limits={"max_domains":2,"max_accounts":5,"total_bytes":5000},
+                    allocated=1000,reserved=0,available=4000,
+                    message="A quota pretendida é inferior à utilização conhecida.",
+                    csrf="fixture",new_idempotency_key=lambda _size:"a"*32,
+                    lang="en" if request.args.get("lang")=="en" else "pt")
+            return render_template("maily/email_error.html", message="O serviço de email está indisponível.")
+
+        client = app.test_client()
+        cases = (("admin", "Email manager", "Gestor de email"),
+                 ("client", "Inventory assigned to your organisation.", "Inventário associado à tua organização."),
+                 ("domain", "Accounts observed in Stalwart", "Contas observadas no Stalwart"),
+                 ("settings", "Mail server", "Servidor de email"),
+                 ("lab", "Synthetic provider only", "Apenas fornecedor sintético"),
+                 ("error", "The email service is unavailable.", "O serviço de email está indisponível."))
+        for view, english, portuguese in cases:
+            with self.subTest(view=view):
+                response = client.get(f"/__maily_localized_fixture/{view}?lang=en")
+                self.assertIn(b'<html lang="en">', response.data)
+                self.assertIn(english.encode(), response.data)
+                response = app.test_client().get(f"/__maily_localized_fixture/{view}?lang=pt")
+                self.assertIn(b'<html lang="pt-PT">', response.data)
+                self.assertIn(portuguese.encode(), response.data)
+                if view == "lab":
+                    self.assertIn(b"Nova password", response.data)
+                    self.assertIn("Ativa".encode(), response.data)
+                    self.assertIn("A quota pretendida é inferior à utilização conhecida".encode(), response.data)
+                if view == "lab":
+                    response = client.get(f"/__maily_localized_fixture/{view}?lang=en")
+                    self.assertIn(b"New password", response.data)
+                    self.assertIn(b"Active", response.data)
+                    self.assertIn(b"The requested quota is below known usage", response.data)
+
     def test_plugin_registers_owned_handlers_without_root_dashboard_imports(self):
         context=_CoreContext(services=SimpleNamespace(plugin_ports={'maily':make_legacy_test_services()}))
         plugin=create_plugin()

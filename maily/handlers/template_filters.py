@@ -26,11 +26,82 @@ def resolve_language():
     return request.accept_languages.best_match(["pt", "en"]) or "pt"
 
 
+def translate_text(portuguese, english):
+    return english if resolve_language() == "en" else portuguese
+
+
+_STATUS_TRANSLATIONS = {
+    "active": ("Ativa", "Active"), "suspended": ("Suspensa", "Suspended"),
+    "pending_delete": ("Eliminação pendente", "Pending deletion"),
+    "pending": ("Pendente", "Pending"), "uncertain": ("Incerto", "Uncertain"),
+    "confirmed": ("Confirmado", "Confirmed"), "failed": ("Falhou", "Failed"),
+    "available": ("Disponível", "Available"), "unavailable": ("Indisponível", "Unavailable"),
+    "unknown": ("Desconhecido", "Unknown"), "not provided": ("Não fornecido", "Not provided"),
+    "available in laboratory": ("Disponível no laboratório", "Available in laboratory"),
+    "laboratory catalogue": ("Catálogo de laboratório", "Laboratory catalogue"),
+    "not queried in laboratory": ("Não consultado no laboratório", "Not queried in laboratory"),
+    "local_catalog": ("Catálogo local", "Local catalogue"), "stalwart": ("Stalwart", "Stalwart"),
+    "indisponível": ("Indisponível", "Unavailable"), "unknown": ("Desconhecido", "Unknown"),
+    "alias": ("Alias", "Alias"), "forward": ("Encaminhamento", "Forwarder"),
+}
+
+
+def translate_status(value):
+    if not isinstance(value, str):
+        return value
+    translations = _STATUS_TRANSLATIONS.get(value.lower())
+    return translations[1 if resolve_language() == "en" else 0] if translations else value
+
+
+_MESSAGE_TRANSLATIONS = {
+    "Ambiente do processo": "Process environment",
+    "Não disponível": "Not available",
+    "indisponível": "unavailable",
+    "Operações de email desativadas: falta confirmação e reconciliação do fornecedor.":
+        "Email operations are disabled until provider confirmation and reconciliation are available.",
+    "Não foi possível iniciar a operação de email.": "The email operation could not be started.",
+    "O serviço de email está indisponível.": "The email service is unavailable.",
+    "O fornecedor não confirmou a criação da caixa.": "The provider did not confirm mailbox creation.",
+    "O fornecedor confirmou a criação, mas a autorização mudou antes da associação local. O recurso ficou sem associação local e requer reconciliação administrativa; a operação não será repetida.":
+        "The provider confirmed creation, but authorization changed before the local assignment. The resource remains unassigned and requires administrator reconciliation; the operation will not be retried.",
+    "A operação ficou pendente de reconciliação. Não será repetida automaticamente.":
+        "The operation is pending reconciliation. It will not be retried automatically.",
+    "Teste de ligação desativado por segurança. Nenhuma consulta externa foi executada.":
+        "The connection test is disabled for safety. No external request was made.",
+    "O recurso já existe ou está reservado.": "The resource already exists or is reserved.",
+    "A quota pretendida é inferior à utilização conhecida.": "The requested quota is below known usage.",
+    "A operação destrutiva exige confirmação.": "This destructive operation requires confirmation.",
+    "A associação ou permissão atual não autoriza esta operação.": "The current assignment or permission does not authorize this operation.",
+    "A chave já foi usada com parâmetros diferentes.": "This idempotency key was already used with different parameters.",
+    "A operação já usou esta chave; para password é necessária uma nova ação explícita.": "This operation already used this key; changing a password requires a new explicit action.",
+    "Não foi possível confirmar a identidade do recurso sintético.": "The synthetic resource identity could not be confirmed.",
+    "A operação ultrapassa os limites configurados.": "The operation exceeds the configured limits.",
+    "Os limites não podem ficar abaixo dos recursos ou reservas atuais.": "Limits cannot be lower than current resources or reservations.",
+    "Ainda não existem limites configurados para este cliente.": "No limits are configured for this client yet.",
+    "Existe uma operação pendente para este recurso.": "An operation for this resource is already pending.",
+    "O fornecedor simulado está indisponível.": "The simulated provider is unavailable.",
+    "A caixa ainda tem aliases dependentes.": "The mailbox still has dependent aliases.",
+    "A caixa tem utilização conhecida e não pode ser eliminada no laboratório.": "The mailbox has known usage and cannot be deleted in the lab.",
+    "É necessário obter utilização atual antes de reduzir a quota.": "Current usage must be retrieved before reducing the quota.",
+    "A operação simulada não foi concluída; consulte o estado no diário.": "The simulated operation did not complete; check its status in the journal.",
+}
+
+
+def translate_message(value):
+    if resolve_language() != "en" or not isinstance(value, str):
+        return value
+    return _MESSAGE_TRANSLATIONS.get(value, value)
+
+
 def install_template_filters(blueprint):
     blueprint.add_app_template_filter(local_time, "maily_local_time")
     @blueprint.app_template_global("maily_language")
     def maily_language():
         return resolve_language()
+
+    blueprint.add_app_template_global(translate_text, "maily_text")
+    blueprint.add_app_template_global(translate_status, "maily_status")
+    blueprint.add_app_template_global(translate_message, "maily_message")
 
     @blueprint.app_template_global("maily_language_url")
     def maily_language_url(language):

@@ -107,9 +107,10 @@ uma associação/grant explícita por lista.
   importação isolada do entry point. SHA-256: `659036c2c13678594cb0bae115eb69f3462cbb7aa925609adaeeacb9728320a5`.
 - A camada de apresentação resolve `?lang=pt|en`, cookie `47flare_lang` e
   `Accept-Language`, persiste escolhas explícitas e expõe o controlo de tema do
-  shell Core, com fallback para `prefers-color-scheme`. O teste de preferências
-  verifica idioma HTML, persistência e controlos; os textos das páginas Maily
-  fora do laboratório ainda não estão totalmente traduzidos para inglês.
+  shell Core, com fallback para `prefers-color-scheme`. As vistas administrativas,
+  de cliente, definições, erro e laboratório apresentam texto em PT/EN no
+  servidor. Conteúdo fornecido dinamicamente pelo Stalwart e identificadores de
+  operações/auditoria permanecem na forma recebida.
 - Testes focados de Maily, adaptador JMAP, catálogo Core, permissões/CSRF e
   integração entre módulos: **64 passaram, 7 ignorados**.
 - Após acrescentar o diagnóstico de prontidão JMAP e a apresentação limitada
@@ -117,8 +118,8 @@ uma associação/grant explícita por lista.
   `test_maily_plugin` passaram: **38 testes**.
 - A validação combinada mais recente dos seis grupos focados (`test_stalwart_jmap`,
   `test_settings_mail`, `test_maily_plugin`, `test_core_plugin_catalog`,
-  `test_email_manager` e `test_cross_module_transfer`) passou: **66 testes, 7
-  ignorados, 27 subtestes**. O ambiente foi ajustado para não carregar uma wheel
+  `test_email_manager` e `test_cross_module_transfer`) passou: **67 testes, 7
+  ignorados, 33 subtestes**. O ambiente foi ajustado para não carregar uma wheel
   Maily instalada ao mesmo tempo que o source tree, evitando a recusa de
   proveniência do catálogo Core.
 - Ensaio adicional isolado contra `feature/atlas-plugin-settings-contract`

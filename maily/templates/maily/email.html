@@ -1,5 +1,39 @@
-{% extends 'maily/client_base.html' %}{% block title %}Email{% endblock %}{% block content %}
-<h1>Gestor de email</h1><p>Escritas reais permanecem desativadas.</p><section class="group"><p><span>Fonte de dados:</span> <span>{{ sync_status }}</span>{% if synced_at %} · <span>Consultado em</span> {{ synced_at|maily_local_time }}{% endif %}</p><p>As associações de clientes vêm do catálogo local e das permissões do BO; recursos remotos sem associação não são atribuídos automaticamente.</p></section>
-{% if lab_ui_enabled %}<p><a href="/dashboard/email/lab">Abrir demonstração sintética de gestão de email</a></p>{% endif %}
-<section class="group" aria-labelledby="create-mailbox-title"><h2 id="create-mailbox-title">Criar caixa de email</h2><p>Criação real ainda desativada. O formulário valida o pedido, mas não contacta o Stalwart.</p><form method="post" action="/dashboard/email/create-account" autocomplete="off"><input type="hidden" name="csrf" value="{{ csrf }}"><label>Domínio<select name="domain" required>{% for domain in creation_domains %}<option value="{{ domain }}">{{ domain }}</option>{% endfor %}</select></label><label>Nome da caixa<input name="local_part" type="text" required maxlength="64" autocomplete="off" value="c7-smoke"></label><label>Password inicial<input name="password" type="password" required minlength="12" maxlength="1024" autocomplete="new-password"></label><label>Confirmar password<input name="password_confirmation" type="password" required minlength="12" maxlength="1024" autocomplete="new-password"></label><label>Quota (bytes)<input name="quota_bytes" type="number" min="1" max="10737418240" value="268435456" required></label><label><input name="confirm_operation" type="checkbox" value="yes" required> Confirmo o pedido de criação desta caixa.</label><button type="submit">Validar pedido</button></form></section><form class="group" method="get"><div class="form-grid"><label>Pesquisar<input name="q" value="{{ q }}" maxlength="100"></label><label>Associação<select name="owner"><option value="">Todas</option><option value="assigned" {% if owner=='assigned' %}selected{% endif %}>Com cliente</option><option value="unassigned" {% if owner=='unassigned' %}selected{% endif %}>Sem cliente</option></select></label></div><button>Aplicar filtros</button></form>
-<div class="list">{% for row in domains %}<a class="client-row" href="/dashboard/email/{{ row.domain }}"><span><strong>{{ row.domain }}</strong><small>{{ row.client_name or 'Sem cliente associado' }} · {{ row.accounts }} contas</small>{% if row.observed %}{% for account in row.observed %}<small>{{ account.address }} · quota: {{ account.quota if account.quota is not none else 'desconhecida' }} B · utilização: {{ account.used if account.used is not none else 'desconhecida' }} B{% if account.alias_candidate %} · endereços adicionais no principal{% endif %}</small>{% endfor %}{% endif %}</span><span>{% if row.remote %}Observado no Stalwart →{% else %}Só no catálogo local →{% endif %}</span></a>{% else %}<p>Não há domínios de email para apresentar.</p>{% endfor %}</div>{% endblock %}
+{% extends 'maily/client_base.html' %}
+{% block title %}{{ maily_text('Email', 'Email') }}{% endblock %}
+{% block content %}
+<h1>{{ maily_text('Gestor de email', 'Email manager') }}</h1>
+<p>{{ maily_text('As escritas reais permanecem desativadas.', 'Real writes remain disabled.') }}</p>
+<section class="group">
+  <p><span>{{ maily_text('Fonte de dados:', 'Data source:') }}</span> <span>{{ maily_status(sync_status) }}</span>{% if synced_at %} · <span>{{ maily_text('Consultado em', 'Queried at') }}</span> {{ synced_at|maily_local_time }}{% endif %}</p>
+  <p>{{ maily_text('As associações de clientes vêm do catálogo local e das permissões do BO; os recursos remotos sem associação não são atribuídos automaticamente.', 'Client assignments come from the local catalogue and Core permissions; unassigned remote resources are never assigned automatically.') }}</p>
+</section>
+{% if lab_ui_enabled %}<p><a href="/dashboard/email/lab">{{ maily_text('Abrir demonstração sintética de gestão de email', 'Open synthetic email management lab') }}</a></p>{% endif %}
+<section class="group" aria-labelledby="create-mailbox-title">
+  <h2 id="create-mailbox-title">{{ maily_text('Criar caixa de email', 'Create mailbox') }}</h2>
+  <p>{{ maily_text('A criação real está desativada. O formulário valida o pedido, mas não contacta o Stalwart.', 'Real mailbox creation is disabled. This form validates the request but does not contact Stalwart.') }}</p>
+  <form method="post" action="/dashboard/email/create-account" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>{{ maily_text('Domínio', 'Domain') }}<select name="domain" required>{% for domain in creation_domains %}<option value="{{ domain }}">{{ domain }}</option>{% endfor %}</select></label>
+    <label>{{ maily_text('Nome da caixa', 'Mailbox name') }}<input name="local_part" type="text" required maxlength="64" autocomplete="off" value="c7-smoke"></label>
+    <label>{{ maily_text('Password inicial', 'Initial password') }}<input name="password" type="password" required minlength="12" maxlength="1024" autocomplete="new-password"></label>
+    <label>{{ maily_text('Confirmar password', 'Confirm password') }}<input name="password_confirmation" type="password" required minlength="12" maxlength="1024" autocomplete="new-password"></label>
+    <label>{{ maily_text('Quota (bytes)', 'Quota (bytes)') }}<input name="quota_bytes" type="number" min="1" max="10737418240" value="268435456" required></label>
+    <label><input name="confirm_operation" type="checkbox" value="yes" required> {{ maily_text('Confirmo o pedido de criação desta caixa.', 'I confirm this mailbox creation request.') }}</label>
+    <button type="submit">{{ maily_text('Validar pedido', 'Validate request') }}</button>
+  </form>
+</section>
+<form class="group" method="get">
+  <div class="form-grid">
+    <label>{{ maily_text('Pesquisar', 'Search') }}<input name="q" value="{{ q }}" maxlength="100"></label>
+    <label>{{ maily_text('Associação', 'Assignment') }}<select name="owner"><option value="">{{ maily_text('Todas', 'All') }}</option><option value="assigned" {% if owner=='assigned' %}selected{% endif %}>{{ maily_text('Com cliente', 'Assigned') }}</option><option value="unassigned" {% if owner=='unassigned' %}selected{% endif %}>{{ maily_text('Sem cliente', 'Unassigned') }}</option></select></label>
+  </div>
+  <button>{{ maily_text('Aplicar filtros', 'Apply filters') }}</button>
+</form>
+<div class="list">
+{% for row in domains %}
+  <a class="client-row" href="/dashboard/email/{{ row.domain }}"><span><strong>{{ row.domain }}</strong><small>{{ row.client_name or maily_text('Sem cliente associado', 'No client assigned') }} · {{ row.accounts }} {{ maily_text('contas', 'accounts') }}</small>
+  {% if row.observed %}{% for account in row.observed %}<small>{{ account.address }} · {{ maily_text('quota', 'quota') }}: {{ account.quota if account.quota is not none else maily_text('desconhecida', 'unknown') }} B · {{ maily_text('utilização', 'usage') }}: {{ account.used if account.used is not none else maily_text('desconhecida', 'unknown') }} B{% if account.alias_candidate %} · {{ maily_text('endereços adicionais no principal', 'additional addresses on principal') }}{% endif %}</small>{% endfor %}{% endif %}</span>
+  <span>{% if row.remote %}{{ maily_text('Observado no Stalwart →', 'Observed in Stalwart →') }}{% else %}{{ maily_text('Só no catálogo local →', 'Local catalogue only →') }}{% endif %}</span></a>
+{% else %}<p>{{ maily_text('Não há domínios de email para apresentar.', 'There are no email domains to display.') }}</p>{% endfor %}
+</div>
+{% endblock %}
