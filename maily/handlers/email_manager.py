@@ -259,28 +259,40 @@ def remote_account_operation(domain):
     elif action=='delete':
         if request.form.get('confirm_address','').strip().lower()!=address: abort(400)
         value=address
+    elif action=='password_reset':
+        value=request.form.get('password','')
+        if (not 12<=len(value)<=1024 or value!=request.form.get('password_confirmation','')
+                or value.casefold() in (address.split('@',1)[0].casefold(),domain.casefold())): abort(400)
     elif action not in ('suspend','reactivate'):
         abort(400)
     try:
         provider=_write_adapter()
         core.audit.record('superadmin','remote_email_operation_requested',address,action)
-        result=remote_mail_operations.execute(provider,core.identity.admin_subject(),key,
-            action,domain,address,remote_id,value)
+        if action=='password_reset':
+            result=remote_mail_operations.execute_password_reset(provider,core.identity.admin_subject(),key,
+                domain,address,remote_id,value)
+        else:
+            result=remote_mail_operations.execute(provider,core.identity.admin_subject(),key,
+                action,domain,address,remote_id,value)
         core.audit.record('superadmin','remote_email_'+action,address,'confirmed' if result.get('state')=='confirmed' else 'accepted_unverified')
     except HTTPException:
         raise
     except (WriteUncertain,remote_mail_operations.OperationUncertain):
         core.audit.record('superadmin','remote_email_'+action,address,'uncertain')
-        return render_template('maily/email_error.html',message='O resultado ficou por reconciliar. Use o mesmo pedido para consultar o estado; não será reenviado automaticamente.',csrf=core.identity.csrf_token(),reconcile_operation={
+        message=('Não foi possível confirmar o reset. A password não ficou guardada nem será reenviada; confirme com o utilizador antes de iniciar outro reset.'
+                 if action=='password_reset' else
+                 'O resultado ficou por reconciliar. Use o mesmo pedido para consultar o estado; não será reenviado automaticamente.')
+        return render_template('maily/email_error.html',message=message,csrf=core.identity.csrf_token(),reconcile_operation={
             'domain':domain,'remote_id':remote_id,'address':address,'action':action,
             'idempotency_key':key,'quota_bytes':value if action=='quota' else None,
             'alias':value if action in ('alias_add','alias_remove') else None,
-            'confirm_address':address if action=='delete' else None}),202
+            'confirm_address':address if action=='delete' else None} if action!='password_reset' else None),202
     except remote_mail_operations.OperationConflict:
         return render_template('maily/email_error.html',message='A operação foi recusada, a chave conflita ou existe outra ação por reconciliar.',csrf=core.identity.csrf_token()),409
     except EmailProviderError:
         return render_template('maily/email_error.html',message='A operação JMAP não foi confirmada pelo servidor.',csrf=core.identity.csrf_token()),409
-    return redirect('/dashboard/email/'+domain,code=303)
+    destination='/dashboard/email/'+domain+('?operation=credential_reset_accepted' if action=='password_reset' else '')
+    return redirect(destination,code=303)
 
 def initialise():
     with core.repository.transaction() as db:
@@ -445,6 +457,7 @@ def admin_domain(domain):
         'quota':secrets.token_hex(16),'alias_add':secrets.token_hex(16),
         'alias_remove':{alias:secrets.token_hex(16) for alias in item.get('principal_emails',[]) if alias.casefold()!=item['address'].casefold()},
         'suspend':secrets.token_hex(16),'reactivate':secrets.token_hex(16),'delete':secrets.token_hex(16),
+        'password_reset':secrets.token_hex(16),
     } for item in live_accounts} if write_enabled else {}
     return render_template('maily/email_domain.html',row=dict(row),accounts=accounts,aliases=aliases,live_accounts=live_accounts,live_mailing_lists=live_mailing_lists,mailing_lists_status=mailing_lists_status,live_dns=live_dns,dns_status=dns_status,sync_status=sync_status,synced_at=synced_at,inventory_source='local_catalog' if sync_status=='laboratory catalogue' else 'stalwart',audit_rows=audit_rows,stale=source_state(row['observed_at'])!='available',csrf=core.identity.csrf_token(),write_enabled=write_enabled,operation_keys=operation_keys)
 

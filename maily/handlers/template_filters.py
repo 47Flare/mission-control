@@ -97,6 +97,8 @@ _MESSAGE_TRANSLATIONS = {
     "A operação foi recusada, a chave conflita ou existe outra ação por reconciliar.":
         "The operation was rejected, the key conflicts, or another action is awaiting reconciliation.",
     "A operação JMAP não foi confirmada pelo servidor.": "The JMAP operation was not confirmed by the server.",
+    "Não foi possível confirmar o reset. A password não ficou guardada nem será reenviada; confirme com o utilizador antes de iniciar outro reset.":
+        "The reset could not be confirmed. The password was not stored and will not be resent; check with the user before starting another reset.",
 }
 
 

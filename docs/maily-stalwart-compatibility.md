@@ -222,10 +222,12 @@ workflows JMAP para criar/editar/apagar domínios e contas, quota, alias,
 suspensão/reactivação e password; valida respostas de `set`, confirma
 propriedades por leitura e preserva IDs opacos. O journal Maily tem `remote_id`
 textual e o fluxo de criação/reconciliação aceita IDs JMAP string sem conversão
-para inteiro. Quota, alias, suspensão/reactivação e eliminação de contas têm
-rota superadmin e journal idempotente próprios. As mutações de domínio e
-password ainda não têm rotas administrativas ligadas ao adaptador. Nenhuma
-escrita foi ensaiada numa instância descartável 1.1.0. `JMAP_WRITE_ENABLED` e
+para inteiro. Quota, alias, suspensão/reactivação, eliminação e reset de
+password têm rota superadmin e journal idempotente próprios. O reset não guarda
+a password, não a reenvia no replay e distingue aceitação JMAP de teste de
+autenticação. As mutações de domínio ainda não têm rotas administrativas
+ligadas ao adaptador. Nenhuma escrita foi ensaiada numa instância descartável
+1.1.0. `JMAP_WRITE_ENABLED` e
 `OPERATIONAL_WRITES_ENABLED` mantêm-se falsos. O transporte antigo
 `/api/principal` é legado, incompatível com a API corrente e não deve ser usado.
 
