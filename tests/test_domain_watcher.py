@@ -6,7 +6,7 @@ from datetime import timedelta
 
 from domain_watcher.contracts import Monitor
 from domain_watcher.domains import DomainConflict, DomainService, VerificationError
-from domain_watcher.monitoring import MonitorEngine, in_maintenance
+from domain_watcher.monitoring import ControlTargetsObservability, MonitorEngine, in_maintenance
 from domain_watcher.monitor_admin import MaintenanceService, MonitorService
 from domain_watcher.preferences import NotificationPreferences
 from domain_watcher.security import UnsafeTarget, canonical_domain, public_addresses, validate_url
@@ -133,6 +133,19 @@ class DomainWatcherTests(unittest.TestCase):
         engine = self.engine([(200, {}, 1)], Controls({"a": True, "b": False, "c": True}))
         self.assertEqual(engine.run_once()[0].state, "ONLINE")
 
+    def test_configured_control_targets_require_distinct_hosts_and_report_partial_loss(self):
+        targets = {"control-a": "https://a.example/health",
+                   "control-b": "https://b.example/health",
+                   "control-c": "https://c.example/health"}
+        controls = ControlTargetsObservability(self.dns,
+            Transport([(204, {}, 0), TimeoutError(), (503, {}, 0)]), targets)
+        self.assertEqual(controls.check_controls(),
+                         {"control-a": True, "control-b": False, "control-c": True})
+        with self.assertRaises(ValueError):
+            ControlTargetsObservability(self.dns, Transport(),
+                {"one": "https://same.example/", "two": "https://same.example/x",
+                 "three": "https://other.example/"})
+
     def test_disabled_monitor_is_paused(self):
         self.repo.save_monitor(Monitor("m1", "d1", "https://site.example/", enabled=False))
         engine = MonitorEngine(self.repo, self.dns, Transport(), Controls(), Events(), self.clock)
@@ -185,6 +198,15 @@ class DomainWatcherTests(unittest.TestCase):
         self.assertEqual(self.events.rows[0][0], "domain_watcher.incident.opened")
         self.assertEqual(self.repo.get_state("incident:m1")["pending_events"], [])
 
+    def test_structured_incident_stays_pending_without_delivery_service(self):
+        self.repo.save_monitor(Monitor("m1", "d1", "https://site.example/"))
+        engine = MonitorEngine(self.repo, self.dns, Transport([(500, {}, 1), (500, {}, 1)]),
+                               Controls(), None, self.clock)
+        engine.run_once(); engine.run_once()
+        state = self.repo.get_state("incident:m1")
+        self.assertEqual(state["state"], "OFFLINE")
+        self.assertEqual(state["pending_events"][0]["event_type"], "domain_watcher.incident.opened")
+
     def test_sdk_registration_uses_only_v1_plugin_context_surface(self):
         from core.contracts import CoreConfig
         from core.plugins import PluginContext
@@ -196,7 +218,8 @@ class DomainWatcherTests(unittest.TestCase):
             def register_periodic(self, name, interval, callback): self.job = (name, interval, callback)
 
         scheduler = Scheduler()
-        bundle = {"repository": self.repo, "dns": self.dns, "transport": Transport(),
+        bundle = {"repository": self.repo, "hosting_repository": self.repo,
+                  "dns": self.dns, "transport": Transport(),
                   "observability": Controls(), "events": Events(), "clock": self.clock,
                   "scheduler": scheduler, "account_directory": AccountDirectory()}
         services = type("Services", (), {"plugin_ports": {"domain-watcher": bundle},
@@ -216,6 +239,33 @@ class DomainWatcherTests(unittest.TestCase):
         response = app.test_client().get("/domain-watcher/")
         self.assertEqual(response.status_code, 200)
         self.assertIn("Domínios e monitorização", response.get_data(as_text=True))
+
+    def test_domain_and_hosting_registry_register_without_monitor_adapters(self):
+        from core.contracts import CoreConfig
+        from core.plugins import PluginContext
+        from domain_watcher.plugin import DomainWatcherPlugin
+        from flask import Flask
+
+        services = type("Services", (), {
+            "plugin_ports": {"domain-watcher": {
+                "domain_repository": self.repo, "hosting_repository": self.repo,
+                "account_directory": AccountDirectory()}},
+            "identity": type("IdentityPort", (), {"current_identity": lambda _self:
+                type("Identity", (), {"authenticated": True, "role": "superadmin",
+                                      "account_id": None, "subject_id": "admin-test"})()})(),
+            "authorization": object(), "audit": object()})()
+        stage = type("Stage", (), {"blueprints": [], "menus": [], "permissions": []})()
+        context = PluginContext("domain-watcher", services, CoreConfig(), stage)
+        plugin = DomainWatcherPlugin()
+        plugin.register(context)
+        plugin.initialize(context)
+        self.assertIsNone(plugin._engine)
+        app = Flask("domain-hosting-without-monitor")
+        blueprint, options, _permission, _policies = stage.blueprints[0]
+        app.register_blueprint(blueprint, **options)
+        client = app.test_client()
+        self.assertEqual(client.get("/domain-watcher/").status_code, 200)
+        self.assertEqual(client.post("/domain-watcher/admin/monitor/run-once").status_code, 503)
 
 
 if __name__ == "__main__": unittest.main()

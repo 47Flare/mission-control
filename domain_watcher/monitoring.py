@@ -159,6 +159,8 @@ class MonitorEngine:
     def _flush_events(self, key):
         # Delivery failures leave the event in plugin-owned state for the next
         # invocation. Event delivery does not share the incident transaction.
+        if self.events is None:
+            return
         for item in tuple((self.repo.get_state(key) or {}).get("pending_events", [])):
             try:
                 self.events.emit(item["event_type"], item["payload"], item["idempotency_key"])
@@ -169,6 +171,37 @@ class MonitorEngine:
                 current["pending_events"] = [event for event in current.get("pending_events", [])
                                              if event.get("idempotency_key") != item["idempotency_key"]]
                 self.repo.set_state(key, current)
+
+
+class ControlTargetsObservability:
+    """Tests configured, distinct external control targets without hard-coded vendors."""
+    def __init__(self, dns, transport, targets, *, timeout_seconds=3):
+        if not isinstance(targets, dict) or len(targets) < 3:
+            raise ValueError("at least three configured control targets are required")
+        hosts = []
+        for key, url in targets.items():
+            if not isinstance(key, str) or not key or len(key) > 48:
+                raise ValueError("control target identifiers must be short strings")
+            hostname, _port = validate_url(url)
+            if hostname in hosts:
+                raise ValueError("control targets must use distinct hostnames")
+            hosts.append(hostname)
+        self.dns, self.transport, self.targets = dns, transport, dict(targets)
+        self.timeout_seconds = min(max(float(timeout_seconds), 1.0), 5.0)
+
+    def check_controls(self):
+        results = {}
+        for key, url in self.targets.items():
+            try:
+                hostname, port = validate_url(url)
+                addresses = public_addresses(self.dns.resolve(hostname, port))
+                # Receiving any valid HTTP response proves DNS, TCP and (for
+                # HTTPS) TLS path; the app's own status is irrelevant here.
+                self.transport.request(url, addresses, self.timeout_seconds, 1024)
+                results[key] = True
+            except Exception:
+                results[key] = False
+        return results
 
 
 def in_maintenance(now: datetime, starts_at: datetime, ends_at: datetime) -> bool:

@@ -8,6 +8,7 @@ import secrets
 import uuid
 
 from .contracts import Domain
+from .dns_resolver import DNSResolutionError
 from .security import canonical_domain
 
 
@@ -56,9 +57,11 @@ class DomainService:
             raise VerificationError("challenge unavailable")
         if self.clock.now().isoformat() >= str(challenge.get("expires_at")):
             raise VerificationError("challenge expired")
-        expected = "47flare-verification=" + str(challenge["token_hash"])
         # Compare hashes of complete TXT values; malformed TXT entries are ignored.
-        records = self.dns.txt_records("_47flare-verification." + name)
+        try:
+            records = self.dns.txt_records("_47flare-verification." + name)
+        except DNSResolutionError as exc:
+            raise VerificationError("DNS proof is not currently resolvable") from exc
         matched = False
         for record in records:
             prefix = "47flare-verification="

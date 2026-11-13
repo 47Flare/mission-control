@@ -1,6 +1,7 @@
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from threading import RLock
+import copy
 
 
 class Clock:
@@ -11,7 +12,9 @@ class Clock:
 class Repository:
     def __init__(self):
         self.domains, self.monitors, self.kv, self.history = {}, {}, {}, {}
+        self.servers, self.assignments = {}, {}
         self.lock = RLock()
+        self.fail_assignment_write = False
     def get_domain(self, key): return self.domains.get(key)
     def find_domain(self, name): return next((d for d in self.domains.values() if d.name == name), None)
     def save_domain(self, domain): self.domains[domain.id] = domain
@@ -24,9 +27,30 @@ class Repository:
     def results(self, monitor_id, limit=100): return tuple(self.history.get(monitor_id, [])[-limit:])
     def get_state(self, key): return self.kv.get(key)
     def set_state(self, key, value): self.kv[key] = dict(value)
+    def get_server(self, key): return self.servers.get(key)
+    def find_server(self, key): return next((server for server in self.servers.values()
+                                             if server.key == key), None)
+    def list_servers(self, include_archived=False):
+        return tuple(server for server in self.servers.values()
+                     if include_archived or server.administrative_state != "ARCHIVED")
+    def save_server(self, server): self.servers[server.id] = server
+    def list_assignments(self, assignment_type, resource_id=None):
+        return tuple(row for row in self.assignments.values()
+                     if row.assignment_type == assignment_type
+                     and (resource_id is None or row.resource_id == resource_id))
+    def save_assignment(self, row):
+        if self.fail_assignment_write: raise RuntimeError("simulated storage failure")
+        self.assignments[row.id] = row
     @contextmanager
     def transaction(self):
-        with self.lock: yield
+        with self.lock:
+            snapshot = copy.deepcopy((self.domains, self.monitors, self.kv, self.history,
+                                      self.servers, self.assignments))
+            try: yield
+            except Exception:
+                (self.domains, self.monitors, self.kv, self.history,
+                 self.servers, self.assignments) = snapshot
+                raise
 
 
 class DNS:

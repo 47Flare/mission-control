@@ -1,53 +1,31 @@
-# Proposta para Core/integração — contratos mínimos Domain Watcher
+# Proposta de contratos para Core/integração Atlas
 
-Esta proposta acompanha a branch `feature/domain-watcher`. Não altera o Core nem cria um caminho de produção alternativo. O plugin usa apenas o mecanismo público SDK v1 `CoreServices.plugin_ports`, lifecycle `create_plugin/register/initialize/shutdown`, políticas de rota e menu PT/EN.
+Esta é uma proposta dirigida ao agente responsável pelo Core/integração. Não altera o Core e não presume APIs que o SDK v1 ainda não fornece. A enumeração obrigatória/futura está em [domain-watcher-core-requirements.md](domain-watcher-core-requirements.md).
 
-## 1. Store plugin-owned
+## Propostas concretas ao responsável Core
 
-Propor ao agente de integração uma porta host-owned versionada, entregue em `plugin_ports["domain-watcher"]["repository"]`. O contrato funcional que o plugin precisa já está em `domain_watcher/contracts.py:DomainRepository`.
+1. Disponibilizar bundle host-owned `CoreServices.plugin_ports["domain-watcher"]` com `domain_repository`, `hosting_repository` e `account_directory.exists(account_id)`. Stores devem ser plugin-namespaced, duráveis, transacionais, isoladas da identidade e usar migrações aprovadas. Os Protocols funcionais estão em `domain_watcher/contracts.py`.
+2. Quando não forem a mesma store, fornecer `monitor_repository` com gravação atómica concorrente de resultados, transições e outbox pendente. Garantir unicidade de domínio/chave de servidor, máximo de uma atribuição ativa de alojamento por domínio, histórico sem perda, TTL/desafios e retenção configurável.
+3. Disponibilizar scheduler supervisionado com `register_periodic(job_name, interval_seconds, callback)`, lifecycle, leases/locks interprocesso, heartbeat, timeout, retry limitado e prevenção de overlap. Callback a registar: `MonitorEngine.run_once`; sem threads/loops no plugin.
+4. Disponibilizar `events.emit(event_type, payload, idempotency_key)` durável e assíncrono, com outbox e dispatcher oficial. Entrega falhada não reverte transações; consumidor trata idempotência e `notifications_suppressed`.
+5. Para consumidores inter-plugin, compor `DomainWatcherRegistryProvider` versão `1.0.0` e injetá-lo somente a plugins allowlisted na port key `domain-watcher.registry.v1`. Injetar um `RegistryAccessService` request-bound do host, implementado sobre Identity, ClientContext e AuthorizationService. Este serviço não aceita identidade, papel, permissões nem escopo declarados pelo plugin consumidor.
+6. Autorizar grants/revogações das permissões documentadas, disponibilizar `account_directory` oficial e estabelecer a política de egress pública necessária ao DNS/HTTP de monitorização. Control targets devem ser configuração host-owned, três ou mais hostnames operados independentemente.
 
-Requisitos do adapter:
+## Contratos feature já definidos
 
-- namespace isolado `domain-watcher`, sem tabelas de identidade/Core;
-- transações serializáveis ou compare-and-set por `monitor_id` para impedir dois workers de abrir/recuperar o mesmo incidente;
-- operações account-scoped e paginação limitada;
-- gravação atómica de transição de incidente com evento/outbox idempotente;
-- TTL de desafio DNS e retenção por categoria (resultados 30 dias, agregados 12 meses, incidentes 24 meses), sem eliminar incidentes ativos/auditoria;
-- migração versionada, backup/restore e sinal explícito de disponibilidade.
+- Persistência de domínio e alojamento: `DomainRepository`, `HostingRepository`.
+- Monitorização: `DNSResolver`, `HTTPTransport`, `Observability`, `MonitorRepository` (derivado do protocolo de persistência de monitor) e `Clock`.
+- Integração: `AccountDirectory`, `SchedulerPort`, `EventSink`, `RegistryAccessService`.
+- Consulta segura: `DomainInventoryPort` e `HostingInventoryPort`; não retornam endpoints administrativos ou referências de infraestrutura.
 
-Não há persistência funcional plugável no SDK atual. A implementação e testes usam a interface; nenhuma store em memória é selecionada automaticamente pelo plugin.
+Estes protocolos são interfaces da feature e não alegações de que o SDK já os implementa. O host continua autoridade de identidade/autorização. O plugin utiliza somente lifecycle, `plugin_ports`, `PluginContext` e `CoreServices` públicos do SDK v1.
 
-## 2. Worker/scheduler
+## Eventos requeridos
 
-Propor uma porta supervisionada `register_periodic(job_name, interval_seconds, callback)` em `plugin_ports["domain-watcher"]["scheduler"]`, com worker fora dos handlers web, lease/lock por job, timeout/cancelamento, retry limitado, heartbeat e shutdown. A callback é `MonitorEngine.run_once`; o motor não cria threads, timers ou loops.
+`domain_watcher.incident.opened`, `domain_watcher.incident.recovered`, `domain_watcher.monitor.unknown`, `domain_watcher.monitor.restored`, `domain_watcher.domain.verification_requested`, `domain_watcher.hosting.server.created/updated/archived`, `domain_watcher.hosting.account.assigned/unassigned` e `domain_watcher.hosting.domain.assigned/unassigned`.
 
-O host deverá configurar intervalos e concorrência. O plugin precisa de um lock/lease por ronda e locking/CAS na store para concorrência entre processos. Até existir o adapter, a rota `admin/monitor/run-once` serve apenas diagnóstico/teste autorizado e não constitui agendamento operacional.
+Eventos têm payload estruturado com IDs, instante quando aplicável e chave idempotente. Nunca incluem prova TXT, segredo ou credencial. O dispatcher resolve destinatários por conta e autorização, aplica preferência e manutenção, e não entrega notificações atrasadas suprimidas.
 
-## 3. Eventos/notificações
+## Limites de responsabilidade
 
-Propor `events.emit(event_type, payload, idempotency_key)` com persistência durável (outbox), retry e entrega desacoplados. Eventos estruturados desta candidata:
-
-- `domain_watcher.incident.opened`
-- `domain_watcher.incident.recovered`
-- `domain_watcher.monitor.unknown`
-- `domain_watcher.monitor.restored`
-
-Payload deve identificar monitor, incidente e instante; nunca incluir token TXT. Evento de incidente inclui `notifications_suppressed` para política de manutenção. O host aplica resolução de destinatários por conta e permissões, preferências administrativas/individuais, canal email e futuramente push, sem duplicados por `idempotency_key`. Falha de entrega não pode reverter a transição.
-
-O SDK atual não oferece serviço oficial uniforme de eventos/entrega. O sink de teste não é apresentado como serviço Atlas.
-
-## Portas adicionais
-
-A composição confiável precisa ainda fornecer `dns` (TXT e A/AAAA), `transport` (HTTP pinned ao IP resolvido, SNI e TLS verificado), `observability` (pelo menos três controlos independentes), `clock` e `account_directory.exists(account_id)`. Estas são portas de feature concedidas pelo host através do mecanismo SDK existente, não imports ou tabelas privadas. A rede externa real não será acionada em testes.
-
-## Pedidos concretos ao agente responsável
-
-1. Rever/adotar os contratos acima como `domain-watcher` host bundle v1 e disponibilizar interfaces de conformidade no SDK.
-2. Implementar store plugin-owned com transações/CAS e outbox na camada aprovada de integração, fora do plugin e sem acesso à SQLite de identidade.
-3. Disponibilizar scheduler supervisionado e API de registo/desativação por composição, sem loops no Flask.
-4. Disponibilizar evento/outbox com idempotência e encaminhamento de destinatários/autorização.
-5. Fornecer resolução DNS/conta e controlos de saúde sob política de rede aprovada, e executar testes de contrato do plugin.
-
-## Estado
-
-O SDK v1 mantém incompatibilidade binária/documental para store, scheduler e notificação uniformes. As portas da feature deixam a implementação substituível e os testes independentes. Não ativar o plugin em ambiente operacional até adapters oficiais estarem ligados e validados, worker supervisionado estiver ativo, entrega de eventos estiver comprovada e a política de rede/SSRF tiver sido validada no host.
+Nenhuma tabela privada do Core, import privado, store improvisada, provider DNS fixo, worker local ou entrega simulada em produção. DNS usa resolver configurado pelo host/SO e HTTP liga a IP público validado com TLS/SNI. A integração operacional aguarda os contratos obrigatórios e os respetivos testes de conformidade.
