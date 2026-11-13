@@ -45,7 +45,7 @@ class StalwartAdapter:
             raise EmailProviderError('Configuração HTTPS inválida')
         if self.base_url and (parsed.path not in ('', '/') or port not in (None, 443) or parsed.hostname.lower() not in ('mx.47flare.com', '192.168.1.200')):
             raise EmailProviderError('Destino Stalwart não autorizado')
-        # The BO historically targets the private IP while the certificate is for this name.
+        # The configured private IP uses the public certificate hostname.
         if self.base_url and parsed.hostname:
             self.session.mount('https://', _SNIAdapter(API_HOSTNAME))
 
@@ -149,6 +149,27 @@ class StalwartAdapter:
         if not isinstance(capabilities, dict) or 'urn:stalwart:jmap' not in capabilities:
             raise EmailProviderError('API de gestão JMAP não anunciada pelo servidor')
         return data
+
+    def health(self):
+        """Check the documented HTTP readiness status; the body is unspecified."""
+        if not self.base_url:
+            raise EmailProviderError('Fornecedor de email indisponível')
+        try:
+            response = self.session.get(self.base_url + '/healthz/ready',
+                headers={'Accept': 'text/plain'}, timeout=self.timeout,
+                verify=True, allow_redirects=False, stream=True)
+            try:
+                if 300 <= response.status_code < 400:
+                    raise EmailProviderError('Redirecionamento rejeitado')
+                return {'ready': response.status_code == 200}
+            finally:
+                response.close()
+        except EmailProviderError:
+            raise
+        except requests.Timeout as exc:
+            raise EmailProviderError('Tempo limite ao consultar Stalwart') from exc
+        except requests.RequestException as exc:
+            raise EmailProviderError('Falha de ligação ao Stalwart') from exc
 
     def capabilities(self):
         """Return advertised standard/management capabilities only."""
