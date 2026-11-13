@@ -35,7 +35,7 @@ O Ticker não importa `support.py`, `auth.py` nem a SQLite Core. Os grants `tick
 
 ## Fluxo de saída e reconciliação
 
-Uma resposta pública já confirmada pelo Support pode ser enfileirada separadamente; falha de enqueue é auditada sem desfazer a resposta web. Notas internas não são elegíveis. Antes da reserva, Core volta a validar o destinatário e a autorização; Maily fornece o remetente canónico.
+O adapter SMTP só pode receber uma mensagem pública confirmada; notas internas são rejeitadas antes de qualquer chamada externa. A entrega não é ligada automaticamente às rotas web porque ainda falta uma outbox durável. O remetente e o destinatário têm de ser fornecidos por composição autorizada; não são inferidos de texto ou cabeçalhos.
 
 A reserva atómica precede submissão. Aceitação significa apenas que o transporte aceitou a submissão, não que a mensagem foi entregue. Rejeição comprovada fica falhada. Timeout ou exceção após possível submissão fica incerta e não é repetida automaticamente. Reconciliação exige autorização do Core, evidência e auditoria; nunca submete novamente.
 
@@ -47,7 +47,7 @@ O parser limita mensagem bruta a 4 MiB, texto a 60 mil caracteres, anexos a 16 e
 
 As migrations v1–v10 são exclusivamente fixtures de esquema sintético. O runner controla as suas ligações, valida sequência, hashes, objetos e FKs. Cada versão e respetiva entrada do ledger são confirmadas na mesma transação. `_validate_ledger()` lê as relações no mesmo snapshot SQLite (G16.2), sem mudar a aplicação das migrations. Não existe mecanismo operacional para aplicar estas migrations a uma base do BO.
 
-Na implementação persistente, falha antes do commit deve permitir retoma idempotente; uma tentativa SMTP incerta deve manter reserva bloqueada para reconciliação. Não apagar ou mover mensagens de origem automaticamente.
+O repositório persiste tickets, mensagens, eventos, referências de threading, origens recebidas e cursores numa store dedicada. A store ainda requer preparação explícita e não é criada no lifecycle do plugin. Uma submissão SMTP incerta é registada como evento e nunca repetida automaticamente; a outbox durável e a reconciliação ainda não estão ligadas às rotas.
 
 ## Testes e comandos
 
@@ -59,17 +59,15 @@ Executar a suite completa no ambiente G9 da worktree:
 
 O runner usa Python isolado e guardas de laboratório. Testes que requerem Linux Engine são ignorados no Windows. O código novo tem testes unitários sintéticos para ingestão, parsing, duplicados, concorrência, isolamento, rejeição, saída, falha de enqueue, estados incertos e reconciliação.
 
-## Condições antes de integração/ativação
+## Estado e bloqueios
 
-- Implementar adaptador de persistência durável sobre o esquema aprovado e transações Core/Support reais.
-- Rever o contrato de confiança para resultados de autenticação recebidos do servidor; se a proveniência não for demonstrável, manter triagem obrigatória.
-- Implementar transporte IMAP e submissão SMTP/JMAP sob controlo de Maily, com paginação e recuperação UIDVALIDITY.
-- Rever anexos, malware, privacidade, quotas, limites por identidade/ticket e retenção.
-- Integrar com rotas Support sem perder uma resposta web quando enqueue falha; testar permissões, CSRF, vistas e revogação no Flask.
-- Injetar o adapter Core para identidade de email/contactos e o Unit of Work partilhado de Support; Core API v1 não define estes dois contratos específicos.
-- Executar auditoria independente, plano de migrations/backups/rollback e autorização operacional específica.
+- **Implementado e testado localmente:** domínio de tickets, numeração sequencial, histórico/notas, isolamento por conta, rotas CSRF do host, store SQLite dedicada, parser, cursores IMAP, deduplicação por origem, threading, adapters IMAP/SMTP TLS e tratamento de submissão incerta.
+- **Simulado:** autenticação de remetentes, Core authorization, transporte IMAP/SMTP, lifecycle sem plugin e renderização de UI através de host Flask sintético.
+- **Bloqueado pelo Atlas:** porta tipada de storage/migrations, schema declarativo de configuração e secrets scoped, resolver de contexto de conta para Superadmin global, grants/capabilities e worker supervisionado.
+- **Ainda não implementado:** outbox transacional para respostas/notificações, UI de triagem/reconciliação, política de anexos e retenção.
+- **Não validado operacionalmente:** conexão com servidores reais, instalação pelo Plugin Manager Core e operação no Dashboard DEV.
 
-Até esses pontos, o gateway está preparado ao nível de contratos e ensaios sintéticos, mas não está funcionalmente integrado ou pronto para processar clientes.
+Não ligar os transportes ou preparar a store em produção até existir composição aprovada e teste operacional autorizado.
 
 ## Comunicação entre módulos
 

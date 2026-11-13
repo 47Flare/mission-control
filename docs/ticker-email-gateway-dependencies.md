@@ -1,25 +1,25 @@
-# Ticker — mapa de dependências G31-K
+# Ticker — mapa de dependências e runtime
 
 ## Fronteiras externas
 
-| Dependência | Contrato público consumido pelo Ticker | Import interno do plugin externo? |
+| Dependência | Contrato consumido | Import interno? |
 |---|---|---|
-| Core / autenticação / autorização | `CoreAuthorizationPort` e `CoreRouteAuthorization` | Não. Core v1 protege rotas e fornece identidade de sessão. O adapter específico para autorização de mensagens/contactos e transação com tickets fica injetado pelo host. |
-| Support Center | `SupportCenterPort` | Não. O adaptador recebe a Unit of Work do Ticker e chama o contrato público de Support; as rotas e o esquema interno não são importados. A transação partilhada requer implementação do host. |
-| Maily | `MailServicePort` e `InboundTransportPort` | Não. Maily é dono da caixa, credenciais e identidade de envio; Ticker não importa `email_manager`, `mail_lab_engine` ou adaptadores Stalwart. |
-| Flask/host UI | Core `PluginContext` e contratos `TickerAdminInterface` | Não. O host decide ativação e sessão; o Ticker não cria autenticação paralela. |
-
+| Core | `IdentityService`, `AuthorizationService`, `ClientContext`, CSRF e `PluginContext` | Não. Identidade, autorização e CSRF são sempre do host. |
+| Persistência | `TicketRepository`; store SQLite dedicada e preparada explicitamente | Não. A store só é montada se o host injetar uma porta autorizada. |
+| IMAP | `IMAPTransport` sobre IMAP SSL/STARTTLS | Não. Não usa APIs Stalwart nem estado Maily. |
+| SMTP | `SMTPTransport` sobre SMTP SSL/STARTTLS | Não. Segredos vêm do SecretProvider; aceita/rejeita/incerto não significa entrega. |
+| UI | `ticket_routes.py` e templates no package | Não. Rotas só montam com serviço de tickets e portas Core disponíveis. |
 ## Integração Core Plugin Manager v1
 
-`ticker_gateway/manifest.json` declara `name`, versão, `entrypoint`, intervalo Core API `1.1.0` e `dependencies: []`. Maily e Support são adapters opcionais, não dependências de registry. O JSON usa uma lista para `dependencies`; ao construir o `PluginManifest` Python, o composition root converte-a para tuplo e associa um loader lazy ao entrypoint. O loader importa Ticker apenas quando o registry ativa o nome `ticker`.
+`ticker_gateway/manifest.json` declara `name`, versão, `entrypoint`, intervalo Core API `1.1.0` e `dependencies: []`. Maily e Support não são dependências nem requisitos: o plugin usa IMAP/SMTP e store próprias. O JSON usa uma lista para `dependencies`; ao construir o `PluginManifest` Python, o composition root converte-a para tuplo e associa um loader lazy ao entrypoint. O loader importa Ticker apenas quando o registry ativa o nome `ticker`.
 
-`create_plugin()` devolve `TickerCoreV1Adapter`, que implementa os hooks `register(context)`, `initialize(context)` e `shutdown(context)` delegando no `TickerPlugin`; não importa `core.*`. `register` lê apenas o mapa namespaced entregue pelo Core, regista blueprint com permissão canónica `ticker:manage`, declara a permissão e item de navegação com chave e rótulos PT/EN. O Core faz a autorização server-side por pedido. `initialize` não inicia recursos externos; `shutdown` é idempotente e não inicia workers. A desativação é feita omitindo `ticker` de `enabled_plugins` no registry; hot-disable não existe no Core v1.
+`create_plugin()` devolve `TickerCoreV1Adapter`, que implementa `register`, `initialize` e `shutdown`; não importa `core.*`. `register` usa policies explícitas do Core. Só monta rotas de tickets quando recebe storage port autorizada. O Core revalida grants e CSRF; o plugin verifica conta/recurso. O lifecycle não inicia transportes nem workers. Desativar significa omitir `ticker` da nova composição.
 
 O Core Manager exige que `ticker` conste de `trusted_plugins`. Isto é decisão de confiança do host, não metadado que o próprio plugin possa conceder a si mesmo. Na referência `a1f3992`, `create_core_app()` aceita e encaminha `trusted_plugins`, além de exigir um protetor CSRF para o manager. Ticker não altera nem contorna essas proteções.
 
-A rota `/admin/ticker/status` é apenas GET de administração e responde `disabled`/`degraded` quando o plugin está desligado ou faltam capacidades. O guard Core exige identidade autenticada e a permissão `ticker:manage`; o host Core v1 aplica também CSRF a métodos mutáveis. Não há rota mutável que necessite CSRF nesta entrega. Não existe interface de triagem ainda. Core config usa `CoreConfig({'ticker': {...}})`; as chaves reconhecidas são booleanas `enabled`, `automatic_processing`, `automatic_delivery`, `workers_enabled`. Workers ainda não implementados são sempre recusados.
+A rota `/admin/ticker/status` é GET. As rotas de ticket incluem criação, listagem, detalhe, resposta, nota interna e atualização administrativa; todos os POST usam o CSRF do host. A configuração declarativa de campos e a UI do Core ainda não existem. Workers supervisionados não foram implementados.
 
-O `CoreAuthorizationPort` de tickets/email continua a ser um adapter de domínio injetado pelo host. Core API v1 fornece identidade de pedido e autorização de rotas, mas não define autenticação de identidade de email/contactos nem uma transação Unit of Work partilhada com Support. Esses adapters têm de ser fornecidos pelo Inter a partir dos serviços Core/Support reais; enquanto faltarem, associação automática permanece indisponível e a mensagem é triada.
+O adapter de autorização de tickets usa Core identity, authorization e contexto resolvido. A associação de identidade de email/contacto necessita de uma porta confiável ainda não fornecida pelo Core. Os adapters IMAP/SMTP existem, mas não arrancam no lifecycle. O worker supervisionado e a outbox durável aguardam contratos host.
 
 ## Componentes Ticker
 
@@ -32,15 +32,18 @@ O `CoreAuthorizationPort` de tickets/email continua a ser um adapter de domínio
 | Fila/reserva de saída | `queue.py` |
 | Auditoria transacional | `audit.py` e `GatewayUnitOfWork` |
 | Contratos de adapters externos | `ports.py` |
-| Rotas e interface de administração | `routes.py` cria `/admin/ticker/status` sob Core; `web_contracts.py` define o host/admin UI; triage UI não implementada |
+| Rotas e interface | `routes.py`, `ticket_routes.py`, templates de cliente/admin; triage/reconciliação email ainda não expostas na UI |
 | Workers | `workers.py`; estado parado, implementação ausente e ativação recusada |
-| Testes sintéticos | `tests/test_ticker_gateway_service.py`, `tests/test_ticker_gateway_plugin.py`, fixtures Ticker já presentes na central |
+| Domínio e UI | `tickets.py`, `ticket_routes.py`, templates em `ticker_gateway/templates/ticker/` |`r`n| Transportes | `imap_smtp.py`; polling explícito e SMTP sem retry automático |`r`n| Testes sintéticos | `tests/test_ticker_*.py`, fixtures Ticker |
 
 ## Grafo de imports do runtime
 
 ```text
-__init__ -> core_adapter -> plugin -> configuration, errors, models, service, workers
-__init__ -> public contract exports (configuration, ports, web_contracts)
+__init__ -> core_adapter -> plugin -> configuration, errors, models, service, workers, imap_smtp
+plugin.register -> ticket_authorization, tickets, ticket_routes -> Flask (lazy)
+ticket_routes -> tickets, templates/ticker/*
+imap_smtp -> models, parsing (polling is explicit)
+__init__ -> public exports (tickets, IMAP/SMTP, ports, configuration)
 ports -> audit, idempotency, models, queue
 service -> models, parsing
 parsing -> models
@@ -55,11 +58,11 @@ Não há aresta para `core.*`, `auth.py`, `clients.py`, `support.py`, `email_man
 ## Estado de disponibilidade
 
 - **Ticker isolado/desativado:** plugin inicializa sem adapters; operações retornam `disabled`, sem tocar armazenamento.
-- **Maily ausente:** o plugin continua a inicializar e a usar capacidades de ingestão/triagem; delivery retorna indisponibilidade controlada quando solicitada.
-- **Support ausente:** mensagens não podem ser associadas/criar tickets; ficam em triagem se o ledger estiver disponível. Falha transitória do adapter aborta a transação e retorna código seguro, sem marcar origem como processada.
+- **Maily ausente:** não afeta o Ticker; os adapters próprios IMAP/SMTP são independentes.
+- **Support ausente:** não afeta o domínio Ticker, que mantém a sua store e regras próprias.
 - **Core ausente:** não há autorização; processamento automático não associa nem cria tickets. Funcionalidades que exigem autorização ficam indisponíveis ou em triagem.
 - **Workers:** nenhum worker é criado; `workers_enabled=True` e `WorkerRuntime.start()` falham explicitamente.
-- **Rotas/UI:** apenas a rota administrativa de estado é implementada. Core regista a permissão/guard; páginas de triagem e projeções de Support ficam para o host/Inter. Não há blueprint silencioso.
+- **Rotas/UI:** lista, detalhe, abertura, resposta e gestão de tickets estão implementados e só montam com ports aprovadas; triagem/reconciliação email não têm UI.
 - **Core sem Ticker:** o manifest não é auto-descoberto nem importado pelo Ticker; Core só carrega o loader quando `ticker` consta em `enabled_plugins` e `trusted_plugins`. A suite Core v1 na central confirmou arranque sem plugins e descoberta disabled sem loader.
 
 ## Eventos
