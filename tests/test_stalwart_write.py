@@ -79,6 +79,29 @@ class WriteTransportTests(unittest.TestCase):
         self.assertEqual(result,{'id':'domain-opaque-7','state':'confirmed'})
         call.assert_called_once_with('Domain',update={'domain-opaque-7':{'enable':True}})
 
+    def test_jmap_domain_delete_requires_exact_empty_identity(self):
+        adapter=sw.JmapWriteAdapter('https://192.168.1.200','fixture-token',session=self.session)
+        with patch.object(sw,'JMAP_WRITE_ENABLED',True), \
+             patch.object(adapter,'_query_objects',return_value=[{'id':'domain-opaque-7','name':'example.test','aliases':{}}]), \
+             patch.object(adapter,'list_principals',return_value=[]), \
+             patch.object(adapter,'list_mailing_lists',return_value=[]), \
+             patch.object(adapter,'set_object',return_value={'destroyed':['domain-opaque-7']}) as call:
+            result=adapter.delete_domain('example.test','domain-opaque-7','example.test')
+        self.assertEqual(result,{'id':'domain-opaque-7','state':'confirmed'})
+        call.assert_called_once_with('Domain',destroy=['domain-opaque-7'])
+
+    def test_jmap_domain_delete_blocks_account_dependency_before_write(self):
+        adapter=sw.JmapWriteAdapter('https://192.168.1.200','fixture-token',session=self.session)
+        account={'id':'account-opaque-9','emails':['user@example.test']}
+        with patch.object(sw,'JMAP_WRITE_ENABLED',True), \
+             patch.object(adapter,'_query_objects',return_value=[{'id':'domain-opaque-7','name':'example.test','aliases':{}}]), \
+             patch.object(adapter,'list_principals',return_value=[account]), \
+             patch.object(adapter,'list_mailing_lists',return_value=[]), \
+             patch.object(adapter,'set_object') as call:
+            with self.assertRaisesRegex(sw.EmailProviderError,'dependentes'):
+                adapter.delete_domain('example.test','domain-opaque-7','example.test')
+        call.assert_not_called()
+
     def test_mailing_list_create_uses_free_jmap_object_and_confirms_recipients(self):
         adapter=sw.JmapWriteAdapter('https://192.168.1.200','fixture-token',session=self.session)
         created={}

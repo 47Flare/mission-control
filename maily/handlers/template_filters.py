@@ -78,6 +78,12 @@ _MESSAGE_TRANSLATIONS = {
         "The change was rejected, the key conflicts, or another operation is pending.",
     "O Stalwart não confirmou a alteração do domínio. Consulte o estado antes de iniciar outro pedido.":
         "Stalwart did not confirm the domain change. Check its state before starting another request.",
+    "A remoção do domínio aguarda reconciliação. Consulte o estado pela mesma chave; a remoção não será repetida.":
+        "Domain deletion is awaiting reconciliation. Check its state with the same key; deletion will not be repeated.",
+    "A remoção foi recusada: o domínio pode estar atribuído, ter recursos dependentes ou existir uma operação pendente.":
+        "Deletion was rejected: the domain may be assigned, have dependent resources, or have another pending operation.",
+    "O Stalwart não confirmou a remoção do domínio. Consulte o estado antes de iniciar outro pedido.":
+        "Stalwart did not confirm domain deletion. Check its state before starting another request.",
     "O domínio já existe, a chave conflita ou existe uma operação por reconciliar.":
         "The domain already exists, the key conflicts, or another operation is awaiting reconciliation.",
     "A criação da caixa aguarda reconciliação. Consulte o estado pela mesma chave; a password não foi guardada e a criação não será reenviada.":

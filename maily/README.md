@@ -28,8 +28,10 @@ Domain creation and enable/disable use actor-keyed operation journals and
 read-based reconciliation. A confirmed new domain is added to the Maily
 catalogue without a client assignment; ownership and email service assignment
 remain Core operations. Replaying an uncertain mutation uses the same key and
-never resends the write. Domain deletion is not exposed until it has its own
-reconciliation flow and dependency checks.
+never resends the write. Domain deletion is global-superadmin only, requires
+typing the exact domain, and blocks Core assignments, local accounts, remote
+accounts, aliases and mailing lists. Deletion has its own journal; uncertain
+replays check for the domain's absence without resending the delete.
 Enterprise-only tenants, stored telemetry, and SCIM are outside the free-edition
 MVP.
 
