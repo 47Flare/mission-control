@@ -72,6 +72,22 @@ Ver `PLUGIN_PACKAGES_SERVICES_V1.md` e `docs/core/CORE2-PHASE-B.md`.
 
 O Plugin Manager visível no standalone é read-only e apresenta catálogo vazio. A prova de SDK ou uma wheel presente não altera essa política.
 
+## Compatibilidade futura com Android e iOS
+
+O Atlas prevê aplicações oficiais Android e iOS para administradores e clientes, ligadas ao mesmo Core, serviços e plugins usados pelo Atlas Web. A interface Web deverá ser reutilizada tanto quanto possível, com Capacitor ou tecnologia equivalente a escolher mais tarde. Esta é uma direção permanente de compatibilidade; não significa que exista hoje uma API REST completa, cliente móvel ou transporte push operacional.
+
+No desenvolvimento atual:
+
+- Mantém lógica de negócio, autenticação, autorização e validação no Core ou no plugin, atrás de contratos reutilizáveis; não deixes a interface Web ser a única forma de executar uma operação.
+- Plugins devem expor operações através das APIs/serviços autorizados do Core e receber do Core a identidade e o contexto de conta. Não criem autenticação web ou móvel paralela.
+- Interfaces novas devem ser responsivas e utilizáveis por rato, teclado e ecrãs táteis, sem carregar assets ou dependências desnecessários.
+- Tarefas demoradas devem ter execução e estado independentes do ciclo de vida da página. Fechar ou suspender o navegador não pode cancelar silenciosamente backups, restauros ou outros trabalhos aceites.
+- Preserva contratos de eventos autorizados como possível base para notificações futuras, incluindo push e som personalizado. `events` continua metadata até existir um event bus operacional; não implementar push nesta fase.
+- Não feches a arquitetura de autenticação à futura possibilidade de a app funcionar como segundo fator, com credenciais criptográficas protegidas pelo dispositivo e confirmação biométrica. Não implementar agora autenticação móvel, passkeys ou APIs nativas.
+- Evita dependências exclusivas de APIs do browser quando uma operação de domínio puder ser fornecida por um serviço. Não migres Flask/Python nem escolhas agora a tecnologia de app.
+
+Estas regras orientam trabalho novo. Não exigem reescrever plugins existentes nem interromper missões em curso.
+
 ## Referências permanentes
 
 - `PLUGIN_DOCUMENTATION_INDEX.md` — índice e estados dos contratos.
@@ -81,3 +97,4 @@ O Plugin Manager visível no standalone é read-only e apresenta catálogo vazio
 - `PLUGIN_INSTALL_UNINSTALL_V1.md` — ciclo de distribuição e operação.
 - `PLUGIN_SDK_V1.md` e `sdk/README.md` — SDK mínimo e exemplos executáveis.
 - `CORE2-FOUNDATION.md` e `CORE2-PHASE-B.md` — base de dados, administração e publicação DEV.
+- `PLUGIN_AGENT_START_HERE.md` — requisitos atuais para plugins compatíveis com a futura integração móvel.

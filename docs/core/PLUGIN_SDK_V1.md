@@ -4,6 +4,10 @@ Estado desta base: **PARCIAL, com primeiro ciclo standalone real demonstrado**. 
 
 Consulte `PLUGIN_DOCUMENTATION_INDEX.md` para a matriz completa do que está implementado ou apenas especificado e `PLUGIN_MIGRATION_GUIDE_V1.md` para adaptação de módulos BO.
 
+### Direção de compatibilidade móvel
+
+Plugins Atlas devem manter lógica de domínio independente da interface Web e expor operações por contratos autorizados do Core, respeitando identidade e contexto da conta. Interfaces devem ser responsivas e tarefas demoradas não podem depender de uma página aberta. Android/iOS, Capacitor, APIs nativas, push e autenticação móvel são decisões futuras; não fazem parte do SDK atual. Consulte `PLUGIN_AGENT_START_HERE.md` e a secção “Compatibilidade futura com Android e iOS” em `CORE2-ARCHITECTURE.md`.
+
 ## Estrutura mínima
 
 O exemplo executável está em `sdk/examples/47flare_example_plugin/`:

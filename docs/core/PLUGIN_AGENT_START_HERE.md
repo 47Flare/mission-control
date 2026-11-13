@@ -2,6 +2,24 @@
 
 Este guia permite iniciar um plugin independente contra o contrato Core v1.0, sem alterar o Core ou os outros plugins.
 
+## Compatibilidade futura Android/iOS
+
+O Atlas terá aplicações oficiais Android e iOS que reutilizam o mesmo Core, serviços e plugins do Atlas Web. A tecnologia para reutilizar a interface (Capacitor ou equivalente) será decidida futuramente. Não desenvolver aplicações móveis, APIs de push ou autenticação nativa nesta fase.
+
+Ao desenvolver ou migrar um plugin:
+
+- Mantém a lógica de negócio separada de templates, JavaScript e componentes Web.
+- Usa identidade, contexto de conta, autenticação, autorização e auditoria fornecidos pelo Core. Revalida autorização e propriedade do recurso no backend em cada operação.
+- Expõe operações por contratos, serviços ou endpoints autorizados reutilizáveis; não implementes uma operação que só possa ser acionada por uma página Web específica.
+- Respeita sempre utilizador, conta selecionada, associação, permissões, pacote, serviço e recurso que o Core resolveu.
+- Se oferecer interface, usa componentes responsivos e acessíveis por toque; evita dependências de APIs exclusivas do browser quando não forem necessárias.
+- Executa operações demoradas por mecanismos cuja vida útil não dependa de manter a página aberta; comunica estado e resultado através de contratos do Core.
+- Usa eventos autorizados como ponto de extensão para futuras notificações push, incluindo som da marca. `events` é atualmente metadata e não há event bus ou push operacional.
+- Mantém autenticação e autorização no Core e evita escolhas que impeçam no futuro um segundo fator móvel com credenciais criptográficas protegidas pelo dispositivo e biometria. Não acrescentes agora autenticação móvel, passkeys ou APIs nativas.
+- Documenta APIs de browser necessárias, limitações em ecrãs pequenos, tarefas longas e outras limitações relevantes para clientes móveis.
+
+Esta diretriz orienta apenas desenvolvimento novo; não pede reescrita preventiva dos plugins atuais.
+
 ## Referências Git estáveis
 
 - **Contrato normativo v1.0:** `feature/atlas-plugin-contract-v1`, commit `1d110fb47fc67bb8bc19a2bd4b46d3e18dd68e09` — [abrir no GitHub](https://github.com/47Flare/mission-control/tree/1d110fb47fc67bb8bc19a2bd4b46d3e18dd68e09).
