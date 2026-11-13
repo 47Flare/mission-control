@@ -70,8 +70,24 @@ def _tool_route_authorized(app, manager, identity, tool, route_policies):
 def _authorized_dashboard_tools(app, manager, identity, tools):
     route_policies = {endpoint: permission for (endpoint, method), permission
                       in manager._route_policies.items() if method == "GET"}
-    return [tool for tool in tools if _tool_route_authorized(
+    authorized = [tool for tool in tools if _tool_route_authorized(
         app, manager, identity, tool, route_policies)]
+    # Core and host catalogs may supply localized pairs as either lists or
+    # tuples. Jinja's groupby sorts keys before grouping, and Python cannot
+    # compare those two container types even when their labels are identical.
+    # Normalize at the composition boundary so every Dashboard surface gets
+    # the same stable shape for grouping and search.
+    normalized = []
+    for tool in authorized:
+        localized = {}
+        for field in ("name", "description", "category"):
+            value = tool.get(field)
+            if isinstance(value, list):
+                localized[field] = tuple(value)
+        if localized:
+            tool = {**tool, **localized}
+        normalized.append(tool)
+    return normalized
 
 
 def _dashboard_preferences(identity, tools):

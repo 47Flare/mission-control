@@ -97,7 +97,7 @@ class G47ParityMatrixTests(unittest.TestCase):
             {row["classification"] for row in matrix},
             {"intentional_endpoint_alias", "authorization_divergence",
              "lab_auth_substitution", "auth_migration_gap", "missing_feature",
-             "harness_dependency"},
+             "harness_dependency", "modular_shell_asset"},
         )
 
     def test_unmapped_synthetic_example_is_reported_as_not_verified(self):

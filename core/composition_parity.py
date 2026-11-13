@@ -39,6 +39,14 @@ _G47_ROUTE_CLASSES = {
         "intentional_endpoint_alias",
         "Same static asset URL; endpoint name differs between compositions.",
     ),
+    "/dashboard/brand.svg": (
+        "modular_shell_asset",
+        "Brand asset is served by the modular shell; legacy has no same-path asset route.",
+    ),
+    "/dashboard/superadmin-autofill-guard.js": (
+        "modular_shell_asset",
+        "Autofill-guard asset is served by the modular shell; legacy has no same-path asset route.",
+    ),
     "/dashboard/quick-actions": (
         "authorization_divergence",
         "Same action path, but invalid CSRF is rejected as 403 by legacy and 400 by modular; valid admin actions and client denial are tested.",
