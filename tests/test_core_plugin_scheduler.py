@@ -35,6 +35,7 @@ class PeriodicTaskTests(unittest.TestCase):
             self.assertTrue(state.acquire_leader("worker-a", now=10, lease_seconds=5))
             self.assertFalse(state.acquire_leader("worker-b", now=12, lease_seconds=5))
             self.assertTrue(state.acquire_leader("worker-b", now=16, lease_seconds=5))
+            self.assertTrue(state.acquire_leader("worker-c", now=17, lease_seconds=5, force=True))
             task = PeriodicTask("domainer", "check", 60, 20)
             state.reconcile([task], now=10)
             self.assertTrue(state.claim(task.key, now=10))

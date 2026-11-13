@@ -50,7 +50,9 @@ def run(instance_root: str | Path, *, stop_event=None, poll_seconds=2):
         lock_handle.close()
         raise RuntimeError("scheduler_worker_already_running") from exc
     state.reconcile(declarations)
-    state.acquire_leader(owner, lease_seconds=3605)
+    # The exclusive OS flock proves this process owns the worker slot, so a
+    # previous process's still-valid database lease is safe to replace.
+    state.acquire_leader(owner, lease_seconds=3605, force=True)
     state.recover_interrupted()
     runner = PeriodicTaskRunner(state, handlers)
     stop_event = stop_event or _StopFlag()

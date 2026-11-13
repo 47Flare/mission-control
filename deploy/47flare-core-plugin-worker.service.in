@@ -4,6 +4,7 @@ After=network-online.target
 Wants=network-online.target
 Requires=47flare-core-standalone.service
 After=47flare-core-standalone.service
+PartOf=47flare-core-standalone.service
 
 [Service]
 Type=simple

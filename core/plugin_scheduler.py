@@ -116,14 +116,15 @@ class SQLiteTaskState:
                 db.rollback()
                 raise
 
-    def acquire_leader(self, owner: str, *, now=None, lease_seconds=30):
+    def acquire_leader(self, owner: str, *, now=None, lease_seconds=30, force=False):
         if not isinstance(owner, str) or not owner or len(owner) > 128:
             return False
         now = time.time() if now is None else float(now)
         with self._connection() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT owner,expires_at FROM scheduler_leader WHERE singleton=1").fetchone()
-            if row and row["expires_at"] > now and row["owner"] != owner:
+            if (not force and row and row["expires_at"] > now
+                    and row["owner"] != owner):
                 db.rollback()
                 return False
             db.execute("INSERT INTO scheduler_leader(singleton,owner,expires_at) VALUES(1,?,?) ON CONFLICT(singleton) DO UPDATE SET owner=excluded.owner,expires_at=excluded.expires_at", (owner,now+lease_seconds))
