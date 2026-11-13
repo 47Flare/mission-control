@@ -1,21 +1,21 @@
 # Capacidades operacionais partilhadas dos plugins
 
-Este documento complementa Plugin Contract v1.0 / Core API 1.1.0. É a referência desta branch Atlas; ainda não representa uma release instalada no standalone DEV.
+Este documento complementa Plugin Contract v1.0 / Core API 1.1.0. Release DEV ativa: `atlas-plugin-infrastructure-1fd3e57`.
 
 ## Estado por contrato
 
 | Capacidade | Estado nesta branch | Limite atual |
 |---|---|---|
-| Armazenamento isolado | Implementado e testado | SQLite por plugin; o host gere caminho/backup. Sem partilha entre plugins. |
-| Migrações | Implementadas e testadas | Migrações Python sequenciais, transacionais, no `PRAGMA user_version` privado da SQLite do plugin. |
-| Backup consistente | Implementado no provider host e testado | Online Backup SQLite; manter destino privado e fora do Git. Ainda requer procedimento de release para copiar manifestos/hashes. |
-| Diretório de contas | Implementado nesta branch e testado sinteticamente | Superadmin lista metadados mínimos com `admin:accounts:view`; cliente só resolve o contexto selecionado e revalida permissão/associação. Sem enumeração para plugin. |
-| Tarefas periódicas | Implementado nesta branch; integração operacional pendente | Manifesto `periodic_tasks`; handler registado em `context.register_periodic_task`. O worker corre separado do Gunicorn e usa filho Linux com timeout. Falta instalar e validar a unidade worker no CT 47000 antes de declarar execução DEV operacional. |
-| Eventos | Outbox de publicação implementado nesta branch e testado | `context.events.publish(...)` exige evento declarado, permissão do plugin, sessão cliente, conta ativa, payload limitado e chave idempotente. Falta registo de consumidores e dispatcher contínuo. |
+| Armazenamento isolado | Publicado e testado | SQLite por plugin; o host gere caminho/backup. Sem partilha entre plugins. |
+| Migrações | Publicadas e testadas | Migrações Python sequenciais, transacionais, no `PRAGMA user_version` privado da SQLite do plugin. |
+| Backup consistente | Publicado no provider host e testado | Online Backup SQLite; manter destino privado e fora do Git. Procedimento de release documentado. |
+| Diretório de contas | Publicado e testado sinteticamente | Superadmin lista metadados mínimos com `admin:accounts:view`; cliente só resolve o contexto selecionado e revalida permissão/associação. Sem enumeração para plugin. |
+| Tarefas periódicas | Worker publicado e ativo | Manifesto `periodic_tasks`; handler registado em `context.register_periodic_task`. Worker separado do Gunicorn, timeout de processo validado no CT. Catálogo atual sem tarefas declaradas/ativas. |
+| Eventos | Outbox publicada; sem dispatcher | `context.events.publish(...)` exige evento declarado, permissão do plugin, sessão cliente, conta ativa, payload limitado e chave idempotente. Sem consumers/dispatcher contínuo. |
 | Preferências e notificações | Ainda indisponíveis | Não existe gestão de preferências nem resolução/entrega comum a destinatários. Email usa o mailer Core apenas para operações existentes de autenticação. Push Android/iOS não está implementado. |
 | Relações entre plugins | Implementadas e publicadas no Resource Registry v1 | `relate` preserva ownership e exige conta/serviços ativos; a relação não concede leitura nem operação no alvo. |
 
-Não anuncies como operacionais integrações cujo código esteja apenas nesta branch. O Resource Registry publicado é a única linha operacional desta tabela.
+O Resource Registry v1 e as capacidades acima explicitamente indicadas como publicadas podem ser usados mediante host allowlist. Não anuncies a outbox como canal de notificação entregue.
 
 ## Armazenamento
 
@@ -58,7 +58,7 @@ context.register_periodic_task("check", self.check_once)
 
 O worker dedicado lê o catálogo aprovado, reconcilia SQLite de estado, usa claim atómico e executa uma tarefa de cada vez. Uma execução que excede o intervalo não se sobrepõe nem gera uma fila de catch-up; ticks perdidos são ignorados. Falhas usam backoff limitado a um intervalo; handlers não podem escrever credenciais em exceções/logs. O processo filho Linux é terminado no timeout. O processo Web não executa ciclos de scheduler.
 
-**Não use ainda no CT DEV**: falta publicar a unidade systemd do worker e validar timeout real, recuperação e lifecycle nessa instância. A implementação desta branch não é autorização para um plugin começar a executar tarefas periódicas no host.
+O worker systemd dedicado está instalado no CT 47000, enabled e active. O callback Linux de teste excedeu o limite e o processo foi terminado; reiniciar o Core também reiniciou o worker. A composição atual tem zero tarefas ativas. Cada novo plugin continua a exigir revisão e allowlist host; a declaração do manifesto não instala código por si só.
 
 ## Eventos e outbox — extensão candidata v1
 
