@@ -1,0 +1,84 @@
+"""Replaceable, host-owned integration ports for SFTP Manager v1."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Mapping, Protocol, Sequence
+
+
+@dataclass(frozen=True)
+class SftpHosting:
+    hosting_id: str
+    client_id: str
+    name: str
+    primary_domain: str | None
+    server_id: str
+    server_name: str
+    endpoint: str
+    port: int
+    state: str
+    management_state: str
+    capabilities: frozenset[str]
+    administrative_ref: str
+
+
+@dataclass(frozen=True)
+class SftpAccess:
+    access_id: str
+    client_id: str
+    hosting_id: str
+    label: str
+    username: str
+    public_key: str
+    fingerprint: str
+    status: str
+    created_at: str
+    revoked_at: str | None = None
+    operation_id: str | None = None
+
+
+@dataclass(frozen=True)
+class AgentResult:
+    operation_id: str
+    status: str
+    username: str | None = None
+    details: Mapping[str, object] | None = None
+
+
+class HostingResolver(Protocol):
+    """Resolves only server-authorized inventory; never accepts a filesystem path."""
+
+    def list_authorized(self, identity: object, client_id: str,
+                        permission: str) -> Sequence[SftpHosting]: ...
+    def list_for_admin(self) -> Sequence[SftpHosting]: ...
+    def resolve(self, client_id: str, hosting_id: str) -> SftpHosting | None: ...
+
+
+class AccessRepository(Protocol):
+    """Plugin-owned persistence. Implementations must be transactional and durable."""
+
+    def list_accesses(self, client_id: str, hosting_id: str,
+                      limit: int = 100) -> Sequence[SftpAccess]: ...
+    def get_access(self, access_id: str) -> SftpAccess | None: ...
+    def begin_create(self, access: SftpAccess, idempotency_key: str) -> SftpAccess: ...
+    def finish_create(self, access_id: str, result: AgentResult) -> SftpAccess: ...
+    def begin_revoke(self, access_id: str, idempotency_key: str) -> SftpAccess: ...
+    def finish_revoke(self, access_id: str, result: AgentResult) -> SftpAccess: ...
+    def begin_replace(self, access_id: str, public_key: str,
+                      fingerprint: str, idempotency_key: str) -> SftpAccess: ...
+    def finish_replace(self, access_id: str, public_key: str,
+                       fingerprint: str, result: AgentResult) -> SftpAccess: ...
+
+
+class SftpAgent(Protocol):
+    """Authenticated remote agent. Receives an inventory ref, never a path/command."""
+
+    def capabilities(self, server_id: str) -> Mapping[str, object]: ...
+    def create_access(self, server_id: str, administrative_ref: str,
+                      operation_id: str, public_key: str) -> AgentResult: ...
+    def revoke_access(self, server_id: str, access_id: str,
+                      operation_id: str) -> AgentResult: ...
+    def replace_key(self, server_id: str, access_id: str, operation_id: str,
+                    public_key: str) -> AgentResult: ...
+    def list_accesses(self, server_id: str,
+                      administrative_ref: str) -> Sequence[Mapping[str, object]]: ...
+    def status(self, server_id: str) -> Mapping[str, object]: ...

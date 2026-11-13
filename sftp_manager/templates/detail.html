@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="{{ lang }}">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ row.name }} · SFTP · 47Flare</title>
+  <link rel="stylesheet" href="{{ url_for('sftp_manager.static', filename='manager.css') }}"><link rel="stylesheet" href="{{ url_for('sftp_manager.static', filename='manager-extra.css') }}">
+  <script defer src="{{ url_for('sftp_manager.static', filename='manager.js') }}"></script>
+</head>
+<body>
+  <main class="shell narrow">
+    <a class="back" href="{{ url_for('sftp_manager.index', lang=lang) }}">← {% if lang == 'pt' %}Alojamentos{% else %}Hostings{% endif %}</a>
+    {% if request.args.get('revoked') %}<p class="notice" role="status">{% if lang == 'pt' %}Acesso revogado.{% else %}Access revoked.{% endif %}</p>{% endif %}
+    {% if request.args.get('replaced') %}<p class="notice" role="status">{% if lang == 'pt' %}Chave substituída.{% else %}Key replaced.{% endif %}</p>{% endif %}
+    {% if request.args.get('pending') %}<p class="notice" role="status">{% if lang == 'pt' %}A operação está pendente de confirmação do servidor. Não a repitas; contacta o suporte se o estado não atualizar.{% else %}The server has not confirmed this operation yet. Do not repeat it; contact support if the status does not update.{% endif %}</p>{% endif %}
+    {% if request.args.get('unavailable') %}<p class="notice" role="status">{% if lang == 'pt' %}O agente não confirmou a configuração SFTP necessária. A operação foi bloqueada.{% else %}The agent did not confirm the required SFTP configuration. The operation was blocked.{% endif %}</p>{% endif %}
+    <header class="top"><div><p class="eyebrow">{{ row.server }} · {{ row.domain }}</p><h1>{{ row.name }}</h1>
+      <p class="intro">{% if lang == 'pt' %}Ligação direta por SFTP. Só é aceite autenticação por chave Ed25519.{% else %}Direct SFTP connection. Ed25519 key authentication only.{% endif %}</p></div></header>
+    <section class="connection"><h2>{% if lang == 'pt' %}Dados de ligação{% else %}Connection details{% endif %}</h2>
+      <dl><div><dt>Host</dt><dd>{{ row.endpoint }}</dd></div><div><dt>{% if lang == 'pt' %}Porta{% else %}Port{% endif %}</dt><dd>{{ row.port }}</dd></div></dl>
+      <p>{% if lang == 'pt' %}Configura estes dados no FileZilla ou WinSCP e seleciona a tua chave privada local. O Dashboard não participa nas transferências.{% else %}Enter these details in FileZilla or WinSCP and select your local private key. The Dashboard does not handle file transfers.{% endif %}</p>
+    </section>
+    {% if row.available %}<section class="panel"><h2>{% if lang == 'pt' %}Criar acesso{% else %}Create access{% endif %}</h2>
+      <p>{% if lang == 'pt' %}Importa uma chave pública OpenSSH Ed25519. Nunca coles uma chave privada. Para gerar um par localmente, segue as instruções abaixo.{% else %}Import an OpenSSH Ed25519 public key. Never paste a private key. See the instructions below to generate a key pair locally.{% endif %}</p>
+      <form method="post" action="{{ url_for('sftp_manager.create_access', hosting_id=row.id) }}" class="stack">
+        <input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}"><input type="hidden" name="operation_id" value="">
+        <label>{% if lang == 'pt' %}Descrição{% else %}Description{% endif %}<input name="label" maxlength="80" required placeholder="{% if lang == 'pt' %}Portátil pessoal{% else %}Personal laptop{% endif %}"></label>
+        <label>{% if lang == 'pt' %}Chave pública Ed25519{% else %}Ed25519 public key{% endif %}<textarea name="public_key" rows="4" required spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="ssh-ed25519 AAAA…"></textarea></label>
+        <button type="submit">{% if lang == 'pt' %}Criar acesso SFTP{% else %}Create SFTP access{% endif %}</button>
+      </form>
+      <details><summary>{% if lang == 'pt' %}Gerar uma chave localmente{% else %}Generate a key locally{% endif %}</summary>
+        <p>{% if lang == 'pt' %}Executa <code>ssh-keygen -t ed25519 -a 64 -f 47flare-sftp</code> no teu computador. Guarda a frase-passe num local seguro e importa apenas o conteúdo de <code>47flare-sftp.pub</code>. A chave privada fica no teu dispositivo.{% else %}Run <code>ssh-keygen -t ed25519 -a 64 -f 47flare-sftp</code> on your computer. Store the passphrase safely and import only the contents of <code>47flare-sftp.pub</code>. The private key stays on your device.{% endif %}</p></details>
+    </section>{% else %}<section class="empty"><h2>{% if lang == 'pt' %}Gestão indisponível{% else %}Management unavailable{% endif %}</h2><p>{% if lang == 'pt' %}Este alojamento não tem um agente autorizado e operacional. Não serão criados acessos fictícios.{% else %}This hosting has no authorized, operational agent. No access will be fabricated.{% endif %}</p></section>{% endif %}
+    <section class="panel"><h2>{% if lang == 'pt' %}Acessos existentes{% else %}Existing access{% endif %}</h2>
+      {% if not accesses %}<p class="muted-text">{% if lang == 'pt' %}Ainda não existem acessos geridos.{% else %}There are no managed accesses yet.{% endif %}</p>{% endif %}
+      <div class="access-list">{% for access in accesses %}<article class="access-row"><div><strong>{{ access.label }}</strong><p>{{ access.username or '—' }} · {{ access.fingerprint }} · <span class="status">{{ access.status }}</span></p></div>
+        {% if access.status == 'active' %}<div class="row-actions"><details><summary>{% if lang == 'pt' %}Substituir chave{% else %}Replace key{% endif %}</summary><form method="post" action="{{ url_for('sftp_manager.replace_key', access_id=access.access_id) }}" class="stack"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}"><input type="hidden" name="operation_id" value=""><label>{% if lang == 'pt' %}Nova chave pública Ed25519{% else %}New Ed25519 public key{% endif %}<textarea name="public_key" rows="3" required spellcheck="false" autocomplete="off"></textarea></label><button class="secondary" type="submit">{% if lang == 'pt' %}Substituir chave{% else %}Replace key{% endif %}</button></form></details><form method="post" action="{{ url_for('sftp_manager.revoke_access', access_id=access.access_id) }}"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}"><input type="hidden" name="operation_id" value=""><button class="secondary danger" type="submit">{% if lang == 'pt' %}Revogar{% else %}Revoke{% endif %}</button></form></div>{% endif %}</article>{% endfor %}</div>
+      {% if accesses %}<p class="hint">{% if lang == 'pt' %}Perder a chave privada exige criar outra credencial. A revogação desativa o acesso no servidor.{% else %}Losing the private key requires a new credential. Revocation disables access on the server.{% endif %}</p>{% endif %}
+    </section>
+  </main>
+</body>
+</html>

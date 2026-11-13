@@ -1,0 +1,8 @@
+{
+  "name": "sftp-manager",
+  "version": "0.1.0",
+  "entrypoint": "sftp_manager:create_plugin",
+  "api_min": "1.1.0",
+  "api_max": "1.1.0",
+  "dependencies": []
+}

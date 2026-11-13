@@ -1,0 +1,251 @@
+"""Plugin-owned SQLite repository; schema creation is always an explicit host action."""
+from __future__ import annotations
+
+from contextlib import contextmanager
+import hashlib
+import os
+from pathlib import Path
+import sqlite3
+import stat
+
+from .contracts import AgentResult, SftpAccess
+
+
+class RepositoryUnavailable(RuntimeError):
+    pass
+
+
+class SQLiteAccessRepository:
+    """Persistent metadata store. The Core identity/hosting databases are never opened."""
+
+    SCHEMA_VERSION = 1
+
+    def __init__(self, database_path: str | os.PathLike[str]):
+        path = Path(database_path)
+        if not path.is_absolute():
+            raise ValueError("SFTP repository path must be absolute.")
+        self.path = path
+
+    def initialize_schema(self):
+        """Explicit one-time host/admin action; never called from plugin lifecycle."""
+        if not self.path.parent.is_dir() or self.path.parent.is_symlink() or self.path.is_symlink():
+            raise RepositoryUnavailable("SFTP repository directory must be pre-created and private.")
+        if os.name != "nt" and stat.S_IMODE(self.path.parent.stat().st_mode) & 0o077:
+            raise RepositoryUnavailable("SFTP repository directory permissions must be 0700 or stricter.")
+        connection = self._connect(create=True)
+        try:
+            connection.executescript("""
+                CREATE TABLE IF NOT EXISTS sftp_schema (
+                    version INTEGER PRIMARY KEY CHECK (version > 0)
+                );
+                CREATE TABLE IF NOT EXISTS sftp_accesses (
+                    access_id TEXT PRIMARY KEY,
+                    client_id TEXT NOT NULL,
+                    hosting_id TEXT NOT NULL,
+                    label TEXT NOT NULL,
+                    username TEXT NOT NULL DEFAULT '',
+                    public_key TEXT NOT NULL,
+                    fingerprint TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK (status IN
+                      ('pending','active','revoking','replacing','revoked','unknown')),
+                    created_at TEXT NOT NULL,
+                    revoked_at TEXT,
+                    operation_id TEXT NOT NULL UNIQUE,
+                    pending_public_key TEXT,
+                    pending_fingerprint TEXT,
+                    pending_operation_id TEXT
+                );
+                CREATE INDEX IF NOT EXISTS sftp_access_scope
+                  ON sftp_accesses(client_id, hosting_id, status);
+                CREATE UNIQUE INDEX IF NOT EXISTS sftp_one_pending_operation_per_hosting
+                  ON sftp_accesses(client_id, hosting_id)
+                  WHERE status IN ('pending','revoking','replacing','unknown');
+                CREATE TABLE IF NOT EXISTS sftp_operations (
+                    operation_id TEXT PRIMARY KEY,
+                    access_id TEXT NOT NULL REFERENCES sftp_accesses(access_id),
+                    action TEXT NOT NULL CHECK (action IN ('create','revoke','replace')),
+                    payload_hash TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK (status IN ('pending','applied','unknown')),
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                INSERT OR IGNORE INTO sftp_schema(version) VALUES (1);
+            """)
+            version = connection.execute("SELECT MAX(version) FROM sftp_schema").fetchone()[0]
+            if version != self.SCHEMA_VERSION:
+                raise RepositoryUnavailable("Unsupported SFTP repository schema version.")
+            self._secure_file()
+        finally:
+            connection.close()
+
+    def list_accesses(self, client_id: str, hosting_id: str, limit: int = 100):
+        if not isinstance(limit, int) or not 1 <= limit <= 500:
+            raise ValueError("SFTP access page size must be between 1 and 500.")
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT * FROM sftp_accesses WHERE client_id=? AND hosting_id=? ORDER BY created_at,access_id LIMIT ?",
+                (client_id, hosting_id, limit)).fetchall()
+        return tuple(self._access(row) for row in rows)
+
+    def get_access(self, access_id: str):
+        with self._connection() as connection:
+            row = connection.execute("SELECT * FROM sftp_accesses WHERE access_id=?", (access_id,)).fetchone()
+        return self._access(row) if row else None
+
+    def begin_create(self, access: SftpAccess, idempotency_key: str):
+        payload = self._hash((access.client_id, access.hosting_id, access.label,
+                              access.public_key, access.fingerprint))
+        with self._transaction() as connection:
+            existing = self._existing_operation(connection, idempotency_key, "create", payload)
+            if existing:
+                return self._required_access(connection, existing["access_id"])
+            connection.execute("""INSERT INTO sftp_accesses
+                (access_id,client_id,hosting_id,label,public_key,fingerprint,status,created_at,operation_id)
+                VALUES (?,?,?,?,?,?, 'pending',?,?)""",
+                (access.access_id, access.client_id, access.hosting_id, access.label,
+                 access.public_key, access.fingerprint, access.created_at, idempotency_key))
+            connection.execute("INSERT INTO sftp_operations(operation_id,access_id,action,payload_hash,status) VALUES (?,?, 'create',?,'pending')",
+                (idempotency_key, access.access_id, payload))
+            return access
+
+    def finish_create(self, access_id: str, result: AgentResult):
+        with self._transaction() as connection:
+            self._required_operation(connection, result.operation_id, access_id, "create")
+            cursor = connection.execute("UPDATE sftp_accesses SET username=?, status='active' WHERE access_id=? AND status='pending'",
+                                        (result.username, access_id))
+            if cursor.rowcount != 1:
+                current = self._required_access(connection, access_id)
+                if current.status != "active" or current.username != result.username:
+                    raise RepositoryUnavailable("Creation state does not match the agent result.")
+            self._mark_applied(connection, result.operation_id)
+            return self._required_access(connection, access_id)
+
+    def begin_revoke(self, access_id: str, idempotency_key: str):
+        with self._transaction() as connection:
+            access = self._required_access(connection, access_id)
+            payload = self._hash((access_id, "revoke"))
+            existing = self._existing_operation(connection, idempotency_key, "revoke", payload)
+            if existing:
+                return self._required_access(connection, access_id)
+            if access.status != "active":
+                raise RepositoryUnavailable("Access is not active for revocation.")
+            connection.execute("INSERT INTO sftp_operations(operation_id,access_id,action,payload_hash,status) VALUES (?,?, 'revoke',?,'pending')",
+                               (idempotency_key, access_id, payload))
+            connection.execute("UPDATE sftp_accesses SET status='revoking', pending_operation_id=? WHERE access_id=? AND status='active'",
+                               (idempotency_key, access_id))
+            return self._required_access(connection, access_id)
+
+    def finish_revoke(self, access_id: str, result: AgentResult):
+        with self._transaction() as connection:
+            self._required_operation(connection, result.operation_id, access_id, "revoke")
+            cursor = connection.execute("UPDATE sftp_accesses SET status='revoked', revoked_at=CURRENT_TIMESTAMP, pending_operation_id=NULL WHERE access_id=? AND status='revoking'",
+                                        (access_id,))
+            if cursor.rowcount != 1 and self._required_access(connection, access_id).status != "revoked":
+                raise RepositoryUnavailable("Revocation state does not match the agent result.")
+            self._mark_applied(connection, result.operation_id)
+            return self._required_access(connection, access_id)
+
+    def begin_replace(self, access_id: str, public_key: str, fingerprint: str,
+                      idempotency_key: str):
+        with self._transaction() as connection:
+            access = self._required_access(connection, access_id)
+            payload = self._hash((access_id, public_key, fingerprint))
+            existing = self._existing_operation(connection, idempotency_key, "replace", payload)
+            if existing:
+                return self._required_access(connection, access_id)
+            if access.status != "active":
+                raise RepositoryUnavailable("Access is not active for key replacement.")
+            connection.execute("INSERT INTO sftp_operations(operation_id,access_id,action,payload_hash,status) VALUES (?,?, 'replace',?,'pending')",
+                               (idempotency_key, access_id, payload))
+            connection.execute("UPDATE sftp_accesses SET status='replacing', pending_public_key=?, pending_fingerprint=?, pending_operation_id=? WHERE access_id=? AND status='active'",
+                               (public_key, fingerprint, idempotency_key, access_id))
+            return self._required_access(connection, access_id)
+
+    def finish_replace(self, access_id: str, public_key: str, fingerprint: str,
+                       result: AgentResult):
+        with self._transaction() as connection:
+            self._required_operation(connection, result.operation_id, access_id, "replace")
+            cursor = connection.execute("UPDATE sftp_accesses SET public_key=?, fingerprint=?, status='active', pending_public_key=NULL, pending_fingerprint=NULL, pending_operation_id=NULL WHERE access_id=? AND status='replacing'",
+                                        (public_key, fingerprint, access_id))
+            if cursor.rowcount != 1:
+                current = self._required_access(connection, access_id)
+                if current.status != "active" or current.fingerprint != fingerprint:
+                    raise RepositoryUnavailable("Replacement state does not match the agent result.")
+            self._mark_applied(connection, result.operation_id)
+            return self._required_access(connection, access_id)
+
+    @contextmanager
+    def _transaction(self):
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            yield connection
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    @contextmanager
+    def _connection(self):
+        connection = self._connect()
+        try:
+            yield connection
+        finally:
+            connection.close()
+
+    def _connect(self, create=False):
+        if not self.path.exists() and not create:
+            raise RepositoryUnavailable("SFTP repository has not been initialized by the host.")
+        try:
+            connection = sqlite3.connect(str(self.path), timeout=10, isolation_level=None)
+            connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA foreign_keys=ON")
+            connection.execute("PRAGMA busy_timeout=10000")
+            return connection
+        except sqlite3.Error as exc:
+            raise RepositoryUnavailable("SFTP repository is unavailable.") from exc
+
+    def _secure_file(self):
+        if os.name != "nt":
+            os.chmod(self.path.parent, 0o700)
+            os.chmod(self.path, 0o600)
+
+    @staticmethod
+    def _hash(values):
+        return hashlib.sha256("\0".join(values).encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _existing_operation(connection, operation_id, action, payload_hash):
+        row = connection.execute("SELECT * FROM sftp_operations WHERE operation_id=?", (operation_id,)).fetchone()
+        if row is None:
+            return None
+        if row["action"] != action or row["payload_hash"] != payload_hash:
+            raise ValueError("Idempotency key was reused with a different operation.")
+        return row
+
+    @staticmethod
+    def _required_operation(connection, operation_id, access_id, action):
+        row = connection.execute("SELECT * FROM sftp_operations WHERE operation_id=?", (operation_id,)).fetchone()
+        if row is None or row["access_id"] != access_id or row["action"] != action:
+            raise RepositoryUnavailable("Operation record does not match the agent result.")
+        return row
+
+    @staticmethod
+    def _mark_applied(connection, operation_id):
+        connection.execute("UPDATE sftp_operations SET status='applied' WHERE operation_id=?", (operation_id,))
+
+    @staticmethod
+    def _required_access(connection, access_id):
+        row = connection.execute("SELECT * FROM sftp_accesses WHERE access_id=?", (access_id,)).fetchone()
+        if row is None:
+            raise RepositoryUnavailable("SFTP access record is unavailable.")
+        return SQLiteAccessRepository._access(row)
+
+    @staticmethod
+    def _access(row):
+        return SftpAccess(access_id=row["access_id"], client_id=row["client_id"],
+            hosting_id=row["hosting_id"], label=row["label"], username=row["username"],
+            public_key=row["public_key"], fingerprint=row["fingerprint"],
+            status=row["status"], created_at=row["created_at"],
+            revoked_at=row["revoked_at"], operation_id=row["operation_id"])
