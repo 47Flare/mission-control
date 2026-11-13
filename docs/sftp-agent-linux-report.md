@@ -1,6 +1,6 @@
 # Relatório — SFTP Manager / validação demo6 DEV
 
-Data: 2026-11-13  Branch: `feature/sftp-manager`  Commit-base desta continuação: `b60a3db`
+Data: 2026-11-13  Branch: `feature/sftp-manager`  Commit-base desta continuação: `b60a3db`  Commit de preparação: `3c5d02a`
 
 ## Alterações da continuação
 
@@ -23,6 +23,13 @@ A loja SQLite própria `/var/lib/47flare-sftp-manager-demo6/access.sqlite3` foi 
 - `sshd -T`: `AllowUsers demo_demo6`, `AuthenticationMethods publickey`, Ed25519, `PasswordAuthentication no`, `KbdInteractiveAuthentication no`, `ForceCommand internal-sftp`, chroot demo6, `PermitTTY no`, forwarding desativado e `umask 0007`.
 - `ssh.service` permanece ativo em `*:22`. Sem alterações a DNS, firewall, vhost, pool PHP-FPM, ownership/mode/ACL do site ou outros alojamentos.
 - Ainda não foi criado acesso no Dashboard nem foram transferidos/alterados/eliminados ficheiros do demo6. Autenticação, edição, isolamento SFTP e revogação real continuam pendentes da ativação/configuração do adapter e chave pela UI.
+
+## Retoma e bloqueios verificados em 2026-11-13
+
+- Procedimentos oficiais consultados em `docs/core/PLUGIN_SDK_V1.md`, `docs/core/PLUGIN_LIFECYCLE_V1.md` e `docs/core/PLUGIN_INSTALL_UNINSTALL_V1.md`: a página laboratorial exige identidade Superadmin, autorização Core `admin:plugins` e CSRF. A UI submete a alteração do estado desejado; a aplicação só muda numa composição nova. Não há operação administrativa alternativa documentada que dispense este fluxo.
+- A sessão aberta mostra `sftp-manager` Installed, Current/Desired/Applied Disabled. Mantido desativado; nenhuma API interna, store ou base de dados foi alterada para contornar o Plugin Manager.
+- SSH da workstation para CT47000 expirou por timeout (`10.50.0.100:22`), pelo que não foi possível confirmar o estado remoto mais recente nesta retoma. O estado anterior observado consta nas secções Atlas/CT47001.
+- Como o plugin segue desativado e a conectividade remota não foi restabelecida, não foram criados acessos/chaves nem executados testes OpenSSH reais no demo6. O fluxo funcional permanece incompleto.
 
 ## Testes
 
