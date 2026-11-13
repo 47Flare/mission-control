@@ -10,8 +10,8 @@ import sys
 from .keys import validate_ed25519_public_key
 
 
-_USERNAME = re.compile(r"sftp_[a-z0-9]{8,27}\Z")
-_KEY = re.compile(r"restrict ssh-ed25519 [A-Za-z0-9+/]+={0,2} sftp-access-sftp_[a-z0-9]{8,27}\Z")
+_USERNAME = re.compile(r"(?:sftp_[a-z0-9]{8,27}|demo_demo6)\Z")
+_KEY = re.compile(r"restrict ssh-ed25519 [A-Za-z0-9+/]+={0,2} sftp-access-(?:sftp_[a-z0-9]{8,27}|demo_demo6)\Z")
 
 
 def authorized_keys_main(argv=None):

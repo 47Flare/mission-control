@@ -12,7 +12,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from sftp_manager.agent import (AgentError, AuthorizedKeyFiles, HostingProfile,
-                               SftpAgentHTTPServer, SftpLinuxAgent)
+                               OpenSSHPolicyProbe, SftpAgentHTTPServer,
+                               SftpLinuxAgent)
 from sftp_manager.agent_client import SftpHTTPSAgent
 from sftp_manager.authorized_keys import authorized_keys_main
 from sftp_manager.keys import validate_ed25519_public_key
@@ -150,6 +151,93 @@ class TestSftpLinuxAgent(unittest.TestCase):
         self.assertEqual(result, 0)
         self.assertTrue(output[0].startswith("restrict ssh-ed25519 "))
         self.assertEqual(authorized_keys_main([str(self.keys), "../../etc/passwd"]), 2)
+
+    def test_demo6_adapter_may_use_only_the_preexisting_site_owner_slot(self):
+        profile = HostingProfile("demo6", str(self.jail_a), "www-data",
+                                 ("demo_demo6",))
+        agent = SftpLinuxAgent("lab-100", self.root / "demo6.sqlite3",
+            AuthorizedKeyFiles(self.keys, validate_permissions=False),
+            {"demo6-dev": profile}, policy_probe=lambda _user, _jail: True,
+            require_unprivileged=False, initialize=True)
+        access = agent.create_access("lab-100", "demo6-dev", uuid.uuid4().hex,
+            str(uuid.uuid4()), public_key())
+        self.assertEqual(access.username, "demo_demo6")
+        content = (self.keys / access.username).read_text(encoding="ascii")
+        self.assertTrue(content.startswith("restrict ssh-ed25519 "))
+        output = []
+        from unittest.mock import patch
+        with patch("sys.stdout") as stdout:
+            stdout.write.side_effect = output.append
+            result = authorized_keys_main([str(self.keys), "demo_demo6"])
+        self.assertEqual(result, 0)
+        self.assertEqual(output[0], content)
+        self.assertEqual(authorized_keys_main([str(self.keys), "demo_demo5"]), 2)
+
+    def test_fixed_root_policy_probe_runs_only_its_allowlisted_command(self):
+        config = self.root / "sshd_config"
+        config.write_text("# dedicated test config\n", encoding="ascii")
+        helper = self.root / "keys-command"
+        helper.write_text("#!/bin/sh\nexit 0\n", encoding="ascii")
+        key_directory = self.root / "keys"
+        key_directory.mkdir()
+        authorized_command = f"authorizedkeyscommand {helper} {key_directory} %u"
+        output = "\n".join((
+            "forcecommand internal-sftp -d /site -u 0007 -P setstat,fsetstat,symlink,hardlink",
+            f"chrootdirectory {self.jail_a}", "allowusers demo_demo6",
+            "pubkeyauthentication yes",
+            "authenticationmethods publickey", "pubkeyacceptedalgorithms ssh-ed25519",
+            "authorizedkeysfile none", "authorizedkeyscommanduser sftpkeys",
+            authorized_command,
+            "strictmodes yes", "disableforwarding yes", "passwordauthentication no",
+            "kbdinteractiveauthentication no", "challengeresponseauthentication no",
+            "hostbasedauthentication no", "permituserenvironment no", "permituserrc no",
+            "allowtcpforwarding no", "allowagentforwarding no",
+            "allowstreamlocalforwarding no", "x11forwarding no", "permittunnel no",
+            "permittty no", ""))
+        command = ("/usr/bin/sudo", "-n", "--", "/usr/local/libexec/policy-check")
+        probe = OpenSSHPolicyProbe(str(config),
+            authorized_keys_command=str(helper),
+            key_directory=str(key_directory), authorized_keys_user="sftpkeys",
+            fixed_command=command)
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        with patch("sftp_manager.agent.subprocess.run",
+                   return_value=SimpleNamespace(returncode=0, stdout=output)) as run:
+            self.assertTrue(probe("demo_demo6", str(self.jail_a)))
+        self.assertEqual(run.call_args.args[0], list(command))
+
+    def test_demo6_policy_snapshot_is_root_owned_and_bound_to_config_digest(self):
+        import hashlib
+        import os
+        config = self.root / "sshd_config"
+        config.write_text("# dedicated test config\n", encoding="ascii")
+        helper = self.root / "keys-command"
+        helper.write_text("#!/bin/sh\nexit 0\n", encoding="ascii")
+        key_directory = self.root / "keys"
+        key_directory.mkdir()
+        output = "\n".join((
+            "forcecommand internal-sftp -d /site -u 0007 -P setstat,fsetstat,symlink,hardlink",
+            f"chrootdirectory {self.jail_a}", "allowusers demo_demo6",
+            "pubkeyauthentication yes",
+            "authenticationmethods publickey", "pubkeyacceptedalgorithms ssh-ed25519",
+            "authorizedkeysfile none", "authorizedkeyscommanduser sftpkeys",
+            f"authorizedkeyscommand {helper} {key_directory} %u",
+            "strictmodes yes", "disableforwarding yes", "passwordauthentication no",
+            "kbdinteractiveauthentication no", "challengeresponseauthentication no",
+            "hostbasedauthentication no", "permituserenvironment no", "permituserrc no",
+            "allowtcpforwarding no", "allowagentforwarding no",
+            "allowstreamlocalforwarding no", "x11forwarding no", "permittunnel no",
+            "permittty no", ""))
+        marker = self.root / "verified-policy.txt"
+        marker.write_text("# sshd-config-sha256=" + hashlib.sha256(
+            config.read_bytes()).hexdigest() + "\n" + output, encoding="utf-8")
+        os.chmod(marker, 0o644)
+        probe = OpenSSHPolicyProbe(str(config),
+            authorized_keys_command=str(helper), key_directory=str(key_directory),
+            authorized_keys_user="sftpkeys", verified_output_file=str(marker))
+        self.assertTrue(probe("demo_demo6", str(self.jail_a)))
+        config.write_text("# changed without an sshd restart\n", encoding="ascii")
+        self.assertFalse(probe("demo_demo6", str(self.jail_a)))
 
     def test_capabilities_fail_closed_without_a_validated_sshd_policy(self):
         agent = SftpLinuxAgent("lab-100", self.state,

@@ -66,10 +66,23 @@ def _build(config):
             or reader_group.gr_gid not in os.getgroups()
             and reader_group.gr_gid != os.getegid()):
         raise ValueError("authorized_keys_reader_group_invalid")
+    demo6_profile = hostings.get("demo6-dev")
+    verified_policy_file = None
+    if (config.get("server_id") == "sharedhost-demo6-dev"
+            and paths["sshd_config"] == "/etc/ssh/sshd_config_sftp_demo6"
+            and len(hostings) == 1 and demo6_profile is not None
+            and demo6_profile.hosting_id == "demo6"
+            and demo6_profile.slots == ("demo_demo6",)):
+        # LXC's systemd manager inherits NoNewPrivs=1, so sudo cannot cross
+        # the UID boundary from this unprivileged service. The dedicated sshd
+        # unit writes a root-owned `sshd -T` snapshot before starting; its
+        # config digest makes stale snapshots fail closed after any edit.
+        verified_policy_file = "/run/sshd/47flare-sftp-demo6-policy.txt"
     policy_probe = OpenSSHPolicyProbe(paths["sshd_config"],
         authorized_keys_command=paths["authorized_keys_command"],
         key_directory=paths["authorized_keys_dir"],
-        authorized_keys_user=paths["authorized_keys_user"])
+        authorized_keys_user=paths["authorized_keys_user"],
+        verified_output_file=verified_policy_file)
     agent = SftpLinuxAgent(config.get("server_id"), paths["state_db"], key_files,
         hostings, policy_probe=policy_probe,
         require_unprivileged=True)

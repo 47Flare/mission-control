@@ -1,42 +1,46 @@
-# Relatório — SFTP Manager / agente Linux
+# Relatório — SFTP Manager / validação demo6 DEV
 
-Data: 2026-11-13  
-Branch: `feature/sftp-manager`  
-Base de contratos: Atlas Resource Registry v1, commit `b4f8953859c07d23e61e5b9ad8b62e03b478a03`  
-Estado: implementação local; sem commit novo nesta continuação.
+Data: 2026-11-13  Branch: `feature/sftp-manager`  Commit-base desta continuação: `b60a3db`
 
-## Trabalho preservado e alterações
+## Alterações da continuação
 
-Os commits da branch foram preservados: `be66fb9`, `12836be`, `3e5fac9`, `993839b`, `741832e`. Esta alteração adiciona agente Linux, cliente HTTPS mTLS, CLI `47flare-sftp-agent`, helper OpenSSH `47flare-sftp-authorized-keys`, testes unitários/harness OpenSSH e atualização dos contratos/documentação.
+- Adapter DEV `demo6` explícito e fixo: alojamento, servidor, endpoint, porta, utilizador e paths não vêm do browser. Opera apenas para Superadmin e não consulta stores privadas do Core/Servers Manager.
+- Agente aceita apenas o slot preexistente `demo_demo6` no perfil `demo6`; mantém chroot `/srv/47flare-sftp-demo6`, bind mount único de `/var/www/demo6`, grupo `www-data`, umask `0007` e bloqueio de setstat/fsetstat, symlinks e hard links.
+- Política OpenSSH é validada antes de o sshd dedicado arrancar. O resultado fica num snapshot root-owned com digest do `sshd_config_sftp_demo6`; o agente não tem root, capabilities nem sudo. O snapshot fica inválido se a configuração mudar.
+- As duas units são dedicadas. O CT não suporta namespaces de montagem systemd (`226/NAMESPACE`), por isso foram removidas as diretivas que os exigiam. Permanecem usuário/grupos, `NoNewPrivileges`, capabilities vazias no agente, paths por permissões POSIX, chroot, bind mount e listeners fixos.
+- A workstation OpenSSH não suporta o KEX híbrido anunciado por omissão; a unit da porta 2222 anuncia apenas algoritmos compatíveis e seguros. A porta administrativa 22 permaneceu inalterada.
 
-O agente opera como utilizador de serviço sem root, com inventário local de referências opacas e slots Unix pré-criados. Não cria contas de sistema, não altera `sshd_config`, DNS ou firewall, não muda permissões/ownership dos sites e não aceita paths ou comandos de rede. O probe `sshd -T` falha fechado se a configuração não confirma Ed25519, autenticação por chave pública, SFTP interno, chroot, `ForceCommand`, ausência de password/shell/TTY/forwarding. As authorized keys são instaladas/removidas atomicamente. Um journal SQLite mantém idempotência e recuperação; transporte HTTPS exige TLS 1.2+, CA cliente e fingerprint permitido.
+## Atlas DEV
 
-`create_access` recebeu `access_id` estável na chamada ao agente para recuperar operações após falha entre a gravação de chave e a conclusão no journal.
+O Plugin Manager carregou a wheel verificada após a validação pelo loader/manifesto oficial. O ecrã apresenta `sftp-manager` como **Installed, Current Disabled, Desired Disabled, Applied Disabled**, versão 0.2.0, features e permissões declaradas. A ativação Superadmin e os settings DEV não foram submetidos ainda.
+
+A loja SQLite própria `/var/lib/47flare-sftp-manager-demo6/access.sqlite3` foi inicializada com `flarecore:flarecore`, modo 0600, pasta 0700. O catálogo privado usa `PluginDistributionSpec`, `port_keys=("sftp-manager",)` e scope de leitura próprio `sftp_access` para confirmar revogações repetidas; o resource plugin continua a usar `context.resources`. As cópias consistentes prévias estão em `/root/sftp-manager-core-backup-20261113`.
+
+## Estado observado no CT47001
+
+- Agente ativo como `sftpagent`; API mTLS `10.50.0.101:9443` responde `reachable=true`, `security_policy_ready=true`. Pedido HTTPS sem certificado cliente foi recusado com alerta TLS `certificate required`.
+- Listener SFTP `192.168.1.101:2222`; `ssh-keyscan` desde a workstation obteve `SHA256:r2WGXM8s9aneHp24tj5RRBYxZ+p2jOvWcdHMX6/QMV4`, igual ao fingerprint do adapter.
+- `sshd -T`: `AllowUsers demo_demo6`, `AuthenticationMethods publickey`, Ed25519, `PasswordAuthentication no`, `KbdInteractiveAuthentication no`, `ForceCommand internal-sftp`, chroot demo6, `PermitTTY no`, forwarding desativado e `umask 0007`.
+- `ssh.service` permanece ativo em `*:22`. Sem alterações a DNS, firewall, vhost, pool PHP-FPM, ownership/mode/ACL do site ou outros alojamentos.
+- Ainda não foi criado acesso no Dashboard nem foram transferidos/alterados/eliminados ficheiros do demo6. Autenticação, edição, isolamento SFTP e revogação real continuam pendentes da ativação/configuração do adapter e chave pela UI.
 
 ## Testes
 
-Executado com Python 3.12.14 e dependências da venv Atlas:
+- `tests.test_sftp_linux_agent` + `tests.test_sftp_manager`: 44/44 passaram localmente com Python 3.12.14 e Flask de `devdata/testdeps`.
+- Wheel DEV 0.2.0 SHA-256 atual: `2d2c4ac7bdddc1260509bbf97060d9fac27c17801534353a837da07eb747e548`.
+- Validações reais no CT: SQLite do agente inicializada como `sftpagent`, política carregada, mTLS autorizado, rejeição sem certificado, listeners e host-key handshake.
+- O harness OpenSSH real está em `tests/linux_integration/test_sftp_demo6_real.py`; upload/download/edição/eliminar, shell/password/forward reais, isolamento por SFTP, modos de ficheiro e revogação não foram executados ainda.
 
-- `tests.test_sftp_linux_agent`: 8/8 passaram, incluindo mTLS autorizado/negado, operações limitadas, idempotência, recuperação, concorrência e separação lógica por alojamento em fixtures.
-- `tests.test_sftp_manager`: 32/32 passaram.
-- `tests.test_core_plugins` e `tests.test_core_contract_example`: 23/23 passaram contra Atlas `feature/atlas-resource-registry` em `b4f8953`.
-- Total: 63/63, executados com wheel recém-construída e instalada numa pasta isolada.
-- SHA-256 wheel: `a713f9b0af04f153e854f23126e09e5c054862148ce0fc7cbed718608754cce5`.
+## Servers Manager e dependências
 
-O harness `tests/linux_integration/test_sftp_agent_real.py` foi adicionado para laboratório Linux descartável e loopback, com `server_id`/referências `lab-*`, host key pinada e certificado mTLS. Cobre Ed25519, SFTP put/get/edição/remoção, isolamento cross-host, password/shell, port forwarding, revogação, criação concorrente e snapshot opcional UID/GID/modo de ficheiro preexistente. Requer `SFTP_AGENT_E2E_ENABLE=1`.
+Contrato consultado: Core API 1.1.0, Plugin Contract 1.0 e Resource Registry v1, commit `b4f8953859c07d23e61e5b9ad8b62e03b478a03`. O Plugin Manager aprova apenas source host-owned; o plugin está instalado mas ainda não ativado.
 
-## Laboratório Linux e segurança
+O contrato público disponível não fornece um resolver operacional alojamento→servidor→endpoint SFTP e referência administrativa segura. A integração normal precisa de resolver/composition root host-owned que consuma recursos autorizados, verifique relação e scopes, estado ativo, endpoint/porta, fingerprint pinado, capabilities e referência opaca reconhecida no agente. O adapter temporário cobre só demo6 até esse contrato estar disponível.
 
-A consulta read-only `pct status 100` no node1 devolveu `Configuration file 'nodes/node1/lxc/100.conf' does not exist`. CT100 não está disponível; não foi iniciado, criado ou alterado. WSL/Docker também não fornecem runtime Linux neste posto. O agente não foi exercitado em Linux real, portanto requisitos de OpenSSH, chroot, isolamento do kernel, compatibilidade de permissões PHP-FPM/Nginx ou comportamento SFTP permanecem sem validação empírica. É necessário um operador restaurar/preparar CT descartável e indicar endpoint loopback/janela do ensaio.
+## Backups e rollback
 
-Nenhum servidor, alojamento, SSH administrativo, DNS ou firewall foi alterado. Não foi testado FileZilla/WinSCP.
+- CT47001: `/root/sftp-manager-demo6-backup` (0700) contém cópias da wheel/configs/units anteriores e backups dos ficheiros originais preservados.
+- CT47000: `/root/sftp-manager-core-backup-20261113` (0700) contém cópias consistentes das SQLite, `plugins.json` anterior, chave de config e wheel. Não restaurar DBs sobre novas escritas sem reconciliação.
+- Rollback detalhado: [sftp-demo6-dev-runbook.md](sftp-demo6-dev-runbook.md). Desativar pelo Plugin Manager, revogar todos os acessos antes da paragem normal, parar só units demo6 e nunca restaurar SQLite antiga sobre escritas mais recentes.
 
-## Resource Registry e Domainer
-
-Contrato consultado: Plugin Contract 1.0, Core API 1.1.0 e Resource Registry v1. `context.resources` é in-process e o acesso de consumidores depende de grants aprovados pelo host. SFTP Manager publica `sftp_access` por `context.resources`; o Registry não substitui a store própria do plugin nem concede grants automaticamente.
-
-Na worktree Domain Watcher, com alterações paralelas ainda não commitadas, metadata de alojamento observado é de catálogo e a relação publicada liga domínio a alojamento. External refs do Registry são opacas e não aparecem no DTO de consumidor. Falta associação pública alojamento→servidor e endpoint SFTP seguro. O composition root precisa aprovar scopes/grants e fornecer um `hosting_resolver` host-owned que use `context.resources` autorizado e devolva servidor, endpoint/porta, host key pinada, capacidades e `administrative_ref` opaca validada. O agente resolve essa referência no inventário local. Não foram consultadas bases privadas nem alterados Core/Domainer.
-
-## Documentação
-
-Atualizados `SFTP_MANAGER_INTEGRATION_CONTRACT.md`, `docs/sftp-manager.md` e este relatório. O procedimento de configuração/deployment OpenSSH ainda exige revisão operacional antes de instalação.
+Não foi feito push nem merge.

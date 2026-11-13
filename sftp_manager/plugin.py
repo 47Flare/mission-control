@@ -15,8 +15,10 @@ class SftpManagerPlugin:
     def __init__(self):
         self._context = None
         self._bundle = None
+        self._provided_bundle = None
         self._resources = None
         self._manager = None
+        self._dev_demo6_enabled = False
 
     def register(self, context):
         if context.name != "sftp-manager":
@@ -25,13 +27,9 @@ class SftpManagerPlugin:
         self._resources = getattr(context, "resources", None)
         ports = getattr(context.services, "plugin_ports", {})
         self._bundle = ports.get("sftp-manager") if isinstance(ports, Mapping) else None
+        self._provided_bundle = self._bundle
         if isinstance(self._bundle, Mapping):
-            repo = self._bundle.get("repository")
-            agent = self._bundle.get("agent")
-            if repo is not None:
-                clock = self._bundle.get("clock", _Clock())
-                self._manager = SftpManager(repo, agent, clock, resources=self._resources)
-                self._manager.audit = context.services.audit
+            self._set_manager(self._bundle)
 
         bp = Blueprint("sftp_manager", __name__, template_folder="templates",
                        static_folder="static")
@@ -43,6 +41,7 @@ class SftpManagerPlugin:
 
         @bp.get("/")
         def index():
+            self._refresh_dev_adapter()
             item = self._identity()
             if item is None:
                 return jsonify(error="unauthenticated"), 401
@@ -65,6 +64,11 @@ class SftpManagerPlugin:
             rows = []
             for hosting in hostings:
                 if not self._valid_hosting(hosting, None if item.role == "superadmin" else client):
+                    continue
+                if self._dev_demo6_enabled and item.role != "superadmin":
+                    return jsonify(error="forbidden"), 403
+                if not self._dev_demo6_enabled and not self._core_authorizes(
+                        item, hosting, "sftp-manager:view"):
                     continue
                 accesses = self._manager.list_accesses(hosting)
                 rows.append(self._hosting_row(hosting, accesses, item.role == "superadmin"))
@@ -186,12 +190,16 @@ class SftpManagerPlugin:
 
         @bp.get("/admin/<client_id>/<hosting_id>")
         def admin_accesses(client_id, hosting_id):
+            self._refresh_dev_adapter()
             item = self._identity()
             if item is None or item.role != "superadmin":
                 return jsonify(error="forbidden"), 403
             hosting = self._resolve(client_id, hosting_id)
             if not hosting:
                 return jsonify(error="hosting_unavailable"), 404
+            if not self._dev_demo6_enabled and not self._core_authorizes(
+                    item, hosting, "sftp-manager:admin"):
+                return jsonify(error="forbidden"), 403
             if self._manager is None:
                 return self._unavailable()
             accesses = self._manager.list_accesses(hosting)
@@ -200,12 +208,16 @@ class SftpManagerPlugin:
 
         @bp.get("/admin/<client_id>/<hosting_id>/agent")
         def admin_agent_status(client_id, hosting_id):
+            self._refresh_dev_adapter()
             item = self._identity()
             if item is None or item.role != "superadmin":
                 return jsonify(error="forbidden"), 403
             hosting = self._resolve(client_id, hosting_id)
             if not hosting:
                 return jsonify(error="hosting_unavailable"), 404
+            if not self._dev_demo6_enabled and not self._core_authorizes(
+                    item, hosting, "sftp-manager:agents"):
+                return jsonify(error="forbidden"), 403
             try:
                 state = self._agent().status(hosting.server_id)
                 # Return only the stable, non-secret operational summary.
@@ -217,24 +229,62 @@ class SftpManagerPlugin:
                 return jsonify(error="agent_unavailable"), 503
 
         policies = {
-            "index": {"GET": "sftp-manager:view"},
-            "static": {"GET": "sftp-manager:view"},
-            "hosting_detail": {"GET": "sftp-manager:view"},
-            "create_access": {"POST": "sftp-manager:create"},
-            "revoke_access": {"POST": "sftp-manager:revoke"},
-            "replace_key": {"POST": "sftp-manager:replace-key"},
-            "admin_accesses": {"GET": "sftp-manager:admin"},
-            "admin_agent_status": {"GET": "sftp-manager:agents"},
+            # Core authentication is enforced on every request. The plugin
+            # revalidates its declared permission and hosting scope in-handler;
+            # this also supports standalone DEV, whose local auth intentionally
+            # exposes only core:authenticated to Superadmin.
+            "index": {"GET": "core:authenticated"},
+            "static": {"GET": "core:authenticated"},
+            "hosting_detail": {"GET": "core:authenticated"},
+            "create_access": {"POST": "core:authenticated"},
+            "revoke_access": {"POST": "core:authenticated"},
+            "replace_key": {"POST": "core:authenticated"},
+            "admin_accesses": {"GET": "core:authenticated"},
+            "admin_agent_status": {"GET": "core:authenticated"},
         }
-        for permission in set(value for policy in policies.values()
-                              for value in (policy.values() if isinstance(policy, dict) else (policy,))):
-            values = (permission,)
-            for value in values:
-                context.add_permission(value)
+        for permission in ("sftp-manager:view", "sftp-manager:create",
+                "sftp-manager:replace-key", "sftp-manager:revoke",
+                "sftp-manager:admin", "sftp-manager:agents"):
+            context.add_permission(permission)
         context.add_blueprint(bp, url_prefix="/sftp-manager", policies=policies)
         context.add_menu_item({"key": "sftp-manager.home",
             "label": {"pt": "Acessos SFTP", "en": "SFTP Access"},
-            "endpoint": "sftp_manager.index", "permission": "sftp-manager:view"})
+            "endpoint": "sftp_manager.index", "permission": "core:authenticated"})
+
+    def _set_manager(self, bundle):
+        repo = bundle.get("repository") if isinstance(bundle, Mapping) else None
+        agent = bundle.get("agent") if isinstance(bundle, Mapping) else None
+        self._manager = None
+        if repo is not None:
+            clock = bundle.get("clock") or _Clock()
+            self._manager = SftpManager(repo, agent, clock, resources=self._resources)
+            self._manager.audit = self._context.services.audit
+
+    def _refresh_dev_adapter(self):
+        if self._provided_bundle is not None:
+            return
+        settings = getattr(self._context, "settings", None)
+        getter = getattr(settings, "get", None)
+        try:
+            enabled = getter("sftp-manager.dev_demo6_enabled") is True
+            account_id = getter("sftp-manager.dev_demo6_account_id")
+            fingerprint = getter("sftp-manager.dev_demo6_host_key_fingerprint")
+            if not enabled or not account_id or not fingerprint:
+                self._dev_demo6_enabled = False
+                self._manager = None
+                self._bundle = None
+                return
+            from .dev_demo6 import build_demo6_bundle
+            bundle = build_demo6_bundle(account_id, fingerprint)
+            self._dev_demo6_enabled = True
+            self._bundle = bundle
+            self._set_manager(bundle)
+        except Exception:
+            # A partially configured adapter stays unavailable; no fallback
+            # hosting, path, or network target is inferred.
+            self._dev_demo6_enabled = False
+            self._manager = None
+            self._bundle = None
 
     def initialize(self, _context):
         return None
@@ -242,7 +292,9 @@ class SftpManagerPlugin:
     def shutdown(self, _context):
         self._manager = None
         self._bundle = None
+        self._provided_bundle = None
         self._context = None
+        self._dev_demo6_enabled = False
 
     def _identity(self):
         try:
@@ -263,9 +315,18 @@ class SftpManagerPlugin:
         return client.owner_account_id
 
     def _resolve_authorized_hosting(self, hosting_id, permission, expected_client=None):
+        self._refresh_dev_adapter()
         identity = self._identity()
         if identity is None:
             return None, None, (jsonify(error="unauthenticated"), 401)
+        if self._dev_demo6_enabled:
+            if identity.role != "superadmin":
+                return identity, None, (jsonify(error="forbidden"), 403)
+            hosting = self._resolve(self._bundle["hosting_resolver"].account_id,
+                                    hosting_id)
+            if not hosting or (expected_client and expected_client != hosting.client_id):
+                return identity, None, (jsonify(error="hosting_unavailable"), 404)
+            return identity, hosting, None
         client_id = expected_client
         if identity.role != "superadmin":
             client_id = self._active_client(identity)
@@ -282,39 +343,57 @@ class SftpManagerPlugin:
                 or getattr(host_context, "owner_account_id", None) != hosting.client_id
                 or (expected_client is not None and hosting.client_id != expected_client)):
             return identity, None, (jsonify(error="hosting_unavailable"), 404)
+        if not self._core_authorizes(identity, hosting, permission):
+            return identity, None, (jsonify(error="forbidden"), 403)
         return identity, hosting, None
 
     def _revalidate_before_effect(self, identity, hosting, permission):
-        authorization = self._context.services.authorization
-        hosting_context_resolver = getattr(self._context.services, "hosting_context", None)
-        host_context = hosting_context_resolver(hosting.hosting_id) if callable(hosting_context_resolver) else None
-        if host_context is None or getattr(host_context, "owner_account_id", None) != hosting.client_id:
-            raise SftpHostingUnavailable("Hosting authorization context is unavailable.")
-        # The route policy checked the live Core permission and hosting scope.
-        # Revalidate delegations immediately before the remote side effect.
-        if identity.role != "superadmin":
-            client_resolver = getattr(self._context.services, "client_context", None)
-            client = client_resolver() if callable(client_resolver) else None
-            delegation_id = getattr(client, "delegation_id", None)
-            delegation = getattr(self._context.services, "delegation", None)
-            if delegation_id and (delegation is None or not delegation.revalidate(delegation_id)):
-                raise SftpHostingUnavailable("Delegated authorization has expired.")
-        # Re-enter the Core authorization service using the SDK's public request
-        # type loaded lazily; failure to construct/authorize always blocks effect.
-        from core.contracts import AuthorizationRequest
-        decision = authorization.authorize(AuthorizationRequest(
-            identity=identity, permission=permission,
-            client=(client_resolver() if identity.role != "superadmin" and callable(client_resolver) else None),
-            hosting=host_context, resource_id=hosting.hosting_id,
-        ))
-        if not decision or decision.allowed is not True:
+        self._refresh_dev_adapter()
+        if self._dev_demo6_enabled:
+            current = self._identity()
+            resolver = self._bundle.get("hosting_resolver")
+            if (current is None or current.role != "superadmin"
+                    or current.subject_id != identity.subject_id
+                    or resolver.resolve(hosting.client_id, hosting.hosting_id) != hosting):
+                raise SftpHostingUnavailable("DEV demo6 authorization is unavailable.")
+            return
+        if not self._core_authorizes(identity, hosting, permission):
             raise SftpHostingUnavailable("Core authorization denied the operation.")
-        if decision.delegation_id:
-            delegation = getattr(self._context.services, "delegation", None)
-            if delegation is None or not delegation.revalidate(decision.delegation_id):
-                raise SftpHostingUnavailable("Delegated authorization has expired.")
+
+    def _core_authorizes(self, identity, hosting, permission):
+        try:
+            authorization = self._context.services.authorization
+            hosting_context_resolver = getattr(self._context.services, "hosting_context", None)
+            host_context = (hosting_context_resolver(hosting.hosting_id)
+                if callable(hosting_context_resolver) else None)
+            if (host_context is None
+                    or getattr(host_context, "owner_account_id", None) != hosting.client_id):
+                return False
+            client_resolver = getattr(self._context.services, "client_context", None)
+            client = (client_resolver() if identity.role != "superadmin"
+                      and callable(client_resolver) else None)
+            if identity.role != "superadmin":
+                delegation_id = getattr(client, "delegation_id", None)
+                delegation = getattr(self._context.services, "delegation", None)
+                if delegation_id and (delegation is None or not delegation.revalidate(delegation_id)):
+                    return False
+            from core.contracts import AuthorizationRequest
+            decision = authorization.authorize(AuthorizationRequest(
+                identity=identity, permission=permission,
+                client=client, hosting=host_context, resource_id=hosting.hosting_id,
+            ))
+            if not decision or decision.allowed is not True:
+                return False
+            if decision.delegation_id:
+                delegation = getattr(self._context.services, "delegation", None)
+                if delegation is None or not delegation.revalidate(decision.delegation_id):
+                    return False
+            return True
+        except Exception:
+            return False
 
     def _resolve(self, client_id, hosting_id):
+        self._refresh_dev_adapter()
         try:
             hosting = self._resolver().resolve(client_id, hosting_id)
             if self._valid_hosting(hosting, client_id):
@@ -328,12 +407,14 @@ class SftpManagerPlugin:
                 and hosting.client_id and (client_id is None or hosting.client_id == client_id))
 
     def _resolver(self):
+        self._refresh_dev_adapter()
         resolver = self._bundle.get("hosting_resolver") if isinstance(self._bundle, Mapping) else None
         if resolver is None:
             raise SftpManagerUnavailable("Hosting inventory adapter is unavailable.")
         return resolver
 
     def _agent(self):
+        self._refresh_dev_adapter()
         agent = self._bundle.get("agent") if isinstance(self._bundle, Mapping) else None
         if agent is None:
             raise SftpManagerUnavailable("SFTP agent adapter is unavailable.")

@@ -1,11 +1,57 @@
 {
   "name": "sftp-manager",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "entrypoint": "sftp_manager:create_plugin",
   "api_min": "1.1.0",
   "api_max": "1.1.0",
   "dependencies": [],
+  "permissions": [
+    "sftp-manager:view",
+    "sftp-manager:create",
+    "sftp-manager:replace-key",
+    "sftp-manager:revoke",
+    "sftp-manager:admin",
+    "sftp-manager:agents"
+  ],
+  "features": ["sftp.access.manage"],
   "services": ["sftp-manager"],
+  "navigation": [{
+    "key": "sftp-manager.home",
+    "path": "/sftp-manager/",
+    "label": {"pt": "Acessos SFTP", "en": "SFTP Access"},
+    "permission": "sftp-manager:view"
+  }],
+  "configuration": [
+    "sftp-manager.dev_demo6_enabled",
+    "sftp-manager.dev_demo6_account_id",
+    "sftp-manager.dev_demo6_host_key_fingerprint"
+  ],
+  "configuration_schema": [
+    {
+      "key": "sftp-manager.dev_demo6_enabled",
+      "type": "boolean",
+      "label": {"pt": "Ativar adapter DEV demo6", "en": "Enable demo6 DEV adapter"},
+      "description": {"pt": "Expõe exclusivamente demo6 a Superadmins no Atlas DEV.", "en": "Exposes only demo6 to Superadmins in Atlas DEV."},
+      "required": true,
+      "default": false
+    },
+    {
+      "key": "sftp-manager.dev_demo6_account_id",
+      "type": "string",
+      "label": {"pt": "ID da conta DEV de teste", "en": "DEV test account ID"},
+      "description": {"pt": "Conta DEV de teste usada como proprietária da referência partilhada; não concede acesso de cliente.", "en": "DEV test account used as owner of the shared reference; this grants no client access."},
+      "required": false,
+      "max_length": 128
+    },
+    {
+      "key": "sftp-manager.dev_demo6_host_key_fingerprint",
+      "type": "string",
+      "label": {"pt": "Fingerprint da host key OpenSSH", "en": "OpenSSH host key fingerprint"},
+      "description": {"pt": "Pin validado pelo operador no CT 47001.", "en": "Pin validated by the operator on CT 47001."},
+      "required": false,
+      "max_length": 64
+    }
+  ],
   "resource_registry": {
     "version": 1,
     "types": [

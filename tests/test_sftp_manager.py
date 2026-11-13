@@ -11,6 +11,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from flask import Flask
 from flask import session
@@ -19,6 +20,7 @@ from sftp_manager.contracts import AgentResult, SftpAccess, SftpHosting
 from sftp_manager import create_plugin as public_factory
 from sftp_manager.keys import InvalidPublicKey, validate_ed25519_public_key
 from sftp_manager.plugin import SftpManagerPlugin
+from sftp_manager.dev_demo6 import Demo6HostingResolver
 from sftp_manager.repository import SQLiteAccessRepository
 from sftp_manager.service import (SftpHostingUnavailable, SftpManager,
                                   SftpOperationUncertain)
@@ -189,6 +191,7 @@ class SftpManagerServiceTests(unittest.TestCase):
     def test_manifest_declares_sftp_access_resource_registry_v1(self):
         manifest = json.loads((Path(__file__).parents[1] / "sftp_manager" / "manifest.json").read_text())
         self.assertEqual(manifest["resource_registry"]["version"], 1)
+        self.assertIn(manifest["navigation"][0]["permission"], manifest["permissions"])
         resource = manifest["resource_registry"]["types"][0]
         self.assertEqual(resource["id"], "sftp_access")
         self.assertEqual(set(resource["metadata"]),
@@ -477,7 +480,8 @@ class PluginHTTPTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201, response.get_json())
         self.assertEqual(self.auth.decisions[-1].permission, "sftp-manager:create")
         self.assertEqual(self.auth.decisions[-1].hosting.hosting_id, "hosting-1")
-        self.assertEqual(self.delegation.checked, ["delegation-1", "delegation-1"])
+        self.assertEqual(self.delegation.checked,
+            ["delegation-1", "delegation-1", "delegation-1", "delegation-1"])
         body = response.get_json()
         self.assertNotIn("public_key", body["access"])
         self.assertNotIn("private_key", repr(body).lower())
@@ -503,7 +507,7 @@ class PluginHTTPTests(unittest.TestCase):
         self.delegation.valid = False
         response = self.client.post("/sftp-manager/hostings/hosting-1/accesses", json={
             "label": "editor", "public_key": public_key(), "operation_id": str(uuid.uuid4())})
-        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.status_code, 403)
         self.assertEqual(self.agent.calls, [])
 
     def test_access_id_from_another_host_is_not_resolved_under_this_account(self):
@@ -539,6 +543,45 @@ class PluginHTTPTests(unittest.TestCase):
         self.assertIn(b"existing key", response.data)
         self.assertNotIn(b"Criar acesso SFTP", response.data)
 
+    def test_demo6_dev_adapter_is_fixed_and_superadmin_only(self):
+        account = "demo6-test-account"
+        settings = {
+            "sftp-manager.dev_demo6_enabled": True,
+            "sftp-manager.dev_demo6_account_id": account,
+            "sftp-manager.dev_demo6_host_key_fingerprint": "SHA256:" + "B" * 43,
+        }
+        identity = SimpleNamespace(subject_id="admin-1", role="superadmin",
+                                   authenticated=True)
+        self.services.identity.current_identity = lambda: identity
+        app = Flask("demo6-dev-adapter")
+        app.secret_key = "test-only-secret"
+        context = PluginContext(app, self.services, {})
+        context.settings = SimpleNamespace(get=settings.get)
+        bundle = {"repository": self.repo, "agent": self.agent,
+                  "hosting_resolver": Demo6HostingResolver(account,
+                      "SHA256:" + "B" * 43), "clock": Clock()}
+        with patch("sftp_manager.dev_demo6.build_demo6_bundle", return_value=bundle):
+            plugin = SftpManagerPlugin()
+            plugin.register(context)
+            client = app.test_client()
+            index = client.get("/sftp-manager/")
+            self.assertEqual(index.status_code, 200)
+            self.assertIn(b"demo6.47flare.com", index.data)
+            created = client.post("/sftp-manager/hostings/demo6/accesses", json={
+                "label": "demo6 test", "public_key": public_key(),
+                "operation_id": str(uuid.uuid4())})
+            self.assertEqual(created.status_code, 201, created.get_data(as_text=True))
+            self.assertEqual(self.agent.calls[-1][1:3],
+                ("sharedhost-demo6-dev", "demo6-dev"))
+            self.assertEqual(created.get_json()["connection"]["host"], "192.168.1.101")
+            identity.role = "user"
+            denied = client.post("/sftp-manager/hostings/demo6/accesses", json={
+                "label": "denied", "public_key": public_key(8),
+                "operation_id": str(uuid.uuid4())})
+            self.assertEqual(denied.status_code, 403)
+            arbitrary = client.get("/sftp-manager/hostings/demo5")
+            self.assertEqual(arbitrary.status_code, 403)
+
 
 class CoreCompositionTests(unittest.TestCase):
     def setUp(self):
@@ -565,7 +608,7 @@ class CoreCompositionTests(unittest.TestCase):
         manager = PluginManager(self.app, services, trusted_plugins={"sftp-manager"},
                                 csrf_protector=self.csrf)
         manager.discover((PluginSource(
-            PluginManifest("sftp-manager", "0.1.0", "sftp_manager:create_plugin",
+            PluginManifest("sftp-manager", "0.2.0", "sftp_manager:create_plugin",
                            CORE_API_VERSION, CORE_API_VERSION),
             lambda: SftpManagerPlugin(), port_keys=("sftp-manager",)),))
         manager.activate({"sftp-manager"})

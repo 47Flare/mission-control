@@ -30,7 +30,7 @@ _ACCESS_ID = re.compile(r"[a-f0-9]{32}\Z")
 _OPERATION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\Z")
 _SERVER_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}\Z")
 _HOSTING_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
-_SFTP_USER = re.compile(r"sftp_[a-z0-9]{8,27}\Z")
+_SFTP_USER = re.compile(r"(?:sftp_[a-z0-9]{8,27}|demo_demo6)\Z")
 _MAX_BODY = 16384
 
 
@@ -147,7 +147,8 @@ class OpenSSHPolicyProbe:
 
     def __init__(self, config_path: str, *, authorized_keys_command: str,
                  key_directory: str, authorized_keys_user: str,
-                 executable: str = "/usr/sbin/sshd"):
+                 executable: str = "/usr/sbin/sshd", fixed_command=None,
+                 verified_output_file=None):
         path = Path(config_path)
         if not path.is_absolute() or path.is_symlink() or not path.is_file():
             raise ValueError("sshd_config_invalid")
@@ -169,27 +170,62 @@ class OpenSSHPolicyProbe:
         self.config_path, self.executable = str(path), executable
         self.expected_command = (authorized_keys_command + " " + key_directory + " %u").lower()
         self.expected_user = authorized_keys_user.lower()
+        self.verified_output_file = None
+        if verified_output_file is not None:
+            verified = Path(verified_output_file)
+            if not verified.is_absolute() or verified.is_symlink():
+                raise ValueError("sshd_verified_output_invalid")
+            self.verified_output_file = verified
+        if fixed_command is not None:
+            fixed_command = tuple(fixed_command)
+            if (not fixed_command or any(not isinstance(item, str) or not item
+                    or "\x00" in item for item in fixed_command)
+                    or not os.path.isabs(fixed_command[0])):
+                raise ValueError("sshd_policy_probe_command_invalid")
+        self.fixed_command = fixed_command
 
     def __call__(self, username: str, jail_root: str) -> bool:
         try:
-            completed = subprocess.run(
-                [self.executable, "-T", "-f", self.config_path, "-C",
-                 f"user={username},host=localhost,addr=127.0.0.1"],
-                check=False, capture_output=True, text=True, timeout=4,
-                stdin=subprocess.DEVNULL, shell=False,
-                env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C"})
-        except (OSError, subprocess.TimeoutExpired):
+            if self.verified_output_file is not None:
+                marker = self.verified_output_file
+                metadata = marker.lstat()
+                if (not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1
+                        or os.name != "nt" and (
+                            stat.S_IMODE(metadata.st_mode) & 0o022
+                            or not stat.S_IMODE(metadata.st_mode) & stat.S_IROTH
+                            or metadata.st_uid != 0)):
+                    return False
+                lines = marker.read_text(encoding="utf-8").splitlines()
+                expected = "# sshd-config-sha256=" + hashlib.sha256(
+                    Path(self.config_path).read_bytes()).hexdigest()
+                if not lines or lines[0] != expected:
+                    return False
+                output = "\n".join(lines[1:])
+                returncode = 0
+            else:
+                command = (list(self.fixed_command) if self.fixed_command is not None
+                    else [self.executable, "-T", "-f", self.config_path, "-C",
+                          f"user={username},host=localhost,addr=127.0.0.1"])
+                completed = subprocess.run(
+                    command,
+                    check=False, capture_output=True, text=True, timeout=4,
+                    stdin=subprocess.DEVNULL, shell=False,
+                    env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C"})
+                output, returncode = completed.stdout, completed.returncode
+        except (OSError, UnicodeError, subprocess.TimeoutExpired):
             return False
-        if completed.returncode != 0:
+        if returncode != 0:
             return False
         values = {}
-        for line in completed.stdout.splitlines():
+        for line in output.splitlines():
             key, _, value = line.partition(" ")
             values[key.lower()] = value.strip().lower()
         force = values.get("forcecommand", "")
         chroot = values.get("chrootdirectory", "")
         return (force.startswith("internal-sftp")
             and "-d /site" in force
+            and "-u 0007" in force
+            and "-p setstat,fsetstat,symlink,hardlink" in force
             and chroot in ("%h", jail_root.lower())
             and values.get("pubkeyauthentication") == "yes"
             and values.get("authenticationmethods", "any") in ("any", "publickey")
@@ -210,7 +246,9 @@ class OpenSSHPolicyProbe:
             and values.get("allowstreamlocalforwarding") == "no"
             and values.get("x11forwarding") == "no"
             and values.get("permittunnel") == "no"
-            and values.get("permittty") == "no")
+            and values.get("permittty") == "no"
+            and (username != "demo_demo6"
+                 or values.get("allowusers") == "demo_demo6"))
 
 
 class SftpLinuxAgent:
@@ -488,7 +526,11 @@ class SftpLinuxAgent:
         try:
             import grp
             import pwd
-            site = (Path(profile.jail_root) / "site").resolve(strict=True)
+            site_path = Path(profile.jail_root) / "site"
+            site_lstat = site_path.lstat()
+            if stat.S_ISLNK(site_lstat.st_mode):
+                return False
+            site = site_path.resolve(strict=True)
             jail = Path(profile.jail_root).resolve(strict=True)
             if os.path.commonpath((str(jail), str(site))) != str(jail) or not site.is_dir():
                 return False
@@ -501,16 +543,30 @@ class SftpLinuxAgent:
                     break
                 cursor = cursor.parent
             group_id = grp.getgrnam(profile.site_group).gr_gid
-            site_metadata = site.lstat()
-            if (site_metadata.st_uid != 0
-                    or stat.S_IMODE(site_metadata.st_mode) & 0o022):
+            site_metadata = site.stat()
+            if stat.S_IMODE(site_metadata.st_mode) & 0o022:
                 return False
             for username in profile.slots:
                 user = pwd.getpwnam(username)
-                if (os.path.realpath(user.pw_dir) != str(jail)
-                        or user.pw_shell.rsplit("/", 1)[-1] != "nologin"
-                        or group_id not in os.getgrouplist(username, user.pw_gid)
+                if (user.pw_shell.rsplit("/", 1)[-1] != "nologin"
                         or user.pw_uid == 0 or user.pw_gid == 0):
+                    return False
+                if username == "demo_demo6":
+                    # The DEV adapter reuses the existing demo6 site owner so
+                    # PHP-FPM/Nginx ownership remains unchanged. OpenSSH's
+                    # dedicated config, not passwd's home, pins the chroot.
+                    if (profile.hosting_id != "demo6"
+                            or str(jail) != "/srv/47flare-sftp-demo6"
+                            or profile.slots != ("demo_demo6",)
+                            or profile.site_group != "www-data"
+                            or site_metadata.st_uid != user.pw_uid
+                            or not stat.S_IMODE(site_metadata.st_mode) & stat.S_IWUSR
+                            or not stat.S_IMODE(site_metadata.st_mode) & stat.S_IXUSR
+                            or group_id in os.getgrouplist(username, user.pw_gid)):
+                        return False
+                elif (site_metadata.st_uid != 0
+                        or os.path.realpath(user.pw_dir) != str(jail)
+                        or group_id not in os.getgrouplist(username, user.pw_gid)):
                     return False
             return True
         except (ImportError, KeyError, OSError, ValueError):
