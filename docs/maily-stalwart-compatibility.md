@@ -209,9 +209,17 @@ entrega.
 
 O contrato usado na base desta branch fornece `CoreConfig`, `SecretProvider`,
 `AuditSink`, autorização, contexto de cliente/alojamento, `PluginContext`,
-`plugin_ports` e metadata de configuração, mas não liga a configuração
-persistida ao runtime do Maily. Para acompanhar a evolução do Atlas, o manifesto
-agora usa o schema declarativo namespaced (`maily.stalwart.api_url`,
+`plugin_ports` e metadata de configuração. A referência actual do guia Atlas é
+`feature/atlas-resource-registry` (HEAD consultado em 13-11-2026:
+`b4f8953859c07d23e61e5b9ad8b62e03b478a03f`), com Plugin Contract v1.0 e Core
+API 1.1.0. O standalone DEV documenta como releases activas a configuração
+declarativa (`451db80704ed6ae8f6a321886b1a117feb8a71bf`) e os contratos
+administrativos (`2870073a3f25fae014fc7d754d827e277352d06a`). Essa UI genérica
+de configuração existe no host; o Maily ainda não foi aprovado/instalado na
+allowlist privada desse standalone e a leitura runtime de settings não foi
+confirmada nele.
+
+O manifesto Maily declara o schema namespaced (`maily.stalwart.api_url`,
 `maily.stalwart.api_key` e `maily.mail.connection_test_enabled`) e o plugin
 prefere a vista isolada `context.settings` quando o host a injeta. Mantém
 compatibilidade com `CoreConfig` e `SecretProvider` do contrato anterior; se a
@@ -220,24 +228,39 @@ vista isolada existir, nunca procura segredos no provider não scoped.
 A branch Atlas `feature/atlas-plugin-settings-contract`, commit
 `ea7a5b2086b64e8524b3e8ab64587c581dfcc35e`, já define `PluginConfigurationProvider`,
 valida schemas e injeta uma vista por plugin. A adaptação Maily é coberta por
-fixtures sintéticas. Foi também executado um ensaio de composição com o código
-real dessa branch Core: `manifest_from_mapping` validou o manifesto, o
-`PluginManager` ativou o Maily e `SQLitePluginConfigurationStore` cifrou e
-devolveu settings e segredo através da vista scoped. O ensaio não fez pedidos de
-rede nem usou o host/standalone ativo. O checkout Core usado na bateria normal
-Maily ainda não tem `context.settings`, e a composição operacional/administrativa
-que integrar a nova porta continua por validar. `ai_actions` continua metadata
-sem execução Kiki. A mesma branch Atlas contém as vistas Core genéricas
-`GET/POST /dashboard/admin/plugins/<plugin_id>/settings`, protegidas por
-Superadmin e CSRF, que persistem pelo schema declarado; não é necessário criar
-uma rota de configuração paralela no Maily. Falta validar a composição do host
-que exponha essas vistas e injete o store no Mission Control usado em DEV. O
-ensaio reproduzível `tests/core_contract/check_maily_atlas_settings.py`, contra
-o checkout Atlas indicado acima e um SQLite temporário, verificou GET/POST,
-rejeição de CSRF, persistência cifrada, não exposição da chave e leitura da
-configuração resultante pelo adaptador Stalwart. Também verifica o catálogo de
-features de pacote e confirma que as permissões `settings:*` ainda surgem como
-opções de pacote. Não usa o host Mission Control nem faz pedidos de rede.
+fixtures sintéticas. Foi executado um ensaio de composição com esse código Core:
+`manifest_from_mapping` validou o manifesto, o `PluginManager` ativou o Maily e
+`SQLitePluginConfigurationStore` cifrou e devolveu settings e segredo pela vista
+scoped. O ensaio não fez pedidos de rede nem usou o host/standalone ativo. A UI
+genérica de settings foi publicada no standalone DEV na release
+`451db80704ed6ae8f6a321886b1a117feb8a71bf`; falta validar o Maily instalado e
+activado nesse host. O manifesto declara `maily.domains.list`,
+`maily.mailboxes.list` e `maily.diagnostics.read` em `ai_actions` como metadata
+para uma integração futura; não há handlers nem executor Kiki. A extensão
+tipada `assistant_actions` permanece ausente: o contrato Atlas chama-a
+experimental e proíbe expor ações em DEV até existir integração host completa.
+O ensaio
+reproduzível `tests/core_contract/check_maily_atlas_settings.py`, contra o
+checkout Atlas de settings e um SQLite temporário, verificou GET/POST, rejeição
+de CSRF, persistência cifrada, não exposição da chave e leitura da configuração
+pelo adaptador. Também verifica o catálogo de features/capabilities: o builder
+de pacotes ainda publica permissões administrativas como opções seleccionáveis,
+embora as rotas Maily mantenham verificação Superadmin. O ensaio não usa o host
+Mission Control nem faz pedidos de rede.
+
+A documentação Core v1 proíbe usar a SQLite do Core como armazenamento de domínio
+de um plugin. A versão Maily desta branch continua dependente de
+`MailyServices.repository.transaction()` como ligação SQL partilhada: várias
+rotas e journals consultam `clients`, `assignments` e `assignment_services` na
+mesma transação que as tabelas Maily. A ponte `maily.legacy_host` confirma esse
+acoplamento no host legacy. A capability isolada `core.plugin_storage`, com
+`core.account_context` e resolução de serviços próprios, está implementada na
+branch Atlas `feature/atlas-generic-plugin-host-capabilities` (commit
+`59f77b64ebc822129f52534307232389a0e620a1`), mas a documentação Atlas indica
+que ainda não foi publicada no DEV. A versão Maily actual ainda não pode ser
+activada com segurança no standalone DEV: falta migrar journals e catálogos para
+armazenamento privado do plugin e passar associação/identidade por portas Core
+tipadas, sem joins SQL à base do host.
 
 As páginas Maily ainda não herdam o shell visual global: `maily/client_base.html`
 é um documento HTML completo e não inclui a dock global. Embora use o mesmo
@@ -248,12 +271,10 @@ conteúdo de rotas de plugins. Não se deve duplicar a dock no Maily. A integra�
 visual end-to-end no host DEV permanece por validar.
 
 O catálogo `core.plugin_sources._CATALOG` é uma allowlist fixa em código Core.
-O Maily já consta dela, mas o registo de qualquer plugin novo continua a exigir
-alteração do Core ou configuração explícita do host. Além disso, o teste
-`test_plugin_source_catalog` fixa a versão Maily em 1.1.0; a versão declarada
-1.3.0 faz esse teste falhar até o Core validar compatibilidade por intervalo ou
-ler a versão esperada de forma dinâmica. Isto é uma lacuna de manutenção do
-contrato, não uma incompatibilidade de runtime observada.
+O Maily já consta dela e `test_plugin_source_catalog` confirma a versão 1.3.0
+actual. O registo de qualquer plugin novo continua a exigir alteração do Core
+ou configuração explícita do host; a allowlist também depende de manter os
+metadados de distribuição/versão sincronizados quando um plugin é actualizado.
 
 O loader instalado também recusa um package quando encontra outro módulo
 `maily` no checkout Core em `sys.path`. A instalação da wheel foi reconhecida e
@@ -272,11 +293,11 @@ externos):
    conhecidos do 47Flare; validar DNS antes do pedido não evita DNS rebinding.
    Sem o contrato Core, não é seguro permitir destinos arbitrários nem vários
    servidores definidos por um plugin.
-2. Adotar a branch/contrato de configuração declarativa do Atlas na composição
-   host que integrar o Maily e validar leitura runtime dos valores e segredos
-   namespaced após gravação pela UI Core. A porta e o schema genérico já existem
-   em `feature/atlas-plugin-settings-contract`; falta provar esta integração
-   Maily no host.
+2. Aprovar/instalar o Maily no catálogo privado do standalone DEV e injectar as
+   suas portas após a persistência cumprir o contrato plugin-owned. A UI de
+   configuração declarativa está publicada; falta testar o Maily instalado,
+   activado, com settings scoped persistidas e o adaptador a consumir o
+   endpoint/segredo no host DEV.
 3. Resolver host-owned registável para `email_domain`, para que associação de
    serviço `email` e grants `email:view`/`email:manage` possam ser delimitados a
    domínios e validados pelo Core em cada pedido. Hoje a associação de domínio
@@ -296,8 +317,8 @@ externos):
    e também instalar a wheel do mesmo plugin no ambiente Core sem disparar a
    recusa de package duplicado.
 8. Classificar permissões declaradas como administrativas ou atribuíveis a
-   clientes antes de as publicar no catálogo de pacotes. Na branch Atlas
-   `feature/atlas-plugin-settings-contract`, `core.phase_b_routes._catalog`
+   clientes antes de as publicar no catálogo de pacotes. Na release DEV de
+   contratos administrativos `2870073`, `core.phase_b_routes._catalog`
    transforma todas as permissões do manifesto em capacidades selecionáveis;
    isto inclui `settings:infrastructure-view/manage`, apesar de as rotas Maily
    correspondentes exigirem Superadmin. Não há escalada observada: as próprias
@@ -313,6 +334,13 @@ externos):
    `dashboard_modular.html` é uma página completa, não um layout extensível;
    templates Maily confirmam que as rotas funcionam, mas não que a navegação
    global persista ao entrar numa página do plugin.
+10. Publicar e aprovar `core.plugin_storage` e `core.account_context` na
+    composição DEV. A extensão Atlas proposta dá ao plugin armazenamento
+    SQLite isolado; o plugin próprio é responsável por migrações versionadas
+    explícitas fora de `register`, requests e `initialize`. Não há runner Core
+    publicado para executar DDL do plugin. Maily deve adaptar journals e
+    catálogos para esse storage e substituir joins a `clients`/`assignments`
+    por resolvers autorizados de conta/serviço.
 
 O Maily mantém as escritas reais bloqueadas. `JmapWriteAdapter` implementa
 criação, activação/desactivação e remoção de domínios; também implementa operações de
@@ -331,52 +359,46 @@ nenhuma escrita foi ensaiada numa instância descartável 1.1.0.
 `OPERATIONAL_WRITES_ENABLED` mantêm-se falsos. O transporte antigo
 `/api/principal` é legado, incompatível com a API corrente e não deve ser usado.
 
-Lacunas Core ainda relevantes: endpoint/egress seguro para múltiplos servidores,
-entitlements `email_domain` resolvidos pelo Core, integração runtime da vista
-de configuração scoped no host DEV, layout partilhado para páginas de plugins e
-owner/contrato de migrations para o schema do plugin no Core modular. O journal remoto usa `EmailRepositoryPort`, mas a
-criação do respetivo schema permanece no inicializador legacy; não é executada
-por `CoreMailyPlugin.initialize`, conforme o contrato Core. As rotas de criação
-de caixas admin/cliente e de quota, alias, suspensão e eliminação permanecem
-fechadas pelas duas flags. A criação de caixa relê a identidade e só associa ao
-cliente se a atribuição e autorização Core continuarem válidas. As operações
-usam journals Maily próprios, com chave por actor, fingerprint da intenção e
-reconciliação por leitura; replay pendente não reenfileira a escrita. As
-passwords de criação/reset não são guardadas. Estes fluxos têm testes
-sintéticos, sem confirmação real numa instância 1.1.0.
-Nenhuma flag foi activada nesta entrega.
+Lacunas actuais para integração: aprovação e instalação do Maily no host DEV;
+portas de persistência isolada e resolução de conta/serviço; migração do acesso
+SQL que hoje atravessa tabelas Maily e Core; e layout de página que preserve a
+dock global. A configuração declarativa já está publicada no standalone DEV,
+mas não foi exercitada com Maily activo. Endpoint/egress para múltiplos
+servidores e grants `email_domain` continuam sem contrato Core.
 
-### Contrato de schema necessário no Core
+Os journals remotos têm chave por actor, fingerprint da intenção e reconciliação
+por leitura; replay pendente não reenfileira a escrita. As passwords de
+criação/reset não são guardadas. Estes fluxos têm testes sintéticos, sem
+confirmação real numa instância 1.1.0. As flags reais permanecem falsas.
 
-O ciclo modular não tem actualmente uma porta para declarar e aplicar schema
-versionado de plugins. A inicialização legacy do Maily cria tabelas de catálogo,
-auditoria, configuração e journals; também contém alterações aditivas para
-estruturas já existentes. `CoreMailyPlugin.initialize` não deve executar esse
-DDL implicitamente: inicialização de plugin não é uma fronteira de migração nem
-oferece garantia documentada de transação, ordenação, repetição ou rollback.
-`resources.migrations_on_initialize` mantém-se `false`.
+### Persistência e migrações do plugin
 
-Contrato proposto para o Core, antes de montar Maily modularmente:
+O contrato v1 publicado não dá ao Maily acesso a storage privado. A composição
+actual do Maily usa `EmailRepositoryPort`, mas várias operações ainda dependem
+de joins SQL a `clients`, `assignments` e `assignment_services`, e os
+inicializadores legacy criam tabelas partilhadas. Não executar esses
+inicializadores no Core modular: `CoreMailyPlugin.initialize` continua sem DDL
+e `resources.migrations_on_initialize` permanece `false`.
 
-1. O manifesto declara migrações imutáveis, ordenadas e versionadas, com caminho
-   dentro do pacote e checksum; a descoberta/validação do pacote não as executa.
-2. Um runner pertencente ao host aplica explicitamente migrações pendentes numa
-   operação administrativa de instalação/upgrade, valida checksum e pré-condições,
-   regista versão aplicada e resultado, e define a transação/backup e recuperação
-   adequados ao backend de repositório.
-3. O plugin recebe do host uma porta só de leitura para consultar versão/capacidades
-   do schema. O host só activa as rotas após confirmar o schema mínimo; faltas ou
-   checksums divergentes falham de forma fechada e observável.
-4. Migrações não são executadas por `initialize`, requests, workers ou descoberta
-   do catálogo. O owner do schema coordena alterações concorrentes e a compatibilidade
-   entre versões do plugin e do Core.
+A extensão `core.plugin_storage` e `core.account_context` da branch
+`feature/atlas-generic-plugin-host-capabilities` define a direcção compatível:
+storage SQLite isolado por plugin, com schema owned pelo plugin e migrações
+versionadas explícitas geridas pelo próprio plugin; o Core fornece o storage,
+mas não migra schema de domínio do plugin. Essa extensão ainda não foi publicada
+no DEV. Antes de a usar, Maily tem de remover SQL que depende de tabelas Core e
+resolver associação de conta/serviço através das portas autorizadas do host.
 
-Até existir este contrato e uma migração revista para os schemas legacy existentes,
-a integração modular pode validar importação, registo e rotas com fixtures, mas não
-deve ser tratada como instalação pronta num host Core com base de dados persistente.
+Não aprovar nem activar a wheel actual no host persistente enquanto esta
+separação não estiver implementada. Até lá, a composição com fixtures comprova
+registo/rotas, mas não comprova instalação operacional ou persistência segura.
 
 ## Fontes primárias consultadas
 
+- [Guia actual de plugins Atlas](https://github.com/47Flare/mission-control/blob/b4f8953859c07d23e61e5b9ad8b62e03b478a03f/docs/core/PLUGIN_AGENT_START_HERE.md)
+- [Contrato de migração de módulos v1](https://github.com/47Flare/mission-control/blob/feature/atlas-admin-plugin-contracts/docs/core/PLUGIN_MIGRATION_GUIDE_V1.md)
+- [Release DEV de configuração de plugins](https://github.com/47Flare/mission-control/blob/feature/atlas-admin-plugin-contracts/docs/core/releases/atlas-plugin-settings-451db80.md)
+- [Release DEV de contratos administrativos de plugins](https://github.com/47Flare/mission-control/blob/feature/atlas-admin-plugin-contracts/docs/core/releases/atlas-plugin-admin-contracts-2870073.md)
+- [Capacidades genéricas de host, ainda não publicadas no DEV](https://github.com/47Flare/mission-control/blob/feature/atlas-generic-plugin-host-capabilities/docs/core/PLUGIN_HOST_CAPABILITIES_V1.md)
 - [Releases oficiais Stalwart](https://github.com/stalwartlabs/stalwart/releases)
 - [Visão geral da API de gestão](https://www.stalw.art/docs/management/)
 - [API HTTP e endpoints](https://www.stalw.art/docs/http/)

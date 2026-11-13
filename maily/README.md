@@ -35,6 +35,11 @@ replays check for the domain's absence without resending the delete.
 Enterprise-only tenants, stored telemetry, and SCIM are outside the free-edition
 MVP.
 
+The manifest reserves `maily.domains.list`, `maily.mailboxes.list`, and
+`maily.diagnostics.read` as descriptive `ai_actions` metadata for a future Kiki
+integration. These actions have no handlers or executor. The typed
+`assistant_actions` contract is experimental and is intentionally not exposed.
+
 The manifest declares the Core plugin settings schema. At runtime Maily prefers
 the host's plugin scoped `context.settings` view and keeps a fail closed
 compatibility path for the earlier `CoreConfig` and `SecretProvider` contract.
@@ -45,10 +50,16 @@ present. Operations use a separate actor-keyed journal with read-based
 reconciliation; replaying an uncertain request does not resend it. Passwords
 are never stored in that journal, and reset acceptance does not claim a tested
 login. The operational flags remain false.
-This adapter has not yet been run inside the new settings provider composition.
-The new Core lifecycle does not run the legacy schema initializer, and the
-current Maily/Core ports have no plugin migration owner; a host-managed schema
-migration contract is still required before using this journal there.
+The generic plugin settings UI is now published in the standalone DEV Core,
+but this Maily package has not been installed or activated there; its scoped
+settings adapter has only been exercised against synthetic Core fixtures. The
+published Plugin Contract does not provide isolated plugin storage. The
+unpublished Atlas `core.plugin_storage` capability supplies a private SQLite
+store and leaves versioned schema migrations to the plugin. Maily must move its
+journals/catalogues to plugin-owned storage and replace SQL joins to Core tables
+with authorized account/service ports before activation in that host. Do not
+run the legacy schema initializer from `initialize` or requests.
+
 Server endpoint configuration remains
 restricted to the current approved 47Flare Stalwart hosts; a generic
 endpoint/egress resolver and per customer list grants are still Core
