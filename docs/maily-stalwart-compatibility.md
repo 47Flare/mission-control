@@ -16,7 +16,7 @@ com capacidade `urn:stalwart:jmap`; os antigos endpoints `/api/principal` e
 | Suspensão | Actualizar permissões para desativar `authenticate` | Sim | Leitura do estado; escrita pendente |
 | Aliases | `Account.aliases` | Sim | Leitura incluída; mutações pendentes |
 | Mailing lists | `x:MailingList/*` | Sim | Não implementado |
-| Estado básico | `/healthz/live`, `/healthz/ready`; sessão JMAP | Sim | Não ligado à UI ainda |
+| Estado básico | `/healthz/live`, `/healthz/ready`; sessão JMAP | Sim | Diagnóstico opt-in usa `/healthz/ready` por código HTTP, capacidades JMAP e consulta de domínios; só fixtures, sem ensaio real |
 | Zona DNS proposta pelo servidor | Campo `Domain.dnsZoneFile` | Sim | Adaptador expõe o texto da zona, sem o apresentar como DNS publicado/verificado |
 | Logs | JMAP `Log` se houver tracer de log configurado | Sim | Não implementado |
 | Métricas e histórico de entrega armazenados | `Metric` e `Trace` / stores de telemetria | Enterprise | Excluído do MVP gratuito |
@@ -50,16 +50,32 @@ Os testes adicionados usam respostas JMAP artificiais e confirmam serialização
 projeção de campos, paginação e falha fechada. Não são testes de rede nem
 validam o comportamento de um servidor Stalwart real.
 
+O diagnóstico administrativo permanece desligado por omissão. Quando o host
+injeta a opção booleana e o adaptador, o POST protegido por autorização e CSRF
+consulta prontidão, enumera até 32 identificadores de capacidade e verifica
+acesso de leitura a domínios. A auditoria regista apenas o resultado e esses
+identificadores; não guarda corpos HTTP, nomes de domínios nem credenciais.
+O endpoint configurável continua limitado aos hosts autorizados conhecidos
+pela composição actual. A gestão de vários servidores só deve ser aberta com
+uma porta Core de inventário de endpoints e egress/SSRF que mantenha validação
+de destino na resolução e na ligação.
+
 ## Verificação executada
 
 - A wheel `47flare-maily-plugin 1.3.0` foi construída sem rede com
   `setuptools==84.2.1`, `wheel==0.48.0` e `SOURCE_DATE_EPOCH=1704067200`.
-- A wheel foi instalada numa venv temporária sem índice e sem instalar
-  dependências; `pip check` passou. O verificador de distribuições instalado do
-  Core validou o entry point/RECORD e carregou `CoreMailyPlugin` desde a wheel.
-  SHA-256: `1e644edef35cb7eb5d290fabfd244dc3fea4023e5a4e7034f900c50857d1b595`.
+- A wheel foi instalada na venv temporária `devdata/plugin-test-venv` sem índice
+  nem dependências adicionais; `pip check` e a importação isolada do entry point
+  passaram. A wheel anterior também passou pelo verificador Core de entry point/
+  RECORD após retirar o checkout Core do caminho de importação. SHA-256 da wheel
+  actual: `78456a4914b1e2b56387c60c5aaea4828f3f032d9c6472562c8e491268e498fe`.
 - Testes focados de Maily, adaptador JMAP, catálogo Core, permissões/CSRF e
   integração entre módulos: **64 passaram, 7 ignorados**.
+- Após acrescentar o diagnóstico de prontidão JMAP e a apresentação limitada
+  das capacidades, os grupos `test_stalwart_jmap`, `test_settings_mail` e
+  `test_maily_plugin` passaram: **38 testes**.
+- A validação combinada mais recente dos seis grupos focados (incluindo catálogo,
+  permissões e transferência entre módulos) passou: **66 testes, 7 ignorados**.
 - A suite completa do checkout foi executada (1082 testes) e não ficou verde.
   Após corrigir as quatro falhas de criação do adaptador sem configuração Core,
   os testes Maily/Core focados passaram. Um grupo de 39 verificações Core ainda
@@ -107,9 +123,11 @@ Lacunas a encaminhar para Atlas (genéricas para plugins que integram serviços
 externos):
 
 1. Porta genérica de inventário/associação de endpoints de serviços externos,
-   com autorização de criação, resolução no backend e política SSRF/egress.
-   O Maily ainda permite apenas um endpoint configurado; a allowlist actual
-   limita-se aos hosts conhecidos do 47Flare.
+   com autorização de criação e resolução/pinning de destino no backend e
+   política SSRF/egress. O adaptador Maily mantém a allowlist dos hosts
+   conhecidos do 47Flare; validar DNS antes do pedido não evita DNS rebinding.
+   Sem o contrato Core, não é seguro permitir destinos arbitrários nem vários
+   servidores definidos por um plugin.
 2. Porta de runtime para leitura dos settings globais de um plugin e dos seus
    segredos namespaced após gravação pela UI Core, sem permitir que o plugin
    escolha IDs de scope ou leia segredos de outro plugin.

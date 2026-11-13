@@ -64,6 +64,17 @@ class StalwartJmapTests(unittest.TestCase):
         self.assertEqual(session.calls[0][1], 'https://mx.47flare.com/jmap/session')
         self.assertEqual(session.calls[0][2]['headers']['Authorization'], 'Bearer fixture-key')
 
+    def test_health_uses_http_status_and_does_not_send_bearer_key(self):
+        adapter, session = self.adapter([Response({}, status=200)])
+        self.assertEqual(adapter.health(), {'ready': True})
+        self.assertEqual(session.calls[0][0], 'GET')
+        self.assertTrue(session.calls[0][1].endswith('/healthz/ready'))
+        self.assertNotIn('Authorization', session.calls[0][2]['headers'])
+
+    def test_health_reports_not_ready_for_503_without_parsing_body(self):
+        adapter, _ = self.adapter([Response({'internal': 'detail'}, status=503)])
+        self.assertEqual(adapter.health(), {'ready': False})
+
     def test_account_query_and_get_map_current_fields_without_credentials(self):
         responses = [
             Response(method_response('x:Domain/query', {'ids': ['d1'], 'total': 1})),

@@ -31,16 +31,23 @@ class SettingsMailTests(unittest.TestCase):
 
     def test_test_result_is_audited_without_response_contents(self):
         fake=Mock()
+        fake.health.return_value={'ready':True}
+        fake.capabilities.return_value=['urn:stalwart:jmap']
         fake.list_principals.return_value=[{'name':'internal.example.test'}]
         with patch.object(settings,'MAIL_CONNECTION_TEST_ENABLED',True),patch.object(settings,'stalwart_read_adapter',return_value=fake) as factory:
             response=self.admin.post('/dashboard/settings/infrastructure/mail/test',headers=f.H,data={'csrf':'admin-csrf'})
         self.assertEqual(response.status_code,303)
         factory.assert_called_once_with()
+        fake.health.assert_called_once_with()
+        fake.capabilities.assert_called_once_with()
         fake.list_principals.assert_called_once_with('domain')
         with f.app.app_context(),f.clients.connect() as db:
             row=db.execute('SELECT * FROM settings_connection_audit').fetchone()
         self.assertEqual(row['result'],'ok')
+        self.assertEqual(row['capabilities'],'urn:stalwart:jmap')
         self.assertNotIn('internal.example.test',str(tuple(row)))
+        page=self.admin.get('/dashboard/settings/infrastructure/mail',headers=f.H)
+        self.assertIn(b'urn:stalwart:jmap',page.data)
 
     def test_missing_flag_fails_closed_even_with_credentials(self):
         with patch.dict(settings.__dict__):
@@ -95,11 +102,15 @@ class SettingsMailTests(unittest.TestCase):
         secrets={'STALWART_API_URL':'https://synthetic-user:synthetic-password@mx.47flare.com/?token=synthetic-url-token',
                  'STALWART_API_KEY':'synthetic-admin-key','STALWART_API_KEY_ID':'synthetic-id'}
         fake=Mock()
+        fake.health.return_value={'ready':True}
+        fake.capabilities.return_value=['urn:stalwart:jmap']
         fake.list_principals.return_value=[{'name':'fixture.example.test'}]
         with patch.dict('os.environ',secrets),patch.object(settings,'MAIL_CONNECTION_TEST_ENABLED',True),patch.object(settings,'stalwart_read_adapter',return_value=fake) as factory,self.assertNoLogs(level='DEBUG'):
             response=self.admin.post('/dashboard/settings/infrastructure/mail/test',headers=f.H,data={'csrf':'admin-csrf','enabled':'false'})
         self.assertEqual(response.status_code,303)
         factory.assert_called_once_with()
+        fake.health.assert_called_once_with()
+        fake.capabilities.assert_called_once_with()
         fake.list_principals.assert_called_once_with('domain')
         with f.app.app_context(),f.clients.connect() as db:
             row=db.execute('SELECT tested_at,actor,result FROM settings_connection_audit').fetchone()

@@ -2,7 +2,7 @@
 <p><a href="/dashboard/settings">← Settings</a></p><h1>Mail Server</h1>
 {% if message %}<p role="status">{{ message }}</p>{% endif %}
 <section class="group"><p>Endpoint configurado: {{ endpoint }}</p><p>Origem da credencial: {{ credential_source }}</p>
-{% if last %}<p>Último teste: {{ last.tested_at|maily_local_time }} · {{ 'Ligação disponível' if last.result == 'ok' else 'Ligação indisponível' }}</p>{% else %}<p>Sem testes registados.</p>{% endif %}
+{% if last %}<p>Último teste: {{ last.tested_at|maily_local_time }} · {{ 'Ligação disponível' if last.result == 'ok' else 'Ligação indisponível' }}</p>{% if last.capability_list %}<p>Capacidades JMAP anunciadas:</p><ul>{% for capability in last.capability_list %}<li>{{ capability }}</li>{% endfor %}</ul>{% endif %}{% else %}<p>Sem testes registados.</p>{% endif %}
 {% if diagnostic_enabled %}<form method="post" action="/dashboard/settings/infrastructure/mail/test"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Testar ligação</button></form>{% else %}<p>Diagnóstico de ligação desativado. Nenhum pedido será enviado ao Stalwart.</p><button disabled>Testar ligação</button>{% endif %}
-<p>O teste confirma apenas a consulta administrativa de domínios. A configuração do endpoint e a substituição da credencial ainda não estão disponíveis nesta página.</p></section>
+<p>O diagnóstico consulta o endpoint anónimo de prontidão, descobre capacidades JMAP e faz uma consulta somente de leitura de domínios. Não confirma a edição/licença do servidor nem testa IMAP/SMTP. A configuração de endpoints e a substituição da credencial ainda dependem de contratos do Core.</p></section>
 {% endblock %}

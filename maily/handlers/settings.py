@@ -51,7 +51,10 @@ def _mail_server_context(message=None):
     except ValueError:
         pass
     with core.repository.transaction() as db:
-        last=db.execute('SELECT tested_at,result FROM settings_connection_audit ORDER BY id DESC LIMIT 1').fetchone()
+        last=db.execute('SELECT tested_at,result,capabilities FROM settings_connection_audit ORDER BY id DESC LIMIT 1').fetchone()
+    if last:
+        last=dict(last)
+        last['capability_list']=[value for value in last.get('capabilities','').split('\n') if value]
     return dict(endpoint=endpoint,
         credential_source='Ambiente do processo' if core.configuration.get_secret('STALWART_API_KEY') else 'Não disponível',
         last=last,csrf=core.identity.csrf_token(),diagnostic_enabled=mail_connection_test_enabled(),message=message)
@@ -61,7 +64,11 @@ def initialise():
     with core.repository.transaction() as db:
         db.execute('''CREATE TABLE IF NOT EXISTS settings_connection_audit (
             id INTEGER PRIMARY KEY, tested_at TEXT NOT NULL, actor TEXT NOT NULL,
-            result TEXT NOT NULL CHECK(result IN ('ok','unavailable')))''')
+            result TEXT NOT NULL CHECK(result IN ('ok','unavailable')),
+            capabilities TEXT NOT NULL DEFAULT '')''')
+        columns={row['name'] for row in db.execute('PRAGMA table_info(settings_connection_audit)')}
+        if 'capabilities' not in columns:
+            db.execute("ALTER TABLE settings_connection_audit ADD COLUMN capabilities TEXT NOT NULL DEFAULT ''")
 
 
 @bp.get('/dashboard/settings')
@@ -83,12 +90,23 @@ def test_mail_server():
         return render_template('maily/settings_mail.html',**_mail_server_context(
             'Teste de ligação desativado por segurança. Nenhuma consulta externa foi executada.'))
     result='unavailable'
+    capabilities=[]
     try:
-        stalwart_read_adapter().list_principals('domain')
+        provider=stalwart_read_adapter()
+        if not provider.health().get('ready'):
+            raise EmailProviderError('Stalwart não está pronto')
+        capabilities=provider.capabilities()
+        provider.list_principals('domain')
+        if (not isinstance(capabilities,list) or len(capabilities)>128
+                or not all(isinstance(item,str) and len(item)<=128 for item in capabilities)):
+            raise EmailProviderError('Capacidades Stalwart inválidas')
         result='ok'
     except EmailProviderError:
         pass
     with core.repository.transaction() as db:
-        db.execute('INSERT INTO settings_connection_audit(tested_at,actor,result) VALUES(?,?,?)',
-            (datetime.now(timezone.utc).isoformat(),core.identity.admin_subject(),result))
+        db.execute('INSERT INTO settings_connection_audit(tested_at,actor,result,capabilities) VALUES(?,?,?,?)',
+            (datetime.now(timezone.utc).isoformat(),core.identity.admin_subject(),result,
+             '\n'.join(sorted(set(capabilities))[:32]) if result=='ok' else ''))
+    core.audit.record(core.identity.admin_subject(),'stalwart_diagnostic','provider:stalwart',
+                      'ready; capabilities=' + ','.join(sorted(set(capabilities))[:32]) if result=='ok' else 'unavailable')
     return redirect('/dashboard/settings/infrastructure/mail',code=303)
