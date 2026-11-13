@@ -114,11 +114,39 @@ class PluginManagerTests(unittest.TestCase):
         self.assertEqual(app.test_client().get("/sample").data, b"sample")
         manager = app.extensions["47flare.plugin_manager"]
         self.assertEqual(manager.states["sample"], "enabled")
+        self.assertIn("sample:view", manager.permissions)
         self.assertEqual(manager.menus, [{"key": "sample.home",
                                           "label": {"pt": "sample", "en": "sample"},
                                           "endpoint": "sample.index",
                                           "permission": "sample:view"}])
-        self.assertIn("sample:view", manager.permissions)
+
+    def test_superadmin_navigation_role_is_hidden_and_enforced_on_route(self):
+        host = services()
+        host.role = "superadmin"
+        host.current_identity = lambda: Identity("synthetic-admin", None, host.role)
+
+        class AdminPage:
+            def register(self, context):
+                bp = Blueprint("admin_page", __name__)
+                bp.add_url_rule("/admin-page", "index", lambda: "admin-only")
+                context.add_blueprint(bp, permission="core:authenticated")
+                context.add_menu_item({"key": "admin.page", "label": {
+                    "pt": "Admin", "en": "Admin"}, "endpoint": "admin_page.index",
+                    "roles": ["superadmin"]})
+
+            def initialize(self, _context): pass
+            def shutdown(self, _context): pass
+
+        declaration = {"key": "admin.page", "path": "/admin-page",
+                       "label": {"pt": "Admin", "en": "Admin"},
+                       "permission": None, "roles": ["superadmin"]}
+        app = make_app(services=host, sources=[PluginSource(
+            manifest("admin-page", navigation=(declaration,)), AdminPage)],
+            trusted_plugins=["admin-page"], enabled_plugins=["admin-page"])
+        client = app.test_client()
+        self.assertEqual(client.get("/admin-page").status_code, 200)
+        host.role = "client"
+        self.assertEqual(client.get("/admin-page").status_code, 403)
 
     def test_plugin_route_uses_core_authorization(self):
         service = services()

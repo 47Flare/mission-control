@@ -167,6 +167,14 @@ class PluginContext:
             self.add_permission(permission)
         normalized = dict(item)
         normalized["permission"] = permission
+        roles = normalized.get("roles", ())
+        if (not isinstance(roles, (list, tuple))
+                or any(not isinstance(role, str) for role in roles)
+                or len(set(roles)) != len(roles)
+                or any(role not in {"client", "superadmin"} for role in roles)):
+            raise ValueError("menu roles must be client and/or superadmin")
+        if "roles" in normalized:
+            normalized["roles"] = tuple(roles)
         self._stage.menus.append(normalized)
 
     def add_permission(self, permission):
@@ -212,6 +220,7 @@ class PluginManager:
         self.csrf = csrf_protector
         self._route_policies = {}
         self._plugin_endpoints = set()
+        self._endpoint_roles = {}
         # Registered before plugins: a plugin blueprint hook cannot short-circuit
         # this host-level authorization and CSRF guard.
         app.before_request(self._guard_plugin_request)
@@ -235,6 +244,9 @@ class PluginManager:
             abort(403)
         if identity is None or identity.authenticated is not True:
             abort(401)
+        allowed_roles = self._endpoint_roles.get(request.endpoint, ())
+        if allowed_roles and identity.role not in allowed_roles:
+            abort(403)
         try:
             args = request.view_args or {}
             client = (self.services.client_context()
@@ -333,6 +345,11 @@ class PluginManager:
                 or len(set(keys)) != len(keys) or existing_keys.intersection(keys)):
             raise PluginFatalError(f"invalid or duplicate menu key in plugin {name}")
         for item in stage.menus:
+            declared = next((entry for entry in self.sources[name].manifest.navigation
+                             if entry["key"] == item["key"]), None)
+            if declared is not None and (set(item.get("roles", ())) != set(declared.get("roles", ()))
+                                         or item["permission"] != declared["permission"]):
+                raise PluginFatalError(f"menu policy does not match manifest for {name}")
             if item["permission"] is not None and item["permission"] not in stage.permissions:
                 raise PluginFatalError(f"menu permission not registered by plugin {name}")
             if not isinstance(item["endpoint"], str) or "." not in item["endpoint"]:
@@ -630,6 +647,11 @@ class PluginManager:
                     for _n, candidate, candidate_context, _s in reversed(candidates):
                         self._shutdown_plugin(candidate, candidate_context)
                     raise PluginFatalError(f"menu endpoint not registered for plugin {name}")
+
+        for _name, _plugin, _context, stage in candidates:
+            for item in stage.menus:
+                if item.get("roles"):
+                    self._endpoint_roles[item["endpoint"]] = frozenset(item["roles"])
 
         initialized = []
         try:

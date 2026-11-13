@@ -15,12 +15,13 @@ from core.csrf import SessionCSRF
 from flask import Flask
 
 
-def manifest(name, *, permissions=(), resource_types=(), relations=()):
+def manifest(name, *, permissions=(), services=(), resource_types=(), relations=()):
     return manifest_from_mapping({
         "name": name, "version": "1.0.0",
         "entrypoint": f"{name.replace('-', '_')}:create_plugin",
         "api_min": "1.1.0", "api_max": "1.1.0", "dependencies": [],
         "permissions": list(permissions),
+        "services": list(services),
         "resource_registry": {"version": 1, "types": list(resource_types),
                               "relations": list(relations)},
     })
@@ -93,7 +94,8 @@ class ResourceRegistryTests(unittest.TestCase):
         self.sql_manifest = manifest("sql-eler", permissions=("sql-eler:read",),
             resource_types=({"id": "database", "version": "1.0.0",
                              "metadata": {"label": "string"}},))
-        self.maily_manifest = manifest("maily", permissions=("maily:read",))
+        self.maily_manifest = manifest("maily", permissions=("maily:read",),
+                                       services=("maily.inventory", "maily.archive"))
         self.views = {
             "filer": self.view("filer", self.filer_manifest,
                                readable=("hosting", "server", "domain"),
@@ -114,6 +116,7 @@ class ResourceRegistryTests(unittest.TestCase):
                     "id": service, "name": plugin, "service_type": plugin,
                     "status": "active", "catalog_status": "active",
                     "plugin_id": plugin, "catalog_service_id": service,
+                    "service_key": plugin + ".inventory",
                 })
 
     def tearDown(self):
@@ -142,6 +145,16 @@ class ResourceRegistryTests(unittest.TestCase):
         with self.assertRaises(ResourceRegistryDenied):
             self.views["maily"].own_services(
                 permission="maily:read", context=ClientContext("acct_b", "acct_b"))
+
+    def test_declared_service_key_resolves_only_to_active_owned_association(self):
+        self.allow("acct_a", "maily:read")
+        self.assertEqual(self.views["maily"].resolve_service_id(
+            "maily.inventory", permission="maily:read"), "maily-acct_a")
+        self.assertIsNone(self.views["maily"].resolve_service_id(
+            "maily.archive", permission="maily:read"))
+        with self.assertRaises(ResourceRegistryDenied):
+            self.views["maily"].resolve_service_id("other.inventory",
+                                                   permission="maily:read")
 
     def test_superadmin_service_resolution_requires_host_resolved_account_context(self):
         self.identity.role = "superadmin"

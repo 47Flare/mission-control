@@ -18,7 +18,8 @@ class PluginRegistryContractTests(unittest.TestCase):
             "api_max": "1.1.0", "dependencies": [],
             "features": ["sample.read"], "services": ["sample.records"],
             "navigation": [{"key": "sample.home", "path": "/sample",
-                "label": {"pt": "Amostra", "en": "Sample"}, "permission": None}],
+                "label": {"pt": "Amostra", "en": "Sample"}, "permission": None,
+                "roles": ["superadmin"]}],
             "configuration": ["sample.region"], "email_integrations": ["sample.notice"],
             "ai_actions": ["sample.lookup"],
         }
@@ -31,6 +32,7 @@ class PluginRegistryContractTests(unittest.TestCase):
         self.assertEqual(item["id"], "sample")
         self.assertEqual(item["ai_actions"], ("sample.lookup",))
         self.assertIsNone(item["navigation"][0]["permission"])
+        self.assertEqual(item["navigation"][0]["roles"], ["superadmin"])
         self.assertEqual(registry.active(SimpleNamespace(states={"sample": "missing"})), ())
 
     def test_invalid_or_unowned_manifest_routes_are_rejected(self):

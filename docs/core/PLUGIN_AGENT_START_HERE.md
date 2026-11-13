@@ -119,7 +119,7 @@ Implementado e disponível na referência Core DEV (Plugin Contract v1.0 / Core 
 
 Ainda indisponível ou dependente de integração específica do host:
 
-- `core.plugin_storage`, `core.account_context` e `context.resources.own_services(...)` estão implementados e testados na branch `feature/atlas-generic-plugin-host-capabilities`, mas ainda não estão na release DEV b4f8953. O catálogo privado do host tem de aprovar as chaves genéricas antes de um plugin as poder usar.
+- `core.plugin_storage`, `core.account_context`, `core.account_directory`, `context.resources.own_services(...)`, `resolve_service_id(service_key, ...)` e `navigation.roles` estão especificados em `PLUGIN_HOST_CAPABILITIES_V1.md`. A implementação administrativa está em `feature/atlas-admin-plugin-contracts`, pendente de publicação DEV. O catálogo privado do host tem de aprovar as chaves necessárias antes de um plugin as poder usar.
 - serviço comum de email/templates utilizável pelos plugins;
 - criação/provisionamento automático de serviços a partir do manifesto;
 - executor de produção para `assistant_actions` (a superfície tipada atual é experimental);

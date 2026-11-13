@@ -153,9 +153,12 @@ def manifest_from_mapping(data: Mapping) -> PluginManifest:
     normalized_navigation = []
     seen = set()
     for item in navigation:
-        if not isinstance(item, Mapping) or set(item) != {"key", "path", "label", "permission"}:
+        if (not isinstance(item, Mapping)
+                or set(item) - {"key", "path", "label", "permission", "roles"}
+                or not {"key", "path", "label", "permission"}.issubset(item)):
             raise PluginManifestError("invalid navigation entry")
         key, path, label, permission = item["key"], item["path"], item["label"], item["permission"]
+        roles = item.get("roles", [])
         if (not isinstance(key, str) or _KEY.fullmatch(key) is None or key in seen
                 or not isinstance(path, str) or not path.startswith("/") or ".." in path.split("/")
                 or not isinstance(label, Mapping) or set(label) != {"pt", "en"}
@@ -165,10 +168,15 @@ def manifest_from_mapping(data: Mapping) -> PluginManifest:
                                                 or _CAPABILITY.fullmatch(permission) is None)
                 or permission is not None and permission not in permissions):
             raise PluginManifestError("invalid navigation entry")
+        if (not isinstance(roles, list) or len(roles) > 2
+                or any(not isinstance(role, str) for role in roles)
+                or len(set(roles)) != len(roles)
+                or any(role not in {"client", "superadmin"} for role in roles)):
+            raise PluginManifestError("invalid navigation roles")
         seen.add(key)
         normalized_navigation.append({"key": key, "path": path,
                                       "label": {"pt": label["pt"], "en": label["en"]},
-                                      "permission": permission})
+                                      "permission": permission, "roles": list(roles)})
     return PluginManifest(
         name=name, version=version, entrypoint=entrypoint,
         api_min=api_min, api_max=api_max, dependencies=dependencies,

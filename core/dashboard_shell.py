@@ -138,6 +138,8 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
         tools = _authorized_dashboard_tools(
             current_app, manager, identity, tools)
         for item in manager.menus:
+            if item.get("roles") and identity.role not in item["roles"]:
+                continue
             if item["endpoint"] not in current_app.view_functions:
                 continue
             try:
@@ -180,6 +182,8 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
         plugin_route_paths = set()
         authorized_plugin_tools = {}
         for item in manager.menus:
+            if item.get("roles") and identity.role not in item["roles"]:
+                continue
             if item["endpoint"] not in current_app.view_functions:
                 continue
             from flask import url_for

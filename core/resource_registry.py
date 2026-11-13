@@ -269,7 +269,7 @@ class SQLiteResourceRegistry:
             self, plugin_id, types, relations, frozenset(readable_types),
             frozenset(readable_relations),
             frozenset(manifest.permissions), identity, client_context, authorization,
-            active_plugin, account_context_resolver)
+            active_plugin, account_context_resolver, manifest.services)
 
     def _epoch(self, plugin_id, active_plugin):
         if active_plugin(plugin_id) is not True:
@@ -372,10 +372,11 @@ class PluginResourceRegistryView:
     def __init__(self, store, plugin_id, resource_types, relations, readable_types,
                  readable_relations,
                  permissions, identity, client_context, authorization,
-                 active_plugin, account_context_resolver=None):
+                 active_plugin, account_context_resolver=None, services=()):
         self._store = store
         self.plugin_id = plugin_id
         self._resource_types = resource_types
+        self._service_keys = frozenset(services)
         self._relations = relations
         self._readable_types = readable_types
         self._readable_relations = readable_relations
@@ -747,12 +748,23 @@ class PluginResourceRegistryView:
         services = [MappingProxyType({
             "id": row["id"], "name": row["name"],
             "service_type": row["service_type"], "status": row["status"],
-            "plugin_id": row["plugin_id"],
+            "plugin_id": row["plugin_id"], "service_key": row.get("service_key"),
         }) for row in rows if row.get("plugin_id") == self.plugin_id
             and row.get("status") == "active"
             and row.get("catalog_status") == "active"]
         self._read_audit(account_id, "service", authorized_permission, len(services))
         return tuple(services)
+
+    def resolve_service_id(self, service_key, *, permission=None, context=None):
+        """Resolve a manifest-declared service key to this plugin's active association."""
+        if not isinstance(service_key, str) or service_key not in self._service_keys:
+            raise ResourceRegistryDenied("service_not_declared")
+        services = self.own_services(permission=permission, context=context)
+        matches = [service for service in services
+                   if service.get("service_key") == service_key]
+        if len(matches) > 1:
+            raise ResourceRegistryDenied("service_association_ambiguous")
+        return matches[0]["id"] if matches else None
 
     def _read_audit(self, account_id, resource_type, permission, result_count):
         db = self._store._connect()

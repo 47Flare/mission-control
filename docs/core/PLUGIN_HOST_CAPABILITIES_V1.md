@@ -1,15 +1,15 @@
 # Generic plugin host capabilities v1
 
-Status: **implemented and tested on `feature/atlas-generic-plugin-host-capabilities`; not yet published to DEV**. This is an additive host extension to Plugin Contract v1.0 / Core API 1.1.0. It does not change manifest v1 or the Resource Registry schema. A plugin may use these APIs only when the trusted host source allowlists the capability.
+Status: baseline capabilities were implemented on `feature/atlas-generic-plugin-host-capabilities` (commit `59f77b6`). This branch adds generic administrative account discovery, declarative service-key resolution, and role-scoped navigation/backend guards. These additions are implemented and tested here; they become available to DEV plugins only after publication and host catalog allowlisting. Plugin Contract v1.0 / Core API 1.1.0 remain compatible; Resource Registry v1 storage schema is unchanged.
 
 ## Host allowlist
 
-Add the required generic keys to the host-owned `PluginSource.port_keys` / standalone catalog entry. For the current Ticker candidate, the keys are `core.plugin_storage` and `core.account_context`. These keys identify Core capabilities, not Ticker-specific APIs. Manifest metadata cannot approve itself. Without a key, the capability is absent and the plugin must fail closed.
+Add only required generic keys to the host-owned `PluginSource.port_keys` / standalone catalog entry. Keys identify Core capabilities, not plugin-specific APIs. Manifest metadata cannot approve itself. Without a key, the capability is absent and the plugin must fail closed.
 
 ```json
 {
-  "name": "ticker",
-  "port_keys": ["core.plugin_storage", "core.account_context"]
+  "name": "example-plugin",
+  "port_keys": ["core.plugin_storage", "core.account_context", "core.account_directory"]
 }
 ```
 
@@ -45,13 +45,15 @@ Do not build a `ClientContext` from a query/form field or from a plugin database
 
 ## Resolve this plugin's service association
 
-Resource Registry v1 now provides `context.resources.own_services(...)`. It returns only active service associations owned by this provider, with a safe projection including the public association `id` needed as `service_id`. It never returns service references, secrets, or other plugins' services.
+Resource Registry v1 provides `context.resources.own_services(...)` and `resolve_service_id(service_key, ...)`. Both resolve only active service associations owned by this provider, with a safe projection including the public association `id` needed as `service_id`, and declarative `service_key`. Neither returns service references, secrets, nor other plugins' services. `resolve_service_id` accepts only a service key declared in this plugin's manifest, returns the concrete association ID or `None` if the declared service is not associated, and fails closed on ambiguous matches.
 
 For a client request, omit `context` and provide a permission declared by the plugin manifest; the Core uses the currently selected account and rechecks authorization. For a Superadmin operation, resolve the account first, then pass that returned context; Core re-resolves it and checks `admin:accounts:view` immediately before returning services.
 
 ```python
 # Client request: the account comes from the current Core session.
 services = context.resources.own_services(permission="ticker:manage")
+service_id = context.resources.resolve_service_id(
+    "example-plugin.inventory", permission="example-plugin:manage")
 
 # Superadmin request: resolve the target, then request only this plugin's services.
 account = context.services.plugin_ports["core.account_context"](account_id)
@@ -65,7 +67,21 @@ context.resources.register(account.access_account_id, service_id,
                            "ticket", external_ref, safe_metadata)
 ```
 
-`own_services` is a read/lookup operation. It does not associate, activate, or provision a service. The host must have already associated an active service to the account. Registry `register` still validates that `service_id` is active, belongs to that account and is owned by this provider. Resource metadata must not contain personal content, message bodies, credentials, or tokens; store operational ticket data in the plugin's private store and register only a safe reference/metadata summary.
+`own_services` and `resolve_service_id` are read/lookup operations. They do not associate, activate, or provision a service. The host must have already associated an active service to the account. Registry `register` still accepts the existing concrete `service_id` argument and validates that it is active, belongs to that account and is owned by this provider. This preserves existing callers. Resource metadata must not contain personal content, message bodies, credentials, or tokens; store operational data in the plugin's private store and register only a safe reference/metadata summary.
+
+## Administrative account directory
+
+The host may allowlist `core.account_directory`. It is scoped by PluginManager with `for_plugin(plugin_id)`. The plugin calls `list_active()` to receive only `{id, name}` for active accounts. Each call rechecks the authenticated Superadmin identity and `admin:accounts:view` authorization; clients and denied admins receive `PermissionError`. The endpoint does not expose memberships, user data, inactive accounts, service references or secrets. It is a discovery/select-list helper, not permission to operate on an account. Operations still require an operation-scoped `core.account_context` and the normal per-request checks.
+
+## Superadmin-only navigation
+
+Manifest v1 navigation entries may add an optional `roles` list containing `client` and/or `superadmin`; omitting it preserves the previous behavior. A Superadmin-only page declares `"roles": ["superadmin"]`. Plugin registration must repeat the same role list. The Core filters that entry out of client navigation and returns HTTP 403 for a client request to the registered page endpoint, even if its route policy is `core:authenticated`. Keep explicit route permissions and backend checks; navigation filtering is not authorization. Apply equivalent role checks to any additional page or API endpoints the plugin exposes.
+
+```json
+{"key":"example.admin","path":"/example/admin",
+ "label":{"pt":"Administração","en":"Administration"},
+ "permission":null,"roles":["superadmin"]}
+```
 
 ## Failure and security behavior
 

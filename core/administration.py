@@ -1560,13 +1560,23 @@ class AdministrationStore:
         db = self._connect()
         try:
             return tuple(dict(row) for row in db.execute("""SELECT s.id,s.name,s.service_type,
-                s.status,s.plugin_id,s.catalog_service_id,c.status AS catalog_status,
+                s.status,s.plugin_id,s.catalog_service_id,c.service_key,c.status AS catalog_status,
                 c.description FROM core_account_services s
                 JOIN core_service_catalog c ON c.id=s.catalog_service_id
                 JOIN core_accounts a ON a.id=s.account_id
                 WHERE s.account_id=? AND s.status='active' AND c.status='active'
                   AND a.status='active' ORDER BY s.name COLLATE NOCASE""",
                 (account_id,)).fetchall())
+        finally:
+            db.close()
+
+    def active_accounts_for_plugin_admin(self):
+        """Minimal account projection; caller must enforce Superadmin authorization."""
+        db = self._connect()
+        try:
+            return tuple(dict(row) for row in db.execute(
+                "SELECT id,name FROM core_accounts WHERE status='active' ORDER BY name COLLATE NOCASE,id"
+            ).fetchall())
         finally:
             db.close()
 

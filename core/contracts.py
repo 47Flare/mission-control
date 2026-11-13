@@ -183,6 +183,11 @@ class PluginConfigurationProvider(Protocol):
     def for_plugin(self, plugin_id: str, fields: Sequence[Mapping[str, Any]]) -> PluginConfigurationView: ...
 
 
+class PluginAccountDirectory(Protocol):
+    """Plugin-scoped, Superadmin-authorized minimal account directory."""
+    def list_active(self) -> Sequence[Mapping[str, str]]: ...
+
+
 class ResourceRegistryView(Protocol):
     """Plugin-scoped access to resources in the active Core account context."""
     def register(self, account_id: str, service_id: str, resource_type: str,
@@ -201,6 +206,10 @@ class ResourceRegistryView(Protocol):
                           *, permission: str) -> Sequence[Mapping[str, Any]]: ...
     def own_services(self, *, permission: str | None = None,
                      context: ClientContext | None = None) -> Sequence[Mapping[str, Any]]: ...
+    def resolve_service_id(self, service_key: str, *, permission: str | None = None,
+                           context: ClientContext | None = None) -> str | None: ...
+    def resolve_service_id(self, service_key: str, *, permission: str | None = None,
+                           context: ClientContext | None = None) -> str | None: ...
 
 
 @dataclass(frozen=True)

@@ -21,6 +21,7 @@ import sys
 
 from .contracts import DashboardPreferencesSnapshot, DashboardReadData
 from .account_context import SuperadminAccountContextResolver
+from .account_directory import SuperadminAccountDirectory
 from .plugin_state import SQLitePluginStateStore
 from .plugin_configuration import SQLitePluginConfigurationStore
 from .plugin_storage import SQLitePluginStorageProvider
@@ -376,6 +377,9 @@ def create_standalone_app(instance_root: str | Path):
     account_context = SuperadminAccountContextResolver(
         auth.services.identity, auth.services.authorization,
         administration.account_is_active)
+    account_directory = SuperadminAccountDirectory(
+        auth.services.identity, auth.services.authorization,
+        administration.active_accounts_for_plugin_admin)
     plugin_specs = _load_plugin_catalog(root)
     from .plugin_sources import core_plugin_sources
     from .plugin_permissions import SQLitePluginPermissionLifecycle
@@ -391,6 +395,7 @@ def create_standalone_app(instance_root: str | Path):
             **dict(auth.services.plugin_ports),
             "core.plugin_storage": plugin_storage,
             "core.account_context": account_context,
+            "core.account_directory": account_directory,
         })
     try:
         auth = replace(auth, services=services)

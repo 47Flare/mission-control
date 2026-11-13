@@ -2,7 +2,7 @@
 
 Para o fluxo ponta a ponta e os estados de implementação, consulta [`PLUGIN_INTEGRATION_FLOW.md`](PLUGIN_INTEGRATION_FLOW.md).
 
-Extensões genéricas para armazenamento isolado, contexto Superadmin e identificação do próprio serviço estão documentadas em [`PLUGIN_HOST_CAPABILITIES_V1.md`](PLUGIN_HOST_CAPABILITIES_V1.md). Estão implementadas/testadas na branch `feature/atlas-generic-plugin-host-capabilities`; não estão incluídas no SDK/DEV publicado em b4f8953 até a integração dessa branch.
+Extensões genéricas para armazenamento isolado, contexto Superadmin, diretório de contas, resolução de serviços declarativos e navegação por papel estão documentadas em [`PLUGIN_HOST_CAPABILITIES_V1.md`](PLUGIN_HOST_CAPABILITIES_V1.md). A extensão base está em `feature/atlas-generic-plugin-host-capabilities` (59f77b6); as adições administrativas estão nesta branch Atlas e só ficam disponíveis no DEV após a sua publicação e allowlist do host.
 
 Estado desta referência: **Plugin Contract v1.0 / Core API `1.1.0` disponível no standalone DEV**, incluindo manifesto, rotas, políticas, CSRF, loader verificado, lifecycle, configurações declarativas e Resource Registry v1. A prova de ciclo de vida do plugin de referência está em `releases/atlas-reference-plugin-standalone.md`; a publicação do Registry está em `releases/atlas-resource-registry-798cde5.md`. Wheels e catálogo são geridos pelo host. Não há descoberta automática, hot-unload, sandbox de processo ou instalação pelo processo Web. O Registry é uma API Python in-process, não uma API REST.
 
@@ -10,9 +10,9 @@ Consulte `PLUGIN_DOCUMENTATION_INDEX.md` para a matriz completa do que está imp
 
 ## Capacidades host-approved adicionais
 
-O `PluginSource.port_keys` é a autorização do host para capacidades fora do manifesto. Para a extensão Atlas proposta nesta branch, o host injeta `core.plugin_storage` e `core.account_context` apenas às fontes que os declarem na respetiva allowlist. O PluginManager vincula automaticamente o provider de storage ao ID da fonte; o plugin recebe a sua store isolada, nunca o provider global.
+O `PluginSource.port_keys` é a autorização do host para capacidades fora do manifesto. O host injeta `core.plugin_storage`, `core.account_context` e `core.account_directory` apenas às fontes que os declarem na respetiva allowlist. O PluginManager vincula automaticamente o provider de storage ao ID da fonte; o plugin recebe a sua store isolada, nunca o provider global.
 
-O Resource Registry adiciona `context.resources.own_services(...)`, que lista os `service_id` ativos do próprio provider na conta selecionada. Para uma operação Superadmin, primeiro obtenha `ClientContext` através de `core.account_context`; nunca construa o contexto a partir de dados do browser. Exemplos completos, limitações e testes sintéticos: [`PLUGIN_HOST_CAPABILITIES_V1.md`](PLUGIN_HOST_CAPABILITIES_V1.md).
+O Resource Registry fornece `context.resources.own_services(...)` e `resolve_service_id(service_key, ...)`, que lista/resolvê a associação ativa declarada do próprio provider, na conta autorizada. Para uma operação Superadmin, primeiro obtenha `ClientContext` através de `core.account_context`; nunca construa o contexto a partir de dados do browser. Exemplos completos, limitações e testes sintéticos: [`PLUGIN_HOST_CAPABILITIES_V1.md`](PLUGIN_HOST_CAPABILITIES_V1.md).
 
 ### Direção de compatibilidade móvel
 
