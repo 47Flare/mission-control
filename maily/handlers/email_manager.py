@@ -39,6 +39,7 @@ def create_plugin_blueprints():
         ('/dashboard/email/domains', 'create_domain', ['POST']),
         ('/dashboard/email/<domain>/accounts', 'create_account', ['POST']),
         ('/dashboard/email/<domain>/accounts/operations', 'remote_account_operation', ['POST']),
+        ('/dashboard/email/<domain>/mailing-lists', 'mailing_list_operation', ['POST']),
         ('/dashboard/email/accounts/<ident>', 'account_operation', ['POST']),
         ('/dashboard/email/accounts/<ident>/aliases', 'add_alias', ['POST']),
         ('/dashboard/email/lab/operations', 'lab_operation', ['POST']),
@@ -475,7 +476,11 @@ def admin_domain(domain):
             domain_ids=[item.get('id') for item in live['domains'] if item.get('name','').lower()==domain]
             if len(domain_ids)==1 and isinstance(domain_ids[0],str):
                 try:
-                    live_mailing_lists=provider.list_mailing_lists(domain_ids[0])
+                    from maily.adapters import stalwart_write
+                    include_members = bool(stalwart_write.OPERATIONAL_WRITES_ENABLED and
+                                           stalwart_write.JMAP_WRITE_ENABLED)
+                    live_mailing_lists=provider.list_mailing_lists(
+                        domain_ids[0], include_recipients=include_members)
                     mailing_lists_status='available'
                 except EmailProviderError:
                     mailing_lists_status='unavailable'
@@ -492,7 +497,76 @@ def admin_domain(domain):
         'suspend':secrets.token_hex(16),'reactivate':secrets.token_hex(16),'delete':secrets.token_hex(16),
         'password_reset':secrets.token_hex(16),
     } for item in live_accounts} if write_enabled else {}
-    return render_template('maily/email_domain.html',row=dict(row),accounts=accounts,aliases=aliases,live_accounts=live_accounts,live_mailing_lists=live_mailing_lists,mailing_lists_status=mailing_lists_status,live_dns=live_dns,dns_status=dns_status,sync_status=sync_status,synced_at=synced_at,inventory_source='local_catalog' if sync_status=='laboratory catalogue' else 'stalwart',audit_rows=audit_rows,stale=source_state(row['observed_at'])!='available',csrf=core.identity.csrf_token(),write_enabled=write_enabled,operation_keys=operation_keys,new_account_key=secrets.token_hex(16))
+    if write_enabled:
+        operation_keys.update({'list:'+item['id']:{'recipients':secrets.token_hex(16),'delete':secrets.token_hex(16)}
+                               for item in live_mailing_lists})
+    return render_template('maily/email_domain.html',row=dict(row),accounts=accounts,aliases=aliases,live_accounts=live_accounts,live_mailing_lists=live_mailing_lists,mailing_lists_status=mailing_lists_status,live_dns=live_dns,dns_status=dns_status,sync_status=sync_status,synced_at=synced_at,inventory_source='local_catalog' if sync_status=='laboratory catalogue' else 'stalwart',audit_rows=audit_rows,stale=source_state(row['observed_at'])!='available',csrf=core.identity.csrf_token(),write_enabled=write_enabled,operation_keys=operation_keys,new_account_key=secrets.token_hex(16),mailing_list_create_key=secrets.token_hex(16))
+
+
+def mailing_list_operation(domain):
+    core.authorization.require_superadmin();core.authorization.require_csrf()
+    from maily.adapters import stalwart_write
+    from maily.services import remote_mail_operations
+    if not (stalwart_write.OPERATIONAL_WRITES_ENABLED and stalwart_write.JMAP_WRITE_ENABLED):
+        return writes_disabled()
+    domain=validate_domain(domain)
+    action=request.form.get('action','')
+    if action not in ('create','recipients','delete'):
+        abort(400)
+    key=request.form.get('idempotency_key','')
+    if not re.fullmatch(r'[0-9a-f]{32}',key): abort(400)
+    address=request.form.get('address','').strip().lower()
+    if not EMAIL.fullmatch(address) or address.rsplit('@',1)[1]!=domain:
+        abort(400)
+    description=request.form.get('description','').strip()
+    raw_members=request.form.get('recipients','')
+    recipients=[line.strip().lower() for line in raw_members.splitlines() if line.strip()]
+    if len(recipients)>500 or len(recipients)!=len(set(recipients)) or any(not EMAIL.fullmatch(item) for item in recipients):
+        abort(400)
+    if address in recipients:
+        abort(400)
+    remote_id=request.form.get('remote_id') or None
+    confirmation=request.form.get('confirmation','')
+    provider=_write_adapter()
+    try:
+        domains=[item for item in provider.list_principals('domain')
+                 if item.get('name','').casefold()==domain.casefold()]
+        if len(domains)!=1 or not isinstance(domains[0].get('id'),str): abort(404)
+        domain_id=domains[0]['id']
+        if action!='create':
+            if not remote_id:
+                abort(400)
+            current=provider.read_mailing_list(remote_id)
+            if not current or current.get('emailAddress','').casefold()!=address.casefold() or current.get('domainId')!=domain_id:
+                abort(404)
+        result=remote_mail_operations.execute_mailing_list_operation(
+            provider,core.identity.admin_subject(),key,action,domain_id,address,
+            remote_id=remote_id,recipients=recipients,description=description,
+            confirmation=confirmation)
+    except remote_mail_operations.OperationUncertain:
+        return render_template('maily/email_error.html',
+            message='A operação da lista ficou pendente de reconciliação. Reenvie a mesma operação com a mesma chave; o Maily só consultará o estado e não repetirá a escrita.',
+            csrf=core.identity.csrf_token(),
+            reconcile_list={'domain':domain,'action':action,'address':address,
+                'remote_id':remote_id or '','idempotency_key':key,
+                'description':description,'recipients':'\n'.join(recipients),
+                'confirmation':confirmation}) ,202
+    except remote_mail_operations.OperationConflict:
+        return render_template('maily/email_error.html',
+            message='A operação foi recusada, a chave já representa outro pedido ou existe uma operação incompatível.',
+            csrf=core.identity.csrf_token()),409
+    except ValueError:
+        abort(400)
+    except EmailProviderError:
+        return render_template('maily/email_error.html',
+            message='O Stalwart não confirmou a operação. Consulte o estado antes de iniciar outro pedido.',
+            csrf=core.identity.csrf_token()),502
+    with core.repository.transaction() as db:
+        db.execute('INSERT INTO email_audit(at,actor,action,resource,detail) VALUES(?,?,?,?,?)',
+            (stamp(),core.identity.admin_subject(),'mailing_list_'+action,
+             'mailing-list:'+str(result.get('remote_id') or remote_id or 'created'),
+             'confirmed; recipients='+str(len(recipients)) if action!='delete' else 'confirmed'))
+    return redirect('/dashboard/email/'+domain+'?operation=mailing_list_updated',code=303)
 
 @bp.post('/dashboard/email/<domain>/accounts')
 def create_account(domain):

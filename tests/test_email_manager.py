@@ -144,8 +144,9 @@ class DisabledWritesTests(unittest.TestCase):
     if kind=='domain':return [{'id':'d1','type':'domain','name':'mail.example.test'}]
     return []
    def list_dns_records(self,_domain):return []
-   def list_mailing_lists(self,domain_id):
+   def list_mailing_lists(self,domain_id,include_recipients=False):
     self.domain_id=domain_id
+    self.include_recipients=include_recipients
     return [{'id':'l1','name':'news','emailAddress':'news@mail.example.test',
              'domainId':'d1','enable':True}]
   provider=Provider()
@@ -154,5 +155,28 @@ class DisabledWritesTests(unittest.TestCase):
   self.assertEqual(page.status_code,200)
   self.assertIn(b'news@mail.example.test',page.data)
   self.assertEqual(provider.domain_id,'d1')
+  self.assertFalse(provider.include_recipients)
+  self.assertNotIn(b'active',page.data)
+ def test_superadmin_mailing_list_management_fetches_members_only_when_both_write_gates_open(self):
+  from maily.adapters import stalwart_write
+  class Provider:
+   def list_principals(self,kind):
+    if kind=='domain':return [{'id':'d1','type':'domain','name':'mail.example.test'}]
+    return []
+   def list_dns_records(self,_domain):return []
+   def list_mailing_lists(self,domain_id,include_recipients=False):
+    self.domain_id=domain_id;self.include_recipients=include_recipients
+    return [{'id':'l1','name':'news','emailAddress':'news@mail.example.test',
+             'domainId':'d1','recipients':['member@example.test']} if include_recipients else
+            {'id':'l1','name':'news','emailAddress':'news@mail.example.test','domainId':'d1'}]
+  provider=Provider()
+  with patch.object(email,'adapter',return_value=provider), \
+       patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True), \
+       patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True):
+   page=self.admin.get('/dashboard/email/mail.example.test',headers=f.H)
+  self.assertEqual(page.status_code,200)
+  self.assertTrue(provider.include_recipients)
+  self.assertIn(b'member@example.test',page.data)
+  self.assertIn(b'Criar lista',page.data)
 
 if __name__=='__main__': unittest.main(verbosity=2)

@@ -68,6 +68,51 @@ class WriteTransportTests(unittest.TestCase):
         self.assertEqual(result,{'id':'domain-opaque-7','name':'example.test','state':'confirmed'})
         self.assertTrue(creation['id'].startswith('maily-'))
 
+    def test_mailing_list_create_uses_free_jmap_object_and_confirms_recipients(self):
+        adapter=sw.JmapWriteAdapter('https://192.168.1.200','fixture-token',session=self.session)
+        created={}
+        def set_object(kind,create=None,**kwargs):
+            created.update(next(iter(create.values())))
+            return {'created':{next(iter(create)):{'id':'list-opaque-2'}}}
+        observed={'id':'list-opaque-2','name':'news','emailAddress':'news@example.test',
+                  'domainId':'domain-opaque-7','description':'News',
+                  'recipients':['one@example.test','two@example.test']}
+        with patch.object(sw,'JMAP_WRITE_ENABLED',True), \
+             patch.object(adapter,'_query_objects',return_value=[{'id':'domain-opaque-7','name':'example.test'}]), \
+             patch.object(adapter,'list_mailing_lists',return_value=[]), \
+             patch.object(adapter,'list_principals',return_value=[]), \
+             patch.object(adapter,'set_object',side_effect=set_object) as call, \
+             patch.object(adapter,'read_mailing_list',return_value=observed):
+            result=adapter.create_mailing_list('news@example.test',
+                ['one@example.test','two@example.test'],'News')
+        self.assertEqual(result,{'id':'list-opaque-2','emailAddress':'news@example.test','state':'confirmed'})
+        self.assertEqual(created['recipients'],{'one@example.test':True,'two@example.test':True})
+        self.assertEqual(call.call_args.kwargs['_allow_mailing_list'],True)
+
+    def test_mailing_list_recipient_update_replaces_members_and_confirms(self):
+        adapter=sw.JmapWriteAdapter('https://192.168.1.200','fixture-token',session=self.session)
+        before={'id':'list-opaque-2','emailAddress':'news@example.test','recipients':['one@example.test']}
+        after={**before,'recipients':['two@example.test']}
+        with patch.object(sw,'JMAP_WRITE_ENABLED',True), \
+             patch.object(adapter,'read_mailing_list',side_effect=[before,after]), \
+             patch.object(adapter,'set_object',return_value={'updated':{'list-opaque-2':{}}}) as call:
+            result=adapter.set_mailing_list_recipients('list-opaque-2','news@example.test',['two@example.test'])
+        self.assertEqual(result['state'],'confirmed')
+        self.assertEqual(call.call_args.kwargs['update'],{'list-opaque-2':{
+            'recipients':{'two@example.test':True}}})
+
+    def test_mailing_list_delete_requires_typed_address_and_confirms_absence(self):
+        adapter=sw.JmapWriteAdapter('https://192.168.1.200','fixture-token',session=self.session)
+        current={'id':'list-opaque-2','emailAddress':'news@example.test','recipients':[]}
+        with patch.object(sw,'JMAP_WRITE_ENABLED',True), \
+             patch.object(adapter,'read_mailing_list',side_effect=[current,None]), \
+             patch.object(adapter,'set_object',return_value={'destroyed':['list-opaque-2']}) as call:
+            result=adapter.delete_mailing_list('list-opaque-2','news@example.test','news@example.test')
+        self.assertEqual(result['state'],'confirmed')
+        self.assertEqual(call.call_args.kwargs['destroy'],['list-opaque-2'])
+        with self.assertRaises(ValueError):
+            adapter.delete_mailing_list('list-opaque-2','news@example.test','wrong@example.test')
+
     def test_jmap_account_create_uses_user_type_domain_id_and_byte_quota(self):
         adapter=sw.JmapWriteAdapter('https://192.168.1.200','fixture-token',session=self.session)
         captured={}

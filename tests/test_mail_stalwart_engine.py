@@ -22,6 +22,8 @@ class StalwartMailboxEngineTests(unittest.TestCase):
         email_manager.initialise()
         engine.initialise()
         with clients.connect() as db:
+            for table in ('maily_remote_list_operation_events','maily_remote_list_operations'):
+                db.execute('DELETE FROM '+table)
             for table in ('lab_mail_credential_attempts','lab_mail_operation_audit','lab_mail_operations','lab_mail_limits','lab_mail_aliases','lab_mail_usage',
                           'email_audit','email_aliases','email_accounts','email_domains'):
                 db.execute('DELETE FROM '+table)
@@ -97,6 +99,66 @@ class StalwartMailboxEngineTests(unittest.TestCase):
         with self.assertRaises(remote_mail_operations.OperationConflict):
             remote_mail_operations.execute_domain_create(provider,'admin@example.test','d3'*16,self.DOMAIN)
         provider.create_domain.assert_not_called()
+
+    def test_mailing_list_create_journals_hash_only_and_replay_does_not_write(self):
+        provider=Mock()
+        provider.create_mailing_list.return_value={'id':'list-opaque-2'}
+        provider.read_mailing_list.return_value={
+            'id':'list-opaque-2','emailAddress':'news@'+self.DOMAIN,
+            'domainId':'domain-opaque-7','description':'News',
+            'recipients':['member.one@example.test','member.two@example.test']}
+        members=['member.one@example.test','member.two@example.test']
+        with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True), \
+             patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True):
+            result=remote_mail_operations.execute_mailing_list_operation(
+                provider,'admin@example.test','a1'*16,'create','domain-opaque-7',
+                'news@'+self.DOMAIN,recipients=members,description='News')
+            replay=remote_mail_operations.execute_mailing_list_operation(
+                provider,'admin@example.test','a1'*16,'create','domain-opaque-7',
+                'news@'+self.DOMAIN,recipients=members,description='News')
+        self.assertEqual(result['state'],'confirmed')
+        self.assertTrue(replay['replayed'])
+        provider.create_mailing_list.assert_called_once_with('news@'+self.DOMAIN,members,'News')
+        with clients.connect() as db:
+            persisted='\n'.join(str(tuple(row)) for table in
+                ('maily_remote_list_operations','maily_remote_list_operation_events')
+                for row in db.execute('SELECT * FROM '+table))
+        self.assertNotIn(members[0],persisted)
+        self.assertNotIn(members[1],persisted)
+
+    def test_uncertain_mailing_list_update_reconciles_without_repeating_write(self):
+        provider=Mock()
+        provider.set_mailing_list_recipients.side_effect=stalwart_write.WriteUncertain(remote_id='list-opaque-3')
+        provider.read_mailing_list.return_value={
+            'id':'list-opaque-3','emailAddress':'news@'+self.DOMAIN,
+            'recipients':['old@example.test']}
+        with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True), \
+             patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True):
+            with self.assertRaises(remote_mail_operations.OperationUncertain):
+                remote_mail_operations.execute_mailing_list_operation(
+                    provider,'admin@example.test','a2'*16,'recipients','domain-opaque-7',
+                    'news@'+self.DOMAIN,remote_id='list-opaque-3',recipients=['new@example.test'])
+            with self.assertRaises(remote_mail_operations.OperationUncertain):
+                remote_mail_operations.execute_mailing_list_operation(
+                    provider,'admin@example.test','a2'*16,'recipients','domain-opaque-7',
+                    'news@'+self.DOMAIN,remote_id='list-opaque-3',recipients=['new@example.test'])
+        provider.set_mailing_list_recipients.assert_called_once()
+
+    def test_mailing_list_delete_uses_exact_confirmation_and_replays_by_read(self):
+        provider=Mock()
+        provider.delete_mailing_list.return_value={'id':'list-opaque-4','state':'confirmed'}
+        provider.read_mailing_list.return_value=None
+        with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True), \
+             patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True):
+            result=remote_mail_operations.execute_mailing_list_operation(
+                provider,'admin@example.test','a3'*16,'delete','domain-opaque-7',
+                'news@'+self.DOMAIN,remote_id='list-opaque-4',confirmation='news@'+self.DOMAIN)
+            replay=remote_mail_operations.execute_mailing_list_operation(
+                provider,'admin@example.test','a3'*16,'delete','domain-opaque-7',
+                'news@'+self.DOMAIN,remote_id='list-opaque-4',confirmation='news@'+self.DOMAIN)
+        self.assertEqual(result['state'],'confirmed')
+        self.assertTrue(replay['replayed'])
+        provider.delete_mailing_list.assert_called_once()
 
     def test_remote_account_create_confirms_identity_binds_owner_and_never_stores_password(self):
         provider=Mock()

@@ -191,32 +191,67 @@ class StalwartAdapter:
             return [self._account_projection(item, domains) for item in raw_items
                     if isinstance(item, dict) and item.get('@type') == 'User']
 
-    def list_mailing_lists(self, domain_id=None):
-        """List free-edition MailingList objects without fetching recipients."""
+    def list_mailing_lists(self, domain_id=None, include_recipients=False):
+        """List free-edition MailingList objects, omitting members by default."""
         if domain_id is not None and (not isinstance(domain_id, str) or not domain_id):
             raise ValueError('unsupported domain id')
-        raw_items = self._query_objects('MailingList', [
-            'name', 'emailAddress', 'domainId', 'description', 'enable'
-        ])
+        if type(include_recipients) is not bool:
+            raise ValueError('unsupported recipients option')
+        properties = ['name', 'emailAddress', 'domainId', 'description', 'aliases']
+        if include_recipients:
+            properties.append('recipients')
+        raw_items = self._query_objects('MailingList', properties)
         result=[]
         for item in raw_items:
             if not isinstance(item, dict) or item.get('@type') not in (None, 'MailingList'):
                 raise EmailProviderError('Lista Stalwart inválida')
             if domain_id is not None and item.get('domainId') != domain_id:
                 continue
-            if (not isinstance(item.get('id'), str) or not item['id']
-                    or not isinstance(item.get('name'), str)
-                    or not isinstance(item.get('emailAddress'), str)
-                    or not isinstance(item.get('domainId'), str)
-                    or type(item.get('enable', True)) is not bool):
-                raise EmailProviderError('Lista Stalwart inválida')
-            result.append({
-                'id': item['id'], 'name': item['name'],
-                'emailAddress': item['emailAddress'], 'domainId': item['domainId'],
-                'enable': item.get('enable', True),
-                **({'description': item['description']} if isinstance(item.get('description'), str) else {}),
-            })
+            result.append(self._mailing_list_projection(item, include_recipients))
         return result
+
+    def read_mailing_list(self, remote_id):
+        """Fetch one list's members only for an explicitly authorized admin workflow."""
+        if not isinstance(remote_id, str) or not remote_id or len(remote_id) > 256:
+            raise ValueError('unsupported mailing list id')
+        response = self._jmap('x:MailingList/get', {
+            'ids': [remote_id],
+            'properties': ['name', 'emailAddress', 'domainId', 'description', 'aliases', 'recipients'],
+        })
+        values = response.get('list')
+        if not isinstance(values, list) or len(values) > 1:
+            raise EmailProviderError('Resposta de lista Stalwart inválida')
+        if not values:
+            return None
+        item = values[0]
+        if not isinstance(item, dict) or item.get('id') != remote_id:
+            raise EmailProviderError('Identidade da lista Stalwart inválida')
+        return self._mailing_list_projection(item, include_recipients=True)
+
+    @staticmethod
+    def _mailing_list_projection(item, include_recipients=False):
+        if (not isinstance(item, dict) or item.get('@type') not in (None, 'MailingList')
+                or not isinstance(item.get('id'), str) or not item['id']
+                or not isinstance(item.get('name'), str)
+                or not isinstance(item.get('emailAddress'), str)
+                or not isinstance(item.get('domainId'), str)):
+            raise EmailProviderError('Lista Stalwart inválida')
+        projected = {
+            'id': item['id'], 'name': item['name'],
+            'emailAddress': item['emailAddress'], 'domainId': item['domainId'],
+            **({'description': item['description']} if isinstance(item.get('description'), str) else {}),
+        }
+        if include_recipients:
+            recipients = item.get('recipients')
+            if not isinstance(recipients, (dict, list, set, tuple)):
+                raise EmailProviderError('Destinatários da lista Stalwart inválidos')
+            if isinstance(recipients, dict) and any(value is not True for value in recipients.values()):
+                raise EmailProviderError('Destinatários da lista Stalwart inválidos')
+            values = recipients.keys() if isinstance(recipients, dict) else recipients
+            if not all(isinstance(value, str) and EMAIL.fullmatch(value) for value in values):
+                raise EmailProviderError('Destinatários da lista Stalwart inválidos')
+            projected['recipients'] = sorted(values, key=str.casefold)
+        return projected
 
     @staticmethod
     def _domain_projection(item):

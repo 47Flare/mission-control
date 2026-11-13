@@ -15,7 +15,7 @@ com capacidade `urn:stalwart:jmap`; os antigos endpoints `/api/principal` e
 | Contas e quotas | `x:Account/query`, `x:Account/get`, `x:Account/set`; `quotas.maxDiskQuota`, `usedDiskQuota` | Sim | Leitura; criação User com credencial/quota por rota admin ou cliente autorizada, journal idempotente e relida antes da associação; alteração de quota e eliminação condicionada a zero utilização; flags fechadas, fixtures apenas |
 | Suspensão | Bloquear `authenticate`, `emailReceive` e `emailSend` conforme o modo `Inherit`/`Merge`/`Replace` | Sim | Leitura distingue suspensão completa, restrição parcial e permissões herdadas desconhecidas; escrita JMAP respeita `Inherit`/`Merge`/`Replace`, sem ensaio real |
 | Aliases | `Account.aliases` | Sim | Leitura e primitiva JMAP de adicionar/remover com resolução do domínio e verificação de proprietário; fixtures apenas |
-| Mailing lists | `x:MailingList/query`, `get`, `set` | Sim | Catálogo global de nome, endereço e estado implementado sem ler destinatários; CRUD pendente |
+| Mailing lists | `x:MailingList/query`, `get`, `set` | Sim; `memberTenantId` é Enterprise | Catálogo e gestão superadmin de criação, substituição de destinatários e remoção; confirmação por leitura e journal sem endereços de membros; fixtures apenas. O objeto não documenta estado `enable`, pelo que o Maily não o inventa |
 | Estado básico | `/healthz/live`, `/healthz/ready`; sessão JMAP | Sim | Diagnóstico opt-in usa `/healthz/ready` por código HTTP, capacidades JMAP e consulta de domínios; só fixtures, sem ensaio real |
 | Zona DNS proposta pelo servidor | Campo `Domain.dnsZoneFile` | Sim | Adaptador expõe o texto da zona, sem o apresentar como DNS publicado/verificado |
 | Logs | JMAP `Log` se houver tracer de log configurado | Sim | Não implementado |
@@ -28,6 +28,11 @@ podendo ser restringida. O privilégio mínimo deve ser configurado no Stalwart;
 Maily nunca deve apresentar nem registar a chave. Uma credencial sem
 `sysDomainQuery/Get` ou `sysAccountQuery/Get` não é uma ligação administrativa
 válida para as vistas correspondentes.
+
+O catálogo de listas precisa de `sysMailingListQuery/Get`. A gestão exige,
+separadamente, `sysMailingListCreate`, `sysMailingListUpdate` e
+`sysMailingListDestroy`; concede só as permissões de escrita necessárias ao
+papel administrativo que vai usar o Maily.
 
 Não se deve inferir a edição/licença apenas das capacidades JMAP anunciadas.
 Campos e operações marcados Enterprise devem continuar ausentes do MVP, ainda
@@ -90,10 +95,16 @@ A projeção de suspensão exige os três bloqueios descritos na documentação
 Stalwart para caracterizar uma conta como totalmente suspensa. Um único bloqueio
 é apresentado como restrição parcial; no modo `Inherit`, a ausência de bloqueios
 locais não prova as permissões efetivas herdadas, por isso o estado é desconhecido.
-O catálogo de listas usa apenas `MailingList/query/get`, pede identidade,
-descrição e estado, e não pede a propriedade `recipients`. As listas ficam na
-vista administrativa global; não são expostas a clientes até existir no Core
-uma associação/grant explícita por lista.
+O catálogo normal de listas usa apenas `MailingList/query/get` para identidade,
+descrição e aliases; não pede `recipients` nem projeta um estado `enable`, que
+não aparece na referência atual do objeto MailingList. A vista de gestão,
+disponível apenas a Superadmin quando as duas flags de escrita estão ligadas,
+pede os destinatários e permite criar listas, substituir o conjunto completo
+de endereços e remover uma lista após confirmação digitada. O journal guarda o
+hash da intenção, nunca o conjunto de destinatários; auditoria guarda apenas a
+ação e a contagem. Não são expostos a clientes até existir no Core uma
+associação/grant explícita por lista. Os writes continuam fechados por omissão
+e não foram ensaiados num servidor real.
 
 ## Verificação executada
 
@@ -136,6 +147,14 @@ uma associação/grant explícita por lista.
   `test_stalwart_jmap`, `test_maily_plugin` e `test_settings_mail`. A criação
   verifica o ID opaco, email e quota por leitura antes da associação local;
   os testes não contactam Stalwart.
+- A gestão de listas foi ligada ao objeto gratuito `MailingList`: criação,
+  substituição de destinatários, remoção com confirmação digitada, journal de
+  hash e replay por leitura. A referência oficial não define `enable` no objeto;
+  o adaptador deixou de inferir esse estado. Validação focada em 13-11-2026 nos
+  grupos `test_email_manager`, `test_stalwart_jmap`, `test_stalwart_write`,
+  `test_mail_stalwart_engine`, `test_mail_authorization_revocation` e
+  `test_maily_plugin`: **125 passaram, 7 ignorados e 12 subtestes**. São fixtures;
+  nenhuma chamada foi feita a Stalwart.
 - A suite completa do checkout foi executada (1082 testes) e não ficou verde.
   Após corrigir as quatro falhas de criação do adaptador sem configuração Core,
   os testes Maily/Core focados passaram. Um grupo de 39 verificações Core ainda
@@ -266,6 +285,7 @@ Nenhuma flag foi activada nesta entrega.
 - [Referência JMAP de Account](https://www.stalw.art/docs/ref/object/account/)
 - [Referência JMAP de Domain](https://www.stalw.art/docs/ref/object/domain/)
 - [Referência JMAP de MailingList](https://www.stalw.art/docs/ref/object/mailing-list/)
+- [Gestão e destinatários de listas](https://stalw.art/docs/email/management/mailing-lists/)
 - [Operações administrativas de contas](https://stalw.art/docs/auth/accounts/manage/)
 - [Credenciais e passwords](https://stalw.art/docs/auth/authentication/password/)
 - [API keys](https://www.stalw.art/docs/auth/authentication/api-key/)
