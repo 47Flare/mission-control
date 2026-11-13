@@ -105,14 +105,22 @@ uma associação/grant explícita por lista.
   RECORD após retirar o checkout Core do caminho de importação. A wheel actual,
   com o schema de configuração namespaced, passou novamente `pip check` e a
   importação isolada do entry point. SHA-256: `659036c2c13678594cb0bae115eb69f3462cbb7aa925609adaeeacb9728320a5`.
+- A camada de apresentação resolve `?lang=pt|en`, cookie `47flare_lang` e
+  `Accept-Language`, persiste escolhas explícitas e expõe o controlo de tema do
+  shell Core, com fallback para `prefers-color-scheme`. O teste de preferências
+  verifica idioma HTML, persistência e controlos; os textos das páginas Maily
+  fora do laboratório ainda não estão totalmente traduzidos para inglês.
 - Testes focados de Maily, adaptador JMAP, catálogo Core, permissões/CSRF e
   integração entre módulos: **64 passaram, 7 ignorados**.
 - Após acrescentar o diagnóstico de prontidão JMAP e a apresentação limitada
   das capacidades, os grupos `test_stalwart_jmap`, `test_settings_mail` e
   `test_maily_plugin` passaram: **38 testes**.
-- A validação combinada mais recente dos seis grupos focados (incluindo catálogo,
-  permissões, transferência entre módulos, projeção de suspensão e catálogo de
-  listas e configuração Core scoped) passou: **72 testes, 7 ignorados**.
+- A validação combinada mais recente dos seis grupos focados (`test_stalwart_jmap`,
+  `test_settings_mail`, `test_maily_plugin`, `test_core_plugin_catalog`,
+  `test_email_manager` e `test_cross_module_transfer`) passou: **66 testes, 7
+  ignorados, 27 subtestes**. O ambiente foi ajustado para não carregar uma wheel
+  Maily instalada ao mesmo tempo que o source tree, evitando a recusa de
+  proveniência do catálogo Core.
 - Ensaio adicional isolado contra `feature/atlas-plugin-settings-contract`
   (`ea7a5b2086b64e8524b3e8ab64587c581dfcc35e`): manifesto aceite, ativação por
   `PluginManager` e leitura de valores/segredo cifrado via vista scoped passaram;
