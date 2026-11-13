@@ -12,6 +12,7 @@ from .monitoring import ControlTargetsObservability, MonitorEngine
 from .monitor_admin import MaintenanceService, MonitorService
 from .preferences import NotificationPreferences
 from .contracts import MonitorRepository, RESOURCE_TYPE_DOMAIN
+from .sqlite_store import SQLiteDomainWatcherStore
 from .dns_resolver import DNSResolutionError, SystemDNSResolver
 from .security import PinnedHTTPTransport
 
@@ -46,6 +47,14 @@ class DomainWatcherPlugin:
         if bundle is None: raise DomainWatcherCompatibilityError("CoreServices.plugin_ports['domain-watcher'] required")
         repository = bundle.get("domain_repository")
         if repository is None: repository = bundle.get("repository")
+        if repository is None and bundle.get("enable_dev_sqlite") is True:
+            path = bundle.get("sqlite_path")
+            if not isinstance(path, str) or not path:
+                raise DomainWatcherCompatibilityError("explicit DEV SQLite requires sqlite_path")
+            try:
+                repository = SQLiteDomainWatcherStore(path)
+            except (OSError, ValueError, RuntimeError) as exc:
+                raise DomainWatcherCompatibilityError("configured DEV plugin storage unavailable") from exc
         if repository is None:
             raise DomainWatcherCompatibilityError("missing domain-watcher port: domain_repository")
         monitor_repository = bundle.get("monitor_repository")

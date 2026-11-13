@@ -49,6 +49,8 @@ class MonitorEngine:
         return None, int((monotonic()-start)*1000), "redirect_limit"
 
     def run_once(self):
+        # Retry durable events first, including events left by a previous process.
+        self._flush_events_for_monitors()
         try:
             controls = self.observability.check_controls()
             if not isinstance(controls, dict): controls = {}
@@ -62,14 +64,16 @@ class MonitorEngine:
         for monitor in self.repo.list_monitors():
             if not monitor.enabled:
                 result = ProbeResult(monitor.id, self.clock.now(), "PAUSED")
-                self.repo.append_result(result)
-                self._transition(monitor.id, "PAUSED", None, None, monitor.domain_id)
+                with self.repo.transaction():
+                    self.repo.append_result(result)
+                    self._transition(monitor.id, "PAUSED", None, None, monitor.domain_id, flush=False)
                 outcomes.append(result)
                 continue
             if not observable:
                 result = ProbeResult(monitor.id, self.clock.now(), "UNKNOWN", error="observer_unhealthy")
-                self.repo.append_result(result)
-                self._transition(monitor.id, "UNKNOWN", None, None, monitor.domain_id)
+                with self.repo.transaction():
+                    self.repo.append_result(result)
+                    self._transition(monitor.id, "UNKNOWN", None, None, monitor.domain_id, flush=False)
                 outcomes.append(result)
                 continue
             try:
@@ -79,13 +83,22 @@ class MonitorEngine:
                                      code, latency, error)
             except UnsafeTarget as exc:
                 result = ProbeResult(monitor.id, self.clock.now(), "UNKNOWN", error="unsafe_target")
-            self.repo.append_result(result)
-            self._transition(monitor.id, result.state, result.status_code, result.latency_ms,
-                             monitor.domain_id)
+            with self.repo.transaction():
+                self.repo.append_result(result)
+                self._transition(monitor.id, result.state, result.status_code, result.latency_ms,
+                                 monitor.domain_id, flush=False)
             outcomes.append(result)
+        self._flush_events_for_monitors()
         return tuple(outcomes)
 
-    def _transition(self, monitor_id, observed, status, latency, domain_id):
+    def _flush_events_for_monitors(self):
+        if callable(getattr(self.repo, "pending_events", None)):
+            self._flush_events(None)
+            return
+        for monitor in self.repo.list_monitors():
+            self._flush_events("incident:" + monitor.id)
+
+    def _transition(self, monitor_id, observed, status, latency, domain_id, *, flush=True):
         key = "incident:" + monitor_id
         # Repository transaction is the concurrency boundary. A production
         # adapter must implement it with row locking/CAS and durable outbox.
@@ -94,7 +107,8 @@ class MonitorEngine:
                                                       "successes": 0, "incident_id": None,
                                                       "transitions": [], "pending_events": []})
             self._apply_transition(key, state, monitor_id, observed, status, latency, domain_id)
-        self._flush_events(key)
+        if flush:
+            self._flush_events(key)
 
     def _apply_transition(self, key, state, monitor_id, observed, status, latency, domain_id):
         prior = state["state"]
@@ -148,8 +162,11 @@ class MonitorEngine:
         state["transitions"] = transitions
         self.repo.set_state(key, state)
 
-    @staticmethod
-    def _queue(state, event_type, payload, idempotency_key):
+    def _queue(self, state, event_type, payload, idempotency_key):
+        enqueue = getattr(self.repo, "enqueue_event", None)
+        if callable(enqueue):
+            enqueue(event_type, payload, idempotency_key)
+            return
         pending = list(state.get("pending_events", []))
         if not any(item.get("idempotency_key") == idempotency_key for item in pending):
             pending.append({"event_type": event_type, "payload": dict(payload),
@@ -157,15 +174,28 @@ class MonitorEngine:
         state["pending_events"] = pending
 
     def _flush_events(self, key):
-        # Delivery failures leave the event in plugin-owned state for the next
-        # invocation. Event delivery does not share the incident transaction.
         if self.events is None:
             return
-        for item in tuple((self.repo.get_state(key) or {}).get("pending_events", [])):
+        pending = getattr(self.repo, "pending_events", None)
+        if callable(pending):
+            items = pending()
+            durable_outbox = True
+        elif key is not None:
+            items = tuple((self.repo.get_state(key) or {}).get("pending_events", []))
+            durable_outbox = False
+        else:
+            items, durable_outbox = (), False
+        for item in items:
             try:
                 self.events.emit(item["event_type"], item["payload"], item["idempotency_key"])
             except Exception:
-                return
+                attempt = getattr(self.repo, "mark_event_attempt", None)
+                if durable_outbox and callable(attempt):
+                    attempt(item["idempotency_key"])
+                continue
+            if durable_outbox:
+                self.repo.acknowledge_event(item["idempotency_key"])
+                continue
             with self.repo.transaction():
                 current = dict(self.repo.get_state(key) or {})
                 current["pending_events"] = [event for event in current.get("pending_events", [])

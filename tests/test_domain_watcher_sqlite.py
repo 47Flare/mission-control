@@ -1,0 +1,139 @@
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
+
+from domain_watcher.contracts import Domain, Monitor, ProbeResult
+from domain_watcher.monitoring import MonitorEngine
+from domain_watcher.sqlite_store import SQLiteDomainWatcherStore, StorageUnavailable
+from domain_watcher.worker import DomainWatcherWorker
+from domain_watcher_fakes import Clock, Controls, DNS, Events, Transport
+
+
+class SQLiteStoreTests(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.TemporaryDirectory()
+        self.path = Path(self.root.name) / "domain-watcher.sqlite"
+
+    def tearDown(self):
+        self.root.cleanup()
+
+    def populated(self, store):
+        now = datetime.now(timezone.utc)
+        store.save_domain(Domain("d1", "example.test", "acct1", False, True, now, now))
+        store.save_monitor(Monitor("m1", "d1", "https://example.test/"))
+        store.set_state("challenge:example.test", {"account_id": "acct1", "token_hash": "hash",
+            "expires_at": now.isoformat(), "used": False})
+        store.set_state("incident:m1", {"state": "OFFLINE", "incident_id": "incident-1"})
+        store.set_state("preferences:m1", {"enabled": True})
+        store.set_state("maintenance:m1", {"starts_at": now.isoformat(), "ends_at": now.isoformat()})
+        store.set_state("hosting-relation:d1", {"status": "active", "relation_id": "rel-1"})
+        store.append_result(ProbeResult("m1", now, "OFFLINE", 500, 15, "http_error"))
+        store.enqueue_event("domain_watcher.incident.opened", {"incident_id": "incident-1"},
+                            "incident-1:opened")
+
+    def test_migration_is_atomic_and_reopen_recovers_operational_data(self):
+        store = SQLiteDomainWatcherStore(self.path)
+        self.populated(store)
+        reopened = SQLiteDomainWatcherStore(self.path)
+        self.assertEqual(reopened.get_domain("d1").account_id, "acct1")
+        self.assertEqual(reopened.get_monitor("m1").url, "https://example.test/")
+        self.assertEqual(reopened.results("m1")[0].status_code, 500)
+        self.assertEqual(reopened.get_state("incident:m1")["incident_id"], "incident-1")
+        self.assertTrue(reopened.get_state("preferences:m1")["enabled"])
+        self.assertEqual(reopened.get_state("hosting-relation:d1")["relation_id"], "rel-1")
+        self.assertEqual(reopened.pending_events()[0]["idempotency_key"], "incident-1:opened")
+        self.assertEqual(reopened.integrity_check(), "ok")
+
+    def test_results_incident_and_outbox_commit_together(self):
+        store = SQLiteDomainWatcherStore(self.path)
+        self.populated(store)
+        store.enqueue_event("fault", {}, "rolled-back")
+        with self.assertRaises(RuntimeError):
+            with store.transaction():
+                store.append_result(ProbeResult("m1", datetime.now(timezone.utc), "ONLINE"))
+                store.set_state("incident:m1", {"state": "ONLINE"})
+                store.enqueue_event("recovered", {}, "rolled-back")
+                raise RuntimeError("rollback")
+        self.assertEqual(len(store.results("m1")), 1)
+        self.assertEqual(store.get_state("incident:m1")["state"], "OFFLINE")
+        self.assertEqual(len([e for e in store.pending_events() if e["idempotency_key"] == "rolled-back"]), 1)
+
+    def test_worker_lease_allows_only_one_concurrent_owner(self):
+        first, second = SQLiteDomainWatcherStore(self.path), SQLiteDomainWatcherStore(self.path)
+        now = datetime.now(timezone.utc)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            values = list(pool.map(lambda pair: pair[0].acquire_worker_lease(
+                "probe", pair[1], now, 60), [(first, "a"), (second, "b")]))
+        self.assertEqual(sum(values), 1)
+
+    def test_worker_runs_one_cycle_and_releases_lease(self):
+        store = SQLiteDomainWatcherStore(self.path)
+
+        class Engine:
+            def __init__(self): self.calls = 0
+            def run_once(self): self.calls += 1
+
+        engine = Engine()
+        worker = DomainWatcherWorker(engine, store)
+        self.assertTrue(worker.run_cycle())
+        self.assertEqual(engine.calls, 1)
+        self.assertEqual(worker.health_check()["status"], "healthy")
+        self.assertTrue(store.acquire_worker_lease("domain-watcher.probe", "other",
+                          datetime.now(timezone.utc), 180))
+        store.release_worker_lease("domain-watcher.probe", "other")
+
+    def test_incident_and_outbox_survive_restart_and_retry_delivery(self):
+        clock, store = Clock(), SQLiteDomainWatcherStore(self.path)
+        now = clock.now()
+        store.save_domain(Domain("d1", "example.test", "acct1", False, True, now, now))
+        store.save_monitor(Monitor("m1", "d1", "https://site.example/"))
+        store.set_state("incident:m1", {"state": "ONLINE", "failures": 1, "successes": 0,
+            "incident_id": None, "transitions": [], "pending_events": []})
+        down = MonitorEngine(store, DNS(), Transport([(500, {}, 1)]), Controls(), None, clock)
+        down.run_once()
+        reopened = SQLiteDomainWatcherStore(self.path)
+        class Sink(Events):
+            def emit(self, event_type, payload, idempotency_key):
+                raise RuntimeError("downstream unavailable")
+        engine = MonitorEngine(reopened, DNS(), Transport([(500, {}, 1)]), Controls(), Sink(), clock)
+        engine.run_once()
+        self.assertEqual(reopened.get_state("incident:m1")["state"], "OFFLINE")
+        self.assertEqual(reopened.pending_events()[0]["event_type"], "domain_watcher.incident.opened")
+        class GoodSink(Events): pass
+        engine.events = GoodSink()
+        engine.run_once()
+        self.assertEqual(reopened.pending_events(), ())
+        self.assertEqual(engine.events.rows[0][0], "domain_watcher.incident.opened")
+
+    def test_missing_parent_fails_closed_without_creating_database(self):
+        missing = Path(self.root.name) / "missing" / "db.sqlite"
+        with self.assertRaises(ValueError):
+            SQLiteDomainWatcherStore(missing)
+        self.assertFalse(missing.parent.exists())
+
+    def test_storage_failure_stops_cycle_without_reporting_fake_result(self):
+        store = SQLiteDomainWatcherStore(self.path)
+        now = datetime.now(timezone.utc)
+        store.save_domain(Domain("d1", "example.test", "acct1", False, True, now, now))
+        store.save_monitor(Monitor("m1", "d1", "https://site.example/"))
+
+        class UnavailableStore:
+            def __getattr__(self, name):
+                return getattr(store, name)
+            def append_result(self, _result):
+                raise StorageUnavailable("simulated storage outage")
+
+        events = Events()
+        engine = MonitorEngine(UnavailableStore(), DNS(), Transport([(500, {}, 1)]),
+                               Controls(), events, Clock())
+        with self.assertRaises(StorageUnavailable):
+            engine.run_once()
+        self.assertEqual(store.results("m1"), ())
+        self.assertIsNone(store.get_state("incident:m1"))
+        self.assertEqual(events.rows, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

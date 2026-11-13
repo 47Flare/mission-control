@@ -2,6 +2,8 @@
 
 **Referência verificada:** branch remota `feature/atlas-resource-registry`, HEAD `b4f8953859c07d23e61e5b9ad8b62e03b478a03f` (confirmada por `git fetch`); Resource Registry v1 e Core API 1.1.0. Essa revisão foi integrada por merge Git. O plugin usa o SDK público sincronizado; não foram feitas alterações próprias ao Core.
 
+**DW-05:** a branch contém adapter SQLite dedicado ao plugin, configurável apenas por ativação explícita `enable_dev_sqlite=True` e caminho absoluto fornecido pelo host, worker CLI supervisionável, leases e outbox transacional. Isto é uma opção isolada para DEV, não um contrato oficial Core nem validação da composição/backup/monitorização do host. A entrega efetiva de eventos continua bloqueada por dispatcher oficial.
+
 ## Responsabilidade atual
 
 Domain Watcher gere domínios, associação domínio-conta, prova TXT, monitores HTTP/HTTPS, estados/incidentes, preferências e manutenção. Não gere servidores, alojamentos, alojamento de domínio, diretórios, bases de dados ou hierarquia de infraestrutura. A ausência do Servers Manager não deve impedir gestão de domínios e monitorização.
@@ -33,10 +35,10 @@ O contrato `ResourceRegistryView` suporta `register`, `update`, `invalidate`, `r
 
 | Capacidade | Mínimo obrigatório para operação | Melhorias futuras |
 |---|---|---|
-| Domain/Monitor storage | Bloqueio real: adapter durável, transacional, isolamento por conta, concorrência/CAS, unicidade canónica, TTL/uso único de desafio, retenção e recuperação. Os protocolos internos já são testáveis e substituíveis. | Store genérica no SDK, se publicada; backup/replicação do host |
-| Scheduler | Bloqueio real: callback idempotente, lease/lock, sem overlap, timeout/retry limitado, heartbeat e shutdown. `run_once()` é desacoplado e testável sem scheduler. | Métricas e execução multi-região |
-| Eventos/notificações | Eventos estruturados, preferências e supressão já existem. Bloqueio real: outbox durável/idempotente, dispatch assíncrono, resolução autorizada de destinatários e entrega oficial. | Canais push/móveis e destinos independentes |
-| Diretório de contas | `account_directory` (`exists`, `service_id`) é porta host-owned proposta/injetada, não contrato explícito SDK; necessária para associação administrativa e publicação por serviço. | Diretório comum no SDK, se aprovado |
+| Domain/Monitor storage | Adapter SQLite isolado e opt-in para DEV implementado; inclui transações, FK, migração, resultados, estado, outbox e leases. Integração operacional Core continua bloqueada: não há StoragePort oficial, retenção/backup/restore do host nem validação de composição DEV. | StoragePort SDK genérico, operação backup/restore e métricas do host |
+| Scheduler | Worker `domain-watcher-worker` implementado com ciclo independente, exclusão local e lease SQLite entre processos, shutdown por sinal, logs JSON e health check. Não instalado como serviço nem integrado/supervisionado pelo Atlas. | Scheduler oficial ou definição/supervisão do processo pelo host, alerta de health e política de retries |
+| Eventos/notificações | Outbox SQLite idempotente e atómico com resultados/estados implementado; eventos estruturados, preferências e supressão preservados. Entrega/dispatcher e resolução oficial de destinatários inexistem no SDK atual. | Sink de notificação oficial, entrega validada e consumer idempotente |
+| Diretório de contas | `account_directory` (`exists`, `service_id`) continua porta host-owned proposta/injetada, não contrato explícito SDK; necessária para associação administrativa e publicação por serviço. | Diretório comum SDK/consulta oficial de contas e autorização, se aprovado |
 | Domain–Hosting | Endpoints de descoberta, consulta, criação e revogação usam Registry v1; o ID da relação fica em estado do Domain Repository para `unrelate()` após reinício. O host aprova scopes `hosting` e `domain-watcher.domain.hosted_on`. | Pesquisa por FQDN no Registry; reconciliação inicial de relações sem ID de origem persistido |
 
 `MonitorEngine.run_once()` é invocável/testável sem scheduler. `events` em manifesto é metadata apenas. Sem scheduler/outbox/entrega não há monitorização periódica nem notificação operacional.
@@ -63,7 +65,7 @@ O contrato `ResourceRegistryView` suporta `register`, `update`, `invalidate`, `r
 | Resource Registry | Publisher usa `context.resources` v1; manifesto declara `domain` e `domain-watcher.domain.hosted_on` | Composição Atlas deve conceder scopes para publicação/associação; sem Registry os domínios continuam locais |
 | Servidores/alojamentos | Removidos do código ativo nesta revisão | Servers Manager é autoridade |
 | Domain→Hosting | Descoberta, consulta, associação e revogação explícitas implementadas via Registry | Scopes host para `hosting` e `domain-watcher.domain.hosted_on`; nenhuma pesquisa reversa por FQDN no Registry |
-| Período/notificação | Engine/eventos estruturados preparados | Scheduler, store/outbox e entrega oficial |
+| Período/notificação | `run_once`, worker isolado, leases e outbox durável preparados/testados | Supervisão/configuração pelo host e entrega oficial real |
 
 Não declarar o plugin operacional até persistência durável, scheduler e entrega de notificação estarem integrados e validados. A existência do Registry no DEV não demonstra instalação/ativação do Domainer.
 
@@ -76,3 +78,10 @@ Não declarar o plugin operacional até persistência durável, scheduler e entr
 - Três controlos independentes: 2/3 responderam. Pela maioria, a observabilidade continua disponível; casos sintéticos de maioria/perda e estado `UNKNOWN` sem incidente estão testados. Não foi simulada perda real do uplink do Atlas.
 
 Estas validações externas não são operação contínua nem validam DNS de domínio de cliente, egress do ambiente DEV, scheduler ou entrega de notificações.
+
+## Validação DW-05 (branch)
+
+- 34 testes específicos de Domainer/SQLite passaram após a introdução do adapter, incluindo reopen, integridade, transação rollback, outbox persistente/retry e exclusão mútua de leases.
+- A store mantém dados em tabelas próprias (`domains`, `monitors`, `monitor_results`, `plugin_state`, `event_outbox`, `worker_leases`), usa FK/constraints, SQLite `BEGIN IMMEDIATE`, savepoints, `synchronous=FULL` e migração versionada. A chave do desafio continua armazenada como hash no estado do plugin.
+- O worker tem entrypoint instalável e teste direto de ciclo; nenhum serviço persistente foi instalado e nenhum worker foi conectado ao Atlas.
+- Integração com notificações, supervisor, storage oficial e AccountDirectory permanece pendente. Não foi feita entrega real.
