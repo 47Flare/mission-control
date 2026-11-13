@@ -104,7 +104,9 @@ uma associação/grant explícita por lista.
   passaram. A wheel anterior também passou pelo verificador Core de entry point/
   RECORD após retirar o checkout Core do caminho de importação. A wheel actual,
   com o schema de configuração namespaced, passou novamente `pip check` e a
-  importação isolada do entry point. SHA-256: `659036c2c13678594cb0bae115eb69f3462cbb7aa925609adaeeacb9728320a5`.
+  importação isolada do entry point. A wheel mais recente, com as traduções
+  server-rendered, passou também `pip check` e renderização isolada em inglês; o
+  pacote inclui os oito templates Maily. SHA-256: `a10ea3ab678fdd32ddc62d2b1ff0ab937ffe9097c697746bff668c316c792311`.
 - A camada de apresentação resolve `?lang=pt|en`, cookie `47flare_lang` e
   `Accept-Language`, persiste escolhas explícitas e expõe o controlo de tema do
   shell Core, com fallback para `prefers-color-scheme`. As vistas administrativas,
