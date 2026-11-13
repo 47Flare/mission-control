@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, timezone
 
 from maily.core_adapter import core
-from maily.domain import EMAIL, MAX_QUOTA
+from maily.domain import EMAIL, MAX_QUOTA, normalize_domain
 from maily.errors import EmailProviderError
 
 
@@ -44,6 +44,24 @@ def initialise():
         CREATE TABLE IF NOT EXISTS maily_remote_operation_events (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             operation_id TEXT NOT NULL REFERENCES maily_remote_operations(id),
+            state TEXT NOT NULL,
+            at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS maily_remote_domain_operations (
+            id TEXT PRIMARY KEY,
+            actor TEXT NOT NULL,
+            idempotency_key TEXT NOT NULL,
+            action TEXT NOT NULL CHECK(action IN ('create')),
+            domain TEXT NOT NULL,
+            remote_id TEXT,
+            state TEXT NOT NULL CHECK(state IN ('pending','confirmed','failed','uncertain')),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(actor,idempotency_key)
+        );
+        CREATE TABLE IF NOT EXISTS maily_remote_domain_operation_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            operation_id TEXT NOT NULL REFERENCES maily_remote_domain_operations(id),
             state TEXT NOT NULL,
             at TEXT NOT NULL
         );
@@ -273,3 +291,115 @@ def execute_password_reset(provider, actor, key, domain, address, remote_id, pas
     except Exception:
         _transition(operation_id, "uncertain")
         raise OperationUncertain("credential_reset_uncertain") from None
+
+
+def _domain_transition(operation_id, state, remote_id=None):
+    with core.repository.transaction() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row=db.execute("SELECT state,remote_id FROM maily_remote_domain_operations WHERE id=?",(operation_id,)).fetchone()
+        if not row:
+            raise OperationConflict("domain_operation_missing")
+        if row["state"] == "confirmed":
+            return
+        selected_id = remote_id if remote_id is not None else row["remote_id"]
+        db.execute("UPDATE maily_remote_domain_operations SET state=?,remote_id=?,updated_at=? WHERE id=?",
+                   (state,selected_id,_now(),operation_id))
+        db.execute("INSERT INTO maily_remote_domain_operation_events(operation_id,state,at) VALUES(?,?,?)",
+                   (operation_id,state,_now()))
+
+
+def _bind_created_domain(operation_id, domain, remote_id):
+    with core.repository.transaction() as db:
+        db.execute("BEGIN IMMEDIATE")
+        operation=db.execute("SELECT * FROM maily_remote_domain_operations WHERE id=?",(operation_id,)).fetchone()
+        if not operation or operation["domain"]!=domain or operation["remote_id"]!=remote_id:
+            raise OperationConflict("domain_identity_conflict")
+        existing=db.execute("SELECT * FROM email_domains WHERE domain=?",(domain,)).fetchone()
+        if existing is None:
+            db.execute("INSERT INTO email_domains(domain,client_id,state,quota_bytes,used_bytes,observed_at) VALUES(?,NULL,'active',0,0,?)",
+                       (domain,_now()))
+        db.execute("UPDATE maily_remote_domain_operations SET state='confirmed',updated_at=? WHERE id=?",
+                   (_now(),operation_id))
+        db.execute("INSERT INTO maily_remote_domain_operation_events(operation_id,state,at) VALUES(?,?,?)",
+                   (operation_id,"confirmed",_now()))
+
+
+def _reconcile_domain_create(provider, row):
+    remote_id=row["remote_id"]
+    if not remote_id:
+        raise OperationUncertain("domain_create_uncertain")
+    try:
+        matches=[item for item in provider.list_principals("domain")
+                 if item.get("id")==remote_id and item.get("name","").casefold()==row["domain"].casefold()]
+    except Exception:
+        _domain_transition(row["id"],"uncertain")
+        raise OperationUncertain("domain_create_uncertain") from None
+    if len(matches)!=1:
+        _domain_transition(row["id"],"uncertain")
+        raise OperationUncertain("domain_create_uncertain")
+    try:
+        _bind_created_domain(row["id"],row["domain"],remote_id)
+    except Exception:
+        _domain_transition(row["id"],"uncertain")
+        raise OperationUncertain("domain_catalog_binding_uncertain") from None
+    return {"id":row["id"],"remote_id":remote_id,"state":"confirmed","reconciled":True}
+
+
+def execute_domain_create(provider, actor, key, domain):
+    """Create one Stalwart domain, journal it, and leave Core ownership empty."""
+    try:
+        domain=normalize_domain(domain)
+    except (TypeError,ValueError) as exc:
+        raise ValueError("invalid domain") from exc
+    if not isinstance(actor,str) or not actor or len(actor)>256:
+        raise OperationConflict("actor_missing")
+    if not isinstance(key,str) or not _KEY.fullmatch(key):
+        raise ValueError("invalid idempotency key")
+    replay=False
+    with core.repository.transaction() as db:
+        db.execute("BEGIN IMMEDIATE")
+        prior=db.execute("SELECT * FROM maily_remote_domain_operations WHERE actor=? AND idempotency_key=?",
+                         (actor,key)).fetchone()
+        if prior:
+            if (prior["action"],prior["domain"].casefold()) != ("create",domain.casefold()):
+                raise OperationConflict("idempotency_conflict")
+            row=dict(prior);replay=True
+        else:
+            if db.execute("SELECT 1 FROM email_domains WHERE domain=? UNION SELECT 1 FROM assignments WHERE domain=? LIMIT 1",
+                          (domain,domain)).fetchone():
+                raise OperationConflict("domain_already_catalogued")
+            operation_id=uuid.uuid4().hex
+            created=_now()
+            db.execute("""INSERT INTO maily_remote_domain_operations
+                (id,actor,idempotency_key,action,domain,state,created_at,updated_at)
+                VALUES(?,?,?,'create',?,'pending',?,?)""",(operation_id,actor,key,domain,created,created))
+            db.execute("INSERT INTO maily_remote_domain_operation_events(operation_id,state,at) VALUES(?,?,?)",
+                       (operation_id,"pending",created))
+            row=dict(db.execute("SELECT * FROM maily_remote_domain_operations WHERE id=?",(operation_id,)).fetchone())
+    if replay:
+        if row["state"]=="confirmed":
+            return {"id":row["id"],"remote_id":row["remote_id"],"state":"confirmed","replayed":True}
+        if row["state"]=="failed":
+            raise OperationConflict("domain_create_failed")
+        return _reconcile_domain_create(provider,row)
+    try:
+        result=provider.create_domain(domain)
+        remote_id=result.get("id") if isinstance(result,dict) else None
+        if not isinstance(remote_id,str) or not 1<=len(remote_id)<=256 or any(ord(c)<32 for c in remote_id):
+            _domain_transition(row["id"],"uncertain")
+            raise OperationUncertain("domain_create_uncertain")
+        _domain_transition(row["id"],"pending",remote_id)
+        _bind_created_domain(row["id"],domain,remote_id)
+        return {"id":row["id"],"remote_id":remote_id,"state":"confirmed"}
+    except (OperationConflict,OperationUncertain):
+        raise
+    except EmailProviderError as exc:
+        from maily.adapters.stalwart_write import WriteUncertain
+        if isinstance(exc,WriteUncertain):
+            _domain_transition(row["id"],"uncertain",getattr(exc,"remote_id",None))
+            raise OperationUncertain("domain_create_uncertain") from None
+        _domain_transition(row["id"],"failed")
+        raise OperationConflict("domain_create_rejected") from None
+    except Exception:
+        _domain_transition(row["id"],"uncertain")
+        raise OperationUncertain("domain_catalog_binding_uncertain") from None

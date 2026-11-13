@@ -156,14 +156,14 @@ def _lab_context(client_id, admin, manage, message=None):
     with core.repository.transaction() as db:
         customer_rows=db.execute('SELECT id,name FROM clients WHERE active=1 ORDER BY name COLLATE NOCASE').fetchall() if admin else []
         domains=[dict(r) for r in db.execute('''SELECT d.domain,d.quota_bytes,d.used_bytes,d.state,d.observed_at
-            FROM email_domains d JOIN assignments a ON a.domain=d.domain AND a.client_id=d.client_id
+            FROM email_domains d JOIN assignments a ON a.domain=d.domain AND a.client_id=?
             JOIN assignment_services s ON s.domain=a.domain AND s.service='email'
-            WHERE d.client_id=? ORDER BY d.domain''',(client_id,))]
+            ORDER BY d.domain''',(client_id,))]
         accounts=[dict(r) for r in db.execute('''SELECT a.id,a.address,a.domain,a.state,a.quota_bytes,a.used_bytes
-            FROM email_accounts a JOIN email_domains d ON d.domain=a.domain AND d.client_id=a.client_id
-            JOIN assignments x ON x.domain=d.domain AND x.client_id=d.client_id
+            FROM email_accounts a JOIN email_domains d ON d.domain=a.domain
+            JOIN assignments x ON x.domain=d.domain AND x.client_id=?
             JOIN assignment_services s ON s.domain=x.domain AND s.service='email'
-            WHERE a.client_id=? AND d.client_id=? ORDER BY a.address''',(client_id,client_id))]
+            WHERE a.client_id=? ORDER BY a.address''',(client_id,client_id))]
         limit=db.execute('SELECT * FROM lab_mail_limits WHERE client_id=?',(client_id,)).fetchone() if client_id else None
         operations=[dict(r) for r in db.execute('''SELECT id,address,domain,quota,state,created_at,action,
             resource_state,credential_state,imap_state,smtp_state FROM lab_mail_operations
@@ -333,7 +333,12 @@ def validate_quota(value):
 
 def all_domains(q='', owner=''):
     with core.repository.transaction() as db:
-        rows=[dict(x) for x in db.execute('''SELECT d.*,c.name AS client_name,c.active AS client_active FROM email_domains d LEFT JOIN clients c ON c.id=d.client_id ORDER BY d.domain''')]
+        rows=[dict(x) for x in db.execute('''SELECT d.domain,d.state,d.quota_bytes,d.used_bytes,d.observed_at,
+            a.client_id,c.name AS client_name,c.active AS client_active
+            FROM email_domains d LEFT JOIN assignments a ON a.domain=d.domain
+            LEFT JOIN assignment_services s ON s.domain=a.domain AND s.service='email'
+            LEFT JOIN clients c ON c.id=CASE WHEN s.domain IS NOT NULL THEN a.client_id END
+            ORDER BY d.domain''')]
         counts={x['domain']:x['n'] for x in db.execute('SELECT domain,COUNT(*) AS n FROM email_accounts GROUP BY domain')}
     for row in rows: row['accounts']=counts.get(row['domain'],0);row['status']=source_state(row['observed_at'])
     return [x for x in rows if (not q or q in x['domain']) and (not owner or (owner=='assigned')==bool(x['client_id']))]
@@ -364,7 +369,9 @@ def admin_list():
     except EmailProviderError as exc:
         live = None
         status = str(exc)
-    return render_template('maily/email.html',domains=list(local_rows.values()),customers=customer_rows,q=q,owner=owner,csrf=core.identity.csrf_token(),configured=status=='available',sync_status=status, synced_at=live['synced_at'] if live else None,creation_domains=[C7_ALLOWED_DOMAIN],lab_ui_enabled=_lab_ui_enabled())
+    from maily.adapters import stalwart_write
+    write_enabled=bool(status=='available' and stalwart_write.OPERATIONAL_WRITES_ENABLED and stalwart_write.JMAP_WRITE_ENABLED)
+    return render_template('maily/email.html',domains=list(local_rows.values()),customers=customer_rows,q=q,owner=owner,csrf=core.identity.csrf_token(),configured=status=='available',sync_status=status, synced_at=live['synced_at'] if live else None,creation_domains=[C7_ALLOWED_DOMAIN],lab_ui_enabled=_lab_ui_enabled(),write_enabled=write_enabled,new_domain_key=secrets.token_hex(16))
 
 @bp.post('/dashboard/email/create-account')
 def create_account_request():
@@ -419,13 +426,35 @@ def create_account_request():
 
 @bp.post('/dashboard/email/domains')
 def create_domain():
-    core.authorization.require_superadmin();core.authorization.require_csrf();return writes_disabled()
+    core.authorization.require_superadmin();core.authorization.require_csrf()
+    from maily.adapters import stalwart_write
+    from maily.services import remote_mail_operations
+    if not (stalwart_write.OPERATIONAL_WRITES_ENABLED and stalwart_write.JMAP_WRITE_ENABLED):
+        return writes_disabled()
+    domain=validate_domain(request.form.get('domain',''))
+    key=request.form.get('idempotency_key','')
+    if not re.fullmatch(r'[0-9a-f]{32}',key): abort(400)
+    provider=_write_adapter()
+    try:
+        result=remote_mail_operations.execute_domain_create(provider,core.identity.admin_subject(),key,domain)
+    except remote_mail_operations.OperationUncertain:
+        return render_template('maily/email_error.html',message='A criação do domínio ficou pendente de reconciliação. Use a mesma chave para consultar o estado; o pedido não será reenviado.',csrf=core.identity.csrf_token(),reconcile_domain={'domain':domain,'idempotency_key':key}),202
+    except remote_mail_operations.OperationConflict:
+        return render_template('maily/email_error.html',message='O domínio já existe, a chave conflita ou existe uma operação por reconciliar.',csrf=core.identity.csrf_token()),409
+    with core.repository.transaction() as db:
+        db.execute('INSERT INTO email_audit(at,actor,action,resource,detail) VALUES(?,?,?,?,?)',(stamp(),core.identity.admin_subject(),'create_domain',domain,'confirmed; unassigned'))
+    return redirect('/dashboard/email?operation=domain_created',code=303)
 
 @bp.get('/dashboard/email/<domain>')
 def admin_domain(domain):
     core.authorization.require_superadmin();domain=validate_domain(domain)
     with core.repository.transaction() as db:
-        row=db.execute('''SELECT d.*,c.name AS client_name FROM email_domains d LEFT JOIN clients c ON c.id=d.client_id WHERE d.domain=?''',(domain,)).fetchone()
+        row=db.execute('''SELECT d.domain,CASE WHEN s.domain IS NOT NULL THEN a.client_id END AS client_id,
+            d.state,d.quota_bytes,d.used_bytes,d.observed_at,c.name AS client_name
+            FROM email_domains d LEFT JOIN assignments a ON a.domain=d.domain
+            LEFT JOIN assignment_services s ON s.domain=a.domain AND s.service='email'
+            LEFT JOIN clients c ON c.id=CASE WHEN s.domain IS NOT NULL THEN a.client_id END
+            WHERE d.domain=?''',(domain,)).fetchone()
         accounts=db.execute('SELECT * FROM email_accounts WHERE domain=? ORDER BY address',(domain,)).fetchall()
         aliases={x['id']:[] for x in accounts}
         for x in db.execute('SELECT * FROM email_aliases WHERE account_id IN (SELECT id FROM email_accounts WHERE domain=?) ORDER BY source',(domain,)): aliases.setdefault(x['account_id'],[]).append(x)
@@ -570,12 +599,14 @@ def client_domains(client_id):
     # Module authorization is checked separately on every request.
     with core.repository.transaction() as db:
         rows=[dict(x) for x in db.execute('''SELECT d.domain,d.quota_bytes,d.used_bytes,d.state,d.observed_at
-            FROM email_domains d JOIN assignments x ON x.domain=d.domain AND x.client_id=d.client_id
-            WHERE d.client_id=? ORDER BY d.domain''',(client_id,))]
+            FROM email_domains d JOIN assignments x ON x.domain=d.domain AND x.client_id=?
+            JOIN assignment_services s ON s.domain=x.domain AND s.service='email'
+            ORDER BY d.domain''',(client_id,))]
         accounts=[dict(x) for x in db.execute('''SELECT a.id,a.address,a.domain,a.state,a.quota_bytes,a.used_bytes,a.observed_at
             FROM email_accounts a JOIN email_domains d ON d.domain=a.domain
-            JOIN assignments x ON x.domain=d.domain AND x.client_id=d.client_id
-            WHERE a.client_id=? AND d.client_id=? ORDER BY a.address''',(client_id,client_id))]
+            JOIN assignments x ON x.domain=d.domain AND x.client_id=?
+            JOIN assignment_services s ON s.domain=x.domain AND s.service='email'
+            WHERE a.client_id=? ORDER BY a.address''',(client_id,client_id))]
     for row in rows: row['status']=source_state(row['observed_at'])
     for row in accounts: row['status']=source_state(row['observed_at'])
     return rows,accounts

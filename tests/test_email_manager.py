@@ -1,7 +1,7 @@
 """Email manager tests use only the simulated provider and synthetic identities."""
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from datetime import datetime, timedelta, timezone
 
 import test_panel as f
@@ -87,6 +87,22 @@ class DisabledWritesTests(unittest.TestCase):
   with f.app.app_context(),f.clients.connect() as db:
    self.assertEqual(db.execute('SELECT state FROM email_accounts').fetchone()[0],'active')
    self.assertEqual(db.execute('SELECT COUNT(*) FROM email_audit').fetchone()[0],0)
+ def test_enabled_domain_create_is_journalled_and_unassigned(self):
+  from maily.adapters import stalwart_write
+  provider=Mock()
+  provider.create_domain.return_value={'id':'domain-opaque-route'}
+  provider.list_principals.return_value=[{'id':'domain-opaque-route','name':'new.example.test'}]
+  with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True), \
+       patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True), \
+       patch.object(email,'_write_adapter',return_value=provider):
+   response=self.admin.post('/dashboard/email/domains',headers=f.H,data={
+    'domain':'new.example.test','idempotency_key':'e1'*16,'csrf':'admin-csrf'})
+  self.assertEqual(response.status_code,303)
+  provider.create_domain.assert_called_once_with('new.example.test')
+  with f.app.app_context(),f.clients.connect() as db:
+   self.assertIsNone(db.execute('SELECT client_id FROM email_domains WHERE domain=?',('new.example.test',)).fetchone()['client_id'])
+   self.assertIsNone(db.execute('SELECT 1 FROM assignments WHERE domain=?',('new.example.test',)).fetchone())
+   self.assertEqual(db.execute("SELECT detail FROM email_audit WHERE action='create_domain'").fetchone()['detail'],'confirmed; unassigned')
  def test_transfer_never_exposes_old_account(self):
   with f.app.app_context(),f.clients.connect() as db: db.execute('UPDATE email_domains SET client_id=?',(f.CB,))
   self.assertNotIn(b'info@mail.example.test',self.a.get('/dashboard/client/email',headers=f.H).data)

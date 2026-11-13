@@ -70,6 +70,10 @@ _MESSAGE_TRANSLATIONS = {
     "Não foi possível iniciar a operação de email.": "The email operation could not be started.",
     "O serviço de email está indisponível.": "The email service is unavailable.",
     "O fornecedor não confirmou a criação da caixa.": "The provider did not confirm mailbox creation.",
+    "A criação do domínio ficou pendente de reconciliação. Use a mesma chave para consultar o estado; o pedido não será reenviado.":
+        "Domain creation is awaiting reconciliation. Use the same key to check its state; the request will not be sent again.",
+    "O domínio já existe, a chave conflita ou existe uma operação por reconciliar.":
+        "The domain already exists, the key conflicts, or another operation is awaiting reconciliation.",
     "O fornecedor confirmou a criação, mas a autorização mudou antes da associação local. O recurso ficou sem associação local e requer reconciliação administrativa; a operação não será repetida.":
         "The provider confirmed creation, but authorization changed before the local assignment. The resource remains unassigned and requires administrator reconciliation; the operation will not be retried.",
     "A operação ficou pendente de reconciliação. Não será repetida automaticamente.":

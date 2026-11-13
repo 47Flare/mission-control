@@ -225,8 +225,11 @@ textual e o fluxo de criação/reconciliação aceita IDs JMAP string sem conver
 para inteiro. Quota, alias, suspensão/reactivação, eliminação e reset de
 password têm rota superadmin e journal idempotente próprios. O reset não guarda
 a password, não a reenvia no replay e distingue aceitação JMAP de teste de
-autenticação. As mutações de domínio ainda não têm rotas administrativas
-ligadas ao adaptador. Nenhuma escrita foi ensaiada numa instância descartável
+autenticação. A rota superadmin de criação de domínio está ligada ao adaptador
+e ao journal: uma criação confirmada fica sem associação de cliente, que deve
+ser feita pela gestão de atribuições do Core. Repetições com a mesma chave
+apenas reconciliam por leitura e nunca reenviam a criação. Nenhuma escrita foi
+ensaiada numa instância descartável
 1.1.0. `JMAP_WRITE_ENABLED` e
 `OPERATIONAL_WRITES_ENABLED` mantêm-se falsos. O transporte antigo
 `/api/principal` é legado, incompatível com a API corrente e não deve ser usado.

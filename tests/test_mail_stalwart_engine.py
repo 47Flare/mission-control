@@ -9,6 +9,7 @@ import clients
 import email_manager
 import mail_lab_engine as engine
 import stalwart_write
+from maily.services import remote_mail_operations
 
 
 class StalwartMailboxEngineTests(unittest.TestCase):
@@ -67,6 +68,35 @@ class StalwartMailboxEngineTests(unittest.TestCase):
             self.assertNotIn('fixture-temporary-password',persisted)
             self.assertNotIn(hashlib.sha256(b'fixture-temporary-password').hexdigest(),persisted)
             self.assertNotIn('pbkdf2-sha256',persisted)
+
+    def test_domain_create_journals_once_and_leaves_core_domain_unassigned(self):
+        provider=Mock()
+        provider.create_domain=Mock(return_value={'id':'domain-opaque-7'})
+        provider.list_principals=Mock(return_value=[{'id':'domain-opaque-7','name':'new.example.test'}])
+        result=remote_mail_operations.execute_domain_create(provider,'admin@example.test','d1'*16,'new.example.test')
+        replay=remote_mail_operations.execute_domain_create(provider,'admin@example.test','d1'*16,'new.example.test')
+        self.assertEqual(result['state'],'confirmed')
+        self.assertTrue(replay['replayed'])
+        provider.create_domain.assert_called_once_with('new.example.test')
+        with clients.connect() as db:
+            self.assertIsNone(db.execute('SELECT client_id FROM email_domains WHERE domain=?',('new.example.test',)).fetchone()['client_id'])
+            self.assertIsNone(db.execute('SELECT 1 FROM assignments WHERE domain=?',('new.example.test',)).fetchone())
+
+    def test_uncertain_domain_create_replay_never_sends_second_create(self):
+        provider=Mock()
+        provider.create_domain=Mock(side_effect=stalwart_write.WriteUncertain())
+        with self.assertRaises(remote_mail_operations.OperationUncertain):
+            remote_mail_operations.execute_domain_create(provider,'admin@example.test','d2'*16,'uncertain.example.test')
+        with self.assertRaises(remote_mail_operations.OperationUncertain):
+            remote_mail_operations.execute_domain_create(provider,'admin@example.test','d2'*16,'uncertain.example.test')
+        provider.create_domain.assert_called_once_with('uncertain.example.test')
+
+    def test_domain_create_conflicts_with_existing_catalogue_domain(self):
+        provider=Mock()
+        provider.create_domain=Mock()
+        with self.assertRaises(remote_mail_operations.OperationConflict):
+            remote_mail_operations.execute_domain_create(provider,'admin@example.test','d3'*16,self.DOMAIN)
+        provider.create_domain.assert_not_called()
 
     def test_current_jmap_opaque_account_id_survives_create_credential_and_reconcile(self):
         adapter=stalwart_write.JmapWriteAdapter(session=Mock())

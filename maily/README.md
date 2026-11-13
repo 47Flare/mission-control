@@ -17,6 +17,11 @@ read catalogue covers domains, user accounts, aliases, quotas, readiness,
 advertised capabilities and mailing-list identity/status. A JMAP write adapter
 now implements account/domain creation and supported account updates behind
 two closed operational flags. The list view does not request recipients.
+Domain creation uses a dedicated actor-keyed operation journal and read-based
+reconciliation. A confirmed domain is added to the Maily catalogue without a
+client assignment; ownership and the email service assignment remain Core
+operations. Replaying an uncertain create uses the same key and never sends a
+second create request.
 Enterprise-only tenants, stored telemetry, and SCIM are outside the free-edition
 MVP.
 
