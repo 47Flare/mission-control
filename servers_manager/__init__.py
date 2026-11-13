@@ -57,7 +57,7 @@ table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:.65rem;b
 <div><label for="ownership">{{ labels.ownership }}</label><select id="ownership" name="ownership">{% for value,label in ownerships %}<option value="{{ value }}" {% if server and server.ownership==value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div></div>
 <label for="description">{{ labels.description }}</label><textarea id="description" name="description" maxlength="1000">{{ server.description if server else '' }}</textarea>
 <label for="ssh_fingerprint">{{ labels.fingerprint }}</label><input id="ssh_fingerprint" name="ssh_fingerprint" maxlength="255" value="{{ server.ssh_fingerprint or '' if server else '' }}">
-<label for="account_ids">{{ labels.accounts }}</label><textarea id="account_ids" name="account_ids" maxlength="2048">{{ account_ids }}</textarea><small class="muted">{{ labels.account_hint }}</small>
+<label for="account_ids">{{ labels.accounts }}</label><select id="account_ids" name="account_ids" multiple size="8">{% for account in available_accounts %}<option value="{{ account.id }}" {% if account.id in selected_accounts %}selected{% endif %}>{{ account.name }} ({{ account.id }})</option>{% endfor %}</select><small class="muted">{{ labels.account_hint }}</small>
 <button type="submit">{{ labels.save }}</button></form>
 {% elif mode == 'detail' %}<p><a href="{{ url_for('servers_manager.index') }}">{{ back }}</a></p><section class="card"><p>{{ server.description or '—' }}</p><dl>{% for key,value in detail.items() %}<dt>{{ key }}</dt><dd>{{ value if value else '—' }}</dd>{% endfor %}</dl><p>{{ labels.accounts }}: {{ accounts|join(', ') if accounts else '—' }}</p><p>{{ labels.registry }}: {{ server.registry_sync }}</p><a class="button" href="{{ url_for('servers_manager.edit', server_id=server.id) }}">{{ labels.edit }}</a>
 {% if server.status != 'archived' %}<form method="post" action="{{ url_for('servers_manager.archive', server_id=server.id) }}"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}"><button type="submit">{{ labels.archive }}</button></form>{% endif %}</section>{% endif %}</main></html>"""
@@ -67,6 +67,8 @@ class ServersManagerPlugin:
     def __init__(self):
         self._store = None
         self._resources = None
+        self._account_directory = None
+        self._account_context = None
 
     def register(self, context):
         settings = context.settings
@@ -75,6 +77,12 @@ class ServersManagerPlugin:
             path = None
         self._store = InventoryStore(path)
         self._resources = context.resources
+        ports = context.services.plugin_ports
+        self._account_directory = ports.get("core.account_directory")
+        self._account_context = ports.get("core.account_context")
+        self._account_resolver = (self._account_context.resolve
+                                  if callable(getattr(self._account_context, "resolve", None))
+                                  else self._account_context if callable(self._account_context) else None)
         if self._resources is None:
             raise RuntimeError("servers_manager_resource_registry_unavailable")
         bp = Blueprint("servers_manager", __name__, root_path=_package_root())
@@ -99,12 +107,28 @@ class ServersManagerPlugin:
             common.update(values)
             return render_template_string(_PAGE, **common)
 
+        def account_options():
+            if self._account_directory is None:
+                raise RegistrySyncError("account_directory_unavailable")
+            directory = (self._account_directory.for_plugin("servers-manager")
+                         if callable(getattr(self._account_directory, "for_plugin", None))
+                         else self._account_directory)
+            return list(directory.list_active())
+
+        def validate_accounts(account_ids):
+            accounts = self._store._accounts(account_ids)
+            if accounts and not callable(self._account_resolver):
+                raise RegistrySyncError("account_context_unavailable")
+            for account_id in accounts:
+                if self._account_resolver(account_id) is None:
+                    raise InventoryValidationError("account_unavailable")
+
         @bp.get("/servers-manager")
         def index():
             _identity(context)
             flush_audit()
             try:
-                self._store.retry_pending(self._resources)
+                self._store.retry_pending(self._resources, self._account_resolver)
             except Exception:
                 current_app.logger.warning("servers_manager_registry_retry_pending")
             rows = self._store.list_servers()
@@ -118,15 +142,17 @@ class ServersManagerPlugin:
         @bp.get("/servers-manager/new")
         def new_server():
             _identity(context)
-            return page("form", server=None, account_ids="", action=url_for("servers_manager.create"), message=None, error=False)
+            return page("form", server=None, available_accounts=account_options(), selected_accounts=[], action=url_for("servers_manager.create"), message=None, error=False)
 
         @bp.post("/servers-manager")
         def create():
             _identity(context)
             try:
-                server = self._store.create(request.form, request.form.get("account_ids", ""))
+                selected = request.form.getlist("account_ids")
+                validate_accounts("\n".join(selected))
+                server = self._store.create(request.form, "\n".join(selected))
                 flush_audit()
-                self._store.sync_server(server["id"], self._resources)
+                self._store.sync_server(server["id"], self._resources, self._account_resolver)
                 return redirect(url_for("servers_manager.detail", server_id=server["id"], message="created"), code=303)
             except InventoryValidationError:
                 abort(400)
@@ -163,15 +189,17 @@ class ServersManagerPlugin:
             server = self._store.get(server_id)
             if server is None:
                 abort(404)
-            return page("form", server=server, account_ids="\n".join(self._store.accounts(server_id)), action=url_for("servers_manager.update", server_id=server_id), message=None, error=False)
+            return page("form", server=server, available_accounts=account_options(), selected_accounts=self._store.accounts(server_id), action=url_for("servers_manager.update", server_id=server_id), message=None, error=False)
 
         @bp.post("/servers-manager/<server_id>")
         def update(server_id):
             _identity(context)
             try:
-                self._store.update(server_id, request.form, request.form.get("account_ids", ""))
+                selected = request.form.getlist("account_ids")
+                validate_accounts("\n".join(selected))
+                self._store.update(server_id, request.form, "\n".join(selected))
                 flush_audit()
-                self._store.sync_server(server_id, self._resources)
+                self._store.sync_server(server_id, self._resources, self._account_resolver)
                 return redirect(url_for("servers_manager.detail", server_id=server_id, message="updated"), code=303)
             except InventoryValidationError:
                 abort(400)
@@ -187,7 +215,7 @@ class ServersManagerPlugin:
             try:
                 self._store.archive(server_id)
                 flush_audit()
-                self._store.sync_server(server_id, self._resources)
+                self._store.sync_server(server_id, self._resources, self._account_resolver)
                 return redirect(url_for("servers_manager.detail", server_id=server_id, message="archived"), code=303)
             except KeyError:
                 abort(404)
@@ -204,17 +232,11 @@ class ServersManagerPlugin:
             "update": {"POST": "core:authenticated"},
             "archive": {"POST": "core:authenticated"},
         })
-        context.add_menu_item({"key": "servers-manager.home", "label": {"pt": "Servidores", "en": "Servers Manager"}, "endpoint": "servers_manager.index"})
+        context.add_menu_item({"key": "servers-manager.home", "label": {"pt": "Servidores", "en": "Servers Manager"}, "endpoint": "servers_manager.index", "roles": ["superadmin"]})
 
     def initialize(self, _context):
         if self._store is None or self._resources is None:
             raise RuntimeError("servers_manager_not_registered")
-        try:
-            self._store.reconcile_all()
-            self._store.retry_pending(self._resources)
-        except Exception:
-            # Inventory remains usable; durable outbox marks work for retries.
-            pass
         try:
             self._store.flush_audit(_context.services.audit)
         except Exception:

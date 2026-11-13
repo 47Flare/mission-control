@@ -351,7 +351,7 @@ class InventoryStore:
         finally:
             db.close()
 
-    def sync_server(self, server_id, registry):
+    def sync_server(self, server_id, registry, account_context=None):
         pending = self._pending(server_id)
         for task in pending:
             if not self._intent_matches(task, task["desired_status"]):
@@ -361,7 +361,16 @@ class InventoryStore:
                 metadata = {"name": task["name"], "server_type": task["server_type"], "environment": task["environment"]}
                 # The Registry's idempotent upsert also rebinds after provider
                 # epoch changes and recovers a lost local revision checkpoint.
-                result = registry.register(task["account_id"], "servers-manager.inventory", "server", server_id, metadata)
+                if not callable(account_context):
+                    raise RegistrySyncError("account_context_unavailable")
+                scoped_context = account_context(task["account_id"])
+                if scoped_context is None:
+                    raise RegistrySyncError("account_context_denied")
+                service_id = registry.resolve_service_id(
+                    "servers-manager.inventory", context=scoped_context)
+                if not isinstance(service_id, str) or not service_id:
+                    raise RegistrySyncError("service_association_unavailable")
+                result = registry.register(task["account_id"], service_id, "server", server_id, metadata)
                 resource_id, revision = _value(result, "id"), _value(result, "revision")
                 if not isinstance(resource_id, str) or type(revision) is not int:
                     raise RegistrySyncError("registry_result_invalid")
@@ -383,11 +392,11 @@ class InventoryStore:
         if any(item["desired_status"] == "active" for item in self._pending(server_id)):
             raise RegistrySyncError("registry_sync_pending")
 
-    def retry_pending(self, registry):
+    def retry_pending(self, registry, account_context=None):
         seen = set()
         for item in self._pending():
             if item["server_id"] not in seen:
-                self.sync_server(item["server_id"], registry)
+                self.sync_server(item["server_id"], registry, account_context)
                 seen.add(item["server_id"])
 
     def _intent_matches(self, task, status):

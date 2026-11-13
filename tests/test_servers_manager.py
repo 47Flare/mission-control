@@ -10,6 +10,9 @@ from core.plugin_registry import manifest_from_mapping
 from core.plugins import PluginSource
 from core.resource_registry import (ResourceRegistryDenied,
                                     SQLiteResourceRegistry)
+from core.administration import AdministrationStore
+from core.account_context import SuperadminAccountContextResolver
+from core.account_directory import SuperadminAccountDirectory
 from servers_manager import create_plugin
 from servers_manager.store import InventoryStore, InventoryValidationError
 
@@ -137,9 +140,14 @@ class InventoryStoreTests(unittest.TestCase):
 
     def test_registry_publication_uses_allowlisted_non_sensitive_metadata(self):
         item = self.store.create(form(), "acct_a")
-        self.store.sync_server(item["id"], self.registry)
-        call = self.registry.calls[0]
-        self.assertEqual(call[:5], ("register", "acct_a", "servers-manager.inventory", "server", item["id"]))
+        class Registry(FakeRegistry):
+            def resolve_service_id(self, key, *, context):
+                self.context = context
+                return "svc_acct_a" if key == "servers-manager.inventory" else None
+        registry = Registry()
+        self.store.sync_server(item["id"], registry, lambda account: account)
+        call = registry.calls[0]
+        self.assertEqual(call[:5], ("register", "acct_a", "svc_acct_a", "server", item["id"]))
         self.assertEqual(set(call[5]), {"name", "server_type", "environment"})
         self.assertNotIn("ip_address", call[5])
         self.assertNotIn("management_port", call[5])
@@ -148,11 +156,14 @@ class InventoryStoreTests(unittest.TestCase):
 
     def test_updates_reconcile_through_idempotent_registry_registration(self):
         item = self.store.create(form(), "acct_a")
-        self.store.sync_server(item["id"], self.registry)
-        original_id = self.registry.items[("acct_a", item["id"])]["id"]
+        class Registry(FakeRegistry):
+            def resolve_service_id(self, key, *, context): return "svc_acct_a"
+        registry = Registry()
+        self.store.sync_server(item["id"], registry, lambda account: account)
+        original_id = registry.items[("acct_a", item["id"])]["id"]
         self.store.update(item["id"], form("changed"), "acct_a")
-        self.store.sync_server(item["id"], self.registry)
-        updated = self.registry.items[("acct_a", item["id"])]
+        self.store.sync_server(item["id"], registry, lambda account: account)
+        updated = registry.items[("acct_a", item["id"])]
         self.assertEqual(updated["id"], original_id)
         self.assertEqual(updated["metadata"]["name"], "changed")
 
@@ -160,10 +171,14 @@ class InventoryStoreTests(unittest.TestCase):
         item = self.store.create(form(), "acct_a")
         self.registry.fail = True
         with self.assertRaises(RuntimeError):
-            self.store.sync_server(item["id"], self.registry)
+            class Registry(FakeRegistry):
+                def resolve_service_id(self, key, *, context): return "svc_acct_a"
+            # Retain the failure toggle from the shared fixture.
+            registry = Registry(); registry.fail = True
+            self.store.sync_server(item["id"], registry, lambda account: account)
         self.assertEqual(self.store.list_servers()[0]["registry_sync"], "pending")
-        self.registry.fail = False
-        self.store.retry_pending(self.registry)
+        registry.fail = False
+        self.store.retry_pending(registry, lambda account: account)
         self.assertEqual(self.store.list_servers()[0]["registry_sync"], "synced")
 
     def test_older_sync_cannot_clear_a_newer_deactivation_intent(self):
@@ -171,6 +186,7 @@ class InventoryStoreTests(unittest.TestCase):
         parent = self
         class RacingRegistry(FakeRegistry):
             changed = False
+            def resolve_service_id(self, key, *, context): return "svc_acct_a"
             def register(self, *args, **kwargs):
                 result = super().register(*args, **kwargs)
                 if not self.changed:
@@ -178,43 +194,53 @@ class InventoryStoreTests(unittest.TestCase):
                     parent.store.update(item["id"], form(status="inactive"), "acct_a")
                 return result
         registry = RacingRegistry()
-        self.store.sync_server(item["id"], registry)
+        self.store.sync_server(item["id"], registry, lambda account: account)
         self.assertEqual(self.store.list_servers()[0]["registry_sync"], "pending")
-        self.store.sync_server(item["id"], registry)
+        self.store.sync_server(item["id"], registry, lambda account: account)
         self.assertEqual(registry.items[("acct_a", item["id"])]["status"], "revoked")
         self.assertEqual(self.store.list_servers()[0]["registry_sync"], "synced")
 
     def test_revocation_committed_before_lost_response_is_reconciled(self):
         item = self.store.create(form(), "acct_a")
-        self.store.sync_server(item["id"], self.registry)
+        class BaseRegistry(FakeRegistry):
+            def resolve_service_id(self, key, *, context): return "svc_acct_a"
+        base_registry = BaseRegistry()
+        self.store.sync_server(item["id"], base_registry, lambda account: account)
         class ResourceRegistryConflict(RuntimeError):
             pass
         class LostResponseRegistry(FakeRegistry):
+            def resolve_service_id(self, key, *, context): return "svc_acct_a"
             def invalidate(self, resource_id, *, expected_revision):
                 super().invalidate(resource_id, expected_revision=expected_revision)
                 raise ResourceRegistryConflict("resource_revision_conflict")
         registry = LostResponseRegistry()
-        registry.items = self.registry.items
+        registry.items = base_registry.items
         self.store.archive(item["id"])
-        self.store.sync_server(item["id"], registry)
+        self.store.sync_server(item["id"], registry, lambda account: account)
         self.assertEqual(registry.items[("acct_a", item["id"])]["status"], "revoked")
         self.assertEqual(self.store.list_servers()[0]["registry_sync"], "synced")
 
     def test_detached_account_and_inactive_server_revoke_registry_resource(self):
         item = self.store.create(form(), "acct_a")
-        self.store.sync_server(item["id"], self.registry)
-        resource = self.registry.items[("acct_a", item["id"])]["id"]
+        class Registry(FakeRegistry):
+            def resolve_service_id(self, key, *, context): return "svc_acct_a"
+        registry = Registry()
+        self.store.sync_server(item["id"], registry, lambda account: account)
+        resource = registry.items[("acct_a", item["id"])]["id"]
         self.store.update(item["id"], form(status="inactive"), "")
-        self.store.sync_server(item["id"], self.registry)
-        self.assertEqual(self.registry.items[("acct_a", item["id"])]["status"], "revoked")
-        self.assertTrue(any(call[0] == "invalidate" and call[1] == resource for call in self.registry.calls))
+        self.store.sync_server(item["id"], registry, lambda account: account)
+        self.assertEqual(registry.items[("acct_a", item["id"])]["status"], "revoked")
+        self.assertTrue(any(call[0] == "invalidate" and call[1] == resource for call in registry.calls))
 
     def test_archiving_revokes_published_resource_without_deleting_inventory(self):
         item = self.store.create(form(), "acct_a")
-        self.store.sync_server(item["id"], self.registry)
+        class Registry(FakeRegistry):
+            def resolve_service_id(self, key, *, context): return "svc_acct_a"
+        registry = Registry()
+        self.store.sync_server(item["id"], registry, lambda account: account)
         self.store.archive(item["id"])
-        self.store.sync_server(item["id"], self.registry)
-        self.assertEqual(self.registry.items[("acct_a", item["id"])]["status"], "revoked")
+        self.store.sync_server(item["id"], registry, lambda account: account)
+        self.assertEqual(registry.items[("acct_a", item["id"])]["status"], "revoked")
         self.assertIsNotNone(self.store.get(item["id"]))
 
 
@@ -224,78 +250,137 @@ class PluginIntegrationTests(unittest.TestCase):
         manifest = manifest_from_mapping(raw)
         self.assertEqual((manifest.name, manifest.resource_registry_version), ("servers-manager", 1))
         self.assertEqual(manifest.resource_types[0]["id"], "server")
+        self.assertEqual(manifest.navigation[0]["roles"], ["superadmin"])
         self.assertEqual(create_plugin().__class__.__name__, "ServersManagerPlugin")
 
     def test_real_registry_requires_host_owned_account_service_association(self):
         raw = json.loads((Path(__file__).parents[1] / "servers_manager" / "manifest.json").read_text(encoding="utf-8"))
         manifest = manifest_from_mapping(raw)
         with tempfile.TemporaryDirectory() as tmp:
-            active = {"servers-manager": True}
-            services = {"acct_a"}
-            registry = SQLiteResourceRegistry(Path(tmp) / "registry.sqlite3",
-                service_is_active=lambda account, service, plugin:
-                    account in services and service == "servers-manager.inventory" and plugin == "servers-manager",
-                services_for_account=lambda account: ("servers-manager.inventory",) if account in services else ())
-            registry.initialize_schema()
-            registry.synchronize_lifecycle(active)
-            identity = lambda: Identity("synthetic-admin", None, "superadmin", True)
+            admin_db = Path(tmp) / "administration.sqlite3"
+            admin_db.touch()
+            admin = AdministrationStore(admin_db)
+            admin.initialize_schema()
+            account_a = admin.mutate("test-admin", "account_create", {"name": "Synthetic A"})
+            account_b = admin.mutate("test-admin", "account_create", {"name": "Synthetic B"})
+            catalog_id = "sc_servers_manager"
+            with admin._connect() as db:
+                db.execute("INSERT INTO core_service_catalog VALUES(?,?,?,?,?,'active',?,?,?,?)",
+                           (catalog_id, "servers-manager.inventory", "Servers Manager", "inventory",
+                            "servers-manager", "synthetic test service", "test-admin", "now", "now"))
+                db.commit()
+            self.addCleanup(lambda: None)
+            association_id = admin.associate_catalog_service("test-admin", account_a, catalog_id)
+            admin.update_account_service("test-admin", association_id, {"status": "active"})
+            identity_state = {"value": Identity("synthetic-admin", None, "superadmin", True)}
+            identity_service = type("IdentityService", (), {
+                "current_identity": lambda _self: identity_state["value"]})()
             auth = type("Auth", (), {"authorize": lambda *_a: AuthorizationDecision(True)})()
+            resolver = SuperadminAccountContextResolver(identity_service, auth, admin.account_is_active)
+            registry = SQLiteResourceRegistry(Path(tmp) / "registry.sqlite3",
+                service_is_active=admin.resource_service_is_active,
+                services_for_account=admin.resource_services_for_account)
+            registry.initialize_schema()
+            directory = SuperadminAccountDirectory(identity_service, auth, admin.active_accounts_for_plugin_admin).for_plugin("servers-manager")
+            self.assertEqual({entry["id"] for entry in directory.list_active()}, {account_a, account_b})
+            account_context = resolver(account_a)
+            account_context_b = resolver(account_b)
+            active = {"servers-manager": True}
+            registry.synchronize_lifecycle(active)
             view = registry.for_plugin("servers-manager", manifest, readable_types=(),
-                readable_relations=(), identity=identity,
-                client_context=lambda: None, authorization=auth,
+                readable_relations=(), identity=identity_service,
+                client_context=lambda: None, authorization=auth, account_context_resolver=resolver,
                 active_plugin=lambda plugin: active.get(plugin) is True)
-            published = view.register("acct_a", "servers-manager.inventory", "server", "server_stable_id",
+            actual_service_id = view.resolve_service_id("servers-manager.inventory", context=account_context)
+            self.assertEqual(actual_service_id, association_id)
+            self.assertNotEqual(actual_service_id, "servers-manager.inventory")
+            self.assertIsNone(view.resolve_service_id("servers-manager.inventory", context=account_context_b))
+            published = view.register(account_a, actual_service_id, "server", "server_stable_id",
                                        {"name": "edge", "server_type": "physical", "environment": "production"})
             self.assertEqual((published.account_id, published.provider_id, published.service_id),
-                             ("acct_a", "servers-manager", "servers-manager.inventory"))
-            refreshed = view.register("acct_a", "servers-manager.inventory", "server", "server_stable_id",
+                             (account_a, "servers-manager", association_id))
+            refreshed = view.register(account_a, actual_service_id, "server", "server_stable_id",
                                       {"name": "edge-new", "server_type": "physical", "environment": "production"})
             self.assertEqual(refreshed.id, published.id)
             self.assertEqual(refreshed.revision, published.revision + 1)
             self.assertEqual(refreshed.metadata["name"], "edge-new")
             with self.assertRaises(ResourceRegistryDenied):
-                view.register("acct_b", "servers-manager.inventory", "server", "server_stable_id",
+                view.register(account_b, actual_service_id, "server", "server_stable_id",
                               {"name": "edge", "server_type": "physical", "environment": "production"})
-            self.assertEqual(len(registry.audit_rows()), 2)
+            with self.assertRaises(ResourceRegistryDenied):
+                view.register(account_a, "servers-manager.inventory", "server", "wrong_service_key",
+                              {"name": "edge", "server_type": "physical", "environment": "production"})
+            identity_state["value"] = Identity("synthetic-client", account_a, "client", True)
+            with self.assertRaises(PermissionError):
+                directory.list_active()
+            self.assertIsNone(resolver(account_a))
+            self.assertEqual(len(registry.audit_rows()), 4)
+            registry.close()
+            admin.close()
+            del view, resolver, directory, account_context, account_context_b, registry, admin
 
     def test_reactivation_republishes_resources_in_new_registry_epoch(self):
         raw = json.loads((Path(__file__).parents[1] / "servers_manager" / "manifest.json").read_text(encoding="utf-8"))
         manifest = manifest_from_mapping(raw)
         with tempfile.TemporaryDirectory() as tmp:
-            service_active = {"acct_a"}
+            admin_db = Path(tmp) / "administration.sqlite3"
+            admin_db.touch()
+            admin = AdministrationStore(admin_db)
+            admin.initialize_schema()
+            account = admin.mutate("test-admin", "account_create", {"name": "Synthetic"})
+            catalog_id = "sc_servers_manager"
+            with admin._connect() as db:
+                db.execute("INSERT INTO core_service_catalog VALUES(?,?,?,?,?,'active',?,?,?,?)",
+                           (catalog_id, "servers-manager.inventory", "Servers Manager", "inventory",
+                            "servers-manager", "synthetic test service", "test-admin", "now", "now"))
+                db.commit()
+            association_id = admin.associate_catalog_service("test-admin", account, catalog_id)
+            admin.update_account_service("test-admin", association_id, {"status": "active"})
+            identity_service = type("IdentityService", (), {
+                "current_identity": lambda _self: Identity("synthetic-admin", None, "superadmin", True)})()
+            auth = type("Auth", (), {"authorize": lambda *_a: AuthorizationDecision(True)})()
+            resolver = SuperadminAccountContextResolver(identity_service, auth, admin.account_is_active)
             active = {"servers-manager": True}
             registry = SQLiteResourceRegistry(Path(tmp) / "registry.sqlite3",
-                service_is_active=lambda account, service, plugin:
-                    account in service_active and service == "servers-manager.inventory" and plugin == "servers-manager",
-                services_for_account=lambda account: ("servers-manager.inventory",) if account in service_active else ())
+                service_is_active=admin.resource_service_is_active,
+                services_for_account=admin.resource_services_for_account)
             registry.initialize_schema()
             registry.synchronize_lifecycle(active)
-            identity = lambda: Identity("synthetic-admin", None, "superadmin", True)
-            auth = type("Auth", (), {"authorize": lambda *_a: AuthorizationDecision(True)})()
             view = registry.for_plugin("servers-manager", manifest, readable_types=(), readable_relations=(),
-                identity=identity, client_context=lambda: None, authorization=auth,
+                identity=identity_service, client_context=lambda: None, authorization=auth, account_context_resolver=resolver,
                 active_plugin=lambda plugin: active.get(plugin) is True)
             store = InventoryStore(str(Path(tmp) / "inventory.sqlite3"))
-            server = store.create(form(), "acct_a")
-            store.retry_pending(view)
-            first = store._ref(server["id"], "acct_a")["resource_id"]
+            server = store.create(form(), account)
+            store.retry_pending(view, resolver)
+            first = store._ref(server["id"], account)["resource_id"]
             registry.synchronize_lifecycle({"servers-manager": False})
             registry.synchronize_lifecycle({"servers-manager": True})
             active["servers-manager"] = True
             store.reconcile_all()
-            store.retry_pending(view)
-            second = store._ref(server["id"], "acct_a")["resource_id"]
+            store.retry_pending(view, resolver)
+            second = store._ref(server["id"], account)["resource_id"]
             self.assertNotEqual(first, second)
             self.assertEqual(store.list_servers()[0]["registry_sync"], "synced")
+            registry.close()
+            admin.close()
+            del view, resolver, identity_service, store, account, association_id, auth, active, manifest, registry, admin
 
     def _app(self, tmpdir):
         state = {"identity": Identity("synthetic-admin", None, "superadmin", True)}
         registry = FakeRegistry()
+        class AccountDirectory:
+            def list_active(self):
+                return ({"id": "acct_a", "name": "Synthetic A"}, {"id": "acct_b", "name": "Synthetic B"})
+        class AccountContext:
+            def __call__(self, account_id):
+                return account_id if account_id in {"acct_a", "acct_b"} else None
+        account_context = AccountContext()
         class Host:
             identity = authorization = audit = None
             client_context = None
             hosting_context = None
-            plugin_ports = {}
+            plugin_ports = {"core.account_context": account_context,
+                            "core.account_directory": AccountDirectory()}
             def current_identity(self):
                 return state["identity"]
             def authorize(self, request):
@@ -319,11 +404,13 @@ class PluginIntegrationTests(unittest.TestCase):
         host.plugin_configuration = ConfigProvider()
         raw = json.loads((Path(__file__).parents[1] / "servers_manager" / "manifest.json").read_text(encoding="utf-8"))
         manifest = manifest_from_mapping(raw)
-        source = PluginSource(manifest, create_plugin)
+        source = PluginSource(manifest, create_plugin,
+                              port_keys=("core.account_context", "core.account_directory"))
         app = create_core_app(secret_key="synthetic-session-key-for-tests-only",
                               services=host, sources=(source,), enabled_plugins=(manifest.name,),
                               trusted_plugins=(manifest.name,), config=CoreConfig())
         app.testing = True
+        app.extensions["test_registry"] = registry
         return app, state, registry
 
     def test_route_requires_superadmin_even_if_policy_would_be_granted(self):
@@ -333,6 +420,7 @@ class PluginIntegrationTests(unittest.TestCase):
             self.assertEqual(client.get("/servers-manager").status_code, 200)
             state["identity"] = Identity("synthetic-client", "acct_a", "client", True)
             self.assertEqual(client.get("/servers-manager").status_code, 403)
+            self.assertEqual(client.get("/servers-manager/new").status_code, 403)
 
     def test_writes_require_core_csrf_and_validated_server_data(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -348,6 +436,52 @@ class PluginIntegrationTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertIn("edge-01", response.get_data(as_text=True))
             self.assertEqual(len(registry.calls), 0)
+
+    def test_account_selector_lists_only_authorized_directory_results(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app, _, _ = self._app(tmp)
+            response = app.test_client().get("/servers-manager/new")
+            self.assertEqual(response.status_code, 200)
+            body = response.get_data(as_text=True)
+            self.assertIn("Synthetic A (acct_a)", body)
+            self.assertIn('multiple size="8"', body)
+            self.assertNotIn("textarea id=\"account_ids\"", body)
+
+    def test_account_selector_fails_closed_without_host_capability(self):
+        raw = json.loads((Path(__file__).parents[1] / "servers_manager" / "manifest.json").read_text(encoding="utf-8"))
+        manifest = manifest_from_mapping(raw)
+        with tempfile.TemporaryDirectory() as tmp:
+            class Host:
+                identity = authorization = audit = None
+                client_context = hosting_context = None
+                plugin_ports = {}
+                resource_registry = None
+                plugin_configuration = None
+                def current_identity(self):
+                    return Identity("synthetic-admin", None, "superadmin", True)
+                def authorize(self, _request):
+                    return AuthorizationDecision(True)
+                def emit(self, *_args):
+                    return None
+            host = Host()
+            host.identity = host.authorization = host.audit = host
+            class Hub:
+                def for_plugin(self, *_args, **_kwargs): return FakeRegistry()
+                def synchronize_lifecycle(self, _states): return None
+            host.resource_registry = Hub()
+            class Config:
+                def get(self, _key, default=None): return default
+            class ConfigProvider:
+                def for_plugin(self, *_args): return Config()
+            host.plugin_configuration = ConfigProvider()
+            app = create_core_app(secret_key="synthetic-session-key-for-tests-only", services=host,
+                sources=(PluginSource(manifest, create_plugin, port_keys=(
+                    "core.account_context", "core.account_directory")),),
+                enabled_plugins=(manifest.name,), trusted_plugins=(manifest.name,), config=CoreConfig())
+            app.testing = True
+            with self.assertRaises(Exception) as failure:
+                app.test_client().get("/servers-manager/new")
+            self.assertIn("account_directory_unavailable", str(failure.exception))
 
     def test_core_inactive_and_active_composition_route_lifecycle(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -12,7 +12,8 @@
     "key": "servers-manager.home",
     "path": "/servers-manager",
     "label": {"pt": "Servidores", "en": "Servers Manager"},
-    "permission": null
+    "permission": null,
+    "roles": ["superadmin"]
   }],
   "configuration": ["servers-manager.database_path"],
   "configuration_schema": [{
