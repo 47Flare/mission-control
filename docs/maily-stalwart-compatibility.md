@@ -76,8 +76,9 @@ uma associação/grant explícita por lista.
 - A wheel foi instalada na venv temporária `devdata/plugin-test-venv` sem índice
   nem dependências adicionais; `pip check` e a importação isolada do entry point
   passaram. A wheel anterior também passou pelo verificador Core de entry point/
-  RECORD após retirar o checkout Core do caminho de importação. SHA-256 da wheel
-  actual: `ac9c276764a92a3d5f9868481a6ccb3bb50682823ae7407f67209eef25c89695`.
+  RECORD após retirar o checkout Core do caminho de importação. A wheel actual,
+  com o schema de configuração namespaced, passou novamente `pip check` e a
+  importação isolada do entry point. SHA-256: `659036c2c13678594cb0bae115eb69f3462cbb7aa925609adaeeacb9728320a5`.
 - Testes focados de Maily, adaptador JMAP, catálogo Core, permissões/CSRF e
   integração entre módulos: **64 passaram, 7 ignorados**.
 - Após acrescentar o diagnóstico de prontidão JMAP e a apresentação limitada
@@ -85,7 +86,7 @@ uma associação/grant explícita por lista.
   `test_maily_plugin` passaram: **38 testes**.
 - A validação combinada mais recente dos seis grupos focados (incluindo catálogo,
   permissões, transferência entre módulos, projeção de suspensão e catálogo de
-  listas) passou: **70 testes, 7 ignorados**.
+  listas e configuração Core scoped) passou: **72 testes, 7 ignorados**.
 - A suite completa do checkout foi executada (1082 testes) e não ficou verde.
   Após corrigir as quatro falhas de criação do adaptador sem configuração Core,
   os testes Maily/Core focados passaram. Um grupo de 39 verificações Core ainda
@@ -104,14 +105,23 @@ commit original do exercício standalone). A linha divergente
 `feature/atlas-core2-consolidation` não foi usada como base para a branch de
 entrega.
 
-O contrato fornece `CoreConfig`, `SecretProvider`, `AuditSink`, autorização,
-contexto de cliente/alojamento, `PluginContext`, `plugin_ports` e metadata de
-configuração. O manifesto Maily 1.3.0 declara URL, chave secreta e diagnóstico;
-isso não prova que os valores persistidos pela administração cheguem ao runtime.
-A composição host-owned tem de injectar settings globais e o `SecretProvider`
-namespaced. `CorePluginSettingsPort` cobre settings de utilizador/conta, não a
-leitura de settings globais do plugin. `ai_actions` é metadata e não executa
-ações; o contrato consultado não define um broker Kiki.
+O contrato usado na base desta branch fornece `CoreConfig`, `SecretProvider`,
+`AuditSink`, autorização, contexto de cliente/alojamento, `PluginContext`,
+`plugin_ports` e metadata de configuração, mas não liga a configuração
+persistida ao runtime do Maily. Para acompanhar a evolução do Atlas, o manifesto
+agora usa o schema declarativo namespaced (`maily.stalwart.api_url`,
+`maily.stalwart.api_key` e `maily.mail.connection_test_enabled`) e o plugin
+prefere a vista isolada `context.settings` quando o host a injeta. Mantém
+compatibilidade com `CoreConfig` e `SecretProvider` do contrato anterior; se a
+vista isolada existir, nunca procura segredos no provider não scoped.
+
+A branch Atlas `feature/atlas-plugin-settings-contract`, commit
+`ea7a5b2086b64e8524b3e8ab64587c581dfcc35e`, já define `PluginConfigurationProvider`,
+valida schemas e injeta uma vista por plugin. A adaptação Maily é coberta por
+fixtures sintéticas, mas ainda não foi executada dentro dessa composição Core;
+o checkout Core usado nos testes Maily não tem `context.settings`. Portanto a
+persistência e leitura no Core real continuam por validar na composição que
+integrar esse contrato. `ai_actions` continua metadata sem execução Kiki.
 
 O catálogo `core.plugin_sources._CATALOG` é uma allowlist fixa em código Core.
 O Maily já consta dela, mas o registo de qualquer plugin novo continua a exigir
@@ -138,9 +148,11 @@ externos):
    conhecidos do 47Flare; validar DNS antes do pedido não evita DNS rebinding.
    Sem o contrato Core, não é seguro permitir destinos arbitrários nem vários
    servidores definidos por um plugin.
-2. Porta de runtime para leitura dos settings globais de um plugin e dos seus
-   segredos namespaced após gravação pela UI Core, sem permitir que o plugin
-   escolha IDs de scope ou leia segredos de outro plugin.
+2. Adotar a branch/contrato de configuração declarativa do Atlas na composição
+   host que integrar o Maily e validar leitura runtime dos valores e segredos
+   namespaced após gravação pela UI Core. A porta e o schema genérico já existem
+   em `feature/atlas-plugin-settings-contract`; falta provar esta integração
+   Maily no host.
 3. Resolver host-owned registável para `email_domain`, para que associação de
    serviço `email` e grants `email:view`/`email:manage` possam ser delimitados a
    domínios e validados pelo Core em cada pedido. Hoje a associação de domínio
