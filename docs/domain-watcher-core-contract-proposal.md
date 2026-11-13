@@ -1,31 +1,23 @@
-# Proposta de contratos para Core/integração Atlas
+# Proposta de integração — Domain Watcher
 
-Esta é uma proposta dirigida ao agente responsável pelo Core/integração. Não altera o Core e não presume APIs que o SDK v1 ainda não fornece. A enumeração obrigatória/futura está em [domain-watcher-core-requirements.md](domain-watcher-core-requirements.md).
+Referência consultada: `feature/atlas-resource-registry` HEAD `b4f8953859c07d23e61e5b9ad8b62e03b478a03f`, Resource Registry v1.
 
-## Propostas concretas ao responsável Core
+## Pedidos concretos ao responsável Core/integração
 
-1. Disponibilizar bundle host-owned `CoreServices.plugin_ports["domain-watcher"]` com `domain_repository`, `hosting_repository` e `account_directory.exists(account_id)`. Stores devem ser plugin-namespaced, duráveis, transacionais, isoladas da identidade e usar migrações aprovadas. Os Protocols funcionais estão em `domain_watcher/contracts.py`.
-2. Quando não forem a mesma store, fornecer `monitor_repository` com gravação atómica concorrente de resultados, transições e outbox pendente. Garantir unicidade de domínio/chave de servidor, máximo de uma atribuição ativa de alojamento por domínio, histórico sem perda, TTL/desafios e retenção configurável.
-3. Disponibilizar scheduler supervisionado com `register_periodic(job_name, interval_seconds, callback)`, lifecycle, leases/locks interprocesso, heartbeat, timeout, retry limitado e prevenção de overlap. Callback a registar: `MonitorEngine.run_once`; sem threads/loops no plugin.
-4. Disponibilizar `events.emit(event_type, payload, idempotency_key)` durável e assíncrono, com outbox e dispatcher oficial. Entrega falhada não reverte transações; consumidor trata idempotência e `notifications_suppressed`.
-5. Para consumidores inter-plugin, compor `DomainWatcherRegistryProvider` versão `1.0.0` e injetá-lo somente a plugins allowlisted na port key `domain-watcher.registry.v1`. Injetar um `RegistryAccessService` request-bound do host, implementado sobre Identity, ClientContext e AuthorizationService. Este serviço não aceita identidade, papel, permissões nem escopo declarados pelo plugin consumidor.
-6. Autorizar grants/revogações das permissões documentadas, disponibilizar `account_directory` oficial e estabelecer a política de egress pública necessária ao DNS/HTTP de monitorização. Control targets devem ser configuração host-owned, três ou mais hostnames operados independentemente.
+1. Sincronizar o SDK Core desta branch com a revisão que expõe `PluginContext.resources` antes de compor o plugin; não copiar módulos Core para esta branch.
+2. Injetar `domain_repository`, `monitor_repository` e `account_directory` através de `CoreServices.plugin_ports["domain-watcher"]`. O adapter de conta valida existência; qualquer resolução do `service_id` do provider deve ser host-owned e nunca vir do pedido browser.
+3. Ativar domínio como serviço provider associado às contas autorizadas. O Registry v1 valida serviço/conta/provedor no `register`.
+4. Aprovar `resource_read_types=("domain",)` apenas aos consumidores necessários. A declaração do manifesto não concede leitura.
+5. Definir com o responsável Servers uma autoridade e contrato para associação Domain→Hosting. O Registry v1 não dá ao Domainer operação para criar, em nome do provider Servers, uma relação cuja origem é domínio do Domainer e destino é hosting do Servers. Não criar API privada nem contornar a regra de autoria de relações.
+6. Fornecer storage monitor durável, scheduler supervisionado e outbox/dispatcher oficial conforme a tabela de requisitos.
 
-## Contratos feature já definidos
+## Contratos da feature
 
-- Persistência de domínio e alojamento: `DomainRepository`, `HostingRepository`.
-- Monitorização: `DNSResolver`, `HTTPTransport`, `Observability`, `MonitorRepository` (derivado do protocolo de persistência de monitor) e `Clock`.
-- Integração: `AccountDirectory`, `SchedulerPort`, `EventSink`, `RegistryAccessService`.
-- Consulta segura: `DomainInventoryPort` e `HostingInventoryPort`; não retornam endpoints administrativos ou referências de infraestrutura.
+- Publisher Resource Registry: tipo `domain` e metadata `fqdn` apenas.
+- Domainer não publica nem altera recursos de servidores/hosting.
+- Domainer não usa bases, imports ou rotas privadas do Servers.
+- Persistência de domínio/monitor, DNS, HTTP, observabilidade, scheduler e EventSink são adapters da feature/host; ver [requisitos](domain-watcher-core-requirements.md).
 
-Estes protocolos são interfaces da feature e não alegações de que o SDK já os implementa. O host continua autoridade de identidade/autorização. O plugin utiliza somente lifecycle, `plugin_ports`, `PluginContext` e `CoreServices` públicos do SDK v1.
+Eventos estruturados incluem `domain_watcher.incident.opened`, `domain_watcher.incident.recovered`, `domain_watcher.monitor.unknown`, `domain_watcher.monitor.restored`, eventos de verificação/associação/arquivo de domínio e alterações de preferências/manutenção. `events` no manifesto continua metadata e não entrega mensagens.
 
-## Eventos requeridos
-
-`domain_watcher.incident.opened`, `domain_watcher.incident.recovered`, `domain_watcher.monitor.unknown`, `domain_watcher.monitor.restored`, `domain_watcher.domain.verification_requested`, `domain_watcher.hosting.server.created/updated/archived`, `domain_watcher.hosting.account.assigned/unassigned` e `domain_watcher.hosting.domain.assigned/unassigned`.
-
-Eventos têm payload estruturado com IDs, instante quando aplicável e chave idempotente. Nunca incluem prova TXT, segredo ou credencial. O dispatcher resolve destinatários por conta e autorização, aplica preferência e manutenção, e não entrega notificações atrasadas suprimidas.
-
-## Limites de responsabilidade
-
-Nenhuma tabela privada do Core, import privado, store improvisada, provider DNS fixo, worker local ou entrega simulada em produção. DNS usa resolver configurado pelo host/SO e HTTP liga a IP público validado com TLS/SNI. A integração operacional aguarda os contratos obrigatórios e os respetivos testes de conformidade.
+O plano de retirada e transferência das entidades anteriores está em [domain-watcher-servers-migration.md](domain-watcher-servers-migration.md).

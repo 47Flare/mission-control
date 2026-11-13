@@ -4,7 +4,7 @@
 
 Implementação na branch `feature/domain-watcher`, compatível com a superfície concreta Core API 1.1.0 / Plugin SDK v1. O plugin usa o lifecycle `create_plugin/register/initialize/shutdown`, `CoreServices.plugin_ports`, políticas do `PluginContext`, identidade, contexto de cliente, auditoria e CSRF do Core. Não importa módulos privados do Core e não altera a sua base de dados.
 
-O plugin ainda **não está operacional no Atlas**. Domain Registry e Hosting Registry requerem adapters de persistência host-owned; a monitorização exige store, DNS, transporte e controlos; a execução periódica exige scheduler supervisionado e a entrega exige outbox/dispatcher. Sem adapters de domínio/alojamento e diretório oficial de contas, a composição falha fechada. Ver [requisitos do Core](domain-watcher-core-requirements.md) e [proposta de integração](domain-watcher-core-contract-proposal.md).
+O plugin ainda **não está operacional no Atlas**. Domain Registry e monitorização requerem adapters de persistência host-owned; execução periódica exige scheduler supervisionado e entrega exige outbox/dispatcher. O Servers Manager não é dependência de composição. Ver [requisitos do Core](domain-watcher-core-requirements.md), [proposta de integração](domain-watcher-core-contract-proposal.md) e [migração Servers](domain-watcher-servers-migration.md).
 
 ## Componentes e modelos
 
@@ -12,19 +12,14 @@ O plugin ainda **não está operacional no Atlas**. Domain Registry e Hosting Re
 |---|---|
 | `contracts.py` | Protocolos substituíveis e modelos partilhados |
 | `domains.py` | Canonicalização, registo, associação, desafio e prova DNS TXT |
-| `hosting.py` | Inventário de alojamento, endpoints, associações e histórico |
 | `dns_resolver.py` | Resolver Linux baseado no `resolv.conf`, TXT/A/AAAA e fallback TCP |
 | `monitoring.py` | Transporte/execução HTTP, estado, incidentes, outbox pendente e controlos |
 | `monitor_admin.py` | Monitores e janelas de manutenção |
 | `preferences.py` | Preferências individuais e administrativas de notificação |
-| `public_api.py` | Provider de consulta versionado para consumidores autorizados |
+| Resource Registry | Publicação de recursos de domínio através de `context.resources` |
 | `plugin.py` | Lifecycle SDK v1, rotas, permissões e UI PT/EN |
 
-Modelos: `Domain` (nome canónico, conta, verificação/arquivo); `Monitor` (URL, frequência, timeout e intervalo HTTP aceite); `ProbeResult` (instante, estado, código, latência e erro); `HostingServer` (chave/nome, tipo, estado, proprietário físico, gestor operacional, referências e endpoints); `HostingAssignment` (associação conta/servidor ou domínio/servidor, timestamps, metadados e destino efetivo); `DomainRegistryView` e `HostingServerView` (DTOs redigidos); estado de incidente (estado atual, contadores, transições, incidente ativo e eventos pendentes); manutenção UTC; preferências por conta/monitorizador.
-
-Tipos de alojamento: `47FLARE_SHARED`, `47FLARE_DEDICATED`, `CUSTOMER_MANAGED_HOST`, `EXTERNAL_HOSTING`. Estados administrativos: `ACTIVE`, `SUSPENDED`, `ARCHIVED`. A propriedade física e a gestão operacional são campos separados. Uma conta pode ter vários servidores e um servidor várias contas. Um domínio tem no máximo uma atribuição ativa; alterações encerram a anterior sem apagar histórico. Associações e arquivo são transacionais.
-
-Os campos `effective_target_type/ref` permitem descrever quando um domínio termina numa VM/container alojado noutro servidor. Referências de infraestrutura e endpoints administrativos nunca integram DTOs públicos. Endpoints aceites são hostnames/IP públicos; são recusados endereços privados/reservados, nomes internos e portas/caminhos. Metadados não aceitam campos com credenciais, segredos, tokens ou chaves.
+Modelos: `Domain` (nome canónico, conta, verificação/arquivo); `Monitor` (URL, frequência, timeout e intervalo HTTP aceite); `ProbeResult` (instante, estado, código, latência e erro); estado de incidente (estado atual, contadores, transições, incidente ativo e eventos pendentes); manutenção UTC; preferências por conta/monitorizador. Servidores, alojamentos e as respetivas associações pertencem ao Servers Manager.
 
 ## API HTTP
 
@@ -32,49 +27,42 @@ Prefixo `/domain-watcher`; todas as rotas passam pelas políticas Core e CSRF of
 
 | Método e caminho | Permissão | Ação |
 |---|---|---|
-| `GET /` | `domain-watcher:view` | Dashboard de domínios, monitores e alojamento autorizado; `?format=json` devolve resumo |
+| `GET /` | `domain-watcher:view` | Dashboard de domínios e monitores; `?format=json` devolve resumo |
 | `POST /domains/verification` | `domain-watcher:add` | Gera TXT `_47flare-verification.<domínio>`; desafio hash/expira em 1h |
 | `POST /domains/verification/confirm` | `domain-watcher:add` | Consulta DNS TXT e confirma propriedade |
-| `PATCH /domains/<id>` | `domain-watcher:manage` | Atualiza metadados autorizados |
 | `POST /domains/<id>/archive` | `domain-watcher:manage` | Arquiva no escopo autorizado |
 | `POST /admin/domains` | `domain-watcher:admin` + Superadmin | Registo administrativo |
-| `POST /admin/domains/<id>/association` | `domain-watcher:admin` + Superadmin | Associação/transferência de conta |
 | `POST /admin/domains/<id>/archive` | `domain-watcher:admin` + Superadmin | Arquivo administrativo |
+| `POST /admin/domains/<id>/association` | `domain-watcher:admin` + Superadmin | Associação/transferência de conta |
 | `POST /domains/<id>/monitors` | `domain-watcher:manage` | Cria monitor HTTP/HTTPS |
 | `GET /monitors/<id>/history` | `domain-watcher:view` | Histórico no escopo ativo |
 | `POST /preferences/<scope>` | `domain-watcher:preferences` | Altera preferências próprias; exceções administrativas exigem Superadmin |
 | `POST /admin/maintenance` | `domain-watcher:admin` + Superadmin | Define janela UTC semiaberta `[início, fim)` |
-| `GET /hosting-servers` | `domain-watcher:hosting-view` | Servidores do escopo de conta atual |
-| `GET /domains/<id>/hosting` | `domain-watcher:hosting-view` | Servidor efetivo de domínio autorizado |
-| `GET /admin/hosting-servers` | `domain-watcher:hosting-admin` + Superadmin | Inventário e totais de associações |
-| `POST /admin/hosting-servers` | `domain-watcher:hosting-admin` + Superadmin | Cria servidor |
-| `PATCH /admin/hosting-servers/<id>` | idem | Atualiza atributos permitidos |
-| `POST /admin/hosting-servers/<id>/archive` | idem | Arquiva e termina relações ativas |
-| `POST /admin/hosting-servers/<id>/accounts` | idem | Associa servidor a conta existente |
-| `DELETE /admin/hosting-servers/<id>/accounts/<account>` | idem | Termina a associação, mantendo histórico |
-| `GET /admin/hosting-servers/<id>/associations` | idem | Lista IDs de conta e domínios associados |
-| `POST /admin/domains/<id>/hosting` | idem | Define/termina alojamento e destino efetivo |
 | `POST /admin/monitor/run-once` | `domain-watcher:admin` + Superadmin | Ronda manual para diagnóstico |
 
-| `POST /admin/domains/<id>/association` | `domain-watcher:admin` + Superadmin | Associa, transfere ou desassocia conta |
+No pedido administrativo de associação a conta, o ID de conta é validado pelo diretório host. O Core valida autorização; o handler verifica Superadmin e escopo. Para clientes, `ClientContext.access_account_id` é a autoridade, nunca um `account_id` fornecido pelo browser.
 
-No pedido administrativo de domínio/alojamento, os campos de conta/servidor são IDs. O Core valida autorização; o handler verifica Superadmin e existência/escopo do recurso. Para clientes, `ClientContext.access_account_id` é a autoridade, nunca um `account_id` fornecido pelo browser.
+## Resource Registry v1
 
-## Provider inter-plugin
+O manifesto declara apenas o recurso `domain` (`fqdn`). O Domainer publica as referências do seu inventário por `context.resources`; o Registry usa IDs opacos e metadados allowlisted. A associação ao serviço provider é validada no registo. O host controla `resource_read_types` para cada consumidor. Não há provider/porta privada nem acesso à store de outros plugins. A declaração e publicação de hosting foi removida. Resource Registry v1 não permite ao Domainer criar uma relação de origem própria para um recurso de outro provider em nome do Servers; autoridade e operação de associação Domain→Hosting continuam pendentes de contrato aprovado.
 
-`DomainWatcherRegistryProvider`, versão `1.0.0`, oferece `list_account_domains`, `get_domain`, `list_account_hosting_servers`, `get_domain_hosting` e `get_hosting_server`. O acesso requer `RegistryAccessService` request-bound, que o Core adapta à identidade, conta ativa e AuthorizationService; não recebe declarações de identidade do chamador. O host deve injetar o provider apenas por allowlist `plugin_ports` (chave proposta `domain-watcher.registry.v1`). Até existir essa composição, nenhum plugin consumidor deve importar este package ou consultar a store.
+## Eventos e dependências
+
+Os eventos de domínio e monitorização usam nomes tipados, payload estruturado e chave idempotente; são registados pelo `EventSink` injetado ou mantidos pendentes no monitor store. O SDK `events` é metadata, não disponibiliza event bus nem entrega. Preferências e `notifications_suppressed` são avaliadas pela lógica local; o dispatcher e os canais de entrega continuam pendentes.
+
+Dependências substituíveis: `DomainRepository`, `MonitorRepository`, `DNSResolver`, `HTTPTransport`, `Observability`, `AccountDirectory`, `SchedulerPort`, `EventSink` e `context.resources`. A ausência do Servers Manager não impede gestão/prova DNS/monitorização de domínios. Os contratos mínimos de persistência, agendamento e notificações estão em [domain-watcher-core-requirements.md](domain-watcher-core-requirements.md); o inventário removido e sua migração estão em [domain-watcher-servers-migration.md](domain-watcher-servers-migration.md).
 
 ## Estados, eventos e manutenção
 
 Estados do monitor: `ONLINE`, `OFFLINE`, `UNKNOWN`, `PAUSED`. Controlos independentes são verificados antes dos sites. Sem maioria saudável, grava-se `UNKNOWN`, sem classificar falhas dos sites. O padrão exige duas falhas para abrir incidente e duas recuperações para fechar. DNS/HTTP timeout e TLS inválido são falhas do destino apenas quando os controlos confirmam observabilidade.
 
-Eventos estruturados: `domain_watcher.incident.opened`, `domain_watcher.incident.recovered`, `domain_watcher.monitor.unknown`, `domain_watcher.monitor.restored`, `domain_watcher.domain.verification_requested`, eventos CRUD/arquivo de servidor e eventos de associação de conta/domínio. Eventos contêm IDs/instantes e chave idempotente, nunca o valor secreto TXT. A manutenção assinala `notifications_suppressed`; o dispatcher oficial ainda deve respeitar esta marca. Sem sink, eventos de monitor ficam pendentes na store. Eventos de auditoria administrativa usam `CoreServices.audit` como fallback.
+Eventos estruturados: `domain_watcher.incident.opened`, `domain_watcher.incident.recovered`, `domain_watcher.monitor.unknown`, `domain_watcher.monitor.restored`, `domain_watcher.domain.verification_requested` e eventos de associação/arquivo de domínio, preferências e manutenção. Eventos contêm IDs/instantes e chave idempotente, nunca o valor secreto TXT. A manutenção assinala `notifications_suppressed`; o dispatcher oficial ainda deve respeitar esta marca. Sem sink, eventos de monitor ficam pendentes na store. Eventos de auditoria administrativa usam `CoreServices.audit` como fallback.
 
 ## Permissões e dependências
 
-Permissões próprias: `domain-watcher:view`, `add`, `manage`, `admin`, `preferences`, `hosting-view`, `hosting-admin`, `registry-view`. Políticas HTTP são registadas no SDK; papel Superadmin é verificado adicionalmente onde indicado. O menu não concede acesso.
+Permissões próprias: `domain-watcher:view`, `add`, `manage`, `admin`, `preferences`. Políticas HTTP são registadas no SDK; papel Superadmin é verificado adicionalmente onde indicado. O menu não concede acesso.
 
-Portas: `domain_repository`, `hosting_repository`, `account_directory` (obrigatórias para os registos); `monitor_repository`, `dns`, `transport`, `observability/control_targets`, `events`, `scheduler`, `clock` (monitorização e operação conforme a capacidade). DNS/HTTP do plugin são substituíveis; scheduler, store e entrega não são inventados pelo plugin. A UI de registos pode carregar sem adapters de monitorização; sem monitor store, não apresenta histórico nem permite execução operacional.
+Portas: `domain_repository` e diretório host de contas; `monitor_repository`, `dns`, `transport`, `observability/control_targets`, `events`, `scheduler`, `clock` (monitorização e operação conforme a capacidade). `context.resources` publica domínios; a ausência do Registry ou Servers não bloqueia a gestão local de domínios. DNS/HTTP são substituíveis; scheduler, store e entrega não são inventados pelo plugin. Sem monitor store, não há histórico nem execução operacional.
 
 ## Testes e limites
 

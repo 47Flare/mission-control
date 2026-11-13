@@ -12,9 +12,7 @@ class Clock:
 class Repository:
     def __init__(self):
         self.domains, self.monitors, self.kv, self.history = {}, {}, {}, {}
-        self.servers, self.assignments = {}, {}
         self.lock = RLock()
-        self.fail_assignment_write = False
     def get_domain(self, key): return self.domains.get(key)
     def find_domain(self, name): return next((d for d in self.domains.values() if d.name == name), None)
     def save_domain(self, domain): self.domains[domain.id] = domain
@@ -27,29 +25,13 @@ class Repository:
     def results(self, monitor_id, limit=100): return tuple(self.history.get(monitor_id, [])[-limit:])
     def get_state(self, key): return self.kv.get(key)
     def set_state(self, key, value): self.kv[key] = dict(value)
-    def get_server(self, key): return self.servers.get(key)
-    def find_server(self, key): return next((server for server in self.servers.values()
-                                             if server.key == key), None)
-    def list_servers(self, include_archived=False):
-        return tuple(server for server in self.servers.values()
-                     if include_archived or server.administrative_state != "ARCHIVED")
-    def save_server(self, server): self.servers[server.id] = server
-    def list_assignments(self, assignment_type, resource_id=None):
-        return tuple(row for row in self.assignments.values()
-                     if row.assignment_type == assignment_type
-                     and (resource_id is None or row.resource_id == resource_id))
-    def save_assignment(self, row):
-        if self.fail_assignment_write: raise RuntimeError("simulated storage failure")
-        self.assignments[row.id] = row
     @contextmanager
     def transaction(self):
         with self.lock:
-            snapshot = copy.deepcopy((self.domains, self.monitors, self.kv, self.history,
-                                      self.servers, self.assignments))
+            snapshot = copy.deepcopy((self.domains, self.monitors, self.kv, self.history))
             try: yield
             except Exception:
-                (self.domains, self.monitors, self.kv, self.history,
-                 self.servers, self.assignments) = snapshot
+                (self.domains, self.monitors, self.kv, self.history) = snapshot
                 raise
 
 
@@ -81,4 +63,79 @@ class Events:
 
 
 class AccountDirectory:
+    def __init__(self): self.service_map = {}
     def exists(self, account_id): return account_id in {"acct1", "acct2"}
+    def service_id(self, account_id, provider_id):
+        return self.service_map.get((account_id, provider_id))
+    def set_service(self, account_id, provider_id, service_id):
+        self.service_map[(account_id, provider_id)] = service_id
+
+
+class ResourceRegistry:
+    """Conformance-shaped fake for Atlas ResourceRegistryView v1."""
+    def __init__(self):
+        from types import SimpleNamespace
+        self.rows, self.relations = {}, {}
+        self.service_accounts = set()
+        self.calls = []
+        self._simple = SimpleNamespace
+
+    def allow_service(self, account_id, service_id):
+        self.service_accounts.add((account_id, service_id))
+
+    def register(self, account_id, service_id, resource_type, external_ref, metadata):
+        if (account_id, service_id) not in self.service_accounts:
+            raise PermissionError("service_not_owned_or_active")
+        existing = next((item for item in self.rows.values()
+                         if item.account_id == account_id and item.service_id == service_id
+                         and item.type == resource_type and item.external_ref == external_ref
+                         and item.status != "revoked"), None)
+        if existing is not None:
+            return self.update(existing.id, expected_revision=existing.revision,
+                               metadata=metadata, status="active")
+        resource_id = "res_" + str(len(self.rows) + 1)
+        item = self._simple(id=resource_id, type=resource_type, account_id=account_id,
+            provider_id="domain-watcher", service_id=service_id, status="active",
+            metadata=dict(metadata), revision=1, external_ref=external_ref)
+        self.rows[item.id] = item
+        self.calls.append(("register", account_id, service_id, resource_type, external_ref))
+        return item
+
+    def update(self, resource_id, *, expected_revision, metadata=None, status=None, service_id=None):
+        from dataclasses import replace
+        item = self.rows[resource_id]
+        if item.revision != expected_revision: raise ValueError("revision_conflict")
+        changed = replace(item, metadata=dict(metadata) if metadata is not None else item.metadata,
+                          status=status or item.status, service_id=service_id or item.service_id,
+                          revision=item.revision + 1)
+        self.rows[resource_id] = changed
+        self.calls.append(("update", resource_id, expected_revision))
+        return changed
+
+    def invalidate(self, resource_id, *, expected_revision):
+        return self.update(resource_id, expected_revision=expected_revision, status="revoked")
+
+    def get(self, resource_id, *, permission):
+        self.calls.append(("get", resource_id, permission))
+        return self.rows.get(resource_id)
+
+    def relate(self, source_id, relation_type, target_id):
+        relation_id = "rel_" + str(len(self.relations) + 1)
+        row = self._simple(id=relation_id, type=relation_type, source_id=source_id,
+                           target_id=target_id, account_id=self.rows[source_id].account_id,
+                           provider_id="domain-watcher", revision=1)
+        self.relations[relation_id] = row
+        self.calls.append(("relate", source_id, relation_type, target_id))
+        return row
+
+    def unrelate(self, relation_id):
+        self.calls.append(("unrelate", relation_id))
+        self.relations.pop(relation_id, None)
+
+    def related(self, resource_id, relation_type, *, permission):
+        self.calls.append(("related", resource_id, relation_type, permission))
+        return tuple(row for row in self.relations.values()
+                     if row.source_id == resource_id and row.type == relation_type)
+
+    def discover(self, resource_type, *, permission): return ()
+    def discover_services(self, resource_type, *, permission): return ()

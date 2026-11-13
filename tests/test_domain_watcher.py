@@ -211,6 +211,7 @@ class DomainWatcherTests(unittest.TestCase):
         from core.contracts import CoreConfig
         from core.plugins import PluginContext
         from domain_watcher.plugin import DomainWatcherPlugin
+        from domain_watcher_fakes import ResourceRegistry
         from flask import Flask
 
         class Scheduler:
@@ -218,7 +219,9 @@ class DomainWatcherTests(unittest.TestCase):
             def register_periodic(self, name, interval, callback): self.job = (name, interval, callback)
 
         scheduler = Scheduler()
-        bundle = {"repository": self.repo, "hosting_repository": self.repo,
+        resources = ResourceRegistry()
+        resources.allow_service("acct1", "domain-watcher.domains")
+        bundle = {"repository": self.repo,
                   "dns": self.dns, "transport": Transport(),
                   "observability": Controls(), "events": Events(), "clock": self.clock,
                   "scheduler": scheduler, "account_directory": AccountDirectory()}
@@ -227,10 +230,13 @@ class DomainWatcherTests(unittest.TestCase):
                 type("Identity", (), {"authenticated": True, "role": "superadmin",
                                         "account_id": None, "subject_id": "admin-test"})()})(),
             "authorization": object()})()
+        services.resources = resources
+        services.audit = type("Audit", (), {"emit": staticmethod(lambda *_a, **_kw: None)})()
         stage = type("Stage", (), {"blueprints": [], "menus": [], "permissions": []})()
         context = PluginContext("domain-watcher", services, CoreConfig(), stage)
         plugin = DomainWatcherPlugin(); plugin.register(context); plugin.initialize(context)
         self.assertIn("domain-watcher:admin", stage.permissions)
+        self.assertFalse(any("hosting" in permission for permission in stage.permissions))
         self.assertEqual(stage.menus[0]["label"]["en"], "Domains and monitoring")
         self.assertEqual(scheduler.job[:2], ("domain-watcher.probe", 60))
         app = Flask("domain-watcher-test")
@@ -240,32 +246,60 @@ class DomainWatcherTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("Domínios e monitorização", response.get_data(as_text=True))
 
-    def test_domain_and_hosting_registry_register_without_monitor_adapters(self):
+    def test_domain_resource_uses_registry_v1_and_is_independent_of_servers(self):
         from core.contracts import CoreConfig
-        from core.plugins import PluginContext
         from domain_watcher.plugin import DomainWatcherPlugin
-        from flask import Flask
+        from domain_watcher_fakes import ResourceRegistry
 
-        services = type("Services", (), {
-            "plugin_ports": {"domain-watcher": {
-                "domain_repository": self.repo, "hosting_repository": self.repo,
-                "account_directory": AccountDirectory()}},
+        resources = ResourceRegistry()
+        accounts = AccountDirectory()
+        accounts.set_service("acct1", "domain-watcher", "domain-watcher.domains")
+        context_services = type("Services", (), {
+            "plugin_ports": {"domain-watcher": {"domain_repository": self.repo,
+                "account_directory": accounts,
+                "dns": self.dns, "monitor_repository": self.repo,
+                "transport": Transport(), "observability": Controls(), "events": Events(),
+                "clock": self.clock}},
+            "resources": resources,
             "identity": type("IdentityPort", (), {"current_identity": lambda _self:
                 type("Identity", (), {"authenticated": True, "role": "superadmin",
-                                      "account_id": None, "subject_id": "admin-test"})()})(),
-            "authorization": object(), "audit": object()})()
+                    "account_id": None, "subject_id": "admin-test"})()})(),
+            "authorization": object(), "audit": type("Audit", (),
+                {"emit": staticmethod(lambda *_a, **_kw: None)})()})()
         stage = type("Stage", (), {"blueprints": [], "menus": [], "permissions": []})()
-        context = PluginContext("domain-watcher", services, CoreConfig(), stage)
-        plugin = DomainWatcherPlugin()
-        plugin.register(context)
-        plugin.initialize(context)
-        self.assertIsNone(plugin._engine)
-        app = Flask("domain-hosting-without-monitor")
+        context = type("PluginContextV1", (), {
+            "name": "domain-watcher", "services": context_services,
+            "resources": resources, "config": CoreConfig().for_plugin("domain-watcher"),
+            "add_blueprint": lambda self, bp, **kwargs: stage.blueprints.append(
+                (bp, {k: v for k, v in kwargs.items() if k not in {"policies", "permission"}},
+                 kwargs.get("permission"), kwargs.get("policies", {})),
+            ),
+            "add_permission": lambda self, perm: stage.permissions.append(perm),
+            "add_menu_item": lambda self, item: stage.menus.append(item),
+        })()
+        plugin = DomainWatcherPlugin(); plugin.register(context)
+        client = __import__("flask").Flask("resource-registry-shape")
         blueprint, options, _permission, _policies = stage.blueprints[0]
-        app.register_blueprint(blueprint, **options)
-        client = app.test_client()
-        self.assertEqual(client.get("/domain-watcher/").status_code, 200)
-        self.assertEqual(client.post("/domain-watcher/admin/monitor/run-once").status_code, 503)
+        client.register_blueprint(blueprint, **options)
+        test_client = client.test_client()
+        accounts.set_service("acct1", "domain-watcher", "domain-watcher.domains")
+        resources.allow_service("acct1", "domain-watcher.domains")
+        domain_response = test_client.post("/domain-watcher/admin/domains",
+            json={"domain": "registry.example", "account_id": "acct1",
+                  "service_id": "forged-service"})
+        self.assertEqual(domain_response.status_code, 201)
+        self.assertNotIn("service_id", domain_response.json)
+        # The deployment may omit Servers entirely; Domain Watcher still serves domains.
+        domain_id = domain_response.json["id"]
+        self.assertEqual(test_client.post("/domain-watcher/admin/domains/" + domain_id + "/archive").status_code, 200)
+        self.assertTrue(any(call[0] == "register" and call[3] == "domain"
+                            for call in resources.calls))
+        domain_register = next(call for call in resources.calls
+                               if call[0] == "register" and call[3] == "domain")
+        self.assertEqual(domain_register[1:3], ("acct1", "domain-watcher.domains"))
+        self.assertFalse(any(call[3] == "domain-watcher.hosting" for call in resources.calls
+                             if call[0] == "register"))
+        self.assertFalse(any("hosting" in rule.rule for rule in client.url_map.iter_rules()))
 
 
 if __name__ == "__main__": unittest.main()

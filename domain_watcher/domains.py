@@ -20,14 +20,12 @@ class DomainService:
     def __init__(self, repository, dns, clock, *, token_ttl=timedelta(hours=1)):
         self.repo, self.dns, self.clock, self.token_ttl = repository, dns, clock, token_ttl
 
-    def add_admin(self, name, account_id=None, hosting_type="other"):
+    def add_admin(self, name, account_id=None):
         name = canonical_domain(name)
-        if hosting_type not in {"shared", "managed_external", "other"}:
-            raise ValueError("invalid hosting type")
         with self.repo.transaction():
             if self.repo.find_domain(name): raise DomainConflict("domain already exists")
             now = self.clock.now()
-            domain = Domain(str(uuid.uuid4()), name, account_id, False, False, now, now, hosting_type)
+            domain = Domain(str(uuid.uuid4()), name, account_id, False, False, now, now)
             self.repo.save_domain(domain)
         return domain
 
@@ -107,18 +105,6 @@ class DomainService:
     def disassociate(self, domain_id, *, superadmin=False):
         if not superadmin: raise PermissionError("administrator required")
         return self.associate(domain_id, None, superadmin=True)
-
-    def update_metadata(self, domain_id, *, account_id=None, superadmin=False, hosting_type=None):
-        domain = self.repo.get_domain(domain_id)
-        if not domain or (not superadmin and domain.account_id != account_id):
-            raise PermissionError("domain unavailable")
-        if hosting_type not in {None, "shared", "managed_external", "other"}:
-            raise ValueError("invalid hosting type")
-        with self.repo.transaction():
-            updated = replace(domain, hosting_type=hosting_type or domain.hosting_type,
-                              updated_at=self.clock.now())
-            self.repo.save_domain(updated)
-        return updated
 
     def archive(self, domain_id, *, account_id=None, superadmin=False):
         domain = self.repo.get_domain(domain_id)
