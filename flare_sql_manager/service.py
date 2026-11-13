@@ -4,40 +4,108 @@ The adapter must resolve account, server and service ownership server-side;
 these methods intentionally never accept account IDs or connection details.
 """
 
+import secrets
+
 from .policy import validate_identifier, validate_privileges
 
 
 class SqlManagerService:
-    def __init__(self, adapter):
+    def __init__(self, adapter, audit=None):
         self._adapter = adapter
+        self._audit = audit
+
+    def _user_operation(self, event, operation):
+        if self._audit is not None:
+            self._audit.emit(event, {"result": "requested"})
+        try:
+            result = operation()
+        except Exception:
+            if self._audit is not None:
+                self._audit.emit(event, {"result": "failed"})
+            raise
+        if self._audit is not None:
+            self._audit.emit(event, {"result": "succeeded"})
+        return result
 
     def list_databases(self):
         return self._adapter.list_databases()
 
     def create_database(self, name):
         name = validate_identifier(name, kind="database")
-        return self._adapter.create_database(name)
+        return self._user_operation("sql_manager.database_create",
+                                    lambda: self._adapter.create_database(name))
 
     def delete_database(self, name, *, confirm_name):
         name = validate_identifier(name, kind="database")
         if confirm_name != name:
             raise ValueError("explicit_name_confirmation_required")
         # Adapter must enforce account ownership and avoid retrying uncertain DDL.
-        return self._adapter.delete_database(name, confirm_name=confirm_name)
+        return self._user_operation(
+            "sql_manager.database_delete",
+            lambda: self._adapter.delete_database(name, confirm_name=confirm_name))
 
-    def create_user(self, username, password):
+    def create_user(self, username, password=None):
         username = validate_identifier(username, kind="user")
+        generated = password is None
+        if generated:
+            password = secrets.token_urlsafe(32)
         if not isinstance(password, str) or not 16 <= len(password) <= 256:
             raise ValueError("password_length_out_of_range")
-        return self._adapter.create_user(username, password)
+        result = self._user_operation(
+            "sql_manager.sql_user_create",
+            lambda: self._adapter.create_sql_user(username, password))
+        return ({**result, "generated_password": password, "show_once": True}
+                if generated else result)
+
+    def list_users(self):
+        return self._user_operation("sql_manager.sql_user_list",
+                                    self._adapter.list_sql_users)
+
+    def delete_user(self, username):
+        username = validate_identifier(username, kind="user")
+        return self._user_operation(
+            "sql_manager.sql_user_delete",
+            lambda: self._adapter.delete_sql_user(username))
+
+    def rotate_user_password(self, username, password=None):
+        username = validate_identifier(username, kind="user")
+        generated = password is None
+        if generated:
+            password = secrets.token_urlsafe(32)
+        if not isinstance(password, str) or not 16 <= len(password) <= 256:
+            raise ValueError("password_length_out_of_range")
+        result = self._user_operation(
+            "sql_manager.sql_user_password_rotate",
+            lambda: self._adapter.rotate_sql_password(username, password))
+        return ({**result, "generated_password": password, "show_once": True}
+                if generated else result)
 
     def grant_database_access(self, username, database, privileges):
         username = validate_identifier(username, kind="user")
         database = validate_identifier(database, kind="database")
         privileges = validate_privileges(privileges)
-        return self._adapter.grant_database_access(username, database, privileges)
+        return self._user_operation(
+            "sql_manager.sql_user_database_grant",
+            lambda: self._adapter.grant_database_access(username, database, privileges))
 
     def revoke_database_access(self, username, database):
         username = validate_identifier(username, kind="user")
         database = validate_identifier(database, kind="database")
-        return self._adapter.revoke_database_access(username, database)
+        return self._user_operation(
+            "sql_manager.sql_user_database_revoke",
+            lambda: self._adapter.revoke_database_access(username, database))
+
+    def get_database_privileges(self, username, database):
+        username = validate_identifier(username, kind="user")
+        database = validate_identifier(database, kind="database")
+        return self._user_operation(
+            "sql_manager.sql_user_privileges_read",
+            lambda: self._adapter.get_sql_user_privileges(username, database))
+
+    def set_database_privileges(self, username, database, privileges):
+        username = validate_identifier(username, kind="user")
+        database = validate_identifier(database, kind="database")
+        privileges = validate_privileges(privileges)
+        return self._user_operation(
+            "sql_manager.sql_user_privileges_update",
+            lambda: self._adapter.set_database_privileges(username, database, privileges))

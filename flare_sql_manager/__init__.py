@@ -27,7 +27,7 @@ class SqlManagerPlugin:
                     return None
                 adapter_factory = getattr(port, "for_account", None)
                 adapter = adapter_factory(account_id) if callable(adapter_factory) else port
-                return SqlManagerService(adapter)
+                return SqlManagerService(adapter, audit=context.services.audit)
             except Exception:
                 return None
 

@@ -25,6 +25,40 @@ class FakeCursor:
         self.connection.statements.append((sql, params))
         if sql == "SELECT 1":
             self.rows = [(1,)]
+        elif sql.startswith("SELECT GET_LOCK"):
+            name, timeout = params
+            lock = self.connection.transport.locks.setdefault(name, threading.Lock())
+            acquired = lock.acquire(timeout=timeout)
+            if acquired:
+                self.connection.held_locks[name] = lock
+            self.rows = [(1 if acquired else 0,)]
+        elif sql.startswith("SELECT RELEASE_LOCK"):
+            lock = self.connection.held_locks.pop(params[0], None)
+            if lock:
+                lock.release()
+            self.rows = [(1 if lock else 0,)]
+        elif "COUNT(*)" in sql and "information_schema.SCHEMATA" in sql:
+            prefix = params[0]
+            self.rows = [(sum(name.startswith(prefix) for name in self.connection.state),)]
+        elif "COUNT(DISTINCT User)" in sql and "mysql.user" in sql:
+            prefix, _same_prefix, host = params
+            self.rows = [(len({user for user, user_host in self.connection.transport.users
+                               if user.startswith(prefix) and user_host == host}),)]
+        elif sql.startswith("SELECT User, Host FROM mysql.user"):
+            prefix, _same_prefix, host = params
+            self.rows = sorted((user, user_host) for user, user_host in self.connection.transport.users
+                               if user.startswith(prefix) and user_host == host)
+        elif sql.startswith("SELECT 1 FROM mysql.user"):
+            self.rows = [(1,)] if params in self.connection.transport.users else []
+        elif sql.startswith("SELECT 1 FROM information_schema.SCHEMATA"):
+            self.rows = [(1,)] if params[0] in self.connection.state else []
+        elif sql.startswith("SELECT PRIVILEGE_TYPE FROM information_schema.USER_PRIVILEGES"):
+            self.rows = []
+        elif sql.startswith("SELECT PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.SCHEMA_PRIVILEGES"):
+            grantee, database = params
+            user, host = self.connection.transport.parse_grantee(grantee)
+            privileges = self.connection.transport.users[(user, host)]["privileges"].get(database, set())
+            self.rows = [(privilege, "NO") for privilege in sorted(privileges)]
         elif "FROM information_schema.SCHEMATA" in sql and sql.startswith("SELECT SCHEMA_NAME"):
             if "WHERE SCHEMA_NAME=%s" in sql:
                 name = params[0]
@@ -43,6 +77,29 @@ class FakeCursor:
             name = sql.split("`", 2)[1]
             self.connection.state.pop(name, None)
             self.rows = []
+        elif sql.startswith("CREATE USER "):
+            username, host, password = params
+            self.connection.transport.users[(username, host)] = {"password": password, "privileges": {}}
+            self.rows = []
+        elif sql.startswith("DROP USER "):
+            username, host = params
+            self.connection.transport.users.pop((username, host), None)
+            self.rows = []
+        elif sql.startswith("ALTER USER "):
+            username, host, password = params
+            self.connection.transport.users[(username, host)]["password"] = password
+            self.rows = []
+        elif sql.startswith("GRANT "):
+            username, host = params
+            privileges = set(sql.split(" GRANT ", 1)[-1].split(" ON ", 1)[0].removeprefix("GRANT ").split(", "))
+            database = sql.split("`", 2)[1]
+            self.connection.transport.users[(username, host)]["privileges"].setdefault(database, set()).update(privileges)
+            self.rows = []
+        elif sql.startswith("REVOKE ALL PRIVILEGES ON "):
+            username, host = params
+            database = sql.split("`", 2)[1]
+            self.connection.transport.users[(username, host)]["privileges"].pop(database, None)
+            self.rows = []
         else:
             raise AssertionError(f"unexpected query: {sql}")
 
@@ -54,33 +111,47 @@ class FakeCursor:
 
 
 class FakeConnection:
-    def __init__(self, state):
-        self.state = state
+    def __init__(self, transport):
+        self.transport = transport
+        self.state = transport.state
         self.statements = []
         self.closed = False
+        self.held_locks = {}
 
     def cursor(self):
         return FakeCursor(self)
 
     def close(self):
+        for lock in self.held_locks.values():
+            lock.release()
+        self.held_locks.clear()
         self.closed = True
 
 
 class FakeTransport:
     def __init__(self):
         self.state = {"acctadb_existing": 2048, "other_tenant": 99}
+        self.users = {}
+        self.locks = {}
         self.connections = []
 
     def open(self, config):
-        connection = FakeConnection(self.state)
+        connection = FakeConnection(self)
         self.connections.append(connection)
         return connection
+
+    @staticmethod
+    def parse_grantee(value):
+        username, host = value[1:].split("'@'", 1)
+        return username, host[:-1]
 
 
 def config(**overrides):
     values = dict(server_id="srv-lab", host="db.lab.example", port=3306,
                   username="sql_manager", password="synthetic-only",
                   ca_file="C:/lab/ca.pem", database_prefix="acctadb_",
+                  sql_user_prefix="acctausr_", sql_user_host="localhost",
+                  max_databases=4, max_sql_users=4,
                   protected_databases=("acctadb_system",))
     values.update(overrides)
     return MariaDBConfig(**values)
@@ -89,7 +160,7 @@ def config(**overrides):
 class MariaDBAdapterTests(unittest.TestCase):
     def setUp(self):
         self.transport = FakeTransport()
-        self.adapter = MariaDBAdapter(config(), self.transport)
+        self.adapter = MariaDBAdapter(config(), self.transport, account_id="acct-a")
 
     def test_connectivity_and_metadata_queries(self):
         self.assertEqual(self.adapter.test_connection(), {"status": "ok", "server_id": "srv-lab"})
@@ -112,6 +183,66 @@ class MariaDBAdapterTests(unittest.TestCase):
         self.assertIn("acctadb_new", self.transport.state)
         self.adapter.delete_database("acctadb_new", confirm_name="acctadb_new")
         self.assertNotIn("acctadb_new", self.transport.state)
+
+    def test_database_quota_is_enforced_before_ddl(self):
+        limited = MariaDBAdapter(config(max_databases=1), self.transport,
+                                 account_id="acct-a")
+        with self.assertRaisesRegex(MariaDBError, "database_quota_reached"):
+            limited.create_database("acctadb_new")
+        self.assertNotIn("acctadb_new", self.transport.state)
+
+    def test_sql_user_lifecycle_grants_and_prefix_isolation(self):
+        adapter = self.adapter
+        created = adapter.create_sql_user("acctausr_web", "synthetic-password-value")
+        self.assertEqual(created["status"], "created")
+        self.assertEqual(adapter.list_sql_users(), [
+            {"username": "acctausr_web", "host": "localhost"}])
+        granted = adapter.grant_database_access("acctausr_web", "acctadb_existing", ["SELECT", "INSERT"])
+        self.assertEqual(set(granted["privileges"]), {"SELECT", "INSERT"})
+        self.assertEqual(set(adapter.get_sql_user_privileges("acctausr_web", "acctadb_existing")["privileges"]),
+                         {"SELECT", "INSERT"})
+        adapter.set_database_privileges("acctausr_web", "acctadb_existing", ["SELECT"])
+        self.assertEqual(adapter.get_sql_user_privileges("acctausr_web", "acctadb_existing")["privileges"],
+                         ["SELECT"])
+        adapter.revoke_database_access("acctausr_web", "acctadb_existing")
+        self.assertEqual(adapter.get_sql_user_privileges("acctausr_web", "acctadb_existing")["privileges"], [])
+        adapter.rotate_sql_password("acctausr_web", "rotated-synthetic-password")
+        self.assertEqual(self.transport.users[("acctausr_web", "localhost")]["password"],
+                         "rotated-synthetic-password")
+        with self.assertRaisesRegex(MariaDBError, "sql_user_not_authorized"):
+            adapter.delete_sql_user("acctbusr_foreign")
+        self.assertIn(("acctausr_web", "localhost"), self.transport.users)
+        adapter.delete_sql_user("acctausr_web")
+        self.assertNotIn(("acctausr_web", "localhost"), self.transport.users)
+
+    def test_user_quota_and_policy_reject_global_privileges_and_other_hosts(self):
+        limited = MariaDBAdapter(config(max_sql_users=1), self.transport,
+                                 account_id="acct-a")
+        limited.create_sql_user("acctausr_first", "synthetic-password-1")
+        with self.assertRaisesRegex(MariaDBError, "sql_user_quota_reached"):
+            limited.create_sql_user("acctausr_second", "synthetic-password-2")
+        with self.assertRaisesRegex(ValueError, "privilege_not_allowed"):
+            from flare_sql_manager.policy import validate_privileges
+            validate_privileges(["ALL PRIVILEGES"])
+        with self.assertRaisesRegex(ValueError, "sql_user_host_invalid"):
+            config(sql_user_host="%")
+
+    def test_account_specific_prefix_prevents_cross_account_user_edits(self):
+        transport = FakeTransport()
+        def account_config(account_id):
+            if account_id == "account-a":
+                return config(database_prefix="acctadb_a_", sql_user_prefix="acctausr_a_")
+            return config(database_prefix="acctadb_b_", sql_user_prefix="acctausr_b_")
+        provider = MariaDBAdapterProvider(account_config, lambda: transport)
+        adapter_a = provider.for_account("account-a")
+        adapter_b = provider.for_account("account-b")
+        adapter_a.create_sql_user("acctausr_a_app", "synthetic-account-password")
+        self.assertEqual(adapter_a.list_sql_users(), [
+            {"username": "acctausr_a_app", "host": "localhost"}])
+        self.assertEqual(adapter_b.list_sql_users(), [])
+        with self.assertRaisesRegex(MariaDBError, "sql_user_not_authorized"):
+            adapter_b.delete_sql_user("acctausr_a_app")
+        self.assertIn(("acctausr_a_app", "localhost"), transport.users)
 
     def test_protected_and_foreign_databases_are_refused(self):
         with self.assertRaises(MariaDBError):
@@ -140,8 +271,8 @@ class MariaDBAdapterTests(unittest.TestCase):
 
     def test_provider_shares_concurrency_limit_across_request_adapters(self):
         class TrackingConnection(FakeConnection):
-            def __init__(self, state, tracker):
-                super().__init__(state)
+            def __init__(self, transport, tracker):
+                super().__init__(transport)
                 self.tracker = tracker
 
             def close(self):
@@ -151,13 +282,14 @@ class MariaDBAdapterTests(unittest.TestCase):
         class TrackingTransport:
             def __init__(self, tracker):
                 self.tracker = tracker
+                self.state, self.users, self.locks = {}, {}, {}
 
             def open(self, _config):
                 with self.tracker[0]:
                     self.tracker[1][0] += 1
                     self.tracker[1][1] = max(self.tracker[1][1], self.tracker[1][0])
                 time.sleep(0.04)
-                return TrackingConnection({}, self.tracker)
+                return TrackingConnection(self, self.tracker)
 
         tracker = [threading.Lock(), [0, 0]]
         transport = TrackingTransport(tracker)
@@ -167,6 +299,26 @@ class MariaDBAdapterTests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as pool:
             list(pool.map(lambda adapter: adapter.test_connection(), adapters))
         self.assertEqual(tracker[1][1], 1)
+
+    def test_concurrent_database_creates_cannot_exceed_quota(self):
+        transport = FakeTransport()
+        provider = MariaDBAdapterProvider(
+            lambda _account: config(max_databases=2), lambda: transport)
+        adapters = [provider.for_account("acct-a"), provider.for_account("acct-a")]
+        names = ["acctadb_concurrent1", "acctadb_concurrent2"]
+
+        def create(pair):
+            adapter, name = pair
+            try:
+                adapter.create_database(name)
+                return "created"
+            except MariaDBError as exc:
+                return exc.code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(create, zip(adapters, names)))
+        self.assertEqual(results.count("created"), 1, results)
+        self.assertEqual(sum(name.startswith("acctadb_") for name in transport.state), 2)
 
     def test_transport_requests_mandatory_certificate_and_identity_validation(self):
         observed = {}
@@ -191,6 +343,23 @@ class MariaDBAdapterTests(unittest.TestCase):
         self.assertEqual(observed["read_timeout"], 10)
         self.assertEqual(observed["write_timeout"], 10)
         self.assertNotIn("database", observed)
+
+    def test_invalid_sql_credentials_return_sanitized_auth_error(self):
+        def connect(**_kwargs):
+            raise RuntimeError(1045, "Access denied for synthetic password")
+
+        previous = sys.modules.get("pymysql")
+        sys.modules["pymysql"] = types.SimpleNamespace(connect=connect)
+        try:
+            with self.assertRaises(MariaDBError) as failure:
+                PyMySQLTransport().open(config())
+        finally:
+            if previous is None:
+                sys.modules.pop("pymysql", None)
+            else:
+                sys.modules["pymysql"] = previous
+        self.assertEqual(failure.exception.code, "sql_authentication_failed")
+        self.assertNotIn("synthetic", str(failure.exception))
 
 
 if __name__ == "__main__":

@@ -6,14 +6,8 @@ import re
 import threading
 
 from .policy import validate_identifier
-
-
-class MariaDBError(RuntimeError):
-    """Sanitized adapter error with a stable public code."""
-
-    def __init__(self, code):
-        super().__init__(code)
-        self.code = code
+from .errors import MariaDBError
+from .sql_users import MariaDBUserOperations
 
 
 @dataclass(frozen=True)
@@ -25,6 +19,10 @@ class MariaDBConfig:
     password: str = field(repr=False)
     ca_file: str
     database_prefix: str
+    sql_user_prefix: str = ""
+    sql_user_host: str = ""
+    max_databases: int | None = None
+    max_sql_users: int | None = None
     protected_databases: tuple[str, ...] = ()
     connect_timeout: int = 5
     read_timeout: int = 10
@@ -46,6 +44,13 @@ class MariaDBConfig:
             raise ValueError("tls_ca_required")
         if not isinstance(self.database_prefix, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,31}", self.database_prefix):
             raise ValueError("database_prefix_invalid")
+        if self.sql_user_prefix and not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,31}", self.sql_user_prefix):
+            raise ValueError("sql_user_prefix_invalid")
+        if self.sql_user_host and not re.fullmatch(r"(?:localhost|[A-Za-z0-9][A-Za-z0-9.-]{0,252})", self.sql_user_host):
+            raise ValueError("sql_user_host_invalid")
+        for quota in (self.max_databases, self.max_sql_users):
+            if quota is not None and (type(quota) is not int or not 0 <= quota <= 100000):
+                raise ValueError("sql_quota_invalid")
         for timeout in (self.connect_timeout, self.read_timeout, self.write_timeout):
             if type(timeout) is not int or not 1 <= timeout <= 120:
                 raise ValueError("sql_timeout_invalid")
@@ -77,11 +82,16 @@ class PyMySQLTransport(MariaDBTransport):
                 autocommit=True, charset="utf8mb4", ssl_ca=config.ca_file,
                 ssl_verify_cert=True, ssl_verify_identity=True,
             )
-        except Exception:
-            raise MariaDBError("sql_connection_failed") from None
+        except Exception as exc:
+            number = exc.args[0] if exc.args and type(exc.args[0]) is int else None
+            code = {1045: "sql_authentication_failed",
+                    1698: "sql_authentication_failed",
+                    2026: "sql_tls_verification_failed"}.get(number,
+                                                               "sql_connection_failed")
+            raise MariaDBError(code) from None
 
 
-class MariaDBAdapter:
+class MariaDBAdapter(MariaDBUserOperations):
     """Least-privilege administrative operations over one trusted account scope.
 
     The host composition must create/select this adapter from trusted account,
@@ -89,12 +99,13 @@ class MariaDBAdapter:
     credentials. Each call gets a fresh TLS-verified connection.
     """
 
-    def __init__(self, config, transport=None, *, semaphore=None):
+    def __init__(self, config, transport=None, *, semaphore=None, account_id=None):
         if not isinstance(config, MariaDBConfig):
             raise TypeError("MariaDBConfig required")
         self.config = config
         self.transport = transport or PyMySQLTransport()
         self._semaphore = semaphore or threading.BoundedSemaphore(config.max_concurrent)
+        self.account_id = account_id
 
     @contextmanager
     def _connection(self):
@@ -148,11 +159,14 @@ class MariaDBAdapter:
     def create_database(self, name):
         quoted = self._quote_identifier(name)
         with self._connection() as connection:
-            with connection.cursor() as cursor:
-                cursor.execute("SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME=%s", (name,))
-                if cursor.fetchone():
-                    raise MariaDBError("database_already_exists")
-                cursor.execute(f"CREATE DATABASE {quoted} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")
+            with self._provision_lock(connection):
+                with connection.cursor() as cursor:
+                    self._require_quota(self.config.max_databases,
+                                        self._count_databases(cursor), "database")
+                    cursor.execute("SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME=%s", (name,))
+                    if cursor.fetchone():
+                        raise MariaDBError("database_already_exists")
+                    cursor.execute(f"CREATE DATABASE {quoted} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")
         return self.get_database_metadata(name)
 
     def delete_database(self, name, *, confirm_name):
@@ -162,11 +176,12 @@ class MariaDBAdapter:
         if name in self.config.protected_databases:
             raise MariaDBError("database_protected")
         with self._connection() as connection:
-            with connection.cursor() as cursor:
-                cursor.execute("SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME=%s", (name,))
-                if not cursor.fetchone():
-                    raise MariaDBError("database_not_found")
-                cursor.execute(f"DROP DATABASE {quoted}")
+            with self._provision_lock(connection):
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME=%s", (name,))
+                    if not cursor.fetchone():
+                        raise MariaDBError("database_not_found")
+                    cursor.execute(f"DROP DATABASE {quoted}")
         return {"name": name, "server_id": self.config.server_id, "status": "deleted"}
 
     def get_database_metadata(self, name):
@@ -210,4 +225,5 @@ class MariaDBAdapterProvider:
             if semaphore is None:
                 semaphore = threading.BoundedSemaphore(config.max_concurrent)
                 self._semaphores[config.server_id] = semaphore
-        return MariaDBAdapter(config, self._transport_factory(), semaphore=semaphore)
+        return MariaDBAdapter(config, self._transport_factory(), semaphore=semaphore,
+                              account_id=account_id)
