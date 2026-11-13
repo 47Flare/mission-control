@@ -1,10 +1,9 @@
 """Superadmin infrastructure settings, with server-side Stalwart checks."""
 from datetime import datetime, timezone
-from urllib.parse import urlsplit
 from flask import Blueprint, render_template, redirect
 from maily.core_adapter import core
 from maily.errors import EmailProviderError
-from maily.adapters.stalwart import create_read_adapter
+from maily.adapters.stalwart import create_read_adapter, canonical_stalwart_endpoint
 from maily.handlers.template_filters import install_template_filters
 
 _TEMPLATE_FOLDER = "../templates"
@@ -43,12 +42,8 @@ def _mail_server_context(message=None):
     # Never render raw environment input: credentials or URL userinfo could be present.
     endpoint='indisponível'
     try:
-        parsed=urlsplit(core.configuration.get('STALWART_API_URL',''))
-        if (parsed.scheme == 'https' and parsed.hostname in ('mx.47flare.com','192.168.1.200')
-                and parsed.port in (None,443) and not parsed.username and not parsed.password
-                and parsed.path in ('','/') and not parsed.query and not parsed.fragment):
-            endpoint='https://' + parsed.hostname
-    except ValueError:
+        endpoint=canonical_stalwart_endpoint(core.configuration.get('STALWART_API_URL','')) or endpoint
+    except EmailProviderError:
         pass
     with core.repository.transaction() as db:
         last=db.execute('SELECT tested_at,result,capabilities FROM settings_connection_audit ORDER BY id DESC LIMIT 1').fetchone()

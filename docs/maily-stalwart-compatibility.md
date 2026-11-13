@@ -89,7 +89,11 @@ identificadores; não guarda corpos HTTP, nomes de domínios nem credenciais.
 O endpoint configurável continua limitado aos hosts autorizados conhecidos
 pela composição actual. A gestão de vários servidores só deve ser aberta com
 uma porta Core de inventário de endpoints e egress/SSRF que mantenha validação
-de destino na resolução e na ligação.
+de destino na resolução e na ligação. O mesmo validador agora canonicaliza a
+origem usada pelo adaptador e pela página de definições, e rejeita credenciais,
+query, fragmento, caminhos, portas fora de 443 e hosts não autorizados. Os
+testes são fixtures: não resolvem DNS, não pinam endereços e não demonstram
+resistência a DNS rebinding.
 
 A projeção de suspensão exige os três bloqueios descritos na documentação
 Stalwart para caracterizar uma conta como totalmente suspensa. Um único bloqueio
