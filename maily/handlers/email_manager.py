@@ -189,42 +189,46 @@ def _email_lab_message(code):
     return LAB_ERROR_MESSAGES.get(code,'A operação simulada não foi concluída; consulte o estado no diário.')
 
 def _create_mailbox_request(client_id, domain):
-    """Execute the sole integrated write through the shared journal; default remains locked."""
-    from maily.services import mail_lab_engine as engine
+    """Create or status-check one real mailbox without journalling credentials."""
     from maily.adapters import stalwart_write
-    from maily.adapters.stalwart_write import JmapWriteAdapter
+    from maily.services import remote_mail_operations
     domain=validate_domain(domain)
     address=request.form.get('address','').strip().lower()
     password=request.form.get('password','')
+    password_confirmation=request.form.get('password_confirmation','')
     raw_quota=request.form.get('quota_bytes','')
     key=request.form.get('idempotency_key','')
     if not re.fullmatch(r'[0-9a-f]{32}',key): abort(400)
     quota=validate_quota(raw_quota)
-    if (quota<=0 or not EMAIL.fullmatch(address) or address.rsplit('@',1)[1] != domain
-            or not isinstance(password,str) or not password or len(password)>1024
-            or password in address or password in key):
+    if quota<=0 or not EMAIL.fullmatch(address) or address.rsplit('@',1)[1] != domain:
         abort(400)
-    with core.repository.transaction() as db:
-        if not engine.authorised(db,client_id,domain): abort(403)
-    if not (stalwart_write.OPERATIONAL_WRITES_ENABLED and stalwart_write.JMAP_WRITE_ENABLED):
+    reconcile=request.form.get('reconcile')=='yes'
+    if not reconcile and (not isinstance(password,str) or not 12<=len(password)<=1024
+            or password!=password_confirmation
+            or password.casefold() in (address.casefold(),address.split('@',1)[0].casefold())
+            or password in key):
+        abort(400)
+    if not reconcile and not (stalwart_write.OPERATIONAL_WRITES_ENABLED and stalwart_write.JMAP_WRITE_ENABLED):
         return writes_disabled()
     try:
-        adapter_instance=core.configuration.get('STALWART_WRITE_ADAPTER') or JmapWriteAdapter()
-        provider=engine.StalwartOperationProvider(adapter_instance)
-        operation=engine.create_account(provider,client_id,address,domain,quota,key,password=password)
-    except engine.LabError as exc:
-        if str(exc)=='writes_disabled': return writes_disabled()
-        return render_template('maily/email_error.html',message='Não foi possível iniciar a operação de email.',csrf=core.identity.csrf_token()),409
+        provider=_write_adapter()
+        actor=core.identity.admin_subject() if core.identity.is_superadmin() else 'client:'+client_id
+        if reconcile:
+            operation=remote_mail_operations.reconcile_account_create(
+                provider,actor,key,client_id,domain,address,quota)
+        else:
+            operation=remote_mail_operations.execute_account_create(
+                provider,actor,key,client_id,domain,address,quota,password)
+    except remote_mail_operations.OperationUncertain:
+        return render_template('maily/email_error.html',message='A criação da caixa aguarda reconciliação. Consulte o estado pela mesma chave; a password não foi guardada e a criação não será reenviada.',csrf=core.identity.csrf_token(),reconcile_account={
+            'domain':domain,'address':address,'quota_bytes':quota,'idempotency_key':key,
+            'client_route':not core.identity.is_superadmin()}),202
+    except remote_mail_operations.OperationConflict:
+        return render_template('maily/email_error.html',message='A criação foi recusada, a chave conflita ou existe uma operação por reconciliar.',csrf=core.identity.csrf_token()),409
     except EmailProviderError:
         return render_template('maily/email_error.html',message='O serviço de email está indisponível.',csrf=core.identity.csrf_token()),503
-    if operation['state']=='confirmed':
-        destination='/dashboard/email/'+domain if core.identity.is_superadmin() else '/dashboard/client/email'
-        return redirect(destination,code=303)
-    if operation['state']=='uncertain':
-        if operation.get('resource_state')=='confirmed':
-            return render_template('maily/email_error.html',message='O fornecedor confirmou a criação, mas a autorização mudou antes da associação local. O recurso ficou sem associação local e requer reconciliação administrativa; a operação não será repetida.',csrf=core.identity.csrf_token()),202
-        return render_template('maily/email_error.html',message='A operação ficou pendente de reconciliação. Não será repetida automaticamente.',csrf=core.identity.csrf_token()),202
-    return render_template('maily/email_error.html',message='O fornecedor não confirmou a criação da caixa.',csrf=core.identity.csrf_token()),502
+    destination='/dashboard/email/'+domain+'?operation=account_created' if core.identity.is_superadmin() else '/dashboard/client/email?operation=account_created'
+    return redirect(destination,code=303)
 
 
 def _write_adapter():
@@ -488,16 +492,23 @@ def admin_domain(domain):
         'suspend':secrets.token_hex(16),'reactivate':secrets.token_hex(16),'delete':secrets.token_hex(16),
         'password_reset':secrets.token_hex(16),
     } for item in live_accounts} if write_enabled else {}
-    return render_template('maily/email_domain.html',row=dict(row),accounts=accounts,aliases=aliases,live_accounts=live_accounts,live_mailing_lists=live_mailing_lists,mailing_lists_status=mailing_lists_status,live_dns=live_dns,dns_status=dns_status,sync_status=sync_status,synced_at=synced_at,inventory_source='local_catalog' if sync_status=='laboratory catalogue' else 'stalwart',audit_rows=audit_rows,stale=source_state(row['observed_at'])!='available',csrf=core.identity.csrf_token(),write_enabled=write_enabled,operation_keys=operation_keys)
+    return render_template('maily/email_domain.html',row=dict(row),accounts=accounts,aliases=aliases,live_accounts=live_accounts,live_mailing_lists=live_mailing_lists,mailing_lists_status=mailing_lists_status,live_dns=live_dns,dns_status=dns_status,sync_status=sync_status,synced_at=synced_at,inventory_source='local_catalog' if sync_status=='laboratory catalogue' else 'stalwart',audit_rows=audit_rows,stale=source_state(row['observed_at'])!='available',csrf=core.identity.csrf_token(),write_enabled=write_enabled,operation_keys=operation_keys,new_account_key=secrets.token_hex(16))
 
 @bp.post('/dashboard/email/<domain>/accounts')
 def create_account(domain):
     core.authorization.require_superadmin();core.authorization.require_csrf()
     from maily.adapters import stalwart_write
+    domain=validate_domain(domain)
+    if request.form.get('reconcile')=='yes':
+        with core.repository.transaction() as db:
+            assignment=db.execute("SELECT a.client_id FROM assignments a JOIN assignment_services s ON s.domain=a.domain AND s.service='email' WHERE a.domain=?",(domain,)).fetchone()
+        if not assignment: abort(403)
+        return _create_mailbox_request(assignment['client_id'],domain)
     if not (stalwart_write.OPERATIONAL_WRITES_ENABLED and stalwart_write.JMAP_WRITE_ENABLED): return writes_disabled()
-    client_id=request.form.get('client_id','')
     with core.repository.transaction() as db:
-        if not db.execute('SELECT 1 FROM clients WHERE id=? AND active=1',(client_id,)).fetchone(): abort(404)
+        assignment=db.execute("SELECT a.client_id FROM assignments a JOIN assignment_services s ON s.domain=a.domain AND s.service='email' JOIN clients c ON c.id=a.client_id AND c.active=1 WHERE a.domain=?",(domain,)).fetchone()
+    if not assignment: abort(403)
+    client_id=assignment['client_id']
     return _create_mailbox_request(client_id,domain)
 
 @bp.post('/dashboard/email/accounts/<ident>')
@@ -657,12 +668,14 @@ def client_list():
                         or not {address.casefold() for address in scoped.get('principal_emails', [entry['address']])}.issubset(explicitly_owned)):
                     scoped['quota']=None;scoped['used']=None;scoped['shared_resource']=True
                 observed.append(scoped)
-    return render_template('maily/client_email.html',domains=current_domains,accounts=current_accounts,observed_accounts=observed,dns_by_domain=dns_by_domain,dns_status_by_domain=dns_status_by_domain,sync_status=sync_status,synced_at=synced_at,csrf=core.identity.csrf_token(),lab_ui_enabled=_lab_ui_enabled())
+    from maily.adapters import stalwart_write
+    write_enabled=bool(sync_status=='available' and stalwart_write.OPERATIONAL_WRITES_ENABLED and stalwart_write.JMAP_WRITE_ENABLED)
+    return render_template('maily/client_email.html',domains=current_domains,accounts=current_accounts,observed_accounts=observed,dns_by_domain=dns_by_domain,dns_status_by_domain=dns_status_by_domain,sync_status=sync_status,synced_at=synced_at,csrf=core.identity.csrf_token(),lab_ui_enabled=_lab_ui_enabled(),can_manage=core.authorization.has_current_permission('email','manage'),write_enabled=write_enabled,new_account_keys={row['domain']:secrets.token_hex(16) for row in current_domains})
 
 @bp.post('/dashboard/client/email/<domain>/accounts')
 def client_create_account(domain):
     core.authorization.require_module('email','manage')
     client=core.clients.current_client();core.authorization.require_csrf()
     from maily.adapters import stalwart_write
-    if not (stalwart_write.OPERATIONAL_WRITES_ENABLED and stalwart_write.JMAP_WRITE_ENABLED): return writes_disabled()
+    if request.form.get('reconcile')!='yes' and not (stalwart_write.OPERATIONAL_WRITES_ENABLED and stalwart_write.JMAP_WRITE_ENABLED): return writes_disabled()
     return _create_mailbox_request(client['id'],domain)

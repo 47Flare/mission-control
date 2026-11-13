@@ -98,6 +98,59 @@ class StalwartMailboxEngineTests(unittest.TestCase):
             remote_mail_operations.execute_domain_create(provider,'admin@example.test','d3'*16,self.DOMAIN)
         provider.create_domain.assert_not_called()
 
+    def test_remote_account_create_confirms_identity_binds_owner_and_never_stores_password(self):
+        provider=Mock()
+        provider.create_individual.return_value={'id':'account-opaque-9','state':'confirmed'}
+        provider.read_individual_identity.return_value={
+            'id':'account-opaque-9','type':'individual','emails':['newbox@'+self.DOMAIN],
+            'quota':104857600,'usedQuota':0}
+        secret='Synthetic-Only-Account-Password-456!'
+        with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True),patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True):
+            result=remote_mail_operations.execute_account_create(provider,'client:'+f.CA,'f1'*16,
+                f.CA,self.DOMAIN,'newbox@'+self.DOMAIN,104857600,secret)
+            replay=remote_mail_operations.reconcile_account_create(provider,'client:'+f.CA,'f1'*16,
+                f.CA,self.DOMAIN,'newbox@'+self.DOMAIN,104857600)
+        self.assertEqual(result['state'],'confirmed')
+        self.assertTrue(replay['replayed'])
+        provider.create_individual.assert_called_once_with('newbox@'+self.DOMAIN,104857600,password=secret)
+        with clients.connect() as db:
+            row=db.execute('SELECT client_id,domain,quota_bytes FROM email_accounts WHERE address=?',('newbox@'+self.DOMAIN,)).fetchone()
+            self.assertEqual(tuple(row),(f.CA,self.DOMAIN,104857600))
+            tables=[r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+            persisted='\n'.join(str(tuple(row)) for table in tables for row in db.execute('SELECT * FROM "'+table+'"'))
+            self.assertNotIn(secret,persisted)
+
+    def test_uncertain_remote_account_create_reconcile_does_not_repeat_write(self):
+        provider=Mock()
+        provider.create_individual.side_effect=stalwart_write.WriteUncertain(remote_id='account-opaque-10')
+        provider.read_individual_identity.side_effect=TimeoutError()
+        with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True),patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True):
+            with self.assertRaises(remote_mail_operations.OperationUncertain):
+                remote_mail_operations.execute_account_create(provider,'client:'+f.CA,'f2'*16,
+                    f.CA,self.DOMAIN,'retry@'+self.DOMAIN,104857600,'Synthetic-Only-Account-Password-789!')
+            with self.assertRaises(remote_mail_operations.OperationUncertain):
+                remote_mail_operations.reconcile_account_create(provider,'client:'+f.CA,'f2'*16,
+                    f.CA,self.DOMAIN,'retry@'+self.DOMAIN,104857600)
+        provider.create_individual.assert_called_once_with('retry@'+self.DOMAIN,104857600,
+            password='Synthetic-Only-Account-Password-789!')
+
+    def test_authorization_revocation_after_remote_account_create_leaves_no_local_owner(self):
+        provider=Mock()
+        def create_then_revoke(*args,**kwargs):
+            with clients.connect() as db:
+                db.execute("DELETE FROM assignment_services WHERE domain=? AND service='email'",(self.DOMAIN,))
+            return {'id':'account-opaque-11','state':'confirmed'}
+        provider.create_individual.side_effect=create_then_revoke
+        provider.read_individual_identity.return_value={
+            'id':'account-opaque-11','type':'individual','emails':['revoked@'+self.DOMAIN],
+            'quota':104857600,'usedQuota':0}
+        with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True),patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True):
+            with self.assertRaises(remote_mail_operations.OperationUncertain):
+                remote_mail_operations.execute_account_create(provider,'client:'+f.CA,'f3'*16,
+                    f.CA,self.DOMAIN,'revoked@'+self.DOMAIN,104857600,'Synthetic-Only-Account-Password-000!')
+        with clients.connect() as db:
+            self.assertIsNone(db.execute('SELECT 1 FROM email_accounts WHERE address=?',('revoked@'+self.DOMAIN,)).fetchone())
+
     def test_current_jmap_opaque_account_id_survives_create_credential_and_reconcile(self):
         adapter=stalwart_write.JmapWriteAdapter(session=Mock())
         adapter.create_individual=Mock(return_value={'id':'acct-opaque-7f31','state':'confirmed'})
@@ -373,11 +426,14 @@ class StalwartMailboxEngineTests(unittest.TestCase):
 
     def test_dashboard_client_route_runs_same_transactional_path_when_test_gate_is_open(self):
         f.app.config['STALWART_WRITE_ADAPTER']=self.adapter
+        self.adapter.create_individual.return_value={'id':'acct-opaque-route','state':'confirmed'}
+        self.adapter.read_individual_identity.return_value={
+            'id':'acct-opaque-route','type':'individual','emails':[self.ADDRESS],'quota':100,'usedQuota':0}
         f.set_client_permission(f.CA,'email',True,True)
         client=f.session_client(f.CA,'subject-a')
         with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True),patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True):
             response=client.post('/dashboard/client/email/'+self.DOMAIN+'/accounts',headers=f.H,
-                data={'csrf':'client-csrf','address':self.ADDRESS,'quota_bytes':'100','idempotency_key':'1'*32,'password':'route-temporary-password'})
+                data={'csrf':'client-csrf','address':self.ADDRESS,'quota_bytes':'100','idempotency_key':'1'*32,'password':'route-temporary-password','password_confirmation':'route-temporary-password'})
         self.assertEqual(response.status_code,303)
         self.adapter.create_individual.assert_called_once_with(self.ADDRESS,100,password='route-temporary-password')
 
@@ -386,9 +442,9 @@ class StalwartMailboxEngineTests(unittest.TestCase):
         client=f.session_client(f.CB,'subject-b')
         with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True):
             forbidden=client.post('/dashboard/client/email/'+self.DOMAIN+'/accounts',headers=f.H,
-                data={'csrf':'client-csrf','address':self.ADDRESS,'quota_bytes':'100','idempotency_key':'2'*32,'password':'route-temporary-password'})
+                data={'csrf':'client-csrf','address':self.ADDRESS,'quota_bytes':'100','idempotency_key':'2'*32,'password':'route-temporary-password','password_confirmation':'route-temporary-password'})
             csrf=f.session_client(f.CA,'subject-a').post('/dashboard/client/email/'+self.DOMAIN+'/accounts',headers=f.H,
-                data={'csrf':'wrong','address':self.ADDRESS,'quota_bytes':'100','idempotency_key':'3'*32,'password':'route-temporary-password'})
+                data={'csrf':'wrong','address':self.ADDRESS,'quota_bytes':'100','idempotency_key':'3'*32,'password':'route-temporary-password','password_confirmation':'route-temporary-password'})
         self.assertEqual((forbidden.status_code,csrf.status_code),(403,403))
         self.adapter.create_individual.assert_not_called()
 

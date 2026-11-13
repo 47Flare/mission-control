@@ -103,6 +103,31 @@ class DisabledWritesTests(unittest.TestCase):
    self.assertIsNone(db.execute('SELECT client_id FROM email_domains WHERE domain=?',('new.example.test',)).fetchone()['client_id'])
    self.assertIsNone(db.execute('SELECT 1 FROM assignments WHERE domain=?',('new.example.test',)).fetchone())
    self.assertEqual(db.execute("SELECT detail FROM email_audit WHERE action='create_domain'").fetchone()['detail'],'confirmed; unassigned')
+ def test_enabled_account_create_derives_owner_from_core_assignment(self):
+  from maily.adapters import stalwart_write
+  provider=Mock()
+  provider.create_individual.return_value={'id':'account-opaque-route','state':'confirmed'}
+  provider.read_individual_identity.return_value={'id':'account-opaque-route','type':'individual',
+   'emails':['route@mail.example.test'],'quota':104857600,'usedQuota':0}
+  with f.app.app_context(),f.clients.connect() as db:
+   db.execute('INSERT INTO assignments VALUES(?,?,?)',('mail.example.test',f.CA,'local'))
+   db.execute('INSERT INTO assignment_services VALUES(?,?)',('mail.example.test','email'))
+  with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True), \
+       patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True), \
+       patch.object(email,'_write_adapter',return_value=provider):
+   invalid=self.admin.post('/dashboard/email/mail.example.test/accounts',headers=f.H,data={
+    'address':'route@mail.example.test','quota_bytes':'104857600','password':'Synthetic-Route-Password-456!',
+    'password_confirmation':'different-password-value','idempotency_key':'e2'*16,'csrf':'admin-csrf'})
+   self.assertEqual(invalid.status_code,400)
+   provider.create_individual.assert_not_called()
+   response=self.admin.post('/dashboard/email/mail.example.test/accounts',headers=f.H,data={
+    'address':'route@mail.example.test','quota_bytes':'104857600','password':'Synthetic-Route-Password-456!',
+    'password_confirmation':'Synthetic-Route-Password-456!','idempotency_key':'e2'*16,'csrf':'admin-csrf'})
+  self.assertEqual(response.status_code,303)
+  provider.create_individual.assert_called_once_with('route@mail.example.test',104857600,password='Synthetic-Route-Password-456!')
+  with f.app.app_context(),f.clients.connect() as db:
+   account=db.execute('SELECT client_id,domain,quota_bytes FROM email_accounts WHERE address=?',('route@mail.example.test',)).fetchone()
+   self.assertEqual(tuple(account),(f.CA,'mail.example.test',104857600))
  def test_transfer_never_exposes_old_account(self):
   with f.app.app_context(),f.clients.connect() as db: db.execute('UPDATE email_domains SET client_id=?',(f.CB,))
   self.assertNotIn(b'info@mail.example.test',self.a.get('/dashboard/client/email',headers=f.H).data)
@@ -110,7 +135,7 @@ class DisabledWritesTests(unittest.TestCase):
  def test_simulation_is_not_confirmation(self):
   page=self.admin.get('/dashboard/email/mail.example.test',headers=f.H)
   self.assertIn('Estado Stalwart:'.encode(),page.data)
-  self.assertIn('Escritas reais continuam desativadas'.encode(),page.data)
+  self.assertIn('As escritas reais permanecem desativadas'.encode(),page.data)
   self.assertNotIn(b'Preparar suspens',page.data)
   with f.app.app_context(): self.assertIs(type(email.adapter()),email.StalwartAdapter)
  def test_admin_domain_shows_mailing_list_catalogue_without_recipients(self):

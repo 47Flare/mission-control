@@ -11,8 +11,8 @@ com capacidade `urn:stalwart:jmap`; os antigos endpoints `/api/principal` e
 | Capacidade | API documentada | Edição gratuita | Estado Maily |
 |---|---|---|---|
 | Descoberta e autenticação administrativa | `GET /jmap/session`, bearer API key ou OAuth access token | Sim | Implementada no adaptador de leitura; precisa de ensaio em servidor 1.x |
-| Domínios | `x:Domain/query`, `x:Domain/get`, `x:Domain/set` | Sim, salvo campos marcados Enterprise | Leitura e primitivas JMAP para criar, activar/desactivar e apagar com confirmação/dependências; sem ensaio real nem rota operacional |
-| Contas e quotas | `x:Account/query`, `x:Account/get`, `x:Account/set`; `quotas.maxDiskQuota`, `usedDiskQuota` | Sim | Leitura; criação User com credencial/quota, alteração de quota e eliminação condicionada a zero utilização; fixtures apenas |
+| Domínios | `x:Domain/query`, `x:Domain/get`, `x:Domain/set` | Sim, salvo campos marcados Enterprise | Leitura e criação JMAP com journal/rota superadmin; domínio criado fica sem cliente até atribuição explícita no Core. Primitivas para activar/desactivar e apagar ainda sem rotas; sem ensaio real |
+| Contas e quotas | `x:Account/query`, `x:Account/get`, `x:Account/set`; `quotas.maxDiskQuota`, `usedDiskQuota` | Sim | Leitura; criação User com credencial/quota por rota admin ou cliente autorizada, journal idempotente e relida antes da associação; alteração de quota e eliminação condicionada a zero utilização; flags fechadas, fixtures apenas |
 | Suspensão | Bloquear `authenticate`, `emailReceive` e `emailSend` conforme o modo `Inherit`/`Merge`/`Replace` | Sim | Leitura distingue suspensão completa, restrição parcial e permissões herdadas desconhecidas; escrita JMAP respeita `Inherit`/`Merge`/`Replace`, sem ensaio real |
 | Aliases | `Account.aliases` | Sim | Leitura e primitiva JMAP de adicionar/remover com resolução do domínio e verificação de proprietário; fixtures apenas |
 | Mailing lists | `x:MailingList/query`, `get`, `set` | Sim | Catálogo global de nome, endereço e estado implementado sem ler destinatários; CRUD pendente |
@@ -128,6 +128,14 @@ uma associação/grant explícita por lista.
   (`ea7a5b2086b64e8524b3e8ab64587c581dfcc35e`): manifesto aceite, ativação por
   `PluginManager` e leitura de valores/segredo cifrado via vista scoped passaram;
   foram usados apenas fixtures e store SQLite descartável em `devdata`.
+- Validação focada mais recente em 13-11-2026, após ligar a rota real de criação
+  de caixas a um journal remoto separado: **137 passaram, 7 ignorados e 23
+  subtestes** nos grupos `test_mail_stalwart_engine`,
+  `test_mail_authorization_revocation`, `test_cross_module_transfer`,
+  `test_email_lab_routes`, `test_email_manager`, `test_stalwart_write`,
+  `test_stalwart_jmap`, `test_maily_plugin` e `test_settings_mail`. A criação
+  verifica o ID opaco, email e quota por leitura antes da associação local;
+  os testes não contactam Stalwart.
 - A suite completa do checkout foi executada (1082 testes) e não ficou verde.
   Após corrigir as quatro falhas de criação do adaptador sem configuração Core,
   os testes Maily/Core focados passaram. Um grupo de 39 verificações Core ainda
@@ -239,12 +247,14 @@ entitlements `email_domain` resolvidos pelo Core, integração runtime da vista
 de configuração scoped no host DEV e owner/contrato de migrations para o schema
 do plugin no Core modular. O journal remoto usa `EmailRepositoryPort`, mas a
 criação do respetivo schema permanece no inicializador legacy; não é executada
-por `CoreMailyPlugin.initialize`, conforme o contrato Core. A rota de quota,
-alias, suspensão e eliminação é superadmin-only e valida a identidade remota; permanece fechada
-pelas duas flags. As acções usam journal Maily próprio, com chave por actor,
-fingerprint da intenção e reconciliação por leitura; replay pendente não
-reenfileira a escrita. O journal de criação também suporta IDs opacos. Estes
-fluxos têm testes sintéticos, sem confirmação real numa instância 1.1.0.
+por `CoreMailyPlugin.initialize`, conforme o contrato Core. As rotas de criação
+de caixas admin/cliente e de quota, alias, suspensão e eliminação permanecem
+fechadas pelas duas flags. A criação de caixa relê a identidade e só associa ao
+cliente se a atribuição e autorização Core continuarem válidas. As operações
+usam journals Maily próprios, com chave por actor, fingerprint da intenção e
+reconciliação por leitura; replay pendente não reenfileira a escrita. As
+passwords de criação/reset não são guardadas. Estes fluxos têm testes
+sintéticos, sem confirmação real numa instância 1.1.0.
 Nenhuma flag foi activada nesta entrega.
 
 ## Fontes primárias consultadas

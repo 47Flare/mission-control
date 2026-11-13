@@ -65,6 +65,28 @@ def initialise():
             state TEXT NOT NULL,
             at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS maily_remote_account_creates (
+            id TEXT PRIMARY KEY,
+            actor TEXT NOT NULL,
+            idempotency_key TEXT NOT NULL,
+            client_id TEXT NOT NULL,
+            domain TEXT NOT NULL,
+            address TEXT NOT NULL COLLATE NOCASE,
+            quota_bytes INTEGER NOT NULL CHECK(quota_bytes>0),
+            remote_id TEXT,
+            state TEXT NOT NULL CHECK(state IN ('pending','confirmed','failed','uncertain')),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(actor,idempotency_key)
+        );
+        CREATE INDEX IF NOT EXISTS maily_remote_account_creates_resource
+            ON maily_remote_account_creates(address,state);
+        CREATE TABLE IF NOT EXISTS maily_remote_account_create_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            operation_id TEXT NOT NULL REFERENCES maily_remote_account_creates(id),
+            state TEXT NOT NULL,
+            at TEXT NOT NULL
+        );
         """)
 
 
@@ -403,3 +425,212 @@ def execute_domain_create(provider, actor, key, domain):
     except Exception:
         _domain_transition(row["id"],"uncertain")
         raise OperationUncertain("domain_catalog_binding_uncertain") from None
+
+
+def _account_create_transition(operation_id, state, remote_id=None):
+    with core.repository.transaction() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row=db.execute("SELECT state,remote_id FROM maily_remote_account_creates WHERE id=?",(operation_id,)).fetchone()
+        if not row:
+            raise OperationConflict("account_create_missing")
+        if row["state"] == "confirmed":
+            return
+        selected_id=remote_id if remote_id is not None else row["remote_id"]
+        db.execute("UPDATE maily_remote_account_creates SET state=?,remote_id=?,updated_at=? WHERE id=?",
+                   (state,selected_id,_now(),operation_id))
+        db.execute("INSERT INTO maily_remote_account_create_events(operation_id,state,at) VALUES(?,?,?)",
+                   (operation_id,state,_now()))
+
+
+def _account_create_authorised(db, client_id, domain):
+    from maily.services.mail_authorization import authorised
+    return authorised(db,client_id,domain)
+
+
+def _bind_created_account(operation_id, remote_id):
+    with core.repository.transaction() as db:
+        db.execute("BEGIN IMMEDIATE")
+        operation=db.execute("SELECT * FROM maily_remote_account_creates WHERE id=?",(operation_id,)).fetchone()
+        if not operation or operation["remote_id"]!=remote_id:
+            raise OperationConflict("account_create_identity_conflict")
+        if not _account_create_authorised(db,operation["client_id"],operation["domain"]):
+            db.execute("UPDATE maily_remote_account_creates SET state='uncertain',updated_at=? WHERE id=?",
+                       (_now(),operation_id))
+            if not db.execute("SELECT 1 FROM maily_remote_account_create_events WHERE operation_id=? AND state='authorization_revoked'",
+                              (operation_id,)).fetchone():
+                db.execute("INSERT INTO maily_remote_account_create_events(operation_id,state,at) VALUES(?,?,?)",
+                           (operation_id,"authorization_revoked",_now()))
+                db.execute("INSERT INTO email_audit(at,actor,action,resource,detail) VALUES(?,?,?,?,?)",
+                           (_now(),operation["actor"],"mailbox_remote_confirmed_unassociated",operation["address"],
+                            "operation_id="+operation_id+"; remote_id="+remote_id+"; authorization_revoked=true"))
+            return False
+        existing=db.execute("SELECT id,client_id,domain,quota_bytes FROM email_accounts WHERE address=? COLLATE NOCASE",
+                            (operation["address"],)).fetchone()
+        if existing:
+            if (existing["client_id"],existing["domain"],existing["quota_bytes"]) != (
+                    operation["client_id"],operation["domain"],operation["quota_bytes"]):
+                raise OperationConflict("account_catalog_conflict")
+        else:
+            db.execute("INSERT INTO email_accounts(id,address,domain,client_id,state,quota_bytes,used_bytes,observed_at) VALUES(?,?,?,?,'active',?,0,?)",
+                       (uuid.uuid4().hex,operation["address"],operation["domain"],operation["client_id"],
+                        operation["quota_bytes"],_now()))
+        db.execute("UPDATE maily_remote_account_creates SET state='confirmed',updated_at=? WHERE id=?",
+                   (_now(),operation_id))
+        db.execute("INSERT INTO maily_remote_account_create_events(operation_id,state,at) VALUES(?,?,?)",
+                   (operation_id,"confirmed",_now()))
+        db.execute("INSERT INTO email_audit(at,actor,action,resource,detail) VALUES(?,?,?,?,?)",
+                   (_now(),operation["actor"],"mailbox_create_confirmed",operation["address"],
+                    "operation_id="+operation_id+"; remote_id="+remote_id+"; credential=accepted_unverified"))
+        return True
+
+
+def _reconcile_account_create(provider, row):
+    remote_id=row.get("remote_id")
+    if not remote_id:
+        raise OperationUncertain("account_create_identity_unknown")
+    with core.repository.transaction() as db:
+        currently_authorised=_account_create_authorised(db,row["client_id"],row["domain"])
+    if not currently_authorised:
+        _account_create_transition(row["id"],"uncertain")
+        with core.repository.transaction() as db:
+            recorded=db.execute("SELECT 1 FROM maily_remote_account_create_events WHERE operation_id=? AND state='authorization_revoked'",
+                                (row["id"],)).fetchone()
+            if not recorded:
+                db.execute("INSERT INTO maily_remote_account_create_events(operation_id,state,at) VALUES(?,?,?)",
+                           (row["id"],"authorization_revoked",_now()))
+                db.execute("INSERT INTO email_audit(at,actor,action,resource,detail) VALUES(?,?,?,?,?)",
+                           (_now(),row["actor"],"mailbox_remote_confirmed_unassociated",row["address"],
+                            "operation_id="+row["id"]+"; remote_id="+remote_id+"; authorization_revoked=true"))
+        raise OperationUncertain("account_create_authorization_changed")
+    try:
+        identity=provider.read_individual_identity(row["address"])
+    except Exception:
+        _account_create_transition(row["id"],"uncertain")
+        raise OperationUncertain("account_create_uncertain") from None
+    if (not isinstance(identity,dict) or identity.get("id")!=remote_id
+            or identity.get("type")!="individual"
+            or row["address"].casefold() not in {item.casefold() for item in identity.get("emails",[])}
+            or identity.get("quota")!=row["quota_bytes"]):
+        _account_create_transition(row["id"],"uncertain")
+        raise OperationUncertain("account_create_uncertain")
+    try:
+        bound=_bind_created_account(row["id"],remote_id)
+    except Exception:
+        _account_create_transition(row["id"],"uncertain")
+        raise OperationUncertain("account_catalog_binding_uncertain") from None
+    if not bound:
+        raise OperationUncertain("account_create_authorization_changed")
+    return {"id":row["id"],"remote_id":remote_id,"state":"confirmed","reconciled":True}
+
+
+def execute_account_create(provider, actor, key, client_id, domain, address, quota_bytes, password):
+    """Create one JMAP mailbox and bind it only after identity and Core recheck.
+
+    The password is passed only to the provider during this request. It is
+    deliberately absent from the operation journal, events, audit and replay.
+    """
+    try:
+        domain=normalize_domain(domain)
+    except (TypeError,ValueError) as exc:
+        raise ValueError("invalid domain") from exc
+    address=address.casefold() if isinstance(address,str) else address
+    if (not isinstance(address,str) or not EMAIL.fullmatch(address)
+            or address.rsplit("@",1)[-1]!=domain.casefold()):
+        raise ValueError("invalid address")
+    if type(quota_bytes) is not int or quota_bytes<=0 or quota_bytes>MAX_QUOTA:
+        raise ValueError("invalid quota")
+    if not isinstance(password,str) or not 12<=len(password)<=1024:
+        raise ValueError("invalid credential")
+    if not isinstance(actor,str) or not actor or len(actor)>256:
+        raise OperationConflict("actor_missing")
+    if not isinstance(client_id,str) or not client_id or len(client_id)>256:
+        raise OperationConflict("client_missing")
+    if not isinstance(key,str) or not _KEY.fullmatch(key):
+        raise ValueError("invalid idempotency key")
+    from maily.adapters import stalwart_write
+    if not (stalwart_write.OPERATIONAL_WRITES_ENABLED and stalwart_write.JMAP_WRITE_ENABLED):
+        raise EmailProviderError("Stalwart writes disabled")
+
+    replay=False
+    with core.repository.transaction() as db:
+        db.execute("BEGIN IMMEDIATE")
+        prior=db.execute("SELECT * FROM maily_remote_account_creates WHERE actor=? AND idempotency_key=?",
+                         (actor,key)).fetchone()
+        if prior:
+            fingerprint=(prior["client_id"],prior["domain"].casefold(),prior["address"].casefold(),prior["quota_bytes"])
+            if fingerprint!=(client_id,domain.casefold(),address.casefold(),quota_bytes):
+                raise OperationConflict("idempotency_conflict")
+            row=dict(prior);replay=True
+        else:
+            if not _account_create_authorised(db,client_id,domain):
+                raise OperationConflict("account_create_unauthorized")
+            if db.execute("SELECT 1 FROM email_accounts WHERE address=? COLLATE NOCASE",(address,)).fetchone():
+                raise OperationConflict("account_already_catalogued")
+            if db.execute("SELECT 1 FROM maily_remote_account_creates WHERE address=? COLLATE NOCASE AND state IN ('pending','uncertain') LIMIT 1",
+                          (address,)).fetchone():
+                raise OperationConflict("account_create_pending")
+            operation_id=uuid.uuid4().hex;created=_now()
+            db.execute("""INSERT INTO maily_remote_account_creates
+                (id,actor,idempotency_key,client_id,domain,address,quota_bytes,state,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,?,'pending',?,?)""",
+                       (operation_id,actor,key,client_id,domain,address,quota_bytes,created,created))
+            db.execute("INSERT INTO maily_remote_account_create_events(operation_id,state,at) VALUES(?,?,?)",
+                       (operation_id,"pending",created))
+            row=dict(db.execute("SELECT * FROM maily_remote_account_creates WHERE id=?",(operation_id,)).fetchone())
+    if replay:
+        if row["state"]=="confirmed":
+            return {"id":row["id"],"remote_id":row["remote_id"],"state":"confirmed","replayed":True}
+        if row["state"]=="failed":
+            raise OperationConflict("account_create_failed")
+        return _reconcile_account_create(provider,row)
+
+    try:
+        result=provider.create_individual(address,quota_bytes,password=password)
+        remote_id=result.get("id") if isinstance(result,dict) else None
+        if not isinstance(remote_id,str) or not 1<=len(remote_id)<=256 or any(ord(c)<32 for c in remote_id):
+            _account_create_transition(row["id"],"uncertain")
+            raise OperationUncertain("account_create_uncertain")
+        _account_create_transition(row["id"],"pending",remote_id)
+    except (OperationConflict,OperationUncertain):
+        raise
+    except EmailProviderError as exc:
+        from maily.adapters.stalwart_write import WriteUncertain
+        if isinstance(exc,WriteUncertain):
+            _account_create_transition(row["id"],"uncertain",getattr(exc,"remote_id",None))
+            raise OperationUncertain("account_create_uncertain") from None
+        _account_create_transition(row["id"],"failed")
+        raise OperationConflict("account_create_rejected") from None
+    except Exception:
+        _account_create_transition(row["id"],"uncertain")
+        raise OperationUncertain("account_create_uncertain") from None
+    return _reconcile_account_create(provider,{**row,"remote_id":remote_id})
+
+
+def reconcile_account_create(provider, actor, key, client_id, domain, address, quota_bytes):
+    """Read-only replay path; it has no password parameter and cannot create."""
+    try:
+        domain=normalize_domain(domain)
+    except (TypeError,ValueError) as exc:
+        raise ValueError("invalid domain") from exc
+    address=address.casefold() if isinstance(address,str) else address
+    if (not isinstance(address,str) or not EMAIL.fullmatch(address)
+            or address.rsplit("@",1)[-1]!=domain.casefold()
+            or type(quota_bytes) is not int or quota_bytes<=0 or quota_bytes>MAX_QUOTA
+            or not isinstance(actor,str) or not actor or len(actor)>256
+            or not isinstance(client_id,str) or not client_id or len(client_id)>256
+            or not isinstance(key,str) or not _KEY.fullmatch(key)):
+        raise ValueError("invalid account reconciliation request")
+    with core.repository.transaction() as db:
+        prior=db.execute("SELECT * FROM maily_remote_account_creates WHERE actor=? AND idempotency_key=?",
+                         (actor,key)).fetchone()
+    if not prior:
+        raise OperationConflict("account_create_missing")
+    row=dict(prior)
+    fingerprint=(row["client_id"],row["domain"].casefold(),row["address"].casefold(),row["quota_bytes"])
+    if fingerprint!=(client_id,domain.casefold(),address.casefold(),quota_bytes):
+        raise OperationConflict("idempotency_conflict")
+    if row["state"]=="confirmed":
+        return {"id":row["id"],"remote_id":row["remote_id"],"state":"confirmed","replayed":True}
+    if row["state"]=="failed":
+        raise OperationConflict("account_create_failed")
+    return _reconcile_account_create(provider,row)
