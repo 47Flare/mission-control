@@ -158,6 +158,22 @@ class DisabledWritesTests(unittest.TestCase):
        patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True):
    locked=self.admin.get('/dashboard/email/mail.example.test',headers=f.H)
   self.assertNotIn('Desativar domínio'.encode(),locked.data)
+
+ def test_domain_delete_control_requires_known_empty_unassigned_domain(self):
+  from maily.adapters import stalwart_write
+  class Provider:
+   source='stalwart'
+   def list_principals(self,kind):
+    return [{'id':'domain-empty-1','name':'empty.example.test','enable':True}] if kind=='domain' else []
+   def list_dns_records(self,_domain): return []
+   def list_mailing_lists(self,_domain_id,include_recipients=False): return []
+  with patch.object(email,'adapter',return_value=Provider()), \
+       patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True), \
+       patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True):
+   page=self.admin.get('/dashboard/email/empty.example.test',headers=f.H)
+  self.assertEqual(page.status_code,200)
+  self.assertIn('Eliminar domínio'.encode(),page.data)
+  self.assertIn('empty.example.test/operations'.encode(),page.data)
  def test_admin_domain_shows_mailing_list_catalogue_without_recipients(self):
   class Provider:
    def list_principals(self,kind):

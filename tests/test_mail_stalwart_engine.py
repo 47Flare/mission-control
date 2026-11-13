@@ -23,7 +23,8 @@ class StalwartMailboxEngineTests(unittest.TestCase):
         engine.initialise()
         with clients.connect() as db:
             for table in ('maily_remote_list_operation_events','maily_remote_list_operations',
-                          'maily_remote_domain_mutation_events','maily_remote_domain_mutations'):
+                          'maily_remote_domain_mutation_events','maily_remote_domain_mutations',
+                          'maily_remote_domain_deletion_events','maily_remote_domain_deletions'):
                 db.execute('DELETE FROM '+table)
             for table in ('lab_mail_credential_attempts','lab_mail_operation_audit','lab_mail_operations','lab_mail_limits','lab_mail_aliases','lab_mail_usage',
                           'email_audit','email_aliases','email_accounts','email_domains'):
@@ -134,6 +135,50 @@ class StalwartMailboxEngineTests(unittest.TestCase):
                 remote_mail_operations.execute_domain_update(
                     provider,'admin@example.test','db'*16,self.DOMAIN,'domain-opaque-7',True)
         provider.update_domain.assert_called_once_with('domain-opaque-7',True)
+
+    def test_domain_delete_is_journalled_and_removes_unassigned_catalogue_row(self):
+        domain='empty.example.test'
+        with clients.connect() as db:
+            db.execute("INSERT INTO email_domains VALUES(?,NULL,'active',0,0,?)",(domain,f.NOW))
+        remote={'id':'domain-empty-1','name':domain,'enable':True}
+        provider=Mock()
+        provider.list_principals.side_effect=[[remote],[]]
+        provider.delete_domain.return_value={'id':'domain-empty-1','state':'confirmed'}
+        with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True), \
+             patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True):
+            result=remote_mail_operations.execute_domain_delete(
+                provider,'admin@example.test','dc'*16,domain,'domain-empty-1',domain)
+            replay=remote_mail_operations.execute_domain_delete(
+                provider,'admin@example.test','dc'*16,domain,'domain-empty-1',domain)
+        self.assertEqual(result['state'],'confirmed')
+        self.assertTrue(replay['replayed'])
+        provider.delete_domain.assert_called_once_with(domain,'domain-empty-1',domain)
+        with clients.connect() as db:
+            self.assertIsNone(db.execute('SELECT 1 FROM email_domains WHERE domain=?',(domain,)).fetchone())
+            self.assertEqual(db.execute('SELECT state FROM maily_remote_domain_deletions').fetchone()['state'],'confirmed')
+
+    def test_uncertain_domain_delete_replay_confirms_absence_without_second_delete(self):
+        domain='pending.example.test'
+        remote={'id':'domain-pending-1','name':domain,'enable':True}
+        provider=Mock()
+        provider.list_principals.side_effect=[[remote],[]]
+        provider.delete_domain.side_effect=stalwart_write.WriteUncertain()
+        with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True), \
+             patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True):
+            with self.assertRaises(remote_mail_operations.OperationUncertain):
+                remote_mail_operations.execute_domain_delete(
+                    provider,'admin@example.test','dd'*16,domain,'domain-pending-1',domain)
+            replay=remote_mail_operations.execute_domain_delete(
+                provider,'admin@example.test','dd'*16,domain,'domain-pending-1',domain)
+        self.assertTrue(replay['replayed'])
+        provider.delete_domain.assert_called_once_with(domain,'domain-pending-1',domain)
+
+    def test_assigned_domain_cannot_be_deleted_even_by_superadmin_operation(self):
+        provider=Mock()
+        with self.assertRaises(remote_mail_operations.OperationConflict):
+            remote_mail_operations.execute_domain_delete(
+                provider,'admin@example.test','de'*16,self.DOMAIN,'domain-opaque-7',self.DOMAIN)
+        provider.delete_domain.assert_not_called()
 
     def test_mailing_list_create_journals_hash_only_and_replay_does_not_write(self):
         provider=Mock()

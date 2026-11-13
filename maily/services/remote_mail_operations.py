@@ -87,6 +87,25 @@ def initialise():
             state TEXT NOT NULL,
             at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS maily_remote_domain_deletions (
+            id TEXT PRIMARY KEY,
+            actor TEXT NOT NULL,
+            idempotency_key TEXT NOT NULL,
+            domain TEXT NOT NULL COLLATE NOCASE,
+            remote_id TEXT NOT NULL,
+            state TEXT NOT NULL CHECK(state IN ('pending','confirmed','failed','uncertain')),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(actor,idempotency_key)
+        );
+        CREATE INDEX IF NOT EXISTS maily_remote_domain_deletions_resource
+            ON maily_remote_domain_deletions(remote_id,state);
+        CREATE TABLE IF NOT EXISTS maily_remote_domain_deletion_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            operation_id TEXT NOT NULL REFERENCES maily_remote_domain_deletions(id),
+            state TEXT NOT NULL,
+            at TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS maily_remote_account_creates (
             id TEXT PRIMARY KEY,
             actor TEXT NOT NULL,
@@ -434,6 +453,15 @@ def execute_domain_create(provider, actor, key, domain):
             if db.execute("SELECT 1 FROM email_domains WHERE domain=? UNION SELECT 1 FROM assignments WHERE domain=? LIMIT 1",
                           (domain,domain)).fetchone():
                 raise OperationConflict("domain_already_catalogued")
+            lifecycle_pending=db.execute("""SELECT 1 FROM maily_remote_domain_operations
+                WHERE domain=? AND state IN ('pending','uncertain')
+                UNION SELECT 1 FROM maily_remote_domain_mutations
+                WHERE domain=? AND state IN ('pending','uncertain')
+                UNION SELECT 1 FROM maily_remote_domain_deletions
+                WHERE domain=? AND state IN ('pending','uncertain') LIMIT 1""",
+                (domain,domain,domain)).fetchone()
+            if lifecycle_pending:
+                raise OperationConflict("domain_operation_pending")
             operation_id=uuid.uuid4().hex
             created=_now()
             db.execute("""INSERT INTO maily_remote_domain_operations
@@ -506,8 +534,15 @@ def execute_domain_update(provider, actor, key, domain, remote_id, enabled):
                 raise OperationConflict("idempotency_conflict")
             replay=True
         else:
-            pending=db.execute("SELECT 1 FROM maily_remote_domain_mutations WHERE remote_id=? AND state IN ('pending','uncertain') LIMIT 1",
-                               (remote_id,)).fetchone()
+            lifecycle_pending=db.execute("""SELECT 1 FROM maily_remote_domain_deletions
+                WHERE domain=? AND state IN ('pending','uncertain')
+                UNION SELECT 1 FROM maily_remote_domain_operations
+                WHERE domain=? AND state IN ('pending','uncertain') LIMIT 1""",
+                (domain,domain)).fetchone()
+            if lifecycle_pending:
+                raise OperationConflict("domain_operation_pending")
+            pending=db.execute("SELECT 1 FROM maily_remote_domain_mutations WHERE (remote_id=? OR domain=?) AND state IN ('pending','uncertain') LIMIT 1",
+                               (remote_id,domain)).fetchone()
             if pending:
                 raise OperationConflict("domain_mutation_pending")
             operation_id=uuid.uuid4().hex
@@ -560,6 +595,139 @@ def execute_domain_update(provider, actor, key, domain, remote_id, enabled):
     except Exception:
         _domain_mutation_transition(row["id"],"uncertain")
         raise OperationUncertain("domain_mutation_uncertain") from None
+
+
+def _domain_deletion_transition(operation_id, state):
+    with core.repository.transaction() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row=db.execute("SELECT state FROM maily_remote_domain_deletions WHERE id=?",(operation_id,)).fetchone()
+        if not row:
+            raise OperationConflict("domain_deletion_missing")
+        if row["state"] == "confirmed":
+            return
+        db.execute("UPDATE maily_remote_domain_deletions SET state=?,updated_at=? WHERE id=?",
+                   (state,_now(),operation_id))
+        db.execute("INSERT INTO maily_remote_domain_deletion_events(operation_id,state,at) VALUES(?,?,?)",
+                   (operation_id,state,_now()))
+
+
+def _assert_domain_unassigned(db, domain):
+    if db.execute("SELECT 1 FROM assignments WHERE domain=? LIMIT 1",(domain,)).fetchone():
+        raise OperationConflict("domain_assigned")
+    if db.execute("SELECT 1 FROM email_domains WHERE domain=? AND client_id IS NOT NULL LIMIT 1",(domain,)).fetchone():
+        raise OperationConflict("domain_assigned")
+    if db.execute("SELECT 1 FROM email_accounts WHERE domain=? LIMIT 1",(domain,)).fetchone():
+        raise OperationConflict("domain_has_local_accounts")
+
+
+def _confirm_domain_deletion(operation_id, domain, remote_id):
+    with core.repository.transaction() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row=db.execute("SELECT * FROM maily_remote_domain_deletions WHERE id=?",(operation_id,)).fetchone()
+        if not row or (row["domain"].casefold(),row["remote_id"]) != (domain.casefold(),remote_id):
+            raise OperationConflict("domain_deletion_identity_conflict")
+        _assert_domain_unassigned(db,domain)
+        db.execute("DELETE FROM email_domains WHERE domain=? AND client_id IS NULL",(domain,))
+        db.execute("UPDATE maily_remote_domain_deletions SET state='confirmed',updated_at=? WHERE id=?",
+                   (_now(),operation_id))
+        db.execute("INSERT INTO maily_remote_domain_deletion_events(operation_id,state,at) VALUES(?,?,?)",
+                   (operation_id,"confirmed",_now()))
+
+
+def _reconcile_domain_deletion(provider, row):
+    domain,remote_id=row["domain"],row["remote_id"]
+    try:
+        domains=provider.list_principals("domain")
+        matches=[item for item in domains if item.get("id")==remote_id
+                 or item.get("name","").casefold()==domain.casefold()]
+    except Exception:
+        _domain_deletion_transition(row["id"],"uncertain")
+        raise OperationUncertain("domain_deletion_uncertain") from None
+    if matches:
+        _domain_deletion_transition(row["id"],"uncertain")
+        raise OperationUncertain("domain_deletion_uncertain")
+    try:
+        _confirm_domain_deletion(row["id"],domain,remote_id)
+    except Exception:
+        _domain_deletion_transition(row["id"],"uncertain")
+        raise OperationUncertain("domain_deletion_binding_uncertain") from None
+    return {"id":row["id"],"remote_id":remote_id,"state":"confirmed","replayed":True}
+
+
+def execute_domain_delete(provider, actor, key, domain, remote_id, confirmation):
+    """Delete only a confirmed, unassigned empty domain, once per operation key."""
+    domain=normalize_domain(domain)
+    if not isinstance(actor,str) or not actor or len(actor)>256:
+        raise OperationConflict("actor_missing")
+    if not isinstance(key,str) or not _KEY.fullmatch(key):
+        raise ValueError("invalid idempotency key")
+    if (not isinstance(remote_id,str) or not 1<=len(remote_id)<=256
+            or any(ord(char)<32 for char in remote_id) or confirmation!=domain):
+        raise ValueError("invalid domain deletion")
+    with core.repository.transaction() as db:
+        db.execute("BEGIN IMMEDIATE")
+        _assert_domain_unassigned(db,domain)
+        prior=db.execute("SELECT * FROM maily_remote_domain_deletions WHERE actor=? AND idempotency_key=?",
+                         (actor,key)).fetchone()
+        if prior:
+            row=dict(prior)
+            if (row["domain"].casefold(),row["remote_id"]) != (domain.casefold(),remote_id):
+                raise OperationConflict("idempotency_conflict")
+            replay=True
+        else:
+            lifecycle_pending=db.execute("""SELECT 1 FROM maily_remote_domain_deletions
+                WHERE (remote_id=? OR domain=?) AND state IN ('pending','uncertain')
+                UNION SELECT 1 FROM maily_remote_domain_mutations
+                WHERE (remote_id=? OR domain=?) AND state IN ('pending','uncertain')
+                UNION SELECT 1 FROM maily_remote_domain_operations
+                WHERE domain=? AND state IN ('pending','uncertain') LIMIT 1""",
+                (remote_id,domain,remote_id,domain,domain)).fetchone()
+            pending=lifecycle_pending
+            if pending:
+                raise OperationConflict("domain_deletion_pending")
+            operation_id=uuid.uuid4().hex
+            now=_now()
+            db.execute("""INSERT INTO maily_remote_domain_deletions
+                (id,actor,idempotency_key,domain,remote_id,state,created_at,updated_at)
+                VALUES(?,?,?,?,?,'pending',?,?)""",
+                (operation_id,actor,key,domain,remote_id,now,now))
+            db.execute("INSERT INTO maily_remote_domain_deletion_events(operation_id,state,at) VALUES(?,?,?)",
+                       (operation_id,"pending",now))
+            row=dict(db.execute("SELECT * FROM maily_remote_domain_deletions WHERE id=?",(operation_id,)).fetchone())
+            replay=False
+    if replay and row["state"]=="confirmed":
+        return {"id":row["id"],"remote_id":remote_id,"state":"confirmed","replayed":True}
+    if replay and row["state"]=="failed":
+        raise OperationConflict("domain_deletion_failed")
+    if replay:
+        return _reconcile_domain_deletion(provider,row)
+    try:
+        matches=[item for item in provider.list_principals("domain")
+                 if item.get("id")==remote_id and item.get("name","").casefold()==domain.casefold()]
+        if len(matches)!=1:
+            _domain_deletion_transition(row["id"],"failed")
+            raise OperationConflict("domain_identity_unconfirmed")
+        provider.delete_domain(domain,remote_id,confirmation)
+        domains=provider.list_principals("domain")
+        remaining=[item for item in domains if item.get("id")==remote_id
+                   or item.get("name","").casefold()==domain.casefold()]
+        if remaining:
+            _domain_deletion_transition(row["id"],"uncertain")
+            raise OperationUncertain("domain_deletion_uncertain")
+        _confirm_domain_deletion(row["id"],domain,remote_id)
+        return {"id":row["id"],"remote_id":remote_id,"state":"confirmed"}
+    except (OperationConflict,OperationUncertain):
+        raise
+    except EmailProviderError as exc:
+        from maily.adapters.stalwart_write import WriteUncertain
+        uncertain=isinstance(exc,WriteUncertain)
+        _domain_deletion_transition(row["id"],"uncertain" if uncertain else "failed")
+        if uncertain:
+            raise OperationUncertain("domain_deletion_uncertain") from None
+        raise OperationConflict("domain_deletion_rejected") from None
+    except Exception:
+        _domain_deletion_transition(row["id"],"uncertain")
+        raise OperationUncertain("domain_deletion_uncertain") from None
 
 
 def _account_create_transition(operation_id, state, remote_id=None):

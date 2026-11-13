@@ -504,7 +504,7 @@ def admin_domain(domain):
     if write_enabled:
         operation_keys.update({'list:'+item['id']:{'recipients':secrets.token_hex(16),'delete':secrets.token_hex(16)}
                                for item in live_mailing_lists})
-    return render_template('maily/email_domain.html',row=dict(row),remote_domain=remote_domain,accounts=accounts,aliases=aliases,live_accounts=live_accounts,live_mailing_lists=live_mailing_lists,mailing_lists_status=mailing_lists_status,live_dns=live_dns,dns_status=dns_status,sync_status=sync_status,synced_at=synced_at,inventory_source='local_catalog' if sync_status=='laboratory catalogue' else 'stalwart',audit_rows=audit_rows,stale=source_state(row['observed_at'])!='available',csrf=core.identity.csrf_token(),write_enabled=write_enabled,operation_keys=operation_keys,new_account_key=secrets.token_hex(16),mailing_list_create_key=secrets.token_hex(16),domain_operation_key=secrets.token_hex(16))
+    return render_template('maily/email_domain.html',row=dict(row),remote_domain=remote_domain,accounts=accounts,aliases=aliases,live_accounts=live_accounts,live_mailing_lists=live_mailing_lists,mailing_lists_status=mailing_lists_status,live_dns=live_dns,dns_status=dns_status,sync_status=sync_status,synced_at=synced_at,inventory_source='local_catalog' if sync_status=='laboratory catalogue' else 'stalwart',audit_rows=audit_rows,stale=source_state(row['observed_at'])!='available',csrf=core.identity.csrf_token(),write_enabled=write_enabled,operation_keys=operation_keys,new_account_key=secrets.token_hex(16),mailing_list_create_key=secrets.token_hex(16),domain_operation_key=secrets.token_hex(16),domain_delete_key=secrets.token_hex(16))
 
 
 def domain_operation(domain):
@@ -515,7 +515,7 @@ def domain_operation(domain):
         return writes_disabled()
     domain=validate_domain(domain)
     action=request.form.get('action','')
-    if action not in ('enable','disable'):
+    if action not in ('enable','disable','delete'):
         abort(400)
     key=request.form.get('idempotency_key','')
     if not re.fullmatch(r'[0-9a-f]{32}',key): abort(400)
@@ -524,22 +524,35 @@ def domain_operation(domain):
         abort(400)
     try:
         provider=_write_adapter()
-        matches=[item for item in provider.list_principals('domain')
-                 if item.get('id')==remote_id and item.get('name','').casefold()==domain.casefold()]
-        if len(matches)!=1: abort(404)
-        result=remote_mail_operations.execute_domain_update(
-            provider,core.identity.admin_subject(),key,domain,remote_id,action=='enable')
+        if action=='delete':
+            confirmation=request.form.get('confirmation','')
+            if confirmation!=domain: abort(400)
+            result=remote_mail_operations.execute_domain_delete(
+                provider,core.identity.admin_subject(),key,domain,remote_id,confirmation)
+        else:
+            matches=[item for item in provider.list_principals('domain')
+                     if item.get('id')==remote_id and item.get('name','').casefold()==domain.casefold()]
+            if len(matches)!=1: abort(404)
+            result=remote_mail_operations.execute_domain_update(
+                provider,core.identity.admin_subject(),key,domain,remote_id,action=='enable')
     except remote_mail_operations.OperationUncertain:
+        if action=='delete':
+            return render_template('maily/email_error.html',message='A remoção do domínio aguarda reconciliação. Consulte o estado pela mesma chave; a remoção não será repetida.',csrf=core.identity.csrf_token(),reconcile_domain_deletion={'domain':domain,'remote_id':remote_id,'idempotency_key':key}),202
         return render_template('maily/email_error.html',message='A alteração do domínio aguarda reconciliação. Consulte o estado pela mesma chave; o pedido não será reenviado.',csrf=core.identity.csrf_token(),reconcile_domain_mutation={'domain':domain,'action':action,'remote_id':remote_id,'idempotency_key':key}),202
     except remote_mail_operations.OperationConflict:
-        return render_template('maily/email_error.html',message='A alteração foi recusada, a chave conflita ou existe uma operação pendente.',csrf=core.identity.csrf_token()),409
+        message='A remoção foi recusada: o domínio pode estar atribuído, ter recursos dependentes ou existir uma operação pendente.' if action=='delete' else 'A alteração foi recusada, a chave conflita ou existe uma operação pendente.'
+        return render_template('maily/email_error.html',message=message,csrf=core.identity.csrf_token()),409
     except ValueError:
         abort(400)
     except EmailProviderError:
-        return render_template('maily/email_error.html',message='O Stalwart não confirmou a alteração do domínio. Consulte o estado antes de iniciar outro pedido.',csrf=core.identity.csrf_token()),502
+        message='O Stalwart não confirmou a remoção do domínio. Consulte o estado antes de iniciar outro pedido.' if action=='delete' else 'O Stalwart não confirmou a alteração do domínio. Consulte o estado antes de iniciar outro pedido.'
+        return render_template('maily/email_error.html',message=message,csrf=core.identity.csrf_token()),502
     with core.repository.transaction() as db:
         db.execute('INSERT INTO email_audit(at,actor,action,resource,detail) VALUES(?,?,?,?,?)',
-                   (stamp(),core.identity.admin_subject(),'update_domain',domain,'enabled='+str(action=='enable')+'; confirmed'))
+                   (stamp(),core.identity.admin_subject(),'delete_domain' if action=='delete' else 'update_domain',domain,
+                    'confirmed' if action=='delete' else 'enabled='+str(action=='enable')+'; confirmed'))
+    if action=='delete':
+        return redirect('/dashboard/email?operation=domain_deleted',code=303)
     return redirect('/dashboard/email/'+domain+'?operation=domain_updated',code=303)
 
 
