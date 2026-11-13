@@ -180,14 +180,15 @@ e não foram ensaiados num servidor real.
   chamadas ao Stalwart.
 - Validação combinada em 13-11-2026 dos grupos `test_mail_stalwart_engine`,
   `test_email_manager`, `test_stalwart_write`, `test_stalwart_jmap`,
-  `test_maily_plugin`, `test_settings_mail`, `test_core_plugin_catalog` e
-  `test_plugin_source_catalog`: **164 passaram e 7 foram ignorados**. Inclui
+  `test_maily_plugin`, `test_settings_mail`, `test_core_plugin_catalog`,
+  `test_plugin_source_catalog` e `test_core2_phase_b`: **173 passaram e 7 foram
+  ignorados**. Inclui
   allowlist/canonicalização do endpoint, SNI para o IP privado e apresentação
   da presença de credencial sem classificar incorretamente o armazenamento
   scoped do Core; um teste de pedido comprova que o adaptador lê URL e segredo
-  da vista scoped injetada. O wheel foi construído e os módulos Stalwart, definições e
-  manifesto foram confirmados no arquivo; sem testes de rede nem chamadas ao
-  Stalwart.
+  da vista scoped injetada. A suite não faz testes de rede nem chamadas ao
+  Stalwart. O wheel reconstruído inclui os oito templates e o manifesto passou
+  a declarar apenas `email-domain-catalogue` e `mailbox-catalogue`.
 - Registo histórico de uma execução completa anterior do checkout (1082 testes):
   a suite não ficou verde, com falhas Core relacionadas com classificação G47,
   expectativa de compatibilidade do catálogo e renderização do Dashboard. Essa
@@ -233,8 +234,9 @@ que exponha essas vistas e injete o store no Mission Control usado em DEV. O
 ensaio reproduzível `tests/core_contract/check_maily_atlas_settings.py`, contra
 o checkout Atlas indicado acima e um SQLite temporário, verificou GET/POST,
 rejeição de CSRF, persistência cifrada, não exposição da chave e leitura da
-configuração resultante pelo adaptador Stalwart. Não usa o host Mission Control
-nem faz pedidos de rede.
+configuração resultante pelo adaptador Stalwart. Também verifica o catálogo de
+features de pacote e confirma que as permissões `settings:*` ainda surgem como
+opções de pacote. Não usa o host Mission Control nem faz pedidos de rede.
 
 O catálogo `core.plugin_sources._CATALOG` é uma allowlist fixa em código Core.
 O Maily já consta dela, mas o registo de qualquer plugin novo continua a exigir
@@ -284,6 +286,17 @@ externos):
 7. Definir um layout/loader suportado para desenvolver a partir do source tree
    e também instalar a wheel do mesmo plugin no ambiente Core sem disparar a
    recusa de package duplicado.
+8. Classificar permissões declaradas como administrativas ou atribuíveis a
+   clientes antes de as publicar no catálogo de pacotes. Na branch Atlas
+   `feature/atlas-plugin-settings-contract`, `core.phase_b_routes._catalog`
+   transforma todas as permissões do manifesto em capacidades selecionáveis;
+   isto inclui `settings:infrastructure-view/manage`, apesar de as rotas Maily
+   correspondentes exigirem Superadmin. Não há escalada observada: as próprias
+   rotas mantêm a verificação de Superadmin. A listagem como entitlement de
+   pacote é, porém, enganadora e deve ser filtrada/classificada pelo Core. O
+   Maily mantém as permissões para registo das rotas, mas limita as `features`
+   do manifesto aos catálogos de leitura acessíveis a clientes. O Core precisa
+   de metadados de audiência reutilizáveis para esta distinção.
 
 O Maily mantém as escritas reais bloqueadas. `JmapWriteAdapter` implementa
 criação, activação/desactivação e remoção de domínios; também implementa operações de

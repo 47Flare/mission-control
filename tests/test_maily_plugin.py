@@ -60,6 +60,12 @@ class MailyPluginTests(unittest.TestCase):
                          ("maily", project["project"]["version"], "maily.plugin:create_plugin"))
         self.assertEqual((manifest["api_min"], manifest["api_max"]), ("1.1.0", "1.1.0"))
         self.assertEqual(manifest["dependencies"], [])
+        # Core's package builder exposes manifest features to package authors.
+        # Keep only client-readable catalogues while real writes are gated and
+        # admin-only controls have no client entitlement contract.
+        self.assertEqual(manifest["features"], [
+            "email-domain-catalogue", "mailbox-catalogue",
+        ])
         self.assertEqual(manifest["lifecycle"], ["register", "initialize", "shutdown"])
         self.assertEqual(set(manifest["permissions"]), {
             "email:view", "email:manage", "settings:infrastructure-view",

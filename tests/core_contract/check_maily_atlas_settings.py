@@ -21,6 +21,7 @@ sys.path.insert(0, str(repo))
 sys.path.insert(0, str(core_root))
 
 from core import plugin_admin
+from core.phase_b_routes import _catalog as package_catalog
 from core.plugin_configuration import SQLitePluginConfigurationStore
 from core.plugin_registry import manifest_from_mapping
 from maily.adapters.stalwart import StalwartAdapter
@@ -55,6 +56,12 @@ with tempfile.TemporaryDirectory(prefix="maily-core-settings-") as temp:
         states={"maily": "enabled"},
         services=SimpleNamespace(audit=SimpleNamespace(emit=lambda *_args, **_kwargs: None)),
     )
+    package_capabilities, package_features, _plugins = package_catalog(manager)
+    assert "email-domain-catalogue" in package_features
+    assert "mailbox-catalogue" in package_features
+    assert "email-domain-deletion" not in package_features
+    assert "mailing-list-management" not in package_features
+    assert "settings:infrastructure-manage" in package_capabilities
     app = Flask("maily_core_settings_http_check")
     app.secret_key = b"synthetic-core-settings-check-secret-key"
     app.extensions["47flare.plugin_manager"] = manager
