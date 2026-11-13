@@ -15,6 +15,7 @@ from flask import Flask
 from flask import session
 
 from sftp_manager.contracts import AgentResult, SftpAccess, SftpHosting
+from sftp_manager import create_plugin as public_factory
 from sftp_manager.keys import InvalidPublicKey, validate_ed25519_public_key
 from sftp_manager.plugin import SftpManagerPlugin
 from sftp_manager.repository import SQLiteAccessRepository
@@ -138,6 +139,9 @@ class SftpManagerServiceTests(unittest.TestCase):
         canonical, fingerprint = validate_ed25519_public_key(public_key())
         self.assertTrue(canonical.startswith("ssh-ed25519 "))
         self.assertTrue(fingerprint.startswith("SHA256:"))
+
+    def test_manifest_factory_resolves_from_public_package_entrypoint(self):
+        self.assertEqual(type(public_factory()).__name__, "SftpManagerPlugin")
 
     def test_reject_password_rsa_malformed_and_invalid_length_keys(self):
         for invalid in ("password", "ssh-rsa AAAA", "ssh-ed25519 !!!", "ssh-ed25519 " + base64.b64encode(b"bad").decode()):
