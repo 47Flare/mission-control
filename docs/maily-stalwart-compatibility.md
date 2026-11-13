@@ -13,7 +13,7 @@ com capacidade `urn:stalwart:jmap`; os antigos endpoints `/api/principal` e
 | Descoberta e autenticação administrativa | `GET /jmap/session`, bearer API key ou OAuth access token | Sim | Implementada no adaptador de leitura; precisa de ensaio em servidor 1.x |
 | Domínios | `x:Domain/query`, `x:Domain/get`, `x:Domain/set` | Sim, salvo campos marcados Enterprise | Leitura por JMAP implementada; escrita ainda bloqueada |
 | Contas e quotas | `x:Account/query`, `x:Account/get`, `x:Account/set`; `quotas.maxDiskQuota`, `usedDiskQuota` | Sim | Leitura de conta/quota implementada; criação e alteração pendentes |
-| Suspensão | Actualizar permissões para desativar `authenticate` | Sim | Leitura do estado; escrita pendente |
+| Suspensão | Bloquear `authenticate`, `emailReceive` e `emailSend` conforme o modo `Inherit`/`Merge`/`Replace` | Sim | Leitura distingue suspensão completa, restrição parcial e permissões herdadas desconhecidas; escrita pendente |
 | Aliases | `Account.aliases` | Sim | Leitura incluída; mutações pendentes |
 | Mailing lists | `x:MailingList/*` | Sim | Não implementado |
 | Estado básico | `/healthz/live`, `/healthz/ready`; sessão JMAP | Sim | Diagnóstico opt-in usa `/healthz/ready` por código HTTP, capacidades JMAP e consulta de domínios; só fixtures, sem ensaio real |
@@ -60,6 +60,11 @@ pela composição actual. A gestão de vários servidores só deve ser aberta co
 uma porta Core de inventário de endpoints e egress/SSRF que mantenha validação
 de destino na resolução e na ligação.
 
+A projeção de suspensão exige os três bloqueios descritos na documentação
+Stalwart para caracterizar uma conta como totalmente suspensa. Um único bloqueio
+é apresentado como restrição parcial; no modo `Inherit`, a ausência de bloqueios
+locais não prova as permissões efetivas herdadas, por isso o estado é desconhecido.
+
 ## Verificação executada
 
 - A wheel `47flare-maily-plugin 1.3.0` foi construída sem rede com
@@ -68,14 +73,15 @@ de destino na resolução e na ligação.
   nem dependências adicionais; `pip check` e a importação isolada do entry point
   passaram. A wheel anterior também passou pelo verificador Core de entry point/
   RECORD após retirar o checkout Core do caminho de importação. SHA-256 da wheel
-  actual: `78456a4914b1e2b56387c60c5aaea4828f3f032d9c6472562c8e491268e498fe`.
+  actual: `7b94102ca68242f5a4e45533fd7aa57aa71b0a095e5b55a5140ce082ed9d09b2`.
 - Testes focados de Maily, adaptador JMAP, catálogo Core, permissões/CSRF e
   integração entre módulos: **64 passaram, 7 ignorados**.
 - Após acrescentar o diagnóstico de prontidão JMAP e a apresentação limitada
   das capacidades, os grupos `test_stalwart_jmap`, `test_settings_mail` e
   `test_maily_plugin` passaram: **38 testes**.
 - A validação combinada mais recente dos seis grupos focados (incluindo catálogo,
-  permissões e transferência entre módulos) passou: **66 testes, 7 ignorados**.
+  permissões, transferência entre módulos e projeção de suspensão) passou:
+  **68 testes, 7 ignorados**.
 - A suite completa do checkout foi executada (1082 testes) e não ficou verde.
   Após corrigir as quatro falhas de criação do adaptador sem configuração Core,
   os testes Maily/Core focados passaram. Um grupo de 39 verificações Core ainda

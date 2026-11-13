@@ -226,10 +226,22 @@ class StalwartAdapter:
         enabled = perms.get('enabledPermissions', {})
         if not isinstance(disabled, dict) or not isinstance(enabled, dict):
             raise EmailProviderError('Permissões Stalwart inválidas')
-        suspended = (disabled.get('authenticate') is True or
-                     (perms.get('@type') == 'Replace' and enabled.get('authenticate') is not True))
+        required = ('authenticate', 'emailReceive', 'emailSend')
+        mode = perms.get('@type', 'Inherit')
+        if mode not in ('Inherit', 'Merge', 'Replace'):
+            raise EmailProviderError('Permissões Stalwart inválidas')
+        blocked = {name: disabled.get(name) is True for name in required}
+        if mode == 'Replace':
+            blocked = {name: blocked[name] or enabled.get(name) is not True for name in required}
+        suspension_state = (
+            'suspended' if all(blocked.values()) else
+            'restricted' if any(blocked.values()) else
+            'active' if mode == 'Replace' else 'unknown'
+        )
         return {'id': item['id'], 'type': 'individual', 'name': item['emailAddress'],
-                'emails': sorted(set(emails)), 'quota': quota, 'usedQuota': used, 'suspended': suspended}
+                'emails': sorted(set(emails)), 'quota': quota, 'usedQuota': used,
+                'suspended': suspension_state == 'suspended',
+                'suspension_state': suspension_state}
 
     def list_dns_records(self, domain):
         """Read only the public DNS records Stalwart exposes for a validated domain."""
