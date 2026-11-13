@@ -225,7 +225,11 @@ devolveu settings e segredo através da vista scoped. O ensaio não fez pedidos 
 rede nem usou o host/standalone ativo. O checkout Core usado na bateria normal
 Maily ainda não tem `context.settings`, e a composição operacional/administrativa
 que integrar a nova porta continua por validar. `ai_actions` continua metadata
-sem execução Kiki.
+sem execução Kiki. A mesma branch Atlas contém as vistas Core genéricas
+`GET/POST /dashboard/admin/plugins/<plugin_id>/settings`, protegidas por
+Superadmin e CSRF, que persistem pelo schema declarado; não é necessário criar
+uma rota de configuração paralela no Maily. Falta validar a composição do host
+que exponha essas vistas e injete o store no Mission Control usado em DEV.
 
 O catálogo `core.plugin_sources._CATALOG` é uma allowlist fixa em código Core.
 O Maily já consta dela, mas o registo de qualquer plugin novo continua a exigir
