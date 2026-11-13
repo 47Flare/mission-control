@@ -1,14 +1,14 @@
-# Atlas SQL Manager — Missão 2
+# Atlas SQL Manager — Missão 3
 
 ## Baseline e estado
 
-Distribuição independente `47flare-sql-manager-plugin`, Plugin Contract v1.0, Core API 1.1.0 e Resource Registry v1, baseada na snapshot local `feature/atlas-resource-registry` em `b4f8953859c07d23e61e5b9ad8b62e03b478a03f`. A autenticação GitHub disponível está inválida (`gh auth status`: token da conta 47Flare inválido); não foi repetido o fetch nem feita publicação.
+Distribuição independente `47flare-sql-manager-plugin` versão 0.3.0, Plugin Contract v1.0, Core API 1.1.0 e Resource Registry v1. Esta missão acrescenta operações backend para utilizadores SQL, privilégios por base e quotas de contagem.
 
-Esta entrega implementa a base de gestão de bases de dados, adaptador MariaDB desacoplado de Flask, ligação TCP com TLS obrigatório e testes Core/Registry. Não ativa servidores reais nem modifica Core/Plugin Manager.
+Esta entrega acrescenta à base funcional um adaptador MariaDB desacoplado de Flask, gestão backend de utilizadores e privilégios, quotas e verificação read-only da infraestrutura DEV autorizada. Não ativa/configura o serviço real nem modifica Core/Plugin Manager.
 
 ## Resource Registry v1
 
-O manifesto declara apenas o tipo comum `database`, com campos allowlisted `server_id`, `database_name`, `bytes_used` e `usage_measurable`. Não declara relações: a documentação atual não aprova uma relação SQL database ↔ server para este plugin; por isso o identificador do servidor é metadado, sem relação inferida. Não há tipo de utilizador SQL nesta fase.
+O manifesto declara apenas o tipo comum `database`, com campos allowlisted `server_id`, `database_name`, `bytes_used` e `usage_measurable`. Não declara relações: a documentação atual não aprova uma relação SQL database ↔ server para este plugin; por isso o identificador do servidor é metadado, sem relação inferida. Utilizadores SQL não são recursos do Registry.
 
 Cada pedido resolve `access_account_id` através de `context.services.client_context()` no backend. O plugin usa exclusivamente `context.resources`: `register` vincula conta, serviço `sql-manager.sql`, fornecedor ativo, referência externa e metadados; `discover` reconcilia registos visíveis com a lista autorizada do adaptador e muda ausências para `stale` com `expected_revision`; `get` revalida ID, conta, serviço, estado e permissão antes da eliminação; `invalidate` revoga o recurso após eliminação. Se DDL for concluído mas o Registry falhar, o pedido devolve resultado incerto e a listagem seguinte reconcilia; nunca repete DDL cegamente.
 
@@ -22,9 +22,17 @@ O host tem de aprovar separadamente, na fonte confiável, `resource_read_types=(
 
 O host injeta `MariaDBAdapterProvider` como porta aprovada. `for_account(account_id)` recebe a conta resolvida pelo Core e usa um resolver confiável para obter a configuração própria dessa conta. O resolver deve confirmar associação ativa conta/serviço/servidor e devolver prefixo SQL exclusivo da conta. O browser não escolhe host, porta, prefixo nem credenciais. A credencial na `MariaDBConfig` é de gestão, nunca uma sessão cliente; `root` é recusado, e password fica fora de `repr`. O limite de concorrência é partilhado por todos os pedidos/contas que usam o mesmo `server_id`. O pacote não cria nem provisiona credenciais.
 
-Operações: `test_connection()` (`SELECT 1`), listagem filtrada por prefixo, metadados em `information_schema`, `CREATE DATABASE` e `DROP DATABASE` com nome validado, namespace permitido, proteção de bases configuradas e confirmação exata. O armazenamento medido é informativo. A conta SQL de gestão tem de ser provisionada pelo operador com privilégios mínimos limitados ao namespace da conta. Não há garantias de quota MariaDB nesta versão.
+Operações incluem `test_connection()` (`SELECT 1`), listagem/metadados filtrados por prefixo, criação e eliminação de bases com confirmação, gestão de utilizadores SQL, rotação de password e grants por base. O host injeta prefixos e host de utilizador confiáveis exclusivos por conta. A allowlist de privilégios está em `policy.py`; privilégios globais, `ALL PRIVILEGES` e `GRANT OPTION` não são permitidos. As rotinas verificam que as contas existentes não tenham privilégios globais ou grant-option e falham fechadas se detetarem permissões fora de política.
+
+As quotas `max_databases` e `max_sql_users` são por serviço/conta via resolver confiável. Se não estiverem configuradas, a criação é recusada. Verificação e DDL decorrem sob `GET_LOCK` MariaDB com chave baseada em servidor/namespace. A quota de utilizadores conta prefixo e host permitidos. Não há quotas de armazenamento; `bytes_used` continua informativo.
+
+As passwords de cliente podem ser geradas e devolvidas uma única vez como `show_once`; nunca são guardadas no Resource Registry nem incluídas na auditoria. Credenciais administrativas ficam na configuração confiável do host, separadas de passwords de utilizadores cliente e de qualquer futura sessão phpMyAdmin. O plugin não cria contas administrativas e recusa `root`. O perfil SQL concreto tem de ser revisto e provisionado pelo operador com capacidades mínimas para metadados e gestão apenas nos namespaces autorizados. Não foi aplicado nem assumido qualquer grant no CT247.
 
 Os erros externos são convertidos em códigos estáveis e não incluem texto da exceção, host, password ou SQL. Os registos de auditoria contêm ação, resultado e ID opaco do recurso, nunca credenciais ou password.
+
+### Configuração exigida pelo host
+
+Para ativar `sql-manager.sql`, o host deve configurar o provider com CA confiável, identidade TLS correspondente ao SAN, credencial administrativa guardada no secret/config store aprovado, `server_id`, prefixos de base e utilizador exclusivos, `sql_user_host`, `max_databases`, `max_sql_users` e timeouts. O resolver `for_account(account_id)` deve confirmar o serviço ativo e devolver estes valores a partir de configuração confiável; nenhum deles vem do browser. Manter `resource_read_types=("database",)` e `port_keys=("sql-manager.sql",)` aprovados pelo host. O manifesto não aprova scopes nem relações.
 
 ## HTTP e autorização
 
@@ -40,9 +48,13 @@ Executar:
 .\.venv-sql-manager\Scripts\python.exe -m unittest discover -s tests -p 'test_sql_manager*.py' -v
 ```
 
-A suite verifica o Plugin Manager Core, políticas, autenticação, CSRF, ausência da porta/scope, ativação/desativação, IDs manipulados, isolamento de duas contas, reconciliação Registry, TLS, timeouts, erros sanitizados e operações através de um transporte sintético. No estado desta entrega, 20 testes passam. O único teste ignorado exige um laboratório descartável explícito; não é ignorado por falta de dependência.
+A suite verifica Plugin Manager Core, políticas, autenticação, CSRF, ausência da porta/scope, ativação/desativação, IDs manipulados, isolamento de duas contas, reconciliação Registry, TLS, timeouts, gestão de utilizadores, política de grants e concorrência de quotas através de transporte sintético. Foram aprovados 29 testes; o teste de DDL real só é ignorado sem laboratório descartável configurado, nunca por dependência em falta.
 
-O teste real destrutivo está em `tests/test_sql_manager_mariadb_lab.py`. Só aceita `localhost`, `127.0.0.1` ou `::1`, `SQL_MANAGER_LAB_ACK=discardable-loopback-only`, utilizador não-root, password e CA por variáveis de ambiente. Cria um nome aleatório `codex_lab_*`, verifica lista/metadados e elimina-o em `finally`. Nunca apontar esse teste a CT 247. Nesta máquina não foram encontrados executáveis Docker/Podman/MariaDB, não há credenciais TLS para laboratório, o Service Control Manager recusou acesso e `wsl.exe --list --quiet` devolveu `Wsl/E_ACCESSDENIED`; logo as operações reais MariaDB permanecem por executar.
+O teste destrutivo de integração está em `tests/test_sql_manager_mariadb_lab.py`. Só aceita loopback, `SQL_MANAGER_LAB_ACK=discardable-loopback-only`, utilizador não-root, password e CA. Exercita criação/remoção de base/utilizador, grants e rotação; nunca apontar para CT247.
+
+### Validação read-only DEV (CT247)
+
+Foi consultado o procedimento SQL-eler em `AGENTS.md`: o piloto autoriza apenas `demo_47flare_15` e operações read-only com a conta delegada `sql_eler_demo15_ro`, TLS obrigatório. Do CT47000, `openssl s_client -starttls mysql` para `10.50.0.10:3306`, com a CA do piloto e `-verify_hostname 10.50.0.10 -verify_return_error`, estabeleceu TLS 1.3 (TLS_AES_256_GCM_SHA384), `Verification: OK`, `Verified peername: 10.50.0.10`. Uma tentativa separada com credenciais sintéticas inválidas foi recusada pelo MariaDB com código 1698, sem ecoar segredo. A credencial válida não estava disponível ao agente através de canal delegado seguro; autenticação válida, `SELECT 1`, descoberta autorizada e metadados reais permanecem pendentes. A operação exata necessária é o bootstrap único descrito em `AGENTS.md`: disponibilizar com permissões restritas no CT47000 a CA e a credencial read-only existente para uma conta temporária delegada, limitada a essa base. Não é necessário root nem nova conta/grant se a credencial existente for utilizável. Nenhuma query autenticada ou escrita foi efetuada na base DEV.
 
 Para reconstruir a wheel offline com setuptools 84.2.1 e wheel 0.48.0 já disponíveis:
 
@@ -57,9 +69,12 @@ O artefacto é mantido fora do Git. A wheel, mesmo instalada, não é confiável
 
 ## Limitações restantes
 
-- Sem laboratório MariaDB descartável acessível nesta máquina: TLS/certificado e DDL ainda não foram verificados contra servidor real.
+- Validação DEV autenticada e queries read-only pendentes do bootstrap seguro da credencial SQL-eler existente.
+- Sem laboratório descartável acessível: operações reais de gestão de utilizadores, grants, quotas e DDL não foram exercitadas; os testes destas operações são sintéticos.
 - Não há endpoint administrativo para configuração/teste de servidores; `test_connection()` está disponível no adaptador para uma porta/admin harness aprovado.
 - Não há transporte SSH, resolução de host keys, nem configuração/armazenamento de segredos pelo plugin.
-- Não existem quotas, utilizadores SQL, privilégios por base, credenciais cliente, integração phpMyAdmin ou interface responsiva completa.
+- Não há rotas HTTP/interface de utilizadores nesta fase; a camada backend/adapter está pronta para integração por porta aprovada.
+- O perfil real de grants da conta administrativa ainda não foi provisionado ou exercitado num laboratório.
+- Não existem limites de armazenamento impostos, integração phpMyAdmin ou interface completa.
 - A relation database/server e qualquer scope fora de `database` continuam dependentes de contrato/aprovação explícita do Atlas.
-- `gh auth status` devolveu token inválido para a conta GitHub 47Flare; esta branch não foi publicada.
+- Commit `f45b8d4` publicado em `feature/sql-manager-plugin` após autenticação elevada pelo keyring. Sem force-push ou merge.
