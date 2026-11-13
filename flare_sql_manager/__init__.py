@@ -1,6 +1,9 @@
 """SQL Manager plugin. It contains no credentials and opens no connections itself."""
 
 from importlib.resources import files
+from dataclasses import replace
+from flask import Blueprint, abort, jsonify, render_template, request, session
+from core.contracts import AuthorizationRequest
 
 from .policy import validate_identifier
 from .service import SqlManagerService
@@ -9,32 +12,49 @@ from .registry import DatabaseRegistry
 
 class SqlManagerPlugin:
     def register(self, context):
-        from flask import Blueprint, jsonify, request
-
         def body():
             value = request.get_json(silent=True)
             return value if isinstance(value, dict) else {}
 
-        bp = Blueprint("flare_sql_manager", __name__, root_path=str(files(__package__)))
+        bp = Blueprint("flare_sql_manager", __name__, root_path=str(files(__package__)),
+                       template_folder="templates", static_folder="static",
+                       static_url_path="/sql-manager/static")
 
         def service():
             try:
                 port = getattr(context.services, "plugin_ports", {}).get("sql-manager.sql")
                 resolver = getattr(context.services, "client_context", None)
                 client = resolver() if callable(resolver) else None
+                if client is None:
+                    return None
                 account_id = getattr(client, "access_account_id", None)
                 if port is None or not account_id:
                     return None
                 adapter_factory = getattr(port, "for_account", None)
                 adapter = adapter_factory(account_id) if callable(adapter_factory) else port
+                settings = getattr(context, "settings", None)
+                if settings is not None and getattr(adapter, "config", None) is not None:
+                    overrides = {}
+                    for key, field in (("sql-manager.max_databases_per_account", "max_databases"),
+                                       ("sql-manager.max_users_per_account", "max_sql_users")):
+                        value = settings.get(key)
+                        if value is not None:
+                            overrides[field] = value
+                    if overrides:
+                        adapter.config = replace(adapter.config, **overrides)
                 return SqlManagerService(adapter, audit=context.services.audit)
             except Exception:
                 return None
 
         @bp.get("/sql-manager")
         def index():
+            return dashboard()
+
+        @bp.get("/sql-manager/api/databases")
+        def database_list():
             manager = service()
-            registry = DatabaseRegistry.from_context(context)
+            registry = DatabaseRegistry.from_context(
+                context, getattr(getattr(manager, "_adapter", None), "service_id", None))
             if manager is None or registry is None:
                 return jsonify({"error": "sql_adapter_unavailable"}), 503
             try:
@@ -45,13 +65,65 @@ class SqlManagerPlugin:
             _audit(context, "sql_manager.database_list", "succeeded")
             return jsonify({"plugin": "sql-manager", "databases": records})
 
+        @bp.get("/sql-manager/ui")
+        def dashboard():
+            manager = service()
+            registry = DatabaseRegistry.from_context(
+                context, getattr(getattr(manager, "_adapter", None), "service_id", None))
+            if manager is None or registry is None:
+                abort(503)
+            try:
+                data = manager.overview()
+                records = registry.reconcile(data["databases"])
+                details = {item["name"]: item for item in data["databases"]}
+                data["databases"] = [
+                    {**record, "table_count": details[record["name"]]["table_count"]}
+                    for record in records
+                ]
+            except Exception:
+                abort(503)
+            return render_template("sql_manager.html", data=data,
+            can_admin=_can(context, "sql-manager:admin"),
+                                  csrf=session.get("_core_csrf_token", ""),
+                                  message=request.args.get("message", ""))
+
+        @bp.get("/sql-manager/admin")
+        def admin():
+            manager = service()
+            if manager is None:
+                abort(503)
+            return render_template("sql_manager_admin.html",
+                                   server_id=getattr(getattr(manager._adapter, "config", None),
+                                                     "server_id", "unavailable"),
+                                   database_limit=getattr(getattr(manager._adapter, "config", None),
+                                                          "max_databases", None),
+                                   user_limit=getattr(getattr(manager._adapter, "config", None),
+                                                      "max_sql_users", None),
+                                   diagnostic=None,
+                                   csrf=session.get("_core_csrf_token", ""))
+
+        @bp.post("/sql-manager/admin/diagnostic")
+        def diagnostic():
+            manager = service()
+            if manager is None:
+                abort(503)
+            try:
+                result = manager.test_connection()
+                return jsonify({"status": "ok", "server_id": result["server_id"],
+                                "tls_version": result.get("tls_version"),
+                                "tls_cipher": result.get("tls_cipher")})
+            except Exception as exc:
+                code = getattr(exc, "code", "sql_connection_failed")
+                return jsonify({"status": "failed", "error": code}), 503
+
         @bp.post("/sql-manager/databases")
         def create_database():
             body_data = body()
             try:
                 name = validate_identifier(body_data.get("name"), kind="database")
                 manager = service()
-                registry = DatabaseRegistry.from_context(context)
+                registry = DatabaseRegistry.from_context(
+                    context, getattr(getattr(manager, "_adapter", None), "service_id", None))
                 if manager is None or registry is None:
                     raise RuntimeError("SQL adapter unavailable")
                 if not _audit(context, "sql_manager.database_create", "requested"):
@@ -81,8 +153,9 @@ class SqlManagerPlugin:
                 resource_id = body_data.get("resource_id")
                 if not isinstance(resource_id, str) or not resource_id:
                     return jsonify({"error": "resource_id_required"}), 400
-                registry = DatabaseRegistry.from_context(context)
                 manager = service()
+                registry = DatabaseRegistry.from_context(
+                    context, getattr(getattr(manager, "_adapter", None), "service_id", None))
                 if registry is None or manager is None:
                     raise RuntimeError("SQL adapter unavailable")
                 resource = registry.get(resource_id, permission="sql-manager:delete")
@@ -105,10 +178,103 @@ class SqlManagerPlugin:
                 _audit(context, "sql_manager.database_delete", "registry_sync_failed")
                 return jsonify({"error": "database_operation_registry_sync_required"}), 503
 
+        @bp.post("/sql-manager/users")
+        def create_user():
+            data = body()
+            try:
+                manager = service()
+                if manager is None:
+                    raise RuntimeError("SQL adapter unavailable")
+                result = manager.create_user(data.get("username"), data.get("password"))
+                return jsonify(result), 201
+            except ValueError as exc:
+                return jsonify({"error": str(exc)}), 400
+            except RuntimeError:
+                return jsonify({"error": "sql_adapter_unavailable"}), 503
+            except Exception as exc:
+                return jsonify({"error": getattr(exc, "code", "sql_operation_failed")}), 400
+
+        @bp.get("/sql-manager/users")
+        def list_users():
+            manager = service()
+            if manager is None:
+                abort(503)
+            try:
+                return jsonify({"users": manager.list_users()})
+            except Exception:
+                abort(503)
+
+        @bp.post("/sql-manager/users/password")
+        def rotate_password():
+            data = body()
+            try:
+                manager = service()
+                if manager is None:
+                    raise RuntimeError("SQL adapter unavailable")
+                return jsonify(manager.rotate_user_password(
+                    data.get("username"), data.get("password")))
+            except ValueError as exc:
+                return jsonify({"error": str(exc)}), 400
+            except Exception as exc:
+                return jsonify({"error": getattr(exc, "code", "sql_operation_failed")}), 400
+
+        @bp.post("/sql-manager/users/delete")
+        def delete_user():
+            data = body()
+            try:
+                manager = service()
+                if manager is None:
+                    raise RuntimeError("SQL adapter unavailable")
+                return jsonify(manager.delete_user(data.get("username")))
+            except ValueError as exc:
+                return jsonify({"error": str(exc)}), 400
+            except Exception as exc:
+                return jsonify({"error": getattr(exc, "code", "sql_operation_failed")}), 400
+
+        @bp.route("/sql-manager/privileges", methods=["GET", "POST", "DELETE"])
+        def privileges():
+            manager = service()
+            if manager is None:
+                abort(503)
+            if request.method == "GET":
+                try:
+                    return jsonify(manager.get_database_privileges(
+                        request.args.get("username"), request.args.get("database")))
+                except Exception as exc:
+                    return jsonify({"error": getattr(exc, "code", "sql_operation_failed")}), 400
+            data = body()
+            try:
+                if request.method == "DELETE":
+                    return jsonify(manager.revoke_database_access(
+                        data.get("username"), data.get("database")))
+                if data.get("replace") is True:
+                    result = manager.set_database_privileges(
+                        data.get("username"), data.get("database"), data.get("privileges"))
+                else:
+                    result = manager.grant_database_access(
+                        data.get("username"), data.get("database"), data.get("privileges"))
+                return jsonify(result)
+            except ValueError as exc:
+                return jsonify({"error": str(exc)}), 400
+            except Exception as exc:
+                return jsonify({"error": getattr(exc, "code", "sql_operation_failed")}), 400
+
         context.add_blueprint(bp, policies={
+            "static": {"GET": "sql-manager:view", "HEAD": "sql-manager:view",
+                       "OPTIONS": "sql-manager:view"},
             "index": {"GET": "sql-manager:view"},
+            "database_list": {"GET": "sql-manager:view"},
+            "dashboard": {"GET": "sql-manager:view"},
+            "admin": {"GET": "sql-manager:admin"},
+            "diagnostic": {"POST": "sql-manager:admin"},
             "create_database": {"POST": "sql-manager:manage"},
             "delete_database": {"POST": "sql-manager:delete"},
+            "create_user": {"POST": "sql-manager:manage"},
+            "list_users": {"GET": "sql-manager:view"},
+            "rotate_password": {"POST": "sql-manager:manage"},
+            "delete_user": {"POST": "sql-manager:delete"},
+            "privileges": {"GET": "sql-manager:view", "POST": "sql-manager:manage",
+                           "DELETE": "sql-manager:manage"},
         })
         context.add_menu_item({
             "key": "sql-manager.home",
@@ -139,3 +305,14 @@ def _audit(context, event, result, resource_id=None):
 
 def create_plugin():
     return SqlManagerPlugin()
+
+
+def _can(context, permission):
+    try:
+        identity = context.services.identity.current_identity()
+        decision = context.services.authorization.authorize(
+            AuthorizationRequest(identity=identity, permission=permission,
+                                 client=context.services.client_context()))
+        return getattr(decision, "allowed", False) is True
+    except Exception:
+        return False

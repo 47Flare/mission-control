@@ -13,6 +13,7 @@ from .sql_users import MariaDBUserOperations
 @dataclass(frozen=True)
 class MariaDBConfig:
     server_id: str
+    service_id: str
     host: str
     port: int
     username: str
@@ -32,6 +33,8 @@ class MariaDBConfig:
     def __post_init__(self):
         if not isinstance(self.server_id, str) or not self.server_id or len(self.server_id) > 128:
             raise ValueError("server_id_invalid")
+        if not isinstance(self.service_id, str) or not self.service_id or len(self.service_id) > 128:
+            raise ValueError("sql_service_association_unavailable")
         if not isinstance(self.host, str) or not self.host or len(self.host) > 253:
             raise ValueError("sql_host_invalid")
         if type(self.port) is not int or not 1 <= self.port <= 65535:
@@ -99,13 +102,15 @@ class MariaDBAdapter(MariaDBUserOperations):
     credentials. Each call gets a fresh TLS-verified connection.
     """
 
-    def __init__(self, config, transport=None, *, semaphore=None, account_id=None):
+    def __init__(self, config, transport=None, *, semaphore=None, account_id=None,
+                 service_id=None):
         if not isinstance(config, MariaDBConfig):
             raise TypeError("MariaDBConfig required")
         self.config = config
         self.transport = transport or PyMySQLTransport()
         self._semaphore = semaphore or threading.BoundedSemaphore(config.max_concurrent)
         self.account_id = account_id
+        self.service_id = service_id
 
     @contextmanager
     def _connection(self):
@@ -117,8 +122,18 @@ class MariaDBAdapter(MariaDBUserOperations):
             yield connection
         except MariaDBError:
             raise
-        except Exception:
-            raise MariaDBError("sql_operation_failed") from None
+        except Exception as exc:
+            number = exc.args[0] if exc.args and type(exc.args[0]) is int else None
+            code = {
+                1044: "sql_permission_denied",
+                1142: "sql_permission_denied",
+                1227: "sql_permission_denied",
+                1370: "sql_permission_denied",
+                1007: "database_already_exists",
+                1008: "database_not_found",
+                1396: "sql_account_operation_conflict",
+            }.get(number, "sql_operation_failed")
+            raise MariaDBError(code) from None
         finally:
             if connection is not None:
                 try:
@@ -141,9 +156,14 @@ class MariaDBAdapter(MariaDBUserOperations):
             with connection.cursor() as cursor:
                 cursor.execute("SELECT 1")
                 row = cursor.fetchone()
+            sock = getattr(connection, "_sock", None)
+            tls_version = sock.version() if callable(getattr(sock, "version", None)) else None
+            cipher_info = sock.cipher() if callable(getattr(sock, "cipher", None)) else None
         if not row or int(row[0]) != 1:
             raise MariaDBError("sql_health_check_failed")
-        return {"status": "ok", "server_id": self.config.server_id}
+        return {"status": "ok", "server_id": self.config.server_id,
+                "tls_version": tls_version,
+                "tls_cipher": cipher_info[0] if cipher_info else None}
 
     def list_databases(self):
         with self._connection() as connection:
@@ -226,4 +246,4 @@ class MariaDBAdapterProvider:
                 semaphore = threading.BoundedSemaphore(config.max_concurrent)
                 self._semaphores[config.server_id] = semaphore
         return MariaDBAdapter(config, self._transport_factory(), semaphore=semaphore,
-                              account_id=account_id)
+                              account_id=account_id, service_id=config.service_id)

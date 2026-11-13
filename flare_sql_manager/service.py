@@ -61,6 +61,27 @@ class SqlManagerService:
         return self._user_operation("sql_manager.sql_user_list",
                                     self._adapter.list_sql_users)
 
+    def overview(self):
+        databases = self._adapter.list_databases()
+        users = self._adapter.list_sql_users()
+        config = getattr(self._adapter, "config", None)
+        service_id = getattr(self._adapter, "service_id", None)
+        return {
+            "databases": databases,
+            "users": users,
+            "server_id": getattr(config, "server_id", "unavailable"),
+            "service_id": service_id,
+            "database_limit": getattr(config, "max_databases", None),
+            "user_limit": getattr(config, "max_sql_users", None),
+            "storage_bytes": sum(item.get("bytes_used", 0) for item in databases),
+            "storage_measurable": all(item.get("usage_measurable") is True
+                                       for item in databases),
+        }
+
+    def test_connection(self):
+        return self._user_operation("sql_manager.connection_test",
+                                    self._adapter.test_connection)
+
     def delete_user(self, username):
         username = validate_identifier(username, kind="user")
         return self._user_operation(
@@ -105,7 +126,7 @@ class SqlManagerService:
     def set_database_privileges(self, username, database, privileges):
         username = validate_identifier(username, kind="user")
         database = validate_identifier(database, kind="database")
-        privileges = validate_privileges(privileges)
+        privileges = validate_privileges(privileges) if privileges else ()
         return self._user_operation(
             "sql_manager.sql_user_privileges_update",
             lambda: self._adapter.set_database_privileges(username, database, privileges))

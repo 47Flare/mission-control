@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="pt-PT">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SQL Manager</title>
+  <link rel="stylesheet" href="{{ url_for('flare_sql_manager.static', filename='sql_manager.css') }}">
+</head>
+<body>
+  <main class="wrap" data-csrf="{{ csrf }}">
+    <header class="top"><div><p class="eyebrow">Atlas · SQL</p><h1>Gestor SQL</h1><p>Servidor <strong>{{ data.server_id }}</strong></p></div>{% if can_admin %}<a class="button secondary" href="{{ url_for('flare_sql_manager.admin') }}">Administração</a>{% endif %}</header>
+    <div id="notice" class="notice" role="status" aria-live="polite">{{ message }}</div>
+    <section class="stats" aria-label="Quotas e utilização">
+      <article><span>Bases de dados</span><strong>{{ data.databases|length }} / {{ data.database_limit if data.database_limit is not none else '—' }}</strong></article>
+      <article><span>Utilizadores SQL</span><strong>{{ data.users|length }} / {{ data.user_limit if data.user_limit is not none else '—' }}</strong></article>
+      <article><span>Armazenamento medido</span><strong>{% if data.storage_measurable %}{{ data.storage_bytes|filesizeformat }}{% else %}Indisponível{% endif %}</strong><small>Informativo; sem limite imposto</small></article>
+    </section>
+    <section class="panel"><div class="section-title"><div><h2>Bases de dados</h2><p>Utilização medida e associação ao servidor SQL.</p></div></div>
+      <form id="database-create" class="inline-form"><label>Nome da base<input name="name" required pattern="[A-Za-z][A-Za-z0-9_]{0,47}" maxlength="48" autocomplete="off"></label><button class="button">Criar base</button></form>
+      <div class="table-wrap"><table><thead><tr><th>Base</th><th>Servidor</th><th>Tabelas</th><th>Utilização</th><th>Estado</th><th></th></tr></thead><tbody>
+      {% for db in data.databases %}<tr><td><strong>{{ db.name }}</strong></td><td>{{ db.server_id }}</td><td>{{ db.table_count if db.table_count is defined else '—' }}</td><td>{% if db.usage_measurable and db.bytes_used is not none %}{{ db.bytes_used|filesizeformat }}{% else %}—{% endif %}</td><td><span class="pill">{{ db.status }}</span></td><td><button class="button danger small" data-delete-db data-id="{{ db.id }}" data-name="{{ db.name }}">Eliminar</button></td></tr>
+      {% else %}<tr><td colspan="6" class="empty">Ainda não existem bases de dados neste serviço.</td></tr>{% endfor %}
+      </tbody></table></div>
+    </section>
+    <section class="panel"><div class="section-title"><div><h2>Utilizadores SQL</h2><p>As passwords geradas são mostradas apenas nesta sessão.</p></div></div>
+      <form id="user-create" class="inline-form"><label>Nome do utilizador<input name="username" required pattern="[A-Za-z][A-Za-z0-9_]{0,47}" maxlength="48" autocomplete="off"></label><label>Password (opcional)<input name="password" type="password" minlength="16" autocomplete="new-password" placeholder="Gerar automaticamente"></label><button class="button">Criar utilizador</button></form>
+      <div class="table-wrap"><table><thead><tr><th>Utilizador SQL</th><th>Host</th><th>Operações</th></tr></thead><tbody>
+      {% for user in data.users %}<tr><td><strong>{{ user.username }}</strong></td><td>{{ user.host }}</td><td class="actions"><button class="button secondary small" data-rotate-user="{{ user.username }}">Nova password</button><button class="button danger small" data-delete-user="{{ user.username }}">Eliminar</button></td></tr>
+      {% else %}<tr><td colspan="3" class="empty">Ainda não existem utilizadores SQL.</td></tr>{% endfor %}
+      </tbody></table></div>
+    </section>
+    <section class="panel"><div class="section-title"><div><h2>Privilégios por base</h2><p>Permissões permitidas: SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, DROP, REFERENCES, SHOW VIEW e TRIGGER.</p></div></div>
+      <form id="privilege-form" class="privilege-form"><label>Utilizador<select name="username" required>{% for user in data.users %}<option value="{{ user.username }}">{{ user.username }}</option>{% endfor %}</select></label><label>Base de dados<select name="database" required>{% for db in data.databases %}<option value="{{ db.name }}">{{ db.name }}</option>{% endfor %}</select></label><fieldset><legend>Privilégios</legend><div class="checks">{% for privilege in ['SELECT','INSERT','UPDATE','DELETE','CREATE','ALTER','INDEX','DROP','REFERENCES','SHOW VIEW','TRIGGER'] %}<label><input type="checkbox" name="privileges" value="{{ privilege }}">{{ privilege }}</label>{% endfor %}</div></fieldset><div class="actions"><button class="button secondary" type="button" id="read-privileges">Consultar</button><button class="button" type="submit">Aplicar seleção</button><button class="button danger" type="button" id="revoke-privileges">Revogar tudo</button></div></form>
+    </section>
+    <footer>O acesso é validado pelo Atlas em cada pedido. O armazenamento é uma medição, não uma quota imposta.</footer>
+  </main>
+  <script src="{{ url_for('flare_sql_manager.static', filename='sql_manager.js') }}" defer></script>
+</body></html>

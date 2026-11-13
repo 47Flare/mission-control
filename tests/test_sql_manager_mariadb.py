@@ -50,6 +50,33 @@ class FakeCursor:
                                if user.startswith(prefix) and user_host == host)
         elif sql.startswith("SELECT 1 FROM mysql.user"):
             self.rows = [(1,)] if params in self.connection.transport.users else []
+        elif sql.startswith("SHOW GRANTS FOR "):
+            account = sql.split("`")
+            username, host = account[1], account[3]
+            user = self.connection.transport.users[(username, host)]
+            self.rows = [(f"GRANT USAGE ON *.* TO `{username}`@`{host}`",)]
+            for database, privileges in user["privileges"].items():
+                self.rows.append((f"GRANT {', '.join(sorted(privileges))} ON `{database}`.* "
+                                  f"TO `{username}`@`{host}`",))
+        elif sql.startswith("SELECT Select_priv,") and "FROM mysql.user" in sql:
+            username, host = params
+            if (username, host) in self.connection.transport.users:
+                self.rows = [("N",) * (sql.split("SELECT ", 1)[1].split(" FROM", 1)[0].count(",") + 1)]
+            else:
+                self.rows = []
+        elif sql.startswith("SELECT 1 FROM mysql.") and "_priv" in sql:
+            self.rows = []
+        elif sql.startswith("SELECT Db, Grant_priv,") and "FROM mysql.db" in sql:
+            username, host = params
+            user = self.connection.transport.users.get((username, host))
+            self.rows = []
+            if user:
+                for database, privileges in user["privileges"].items():
+                    self.rows.append((database.replace("_", "\\_"), "N") + tuple(
+                        "Y" if privilege in privileges else "N"
+                        for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE",
+                                          "CREATE", "DROP", "REFERENCES", "INDEX",
+                                          "ALTER", "SHOW VIEW", "TRIGGER")))
         elif sql.startswith("SELECT 1 FROM information_schema.SCHEMATA"):
             self.rows = [(1,)] if params[0] in self.connection.state else []
         elif sql.startswith("SELECT PRIVILEGE_TYPE FROM information_schema.USER_PRIVILEGES"):
@@ -92,13 +119,23 @@ class FakeCursor:
         elif sql.startswith("GRANT "):
             username, host = params
             privileges = set(sql.split(" GRANT ", 1)[-1].split(" ON ", 1)[0].removeprefix("GRANT ").split(", "))
-            database = sql.split("`", 2)[1]
+            database = (sql.split("`", 2)[1].replace("\\_", "_")
+                        .replace("\\%", "%").replace("\\\\", "\\"))
             self.connection.transport.users[(username, host)]["privileges"].setdefault(database, set()).update(privileges)
             self.rows = []
         elif sql.startswith("REVOKE ALL PRIVILEGES ON "):
             username, host = params
-            database = sql.split("`", 2)[1]
+            database = (sql.split("`", 2)[1].replace("\\_", "_")
+                        .replace("\\%", "%").replace("\\\\", "\\"))
             self.connection.transport.users[(username, host)]["privileges"].pop(database, None)
+            self.rows = []
+        elif sql.startswith("REVOKE "):
+            username, host = params
+            privilege = sql.split(" ", 2)[1]
+            database = (sql.split("`", 2)[1].replace("\\_", "_")
+                        .replace("\\%", "%").replace("\\\\", "\\"))
+            self.connection.transport.users[(username, host)]["privileges"].get(
+                database, set()).discard(privilege)
             self.rows = []
         else:
             raise AssertionError(f"unexpected query: {sql}")
@@ -147,7 +184,7 @@ class FakeTransport:
 
 
 def config(**overrides):
-    values = dict(server_id="srv-lab", host="db.lab.example", port=3306,
+    values = dict(server_id="srv-lab", service_id="svc-lab", host="db.lab.example", port=3306,
                   username="sql_manager", password="synthetic-only",
                   ca_file="C:/lab/ca.pem", database_prefix="acctadb_",
                   sql_user_prefix="acctausr_", sql_user_host="localhost",
@@ -163,7 +200,10 @@ class MariaDBAdapterTests(unittest.TestCase):
         self.adapter = MariaDBAdapter(config(), self.transport, account_id="acct-a")
 
     def test_connectivity_and_metadata_queries(self):
-        self.assertEqual(self.adapter.test_connection(), {"status": "ok", "server_id": "srv-lab"})
+        self.assertEqual(self.adapter.test_connection(), {
+            "status": "ok", "server_id": "srv-lab",
+            "tls_version": None, "tls_cipher": None,
+        })
         metadata = self.adapter.get_database_metadata("acctadb_existing")
         self.assertEqual(metadata["bytes_used"], 2048)
         self.assertTrue(metadata["usage_measurable"])

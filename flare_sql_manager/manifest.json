@@ -1,12 +1,12 @@
 {
   "name": "sql-manager",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "entrypoint": "flare_sql_manager:create_plugin",
   "api_min": "1.1.0",
   "api_max": "1.1.0",
   "dependencies": [],
   "features": ["sql-manager.databases", "sql-manager.users", "sql-manager.quotas"],
-  "permissions": ["sql-manager:view", "sql-manager:manage", "sql-manager:delete"],
+  "permissions": ["sql-manager:view", "sql-manager:manage", "sql-manager:delete", "sql-manager:admin"],
   "services": ["sql-manager.sql"],
   "navigation": [{
     "key": "sql-manager.home",
@@ -14,7 +14,11 @@
     "label": {"pt": "Gestor SQL", "en": "SQL Manager"},
     "permission": "sql-manager:view"
   }],
-  "configuration": [],
+  "configuration": ["sql-manager.max_databases_per_account", "sql-manager.max_users_per_account"],
+  "configuration_schema": [
+    {"key":"sql-manager.max_databases_per_account","type":"integer","label":{"pt":"Máximo de bases por conta","en":"Maximum databases per account"},"description":{"pt":"Limite validado antes de criar uma base.","en":"Limit checked before creating a database."},"required":true,"minimum":0,"maximum":100000},
+    {"key":"sql-manager.max_users_per_account","type":"integer","label":{"pt":"Máximo de utilizadores SQL por conta","en":"Maximum SQL users per account"},"description":{"pt":"Limite validado antes de criar um utilizador SQL.","en":"Limit checked before creating an SQL user."},"required":true,"minimum":0,"maximum":100000}
+  ],
   "email_integrations": [],
   "ai_actions": [],
   "resource_registry": {

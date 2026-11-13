@@ -12,6 +12,24 @@ from .policy import validate_identifier, validate_privileges
 class MariaDBUserOperations:
     """Mixin for MariaDBAdapter; all target hosts come from trusted config."""
 
+    _GLOBAL_PRIVILEGE_COLUMNS = (
+        "Select_priv", "Insert_priv", "Update_priv", "Delete_priv", "Create_priv",
+        "Drop_priv", "Reload_priv", "Shutdown_priv", "Process_priv", "File_priv",
+        "Grant_priv", "References_priv", "Index_priv", "Alter_priv", "Show_db_priv",
+        "Super_priv", "Create_tmp_table_priv", "Lock_tables_priv", "Execute_priv",
+        "Repl_slave_priv", "Repl_client_priv", "Create_view_priv", "Show_view_priv",
+        "Create_routine_priv", "Alter_routine_priv", "Create_user_priv", "Event_priv",
+        "Trigger_priv",
+    )
+    _DATABASE_PRIVILEGE_COLUMNS = (
+        ("Select_priv", "SELECT"), ("Insert_priv", "INSERT"),
+        ("Update_priv", "UPDATE"), ("Delete_priv", "DELETE"),
+        ("Create_priv", "CREATE"), ("Drop_priv", "DROP"),
+        ("References_priv", "REFERENCES"), ("Index_priv", "INDEX"),
+        ("Alter_priv", "ALTER"), ("Show_view_priv", "SHOW VIEW"),
+        ("Trigger_priv", "TRIGGER"),
+    )
+
     def _provision_lock(self, connection):
         if not isinstance(self.account_id, str) or not self.account_id:
             raise MariaDBError("sql_account_context_required")
@@ -154,27 +172,67 @@ class MariaDBUserOperations:
     def _privileges_for_connection(self, connection, username, database):
         username, host = self._validate_sql_user(username)
         self._quote_db_user(username, host)
-        grantee = f"'{username}'@'{host}'"
         with connection.cursor() as cursor:
             if not self._sql_user_exists(cursor, username, host):
                 raise MariaDBError("sql_user_not_found")
             database = self._require_owned_database(cursor, database)
+            global_columns = ", ".join((*self._GLOBAL_PRIVILEGE_COLUMNS,
+                                         "Create_tablespace_priv", "Delete_history_priv"))
             cursor.execute(
-                "SELECT PRIVILEGE_TYPE FROM information_schema.USER_PRIVILEGES "
-                "WHERE GRANTEE=%s AND PRIVILEGE_TYPE<>'USAGE'", (grantee,))
-            if cursor.fetchall():
+                f"SELECT {global_columns} FROM mysql.user WHERE User=%s AND Host=%s",
+                (username, host))
+            global_row = cursor.fetchone()
+            if global_row is None:
+                raise MariaDBError("sql_user_not_found")
+            if any(str(value).upper() == "Y" for value in global_row):
                 raise MariaDBError("sql_user_global_privilege_detected")
+            for table in ("tables_priv", "columns_priv", "procs_priv"):
+                cursor.execute(f"SELECT 1 FROM mysql.{table} WHERE User=%s AND Host=%s LIMIT 1",
+                               (username, host))
+                if cursor.fetchone():
+                    raise MariaDBError("sql_user_privilege_outside_policy")
+            db_columns = ", ".join(column for column, _ in self._DATABASE_PRIVILEGE_COLUMNS)
             cursor.execute(
-                "SELECT PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.SCHEMA_PRIVILEGES "
-                "WHERE GRANTEE=%s AND TABLE_SCHEMA=%s", (grantee, database))
-            rows = cursor.fetchall()
-        if any(str(row[1]).upper() == "YES" for row in rows):
-            raise MariaDBError("sql_user_grant_option_detected")
-        try:
-            result = validate_privileges([row[0] for row in rows]) if rows else ()
-        except ValueError as exc:
-            raise MariaDBError("sql_user_privilege_outside_policy") from None
-        return database, username, host, result
+                f"SELECT Db, Grant_priv, {db_columns} FROM mysql.db "
+                "WHERE User=%s AND Host=%s", (username, host))
+            db_rows = cursor.fetchall()
+        current = set()
+        for row in db_rows:
+            grant_database = self._literal_grant_database(str(row[0]))
+            if not grant_database.startswith(self.config.database_prefix):
+                raise MariaDBError("sql_user_privilege_outside_policy")
+            if str(row[1]).upper() == "Y":
+                raise MariaDBError("sql_user_grant_option_detected")
+            names = {privilege for (_column, privilege), value
+                     in zip(self._DATABASE_PRIVILEGE_COLUMNS, row[2:])
+                     if str(value).upper() == "Y"}
+            try:
+                validated = validate_privileges(names) if names else ()
+            except ValueError:
+                raise MariaDBError("sql_user_privilege_outside_policy") from None
+            if grant_database == database:
+                current.update(validated)
+        return database, username, host, tuple(sorted(current))
+
+    def _literal_grant_database(self, value):
+        """Reject grant-table wildcards and decode escaped literal names."""
+        output = []
+        escaped = False
+        for char in value:
+            if escaped:
+                if char not in {"\\", "%", "_"}:
+                    raise MariaDBError("sql_user_privilege_outside_policy")
+                output.append(char)
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char in {"%", "_"}:
+                raise MariaDBError("sql_user_privilege_outside_policy")
+            else:
+                output.append(char)
+        if escaped:
+            raise MariaDBError("sql_user_privilege_outside_policy")
+        return validate_identifier("".join(output), kind="database")
 
     def get_sql_user_privileges(self, username, database):
         with self._connection() as connection:
@@ -185,7 +243,8 @@ class MariaDBUserOperations:
 
     def grant_database_access(self, username, database, privileges):
         privileges = validate_privileges(privileges)
-        quoted = self._quote_identifier(database)
+        database = self._allowed_name(database)
+        quoted = self._grant_identifier(database)
         with self._connection() as connection:
             database, username, host, _ = self._privileges_for_connection(
                 connection, username, database)
@@ -197,20 +256,22 @@ class MariaDBUserOperations:
                 "privileges": list(privileges)}
 
     def set_database_privileges(self, username, database, privileges):
-        privileges = validate_privileges(privileges)
+        privileges = validate_privileges(privileges) if privileges else ()
         with self._connection() as connection:
             with self._provision_lock(connection):
                 database, username, host, current = self._privileges_for_connection(
                     connection, username, database)
-                quoted = self._quote_identifier(database)
+                quoted = self._grant_identifier(database)
                 with connection.cursor() as cursor:
                     if current:
-                        cursor.execute(
-                            f"REVOKE ALL PRIVILEGES ON {quoted}.* FROM %s@%s",
-                            (username, host))
-                    names = ", ".join(privileges)
-                    cursor.execute(f"GRANT {names} ON {quoted}.* TO %s@%s",
-                                   (username, host))
+                        for privilege in current:
+                            cursor.execute(
+                                f"REVOKE {privilege} ON {quoted}.* FROM %s@%s",
+                                (username, host))
+                    if privileges:
+                        names = ", ".join(privileges)
+                        cursor.execute(f"GRANT {names} ON {quoted}.* TO %s@%s",
+                                       (username, host))
         return {"username": username, "host": host, "database": database,
                 "privileges": list(privileges)}
 
@@ -220,10 +281,16 @@ class MariaDBUserOperations:
                 database, username, host, current = self._privileges_for_connection(
                     connection, username, database)
                 if current:
-                    quoted = self._quote_identifier(database)
+                    quoted = self._grant_identifier(database)
                     with connection.cursor() as cursor:
-                        cursor.execute(
-                            f"REVOKE ALL PRIVILEGES ON {quoted}.* FROM %s@%s",
-                            (username, host))
+                        for privilege in current:
+                            cursor.execute(
+                                f"REVOKE {privilege} ON {quoted}.* FROM %s@%s",
+                                (username, host))
         return {"username": username, "host": host, "database": database,
                 "privileges": []}
+
+    def _grant_identifier(self, database):
+        database = self._allowed_name(database)
+        escaped = database.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        return "`" + escaped.replace("`", "``") + "`"

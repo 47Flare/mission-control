@@ -5,20 +5,22 @@ RESOURCE_TYPE = "database"
 
 
 class DatabaseRegistry:
-    def __init__(self, view, account_id):
-        if view is None or not isinstance(account_id, str) or not account_id:
+    def __init__(self, view, account_id, service_id):
+        if (view is None or not isinstance(account_id, str) or not account_id
+                or not isinstance(service_id, str) or not service_id):
             raise RuntimeError("resource_registry_unavailable")
         self._view = view
         self._account_id = account_id
+        self._service_id = service_id
 
     @classmethod
-    def from_context(cls, context):
+    def from_context(cls, context, service_id):
         try:
             view = getattr(context.services, "resources", None)
             resolver = getattr(context.services, "client_context", None)
             client = resolver() if callable(resolver) else None
             account_id = getattr(client, "access_account_id", None)
-            return cls(view, account_id) if view is not None and account_id else None
+            return cls(view, account_id, service_id) if view is not None else None
         except Exception:
             return None
 
@@ -40,9 +42,8 @@ class DatabaseRegistry:
     def register(self, record):
         metadata = self._metadata(record)
         external_ref = f"{metadata['server_id']}:{metadata['database_name']}"
-        resource = self._view.register(self._account_id, SERVICE_ID, RESOURCE_TYPE,
-                                       external_ref, metadata)
-        return resource
+        return self._view.register(self._account_id, self._service_id, RESOURCE_TYPE,
+                                   external_ref, metadata)
 
     def reconcile(self, records):
         normalized = [self._metadata(record) for record in records]
@@ -52,7 +53,7 @@ class DatabaseRegistry:
         discovered = self._view.discover(RESOURCE_TYPE, permission="sql-manager:view")
         visible = []
         for resource in discovered:
-            if resource.service_id != SERVICE_ID:
+            if resource.service_id != self._service_id:
                 continue
             key = (resource.metadata.get("server_id"),
                    resource.metadata.get("database_name"))
@@ -74,7 +75,8 @@ class DatabaseRegistry:
 
     def get(self, resource_id, *, permission):
         resource = self._view.get(resource_id, permission=permission)
-        if resource is None or resource.type != RESOURCE_TYPE or resource.service_id != SERVICE_ID:
+        if (resource is None or resource.type != RESOURCE_TYPE
+                or resource.service_id != self._service_id):
             raise PermissionError("database_resource_not_authorized")
         return resource
 
