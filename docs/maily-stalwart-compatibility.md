@@ -330,6 +330,35 @@ passwords de criação/reset não são guardadas. Estes fluxos têm testes
 sintéticos, sem confirmação real numa instância 1.1.0.
 Nenhuma flag foi activada nesta entrega.
 
+### Contrato de schema necessário no Core
+
+O ciclo modular não tem actualmente uma porta para declarar e aplicar schema
+versionado de plugins. A inicialização legacy do Maily cria tabelas de catálogo,
+auditoria, configuração e journals; também contém alterações aditivas para
+estruturas já existentes. `CoreMailyPlugin.initialize` não deve executar esse
+DDL implicitamente: inicialização de plugin não é uma fronteira de migração nem
+oferece garantia documentada de transação, ordenação, repetição ou rollback.
+`resources.migrations_on_initialize` mantém-se `false`.
+
+Contrato proposto para o Core, antes de montar Maily modularmente:
+
+1. O manifesto declara migrações imutáveis, ordenadas e versionadas, com caminho
+   dentro do pacote e checksum; a descoberta/validação do pacote não as executa.
+2. Um runner pertencente ao host aplica explicitamente migrações pendentes numa
+   operação administrativa de instalação/upgrade, valida checksum e pré-condições,
+   regista versão aplicada e resultado, e define a transação/backup e recuperação
+   adequados ao backend de repositório.
+3. O plugin recebe do host uma porta só de leitura para consultar versão/capacidades
+   do schema. O host só activa as rotas após confirmar o schema mínimo; faltas ou
+   checksums divergentes falham de forma fechada e observável.
+4. Migrações não são executadas por `initialize`, requests, workers ou descoberta
+   do catálogo. O owner do schema coordena alterações concorrentes e a compatibilidade
+   entre versões do plugin e do Core.
+
+Até existir este contrato e uma migração revista para os schemas legacy existentes,
+a integração modular pode validar importação, registo e rotas com fixtures, mas não
+deve ser tratada como instalação pronta num host Core com base de dados persistente.
+
 ## Fontes primárias consultadas
 
 - [Releases oficiais Stalwart](https://github.com/stalwartlabs/stalwart/releases)
@@ -351,3 +380,4 @@ Nenhuma flag foi activada nesta entrega.
 - [Instalação Windows](https://www.stalw.art/docs/install/platform/windows/)
 - [Listeners e endereços bind](https://www.stalw.art/docs/server/listener/)
 - [Deploy declarativo e modo recovery](https://www.stalw.art/docs/configuration/declarative-deployments/)
+
