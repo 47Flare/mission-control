@@ -11,6 +11,7 @@ import re
 from .contracts import PluginManifest
 from .plugins import PluginSource
 from .assistant_actions import parse_assistant_action
+from .plugin_configuration import validate_configuration_schema
 
 
 _ID = re.compile(r"[a-z][a-z0-9-]{0,62}\Z")
@@ -60,7 +61,15 @@ def manifest_from_mapping(data: Mapping) -> PluginManifest:
         # advertises only safe key names; values remain host-only metadata.
         raw_configuration = list(raw_configuration)
     configuration = _string_list(raw_configuration, "configuration")
+    try:
+        configuration_schema = validate_configuration_schema(
+            data.get("configuration_schema", []), legacy_keys=configuration,
+            plugin_id=name)
+    except (TypeError, ValueError) as exc:
+        raise PluginManifestError("invalid plugin configuration schema") from exc
     email_integrations = _string_list(data.get("email_integrations", []), "email integrations")
+    email_templates = _string_list(data.get("email_templates", []), "email templates")
+    events = _string_list(data.get("events", []), "events")
     ai_actions = _string_list(data.get("ai_actions", []), "AI actions")
     raw_assistant_actions = data.get("assistant_actions", [])
     if not isinstance(raw_assistant_actions, list) or len(raw_assistant_actions) > 100:
@@ -105,11 +114,14 @@ def manifest_from_mapping(data: Mapping) -> PluginManifest:
         api_min=api_min, api_max=api_max, dependencies=dependencies,
         features=features, permissions=permissions, services=services,
         navigation=tuple(normalized_navigation), configuration=configuration,
-        email_integrations=email_integrations, ai_actions=ai_actions,
+        email_integrations=email_integrations, email_templates=email_templates,
+        events=events, ai_actions=ai_actions,
         assistant_actions=tuple(assistant_actions),
+        configuration_schema=configuration_schema,
         integration_contract=any(key in data for key in (
             "features", "permissions", "services", "navigation", "configuration",
-            "email_integrations", "ai_actions", "assistant_actions")))
+            "configuration_schema", "email_integrations", "email_templates", "events",
+            "ai_actions", "assistant_actions")))
 
 
 class PluginRegistry:
@@ -133,8 +145,11 @@ class PluginRegistry:
                 "navigation": list(manifest.navigation),
                 "configuration": list(manifest.configuration),
                 "email_integrations": list(manifest.email_integrations),
+                "email_templates": list(manifest.email_templates),
+                "events": list(manifest.events),
                 "ai_actions": list(manifest.ai_actions),
                 "assistant_actions": [dict(item) for item in manifest.assistant_actions],
+                "configuration_schema": [dict(item) for item in manifest.configuration_schema],
             "integration_contract": manifest.integration_contract,
             })
             if parsed.name in self._sources:
@@ -153,7 +168,10 @@ class PluginRegistry:
             "features": manifest.features, "permissions": manifest.permissions,
             "services": manifest.services, "navigation": manifest.navigation,
             "configuration": manifest.configuration,
+            "configuration_schema": manifest.configuration_schema,
             "email_integrations": manifest.email_integrations,
+            "email_templates": manifest.email_templates,
+            "events": manifest.events,
             "ai_actions": manifest.ai_actions,
             "assistant_actions": tuple(
                 dict(item) for item in manifest.assistant_actions

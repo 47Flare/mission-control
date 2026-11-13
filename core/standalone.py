@@ -21,6 +21,7 @@ import sys
 
 from .contracts import DashboardPreferencesSnapshot, DashboardReadData
 from .plugin_state import SQLitePluginStateStore
+from .plugin_configuration import SQLitePluginConfigurationStore
 
 
 _INSTANCE_FORMAT = "47flare-standalone-v1"
@@ -35,6 +36,8 @@ _OPTIONAL_PLUGIN_ROOTS = frozenset({
     "activity_plugin", "plugins",
 })
 _PLUGIN_CATALOG_FILE = "plugins.json"
+_PLUGIN_CONFIG_DATABASE = "plugin-config.sqlite3"
+_PLUGIN_CONFIG_KEY = "plugin-config.key"
 
 
 class StandaloneConfigurationError(RuntimeError):
@@ -192,6 +195,9 @@ def initialize_standalone_instance(instance_root: str | Path) -> Path:
         plugin_state.initialize_schema()
         if os.name != "nt":
             os.chmod(plugin_state_path, 0o600)
+        plugin_config = SQLitePluginConfigurationStore(
+            root / _PLUGIN_CONFIG_DATABASE, root / _PLUGIN_CONFIG_KEY)
+        plugin_config.initialize_schema(create_key=True)
     finally:
         if old_umask is not None:
             os.umask(old_umask)
@@ -346,14 +352,19 @@ def create_standalone_app(instance_root: str | Path):
         raise StandaloneConfigurationError("standalone Core session lifecycle is unavailable")
 
     plugin_state = SQLitePluginStateStore(plugin_state_path)
+    plugin_config = SQLitePluginConfigurationStore(
+        root / _PLUGIN_CONFIG_DATABASE, root / _PLUGIN_CONFIG_KEY)
+    plugin_config.initialize_schema(create_key=True)
     plugin_specs = _load_plugin_catalog(root)
     from .plugin_sources import core_plugin_sources
     from .plugin_permissions import SQLitePluginPermissionLifecycle
     approved_sources = core_plugin_sources(additional_plugin_specs=plugin_specs)
     if {source.manifest.name for source in approved_sources} != {spec.name for spec in plugin_specs}:
         raise StandaloneConfigurationError("an approved plugin distribution is unavailable or invalid")
-    services = replace(auth.services, plugin_permission_lifecycle=
-                       SQLitePluginPermissionLifecycle(administration, approved_sources))
+    services = replace(
+        auth.services,
+        plugin_permission_lifecycle=SQLitePluginPermissionLifecycle(administration, approved_sources),
+        plugin_configuration=plugin_config)
     try:
         auth = replace(auth, services=services)
     except TypeError:
@@ -399,6 +410,7 @@ def create_standalone_app(instance_root: str | Path):
            for module in {"auth", "legacy_dashboard_composition", *_OPTIONAL_PLUGIN_ROOTS}):
         raise StandaloneConfigurationError("standalone composition imported legacy or optional code")
     app.extensions["47flare.standalone.config"] = config
+    app.extensions["47flare.plugin_configuration.store"] = plugin_config
     app.extensions["47flare.standalone.plugin_catalog"] = tuple(spec.name for spec in plugin_specs)
     app.extensions["47flare.local_auth_store"] = auth.store
     from .transactional_mail import CoreTransactionalMailer

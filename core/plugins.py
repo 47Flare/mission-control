@@ -52,15 +52,18 @@ def _freeze_mapping(value):
 
 class _PluginServicesView:
     """Delegate common Core services while exposing only scoped feature ports."""
-    __slots__ = ("_base", "plugin_ports")
+    __slots__ = ("_base", "plugin_ports", "_plugin_configuration")
 
-    def __init__(self, base, plugin_ports):
+    def __init__(self, base, plugin_ports, plugin_configuration=None):
         object.__setattr__(self, "_base", base)
         object.__setattr__(self, "plugin_ports", plugin_ports)
+        object.__setattr__(self, "_plugin_configuration", plugin_configuration)
 
     def __getattr__(self, name):
         if name == "plugin_ports":
             return object.__getattribute__(self, name)
+        if name == "plugin_configuration":
+            return object.__getattribute__(self, "_plugin_configuration")
         return getattr(object.__getattribute__(self, "_base"), name)
 
     def __setattr__(self, name, _value):
@@ -106,6 +109,7 @@ class PluginContext:
         self.config = config.for_plugin(name)
         self.secrets = getattr(services, "secrets", None)
         self._stage = stage
+        self.settings = getattr(services, "plugin_configuration", None)
         self._assistant_action_ids = frozenset(
             item.get("id") for item in getattr(manifest, "assistant_actions", ()))
         self._approved_assistant_actions = frozenset(approved_assistant_actions)
@@ -301,6 +305,14 @@ class PluginManager:
         except (TypeError, ValueError) as exc:
             raise PluginCompatibilityError(
                 f"invalid assistant action declaration for {manifest.name}") from exc
+        from .plugin_configuration import validate_configuration_schema
+        try:
+            validate_configuration_schema(
+                manifest.configuration_schema, legacy_keys=manifest.configuration,
+                plugin_id=manifest.name)
+        except (TypeError, ValueError) as exc:
+            raise PluginCompatibilityError(
+                f"invalid configuration schema for {manifest.name}") from exc
 
     def _validate_stage(self, name, stage):
         names = [blueprint.name for blueprint, _, _, _ in stage.blueprints]
@@ -332,7 +344,13 @@ class PluginManager:
         for key in source.port_keys:
             if key in ports:
                 allowed[key] = ports[key]
-        return _PluginServicesView(self.services, MappingProxyType(allowed))
+        configuration = getattr(self.services, "plugin_configuration", None)
+        scoped_configuration = (configuration.for_plugin(
+                                    source.manifest.name,
+                                    source.manifest.configuration_schema)
+                                if configuration is not None else None)
+        return _PluginServicesView(
+            self.services, MappingProxyType(allowed), scoped_configuration)
 
     @staticmethod
     def _validate_port_keys(source):

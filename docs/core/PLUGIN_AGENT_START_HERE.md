@@ -43,7 +43,8 @@ Cada distribuição tem `pyproject.toml`, package Python e `manifest.json`; decl
 - `permissions`: capacidades do plugin, por exemplo `ticker:view` e `ticker:manage`. Pode ser lista vazia.
 - `services`: IDs declarativos; não criam catálogo nem provisionam recursos.
 - `navigation`: chave estável, caminho e labels PT/EN; a entrada correspondente é registada no plugin.
-- `configuration`, `email_integrations`, `ai_actions`: metadata declarativa, sujeita aos limites abaixo.
+- `configuration` e `configuration_schema`: chaves tipadas que o Core converte num formulário genérico por plugin. O plugin lê a sua configuração através de `context.settings`; os segredos usam `get_secret`. Guia: [PLUGIN_CONFIGURATION_V1.md](PLUGIN_CONFIGURATION_V1.md).
+- `email_integrations`, `email_templates`, `events` e `ai_actions`: metadata declarativa, sujeita aos limites abaixo.
 - `assistant_actions`: contrato experimental tipado; ver [PLUGIN_ASSISTANT_ACTIONS_EXPERIMENTAL.md](PLUGIN_ASSISTANT_ACTIONS_EXPERIMENTAL.md).
 
 Implemente `create_plugin()` e `register(context)`, `initialize(context)`, `shutdown(context)`. Registe blueprints com `context.add_blueprint(...)`; cada endpoint/método tem de ter política explícita. Exemplo:
@@ -100,7 +101,7 @@ Ainda indisponível ou dependente de integração específica do host:
 - executor de `ai_actions`;
 - sandbox de processo: plugins executam no mesmo processo Python e têm de ser revistos e confiáveis.
 
-`configuration`, `email_integrations` e `ai_actions` são declarações, não prometem que existe um serviço operacional. `assistant_actions` é também metadata até o host aprovar a ação e fornecer execução/confirmador adequados; o broker Python atual é experimental. Não contornar uma lacuna lendo tabelas de outro plugin ou acedendo diretamente à SQLite do Core.
+`email_integrations`, `email_templates`, `events` e `ai_actions` são declarações, não prometem que existe um serviço operacional. O formulário e armazenamento genéricos de configuração estão implementados no standalone; `email_templates` e `events` ainda não têm renderer nem event bus comuns. `assistant_actions` é também metadata até o host aprovar a ação e fornecer execução/confirmador adequados; o broker Python atual é experimental. Não contornar uma lacuna lendo tabelas de outro plugin ou acedendo diretamente à SQLite do Core.
 
 ## Comunicar uma lacuna genérica ao Atlas
 

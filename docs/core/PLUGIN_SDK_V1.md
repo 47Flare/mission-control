@@ -109,3 +109,11 @@ O campo histórico `ai_actions` continua a ser uma lista de identificadores desc
 Uma ação declara schema de parâmetros estrito, capability, scope, resource type, risco, efeito, confirmação e resultado esperado PT/EN. A capability tem de existir em `permissions`; declarar uma ação não a concede. O host aprova IDs de ações em `PluginSource.approved_assistant_actions`. O plugin regista o handler através de `context.register_assistant_action(...)`; ações não aprovadas não aparecem. O Core/broker revalida identidade, conta, autorização e recurso em cada execução.
 
 Este contrato ainda é experimental: não há endpoint REST, confirmação persistente, ledger idempotente, integração operacional de pacote/serviço nem handoff da pesquisa. O store em memória só serve a testes. Não adicionar IA ou chamada externa ao Core e não assumir que a declaração torna a ação operacional.
+
+## Configuração declarativa administrada pelo Core
+
+O contrato de configuração tipada está disponível no Core API 1.1 e mantém compatibilidade com manifestos v1 antigos. Consulte [PLUGIN_CONFIGURATION_V1.md](PLUGIN_CONFIGURATION_V1.md) para schema, limites, segurança e testes. O plugin declara `configuration_schema` e mantém os identificadores em `configuration`. O Core gera `/dashboard/admin/plugins/<plugin_id>/settings`, protegido por autenticação Superadmin, autorização `admin:plugins` e CSRF; só está disponível enquanto a fonte do plugin está ativa.
+
+O plugin recebe uma vista imutável, limitada ao próprio ID e ao schema ativo: `context.settings.get(key)` lê valores normais e `context.settings.get_secret(key)` lê campos `secret: true`. A página Core administra os valores; o plugin não recebe método de escrita. Os segredos não admitem defaults, não são renderizados de volta, e ficam cifrados por AES-GCM em `plugin-config.sqlite3`, com chave separada `plugin-config.key` na raiz privada da instância. O plugin valida regras próprias e testa ligações através das suas operações protegidas.
+
+O formulário e a leitura isolada estão implementados no standalone DEV e cobertos pelo fixture sintético em `tests/test_plugin_configuration.py`. Os campos `email_templates` e `events` também são aceites no manifesto, mas continuam metadata: ainda não existe renderer/sender comum de email nem event bus genérico.

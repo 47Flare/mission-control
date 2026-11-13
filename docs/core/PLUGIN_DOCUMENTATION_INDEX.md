@@ -9,7 +9,8 @@ Este índice é o ponto de entrada autónomo para desenvolver um plugin ou migra
 3. Para código BO existente, seguir o [guia de migração](PLUGIN_MIGRATION_GUIDE_V1.md).
 4. Rever [permissões e isolamento](PLUGIN_PERMISSIONS_ISOLATION_V1.md).
 5. Rever [pacotes e serviços](PLUGIN_PACKAGES_SERVICES_V1.md).
-6. Usar [instalação e remoção](PLUGIN_INSTALL_UNINSTALL_V1.md) e executar a checklist do SDK.
+6. Declarar configurações tipadas em [configuração de plugins](PLUGIN_CONFIGURATION_V1.md).
+7. Usar [instalação e remoção](PLUGIN_INSTALL_UNINSTALL_V1.md) e executar a checklist do SDK.
 
 ## Estado dos contratos
 
@@ -21,11 +22,13 @@ Este índice é o ponto de entrada autónomo para desenvolver um plugin ou migra
 | Lifecycle `register` / `initialize` / `shutdown` | Implementado | `core/plugins.py`; sem hot-unload e sem efeitos irreversíveis em `register` |
 | Autorização de rota e CSRF | Implementado | guard Core em cada pedido plugin; coberto em aplicações sintéticas |
 | Navegação, menu, pesquisa e cartão | Implementado no shell modular | `add_menu_item`; só entradas ativas e autorizadas aparecem |
+| Configurações tipadas por plugin | Implementado no standalone | `configuration_schema`, formulário Core com CSRF/autorização, SQLite privada, segredos cifrados e vista namespaced só para o plugin ativo |
 | Pacotes e serviços Core | Implementado na Fase B | versões, associações e validação; serviço não provisiona |
 | Features/capabilities do manifesto para pacotes | Implementado na composição modular e agora carregável no standalone | a descoberta só aceita distribuição e spec aprovados pelo host |
 | Catálogo de serviço automático a partir do manifesto | Apenas especificado; não bloqueia a referência | criação e associação continuam explícitas no Core |
 | Armazenamento isolado de plugin | Apenas especificado por adapter host | `plugin_ports` existe, mas não há StoragePort genérica; bloqueia plugins que precisem persistir dados próprios no Core |
-| Email comum/templates para plugins | Apenas especificado | `email_integrations` é metadata; mailer de convites é privado ao host; bloqueia integração de email comum, não plugins sem email |
+| Email comum/templates para plugins | Apenas especificado | `email_integrations` e `email_templates` são metadata; mailer de convites é privado ao host; bloqueia integração de email comum, não plugins sem email |
+| Eventos comuns | Apenas especificado | `events` é reconhecido como metadata; não existe event bus genérico |
 | Ações de IA / assistentes | Parcial/experimental | `ai_actions` v1 continua metadata; `assistant_actions` tipado, aprovação host e broker sintético em `PLUGIN_ASSISTANT_ACTIONS_EXPERIMENTAL.md`; API REST, confirmação persistente, idempotência e handoff da pesquisa ainda não existem |
 | Instalação/atualização/remoção | Parcial, exercitada no standalone DEV | operação de package é host-side; Plugin Manager gere ativação persistente, não instalação web |
 | Plugin opcional no standalone DEV | Exercitado com `core2-reference` | allowlist privada de `PluginDistributionSpec`; relatório `releases/atlas-reference-plugin-standalone.md` |

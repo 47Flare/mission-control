@@ -156,6 +156,17 @@ class PluginPermissionLifecycle(Protocol):
     def revoke_plugin_permissions(self, plugin_id: str, actor_ref: str) -> None: ...
 
 
+class PluginConfigurationView(Protocol):
+    """Read-only settings for the plugin that received this view."""
+    def get(self, key: str, default: Any = None) -> Any: ...
+    def get_secret(self, key: str) -> str | None: ...
+
+
+class PluginConfigurationProvider(Protocol):
+    """Host provider; PluginManager scopes it before exposing it to a plugin."""
+    def for_plugin(self, plugin_id: str, fields: Sequence[Mapping[str, Any]]) -> PluginConfigurationView: ...
+
+
 @dataclass(frozen=True)
 class CoreServices:
     identity: IdentityService
@@ -171,6 +182,7 @@ class CoreServices:
     # Optional transitional adapter; it never owns login or OAuth callbacks.
     sessions: SessionLifecycleService | None = None
     plugin_permission_lifecycle: PluginPermissionLifecycle | None = None
+    plugin_configuration: PluginConfigurationProvider | None = None
 
 
 @dataclass(frozen=True)
@@ -193,6 +205,10 @@ class PluginManifest:
     integration_contract: bool = False
     # Experimental typed action metadata; legacy ai_actions remains unchanged.
     assistant_actions: tuple[Mapping[str, Any], ...] = ()
+    # Declarative form fields, separate from legacy key-only configuration.
+    configuration_schema: tuple[Mapping[str, Any], ...] = ()
+    email_templates: tuple[str, ...] = ()
+    events: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
