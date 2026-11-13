@@ -19,7 +19,7 @@
     {"key": "maily.mail.connection_test_enabled", "type": "boolean", "required": true, "default": false, "label": {"pt": "Permitir diagnóstico de ligação", "en": "Allow connection diagnostics"}, "description": {"pt": "Activa uma consulta administrativa somente de leitura.", "en": "Enables an administrative read-only query."}}
   ],
   "email_integrations": [],
-  "ai_actions": [],
+  "ai_actions": ["maily.domains.list", "maily.mailboxes.list", "maily.diagnostics.read"],
   "entrypoint": "maily.plugin:create_plugin",
   "lifecycle": ["register", "initialize", "shutdown"],
   "resources": {
@@ -30,3 +30,4 @@
   "forbidden_dependencies": ["ticker", "support"],
   "real_writes_default": false
 }
+

@@ -73,7 +73,9 @@ class MailyPluginTests(unittest.TestCase):
         })
         self.assertEqual({item["key"] for item in manifest["navigation"]},
                          {"maily.email", "maily.settings.mail"})
-        self.assertEqual(manifest["ai_actions"], [])
+        self.assertEqual(manifest["ai_actions"], [
+            "maily.domains.list", "maily.mailboxes.list", "maily.diagnostics.read",
+        ])
         self.assertEqual(manifest["services"], ["email"])
         self.assertEqual(manifest["configuration"], [
             "maily.stalwart.api_url", "maily.stalwart.api_key",
@@ -637,3 +639,4 @@ class MailyPluginTests(unittest.TestCase):
 
 
 if __name__=='__main__': unittest.main(verbosity=2)
+
