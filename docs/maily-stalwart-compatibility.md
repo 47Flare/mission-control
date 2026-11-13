@@ -192,12 +192,22 @@ e não foram ensaiados num servidor real.
   da vista scoped injetada. A suite não faz testes de rede nem chamadas ao
   Stalwart. O wheel reconstruído inclui os oito templates e o manifesto passou
   a declarar apenas `email-domain-catalogue` e `mailbox-catalogue`.
-- Registo histórico de uma execução completa anterior do checkout (1082 testes):
-  a suite não ficou verde, com falhas Core relacionadas com classificação G47,
-  expectativa de compatibilidade do catálogo e renderização do Dashboard. Essa
-  execução antecede a validação combinada atual. Os testes atuais
-  `test_core_plugin_catalog`, `test_plugin_source_catalog` e `test_maily_plugin`
-  passaram em source-only; a suite completa não foi repetida nesta atualização.
+- Repetição da suite completa do checkout em 13-11-2026 com Python 3.12.14,
+  fixtures e `FLAREBO_LAB=1`: **1140 executados, 17 ignorados, 4 falhas e 1
+  erro**. Falharam `test_c71_superadmin_form` e
+  `test_c71b_browser_roundtrip` porque esperam o antigo formulário de criação
+  de teste no dashboard; a interface actual só apresenta operações de escrita
+  quando o fornecedor e as flags operacionais estão activos. Falharam ainda
+  `test_g47_parity_matrix` (classificação por acrescentar para os assets
+  `/dashboard/brand.svg` e `/dashboard/superadmin-autofill-guard.js`) e
+  `test_modular_dashboard_lab` (renderização do hub com tipos de categoria
+  incompatíveis). `test_g46_localization_http` teve o mesmo erro de ordenação do
+  hub. Estes três problemas de integração são externos às rotas Maily.
+- Repetição focada em 13-11-2026 dos grupos de plugin, JMAP, escrita Stalwart,
+  autorização, catálogo, laboratório, credenciais, settings e renderização:
+  **206 executados, 7 ignorados, sem falhas**. Não foram feitas chamadas de
+  rede nem operações contra Stalwart; esta validação não substitui um ensaio
+  real numa instância descartável.
 
 ## Core e integração declarativa
 
