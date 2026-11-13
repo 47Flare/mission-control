@@ -11,9 +11,9 @@ from ticker_gateway import TickerConfig, TickerCoreV1Adapter, TickerPlugin, crea
 
 class CoreV1ContextFake:
     """Test double for public PluginContext methods; not a Core implementation."""
-    def __init__(self, config=None):
+    def __init__(self, settings=None):
         self.app = Flask('ticker-core-contract-test')
-        self.config = config or {}
+        self.settings = settings
         self.permissions = []
         self.blueprints = []
         self.menus = []
@@ -63,7 +63,9 @@ class CoreV1PluginContractTests(unittest.TestCase):
         self.assertEqual(manifest['dependencies'], [])
         self.assertIn('ticker:view', manifest['permissions'])
         self.assertIn('ticker:create', manifest['permissions'])
-        self.assertEqual(manifest['configuration'], [])
+        self.assertTrue(manifest['configuration'])
+        self.assertEqual(len(manifest['configuration']), len(manifest['configuration_schema']))
+        self.assertEqual(manifest['resource_registry'] if 'resource_registry' in manifest else None, None)
         self.assertNotIn('maily', manifest['dependencies'])
         self.assertNotIn('support', manifest['dependencies'])
 
@@ -120,8 +122,13 @@ class CoreV1PluginContractTests(unittest.TestCase):
         context.allowed = True
         self.assertEqual(client.post('/admin/ticker/status').status_code, 405)
 
-    def test_namespaced_core_config_is_strict_and_worker_cannot_start(self):
-        context = CoreV1ContextFake({'enabled': True, 'automatic_processing': False})
+    def test_official_settings_view_is_used_and_workers_remain_disabled(self):
+        class Settings:
+            def get(self, key, default=None):
+                return {'ticker.enabled': True}.get(key, default)
+            def get_secret(self, key):
+                return None
+        context = CoreV1ContextFake(Settings())
         adapter = create_plugin()
         plugin = adapter.plugin
         adapter.register(context)
@@ -133,17 +140,23 @@ class CoreV1PluginContractTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             TickerConfig.from_mapping({'workers_enabled': True})
 
-    def test_secret_config_is_namespaced_and_never_retained_in_config_object(self):
-        class Secrets:
-            def get_secret(self,key): return 'synthetic-config-secret' if key=='ticker.smtp.password' else None
-        config=TickerConfig.from_core({'enabled':True,'smtp':{
-            'host':'smtp.example.test','username':'ticker','sender':'support@example.test',
-            'password_secret':'ticker.smtp.password'}},Secrets())
-        self.assertNotIn('synthetic-config-secret',repr(config))
-        with self.assertRaisesRegex(ValueError,'must_not_be_in_configuration'):
-            TickerConfig.from_core({'smtp':{'host':'example','username':'u','sender':'a@b.test','password':'plain'}},Secrets())
-        with self.assertRaisesRegex(ValueError,'secret_reference_invalid'):
-            TickerConfig.from_core({'smtp':{'host':'example','username':'u','sender':'a@b.test','password_secret':'other.secret'}},Secrets())
+    def test_settings_secret_is_read_only_from_official_secret_view(self):
+        class Settings:
+            def get(self, key, default=None):
+                values = {'ticker.enabled': True, 'ticker.smtp.host': 'smtp.example.test',
+                          'ticker.smtp.username': 'ticker', 'ticker.smtp.sender': 'support@example.test'}
+                return values.get(key, default)
+            def get_secret(self, key):
+                return 'synthetic-config-secret' if key == 'ticker.smtp.password' else None
+        config = TickerConfig.from_settings(Settings())
+        self.assertTrue(config.enabled)
+        self.assertEqual(config.smtp.sender, 'support@example.test')
+        self.assertNotIn('synthetic-config-secret', repr(config))
+        with self.assertRaisesRegex(ValueError, 'secret_unavailable'):
+            TickerConfig.from_settings(type('NoSecret', (), {
+                'get': lambda self, key, default=None: {'ticker.smtp.host':'smtp.example.test'}.get(key, default),
+                'get_secret': lambda self, key: None,
+            })())
 
     def test_shutdown_is_idempotent_and_starts_no_workers(self):
         context = CoreV1ContextFake()

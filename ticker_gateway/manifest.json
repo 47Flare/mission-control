@@ -14,7 +14,27 @@
     {"key":"ticker.triage","path":"/ticker/triage","label":{"pt":"Triagem de email","en":"Email triage"},"permission":"ticker:manage"},
     {"key":"ticker.outbox","path":"/ticker/outbox","label":{"pt":"Envios de email","en":"Email outbox"},"permission":"ticker:manage"}
   ],
-  "configuration": [],
+  "configuration": [
+    "ticker.enabled",
+    "ticker.imap.host", "ticker.imap.username", "ticker.imap.mailbox", "ticker.imap.port", "ticker.imap.tls_mode", "ticker.imap.password",
+    "ticker.smtp.host", "ticker.smtp.username", "ticker.smtp.sender", "ticker.smtp.sender_name", "ticker.smtp.port", "ticker.smtp.tls_mode", "ticker.smtp.password"
+  ],
+  "configuration_schema": [
+    {"key":"ticker.enabled","type":"boolean","label":{"pt":"Ativar capacidades Ticker","en":"Enable Ticker capabilities"},"required":false,"default":false},
+    {"key":"ticker.imap.host","type":"string","label":{"pt":"Servidor IMAP","en":"IMAP host"},"required":false,"max_length":255},
+    {"key":"ticker.imap.username","type":"string","label":{"pt":"Utilizador IMAP","en":"IMAP username"},"required":false,"max_length":255},
+    {"key":"ticker.imap.mailbox","type":"string","label":{"pt":"Caixa IMAP","en":"IMAP mailbox"},"required":false,"default":"INBOX","max_length":255},
+    {"key":"ticker.imap.port","type":"integer","label":{"pt":"Porta IMAP","en":"IMAP port"},"required":false,"default":993,"minimum":1,"maximum":65535},
+    {"key":"ticker.imap.tls_mode","type":"choice","label":{"pt":"TLS IMAP","en":"IMAP TLS"},"required":false,"default":"implicit_tls","choices":["implicit_tls","starttls"]},
+    {"key":"ticker.imap.password","type":"string","label":{"pt":"Segredo IMAP","en":"IMAP secret"},"required":false,"secret":true,"max_length":512},
+    {"key":"ticker.smtp.host","type":"string","label":{"pt":"Servidor SMTP","en":"SMTP host"},"required":false,"max_length":255},
+    {"key":"ticker.smtp.username","type":"string","label":{"pt":"Utilizador SMTP","en":"SMTP username"},"required":false,"max_length":255},
+    {"key":"ticker.smtp.sender","type":"string","label":{"pt":"Endereço remetente","en":"Sender address"},"required":false,"max_length":255},
+    {"key":"ticker.smtp.sender_name","type":"string","label":{"pt":"Nome remetente","en":"Sender name"},"required":false,"default":"47Flare Support","max_length":120},
+    {"key":"ticker.smtp.port","type":"integer","label":{"pt":"Porta SMTP","en":"SMTP port"},"required":false,"default":465,"minimum":1,"maximum":65535},
+    {"key":"ticker.smtp.tls_mode","type":"choice","label":{"pt":"TLS SMTP","en":"SMTP TLS"},"required":false,"default":"implicit_tls","choices":["implicit_tls","starttls"]},
+    {"key":"ticker.smtp.password","type":"string","label":{"pt":"Segredo SMTP","en":"SMTP secret"},"required":false,"secret":true,"max_length":512}
+  ],
   "email_integrations": [],
   "ai_actions": []
 }

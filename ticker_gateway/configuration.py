@@ -15,25 +15,41 @@ class TickerConfig:
     sender_identity: str | None = None
 
     @classmethod
-    def from_core(cls, values, secret_provider=None):
-        """Normalize future Atlas config; secrets are fetched separately, never echoed."""
-        if not isinstance(values,Mapping): raise TypeError('Ticker configuration must be a mapping')
-        values=dict(values)
-        values.pop('configuration_version',None)
-        for key,settings_type in (('imap',IMAPSettings),('smtp',SMTPSettings)):
-            raw=values.get(key)
-            if raw is None: continue
-            if not isinstance(raw,Mapping): raise ValueError(f'invalid_{key}_configuration')
-            raw=dict(raw)
-            if 'password' in raw: raise ValueError(f'{key}_secret_must_not_be_in_configuration')
-            secret_key=raw.pop('password_secret',f'ticker.{key}.password')
-            if secret_key != f'ticker.{key}.password': raise ValueError(f'{key}_secret_reference_invalid')
-            getter=getattr(secret_provider,'get_secret',None)
-            password=getter(secret_key) if getter else None
-            if not password: raise ValueError(f'{key}_secret_unavailable')
-            raw['password']=password
-            values[key]=settings_type(**raw)
-        return cls.from_mapping(values)
+    def from_settings(cls, settings):
+        """Read only this plugin's official Core settings view."""
+        if settings is None:
+            return cls()
+        getter = getattr(settings, 'get', None)
+        secret_getter = getattr(settings, 'get_secret', None)
+        if not callable(getter) or not callable(secret_getter):
+            raise TypeError('Ticker requires the Core plugin settings view')
+
+        enabled = getter('ticker.enabled', False)
+        if type(enabled) is not bool:
+            raise ValueError('invalid_ticker_enabled_setting')
+
+        def transport_settings(prefix, settings_type, fields, required_fields):
+            values = {field: getter(f'{prefix}.{field}', None) for field in fields}
+            password = secret_getter(f'{prefix}.password')
+            if not any(values.get(field) is not None for field in required_fields) and not password:
+                return None
+            if not password:
+                raise ValueError(f'{prefix}_secret_unavailable')
+            values['password'] = password
+            try:
+                return settings_type(**{key: value for key, value in values.items()
+                                        if value is not None})
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f'invalid_{prefix}_settings') from exc
+
+        imap = transport_settings('ticker.imap', IMAPSettings,
+                                  ('host', 'username', 'mailbox', 'port', 'tls_mode'),
+                                  ('host', 'username'))
+        smtp = transport_settings('ticker.smtp', SMTPSettings,
+                                  ('host', 'username', 'sender', 'sender_name', 'port', 'tls_mode'),
+                                  ('host', 'username', 'sender'))
+        return cls(enabled=enabled, imap=imap, smtp=smtp,
+                   sender_identity=smtp.sender if smtp else None)
 
     @classmethod
     def from_mapping(cls, values):

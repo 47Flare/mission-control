@@ -63,12 +63,15 @@ class TickerPlugin:
         if self.lifecycle_state != 'created':
             raise RuntimeError('Ticker plugin can only register once')
         self._core_context = context
-        if context.config:
-            self.config = TickerConfig.from_core(context.config, getattr(context,'secrets',None))
+        settings = getattr(context, 'settings', None)
+        if settings is not None:
+            self.config = TickerConfig.from_settings(settings)
             self.config = TickerConfig(enabled=self.config.enabled,
                                        automatic_processing=self.config.automatic_processing,
                                        automatic_delivery=self.config.automatic_delivery,
-                                       workers_enabled=self.config.workers_enabled)
+                                       workers_enabled=self.config.workers_enabled,
+                                       imap=self.config.imap, smtp=self.config.smtp,
+                                       sender_identity=self.config.sender_identity)
             self._rebuild_gateway()
         if self.config.imap:
             settings=self.config.imap if isinstance(self.config.imap,IMAPSettings) else IMAPSettings(**dict(self.config.imap))
