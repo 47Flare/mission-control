@@ -1,4 +1,4 @@
-"""Stalwart 0.15 administrative write transport; operational calls remain locked.
+"""Legacy Stalwart 0.15 transport and locked JMAP 1.x write primitives.
 
 The caller must provide authorization, a durable operation journal and
 idempotency before this transport can ever be enabled. Its Mission Control
@@ -23,6 +23,47 @@ TEST_WRITE_SCOPE = {}
 # The 0.15.5 endpoint resolves a name at mutation time and does not expose a
 # verified conditional ID precondition. Keep real credential PATCHes closed.
 C4_ATOMIC_ID_PRECONDITION_VERIFIED = False
+
+JMAP_WRITE_ENABLED = False
+JMAP_CAPABILITIES = ('urn:ietf:params:jmap:core', 'urn:stalwart:jmap')
+
+
+class JmapWriteAdapter(StalwartAdapter):
+    """Fail-closed JMAP set adapter for Stalwart 1.x.
+
+    This deliberately exposes only the JMAP envelope and result validation.
+    Workflow methods remain disabled until the Core journal can persist JMAP's
+    opaque string IDs and the operations have been exercised against an isolated
+    current-version server.
+    """
+    def set_object(self, object_name, create=None, update=None, destroy=None):
+        if object_name not in ('Domain', 'Account', 'MailingList'):
+            raise ValueError('unsupported JMAP object')
+        if not JMAP_WRITE_ENABLED:
+            raise EmailProviderError('Escritas JMAP reais desativadas')
+        args = {}
+        if create is not None:
+            args['create'] = create
+        if update is not None:
+            args['update'] = update
+        if destroy is not None:
+            args['destroy'] = destroy
+        if not args or any(not isinstance(value, dict) for value in args.values()):
+            raise ValueError('invalid JMAP set arguments')
+        # Do not allow account privilege/credential changes through a generic
+        # update call. Dedicated, journal-backed workflows are still required.
+        if object_name == 'Account' and (create is not None or update is not None):
+            raise EmailProviderError('Fluxo de conta JMAP ainda não validado')
+        try:
+            result = self._jmap('x:' + object_name + '/set', args)
+        except EmailProviderError:
+            raise WriteUncertain() from None
+        for key in ('created', 'updated', 'destroyed', 'notCreated', 'notUpdated', 'notDestroyed'):
+            if key in result and not isinstance(result[key], dict):
+                raise WriteUncertain('Resposta JMAP de escrita inválida')
+        if any(result.get('not' + key[0].upper() + key[1:]) for key in ('created', 'updated', 'destroyed')):
+            raise EmailProviderError('Operação JMAP recusada')
+        return result
 
 
 class WriteUncertain(EmailProviderError):
