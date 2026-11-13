@@ -1,0 +1,228 @@
+"""Independent Atlas plugin for operational server inventory."""
+
+from pathlib import Path
+import sys
+
+from flask import (Blueprint, abort, current_app, redirect, render_template_string,
+                   request, url_for)
+
+from .store import InventoryStore, InventoryValidationError, RegistrySyncError
+
+
+def _package_root():
+    package = sys.modules.get(__package__)
+    origin = getattr(getattr(package, "__spec__", None), "origin", None)
+    if not isinstance(origin, str):
+        raise RuntimeError("servers_manager_package_origin_unavailable")
+    return str(Path(origin).resolve().parent)
+
+
+def _identity(context):
+    service = context.services.identity
+    identity = service.current_identity() if callable(getattr(service, "current_identity", None)) else None
+    if identity is None or identity.authenticated is not True:
+        abort(401)
+    if identity.role != "superadmin":
+        abort(403)
+    return identity
+
+
+_PAGE = r"""<!doctype html><html lang="{{ lang }}"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>{{ title }}</title>
+<script src="/dashboard/preferences.js" defer></script>
+<style>
+:root{font:16px system-ui,sans-serif;color-scheme:dark;--bg:#071210;--text:#eff6f4;--muted:#a8bbb7;--line:#29453e;--panel:#13221e;--accent:#8bded2}
+html[data-theme=light]{color-scheme:light;--bg:#f2f7f5;--text:#132c27;--muted:#526e67;--line:#b4cbc4;--panel:#fff;--accent:#087e76}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text)}main{max-width:1050px;margin:2rem auto;padding:0 1rem}
+a{color:var(--accent)}.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:1rem;margin:1rem 0}
+label{display:block;margin:.7rem 0 .25rem}input,textarea,select{width:100%;padding:.65rem;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--text)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.7rem}button,.button{display:inline-block;padding:.65rem 1rem;border:0;border-radius:6px;background:var(--accent);color:#06251f;font-weight:650;text-decoration:none;cursor:pointer;margin-top:.8rem}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:.65rem;border-bottom:1px solid var(--line);vertical-align:top}.muted{color:var(--muted)}.error{color:#ff8a80}.ok{color:#49b79b}html[data-theme=light] .error{color:#aa2118}html[data-theme=light] .ok{color:#176d57}
+@media(max-width:650px){table,tbody,tr,td{display:block}thead{display:none}td{border:0;padding:.3rem}.row{border-bottom:1px solid #344253;padding:.6rem 0}}
+</style><main><h1>{{ title }}</h1>
+{% if message %}<p class="{{ 'error' if error else 'ok' }}" role="status">{{ message }}</p>{% endif %}
+{% if mode == 'list' %}<p class="muted">{{ subtitle }}</p><a class="button" href="{{ url_for('servers_manager.new_server') }}">{{ add_label }}</a>
+{% if rows %}<div class="card"><table><thead><tr>{% for head in headers %}<th>{{ head }}</th>{% endfor %}</tr></thead><tbody>
+{% for row in rows %}<tr><td><a href="{{ url_for('servers_manager.detail', server_id=row.id) }}">{{ row.name }}</a></td><td>{{ row.server_type }}</td><td>{{ row.environment }}</td><td>{{ row.status }}</td><td>{{ row.host or '—' }}</td><td>{{ row.accounts|join(', ') if row.accounts else '—' }}</td><td>{{ row.registry_sync }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<p class="card">{{ empty }}</p>{% endif %}
+{% elif mode == 'form' %}<p><a href="{{ url_for('servers_manager.index') }}">{{ back }}</a></p><form class="card" method="post" action="{{ action }}"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}">
+<div class="grid"><div><label for="name">{{ labels.name }}</label><input id="name" name="name" required maxlength="120" value="{{ server.name if server else '' }}"></div>
+<div><label for="server_type">{{ labels.type }}</label><select id="server_type" name="server_type">{% for value,label in types %}<option value="{{ value }}" {% if server and server.server_type==value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
+<div><label for="environment">{{ labels.environment }}</label><select id="environment" name="environment">{% for value,label in environments %}<option value="{{ value }}" {% if server and server.environment==value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
+<div><label for="status">{{ labels.status }}</label><select id="status" name="status">{% for value,label in statuses %}<option value="{{ value }}" {% if server and server.status==value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
+<div><label for="hostname">{{ labels.hostname }}</label><input id="hostname" name="hostname" maxlength="253" value="{{ server.hostname or '' if server else '' }}"></div>
+<div><label for="ip_address">{{ labels.ip }}</label><input id="ip_address" name="ip_address" maxlength="45" value="{{ server.ip_address or '' if server else '' }}"></div>
+<div><label for="management_port">{{ labels.port }}</label><input id="management_port" name="management_port" type="number" min="1" max="65535" value="{{ server.management_port or '' if server else '' }}"></div>
+<div><label for="management_protocol">{{ labels.protocol }}</label><input id="management_protocol" name="management_protocol" maxlength="40" value="{{ server.management_protocol or '' if server else '' }}"></div>
+<div><label for="operating_system">{{ labels.os }}</label><input id="operating_system" name="operating_system" maxlength="100" value="{{ server.operating_system or '' if server else '' }}"></div>
+<div><label for="ownership">{{ labels.ownership }}</label><select id="ownership" name="ownership">{% for value,label in ownerships %}<option value="{{ value }}" {% if server and server.ownership==value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div></div>
+<label for="description">{{ labels.description }}</label><textarea id="description" name="description" maxlength="1000">{{ server.description if server else '' }}</textarea>
+<label for="ssh_fingerprint">{{ labels.fingerprint }}</label><input id="ssh_fingerprint" name="ssh_fingerprint" maxlength="255" value="{{ server.ssh_fingerprint or '' if server else '' }}">
+<label for="account_ids">{{ labels.accounts }}</label><textarea id="account_ids" name="account_ids" maxlength="2048">{{ account_ids }}</textarea><small class="muted">{{ labels.account_hint }}</small>
+<button type="submit">{{ labels.save }}</button></form>
+{% elif mode == 'detail' %}<p><a href="{{ url_for('servers_manager.index') }}">{{ back }}</a></p><section class="card"><p>{{ server.description or '—' }}</p><dl>{% for key,value in detail.items() %}<dt>{{ key }}</dt><dd>{{ value if value else '—' }}</dd>{% endfor %}</dl><p>{{ labels.accounts }}: {{ accounts|join(', ') if accounts else '—' }}</p><p>{{ labels.registry }}: {{ server.registry_sync }}</p><a class="button" href="{{ url_for('servers_manager.edit', server_id=server.id) }}">{{ labels.edit }}</a>
+{% if server.status != 'archived' %}<form method="post" action="{{ url_for('servers_manager.archive', server_id=server.id) }}"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}"><button type="submit">{{ labels.archive }}</button></form>{% endif %}</section>{% endif %}</main></html>"""
+
+
+class ServersManagerPlugin:
+    def __init__(self):
+        self._store = None
+        self._resources = None
+
+    def register(self, context):
+        settings = context.settings
+        path = settings.get("servers-manager.database_path") if settings else None
+        if not isinstance(path, str) or not path.strip():
+            path = None
+        self._store = InventoryStore(path)
+        self._resources = context.resources
+        if self._resources is None:
+            raise RuntimeError("servers_manager_resource_registry_unavailable")
+        bp = Blueprint("servers_manager", __name__, root_path=_package_root())
+
+        def flush_audit():
+            try:
+                self._store.flush_audit(context.services.audit)
+            except Exception:
+                current_app.logger.warning("servers_manager_audit_delivery_pending")
+
+        def localized():
+            return "en" if request.accept_languages.best_match(["pt", "en"]) == "en" else "pt"
+
+        def page(mode, **values):
+            lang = localized()
+            t = {
+                "pt": {"title": "Gestor de Servidores", "subtitle": "Inventário de infraestrutura", "add": "Registar servidor", "empty": "Ainda não existem servidores.", "back": "Voltar", "error": "Não foi possível guardar ou sincronizar todas as alterações. O inventário foi preservado; a sincronização será repetida.", "saved": "Inventário guardado e Registry sincronizado.", "created": "Servidor registado.", "updated": "Servidor atualizado.", "archived": "Servidor arquivado.", "name": "Nome", "type": "Tipo", "environment": "Ambiente", "status": "Estado", "hostname": "Hostname", "ip": "Endereço IP", "port": "Porta de gestão", "protocol": "Protocolo de gestão", "os": "Sistema operativo", "ownership": "Propriedade", "description": "Descrição", "fingerprint": "Fingerprint SSH", "accounts": "IDs de contas Atlas associadas (um por linha)", "account_hint": "Introduza IDs oficiais de conta; a associação só é aceite pelo Registry se o serviço do plugin estiver autorizado nessa conta.", "save": "Guardar", "registry": "Estado da publicação", "edit": "Editar", "archive": "Arquivar", "active": "Ativo", "inactive": "Inativo", "archived_status": "Arquivado", "physical": "Físico", "virtual": "Virtual", "vps": "VPS", "external": "Externo", "production": "Produção", "staging": "Pré-produção", "development": "Desenvolvimento", "internal": "Interno", "client": "Cliente", "third_party": "Terceiro"},
+                "en": {"title": "Servers Manager", "subtitle": "Infrastructure inventory", "add": "Register server", "empty": "No servers yet.", "back": "Back", "error": "Could not complete all changes or Registry sync. Inventory was preserved and synchronization will be retried.", "saved": "Inventory saved and Registry synchronized.", "created": "Server registered.", "updated": "Server updated.", "archived": "Server archived.", "name": "Name", "type": "Type", "environment": "Environment", "status": "Status", "hostname": "Hostname", "ip": "IP address", "port": "Management port", "protocol": "Management protocol", "os": "Operating system", "ownership": "Ownership", "description": "Description", "fingerprint": "SSH fingerprint", "accounts": "Associated Atlas account IDs (one per line)", "account_hint": "Enter official account IDs; the Registry accepts the association only if the plugin service is enabled for that account.", "save": "Save", "registry": "Publication status", "edit": "Edit", "archive": "Archive", "active": "Active", "inactive": "Inactive", "archived_status": "Archived", "physical": "Physical", "virtual": "Virtual", "vps": "VPS", "external": "External", "production": "Production", "staging": "Staging", "development": "Development", "internal": "Internal", "client": "Client", "third_party": "Third party"}
+            }[lang]
+            labels = {"name": t["name"], "type": t["type"], "environment": t["environment"], "status": t["status"], "hostname": t["hostname"], "ip": t["ip"], "port": t["port"], "protocol": t["protocol"], "os": t["os"], "ownership": t["ownership"], "description": t["description"], "fingerprint": t["fingerprint"], "accounts": t["accounts"], "account_hint": t["account_hint"], "save": t["save"], "registry": t["registry"], "edit": t["edit"], "archive": t["archive"]}
+            common = dict(mode=mode, lang=lang, title=t["title"], subtitle=t["subtitle"], add_label=t["add"], empty=t["empty"], back=t["back"], labels=labels, types=[("physical", t["physical"]), ("virtual", t["virtual"]), ("vps", t["vps"]), ("external", t["external"])], environments=[("production", t["production"]), ("staging", t["staging"]), ("development", t["development"])], statuses=[("active", t["active"]), ("inactive", t["inactive"]), ("archived", t["archived_status"])], ownerships=[("internal", t["internal"]), ("client", t["client"]), ("third_party", t["third_party"])], headers=[t["name"], t["type"], t["environment"], t["status"], t["hostname"], t["accounts"], t["registry"]])
+            common.update(values)
+            return render_template_string(_PAGE, **common)
+
+        @bp.get("/servers-manager")
+        def index():
+            _identity(context)
+            flush_audit()
+            try:
+                self._store.retry_pending(self._resources)
+            except Exception:
+                current_app.logger.warning("servers_manager_registry_retry_pending")
+            rows = self._store.list_servers()
+            lang = localized()
+            if request.args.get("error") == "sync":
+                message = "A publicação ficou pendente e será repetida." if lang == "pt" else "Registry publication is pending and will be retried."
+            else:
+                message = None
+            return page("list", rows=rows, message=message, error=request.args.get("error") == "sync")
+
+        @bp.get("/servers-manager/new")
+        def new_server():
+            _identity(context)
+            return page("form", server=None, account_ids="", action=url_for("servers_manager.create"), message=None, error=False)
+
+        @bp.post("/servers-manager")
+        def create():
+            _identity(context)
+            try:
+                server = self._store.create(request.form, request.form.get("account_ids", ""))
+                flush_audit()
+                self._store.sync_server(server["id"], self._resources)
+                return redirect(url_for("servers_manager.detail", server_id=server["id"], message="created"), code=303)
+            except InventoryValidationError:
+                abort(400)
+            except Exception:
+                current_app.logger.warning("servers_manager_create_sync_pending")
+                return redirect(url_for("servers_manager.index", error="sync"), code=303)
+
+        @bp.get("/servers-manager/<server_id>")
+        def detail(server_id):
+            _identity(context)
+            server = self._store.get(server_id)
+            if server is None:
+                abort(404)
+            accounts = self._store.accounts(server_id)
+            lang = localized()
+            names = {"name": "Nome" if lang == "pt" else "Name", "type": "Tipo" if lang == "pt" else "Type", "environment": "Ambiente" if lang == "pt" else "Environment", "status": "Estado" if lang == "pt" else "Status", "host": "Hostname/IP", "port": "Porta" if lang == "pt" else "Port", "protocol": "Protocolo" if lang == "pt" else "Protocol", "os": "Sistema operativo" if lang == "pt" else "Operating system", "ownership": "Propriedade" if lang == "pt" else "Ownership", "fingerprint": "Fingerprint SSH"}
+            detail = {
+                names["name"]: server["name"], names["type"]: server["server_type"],
+                names["environment"]: server["environment"], names["status"]: server["status"],
+                names["host"]: server["host"], names["port"]: server["management_port"],
+                names["protocol"]: server["management_protocol"], names["os"]: server["operating_system"],
+                names["ownership"]: server["ownership"], names["fingerprint"]: server["ssh_fingerprint"],
+            }
+            message = request.args.get("message")
+            localized_message = {"created": "Servidor registado." if lang == "pt" else "Server registered.", "updated": "Servidor atualizado." if lang == "pt" else "Server updated.", "archived": "Servidor arquivado." if lang == "pt" else "Server archived."}.get(message)
+            error = request.args.get("error") == "sync"
+            if error:
+                localized_message = "A sincronização ficou pendente e será repetida." if lang == "pt" else "Synchronization is pending and will be retried."
+            return page("detail", server=server, accounts=accounts, detail=detail, message=localized_message, error=error)
+
+        @bp.get("/servers-manager/<server_id>/edit")
+        def edit(server_id):
+            _identity(context)
+            server = self._store.get(server_id)
+            if server is None:
+                abort(404)
+            return page("form", server=server, account_ids="\n".join(self._store.accounts(server_id)), action=url_for("servers_manager.update", server_id=server_id), message=None, error=False)
+
+        @bp.post("/servers-manager/<server_id>")
+        def update(server_id):
+            _identity(context)
+            try:
+                self._store.update(server_id, request.form, request.form.get("account_ids", ""))
+                flush_audit()
+                self._store.sync_server(server_id, self._resources)
+                return redirect(url_for("servers_manager.detail", server_id=server_id, message="updated"), code=303)
+            except InventoryValidationError:
+                abort(400)
+            except KeyError:
+                abort(404)
+            except Exception:
+                current_app.logger.warning("servers_manager_update_sync_pending")
+                return redirect(url_for("servers_manager.detail", server_id=server_id, error="sync"), code=303)
+
+        @bp.post("/servers-manager/<server_id>/archive")
+        def archive(server_id):
+            _identity(context)
+            try:
+                self._store.archive(server_id)
+                flush_audit()
+                self._store.sync_server(server_id, self._resources)
+                return redirect(url_for("servers_manager.detail", server_id=server_id, message="archived"), code=303)
+            except KeyError:
+                abort(404)
+            except Exception:
+                current_app.logger.warning("servers_manager_archive_sync_pending")
+                return redirect(url_for("servers_manager.detail", server_id=server_id, error="sync"), code=303)
+
+        context.add_blueprint(bp, policies={
+            "index": {"GET": "core:authenticated"},
+            "new_server": {"GET": "core:authenticated"},
+            "create": {"POST": "core:authenticated"},
+            "detail": {"GET": "core:authenticated"},
+            "edit": {"GET": "core:authenticated"},
+            "update": {"POST": "core:authenticated"},
+            "archive": {"POST": "core:authenticated"},
+        })
+        context.add_menu_item({"key": "servers-manager.home", "label": {"pt": "Servidores", "en": "Servers Manager"}, "endpoint": "servers_manager.index"})
+
+    def initialize(self, _context):
+        if self._store is None or self._resources is None:
+            raise RuntimeError("servers_manager_not_registered")
+        try:
+            self._store.reconcile_all()
+            self._store.retry_pending(self._resources)
+        except Exception:
+            # Inventory remains usable; durable outbox marks work for retries.
+            pass
+        try:
+            self._store.flush_audit(_context.services.audit)
+        except Exception:
+            pass
+
+    def shutdown(self, _context):
+        return None
+
+
+def create_plugin():
+    return ServersManagerPlugin()

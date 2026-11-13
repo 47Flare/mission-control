@@ -1,0 +1,39 @@
+{
+  "name": "servers-manager",
+  "version": "1.0.0",
+  "entrypoint": "servers_manager:create_plugin",
+  "api_min": "1.1.0",
+  "api_max": "1.1.0",
+  "dependencies": [],
+  "features": ["servers.inventory"],
+  "permissions": [],
+  "services": ["servers-manager.inventory"],
+  "navigation": [{
+    "key": "servers-manager.home",
+    "path": "/servers-manager",
+    "label": {"pt": "Servidores", "en": "Servers Manager"},
+    "permission": null
+  }],
+  "configuration": ["servers-manager.database_path"],
+  "configuration_schema": [{
+    "key": "servers-manager.database_path",
+    "type": "string",
+    "label": {"pt": "Caminho da base de inventário", "en": "Inventory database path"},
+    "description": {"pt": "Opcional; por omissão usa o diretório de dados privado do utilizador de serviço.", "en": "Optional; defaults to the service user's private data directory."},
+    "required": false,
+    "max_length": 1024
+  }],
+  "email_integrations": [],
+  "email_templates": [],
+  "events": [],
+  "ai_actions": [],
+  "resource_registry": {
+    "version": 1,
+    "types": [{
+      "id": "server",
+      "version": "1.0.0",
+      "metadata": {"name": "string", "server_type": "string", "environment": "string"}
+    }],
+    "relations": []
+  }
+}
