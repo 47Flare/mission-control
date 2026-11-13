@@ -1533,6 +1533,17 @@ class AdministrationStore:
         finally:
             db.close()
 
+    def account_is_active(self, account_id):
+        """Minimal host-side existence check for authorized account context resolution."""
+        if not isinstance(account_id, str) or not account_id:
+            return False
+        db = self._connect()
+        try:
+            return db.execute("SELECT 1 FROM core_accounts WHERE id=? AND status='active'",
+                              (account_id,)).fetchone() is not None
+        finally:
+            db.close()
+
     def resource_registry_servers_for_account(self, account_id):
         """Read-only source-of-truth projection; deliberately omits endpoints and notes."""
         db = self._connect()

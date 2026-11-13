@@ -37,6 +37,7 @@ Antes de começar, regista as versões do Plugin Contract, Core API e extensões
 - Pacotes e serviços: [`PLUGIN_PACKAGES_SERVICES_V1.md`](PLUGIN_PACKAGES_SERVICES_V1.md)
 - Migração de módulos BO: [`PLUGIN_MIGRATION_GUIDE_V1.md`](PLUGIN_MIGRATION_GUIDE_V1.md)
 - Instalação, ciclo de vida e testes: [`PLUGIN_INSTALL_UNINSTALL_V1.md`](PLUGIN_INSTALL_UNINSTALL_V1.md)
+- Capacidades genéricas de armazenamento, contexto Superadmin e resolução de serviço: [`PLUGIN_HOST_CAPABILITIES_V1.md`](PLUGIN_HOST_CAPABILITIES_V1.md). Esta extensão está implementada nesta branch Atlas, mas ainda não publicada no DEV.
 - Referência sem permissões próprias: [`sdk/examples/47flare_core2_reference_plugin/`](../../sdk/examples/47flare_core2_reference_plugin/)
 - Exemplo com permissões próprias, GET/POST e CSRF: [`sdk/examples/47flare_example_plugin/`](../../sdk/examples/47flare_example_plugin/)
 - Prova independente do Core: [`sdk/independent_demo/`](../../sdk/independent_demo/)
@@ -118,7 +119,7 @@ Implementado e disponível na referência Core DEV (Plugin Contract v1.0 / Core 
 
 Ainda indisponível ou dependente de integração específica do host:
 
-- `StoragePort` genérica para persistência isolada de plugins;
+- `core.plugin_storage`, `core.account_context` e `context.resources.own_services(...)` estão implementados e testados na branch `feature/atlas-generic-plugin-host-capabilities`, mas ainda não estão na release DEV b4f8953. O catálogo privado do host tem de aprovar as chaves genéricas antes de um plugin as poder usar.
 - serviço comum de email/templates utilizável pelos plugins;
 - criação/provisionamento automático de serviços a partir do manifesto;
 - executor de produção para `assistant_actions` (a superfície tipada atual é experimental);

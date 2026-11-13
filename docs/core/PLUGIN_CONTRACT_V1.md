@@ -35,6 +35,8 @@ O manifesto pode anunciar `features`, `permissions`, `services`, `navigation`, `
 
 O campo opcional `resource_registry` é uma extensão aditiva versionada; não altera o contrato base v1.0. A versão 1 e a API `context.resources` estão especificadas e limitadas em [`PLUGIN_RESOURCE_DISCOVERY.md`](PLUGIN_RESOURCE_DISCOVERY.md). Declarar recursos não concede leitura: os scopes são aprovados separadamente pelo host.
 
+As extensões aditivas de capacidades host-approved (storage isolado, contexto de conta Superadmin e resolução do serviço próprio) estão especificadas em [`PLUGIN_HOST_CAPABILITIES_V1.md`](PLUGIN_HOST_CAPABILITIES_V1.md). Não alteram o manifesto v1 nem estão presentes na release DEV `b4f8953`.
+
 ## 3. Interfaces públicas
 
 As definições normativas estão em `core/contracts.py`:

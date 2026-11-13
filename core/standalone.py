@@ -20,8 +20,10 @@ import stat
 import sys
 
 from .contracts import DashboardPreferencesSnapshot, DashboardReadData
+from .account_context import SuperadminAccountContextResolver
 from .plugin_state import SQLitePluginStateStore
 from .plugin_configuration import SQLitePluginConfigurationStore
+from .plugin_storage import SQLitePluginStorageProvider
 from .resource_registry import SQLiteResourceRegistry
 
 
@@ -370,6 +372,10 @@ def create_standalone_app(instance_root: str | Path):
         services_for_account=administration.resource_services_for_account,
         core_servers_for_account=administration.resource_registry_servers_for_account)
     resource_registry.initialize_schema()
+    plugin_storage = SQLitePluginStorageProvider(root / "plugin-data")
+    account_context = SuperadminAccountContextResolver(
+        auth.services.identity, auth.services.authorization,
+        administration.account_is_active)
     plugin_specs = _load_plugin_catalog(root)
     from .plugin_sources import core_plugin_sources
     from .plugin_permissions import SQLitePluginPermissionLifecycle
@@ -380,7 +386,12 @@ def create_standalone_app(instance_root: str | Path):
         auth.services,
         plugin_permission_lifecycle=SQLitePluginPermissionLifecycle(administration, approved_sources),
         plugin_configuration=plugin_config,
-        resource_registry=resource_registry)
+        resource_registry=resource_registry,
+        plugin_ports={
+            **dict(auth.services.plugin_ports),
+            "core.plugin_storage": plugin_storage,
+            "core.account_context": account_context,
+        })
     try:
         auth = replace(auth, services=services)
     except TypeError:

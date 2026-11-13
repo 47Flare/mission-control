@@ -72,6 +72,22 @@ class ClientContextResolver(Protocol):
     def __call__(self) -> ClientContext | None: ...
 
 
+class AccountContextResolver(Protocol):
+    """Resolve an active account for the currently authenticated Superadmin."""
+    def __call__(self, account_id: str) -> ClientContext | None: ...
+
+
+class PluginStorage(Protocol):
+    """Private SQLite storage bound by the host to one approved plugin."""
+    def connect(self) -> Any: ...
+    def transaction(self, mode: str = "IMMEDIATE") -> Any: ...
+
+
+class PluginStorageProvider(Protocol):
+    """Host-only factory; PluginManager scopes it before plugin access."""
+    def for_plugin(self, plugin_id: str) -> PluginStorage: ...
+
+
 class HostingContextResolver(Protocol):
     def __call__(self, hosting_id: str) -> HostingContext | None: ...
 
@@ -183,6 +199,8 @@ class ResourceRegistryView(Protocol):
                 *, permission: str) -> Sequence[Any]: ...
     def discover_services(self, resource_type: str,
                           *, permission: str) -> Sequence[Mapping[str, Any]]: ...
+    def own_services(self, *, permission: str | None = None,
+                     context: ClientContext | None = None) -> Sequence[Mapping[str, Any]]: ...
 
 
 @dataclass(frozen=True)
