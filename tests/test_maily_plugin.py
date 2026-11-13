@@ -255,6 +255,30 @@ class MailyPluginTests(unittest.TestCase):
                     ],
                 )
 
+    def test_maily_language_preference_negotiation_cookie_and_theme_controls(self):
+        from maily.handlers.email_manager import create_plugin_blueprints
+        read, _manage = create_plugin_blueprints()
+        app = Flask("maily_preferences")
+        app.register_blueprint(read)
+
+        @app.get("/__maily_preferences_fixture")
+        def preferences_fixture():
+            from flask import render_template_string
+            return render_template_string(
+                '<html lang="{{ \'en\' if maily_language()==\'en\' else \'pt-PT\' }}">'
+                '<button data-theme-toggle>Theme</button></html>')
+
+        client = app.test_client()
+        english = client.get("/__maily_preferences_fixture?lang=en")
+        self.assertIn(b'<html lang="en">', english.data)
+        self.assertIn(b'data-theme-toggle', english.data)
+        self.assertIn("47flare_lang=en", english.headers.get("Set-Cookie", ""))
+        persisted = client.get("/__maily_preferences_fixture", headers={"Accept-Language": "pt-PT,pt;q=0.9"})
+        self.assertIn(b'<html lang="en">', persisted.data)
+        portuguese = app.test_client().get("/__maily_preferences_fixture", headers={"Accept-Language": "pt-PT,pt;q=0.9"})
+        self.assertIn(b'<html lang="pt-PT">', portuguese.data)
+        self.assertNotIn("47flare_lang=", portuguese.headers.get("Set-Cookie", ""))
+
     def test_plugin_registers_owned_handlers_without_root_dashboard_imports(self):
         context=_CoreContext(services=SimpleNamespace(plugin_ports={'maily':make_legacy_test_services()}))
         plugin=create_plugin()
