@@ -1,3 +1,3 @@
-{% extends 'maily/client_base.html' %}{% block title %}Settings{% endblock %}{% block content %}
-<h1>Settings</h1><section class="group"><h2>Infrastructure</h2><a href="/dashboard/settings/infrastructure/mail">Mail Server →</a></section>
+{% extends 'maily/client_base.html' %}{% block title %}{{ maily_text('Definições', 'Settings') }}{% endblock %}{% block content %}
+<h1>{{ maily_text('Definições', 'Settings') }}</h1><section class="group"><h2>{{ maily_text('Infraestrutura', 'Infrastructure') }}</h2><a href="/dashboard/settings/infrastructure/mail">{{ maily_text('Servidor de email →', 'Mail server →') }}</a></section>
 {% endblock %}
