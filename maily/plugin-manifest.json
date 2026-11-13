@@ -12,16 +12,12 @@
     {"key": "maily.email", "path": "/dashboard/email", "label": {"pt": "Email", "en": "Email"}, "permission": "email:view"},
     {"key": "maily.settings.mail", "path": "/dashboard/settings/infrastructure/mail", "label": {"pt": "Servidor de email", "en": "Mail server"}, "permission": "settings:infrastructure-view"}
   ],
-  "configuration": ["stalwart.api_url", "stalwart.api_key", "mail.connection_test_enabled"],
-  "configuration_schema_version": 1,
-  "configuration_schema": {
-    "version": 1,
-    "fields": [
-      {"key": "stalwart.api_url", "type": "url", "scopes": ["plugin"], "required": true, "pattern": "https://[^\\s]+", "label": {"pt": "URL administrativa Stalwart", "en": "Stalwart management URL"}, "help": {"pt": "Endpoint HTTPS do servidor Stalwart; sem credenciais no URL.", "en": "HTTPS endpoint for Stalwart; do not put credentials in the URL."}},
-      {"key": "stalwart.api_key", "type": "secret", "scopes": ["plugin"], "required": true, "label": {"pt": "Chave API Stalwart", "en": "Stalwart API key"}, "help": {"pt": "Chave bearer guardada no Secret Store do Core.", "en": "Bearer key stored in the Core Secret Store."}},
-      {"key": "mail.connection_test_enabled", "type": "boolean", "scopes": ["plugin"], "required": true, "default": false, "label": {"pt": "Permitir diagnóstico de ligação", "en": "Allow connection diagnostics"}, "help": {"pt": "Activa uma consulta administrativa somente de leitura.", "en": "Enables an administrative read-only query."}}
-    ]
-  },
+  "configuration": ["maily.stalwart.api_url", "maily.stalwart.api_key", "maily.mail.connection_test_enabled"],
+  "configuration_schema": [
+    {"key": "maily.stalwart.api_url", "type": "string", "required": true, "max_length": 512, "label": {"pt": "URL administrativa Stalwart", "en": "Stalwart management URL"}, "description": {"pt": "Endpoint HTTPS do servidor Stalwart; sem credenciais no URL.", "en": "HTTPS endpoint for Stalwart; do not put credentials in the URL."}},
+    {"key": "maily.stalwart.api_key", "type": "string", "required": true, "secret": true, "max_length": 512, "label": {"pt": "Chave API Stalwart", "en": "Stalwart API key"}, "description": {"pt": "Chave bearer guardada no Secret Store do Core.", "en": "Bearer key stored in the Core Secret Store."}},
+    {"key": "maily.mail.connection_test_enabled", "type": "boolean", "required": true, "default": false, "label": {"pt": "Permitir diagnóstico de ligação", "en": "Allow connection diagnostics"}, "description": {"pt": "Activa uma consulta administrativa somente de leitura.", "en": "Enables an administrative read-only query."}}
+  ],
   "email_integrations": [],
   "ai_actions": [],
   "entrypoint": "maily.plugin:create_plugin",

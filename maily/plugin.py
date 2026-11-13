@@ -20,27 +20,53 @@ class MailyCompatibilityError(RuntimeError):
 class _CoreConfigurationAdapter:
     """Keep ordinary config and secrets on their separate Core v1 ports."""
     _config_aliases = {
-        "STALWART_API_URL": "stalwart.api_url",
-        "MAIL_CONNECTION_TEST_ENABLED": "mail.connection_test_enabled",
+        "STALWART_API_URL": ("maily.stalwart.api_url", "stalwart.api_url"),
+        "MAIL_CONNECTION_TEST_ENABLED": (
+            "maily.mail.connection_test_enabled", "mail.connection_test_enabled"),
     }
-    _secret_aliases = {"STALWART_API_KEY": "stalwart.api_key"}
+    _secret_aliases = {"STALWART_API_KEY": ("maily.stalwart.api_key", "stalwart.api_key")}
 
-    def __init__(self, values, secrets):
+    def __init__(self, values, secrets, scoped_settings=None):
         self._values = values if isinstance(values, Mapping) else {}
         self._secrets = secrets
+        self._settings = scoped_settings
 
     def get(self, name, default=None):
-        key = self._config_aliases.get(name, name)
-        if key in self._values:
-            return self._values[key]
+        aliases = self._config_aliases.get(name)
+        if aliases is None:
+            aliases = (name,)
+        settings_get = getattr(self._settings, "get", None)
+        if callable(settings_get):
+            missing = object()
+            for key in aliases:
+                value = settings_get(key, missing)
+                if value is not missing:
+                    return value
+        for key in aliases:
+            if key in self._values:
+                return self._values[key]
         return self._values.get(name, default)
 
     def get_secret(self, name, default=""):
+        aliases = self._secret_aliases.get(name, (name,))
+        scoped_get = getattr(self._settings, "get_secret", None)
+        if self._settings is not None:
+            # A scoped settings view is authoritative. Never fall back to the
+            # unscoped Core SecretProvider when it cannot resolve this key.
+            if not callable(scoped_get):
+                return default
+            for key in aliases:
+                value = scoped_get(key)
+                if isinstance(value, str) and value:
+                    return value
+            return default
         if self._secrets is None:
             return default
-        key = self._secret_aliases.get(name, name)
-        value = self._secrets.get_secret(key)
-        return value if isinstance(value, str) and value else default
+        for key in aliases:
+            value = self._secrets.get_secret(key)
+            if isinstance(value, str) and value:
+                return value
+        return default
 
 
 class _CoreAuditAdapter:
@@ -80,7 +106,8 @@ class CoreMailyPlugin:
         services = replace(
             feature_services,
             audit=_CoreAuditAdapter(core_audit),
-            configuration=_CoreConfigurationAdapter(context.config, core_secrets),
+            configuration=_CoreConfigurationAdapter(
+                context.config, core_secrets, getattr(context, "settings", None)),
         )
         self._services = services
 

@@ -69,9 +69,12 @@ class MailyPluginTests(unittest.TestCase):
         self.assertEqual(manifest["ai_actions"], [])
         self.assertEqual(manifest["services"], ["email"])
         self.assertEqual(manifest["configuration"], [
-            "stalwart.api_url", "stalwart.api_key", "mail.connection_test_enabled"
+            "maily.stalwart.api_url", "maily.stalwart.api_key",
+            "maily.mail.connection_test_enabled"
         ])
-        self.assertEqual(manifest["configuration_schema_version"], 1)
+        self.assertEqual([field["key"] for field in manifest["configuration_schema"]],
+                         manifest["configuration"])
+        self.assertTrue(manifest["configuration_schema"][1]["secret"])
         self.assertEqual(distribution["distribution"], project["project"]["name"])
         self.assertEqual(distribution["entry_point_group"], "47flare.core.plugins")
 
@@ -106,6 +109,40 @@ class MailyPluginTests(unittest.TestCase):
             'operator','inventory_read','domain:example.test','ok')
         self.assertEqual(events,[('maily.inventory_read',{
             'actor':'operator','resource':'domain:example.test','detail':'ok'})])
+
+    def test_core_scoped_plugin_settings_are_preferred_and_secrets_do_not_fall_back(self):
+        from maily.plugin import _CoreConfigurationAdapter
+
+        class ScopedSettings:
+            def get(self, name, default=None):
+                return {
+                    "maily.stalwart.api_url": "https://scoped.example.test",
+                    "maily.mail.connection_test_enabled": False,
+                }.get(name, default)
+
+            def get_secret(self, name):
+                return "scoped-secret" if name == "maily.stalwart.api_key" else None
+
+        class UnscopedSecrets:
+            def get_secret(self, _name):
+                return "must-not-escape-scope"
+
+        configuration = _CoreConfigurationAdapter(
+            {"stalwart.api_url": "https://legacy.example.test"},
+            UnscopedSecrets(), ScopedSettings())
+        self.assertEqual(configuration.get("STALWART_API_URL"),
+                         "https://scoped.example.test")
+        self.assertIs(configuration.get("MAIL_CONNECTION_TEST_ENABLED"), False)
+        self.assertEqual(configuration.get_secret("STALWART_API_KEY"), "scoped-secret")
+        self.assertEqual(configuration.get_secret("other.secret", ""), "")
+
+    def test_core_manifest_configuration_schema_uses_declared_namespaced_fields(self):
+        manifest = manifest_data()
+        fields = manifest["configuration_schema"]
+        self.assertEqual(tuple(field["key"] for field in fields),
+                         tuple(manifest["configuration"]))
+        self.assertTrue(all(field["key"].startswith("maily.") for field in fields))
+        self.assertTrue(all(field["type"] in {"string", "boolean"} for field in fields))
 
     def test_core_v1_without_maily_plugin_port_fails_before_importing_routes(self):
         # Core API 1.1.0 host shape, with no trusted Maily feature adapter.

@@ -18,10 +18,15 @@ advertised capabilities and mailing-list identity/status. The list view does
 not request recipients. Enterprise-only tenants, stored telemetry, and SCIM
 are outside the free-edition MVP.
 
-Server endpoint configuration remains host-injected and restricted to the
-current approved 47Flare Stalwart hosts. A generic endpoint/egress resolver and
-per-customer list grants are Core contract gaps. Stalwart writes remain locked
-by default; no live 1.1.0 lab is available, so JMAP behavior is verified only
-with fixtures. Importing the distribution and initializing the plugin do not
-contact Stalwart or run migrations. See `docs/maily-stalwart-compatibility.md`
-for the capability matrix and test limits.
+The manifest declares the Core plugin settings schema. At runtime Maily prefers
+the host's plugin scoped `context.settings` view and keeps a fail closed
+compatibility path for the earlier `CoreConfig` and `SecretProvider` contract.
+This adapter is covered by synthetic tests but has not yet been run inside the
+new settings provider composition. Server endpoint configuration remains
+restricted to the current approved 47Flare Stalwart hosts; a generic
+endpoint/egress resolver and per customer list grants are still Core
+integration gaps. Stalwart writes remain locked by default. No live 1.1.0 lab
+is available, so JMAP behavior is verified only with fixtures. Importing the
+distribution and initializing the plugin do not contact Stalwart or run
+migrations. See `docs/maily-stalwart-compatibility.md` for the capability matrix
+and test limits.
