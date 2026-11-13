@@ -96,6 +96,10 @@ uma associação/grant explícita por lista.
 - A validação combinada mais recente dos seis grupos focados (incluindo catálogo,
   permissões, transferência entre módulos, projeção de suspensão e catálogo de
   listas e configuração Core scoped) passou: **72 testes, 7 ignorados**.
+- Ensaio adicional isolado contra `feature/atlas-plugin-settings-contract`
+  (`ea7a5b2086b64e8524b3e8ab64587c581dfcc35e`): manifesto aceite, ativação por
+  `PluginManager` e leitura de valores/segredo cifrado via vista scoped passaram;
+  foram usados apenas fixtures e store SQLite descartável em `devdata`.
 - A suite completa do checkout foi executada (1082 testes) e não ficou verde.
   Após corrigir as quatro falhas de criação do adaptador sem configuração Core,
   os testes Maily/Core focados passaram. Um grupo de 39 verificações Core ainda
@@ -127,10 +131,14 @@ vista isolada existir, nunca procura segredos no provider não scoped.
 A branch Atlas `feature/atlas-plugin-settings-contract`, commit
 `ea7a5b2086b64e8524b3e8ab64587c581dfcc35e`, já define `PluginConfigurationProvider`,
 valida schemas e injeta uma vista por plugin. A adaptação Maily é coberta por
-fixtures sintéticas, mas ainda não foi executada dentro dessa composição Core;
-o checkout Core usado nos testes Maily não tem `context.settings`. Portanto a
-persistência e leitura no Core real continuam por validar na composição que
-integrar esse contrato. `ai_actions` continua metadata sem execução Kiki.
+fixtures sintéticas. Foi também executado um ensaio de composição com o código
+real dessa branch Core: `manifest_from_mapping` validou o manifesto, o
+`PluginManager` ativou o Maily e `SQLitePluginConfigurationStore` cifrou e
+devolveu settings e segredo através da vista scoped. O ensaio não fez pedidos de
+rede nem usou o host/standalone ativo. O checkout Core usado na bateria normal
+Maily ainda não tem `context.settings`, e a composição operacional/administrativa
+que integrar a nova porta continua por validar. `ai_actions` continua metadata
+sem execução Kiki.
 
 O catálogo `core.plugin_sources._CATALOG` é uma allowlist fixa em código Core.
 O Maily já consta dela, mas o registo de qualquer plugin novo continua a exigir
