@@ -1,0 +1,560 @@
+"""Core 2.0 Phase B administration and versioned API routes.
+
+All handlers share the host AdministrationStore and require the current Core
+Superadmin identity. These routes only record desired service associations;
+they never provision remote resources.
+"""
+from __future__ import annotations
+
+import secrets
+
+from flask import abort, current_app, jsonify, redirect, render_template, request
+
+from .contracts import AuthorizationDecision, AuthorizationRequest
+
+
+CORE_FEATURES = {
+    "core.client_services": ("Área de serviços do cliente", "Client services area"),
+    "core.account_selection": ("Seleção segura de conta", "Secure account selection"),
+}
+CORE_CAPABILITIES = {
+    "servers:view": ("Consultar inventário de servidores", "View server inventory"),
+}
+
+
+def _context():
+    manager = current_app.extensions.get("47flare.plugin_manager")
+    if manager is None:
+        abort(503)
+    identity = manager.services.identity.current_identity()
+    if identity is None or identity.authenticated is not True:
+        abort(401)
+    if identity.role != "superadmin":
+        abort(403)
+    try:
+        decision = manager.services.authorization.authorize(
+            AuthorizationRequest(identity=identity, permission="admin:core"))
+    except Exception:
+        abort(403)
+    if not isinstance(decision, AuthorizationDecision) or decision.allowed is not True:
+        abort(403)
+    return identity, manager
+
+
+def _catalog(manager):
+    capabilities = dict(CORE_CAPABILITIES)
+    features = dict(CORE_FEATURES)
+    plugins = []
+    for plugin_id, state in sorted(manager.states.items()):
+        source = manager.sources.get(plugin_id)
+        if state != "enabled" or source is None:
+            continue
+        manifest = source.manifest
+        plugins.append({"id": plugin_id, "version": manifest.version,
+                        "services": list(manifest.services)})
+        for capability in manifest.permissions:
+            capabilities[capability] = (capability, capability)
+        for feature in manifest.features:
+            features[feature] = (feature, feature)
+    return capabilities, features, plugins
+
+
+def _feedback(exc):
+    code = str(exc)
+    known = {
+        "email_already_registered": "O email pertence a uma identidade que não pode ser reutilizada como cliente.",
+        "user_recovery_required": "A identidade está desativada e exige recuperação explícita antes da associação.",
+        "membership_already_exists": "Esta identidade já está associada à conta.",
+        "package_name_already_exists": "Já existe um pacote com esse nome.",
+        "package_selection_conflict": "Seleciona um pacote existente ou define o pacote personalizado.",
+        "capability_unavailable": "Uma das permissões selecionadas deixou de estar disponível.",
+        "feature_unavailable": "Uma das funcionalidades selecionadas deixou de estar disponível.",
+        "service_not_available": "Um dos serviços selecionados já não está disponível.",
+        "plugin_unavailable": "O plugin responsável não está instalado e ativo; o serviço não pode ser associado.",
+        "service_already_associated": "Esse serviço já está associado à conta.",
+        "last_account_manager": "A operação impediria a conta de ter um administrador ativo.",
+        "operation_key_conflict": "A chave de operação já foi utilizada com outros dados.",
+        "record_not_available": "O registo selecionado já não está disponível.",
+        "record_not_found": "O registo selecionado não foi encontrado.",
+        "service_catalog_conflict": "Não foi possível guardar o serviço. Verifica se já existe.",
+        "package_assignment_state_invalid": "O estado escolhido para o pacote não é válido.",
+        "service_state_invalid": "O estado escolhido para o serviço não é válido.",
+    }
+    return known.get(code, "Não foi possível concluir a operação. Confirma os dados e tenta novamente.")
+
+
+def _send_invite(store, identity, user_id):
+    mailer = current_app.extensions.get("47flare.core_transactional_mailer")
+    if mailer is None or not mailer.configured:
+        return "mail_not_configured"
+    reservation = store.prepare_activation_email(user_id, identity.subject_id)
+    state = reservation.get("state")
+    if state != "queued":
+        return state
+    from .transactional_mail import MailSubmission
+    try:
+        result = mailer.send_activation_invite(
+            recipient=reservation["recipient"],
+            display_name=reservation["display_name"], token=reservation["token"],
+            expires_at=reservation["expires_at"])
+    except Exception:
+        result = MailSubmission("uncertain", "smtp_result_uncertain")
+    if result.state not in {"sent", "failed", "uncertain"}:
+        result = MailSubmission("uncertain", "smtp_result_uncertain")
+    store.finish_activation_email(reservation["delivery_id"], result.state,
+                                  result.error_code, actor=identity.subject_id)
+    return result.state
+
+
+def register_phase_b_routes(app, store):
+    def csrf_required():
+        csrf = current_app.extensions.get("47flare.csrf")
+        if csrf is None or csrf.validate_current_request() is not True:
+            abort(400)
+
+    def snapshot_context():
+        identity, manager = _context()
+        snapshot = store.snapshot()
+        capabilities, features, plugins = _catalog(manager)
+        return identity, manager, snapshot, capabilities, features, plugins
+
+    def render_page(template, section):
+        identity, manager, snapshot, capabilities, features, plugins = snapshot_context()
+        language = request.args.get("lang") if request.args.get("lang") in {"pt", "en"} else (
+            request.accept_languages.best_match(["pt", "en"]) or "pt")
+        response = current_app.make_response(render_template(
+            template, data=snapshot, csrf=current_app.extensions["47flare.csrf"].token(),
+            capabilities=capabilities, features=features, plugins=plugins,
+            section=section, language=language,
+            error=request.args.get("error"),
+            success=request.args.get("success"),
+            mail_available=bool(current_app.extensions.get("47flare.core_transactional_mailer")
+                                and current_app.extensions["47flare.core_transactional_mailer"].configured),
+            operation_key=secrets.token_urlsafe(32)))
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+    @app.get("/dashboard/admin/core/customers")
+    def core_customer_create_page():
+        return render_page("core_customers.html", "customers")
+
+    @app.post("/dashboard/admin/core/customers")
+    def core_customer_create_submit():
+        identity, manager = _context()
+        csrf_required()
+        capabilities, features, plugins = _catalog(manager)
+        service_ids = request.form.getlist("service_ids")
+        active_plugins = {item["id"] for item in plugins}
+        catalog_by_id = {row["id"]: row for row in store.snapshot()["service_catalog"]}
+        if any((service := catalog_by_id.get(service_id)) and service["plugin_id"]
+               and service["plugin_id"] not in active_plugins for service_id in service_ids):
+            return redirect("/dashboard/admin/core/customers?error=plugin_unavailable", code=303)
+        new_service = None
+        if request.form.get("new_service_name", "").strip():
+            new_service = {
+                "name": request.form.get("new_service_name", ""),
+                "service_type": request.form.get("new_service_type", "other"),
+                "plugin_id": request.form.get("new_service_plugin", "") or None,
+                "reference": request.form.get("new_service_reference", ""),
+            }
+            if new_service["plugin_id"] and new_service["plugin_id"] not in active_plugins:
+                return redirect("/dashboard/admin/core/customers?error=plugin_unavailable", code=303)
+        values = {
+            "account_name": request.form.get("account_name", ""),
+            "display_name": request.form.get("display_name", ""),
+            "email": request.form.get("email", ""),
+            "package_id": "" if request.form.get("package_id") == "__custom__" else request.form.get("package_id", ""),
+            "custom_package_name": request.form.get("custom_package_name", ""),
+            "capabilities": request.form.getlist("capabilities"),
+            "features": request.form.getlist("features"),
+            "service_ids": service_ids,
+            "new_service": new_service,
+        }
+        try:
+            result = store.create_customer_operation(
+                identity.subject_id, request.form.get("operation_key", ""), values,
+                available_capabilities=tuple(capabilities),
+                available_features=tuple(features))
+        except ValueError as exc:
+            return redirect("/dashboard/admin/core/customers?error=" + str(exc), code=303)
+        except Exception:
+            current_app.logger.error("Core customer operation failed")
+            return "A operação de cliente não está disponível.", 503
+        invite_state = "not_requested"
+        if request.form.get("send_invite") == "1" and result["user_status"] == "pending":
+            try:
+                invite_state = _send_invite(store, identity, result["user_id"])
+            except ValueError as exc:
+                invite_state = str(exc)
+            except Exception:
+                current_app.logger.error("Core customer invitation failed")
+                invite_state = "uncertain"
+        success = "customer_created" if not result["replayed"] else "customer_existing"
+        if invite_state == "sent":
+            success = "customer_created_invite_sent"
+        elif invite_state not in {"not_requested", "already_sent"}:
+            success = "customer_created_invite_pending"
+        response = redirect(f"/dashboard/admin/core/customers?success={success}&account={result['account_id']}", code=303)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.get("/dashboard/admin/core/packages")
+    def core_packages_page():
+        return render_page("core_packages.html", "packages")
+
+    @app.get("/dashboard/admin/core/services")
+    def core_services_page():
+        return render_page("core_services.html", "services")
+
+    @app.post("/dashboard/admin/core/packages")
+    def core_packages_mutate():
+        identity, manager = _context(); csrf_required()
+        capabilities, features, _plugins = _catalog(manager)
+        action=request.form.get("action","")
+        try:
+            if action=="create":
+                result=store.create_package(identity.subject_id,request.form.get("name",""),
+                    request.form.get("description",""),request.form.getlist("capabilities"),
+                    features=request.form.getlist("features"),
+                    available_capabilities=tuple(capabilities),available_features=tuple(features))
+            elif action=="update":
+                result=store.update_package(identity.subject_id,request.form.get("package_id",""),
+                    request.form.get("name",""),request.form.get("description",""),
+                    request.form.getlist("capabilities"),features=request.form.getlist("features"),
+                    available_capabilities=tuple(capabilities),available_features=tuple(features))
+            elif action=="duplicate":
+                result=store.duplicate_package(identity.subject_id,request.form.get("package_id",""),request.form.get("name",""))
+            elif action=="deactivate":
+                store.deactivate_package(identity.subject_id,request.form.get("package_id","")); result=None
+            elif action=="assign":
+                result=store.assign_package(identity.subject_id,request.form.get("account_id",""),request.form.get("package_id",""))
+            elif action=="assignment_status":
+                store.update_package_assignment_status(identity.subject_id,request.form.get("assignment_id",""),request.form.get("status")); result=None
+            else:
+                raise ValueError("action_invalid")
+        except ValueError as exc:
+            return redirect("/dashboard/admin/core/packages?error="+str(exc),code=303)
+        return redirect("/dashboard/admin/core/packages?success="+action,code=303)
+
+    @app.post("/dashboard/admin/core/services")
+    def core_services_mutate():
+        identity, manager = _context(); csrf_required()
+        _capabilities, _features, plugins = _catalog(manager)
+        available_plugins={item["id"] for item in plugins}
+        action=request.form.get("action","")
+        try:
+            if action=="create_catalog":
+                plugin_id=request.form.get("plugin_id","") or None
+                if plugin_id and plugin_id not in available_plugins:
+                    raise ValueError("plugin_unavailable")
+                result=store.create_service_catalog_entry(identity.subject_id,
+                    request.form.get("name",""),request.form.get("service_type","other"),
+                    plugin_id=plugin_id,description=request.form.get("description",""))
+            elif action=="update_catalog":
+                plugin_id=request.form.get("plugin_id","") or None
+                if plugin_id and plugin_id not in available_plugins:
+                    raise ValueError("plugin_unavailable")
+                result=store.update_service_catalog_entry(identity.subject_id,
+                    request.form.get("service_id",""),{
+                        "name":request.form.get("name",""),"service_type":request.form.get("service_type","other"),
+                        "plugin_id":plugin_id,"description":request.form.get("description","")})
+            elif action=="catalog_status":
+                store.set_service_catalog_status(identity.subject_id,request.form.get("service_id",""),request.form.get("status")); result=None
+            elif action=="associate":
+                service_id=request.form.get("service_id", "")
+                catalog = next((row for row in store.snapshot()["service_catalog"]
+                                if row["id"] == service_id), None)
+                if catalog and catalog["plugin_id"] and catalog["plugin_id"] not in available_plugins:
+                    raise ValueError("plugin_unavailable")
+                result=store.associate_catalog_service(identity.subject_id,
+                    request.form.get("account_id",""),service_id,
+                    reference=request.form.get("reference",""))
+            elif action=="update_association":
+                result=store.update_account_service(identity.subject_id,
+                    request.form.get("association_id",""),{
+                        "status":request.form.get("status"),"reference":request.form.get("reference","")})
+            elif action=="remove_association":
+                store.remove_account_service(identity.subject_id,request.form.get("association_id","")); result=None
+            else:
+                raise ValueError("action_invalid")
+        except ValueError as exc:
+            return redirect("/dashboard/admin/core/services?error="+str(exc),code=303)
+        return redirect("/dashboard/admin/core/services?success="+action,code=303)
+
+    @app.get("/dashboard/client/services")
+    def client_services_page():
+        manager = current_app.extensions.get("47flare.plugin_manager")
+        identity = manager.services.identity.current_identity() if manager else None
+        if identity is None or identity.authenticated is not True or identity.role != "client":
+            abort(401)
+        client_access = current_app.extensions.get("47flare.client_access")
+        context = client_access.current_context() if client_access else None
+        if not context or context.get("account_id") != identity.account_id:
+            abort(403)
+        rows = store.client_services(identity.subject_id, identity.account_id)
+        if rows is None:
+            abort(403)
+        active_plugins = {plugin_id for plugin_id,state in manager.states.items()
+                          if state == "enabled" and plugin_id in manager.sources}
+        for row in rows:
+            if row["catalog_status"] == "inactive":
+                row["availability"] = "inactive"
+            elif row["plugin_id"] and row["plugin_id"] not in active_plugins:
+                row["availability"] = "plugin_unavailable"
+            elif row["status"] == "unprovisioned":
+                row["availability"] = "unprovisioned"
+            else:
+                row["availability"] = row["status"]
+        response = current_app.make_response(render_template(
+            "standalone_client_services.html", account=context["name"], rows=rows,
+            language=request.accept_languages.best_match(["pt", "en"]) or "pt"))
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    # Versioned API. Mutations require the same Superadmin session and CSRF
+    # token as the HTML forms; no endpoint provides an authorization bypass.
+    @app.get("/api/v1/core/accounts")
+    def api_core_accounts():
+        _context()
+        data = store.snapshot()
+        return jsonify({"accounts": data["accounts"], "memberships": data["memberships"],
+                        "account_packages": data["account_packages"],
+                        "account_services": data["account_services"]})
+
+    @app.get("/api/v1/core/packages")
+    def api_core_packages():
+        _context()
+        return jsonify({"packages": store.snapshot()["packages"],
+                        "account_packages": store.snapshot()["account_packages"]})
+
+    @app.post("/api/v1/core/packages")
+    def api_core_package_create():
+        identity, manager = _context(); csrf_required()
+        payload = request.get_json(silent=True) or {}
+        capabilities, features, _plugins = _catalog(manager)
+        try:
+            package_id = store.create_package(identity.subject_id, payload.get("name", ""),
+                payload.get("description", ""), payload.get("capabilities", []),
+                features=payload.get("features", []), available_capabilities=tuple(capabilities),
+                available_features=tuple(features))
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify({"id": package_id}), 201
+
+    @app.patch("/api/v1/core/packages/<package_id>")
+    def api_core_package_update(package_id):
+        identity, manager = _context(); csrf_required()
+        payload = request.get_json(silent=True) or {}
+        capabilities, features, _plugins = _catalog(manager)
+        try:
+            version = store.update_package(identity.subject_id, package_id,
+                payload.get("name", ""), payload.get("description", ""),
+                payload.get("capabilities", []), features=payload.get("features", []),
+                available_capabilities=tuple(capabilities), available_features=tuple(features))
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify({"id": package_id, "version": version})
+
+    @app.post("/api/v1/core/packages/<package_id>/duplicate")
+    def api_core_package_duplicate(package_id):
+        identity, _manager = _context(); csrf_required()
+        payload = request.get_json(silent=True) or {}
+        try:
+            duplicate = store.duplicate_package(identity.subject_id,package_id,payload.get("name", ""))
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify({"id": duplicate}), 201
+
+    @app.post("/api/v1/core/packages/<package_id>/deactivate")
+    def api_core_package_deactivate(package_id):
+        identity, _manager = _context(); csrf_required()
+        try:
+            store.deactivate_package(identity.subject_id,package_id)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify({"status": "inactive"})
+
+    @app.post("/api/v1/core/accounts/<account_id>/packages")
+    def api_core_package_assign(account_id):
+        identity, _manager = _context(); csrf_required()
+        payload = request.get_json(silent=True) or {}
+        try:
+            assignment = store.assign_package(identity.subject_id,account_id,payload.get("package_id", ""))
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify({"assignment_id": assignment}), 201
+
+    @app.patch("/api/v1/core/account-packages/<assignment_id>")
+    def api_core_package_assignment_update(assignment_id):
+        identity, _manager = _context(); csrf_required()
+        payload = request.get_json(silent=True) or {}
+        try:
+            store.update_package_assignment_status(identity.subject_id,assignment_id,payload.get("status"))
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify({"status": payload.get("status")})
+
+    @app.get("/api/v1/core/services")
+    def api_core_services():
+        _context()
+        return jsonify({"catalog": store.snapshot()["service_catalog"],
+                        "associations": store.snapshot()["account_services"]})
+
+    @app.post("/api/v1/core/services")
+    def api_core_service_create():
+        identity, manager = _context(); csrf_required()
+        payload = request.get_json(silent=True) or {}
+        _capabilities, _features, plugins = _catalog(manager)
+        plugin_id = payload.get("plugin_id") or None
+        if plugin_id and plugin_id not in {item["id"] for item in plugins}:
+            return jsonify({"error": "plugin_unavailable"}), 400
+        try:
+            service_id = store.create_service_catalog_entry(identity.subject_id,
+                payload.get("name", ""),payload.get("service_type", "other"),
+                plugin_id=plugin_id,description=payload.get("description", ""))
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify({"id": service_id}), 201
+
+    @app.patch("/api/v1/core/services/<service_id>")
+    def api_core_service_update(service_id):
+        identity, manager = _context(); csrf_required()
+        payload = request.get_json(silent=True) or {}
+        _capabilities, _features, plugins = _catalog(manager)
+        plugin_id = payload.get("plugin_id") or None
+        if plugin_id and plugin_id not in {item["id"] for item in plugins}:
+            return jsonify({"error": "plugin_unavailable"}), 400
+        try:
+            store.update_service_catalog_entry(identity.subject_id,service_id,payload)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify({"id": service_id})
+
+    @app.post("/api/v1/core/accounts/<account_id>/services")
+    def api_core_service_associate(account_id):
+        identity, manager = _context(); csrf_required()
+        _capabilities, _features, plugins = _catalog(manager)
+        available_plugins={item["id"] for item in plugins}
+        payload = request.get_json(silent=True) or {}
+        service_id=payload.get("service_id", "")
+        catalog = next((row for row in store.snapshot()["service_catalog"]
+                        if row["id"] == service_id), None)
+        if catalog and catalog["plugin_id"] and catalog["plugin_id"] not in available_plugins:
+            return jsonify({"error":"plugin_unavailable"}),400
+        try:
+            association_id = store.associate_catalog_service(identity.subject_id,account_id,
+                service_id,reference=payload.get("reference", ""))
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify({"id": association_id,"status":"unprovisioned"}), 201
+
+    @app.patch("/api/v1/core/account-services/<association_id>")
+    def api_core_service_association_update(association_id):
+        identity, _manager = _context(); csrf_required()
+        try:
+            store.update_account_service(identity.subject_id,association_id,
+                                         request.get_json(silent=True) or {})
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify({"id": association_id})
+
+    @app.delete("/api/v1/core/account-services/<association_id>")
+    def api_core_service_disassociate(association_id):
+        identity, _manager = _context(); csrf_required()
+        try:
+            store.remove_account_service(identity.subject_id,association_id)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        return "", 204
+
+    @app.get("/api/v1/core/accounts/<account_id>/memberships")
+    def api_core_memberships(account_id):
+        _context(); data = store.snapshot()
+        account = next((item for item in data["accounts"] if item["id"] == account_id),None)
+        if account is None:
+            return jsonify({"error":"record_not_found"}),404
+        return jsonify({"memberships":[item for item in data["memberships"] if item["account_id"]==account_id]})
+
+    @app.post("/api/v1/core/accounts/<account_id>/memberships")
+    def api_core_membership_add(account_id):
+        identity, _manager = _context(); csrf_required(); payload=request.get_json(silent=True) or {}
+        try:
+            result=store.mutate(identity.subject_id,"membership_add",{
+                "account_id":account_id,"user_id":payload.get("user_id"),"role":payload.get("role","member")})
+        except ValueError as exc:
+            return jsonify({"error":str(exc)}),400
+        return jsonify({"user_id":result}),201
+
+    @app.patch("/api/v1/core/accounts/<account_id>/memberships/<user_id>")
+    def api_core_membership_role(account_id,user_id):
+        identity, _manager = _context(); csrf_required(); payload=request.get_json(silent=True) or {}
+        try:
+            store.mutate(identity.subject_id,"membership_role_update",{
+                "account_id":account_id,"user_id":user_id,"role":payload.get("role")})
+        except ValueError as exc:
+            return jsonify({"error":str(exc)}),400
+        return jsonify({"role":payload.get("role")})
+
+    @app.delete("/api/v1/core/accounts/<account_id>/memberships/<user_id>")
+    def api_core_membership_remove(account_id,user_id):
+        identity, _manager = _context(); csrf_required()
+        try:
+            store.mutate(identity.subject_id,"membership_remove",{"account_id":account_id,"user_id":user_id})
+        except ValueError as exc:
+            return jsonify({"error":str(exc)}),400
+        return "",204
+
+    @app.get("/api/v1/core/accounts/<account_id>/permissions")
+    def api_core_permissions(account_id):
+        _context(); data=store.snapshot()
+        if not any(item["id"]==account_id for item in data["accounts"]):
+            return jsonify({"error":"record_not_found"}),404
+        return jsonify({"grants":[item for item in data["grants"] if item["account_id"]==account_id],
+                        "overrides":[item for item in data["permission_overrides"] if item["account_id"]==account_id]})
+
+    @app.post("/api/v1/core/accounts/<account_id>/permissions")
+    def api_core_permissions_mutate(account_id):
+        identity, manager = _context(); csrf_required(); payload=request.get_json(silent=True) or {}
+        capabilities, _features, _plugins = _catalog(manager)
+        capability=payload.get("capability", "")
+        if capability not in capabilities:
+            return jsonify({"error":"capability_unavailable"}),400
+        action=payload.get("action")
+        try:
+            if action in {"grant","revoke"}:
+                user_id=payload.get("user_id", "")
+                store.mutate(identity.subject_id,"permission_grant" if action=="grant" else "permission_revoke",
+                    {"user_id":user_id,"account_id":account_id,"capability":capability})
+            elif action=="override":
+                store.set_account_permission_override(identity.subject_id,account_id,capability,
+                    payload.get("resource_type","*"),payload.get("effect"),payload.get("reason",""))
+            else:
+                return jsonify({"error":"action_invalid"}),400
+        except ValueError as exc:
+            return jsonify({"error":str(exc)}),400
+        return jsonify({"status":"ok"}),201
+
+    @app.post("/api/v1/core/customers")
+    def api_core_customer_create():
+        identity, manager = _context(); csrf_required(); payload=request.get_json(silent=True) or {}
+        capabilities,features,plugins=_catalog(manager)
+        new_service = payload.get("new_service")
+        active_plugins = {item["id"] for item in plugins}
+        service_ids = payload.get("service_ids", [])
+        catalog_by_id = {row["id"]: row for row in store.snapshot()["service_catalog"]}
+        if isinstance(service_ids, (list, tuple)) and any(
+                (service := catalog_by_id.get(service_id)) and service["plugin_id"]
+                and service["plugin_id"] not in active_plugins for service_id in service_ids):
+            return jsonify({"error":"plugin_unavailable"}),400
+        if (isinstance(new_service, dict) and new_service.get("plugin_id")
+                and new_service["plugin_id"] not in active_plugins):
+            return jsonify({"error":"plugin_unavailable"}),400
+        operation_key=request.headers.get("Idempotency-Key","")
+        try:
+            result=store.create_customer_operation(identity.subject_id,operation_key,payload,
+                available_capabilities=tuple(capabilities),available_features=tuple(features))
+        except ValueError as exc:
+            return jsonify({"error":str(exc)}),400
+        return jsonify(result),200 if result["replayed"] else 201

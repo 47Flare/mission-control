@@ -14,21 +14,24 @@
 </head>
 <body><main class="panel" aria-labelledby="login-title">
   <div class="brand">47Flare Mission Control</div>
+  {% if password_changed %}<p role="status">Password alterada. Inicia sessão novamente com a nova password.</p>{% endif %}
   {% if language == 'en' %}
     <h1 id="login-title">Sign in</h1><p>Standalone administrator access.</p>
     <form method="post" action="/dashboard/login">
       <input type="hidden" name="csrf_token" value="{{ csrf }}">
-      <label for="username">Administrator identifier</label><input id="username" name="username" autocomplete="username" required maxlength="128">
+      <label for="username">Email</label><input id="username" name="username" type="email" autocomplete="username" required maxlength="254">
       <label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required maxlength="1024">
       <button type="submit">Sign in</button>
     </form>
+    {% if google_enabled %}<p><a href="/dashboard/login/google">Continue with Google</a></p>{% endif %}
   {% else %}
     <h1 id="login-title">Iniciar sessão</h1><p>Acesso administrativo standalone.</p>
     <form method="post" action="/dashboard/login">
       <input type="hidden" name="csrf_token" value="{{ csrf }}">
-      <label for="username">Identificador de administrador</label><input id="username" name="username" autocomplete="username" required maxlength="128">
+      <label for="username">Email de login</label><input id="username" name="username" type="email" autocomplete="username" required maxlength="254">
       <label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required maxlength="1024">
       <button type="submit">Iniciar sessão</button>
     </form>
+    {% if google_enabled %}<p><a href="/dashboard/login/google">Continuar com Google</a></p>{% endif %}
   {% endif %}
 </main></body></html>

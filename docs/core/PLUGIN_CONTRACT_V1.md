@@ -1,6 +1,6 @@
-# 47Flare Core Plugin Contract v1
+# 47Flare Core Plugin Contract v1.0
 
-**Versão congelada:** Core API `1.1.0` (major 1). Este é o contrato normativo para Filer, Maily, SQL-Eler, Ticker e novos plugins. Em caso de divergência, este documento e `core/contracts.py`/`core/plugins.py` prevalecem sobre especificações históricas dos agentes.
+**Versão deste contrato:** `1.0`. **Core API compatível nesta implementação:** `1.1.0` (major 1). Este contrato é genérico e aplica-se a qualquer plugin aprovado pelo host. Os exemplos não criam exceções por produto ou equipa. Em caso de divergência, prevalecem este contrato e as interfaces públicas em `core/contracts.py`, `core/plugins.py` e `core/plugin_registry.py`.
 
 ## 1. Fronteira e confiança
 
@@ -11,7 +11,7 @@
 
 ## 2. Manifesto
 
-`PluginManifest` é o manifesto versionado único. O identificador é `name`, minúsculo, estável e único. Usar exatamente estes IDs para os plugins atuais: `filer`, `maily`, `sql-eler`, `ticker`.
+`PluginManifest` é o manifesto versionado único. O identificador é `name`, minúsculo, estável e único dentro do catálogo aprovado pelo host. O host mantém a reserva de IDs e as fontes aprovadas; um plugin não pode aprovar a própria distribuição.
 
 ```python
 from core import CORE_API_VERSION
@@ -30,6 +30,10 @@ manifest = PluginManifest(
 `version`, `api_min` e `api_max` usam `major.minor.patch`. O intervalo Core é inclusivo. `dependencies` é uma tupla de IDs canónicos, sem duplicados nem auto-dependência. Capacidades opcionais devem ser serviços Core opcionais, não dependências rígidas nem imports cruzados.
 
 `entrypoint` é informativo e validado; não é executado pelo manager. A composição confiável associa o manifesto a uma factory Python concreta em `PluginSource`. A factory tem de ser lazy: nenhum import do plugin ocorre durante discovery.
+
+O manifesto pode anunciar `features`, `permissions`, `services`, `navigation`, `configuration`, `email_integrations` e `ai_actions`. Todos estes campos podem estar vazios. `features` descreve produto, `permissions` descreve capabilities próprias e `services` identifica serviços oferecidos; nenhum destes campos, por si, concede grants, cria catálogo operacional, envia email ou executa ações. `navigation` declara entradas PT/EN e a permission opcional; o código tem de registar a entrada equivalente pelo `PluginContext`. No shell Core modular, entradas ativas e autorizadas são apresentadas no menu, pesquisa e cartões.
+
+O campo opcional `resource_registry` é uma extensão aditiva versionada; não altera o contrato base v1.0. A versão 1 e a API `context.resources` estão especificadas e limitadas em [`PLUGIN_RESOURCE_DISCOVERY.md`](PLUGIN_RESOURCE_DISCOVERY.md). Declarar recursos não concede leitura: os scopes são aprovados separadamente pelo host.
 
 ## 3. Interfaces públicas
 
@@ -97,7 +101,7 @@ O exemplo completo com factory, services sintéticos, manifesto, blueprint, menu
 - Cada rota tem política explícita: `permission="module:action"` define o valor-base ou `policies={"view": "module:view", "mutate": {"POST": "module:manage"}}` define por endpoint/método. Sem política aplicável, a composição falha. `HEAD` herda `GET`; `OPTIONS` herda `GET` ou a primeira política explícita do endpoint.
 - O Core valida identidade, resolve contexto cliente e `hosting_id` server-side quando presente, e chama `AuthorizationService.authorize` em cada pedido de rota plugin. Autorização nunca substitui CSRF: o guard central valida primeiro todos os métodos mutáveis.
 - Permissões usam `module:action`, por exemplo `email:view`, `email:manage`, `databases:view`, `files:view`, `tickets:manage`.
-- Menu exige `key`, labels PT/EN, endpoint Flask namespaced e permissão. A permissão tem de estar registada. Menu é apresentação, nunca autorização.
+- Menu exige `key`, labels PT/EN e endpoint Flask namespaced. Se `permission` for definida, tem de estar registada; sem permissão própria, o shell requer `core:authenticated` para a apresentar. Menu é apresentação, nunca autorização.
 - Não registar rotas por `app.route`, nem chamar `app.register_blueprint` diretamente.
 
 ## 5. CSRF obrigatório

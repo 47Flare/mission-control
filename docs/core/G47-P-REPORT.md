@@ -10,7 +10,7 @@
 
 O comparador observa o mapa Flask e as políticas que o Plugin Manager expõe. Um delta de endpoint não demonstra, por si só, que o conteúdo HTTP diverge; ausência de delta de policy também não demonstra que todos os handlers legacy aplicam regras equivalentes.
 
-## Resultado da matriz de 52 diferenças
+## Resultado da matriz de 58 diferenças
 
 | Classe | Pares caminho/método | Interpretação e exemplos |
 |---|---:|---|
@@ -20,9 +20,10 @@ O comparador observa o mapa Flask e as políticas que o Plugin Manager expõe. U
 | `auth_migration_gap` | 12 | Quatro URLs legacy ausentes com GET, HEAD e OPTIONS: `/dashboard/login`, `/dashboard/login/google`, `/dashboard/client/login` e `/dashboard/client/login/google`. A autenticação/OAuth operacional não foi validada. |
 | `missing_feature` | 10 | Domínios: GET/HEAD/OPTIONS em `/dashboard/domains`; POST/OPTIONS em `/dashboard/domains/alerts` e `/dashboard/domains/recipients`. Incidentes: GET/HEAD/OPTIONS em `/dashboard/incidents/<incident_id>`. O modular devolve 404 para os exemplos de leitura testados. |
 | `harness_dependency` | 20 | Rotas auxiliares exclusivas do runner modular: `/__lab/callback` e `/__lab/login/<fixture_id>` (GET/HEAD/OPTIONS); `/auth/session/renew` (POST/OPTIONS); `/client/login`, `/core/health`, `/login` e `/preferences.js` (GET/HEAD/OPTIONS). Não são prova de equivalência com rotas legacy. |
-| **Total observado** | **52** | Classificação estrutural sem exigir contagem igual entre composições. |
+| `modular_shell_asset` | 6 | `/dashboard/brand.svg` e `/dashboard/superadmin-autofill-guard.js` (GET/HEAD/OPTIONS). São assets explícitos do shell modular; a composição legacy não os publica nestes caminhos. |
+| **Total observado** | **58** | Classificação estrutural sem exigir contagem igual entre composições. |
 
-O mecanismo também classifica rotas não mapeadas como `not_verified`; um teste confirma esse fallback. Na matriz desta comparação canónica, todas as 52 diferenças receberam uma das seis classes acima. Os testes HTTP montam adicionalmente seis rotas de fixture (`/__fixture/<role>` e `/favicon.svg`, incluindo HEAD/OPTIONS); classificam-se como dependências de harness, não como funcionalidades do produto.
+O mecanismo também classifica rotas não mapeadas como `not_verified`; um teste confirma esse fallback. Na matriz desta comparação canónica, todas as 58 diferenças receberam uma classificação explícita. Os testes HTTP montam adicionalmente seis rotas de fixture (`/__fixture/<role>` e `/favicon.svg`, incluindo HEAD/OPTIONS); classificam-se como dependências de harness, não como funcionalidades do produto.
 
 ## Evidência HTTP sintética
 

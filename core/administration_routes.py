@@ -1,0 +1,311 @@
+"""Superadmin-only Dashboard for Core accounts, users and inventory."""
+from flask import abort, current_app, redirect, render_template, request
+
+from .contracts import AuthorizationDecision, AuthorizationRequest
+
+
+_ADMIN_MESSAGES = {
+    "invalid_input": ("Revê os campos e tenta novamente.", "Check the fields and try again."),
+    "email_invalid": ("Indica um endereço de email válido.", "Enter a valid email address."),
+    "email_required": ("O email é obrigatório para registar um utilizador.", "Email is required to register a user."),
+    "email_already_registered": ("Este email já pertence a outra identidade do Core.", "This email already belongs to another Core identity."),
+    "display_name_required": ("Indica o nome para criar uma identidade nova.", "Enter a name to create a new identity."),
+    "membership_already_exists": ("Este utilizador já está associado a essa conta.", "This user is already associated with that account."),
+    "user_recovery_required": ("Esta identidade está desativada. Recupera-a explicitamente como pendente antes de associar.", "This identity is disabled. Explicitly recover it as pending before associating it."),
+    "user_recovery_not_allowed": ("Esta identidade não está num estado recuperável.", "This identity is not in a recoverable state."),
+    "user_recovery_requires_review": ("A identidade tem autenticação, credenciais, permissões ou associações existentes e precisa de revisão manual.", "This identity has authentication, credentials, permissions, or memberships and needs manual review."),
+    "activation_not_revocable": ("Não existe um convite ativo para revogar.", "There is no active invitation to revoke."),
+    "activation_in_progress": ("O convite está a ser processado; tenta novamente depois de concluído.", "The invitation is being processed; retry after it finishes."),
+    "active_membership_required": ("Associa o utilizador a uma conta ativa antes de enviar o convite.", "Associate the user with an active account before sending the invitation."),
+    "user_not_pending": ("Este utilizador não está pendente de ativação.", "This user is not awaiting activation."),
+    "mail_not_configured": ("O envio de email do Core ainda não está configurado. Não foi criado nem enviado um convite.", "Core email delivery is not configured. No invitation was created or sent."),
+    "activation_uncertain": ("O servidor de email não confirmou o resultado. Não foi repetido automaticamente; usa o reenvio controlado para invalidar a ligação anterior.", "The mail server did not confirm the result. It was not retried automatically; use controlled resend to invalidate the previous link."),
+    "activation_failed": ("O servidor de email recusou o convite. Podes tentar novamente.", "The mail server rejected the invitation. You can try again."),
+    "activation_unavailable": ("O convite não está disponível. Confirma a associação e o estado do utilizador.", "The invitation is unavailable. Check the user's status and account association."),
+    "conflict_or_reference_invalid": ("Não foi possível concluir. Confirma os registos selecionados e tenta novamente.", "The operation could not be completed. Check the selected records and try again."),
+    "record_not_available": ("O registo selecionado já não está disponível.", "The selected record is no longer available."),
+    "record_not_found": ("O registo selecionado não foi encontrado.", "The selected record was not found."),
+    "role_invalid": ("O papel selecionado não é válido.", "The selected role is invalid."),
+    "capability_invalid": ("A permissão selecionada não é válida.", "The selected capability is invalid."),
+    "membership_required": ("Associa o utilizador à conta antes de conceder permissões.", "Associate the user with the account before granting permissions."),
+    "last_account_manager": ("A conta tem de manter pelo menos um administrador ativo.", "The account must retain at least one active administrator."),
+    "capability_unavailable": ("A permissão selecionada não está disponível nesta instância.", "The selected permission is not available in this instance."),
+    "permission_effect_invalid": ("O efeito do override não é válido.", "The permission override effect is invalid."),
+    "permission_reason_required": ("Indica o motivo da exceção de permissão.", "Provide a reason for the permission exception."),
+    "feature_unavailable": ("A funcionalidade selecionada não está disponível nesta instância.", "The selected feature is not available in this instance."),
+    "action_invalid": ("A operação pedida não está disponível.", "The requested operation is unavailable."),
+}
+
+_ADMIN_SUCCESSES = {
+    "user_created": ("Utilizador pendente registado.", "Pending user registered."),
+    "user_recovered_pending": ("Identidade recuperada como pendente. Associa-a a uma conta antes de enviar o convite.", "Identity recovered as pending. Associate it with an account before sending an invitation."),
+    "membership_added": ("Identidade reutilizada ou criada e associada à conta. Não foram concedidas permissões.", "Identity reused or created and associated with the account. No permissions were granted."),
+    "membership_role_updated": ("Papel da associação atualizado.", "Membership role updated."),
+    "activation_revoked": ("Convite revogado. A ligação anterior já não pode ser utilizada.", "Invitation revoked. The previous link can no longer be used."),
+    "activation_sent": ("O servidor SMTP aceitou o convite; a entrega final não é confirmada por este estado.", "The SMTP server accepted the invitation; final delivery is not confirmed by this status."),
+    "activation_already_sent": ("Já existe um convite válido enviado. Não foi enviado outro.", "A valid invitation has already been sent. No second message was sent."),
+    "activation_in_progress": ("O convite está a ser processado. Evita repetir a submissão.", "The invitation is being processed. Do not submit it again."),
+}
+
+
+def _feedback(messages, code, language):
+    pair = messages.get(code)
+    if pair is None:
+        return None
+    return pair[1] if language == "en" else pair[0]
+
+
+def register_administration_routes(app, store, client_access):
+    if "47flare.standalone.root" not in app.extensions:
+        raise ValueError("Core administration requires standalone host")
+
+    def require_admin():
+        manager = current_app.extensions.get("47flare.plugin_manager")
+        if manager is None:
+            abort(503)
+        identity = manager.services.identity.current_identity()
+        if identity is None or identity.authenticated is not True:
+            abort(401)
+        if identity.role != "superadmin":
+            abort(403)
+        try:
+            decision = manager.services.authorization.authorize(
+                AuthorizationRequest(identity=identity, permission="admin:core"))
+        except Exception:
+            abort(403)
+        if not isinstance(decision, AuthorizationDecision) or decision.allowed is not True:
+            abort(403)
+        return identity
+
+    def no_store(response):
+        response = current_app.make_response(response)
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+    @app.get("/dashboard/admin/core", defaults={"section": "overview"})
+    @app.get("/dashboard/admin/core/<section>")
+    def core_administration_page(section):
+        identity = require_admin()
+        if section not in {"overview", "accounts", "users", "servers", "permissions", "audit"}:
+            abort(404)
+        try:
+            snapshot = store.snapshot()
+        except Exception:
+            current_app.logger.error("Core administration read failed")
+            return "Core administration is unavailable.", 503
+        csrf = current_app.extensions["47flare.csrf"].token()
+        manager = current_app.extensions.get("47flare.plugin_manager")
+        capabilities = {"servers:view"}
+        if manager is not None:
+            capabilities.update(permission for permission in manager.permissions
+                                if not permission.startswith(("admin:", "core:")))
+        requested_language = request.args.get("lang")
+        language = requested_language if requested_language in {"pt", "en"} else (
+            request.accept_languages.best_match(["pt", "en"]) or "pt")
+        return no_store(render_template("core_administration.html", data=snapshot,
+                                        csrf=csrf,
+                                        error=_feedback(_ADMIN_MESSAGES, request.args.get("error"), language),
+                                        success=_feedback(_ADMIN_SUCCESSES, request.args.get("success"), language),
+                                        mail_available=bool(current_app.extensions.get(
+                                            "47flare.core_transactional_mailer")
+                                            and current_app.extensions["47flare.core_transactional_mailer"].configured),
+                                        capabilities=sorted(capabilities),
+                                        language=language, section=section))
+
+    @app.get("/dashboard/admin/core/superadmins")
+    def core_superadmins_page():
+        require_admin()
+        try:
+            snapshot = store.snapshot()
+        except Exception:
+            current_app.logger.error("Core superadmin read failed")
+            return "Core administration is unavailable.", 503
+        language = request.accept_languages.best_match(["pt", "en"]) or "pt"
+        return no_store(render_template("core_superadmins.html", data=snapshot, language=language,
+            csrf=current_app.extensions["47flare.csrf"].token(), error=request.args.get("error"),
+            google_enabled=current_app.extensions.get("47flare.google_oidc.enabled") is True,
+            google_linked=request.args.get("google") == "linked"))
+
+    @app.get("/dashboard/admin/activate")
+    def superadmin_activate_page():
+        return no_store(render_template("core_superadmin_activate.html",
+            csrf=current_app.extensions["47flare.csrf"].token(),
+            language=request.accept_languages.best_match(["pt", "en"]) or "pt"))
+
+    @app.post("/dashboard/admin/activate")
+    def superadmin_activate_submit():
+        csrf = current_app.extensions.get("47flare.csrf")
+        if csrf is None or csrf.validate_current_request() is not True:
+            abort(400)
+        if request.form.get("password") != request.form.get("password_confirm"):
+            return no_store((render_template("core_superadmin_activate.html", csrf=csrf.token(),
+                language=request.accept_languages.best_match(["pt", "en"]) or "pt",
+                error="password_mismatch"), 400))
+        try:
+            ok = store.activate_superadmin_invite(request.form.get("token", ""),
+                                                   request.form.get("password", ""))
+        except Exception:
+            current_app.logger.error("Superadmin activation failed")
+            return "A ativação não está disponível.", 503
+        if not ok:
+            return no_store((render_template("core_superadmin_activate.html", csrf=csrf.token(),
+                language=request.accept_languages.best_match(["pt", "en"]) or "pt",
+                error="invite_invalid"), 400))
+        return no_store(redirect("/dashboard/login?activated=1", code=303))
+
+    @app.post("/dashboard/admin/core")
+    def core_administration_mutate():
+        identity = require_admin()
+        csrf = current_app.extensions.get("47flare.csrf")
+        if csrf is None or csrf.validate_current_request() is not True:
+            abort(400)
+        action = request.form.get("action", "")
+        if action in {"superadmin_email_change", "superadmin_promote", "superadmin_invite",
+                      "superadmin_revoke", "superadmin_invite_revoke"}:
+            auth_store = current_app.extensions.get("47flare.local_auth_store")
+            password = request.form.get("current_password", "")
+            if auth_store is None or not auth_store.verify_reauthentication(
+                    identity.subject_id, password):
+                return no_store(redirect("/dashboard/admin/core/superadmins?error=reauth_failed", code=303))
+            try:
+                if action == "superadmin_email_change":
+                    email = store.set_superadmin_email(identity.subject_id,
+                                                       request.form.get("email", ""))
+                    auth_store.emit("auth.superadmin_email_changed", {
+                        "actor_hash": identity.subject_id, "result": "changed"})
+                    current_app.extensions["47flare.plugin_manager"].services.sessions.invalidate()
+                    return no_store(redirect("/dashboard/login", code=303))
+                if action == "superadmin_promote":
+                    target = request.form.get("user_id", "")
+                    if target == identity.subject_id:
+                        raise ValueError("self_promotion_forbidden")
+                    store.promote_superadmin(identity.subject_id, target)
+                elif action == "superadmin_invite":
+                    user_id, token = store.issue_superadmin_invite(identity.subject_id,
+                        request.form.get("email", ""), request.form.get("display_name", ""))
+                    link = request.url_root.rstrip("/") + "/dashboard/admin/activate#" + token
+                    return no_store(render_template("core_superadmin_invite_issued.html", link=link,
+                        language=request.accept_languages.best_match(["pt", "en"]) or "pt"))
+                elif action == "superadmin_revoke":
+                    store.revoke_superadmin(identity.subject_id, request.form.get("user_id", ""))
+                else:
+                    store.revoke_superadmin_invite(identity.subject_id,
+                                                   request.form.get("user_id", ""))
+            except ValueError as exc:
+                return no_store(redirect("/dashboard/admin/core/superadmins?error=" + str(exc), code=303))
+            except Exception:
+                current_app.logger.error("Core superadmin change failed")
+                return "Core superadmin change failed.", 503
+            return no_store(redirect("/dashboard/admin/core/superadmins", code=303))
+        if action == "auth_unlock":
+            target_id = request.form.get("user_id", "")
+            auth_store = current_app.extensions.get("47flare.local_auth_store")
+            if (not isinstance(target_id, str) or len(target_id) > 64
+                    or auth_store is None):
+                abort(400)
+            if not auth_store.unlock_identity(target_id, identity.subject_id):
+                return no_store(redirect("/dashboard/admin/core/users?error=unlock_unavailable", code=303))
+            return no_store(redirect("/dashboard/admin/core/users?unlocked=1", code=303))
+        if action in {"permission_grant", "permission_override"}:
+            manager = current_app.extensions.get("47flare.plugin_manager")
+            capability = request.form.get("capability", "")
+            available = {"servers:view"} | ({permission for permission in manager.permissions
+                if not permission.startswith(("admin:", "core:"))} if manager else set())
+            if capability not in available:
+                return no_store(redirect("/dashboard/admin/core/permissions?error=capability_unavailable", code=303))
+        if action == "permission_override":
+            try:
+                store.set_account_permission_override(identity.subject_id,
+                    request.form.get("account_id", ""),request.form.get("capability", ""),
+                    request.form.get("resource_type", "*"),request.form.get("effect", ""),
+                    request.form.get("reason", ""))
+            except ValueError as exc:
+                code=str(exc) if str(exc) in _ADMIN_MESSAGES else "invalid_input"
+                return no_store(redirect("/dashboard/admin/core/permissions?error="+code,code=303))
+            except Exception:
+                current_app.logger.error("Core permission override failed")
+                return "Core permission override failed.",503
+            return no_store(redirect("/dashboard/admin/core/permissions?success=permission_override",code=303))
+        if len(action) > 40:
+            abort(400)
+        if action == "user_activation_revoke":
+            try:
+                store.revoke_activation_invite(request.form.get("user_id", ""),
+                                               identity.subject_id)
+            except ValueError as exc:
+                code = str(exc) if str(exc) in _ADMIN_MESSAGES else "activation_unavailable"
+                return no_store(redirect("/dashboard/admin/core/users?error=" + code, code=303))
+            except Exception:
+                current_app.logger.error("Core invitation revocation failed")
+                return "Core invitation revocation failed.", 503
+            return no_store(redirect("/dashboard/admin/core/users?success=activation_revoked", code=303))
+        if action in {"user_activation_send", "user_activation_retry"}:
+            user_id = request.form.get("user_id", "")
+            mailer = current_app.extensions.get("47flare.core_transactional_mailer")
+            if mailer is None or not mailer.configured:
+                return no_store(redirect("/dashboard/admin/core/users?error=mail_not_configured", code=303))
+            try:
+                reservation = store.prepare_activation_email(
+                    user_id, identity.subject_id,
+                    force_resend=(action == "user_activation_retry"))
+            except ValueError as exc:
+                code = str(exc)
+                if code not in _ADMIN_MESSAGES:
+                    code = "activation_unavailable"
+                return no_store(redirect("/dashboard/admin/core/users?error=" + code, code=303))
+            state = reservation.get("state")
+            if state == "already_sent":
+                return no_store(redirect("/dashboard/admin/core/users?success=activation_already_sent", code=303))
+            if state == "sending":
+                return no_store(redirect("/dashboard/admin/core/users?success=activation_in_progress", code=303))
+            if state == "uncertain":
+                return no_store(redirect("/dashboard/admin/core/users?error=activation_uncertain", code=303))
+            if state == "failed":
+                return no_store(redirect("/dashboard/admin/core/users?error=activation_failed", code=303))
+            from .transactional_mail import MailSubmission
+            try:
+                result = mailer.send_activation_invite(
+                    recipient=reservation["recipient"], display_name=reservation["display_name"],
+                    token=reservation["token"], expires_at=reservation["expires_at"])
+            except Exception:
+                result = MailSubmission("uncertain", "smtp_result_uncertain")
+            if result.state not in {"sent", "failed", "uncertain"}:
+                result = MailSubmission("uncertain", "smtp_result_uncertain")
+            store.finish_activation_email(reservation["delivery_id"], result.state,
+                                          result.error_code, actor=identity.subject_id)
+            target = "activation_sent" if result.state == "sent" else (
+                "activation_failed" if result.state == "failed" else "activation_uncertain")
+            query_key = "success" if result.state == "sent" else "error"
+            return no_store(redirect(f"/dashboard/admin/core/users?{query_key}={target}", code=303))
+        try:
+            store.mutate(identity.subject_id, action, request.form)
+        except ValueError as exc:
+            code = str(exc)
+            if code not in _ADMIN_MESSAGES:
+                code = "conflict_or_reference_invalid" if code == "conflict_or_reference_invalid" else "invalid_input"
+            if action == "user_create" and code == "invalid_input":
+                code = "invalid_input"
+            if action in {"user_create", "user_recover_pending", "user_activation_revoke"}:
+                return no_store(redirect("/dashboard/admin/core/users?error=" + code, code=303))
+            target = ("/dashboard/admin/core/accounts" if action == "membership_add_by_email"
+                      else "/dashboard/admin/core?error=" + code)
+            if action == "membership_add_by_email":
+                return no_store(redirect(target + "?error=" + code, code=303))
+            return no_store(redirect(target, code=303))
+        except Exception:
+            current_app.logger.error("Core administration change failed")
+            return "Core administration change failed.", 503
+        success = {"user_create": "user_created",
+                   "user_recover_pending": "user_recovered_pending",
+                   "membership_add_by_email": "membership_added",
+                   "membership_role_update": "membership_role_updated",
+                   "permission_grant": "permission_granted",
+                   "permission_revoke": "permission_revoked",
+                   "permission_override": "permission_override"}.get(action)
+        target = ("/dashboard/admin/core/users" if action in {"user_create", "user_recover_pending"}
+                  else "/dashboard/admin/core/accounts" if action == "membership_add_by_email"
+                  else "/dashboard/admin/core")
+        suffix = "?success=" + success if success else ""
+        return no_store(redirect(target + suffix, code=303))

@@ -1,0 +1,21 @@
+# Registo de entrega — Core 2.0 Fase B (DEV)
+
+- Data UTC: 2026-11-12.
+- Branch: `feature/atlas-core2-phase-b`.
+- Commit de código instalado: `44a60ae8fb97395279d4001ec10f6ba54c9fadd5`.
+- Release ativa: `atlas-core2-phase-b-44a60ae`.
+- Release anterior preservada: `atlas-core2-foundation-dcce9ec`.
+- Unidade: `47flare-core-standalone.service`; `WorkingDirectory` aponta para a release ativa. Gunicorn está em escuta em `192.168.1.100:18770`.
+- Migration: schema 5 → 6 concluída pelo utilizador de execução `flarecore`; `PRAGMA integrity_check=ok`.
+- Backup consistente, criado com a unidade parada e mantido fora do Git, em `/opt/47flare-core-standalone/private-backups/20261112T114826Z-atlas-core2-phase-b/` (diretório 0700, ficheiros 0600, root-owned):
+  - `standalone.sqlite3`: SHA-256 `05d767eb92c54640443e8303aa71734bbb9dbb1e8c7eefe89eb7618df83d3792`.
+  - `plugin-state.sqlite`: SHA-256 `c5c7ff34df7319ec73242ea462622e734f5ab4629961d113ccd17729482b96ae`.
+- Configuração SMTP, base de autenticação, chaves de sessão e restantes ficheiros privados não foram copiados para Git nem alterados. Os registos de identidade, autenticação, associação e permissões foram comparados antes/depois; a migration não concedeu grants.
+- Rollback preparado em `/opt/47flare-core-standalone/releases/atlas-core2-phase-b-rollback-a7af335/app`, commit `a7af3351622358548e42b95dbb30737a4f302382`. Aceita schema 6 e passou teste de arranque e escrita legada. A release `atlas-core2-rollback-9a8da71-compatible` não aceita schema 6.
+- Candidata inicial `atlas-core2-phase-b-6d8b241` preservada; não foi ativada porque o pacote não tinha `wsgi.py` na raiz. A release seguinte inclui o entrypoint requerido pelo Gunicorn.
+- Validação no Chrome autenticado e em HTTPS: Dashboard e páginas `/dashboard/admin/core/customers`, `/packages` e `/services` carregaram; a rota administrativa sem sessão devolve 401. Os formulários e a associação existente foram apenas consultados, sem escrita no navegador. A validação de criação/idempotência/convite sintético e login cliente foi feita na suite isolada, não na SQLite DEV.
+- Suite geral executada: 1071 testes, 17 ignorados, uma falha conhecida em `test_every_observed_route_delta_has_an_explicit_g47_class` para `/dashboard/brand.svg` e `/dashboard/superadmin-autofill-guard.js`; a mesma falha foi reproduzida na branch base Fase A.
+- Testes focados: Fase B (9), catálogo/lifecycle/plugins (62), administração Core (21) e compatibilidade de rollback schema 6 (1) aprovados. Sintaxe e ficheiros da release também validados no ambiente DEV.
+- GitHub permanece por sincronizar: `git ls-remote` falhou no credential helper `gh auth git-credential get` com `NtCreateDirectoryObject ... 0xC0000022`; SSH foi recusado porque não há host key de GitHub conhecida localmente; a API GitHub confirmou que a branch ainda não existe e que o commit-base Fase A `dcce9ec` não está no remoto. Commits locais foram preservados; não houve force-push nem atualização por outra história.
+- Procedimento de rollback: alterar apenas `zzzzzzzzzz-atlas-core2-phase-b.conf` para `WorkingDirectory=/opt/47flare-core-standalone/releases/atlas-core2-phase-b-rollback-a7af335/app`, executar `systemctl daemon-reload` e reiniciar apenas `47flare-core-standalone.service`. Manter schema 6 e a SQLite corrente; não restaurar o backup sobre novas escritas.
+- Nenhum convite foi enviado nesta intervenção.

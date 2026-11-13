@@ -40,7 +40,11 @@ def _dashboard_data(identity):
 
 
 def _path_available(app, path):
-    if not isinstance(path, str) or not path.startswith("/dashboard/"):
+    # Plugin routes may live outside the Dashboard URL prefix. The endpoint
+    # has already come from the trusted route map; still reject network-path
+    # references and only publish paths Flask resolves locally for GET.
+    if (not isinstance(path, str) or not path.startswith("/")
+            or path.startswith("//") or "\\" in path):
         return False
     try:
         app.url_map.bind("localhost").match(path, method="GET")
@@ -66,8 +70,24 @@ def _tool_route_authorized(app, manager, identity, tool, route_policies):
 def _authorized_dashboard_tools(app, manager, identity, tools):
     route_policies = {endpoint: permission for (endpoint, method), permission
                       in manager._route_policies.items() if method == "GET"}
-    return [tool for tool in tools if _tool_route_authorized(
+    authorized = [tool for tool in tools if _tool_route_authorized(
         app, manager, identity, tool, route_policies)]
+    # Core and host catalogs may supply localized pairs as either lists or
+    # tuples. Jinja's groupby sorts keys before grouping, and Python cannot
+    # compare those two container types even when their labels are identical.
+    # Normalize at the composition boundary so every Dashboard surface gets
+    # the same stable shape for grouping and search.
+    normalized = []
+    for tool in authorized:
+        localized = {}
+        for field in ("name", "description", "category"):
+            value = tool.get(field)
+            if isinstance(value, list):
+                localized[field] = tuple(value)
+        if localized:
+            tool = {**tool, **localized}
+        normalized.append(tool)
+    return normalized
 
 
 def _dashboard_preferences(identity, tools):
@@ -128,14 +148,14 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
                 continue
             plugin_paths.add(href)
             decision = manager.services.authorization.authorize(AuthorizationRequest(
-                identity=identity, permission=item["permission"]))
+                identity=identity, permission=item.get("permission") or "core:authenticated"))
             if decision.allowed is True:
                 existing = next((tool for tool in tools if tool["path"] == href), None)
                 authorized[href] = existing or {
-                    "category": ["Extensões", "Extensions"],
-                    "name": [item["label"]["pt"], item["label"]["en"]],
-                    "description": ["Interface administrativa do plugin.",
-                                    "Plugin administration interface."],
+                    "category": ("Extensões", "Extensions"),
+                    "name": (item["label"]["pt"], item["label"]["en"]),
+                    "description": ("Interface do plugin.",
+                                    "Plugin interface."),
                     "path": href, "state": "operational", "icon": "◇",
                 }
         tools = [tool for tool in tools if tool["path"] not in plugin_paths]
@@ -172,15 +192,15 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
                 continue
             plugin_route_paths.add(href)
             decision = manager.services.authorization.authorize(AuthorizationRequest(
-                identity=identity, permission=item["permission"]))
+                identity=identity, permission=item.get("permission") or "core:authenticated"))
             if decision.allowed is not True:
                 continue
             existing = next((tool for tool in tools if tool["path"] == href), None)
             authorized_plugin_tools[href] = existing or {
-                "category": ["Extensões", "Extensions"],
-                "name": [item["label"]["pt"], item["label"]["en"]],
-                "description": ["Interface administrativa do plugin.",
-                                "Plugin administration interface."],
+                "category": ("Extensões", "Extensions"),
+                "name": (item["label"]["pt"], item["label"]["en"]),
+                "description": ("Interface do plugin.",
+                                "Plugin interface."),
                 "path": href, "state": "operational", "icon": "◇",
             }
 
@@ -329,11 +349,26 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
 
     static_root = Path(__file__).resolve().parents[1] / "static"
 
+    @app.get("/dashboard/brand.svg", endpoint="core_dashboard_brand_svg")
+    def modular_brand_svg():
+        if not current_app.extensions["47flare.plugin_manager"].services.identity.current_identity():
+            abort(401)
+        return send_from_directory(static_root, "47flare-mark.svg",
+                                   mimetype="image/svg+xml")
+
     @app.get("/dashboard/preferences.js", endpoint="core_dashboard_preferences_js")
     def modular_preferences_js():
         if not current_app.extensions["47flare.plugin_manager"].services.identity.current_identity():
             abort(401)
         return send_from_directory(static_root, "preferences.js",
+                                   mimetype="application/javascript")
+
+    @app.get("/dashboard/superadmin-autofill-guard.js",
+             endpoint="core_superadmin_autofill_guard_js")
+    def superadmin_autofill_guard_js():
+        if not current_app.extensions["47flare.plugin_manager"].services.identity.current_identity():
+            abort(401)
+        return send_from_directory(static_root, "superadmin-autofill-guard.js",
                                    mimetype="application/javascript")
 
     @app.after_request

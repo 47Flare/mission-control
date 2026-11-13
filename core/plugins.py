@@ -9,6 +9,7 @@ from flask import Blueprint, abort, request
 from .contracts import (CORE_API_VERSION, AuthorizationDecision, AuthorizationRequest, CoreConfig,
                         CoreServices, PluginManifest)
 from .csrf import MUTATING_METHODS, SAFE_METHODS
+from .assistant_actions import parse_assistant_action
 
 
 class PluginError(RuntimeError):
@@ -51,14 +52,22 @@ def _freeze_mapping(value):
 
 class _PluginServicesView:
     """Delegate common Core services while exposing only scoped feature ports."""
-    __slots__ = ("_base", "plugin_ports")
+    __slots__ = ("_base", "plugin_ports", "_plugin_configuration", "resources")
 
-    def __init__(self, base, plugin_ports):
+    def __init__(self, base, plugin_ports, plugin_configuration=None, *, resources=None):
         object.__setattr__(self, "_base", base)
         object.__setattr__(self, "plugin_ports", plugin_ports)
+        object.__setattr__(self, "_plugin_configuration", plugin_configuration)
+        object.__setattr__(self, "resources", resources)
 
     def __getattr__(self, name):
+        if name == "resource_registry":
+            raise AttributeError("unscoped resource registry is host-only")
         if name == "plugin_ports":
+            return object.__getattribute__(self, name)
+        if name == "plugin_configuration":
+            return object.__getattribute__(self, "_plugin_configuration")
+        if name == "resources":
             return object.__getattribute__(self, name)
         return getattr(object.__getattribute__(self, "_base"), name)
 
@@ -75,6 +84,11 @@ class PluginSource:
     # Some plugins have host-owned schema preparation; never run that as a
     # startup side effect. Such lifecycle initialization needs explicit host action.
     initialize_on_startup: bool = True
+    # Host-owned approval per action. Manifest declarations alone are not approval.
+    approved_assistant_actions: tuple[str, ...] = ()
+    # Host-owned list of resource and relation IDs this plugin may discover.
+    resource_read_types: tuple[str, ...] = ()
+    resource_read_relations: tuple[str, ...] = ()
 
 
 def lazy_module_factory(module_name, factory_name="create_plugin"):
@@ -91,16 +105,23 @@ class _Staged:
     blueprints: list[tuple[Blueprint, dict, str | None, dict]] = field(default_factory=list)
     menus: list[dict] = field(default_factory=list)
     permissions: list[str] = field(default_factory=list)
+    assistant_actions: dict[str, object] = field(default_factory=dict)
 
 
 class PluginContext:
     """Restricted plugin-facing registration context; registration is staged."""
-    def __init__(self, name, services, config, stage):
+    def __init__(self, name, services, config, stage, *, manifest=None,
+                 approved_assistant_actions=()):
         self.name = name
         self.services = services
         self.config = config.for_plugin(name)
         self.secrets = getattr(services, "secrets", None)
         self._stage = stage
+        self.settings = getattr(services, "plugin_configuration", None)
+        self.resources = getattr(services, "resources", None)
+        self._assistant_action_ids = frozenset(
+            item.get("id") for item in getattr(manifest, "assistant_actions", ()))
+        self._approved_assistant_actions = frozenset(approved_assistant_actions)
 
     def add_blueprint(self, blueprint, **options):
         if not isinstance(blueprint, Blueprint):
@@ -135,20 +156,35 @@ class PluginContext:
 
     def add_menu_item(self, item):
         if not isinstance(item, Mapping) or not all(
-                key in item for key in ("key", "label", "endpoint", "permission")):
-            raise ValueError("menu item requires key, label, endpoint, and permission")
+                key in item for key in ("key", "label", "endpoint")):
+            raise ValueError("menu item requires key, label, and endpoint")
         label = item["label"]
         if not isinstance(label, Mapping) or not all(
                 isinstance(label.get(language), str) for language in ("pt", "en")):
             raise ValueError("menu labels require Portuguese and English text")
-        self.add_permission(item["permission"])
-        self._stage.menus.append(dict(item))
+        permission = item.get("permission")
+        if permission is not None:
+            self.add_permission(permission)
+        normalized = dict(item)
+        normalized["permission"] = permission
+        self._stage.menus.append(normalized)
 
     def add_permission(self, permission):
         if not isinstance(permission, str) or not re.fullmatch(
-                r"[a-z][a-z0-9_-]*:[a-z][a-z0-9_-]*", permission):
+                r"[a-z][a-z0-9_-]*:[a-z][a-z0-9_.-]*", permission):
             raise ValueError("permission must use canonical module:action syntax")
         self._stage.permissions.append(permission)
+
+    def register_assistant_action(self, action_id, handler):
+        """Stage an explicitly host-approved manifest action; never exposes arbitrary tools."""
+        if action_id not in self._assistant_action_ids:
+            raise ValueError("assistant action is not declared in the plugin manifest")
+        if action_id not in self._approved_assistant_actions:
+            return False
+        if not callable(handler) or action_id in self._stage.assistant_actions:
+            raise ValueError("assistant action handler is invalid or duplicated")
+        self._stage.assistant_actions[action_id] = handler
+        return True
 
 
 class PluginManager:
@@ -166,7 +202,10 @@ class PluginManager:
         self.diagnostics = {}
         self.menus = []
         self.permissions = set()
+        self.permission_owners = {}
         self._instances = {}
+        self.assistant_action_handlers = {}
+        self.assistant_actions = {}
         self._disabled = set()
         if csrf_protector is None:
             raise ValueError("Core requires a CSRF protector")
@@ -261,6 +300,28 @@ class PluginManager:
             if not isinstance(dependency, str) or not re.fullmatch(
                     r"[a-z][a-z0-9-]{0,62}", dependency):
                 raise PluginCompatibilityError(f"invalid dependency identifier for {manifest.name}")
+        if not isinstance(manifest.assistant_actions, tuple):
+            raise PluginCompatibilityError(f"invalid assistant action list for {manifest.name}")
+        seen_action_ids = set()
+        try:
+            for item in manifest.assistant_actions:
+                parsed = parse_assistant_action(
+                    item, plugin_id=manifest.name, plugin_permissions=manifest.permissions)
+                local_id = parsed.id.split(".", 1)[1]
+                if local_id in seen_action_ids:
+                    raise ValueError("duplicate assistant action")
+                seen_action_ids.add(local_id)
+        except (TypeError, ValueError) as exc:
+            raise PluginCompatibilityError(
+                f"invalid assistant action declaration for {manifest.name}") from exc
+        from .plugin_configuration import validate_configuration_schema
+        try:
+            validate_configuration_schema(
+                manifest.configuration_schema, legacy_keys=manifest.configuration,
+                plugin_id=manifest.name)
+        except (TypeError, ValueError) as exc:
+            raise PluginCompatibilityError(
+                f"invalid configuration schema for {manifest.name}") from exc
 
     def _validate_stage(self, name, stage):
         names = [blueprint.name for blueprint, _, _, _ in stage.blueprints]
@@ -272,13 +333,18 @@ class PluginManager:
                 or len(set(keys)) != len(keys) or existing_keys.intersection(keys)):
             raise PluginFatalError(f"invalid or duplicate menu key in plugin {name}")
         for item in stage.menus:
-            if item["permission"] not in stage.permissions:
+            if item["permission"] is not None and item["permission"] not in stage.permissions:
                 raise PluginFatalError(f"menu permission not registered by plugin {name}")
             if not isinstance(item["endpoint"], str) or "." not in item["endpoint"]:
                 raise PluginFatalError(f"invalid menu endpoint in plugin {name}")
             if not any(item["endpoint"].startswith(blueprint.name + ".")
                        for blueprint, _, _, _ in stage.blueprints):
                 raise PluginFatalError(f"menu endpoint is outside plugin blueprints for {name}")
+        source = self.sources[name]
+        self._validate_assistant_action_allowlist(source)
+        if set(stage.assistant_actions) != set(source.approved_assistant_actions):
+            raise PluginFatalError(
+                f"approved assistant actions were not fully registered by plugin {name}")
 
     def _scoped_services(self, source):
         ports = self._plugin_ports
@@ -287,7 +353,25 @@ class PluginManager:
         for key in source.port_keys:
             if key in ports:
                 allowed[key] = ports[key]
-        return _PluginServicesView(self.services, MappingProxyType(allowed))
+        configuration = getattr(self.services, "plugin_configuration", None)
+        scoped_configuration = (configuration.for_plugin(
+                                    source.manifest.name,
+                                    source.manifest.configuration_schema)
+                                if configuration is not None else None)
+        resource_registry = getattr(self.services, "resource_registry", None)
+        resources = (resource_registry.for_plugin(
+            source.manifest.name, source.manifest,
+            readable_types=source.resource_read_types,
+            readable_relations=source.resource_read_relations,
+            identity=self.services.identity,
+            client_context=self.services.client_context,
+            authorization=self.services.authorization,
+            active_plugin=lambda plugin_id: (plugin_id == "core"
+                                             or self.states.get(plugin_id) == "enabled"))
+            if resource_registry is not None else None)
+        return _PluginServicesView(
+            self.services, MappingProxyType(allowed), scoped_configuration,
+            resources=resources)
 
     @staticmethod
     def _validate_port_keys(source):
@@ -297,6 +381,25 @@ class PluginManager:
                 or len(set(keys)) != len(keys)):
             raise PluginFatalError(
                 f"invalid capability allowlist for {source.manifest.name}")
+        for field, values in (("resource types", source.resource_read_types),
+                              ("resource relations", source.resource_read_relations)):
+            if (not isinstance(values, tuple)
+                    or any(not isinstance(item, str) or re.fullmatch(
+                        r"[a-z][a-z0-9_.-]{0,79}", item) is None for item in values)
+                    or len(set(values)) != len(values)):
+                raise PluginFatalError(
+                    f"invalid host {field} allowlist for {source.manifest.name}")
+
+    @staticmethod
+    def _validate_assistant_action_allowlist(source):
+        allowed = source.approved_assistant_actions
+        declared = {item.get("id") for item in source.manifest.assistant_actions}
+        if (not isinstance(allowed, tuple)
+                or any(not isinstance(item, str) for item in allowed)
+                or len(set(allowed)) != len(allowed)
+                or not set(allowed).issubset(declared)):
+            raise PluginFatalError(
+                f"invalid assistant action allowlist for {source.manifest.name}")
 
     @staticmethod
     def _relative_endpoint(blueprint, endpoint):
@@ -411,7 +514,11 @@ class PluginManager:
                 continue
             stage = _Staged()
             source = self.sources[name]
-            context = PluginContext(name, self._scoped_services(source), self.config, stage)
+            self._validate_assistant_action_allowlist(source)
+            context = PluginContext(
+                name, self._scoped_services(source), self.config, stage,
+                manifest=manifest,
+                approved_assistant_actions=source.approved_assistant_actions)
             plugin = None
             try:
                 loader = source.loader
@@ -420,6 +527,16 @@ class PluginManager:
                            for method in ("register", "initialize", "shutdown")):
                     raise PluginInitializationError("plugin lifecycle is incomplete")
                 plugin.register(context)
+                if manifest.integration_contract:
+                    registered_permissions = set(stage.permissions) - {"core:authenticated"}
+                    if not registered_permissions.issubset(set(manifest.permissions)):
+                        raise PluginFatalError(
+                            f"plugin {name} registered a permission absent from its manifest")
+                    declared_navigation = {item["key"] for item in manifest.navigation}
+                    registered_navigation = {item["key"] for item in stage.menus}
+                    if declared_navigation and declared_navigation != registered_navigation:
+                        raise PluginFatalError(
+                            f"plugin {name} navigation does not match its manifest")
                 self._validate_stage(name, stage)
             except PluginFatalError:
                 self._shutdown_plugin(plugin, context)
@@ -531,6 +648,16 @@ class PluginManager:
         for name, plugin, context, stage in candidates:
             self.menus.extend(stage.menus)
             self.permissions.update(stage.permissions)
+            for permission in stage.permissions:
+                if permission == "core:authenticated":
+                    continue
+                self.permission_owners.setdefault(permission, set()).add(name)
+            declared_actions = {item["id"]: item for item in
+                                self.sources[name].manifest.assistant_actions}
+            for local_id, handler in stage.assistant_actions.items():
+                qualified_id = f"{name}.{local_id}"
+                self.assistant_actions[qualified_id] = declared_actions[local_id]
+                self.assistant_action_handlers[qualified_id] = handler
             self._instances[name] = (plugin, context)
             self.states[name] = "enabled"
             self.diagnostics[name] = {

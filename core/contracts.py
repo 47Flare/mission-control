@@ -33,6 +33,8 @@ class AuthorizationRequest:
     client: ClientContext | None = None
     hosting: HostingContext | None = None
     resource_id: str | None = None
+    # Optional extension for resource-scoped plugin actions; default preserves v1 callers.
+    resource_type: str | None = None
 
 
 @dataclass(frozen=True)
@@ -148,6 +150,41 @@ class SecretProvider(Protocol):
     def get_secret(self, name: str) -> str | None: ...
 
 
+class PluginPermissionLifecycle(Protocol):
+    """Permanently revoke a plugin's user grants before deactivate/uninstall."""
+
+    def revoke_plugin_permissions(self, plugin_id: str, actor_ref: str) -> None: ...
+
+
+class PluginConfigurationView(Protocol):
+    """Read-only settings for the plugin that received this view."""
+    def get(self, key: str, default: Any = None) -> Any: ...
+    def get_secret(self, key: str) -> str | None: ...
+
+
+class PluginConfigurationProvider(Protocol):
+    """Host provider; PluginManager scopes it before exposing it to a plugin."""
+    def for_plugin(self, plugin_id: str, fields: Sequence[Mapping[str, Any]]) -> PluginConfigurationView: ...
+
+
+class ResourceRegistryView(Protocol):
+    """Plugin-scoped access to resources in the active Core account context."""
+    def register(self, account_id: str, service_id: str, resource_type: str,
+                 external_ref: str, metadata: Mapping[str, Any]) -> Any: ...
+    def update(self, resource_id: str, *, expected_revision: int,
+               metadata: Mapping[str, Any] | None = None,
+               status: str | None = None, service_id: str | None = None) -> Any: ...
+    def invalidate(self, resource_id: str, *, expected_revision: int) -> Any: ...
+    def relate(self, source_id: str, relation_type: str, target_id: str) -> Any: ...
+    def unrelate(self, relation_id: str) -> None: ...
+    def discover(self, resource_type: str, *, permission: str) -> Sequence[Any]: ...
+    def get(self, resource_id: str, *, permission: str) -> Any | None: ...
+    def related(self, resource_id: str, relation_type: str,
+                *, permission: str) -> Sequence[Any]: ...
+    def discover_services(self, resource_type: str,
+                          *, permission: str) -> Sequence[Mapping[str, Any]]: ...
+
+
 @dataclass(frozen=True)
 class CoreServices:
     identity: IdentityService
@@ -162,6 +199,11 @@ class CoreServices:
     plugin_ports: Mapping[str, Any] = field(default_factory=dict)
     # Optional transitional adapter; it never owns login or OAuth callbacks.
     sessions: SessionLifecycleService | None = None
+    plugin_permission_lifecycle: PluginPermissionLifecycle | None = None
+    plugin_configuration: PluginConfigurationProvider | None = None
+    # Optional generic cross-plugin resource index. PluginManager exposes only
+    # a provider-scoped view to explicitly approved sources.
+    resource_registry: Any | None = None
 
 
 @dataclass(frozen=True)
@@ -172,6 +214,27 @@ class PluginManifest:
     api_min: str = CORE_API_VERSION
     api_max: str = CORE_API_VERSION
     dependencies: tuple[str, ...] = ()
+    # Descriptive integration contract. Empty permissions are valid; any
+    # protected routes still require a Core policy at registration time.
+    features: tuple[str, ...] = ()
+    permissions: tuple[str, ...] = ()
+    services: tuple[str, ...] = ()
+    navigation: tuple[Mapping[str, Any], ...] = ()
+    configuration: tuple[str, ...] = ()
+    email_integrations: tuple[str, ...] = ()
+    ai_actions: tuple[str, ...] = ()
+    integration_contract: bool = False
+    # Experimental typed action metadata; legacy ai_actions remains unchanged.
+    assistant_actions: tuple[Mapping[str, Any], ...] = ()
+    # Declarative form fields, separate from legacy key-only configuration.
+    configuration_schema: tuple[Mapping[str, Any], ...] = ()
+    # Optional Resource Registry v1 additive extension. These declarations
+    # describe ownership/relation shapes; they do not grant consumer read access.
+    resource_registry_version: int | None = None
+    resource_types: tuple[Mapping[str, Any], ...] = ()
+    resource_relations: tuple[Mapping[str, Any], ...] = ()
+    email_templates: tuple[str, ...] = ()
+    events: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

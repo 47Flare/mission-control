@@ -47,6 +47,14 @@ class _SyntheticHost:
         return None
 
 
+class _SyntheticPermissionLifecycle:
+    def __init__(self):
+        self.revoked = []
+
+    def revoke_plugin_permissions(self, plugin_id, actor_ref):
+        self.revoked.append((plugin_id, actor_ref))
+
+
 class _ReportsPlugin:
     """A minimal synthetic distribution used only to exercise dependency rules."""
 
@@ -97,11 +105,13 @@ class G61PluginCommandCenterE2ETests(unittest.TestCase):
             Path(self._tmp.name) / "plugin-state.sqlite")
         self.store.initialize_schema()
         self.host = _SyntheticHost()
+        self.permission_lifecycle = _SyntheticPermissionLifecycle()
         self.services = CoreServices(
             identity=self.host,
             authorization=self.host,
             audit=self.host,
             plugin_ports={},
+            plugin_permission_lifecycle=self.permission_lifecycle,
         )
 
     def compose(self, *, additional_plugin_specs=()):
@@ -316,6 +326,7 @@ class G61PluginCommandCenterE2ETests(unittest.TestCase):
         disabled = self.set_state(second_admin, "ticker", False, 1,
                                   "disable-for-compose")
         self.assertEqual(disabled.status_code, 200)
+        self.assertEqual(self.permission_lifecycle.revoked[0][0], "ticker")
         pending_disable = self.plugin_row(
             second_admin.get("/dashboard/admin/plugins"))
         self.assertEqual(pending_disable["status"]["desired"], "disabled")

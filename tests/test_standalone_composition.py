@@ -23,7 +23,9 @@ class _LocalAuthStore:
     def initialize_schema(self):
         db = sqlite3.connect(self.path)
         try:
-            db.execute("CREATE TABLE IF NOT EXISTS standalone_admins (id TEXT PRIMARY KEY)")
+            db.execute("""CREATE TABLE IF NOT EXISTS standalone_admins (
+                admin_id TEXT PRIMARY KEY, username TEXT, active INTEGER,
+                created_at TEXT, updated_at TEXT)""")
             db.commit()
         finally:
             db.close()
@@ -31,7 +33,8 @@ class _LocalAuthStore:
     def bootstrap_admin(self, username, password):
         db = sqlite3.connect(self.path)
         try:
-            db.execute("INSERT INTO standalone_admins(id) VALUES ('synthetic-admin')")
+            db.execute("""INSERT INTO standalone_admins
+                VALUES ('synthetic-admin','synthetic-admin',1,'2026-01-01','2026-01-01')""")
             db.commit()
         finally:
             db.close()
@@ -59,9 +62,10 @@ class _TestIdentity:
 class _TestAuthorization:
     def authorize(self, request):
         return AuthorizationDecision(
-            request.identity.authenticated is True
-            and request.identity.role == "superadmin"
-            and request.permission == "admin:plugins")
+            request.identity.authenticated is True and (
+                request.permission == "core:authenticated"
+                or (request.identity.role == "superadmin"
+                    and request.permission == "admin:plugins")))
 
 
 class _TestAudit:
@@ -173,6 +177,7 @@ class StandaloneCompositionTests(unittest.TestCase):
     def test_standalone_composes_core_shell_and_read_only_empty_plugin_manager(self):
         app = self._initialized_app()
         manager = app.extensions["47flare.plugin_manager"]
+        self.assertFalse(app.extensions["47flare.google_oidc.enabled"])
         self.assertEqual(manager.sources, {})
         self.assertEqual(manager.trusted_plugins, frozenset())
         self.assertEqual(manager._instances, {})
@@ -190,6 +195,119 @@ class StandaloneCompositionTests(unittest.TestCase):
         self.assertFalse(any(method == "POST" and path.endswith("/state") for path, method in rules))
         self.assertFalse(any("plugin-lifecycle" in path for path, _method in rules))
         self.assertNotIn(("/dashboard/admin/plugin-lifecycle/status", "GET"), rules)
+
+    def test_standalone_composes_only_a_host_approved_distribution(self):
+        initialize_standalone_instance(self.root)
+        _LocalAuthStore(self.root / "standalone.sqlite3").bootstrap_admin(
+            "synthetic-admin", "synthetic-test-password")
+        catalog = {"format": 1, "plugins": [{
+            "name": "core2-reference",
+            "distribution_name": "47flare-core2-reference-plugin",
+            "entry_point_name": "core2-reference",
+            "entry_point_value": "flare_core2_reference:create_plugin",
+            "module_name": "flare_core2_reference",
+            "manifest_path": "flare_core2_reference/manifest.json",
+            "port_keys": [],
+            "initialize_on_startup": True,
+        }]}
+        (self.root / "plugins.json").write_text(json.dumps(catalog), encoding="utf-8")
+        fake_package = types.ModuleType("flare_core2_reference")
+        def create_plugin():
+            class Plugin:
+                def register(self, context):
+                    blueprint = Blueprint("standalone_reference", __name__)
+                    @blueprint.get("/reference/status")
+                    def status():
+                        return {"status": "ok"}
+                    context.add_blueprint(blueprint, permission="core:authenticated")
+                    context.add_menu_item({"key": "reference.status",
+                        "label": {"pt": "Estado", "en": "Status"},
+                        "endpoint": "standalone_reference.status"})
+                def initialize(self, _context): pass
+                def shutdown(self, _context): pass
+            return Plugin()
+        fake_package.create_plugin = create_plugin
+        from core import plugin_sources
+        metadata = types.SimpleNamespace(Name="47flare-core2-reference-plugin",
+                                         Version="1.0.0")
+        verified_distribution = types.SimpleNamespace(metadata=metadata, files=())
+        verified = types.SimpleNamespace(distribution=verified_distribution,
+            manifest=json.loads((Path(__file__).resolve().parents[1] /
+                "sdk/examples/47flare_core2_reference_plugin/flare_core2_reference/manifest.json").read_text()),
+            entry_point=types.SimpleNamespace(value="flare_core2_reference:create_plugin"),
+            module_name="flare_core2_reference")
+        with patch.dict(sys.modules, {"flare_core2_reference": fake_package}), \
+             patch.object(plugin_sources, "resolve_installed_plugin", return_value=verified), \
+             patch.object(plugin_sources, "read_verified_manifest", return_value=verified.manifest), \
+             patch.object(plugin_sources, "load_verified_plugin", return_value=create_plugin()):
+            app = create_standalone_app(self.root)
+            plugin_manager = app.extensions["47flare.plugin_manager"]
+            self.assertEqual(plugin_manager.trusted_plugins, frozenset({"core2-reference"}))
+            self.assertEqual(plugin_manager.sources["core2-reference"].manifest.permissions, ())
+            self.assertEqual(plugin_manager.states["core2-reference"], "disabled")
+            self.assertIn(("/dashboard/admin/plugins/<plugin_id>/state", "POST"), {
+                (rule.rule, method) for rule in app.url_map.iter_rules()
+                for method in rule.methods if method not in {"HEAD", "OPTIONS"}})
+
+            def browser(current_app):
+                client = current_app.test_client()
+                with client.session_transaction() as state:
+                    state["test_admin"] = True
+                    state["_core_csrf_token"] = "synthetic-csrf-token-standalone-test"
+                return client
+
+            def state_change(current_app, revision, enabled, key):
+                return browser(current_app).post(
+                    "/dashboard/admin/plugins/core2-reference/state",
+                    json={"enabled": enabled, "expected_revision": revision,
+                          "idempotency_key": key},
+                    headers={"X-CSRF-Token": "synthetic-csrf-token-standalone-test"})
+
+            anonymous = app.test_client()
+            self.assertEqual(anonymous.get("/reference/status").status_code, 404)
+            self.assertEqual(browser(app).get("/dashboard/admin/plugins").status_code, 200)
+            enabled = state_change(app, 0, True, "reference-enable-001")
+            self.assertEqual(enabled.status_code, 200)
+            self.assertEqual(enabled.json["status"], "pending")
+
+            app = create_standalone_app(self.root)
+            self.assertEqual(app.extensions["47flare.plugin_manager"].states[
+                "core2-reference"], "enabled")
+            self.assertEqual(app.extensions["47flare.plugin_manager"].menus[0]["key"],
+                             "reference.status")
+            self.assertEqual(browser(app).get("/reference/status").status_code, 200)
+            self.assertEqual(app.test_client().get("/reference/status").status_code, 401)
+            dashboard = browser(app).get("/dashboard/")
+            self.assertEqual(dashboard.status_code, 200)
+            self.assertIn(b"Estado", dashboard.data)
+            self.assertEqual(app.test_client().get("/core/health").status_code, 200)
+
+            disabled = state_change(app, 1, False, "reference-disable-001")
+            self.assertEqual(disabled.status_code, 200)
+            app = create_standalone_app(self.root)
+            self.assertEqual(app.test_client().get("/reference/status").status_code, 404)
+            self.assertEqual(app.test_client().get("/core/health").status_code, 200)
+
+            reactivated = state_change(app, 2, True, "reference-enable-002")
+            self.assertEqual(reactivated.status_code, 200)
+            app = create_standalone_app(self.root)
+            self.assertEqual(browser(app).get("/reference/status").status_code, 200)
+
+            deactivated_for_removal = state_change(app, 3, False,
+                                                   "reference-disable-002")
+            self.assertEqual(deactivated_for_removal.status_code, 200)
+            app = create_standalone_app(self.root)
+            (self.root / "plugins.json").unlink()
+            app = create_standalone_app(self.root)
+            self.assertEqual(app.extensions["47flare.plugin_manager"].sources, {})
+            self.assertEqual(app.test_client().get("/reference/status").status_code, 404)
+            self.assertEqual(app.test_client().get("/core/health").status_code, 200)
+
+            (self.root / "plugins.json").write_text(json.dumps(catalog), encoding="utf-8")
+            app = create_standalone_app(self.root)
+            self.assertEqual(app.extensions["47flare.plugin_manager"].states[
+                "core2-reference"], "disabled")
+            self.assertEqual(app.test_client().get("/reference/status").status_code, 404)
 
     def test_dashboard_manager_and_logout_are_superadmin_only_and_csrf_protected(self):
         app = self._initialized_app()

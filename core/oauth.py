@@ -192,7 +192,8 @@ class CoreOAuthFlow:
         if isinstance(key, str):
             session.pop(key, None)
 
-    def callback(self, *, state, code):
+    def verify_callback(self, *, state, code):
+        """Consume and validate provider state/claims without resolving or logging in."""
         try:
             nonce = self.state_store.consume(state)
         except Exception as exc:
@@ -228,6 +229,10 @@ class CoreOAuthFlow:
             self._audit("auth.oauth_failed", {
                 "stage": "identity_validation", "reason": "invalid_identity"})
             raise OAuthFlowError("invalid_identity")
+        return provider_identity
+
+    def callback(self, *, state, code):
+        provider_identity = self.verify_callback(state=state, code=code)
         try:
             identity = self.identity_resolver(provider_identity)
         except Exception as exc:

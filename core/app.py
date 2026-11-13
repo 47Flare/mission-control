@@ -118,6 +118,12 @@ def mount_core_plugins(app, *, services, sources=(), enabled_plugins=(), trusted
     manager.discover(sources)
     manager.activate(enabled_plugins)
     app.extensions["47flare.plugin_manager"] = manager
+    resource_registry = getattr(services, "resource_registry", None)
+    if resource_registry is not None:
+        resource_registry.synchronize_lifecycle({
+            plugin_id: state == "enabled" for plugin_id, state in manager.states.items()
+        })
+        app.extensions["47flare.resource_registry"] = resource_registry
     if snapshot is not None:
         actual_states = {}
         for plugin_id in catalog_ids:

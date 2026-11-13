@@ -52,6 +52,7 @@
     confirmRollback:['Pedir rollback para esta versão aprovada? A versão atual mantém-se até nova composição confirmada.','Request rollback to this approved version? The current version remains until a new composition is confirmed.'],
     confirmRemove:['Retirar o plugin da próxima composição? Isto não apaga o pacote nem dados.','Remove this plugin from the next composition? This does not delete the package or data.'],
     refreshStatus:['Atualizar estado','Refresh status'], history:['Histórico','History'],
+    pluginSettings:['Configurações','Settings'],
     artifactRef:['Artefacto','Artifact'], currentComposition:['Composição','Composition'],
     fromArtifact:['de','from']
   };
@@ -97,6 +98,21 @@
     const dependencies = Array.isArray(plugin.dependencies) ? plugin.dependencies : [];
     const deps = element('p','plugin-detail',`${tr('dependencies')}${dependencies.length ? ` ${dependencies.join(', ')}` : ' —'}`);
     card.append(heading, badges, detail, deps);
+    const manifest = plugin.manifest && typeof plugin.manifest === 'object' ? plugin.manifest : {};
+    const declarations = [
+      ['Features', 'Funcionalidades', manifest.features],
+      ['Capabilities', 'Permissões', manifest.permissions],
+      ['Services', 'Serviços', manifest.services],
+      ['Email integrations', 'Integrações de email', manifest.email_integrations],
+      ['Email templates', 'Templates de email', manifest.email_templates],
+      ['Events', 'Eventos', manifest.events],
+      ['Assistant actions', 'Ações de assistente', (manifest.assistant_actions || []).map((item) => item.id)]
+    ];
+    declarations.forEach(([enLabel, ptLabel, items]) => {
+      if (Array.isArray(items) && items.length) {
+        card.append(element('p','plugin-detail',`${english() ? enLabel : ptLabel}: ${items.join(', ')}`));
+      }
+    });
     if (plugin.diagnostic) card.append(element('p','plugin-detail',`${tr('diagnostic')} ${plugin.diagnostic}`));
 
     const actions = element('div','plugin-actions');
@@ -113,6 +129,14 @@
     button.setAttribute('aria-label', `${button.textContent}: ${plugin.display_name || plugin.id || ''}`);
     button.addEventListener('click', () => changeState(plugin, button));
     actions.append(button);
+    const settingsFields = plugin.manifest && Array.isArray(plugin.manifest.configuration_schema)
+      ? plugin.manifest.configuration_schema : [];
+    if (plugin.installed && currentState === 'enabled' && appliedState === 'enabled'
+        && settingsFields.length > 0 && plugin.id) {
+      const settingsLink = element('a','plugin-settings-link',tr('pluginSettings'));
+      settingsLink.href = `/dashboard/admin/plugins/${encodeURIComponent(plugin.id)}/settings`;
+      actions.append(settingsLink);
+    }
     const history = document.createElement('details');
     history.className = 'plugin-history';
     const summary = element('summary','',tr('history'));

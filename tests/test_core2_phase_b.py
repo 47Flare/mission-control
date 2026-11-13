@@ -1,0 +1,275 @@
+from __future__ import annotations
+
+import secrets
+import tempfile
+import unittest
+from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+
+from core.administration import AdministrationStore
+from core.local_auth import LocalAuthStore
+from core.standalone import create_standalone_app, initialize_standalone_instance
+
+
+class FakeMailer:
+    configured = True
+
+    def __init__(self):
+        self.calls=[]
+
+    def send_activation_invite(self, **values):
+        from core.transactional_mail import MailSubmission
+        self.calls.append(values)
+        return MailSubmission("sent")
+
+
+class Core2PhaseBTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="core2-phase-b-")
+        self.root = Path(self.temp.name) / "instance"
+        initialize_standalone_instance(self.root)
+        self.db = self.root / "standalone.sqlite3"
+        self.auth = LocalAuthStore(self.db, rate_limit_key=b"synthetic-phase-b-rate-limit-key-32")
+        self.actor = self.auth.bootstrap_admin(
+            "owner@example.test", "Synthetic-Phase-B-Superadmin-Passphrase-2032!")
+        self.store = AdministrationStore(self.db)
+        self.app = create_standalone_app(self.root)
+        self.app.config.update(TESTING=True, SESSION_COOKIE_SECURE=True)
+        self.admin = self.app.test_client()
+        self.login_admin()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def csrf(self, client, path):
+        client.get(path)
+        with client.session_transaction() as session:
+            return session["csrf"]
+
+    def login_admin(self):
+        token = self.csrf(self.admin, "/dashboard/login") if hasattr(self, "admin") else None
+        # During setUp the client is assigned after the app is composed.
+        if token is None:
+            return
+        result = self.admin.post("/dashboard/login", data={
+            "username": "owner@example.test",
+            "password": "Synthetic-Phase-B-Superadmin-Passphrase-2032!",
+            "csrf": token,
+        })
+        self.assertEqual(result.status_code, 303)
+
+    def make_operation(self, *, email="new.customer@example.test", package_id="",
+                       service_ids=(), features=("core.client_services",),
+                       capabilities=("servers:view",), new_service=None):
+        return {
+            "account_name": "Synthetic Customer LLC",
+            "display_name": "Synthetic Responsible",
+            "email": email,
+            "package_id": package_id,
+            "custom_package_name": "Synthetic Custom Package" if not package_id else "",
+            "features": list(features), "capabilities": list(capabilities),
+            "service_ids": list(service_ids), "new_service": new_service,
+        }
+
+    def test_atomic_customer_operation_is_idempotent_and_reuses_existing_package_and_service(self):
+        package = self.store.create_package(
+            self.actor, "Synthetic Existing Package", "", ["servers:view"],
+            features=["core.client_services"])
+        catalog_service = self.store.create_service_catalog_entry(
+            self.actor, "Synthetic Email Service", "email")
+        values = self.make_operation(package_id=package, service_ids=[catalog_service],
+                                     features=(), capabilities=())
+        key = secrets.token_urlsafe(32)
+        result = self.store.create_customer_operation(
+            self.actor, key, values, available_capabilities=("servers:view",),
+            available_features=("core.client_services",))
+        replay = self.store.create_customer_operation(
+            self.actor, key, values, available_capabilities=("servers:view",),
+            available_features=("core.client_services",))
+        self.assertFalse(result["replayed"])
+        self.assertTrue(replay["replayed"])
+        self.assertEqual(result["account_id"], replay["account_id"])
+        self.assertEqual(result["user_id"], replay["user_id"])
+        snapshot = self.store.snapshot()
+        self.assertEqual(len(snapshot["accounts"]), 1)
+        self.assertEqual(len(snapshot["users"]), 1)
+        self.assertEqual(snapshot["memberships"][0]["role"], "manager")
+        self.assertEqual(snapshot["grants"], [])
+        self.assertEqual(snapshot["account_packages"][0]["package_id"], package)
+        self.assertEqual(snapshot["account_services"][0]["catalog_service_id"], catalog_service)
+        self.assertTrue({"account.created", "membership.created", "package.assigned"}.issubset(
+            {row["event"] for row in snapshot["audit"]}))
+        modified = dict(values, email="different@example.test")
+        with self.assertRaisesRegex(ValueError, "operation_key_conflict"):
+            self.store.create_customer_operation(self.actor, key, modified,
+                available_capabilities=("servers:view",), available_features=("core.client_services",))
+
+    def test_new_client_identity_can_join_multiple_accounts_and_custom_service_is_not_provisioned(self):
+        first = self.store.create_customer_operation(self.actor, secrets.token_urlsafe(32),
+            self.make_operation(email="shared@example.test", new_service={
+                "name":"Synthetic Hosting","service_type":"hosting","plugin_id":None,
+                "reference":"ref-test"}),
+            available_capabilities=("servers:view",), available_features=("core.client_services",))
+        second_values = self.make_operation(email="shared@example.test")
+        second_values["account_name"] = "Synthetic Second Account"
+        second = self.store.create_customer_operation(self.actor,secrets.token_urlsafe(32),
+            second_values,available_capabilities=("servers:view",),
+            available_features=("core.client_services",))
+        self.assertEqual(first["user_id"], second["user_id"])
+        snapshot = self.store.snapshot()
+        self.assertEqual(len(snapshot["users"]), 1)
+        self.assertEqual(len([m for m in snapshot["memberships"] if m["user_id"] == first["user_id"]]), 2)
+        self.assertEqual(len(snapshot["account_services"]), 1)
+        self.assertEqual(snapshot["account_services"][0]["status"], "unprovisioned")
+        self.assertEqual(snapshot["grants"], [])
+
+    def test_unavailable_feature_rolls_back_customer_operation(self):
+        values = self.make_operation(features=("plugin.fake.feature",))
+        with self.assertRaisesRegex(ValueError, "feature_unavailable"):
+            self.store.create_customer_operation(self.actor,secrets.token_urlsafe(32),values,
+                available_capabilities=("servers:view",),available_features=("core.client_services",))
+        snapshot = self.store.snapshot()
+        self.assertEqual(snapshot["accounts"], [])
+        self.assertEqual(snapshot["users"], [])
+        self.assertEqual(snapshot["packages"], [])
+
+    def test_unavailable_plugin_is_rejected_for_new_service_on_form_and_api(self):
+        manager = self.app.extensions["47flare.plugin_manager"]
+        manager.states["synthetic-disabled"] = "disabled"
+        catalog_id = self.store.create_service_catalog_entry(self.actor,
+            "Synthetic Unavailable Catalog Service", "other", plugin_id="synthetic-disabled")
+        values = self.make_operation(email="disabled-plugin@example.test", new_service={
+            "name": "Synthetic Disabled Service", "service_type": "other",
+            "plugin_id": "synthetic-disabled", "reference": ""})
+        token = self.csrf(self.admin, "/dashboard/admin/core/customers")
+        form = {"csrf": token, "operation_key": secrets.token_urlsafe(32), **values}
+        form["capabilities"] = values["capabilities"]
+        form["features"] = values["features"]
+        form["new_service_name"] = values["new_service"]["name"]
+        form["new_service_type"] = values["new_service"]["service_type"]
+        form["new_service_plugin"] = values["new_service"]["plugin_id"]
+        response = self.admin.post("/dashboard/admin/core/customers", data=form)
+        self.assertIn("error=plugin_unavailable", response.location)
+        self.assertEqual(self.store.snapshot()["accounts"], [])
+        api = self.admin.post("/api/v1/core/customers", json=values,
+            headers={"X-CSRF-Token": token, "Idempotency-Key": secrets.token_urlsafe(32)})
+        self.assertEqual(api.status_code, 400)
+        self.assertEqual(api.json["error"], "plugin_unavailable")
+        self.assertEqual(self.store.snapshot()["accounts"], [])
+        self.assertEqual(self.store.snapshot()["account_services"], [])
+        linked_values = self.make_operation(email="disabled-linked-service@example.test",
+            service_ids=[catalog_id], new_service=None)
+        linked_api = self.admin.post("/api/v1/core/customers", json=linked_values,
+            headers={"X-CSRF-Token":token, "Idempotency-Key":secrets.token_urlsafe(32)})
+        self.assertEqual(linked_api.status_code,400)
+        self.assertEqual(linked_api.json["error"],"plugin_unavailable")
+        service_api = self.admin.post("/api/v1/core/accounts/synthetic-account/services",
+            json={"service_id":catalog_id},headers={"X-CSRF-Token":token})
+        self.assertEqual(service_api.status_code,400)
+        self.assertEqual(service_api.json["error"],"plugin_unavailable")
+
+    def test_concurrent_retry_with_same_idempotency_key_creates_only_one_customer(self):
+        values=self.make_operation(email="concurrent@example.test")
+        key=secrets.token_urlsafe(32)
+        def submit(_):
+            return self.store.create_customer_operation(self.actor,key,values,
+                available_capabilities=("servers:view",),
+                available_features=("core.client_services",))
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results=list(pool.map(submit,(1,2)))
+        self.assertEqual(results[0]["account_id"],results[1]["account_id"])
+        self.assertEqual(sorted(item["replayed"] for item in results),[False,True])
+        snapshot=self.store.snapshot()
+        self.assertEqual(len(snapshot["accounts"]),1)
+        self.assertEqual(len(snapshot["users"]),1)
+        self.assertEqual(len(snapshot["account_packages"]),1)
+
+    def test_last_active_account_manager_cannot_be_removed_or_demoted(self):
+        account = self.store.mutate(self.actor,"account_create",{"name":"Synthetic Managed Account"})
+        users=[]
+        for index in range(2):
+            user=self.store.mutate(self.actor,"user_create",{
+                "display_name":f"Synthetic Manager {index}","email":f"manager{index}@example.test"})
+            self.store.mutate(self.actor,"membership_add",{
+                "user_id":user,"account_id":account,"role":"manager"})
+            token=self.store.issue_activation(user,self.actor)
+            self.assertTrue(self.store.activate_client(token,f"Synthetic-Client-Passphrase-{index}-2032!"))
+            users.append(user)
+        self.store.mutate(self.actor,"membership_remove",{"user_id":users[0],"account_id":account})
+        with self.assertRaisesRegex(ValueError,"last_account_manager"):
+            self.store.mutate(self.actor,"membership_role_update",{
+                "user_id":users[1],"account_id":account,"role":"member"})
+        with self.assertRaisesRegex(ValueError,"last_account_manager"):
+            self.store.mutate(self.actor,"user_disable",{"id":users[1]})
+
+    def test_html_and_versioned_api_are_authenticated_csrf_protected_and_render(self):
+        for path in ("/dashboard/admin/core/customers", "/dashboard/admin/core/packages",
+                     "/dashboard/admin/core/services"):
+            response=self.admin.get(path)
+            self.assertEqual(response.status_code,200,path)
+            self.assertIn(b"<!doctype html>",response.data.lower())
+        client=self.app.test_client()
+        self.assertEqual(client.get("/api/v1/core/packages").status_code,401)
+        self.assertEqual(self.admin.get("/api/v1/core/packages").status_code,200)
+        denied=self.admin.post("/api/v1/core/packages",json={"name":"No CSRF"})
+        self.assertEqual(denied.status_code,400)
+        token=self.csrf(self.admin,"/dashboard/admin/core/packages")
+        created=self.admin.post("/api/v1/core/packages",json={
+            "name":"API Synthetic Package","description":"","features":["core.client_services"],
+            "capabilities":["servers:view"]},headers={"X-CSRF-Token":token})
+        self.assertEqual(created.status_code,201,created.get_data(as_text=True))
+
+    def test_customer_form_can_send_one_activation_invite_after_commit(self):
+        mailer=FakeMailer()
+        self.app.extensions["47flare.core_transactional_mailer"]=mailer
+        token=self.csrf(self.admin,"/dashboard/admin/core/customers")
+        payload={"csrf":token,"operation_key":secrets.token_urlsafe(32),
+            "account_name":"Synthetic Invited Account","display_name":"Synthetic Invitee",
+            "email":"invitee@example.test","package_id":"__custom__",
+            "custom_package_name":"Synthetic Invitation Package",
+            "features":"core.client_services","capabilities":"servers:view",
+            "send_invite":"1"}
+        first=self.admin.post("/dashboard/admin/core/customers",data=payload)
+        self.assertEqual(first.status_code,303)
+        self.assertIn("customer_created_invite_sent",first.location)
+        self.assertEqual(len(mailer.calls),1)
+        user=self.store.snapshot()["users"][0]
+        self.assertEqual(user["status"],"pending")
+        self.assertFalse(user["has_client_credentials"])
+        self.assertEqual(len(self.store.snapshot()["memberships"]),1)
+        again=self.admin.post("/dashboard/admin/core/customers",data=payload)
+        self.assertEqual(again.status_code,303)
+        self.assertEqual(len(mailer.calls),1)
+        self.assertEqual(len(self.store.snapshot()["accounts"]),1)
+
+    def test_client_service_dashboard_is_limited_to_selected_account(self):
+        result=self.store.create_customer_operation(self.actor,secrets.token_urlsafe(32),
+            self.make_operation(email="service.user@example.test"),
+            available_capabilities=("servers:view",),available_features=("core.client_services",))
+        service=self.store.create_service_catalog_entry(self.actor,"Synthetic Service A","support")
+        self.store.associate_catalog_service(self.actor,result["account_id"],service)
+        other=self.store.mutate(self.actor,"account_create",{"name":"Synthetic Other Account"})
+        other_service=self.store.create_service_catalog_entry(self.actor,"Synthetic Service B","hosting")
+        self.store.associate_catalog_service(self.actor,other,other_service)
+        self.assertIsNone(self.store.client_services(result["user_id"],other))
+
+        token=self.store.issue_activation(result["user_id"],self.actor)
+        self.assertTrue(self.store.activate_client(token,"Synthetic-Client-Passphrase-2032-Unique!"))
+        client=self.app.test_client()
+        client.get("/dashboard/client/login")
+        with client.session_transaction() as session:
+            csrf=session["csrf"]
+        logged=client.post("/dashboard/client/login",data={
+            "email":"service.user@example.test","password":"Synthetic-Client-Passphrase-2032-Unique!",
+            "csrf":csrf})
+        self.assertEqual(logged.status_code,303)
+        page=client.get("/dashboard/client/services")
+        self.assertEqual(page.status_code,200)
+        self.assertIn(b"Synthetic Service A",page.data)
+        self.assertNotIn(b"Synthetic Service B",page.data)
+        dashboard=client.get("/dashboard/")
+        self.assertIn(b"/dashboard/client/services",dashboard.data)
+
+
+if __name__ == "__main__":
+    unittest.main()

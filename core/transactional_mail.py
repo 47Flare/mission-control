@@ -1,0 +1,140 @@
+"""Core-owned transactional mail over the existing Stalwart SMTP endpoint.
+
+This module is deliberately independent of optional plugins. The SMTP
+credential is supplied by the service environment and is never logged.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from email.message import EmailMessage
+from email.utils import formataddr
+import os
+import smtplib
+import socket
+import ssl
+from uuid import uuid4
+
+
+SUPPORT_ADDRESS = "support@47flare.com"
+SMTP_HOST = "mx.47flare.com"
+SMTP_PORT = 465
+PUBLIC_BASE_URL = "https://core.47flare.com"
+
+
+@dataclass(frozen=True)
+class MailSubmission:
+    state: str
+    error_code: str | None = None
+
+
+@dataclass(frozen=True)
+class SMTPAuthCheck:
+    state: str
+    error_code: str | None = None
+
+
+class CoreTransactionalMailer:
+    """Small Core transport for operational mail; does not import plugin code."""
+
+    def __init__(self, password: str = "", *, username: str = SUPPORT_ADDRESS,
+                 smtp_factory=None, timeout: float = 12.0):
+        self._password = password if isinstance(password, str) else ""
+        self._username = username
+        self._smtp_factory = smtp_factory
+        self.timeout = timeout
+
+    @classmethod
+    def from_environment(cls):
+        return cls(os.environ.get("FLAREBO_SMTP_PASSWORD", ""),
+                   username=os.environ.get("FLAREBO_SMTP_USERNAME", SUPPORT_ADDRESS))
+
+    @property
+    def configured(self) -> bool:
+        return bool(self._password and self._username == SUPPORT_ADDRESS)
+
+    def send_activation_invite(self, *, recipient: str, display_name: str,
+                               token: str, expires_at: str) -> MailSubmission:
+        if not self.configured:
+            return MailSubmission("unavailable", "smtp_not_configured")
+        if (not isinstance(recipient, str) or not recipient or "\n" in recipient
+                or not isinstance(display_name, str) or "\n" in display_name
+                or not isinstance(token, str) or not token or "\n" in token):
+            return MailSubmission("failed", "message_invalid")
+        link = f"{PUBLIC_BASE_URL}/dashboard/activate#{token}"
+        message = EmailMessage()
+        message["From"] = formataddr(("47Flare Mission Control", SUPPORT_ADDRESS))
+        message["To"] = recipient
+        message["Subject"] = "Convite da 47Flare para o Mission Control"
+        message["Date"] = datetime.now(timezone.utc)
+        message["Message-ID"] = f"<activation-{uuid4().hex}@core.47flare.com>"
+        message.set_content(
+            f"Olá {display_name},\n\n"
+            "Recebeste um convite da 47Flare para ativar o Mission Control.\n"
+            f"Define a tua password nesta ligação, válida durante 48 horas:\n{link}\n\n"
+            "Se não esperavas este convite, ignora esta mensagem.\n\n"
+            "--- English ---\n"
+            f"Hello {display_name},\n\n"
+            "You have received an invitation from 47Flare to activate Mission Control.\n"
+            f"Set your password using this link, valid for 48 hours:\n{link}\n\n"
+            "If you were not expecting this invitation, ignore this message.\n"
+        )
+        return self.submit(message)
+
+    def verify_authentication(self) -> SMTPAuthCheck:
+        """Authenticate to Stalwart over validated TLS without submitting mail."""
+        if not self.configured:
+            return SMTPAuthCheck("unavailable", "smtp_not_configured")
+        factory = self._smtp_factory or smtplib.SMTP_SSL
+        client = None
+        try:
+            client = factory(SMTP_HOST, SMTP_PORT, timeout=self.timeout,
+                             context=ssl.create_default_context())
+            client.ehlo()
+            client.login(self._username, self._password)
+            return SMTPAuthCheck("authenticated")
+        except smtplib.SMTPAuthenticationError:
+            return SMTPAuthCheck("failed", "smtp_auth_rejected")
+        except (smtplib.SMTPException, OSError, socket.timeout, TimeoutError, ssl.SSLError):
+            return SMTPAuthCheck("unavailable", "smtp_connection_failed")
+        except Exception:
+            return SMTPAuthCheck("unavailable", "smtp_connection_failed")
+        finally:
+            if client is not None:
+                try:
+                    client.close()
+                except Exception:
+                    pass
+
+    def submit(self, message: EmailMessage) -> MailSubmission:
+        """Submit one message; SMTP acceptance is not treated as delivery proof."""
+        if not self.configured:
+            return MailSubmission("unavailable", "smtp_not_configured")
+        factory = self._smtp_factory or smtplib.SMTP_SSL
+        client = None
+        try:
+            client = factory(SMTP_HOST, SMTP_PORT, timeout=self.timeout,
+                             context=ssl.create_default_context())
+            client.ehlo()
+            client.login(self._username, self._password)
+            refused = client.send_message(message, from_addr=SUPPORT_ADDRESS,
+                                          to_addrs=[message["To"]])
+            if refused:
+                return MailSubmission("failed", "smtp_recipient_rejected")
+            return MailSubmission("sent", None)
+        except (smtplib.SMTPAuthenticationError, smtplib.SMTPRecipientsRefused,
+                smtplib.SMTPSenderRefused, smtplib.SMTPDataError):
+            return MailSubmission("failed", "smtp_rejected")
+        except (smtplib.SMTPServerDisconnected, socket.timeout, TimeoutError,
+                OSError, ssl.SSLError, smtplib.SMTPException):
+            # A disconnect after DATA may mean the server accepted the mail.
+            # Never retry automatically when the submission result is unknown.
+            return MailSubmission("uncertain", "smtp_result_uncertain")
+        except Exception:
+            return MailSubmission("uncertain", "smtp_result_uncertain")
+        finally:
+            if client is not None:
+                try:
+                    client.quit()
+                except Exception:
+                    pass

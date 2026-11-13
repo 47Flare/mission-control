@@ -11,10 +11,11 @@ import re
 from pathlib import Path
 
 from flask import (Blueprint, abort, current_app, jsonify, render_template,
-                   request, send_from_directory)
+                   redirect, request, send_from_directory)
 from werkzeug.exceptions import HTTPException
 
 from .contracts import AuthorizationDecision, AuthorizationRequest
+from .plugin_registry import PluginRegistry
 from .plugin_state import PluginStateConflict, PluginStateValidationError
 
 
@@ -119,6 +120,7 @@ def _applied_state(store, plugin_id):
 
 def _plugin_rows(manager, store):
     catalog_ids, _dependencies = _source_catalog(manager)
+    registry = PluginRegistry(tuple(manager.sources.values()))
     rows = []
     for plugin_id in catalog_ids:
         source = manager.sources.get(plugin_id)
@@ -134,6 +136,7 @@ def _plugin_rows(manager, store):
         if diagnostic_code not in _SAFE_DIAGNOSTICS:
             diagnostic_code = None
         state = "enabled" if desired_enabled else "disabled"
+        metadata = registry.describe(plugin_id, state=current) if source else None
         rows.append({
             "id": plugin_id,
             "display_name": _DISPLAY_NAMES.get(plugin_id, plugin_id),
@@ -147,6 +150,7 @@ def _plugin_rows(manager, store):
             "revision": persisted.revision,
             "pending": state != applied,
             "diagnostic": diagnostic_code,
+            "manifest": metadata,
         })
     return rows
 
@@ -230,9 +234,11 @@ def register_core_plugin_admin_routes(app, *, state_store):
         raise ValueError("plugin administration requires the Core Plugin Manager")
     manager = app.extensions["47flare.plugin_manager"]
     if standalone_root is not None:
-        if manager.sources or manager.trusted_plugins:
-            raise ValueError("standalone Plugin Manager requires an empty plugin catalog")
-        return _register_standalone_plugin_admin_read_only(app, state_store)
+        approved = set(app.extensions.get("47flare.standalone.plugin_catalog", ()))
+        if set(manager.trusted_plugins) != approved or set(manager.sources) != approved:
+            raise ValueError("standalone Plugin Manager catalog differs from host approvals")
+        if not approved:
+            return _register_standalone_plugin_admin_read_only(app, state_store)
     if not _TEMPLATES.joinpath("admin_plugins.html").is_file():
         raise ValueError("plugin administration template is unavailable")
     if not _STATIC.joinpath("admin_plugins.js").is_file():
@@ -245,6 +251,8 @@ def register_core_plugin_admin_routes(app, *, state_store):
         ("/dashboard/admin/plugins.js", "GET"),
         ("/dashboard/admin/plugins/<plugin_id>/state", "POST"),
         ("/dashboard/admin/plugins/<plugin_id>/history", "GET"),
+        ("/dashboard/admin/plugins/<plugin_id>/settings", "GET"),
+        ("/dashboard/admin/plugins/<plugin_id>/settings", "POST"),
     }
     existing = {(rule.rule, method) for rule in app.url_map.iter_rules()
                 for method in rule.methods if method not in {"HEAD", "OPTIONS"}}
@@ -311,6 +319,8 @@ def register_core_plugin_admin_routes(app, *, state_store):
             })
         return _no_store(jsonify({"entries": entries}))
 
+    _register_configuration_views(blueprint)
+
     @blueprint.post("/plugins/<plugin_id>/state")
     def request_plugin_state(plugin_id):
         identity = _require_superadmin()
@@ -336,6 +346,19 @@ def register_core_plugin_admin_routes(app, *, state_store):
         current = manager.states.get(plugin_id)
         if enabled and (source is None or current == "incompatible"):
             return _error("plugin_unavailable", 409)
+        if not enabled and current == "enabled":
+            owners = getattr(manager, "permission_owners", {})
+            plugin_permissions = [permission for permission, ids in owners.items()
+                                  if plugin_id in ids]
+            lifecycle = getattr(manager.services, "plugin_permission_lifecycle", None)
+            if plugin_permissions and (lifecycle is None or not callable(
+                    getattr(lifecycle, "revoke_plugin_permissions", None))):
+                return _error("plugin_permission_revocation_unavailable", 503)
+            try:
+                if plugin_permissions:
+                    lifecycle.revoke_plugin_permissions(plugin_id, _safe_actor_id(identity))
+            except Exception:
+                return _error("plugin_permission_revocation_unavailable", 503)
         dependency_defaults = {
             name for name, enabled_by_host in _composition_defaults(
                 manager, catalog_ids).items() if enabled_by_host
@@ -391,7 +414,9 @@ def _register_standalone_plugin_admin_read_only(app, state_store):
     if not _STATIC.joinpath("admin_plugins.js").is_file():
         raise ValueError("plugin administration asset is unavailable")
     proposed = {("/dashboard/admin/plugins", "GET"),
-                ("/dashboard/admin/plugins.js", "GET")}
+                ("/dashboard/admin/plugins.js", "GET"),
+                ("/dashboard/admin/plugins/<plugin_id>/settings", "GET"),
+                ("/dashboard/admin/plugins/<plugin_id>/settings", "POST")}
     existing = {(rule.rule, method) for rule in app.url_map.iter_rules()
                 for method in rule.methods if method not in {"HEAD", "OPTIONS"}}
     if (existing.intersection(proposed)
@@ -417,6 +442,8 @@ def _register_standalone_plugin_admin_read_only(app, state_store):
         return _no_store(render_template("admin_plugins.html", plugin_admin_data=data,
                                          csrf=token, plugin_admin_read_only=True))
 
+    _register_configuration_views(blueprint)
+
     app.extensions["47flare.plugin_state.store"] = state_store
     app.register_blueprint(blueprint, url_prefix="/dashboard/admin")
 
@@ -430,3 +457,106 @@ def _register_standalone_plugin_admin_read_only(app, state_store):
     app.extensions["47flare.plugin_admin.enabled"] = True
     app.extensions["47flare.plugin_admin.read_only"] = True
     return True
+
+
+def _register_configuration_views(blueprint):
+    """Core-rendered per-plugin settings; plugin code never owns these routes."""
+    @blueprint.get("/plugins/<plugin_id>/settings")
+    def plugin_settings(plugin_id):
+        identity = _require_superadmin()
+        manager = _manager()
+        source = manager.sources.get(plugin_id)
+        if source is None or manager.states.get(plugin_id) != "enabled":
+            abort(404)
+        fields = tuple(source.manifest.configuration_schema)
+        if not fields:
+            abort(404)
+        store = current_app.extensions.get("47flare.plugin_configuration.store")
+        if store is None:
+            abort(503)
+        try:
+            values, secret_set = store.admin_snapshot(plugin_id, fields)
+            history = store.history(plugin_id, limit=20)
+            token_provider = current_app.extensions.get("47flare.csrf")
+            csrf = token_provider.token() if token_provider else None
+            if not isinstance(csrf, str) or len(csrf) < 32:
+                abort(503)
+        except HTTPException:
+            raise
+        except Exception:
+            return _error("plugin_configuration_unavailable", 503)
+        language = request.accept_languages.best_match(["pt", "en"]) or "pt"
+        return _no_store(render_template(
+            "plugin_settings.html", plugin_id=plugin_id, plugin_name=plugin_id,
+            fields=fields, values=values, secret_set=secret_set, csrf=csrf,
+            history=history, language=language, saved=request.args.get("saved") == "1",
+            error=None, form_values=None,))
+
+    @blueprint.post("/plugins/<plugin_id>/settings")
+    def save_plugin_settings(plugin_id):
+        identity = _require_superadmin()
+        csrf_provider = current_app.extensions.get("47flare.csrf")
+        if csrf_provider is None or not csrf_provider.validate_current_request():
+            return _error("csrf_invalid", 400)
+        manager = _manager()
+        source = manager.sources.get(plugin_id)
+        if source is None or manager.states.get(plugin_id) != "enabled":
+            abort(404)
+        fields = tuple(source.manifest.configuration_schema)
+        if not fields:
+            abort(404)
+        store = current_app.extensions.get("47flare.plugin_configuration.store")
+        if store is None:
+            abort(503)
+        submitted = {}
+        clear_secrets = []
+        try:
+            for field in fields:
+                key = field["key"]
+                raw = request.form.get(key)
+                if field["type"] == "boolean":
+                    if raw not in {"true", "false"}:
+                        raise ValueError("invalid_boolean_setting")
+                    submitted[key] = raw == "true"
+                elif field["type"] == "integer":
+                    submitted[key] = int(raw) if raw not in (None, "") else None
+                elif field["type"] == "number":
+                    submitted[key] = float(raw) if raw not in (None, "") else None
+                else:
+                    submitted[key] = raw if raw is not None else ("" if field["secret"] else "")
+                if field["secret"] and request.form.get("clear_" + key) == "1":
+                    clear_secrets.append(key)
+            changed = tuple(sorted(set(submitted) | set(clear_secrets)))
+            manager.services.audit.emit("plugin_configuration_change_requested", {
+                "plugin": plugin_id,
+                "actor_ref": _safe_actor_id(identity),
+            })
+            changed = store.save(plugin_id, fields, submitted, clear_secrets,
+                                 actor_ref=_safe_actor_id(identity))
+            try:
+                manager.services.audit.emit("plugin_configuration_changed", {
+                    "plugin": plugin_id, "setting_count": len(changed),
+                    "actor_ref": _safe_actor_id(identity),
+                })
+            except Exception:
+                # The request event is durable where the host audit sink is durable;
+                # never log submitted values or conceal a successful write with a 500.
+                pass
+        except (ValueError, TypeError):
+            try:
+                values, secret_set = store.admin_snapshot(plugin_id, fields)
+                history = store.history(plugin_id, limit=20)
+                token = csrf_provider.token()
+            except Exception:
+                return _error("plugin_configuration_unavailable", 503)
+            language = request.accept_languages.best_match(["pt", "en"]) or "pt"
+            return _no_store(current_app.make_response((render_template(
+                "plugin_settings.html", plugin_id=plugin_id, plugin_name=plugin_id,
+                fields=fields, values=values, secret_set=secret_set, csrf=token,
+                history=history, language=language, saved=False, error="invalid_configuration",
+                form_values=None,), 400)))
+        except Exception:
+            return _error("plugin_configuration_unavailable", 503)
+        response = current_app.make_response(redirect(
+            f"/dashboard/admin/plugins/{plugin_id}/settings?saved=1", code=303))
+        return _no_store(response)

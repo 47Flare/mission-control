@@ -1,13 +1,15 @@
-"""Explicit standalone composition for a single-Core, no-plugin installation.
+"""Explicit standalone composition for a single-Core installation.
 
 The instance bootstrap and login adapters own their SQLite database. This
 module only composes their Core services and the existing Dashboard shell.
-It never discovers optional packages, imports ``auth.py`` or enables the G62
-artifact lifecycle API.
+Optional packages are loaded only from a private, host-owned allowlist through
+the verified distribution loader; the Web process never installs packages.
 """
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
+import hashlib
 import hmac
 import json
 import os
@@ -19,6 +21,8 @@ import sys
 
 from .contracts import DashboardPreferencesSnapshot, DashboardReadData
 from .plugin_state import SQLitePluginStateStore
+from .plugin_configuration import SQLitePluginConfigurationStore
+from .resource_registry import SQLiteResourceRegistry
 
 
 _INSTANCE_FORMAT = "47flare-standalone-v1"
@@ -32,6 +36,9 @@ _OPTIONAL_PLUGIN_ROOTS = frozenset({
     "filer_plugin", "maily", "sql_eler", "ticker_gateway", "hosting_plugin",
     "activity_plugin", "plugins",
 })
+_PLUGIN_CATALOG_FILE = "plugins.json"
+_PLUGIN_CONFIG_DATABASE = "plugin-config.sqlite3"
+_PLUGIN_CONFIG_KEY = "plugin-config.key"
 
 
 class StandaloneConfigurationError(RuntimeError):
@@ -97,6 +104,53 @@ def _load_instance(root: Path) -> tuple[dict, str]:
     return config, key
 
 
+def _load_plugin_catalog(root: Path):
+    """Read strict host approvals; package metadata alone never enables code."""
+    from .plugin_sources import PluginDistributionSpec
+
+    path = root / _PLUGIN_CATALOG_FILE
+    if not path.exists():
+        return ()
+    _check_private_path(path)
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise StandaloneConfigurationError("standalone plugin catalog is invalid") from exc
+    if not isinstance(payload, dict) or set(payload) != {"format", "plugins"} or payload["format"] != 1:
+        raise StandaloneConfigurationError("standalone plugin catalog has an unsupported format")
+    entries = payload["plugins"]
+    if not isinstance(entries, list) or len(entries) > 64:
+        raise StandaloneConfigurationError("standalone plugin catalog has invalid entries")
+    specs = []
+    for item in entries:
+        required = {"name", "distribution_name", "entry_point_name", "entry_point_value",
+                    "module_name", "manifest_path", "port_keys", "initialize_on_startup"}
+        optional = {"resource_read_types", "resource_read_relations"}
+        if (not isinstance(item, dict) or not required.issubset(item)
+                or set(item) - required - optional):
+            raise StandaloneConfigurationError("standalone plugin catalog entry is invalid")
+        if not isinstance(item["port_keys"], list):
+            raise StandaloneConfigurationError("standalone plugin catalog capabilities are invalid")
+        read_types = item.get("resource_read_types", [])
+        read_relations = item.get("resource_read_relations", [])
+        if not isinstance(read_types, list) or not isinstance(read_relations, list):
+            raise StandaloneConfigurationError("standalone plugin resource scopes are invalid")
+        try:
+            specs.append(PluginDistributionSpec(
+                name=item["name"], distribution_name=item["distribution_name"],
+                entry_point_name=item["entry_point_name"],
+                entry_point_value=item["entry_point_value"], module_name=item["module_name"],
+                manifest_path=item["manifest_path"], port_keys=tuple(item["port_keys"]),
+                initialize_on_startup=item["initialize_on_startup"],
+                resource_read_types=tuple(read_types),
+                resource_read_relations=tuple(read_relations)))
+        except (TypeError, ValueError) as exc:
+            raise StandaloneConfigurationError("standalone plugin catalog entry is invalid") from exc
+    if len({spec.name for spec in specs}) != len(specs):
+        raise StandaloneConfigurationError("standalone plugin catalog contains duplicate IDs")
+    return tuple(specs)
+
+
 def initialize_standalone_instance(instance_root: str | Path) -> Path:
     """Create private standalone files and initialize only dedicated SQLite stores.
 
@@ -141,6 +195,8 @@ def initialize_standalone_instance(instance_root: str | Path) -> Path:
     try:
         from .local_auth import LocalAuthStore
         LocalAuthStore(database_path).initialize_schema()
+        from .administration import AdministrationStore
+        AdministrationStore(database_path).initialize_schema()
         if os.name != "nt":
             os.chmod(database_path, 0o600)
 
@@ -148,6 +204,9 @@ def initialize_standalone_instance(instance_root: str | Path) -> Path:
         plugin_state.initialize_schema()
         if os.name != "nt":
             os.chmod(plugin_state_path, 0o600)
+        plugin_config = SQLitePluginConfigurationStore(
+            root / _PLUGIN_CONFIG_DATABASE, root / _PLUGIN_CONFIG_KEY)
+        plugin_config.initialize_schema(create_key=True)
     finally:
         if old_umask is not None:
             os.umask(old_umask)
@@ -155,10 +214,40 @@ def initialize_standalone_instance(instance_root: str | Path) -> Path:
 
 
 class _StandaloneDashboardReadModel:
-    """Host-owned, empty Core Dashboard data for the standalone admin only."""
+    """Core Dashboard projection derived from the current identity and grants."""
+
+    def __init__(self, store, client_access):
+        self.store, self.client_access = store, client_access
 
     def read(self, identity):
-        if identity.role != "superadmin" or identity.authenticated is not True:
+        if identity.authenticated is not True:
+            from flask import abort
+            abort(403)
+        if identity.role == "client":
+            context = self.client_access.current_context()
+            if not context or context["account_id"] != identity.account_id:
+                from flask import abort
+                abort(403)
+            tools = ()
+            tools = ({"category": ("Conta", "Account"),
+                      "name": ("Os meus serviços", "My services"),
+                      "description": ("Serviços associados à conta selecionada.",
+                                      "Services associated with the selected account."),
+                      "path": "/dashboard/client/services", "state": "operational",
+                      "icon": "◇"},)
+            if self.store.has_permission(identity.subject_id, identity.account_id, "servers:view"):
+                tools = tools + ({"category": ("Recursos", "Resources"),
+                          "name": ("Servidores", "Servers"),
+                          "description": ("Recursos associados à conta selecionada.",
+                                          "Resources linked to the selected account."),
+                          "path": "/dashboard/client/resources", "state": "operational",
+                          "icon": "▤"},)
+            contexts = self.client_access.contexts()
+            return DashboardReadData(
+                tools=tools, client_links=(), client_context={"client": {"id": identity.account_id,
+                    "name": context["name"]}}, ticket_access=False, ticket_manage=False,
+                unread=0, context_count=len(contexts), admin=False)
+        if identity.role != "superadmin":
             from flask import abort
             abort(403)
         return DashboardReadData(
@@ -170,7 +259,39 @@ class _StandaloneDashboardReadModel:
                 "path": "/dashboard/admin/plugins",
                 "state": "operational",
                 "icon": "◇",
-            },),
+            }, {
+                "category": ("Core", "Core"),
+                "name": ("Clientes e contas", "Clients and accounts"),
+                "description": ("Registar e gerir contas de cliente.",
+                                "Create and manage client accounts."),
+                "path": "/dashboard/admin/core/customers",
+                "state": "operational",
+                "icon": "◫",
+            }, {
+                "category": ("Core", "Core"),
+                "name": ("Utilizadores", "Users"),
+                "description": ("Registar utilizadores sem distribuir credenciais.",
+                                "Register users without distributing credentials."),
+                "path": "/dashboard/admin/core/users", "state": "operational", "icon": "◎",
+            }, {
+                "category": ("Core", "Core"),
+                "name": ("Servidores", "Servers"),
+                "description": ("Inventário administrativo por conta.",
+                                "Administrative inventory by account."),
+                "path": "/dashboard/admin/core/servers", "state": "operational", "icon": "▤",
+            }, {
+                "category": ("Core", "Core"),
+                "name": ("Permissões", "Permissions"),
+                "description": ("Consultar e gerir atribuições Core.",
+                                "Review and manage Core grants."),
+                "path": "/dashboard/admin/core/permissions", "state": "operational", "icon": "◇",
+            }, {
+                "category": ("Core", "Core"),
+                "name": ("Auditoria", "Audit"),
+                "description": ("Histórico das alterações administrativas.",
+                                "History of administrative changes."),
+                "path": "/dashboard/admin/core/audit", "state": "operational", "icon": "≋",
+            }),
             client_links=(), client_context=None,
             ticket_access=False, ticket_manage=False, unread=0,
             context_count=0, admin=True,
@@ -178,17 +299,47 @@ class _StandaloneDashboardReadModel:
 
 
 class _StandalonePreferences:
-    """Disable optional pin persistence instead of using the legacy database."""
+    """Persist Dashboard pins for the stable Superadmin identity."""
+
+    def __init__(self, store):
+        self.store = store
+
+    @staticmethod
+    def _scope(identity):
+        if (identity.role not in {"superadmin", "client"}
+                or identity.authenticated is not True
+                or not isinstance(identity.subject_id, str) or not identity.subject_id):
+            raise PermissionError("dashboard_preferences_forbidden")
+        principal_kind = "admin" if identity.role == "superadmin" else "user"
+        principal = principal_kind + ":" + hashlib.sha256(
+            identity.subject_id.encode()).hexdigest()
+        if identity.role == "superadmin":
+            context_id = access_id = "admin"
+        else:
+            if not isinstance(identity.account_id, str) or not identity.account_id:
+                raise PermissionError("dashboard_preferences_forbidden")
+            context_id = access_id = "account:" + hashlib.sha256(
+                identity.account_id.encode()).hexdigest()
+        from .contracts import DashboardPreferenceScope
+        return DashboardPreferenceScope(principal, context_id, access_id)
 
     def read(self, identity, visible_tools):
-        return DashboardPreferencesSnapshot(enabled=False, pinned_paths=())
+        scope = self._scope(identity)
+        configured, paths = self.store.read_dashboard_pins(scope)
+        visible = {item["path"] for item in visible_tools}
+        defaults = [item["path"] for item in visible_tools[:4]]
+        chosen = paths if configured else defaults
+        return DashboardPreferencesSnapshot(
+            enabled=True, pinned_paths=tuple(path for path in chosen if path in visible))
 
     def update(self, identity, path, action, visible_tools):
-        raise PermissionError("standalone Dashboard preferences are disabled")
+        scope = self._scope(identity)
+        visible = tuple(item["path"] for item in visible_tools)
+        self.store.update_dashboard_pin(scope, path, action, visible, visible[:4])
 
 
 def create_standalone_app(instance_root: str | Path):
-    """Compose the real Core Dashboard with local auth and an empty plugin catalog."""
+    """Compose the real Core Dashboard with host-approved installed plugins."""
     root = _absolute_instance_root(instance_root)
     config, key = _load_instance(root)
     database_path = root / config["database"]
@@ -197,28 +348,56 @@ def create_standalone_app(instance_root: str | Path):
         _check_private_path(path)
 
     from .local_auth import create_local_auth_components
+    from .administration import AdministrationStore
     session_key = bytes.fromhex(key)
     rate_limit_key = hmac.digest(session_key, b"47flare-standalone-rate-limit-v1", "sha256")
     auth = create_local_auth_components(database_path, rate_limit_key=rate_limit_key)
+    administration = AdministrationStore(database_path)
+    administration.require_schema()
+    administration.synchronize_local_admins()
     if auth.store.admin_exists() is not True:
         raise StandaloneConfigurationError("bootstrap a Superadmin before serving the standalone Dashboard")
     if auth.services.sessions is None:
         raise StandaloneConfigurationError("standalone Core session lifecycle is unavailable")
 
     plugin_state = SQLitePluginStateStore(plugin_state_path)
-    if plugin_state.list():
-        raise StandaloneConfigurationError("standalone plugin-state catalog must be empty")
+    plugin_config = SQLitePluginConfigurationStore(
+        root / _PLUGIN_CONFIG_DATABASE, root / _PLUGIN_CONFIG_KEY)
+    plugin_config.initialize_schema(create_key=True)
+    resource_registry = SQLiteResourceRegistry(
+        root / "resource-registry.sqlite3",
+        service_is_active=administration.resource_service_is_active,
+        services_for_account=administration.resource_services_for_account,
+        core_servers_for_account=administration.resource_registry_servers_for_account)
+    resource_registry.initialize_schema()
+    plugin_specs = _load_plugin_catalog(root)
+    from .plugin_sources import core_plugin_sources
+    from .plugin_permissions import SQLitePluginPermissionLifecycle
+    approved_sources = core_plugin_sources(additional_plugin_specs=plugin_specs)
+    if {source.manifest.name for source in approved_sources} != {spec.name for spec in plugin_specs}:
+        raise StandaloneConfigurationError("an approved plugin distribution is unavailable or invalid")
+    services = replace(
+        auth.services,
+        plugin_permission_lifecycle=SQLitePluginPermissionLifecycle(administration, approved_sources),
+        plugin_configuration=plugin_config,
+        resource_registry=resource_registry)
+    try:
+        auth = replace(auth, services=services)
+    except TypeError:
+        # Lightweight host test doubles need not use the production dataclass.
+        auth.services = services
 
     from .dashboard import create_modular_dashboard_app
     before_modules = set(sys.modules)
     app = create_modular_dashboard_app(
         secret_key=key,
-        services=auth.services,
+        services=services,
         enabled_plugins=(),
-        additional_plugin_specs=(),
+        additional_plugin_specs=plugin_specs,
         include_core_dashboard_shell=True,
-        dashboard_read_model=_StandaloneDashboardReadModel(),
-        dashboard_preferences_port=_StandalonePreferences(),
+        dashboard_read_model=_StandaloneDashboardReadModel(
+            administration, getattr(auth, "client_access", None)),
+        dashboard_preferences_port=_StandalonePreferences(administration),
         plugin_state_store=plugin_state,
         standalone_root=root,
         local_auth_components=auth,
@@ -226,23 +405,44 @@ def create_standalone_app(instance_root: str | Path):
         host_config={
             "SESSION_COOKIE_HTTPONLY": True,
             "SESSION_COOKIE_SAMESITE": "Lax",
-            # Access is restricted to loopback and the operator's private SSH tunnel.
+            # The WSGI entrypoint may set this true only for the trusted HTTPS proxy profile.
             "SESSION_COOKIE_SECURE": False,
             "SESSION_REFRESH_EACH_REQUEST": False,
         },
         template_folder=str(Path(__file__).resolve().parents[1] / "templates"),
+        account_selection=getattr(auth, "client_access", None),
     )
 
     manager = app.extensions.get("47flare.plugin_manager")
-    if (manager is None or manager.sources or manager.trusted_plugins
-            or manager._instances or manager.states):
-        raise StandaloneConfigurationError("standalone Core composed an unexpected plugin catalog")
-    if "47flare.plugin_admin.read_only" not in app.extensions:
-        raise StandaloneConfigurationError("standalone Plugin Manager is not read-only")
+    expected_ids = {spec.name for spec in plugin_specs}
+    if (manager is None or set(manager.trusted_plugins) != expected_ids
+            or set(manager.sources) != expected_ids):
+        raise StandaloneConfigurationError("standalone Core did not compose the approved plugin catalog")
+    if set(manager.states) - expected_ids:
+        raise StandaloneConfigurationError("standalone Core composed an unapproved plugin")
+    if plugin_specs and "47flare.plugin_admin.read_only" in app.extensions:
+        raise StandaloneConfigurationError("standalone Plugin Manager is unexpectedly read-only")
     if any(module in set(sys.modules) - before_modules
            for module in {"auth", "legacy_dashboard_composition", *_OPTIONAL_PLUGIN_ROOTS}):
         raise StandaloneConfigurationError("standalone composition imported legacy or optional code")
     app.extensions["47flare.standalone.config"] = config
+    app.extensions["47flare.plugin_configuration.store"] = plugin_config
+    app.extensions["47flare.resource_registry"] = resource_registry
+    app.extensions["47flare.standalone.plugin_catalog"] = tuple(spec.name for spec in plugin_specs)
+    app.extensions["47flare.local_auth_store"] = auth.store
+    from .transactional_mail import CoreTransactionalMailer
+    app.extensions["47flare.core_transactional_mailer"] = CoreTransactionalMailer.from_environment()
+    from .administration_routes import register_administration_routes
+    register_administration_routes(app, administration, getattr(auth, "client_access", None))
+    from .phase_b_routes import register_phase_b_routes
+    register_phase_b_routes(app, administration)
+    if getattr(auth, "client_access", None) is not None:
+        app.extensions["47flare.client_access"] = auth.client_access
+    from .standalone_google import register_standalone_google
+    google_enabled = register_standalone_google(app, root=root,
+        database_path=database_path, store=administration, services=manager.services,
+        client_access=getattr(auth, "client_access", None), csrf=auth.csrf, auth_store=auth.store)
+    app.extensions["47flare.google_oidc.enabled"] = google_enabled
 
     @app.context_processor
     def standalone_template_identity():
@@ -266,6 +466,9 @@ def main(argv=None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     init = commands.add_parser("init", help="initialize a private Core instance")
     init.add_argument("--instance-root", required=True)
+    upgrade = commands.add_parser(
+        "upgrade-client-schema", help="apply additive client activation and grant tables")
+    upgrade.add_argument("--instance-root", required=True)
     serve = commands.add_parser("serve", help="serve Core on loopback only")
     serve.add_argument("--instance-root", required=True)
     serve.add_argument("--port", type=int, default=18770)
@@ -274,6 +477,15 @@ def main(argv=None) -> int:
         root = initialize_standalone_instance(args.instance_root)
         print(f"Standalone Core storage initialized: {root}")
         print("Bootstrap the first administrator with: python -m core.local_auth_admin bootstrap --database <instance-root>/standalone.sqlite3")
+        return 0
+    if args.command == "upgrade-client-schema":
+        root = _absolute_instance_root(args.instance_root)
+        config, _key = _load_instance(root)
+        from .administration import AdministrationStore
+        store = AdministrationStore(root / config["database"])
+        store.initialize_schema()
+        store.require_schema()
+        print("Additive client activation and grant tables are ready.")
         return 0
     return _serve(args.instance_root, args.port)
 
