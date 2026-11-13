@@ -20,6 +20,28 @@ class WriteTransportTests(unittest.TestCase):
         with self.assertRaises(sw.EmailProviderError):self.adapter.set_quota('one@example.test',42,100)
         self.session.request.assert_not_called();self.session.get.assert_not_called()
 
+    def test_jmap_write_envelope_is_current_and_remains_locked(self):
+        adapter=sw.JmapWriteAdapter('https://192.168.1.200','fixture-token',session=self.session)
+        with self.assertRaises(sw.EmailProviderError):
+            adapter.set_object('Domain',create={'new-domain':{'name':'example.test'}})
+        self.session.request.assert_not_called()
+
+    def test_jmap_set_uses_opaque_ids_and_rejects_partial_failure(self):
+        adapter=sw.JmapWriteAdapter('https://192.168.1.200','fixture-token',session=self.session)
+        with patch.object(sw,'JMAP_WRITE_ENABLED',True),patch.object(adapter,'_jmap',return_value={'created':{'new-domain':{'id':'opaque-uuid'}}}) as call:
+            result=adapter.set_object('Domain',create={'new-domain':{'name':'example.test'}})
+        self.assertEqual(result['created']['new-domain']['id'],'opaque-uuid')
+        call.assert_called_once_with('x:Domain/set',{'create':{'new-domain':{'name':'example.test'}}})
+        with patch.object(sw,'JMAP_WRITE_ENABLED',True),patch.object(adapter,'_jmap',return_value={'notUpdated':{'opaque-uuid':{'type':'invalidProperties'}}}):
+            with self.assertRaises(sw.EmailProviderError):
+                adapter.set_object('Domain',update={'opaque-uuid':{'enable':False}})
+
+    def test_jmap_account_mutations_wait_for_credential_and_journal_workflow(self):
+        adapter=sw.JmapWriteAdapter('https://192.168.1.200','fixture-token',session=self.session)
+        with patch.object(sw,'JMAP_WRITE_ENABLED',True),self.assertRaises(sw.EmailProviderError):
+            adapter.set_object('Account',create={'new-user':{'@type':'User'}})
+        self.session.request.assert_not_called()
+
     def test_arbitrary_transport_cannot_claim_to_be_simulated(self):
         with self.assertRaises(ValueError):
             sw.StalwartWriteAdapter(write_transport=Mock())

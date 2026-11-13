@@ -217,10 +217,23 @@ externos):
    e também instalar a wheel do mesmo plugin no ambiente Core sem disparar a
    recusa de package duplicado.
 
-O Maily mantém as escritas reais bloqueadas até adaptar as mutações JMAP 1.x,
-ensaiá-las numa instância descartável 1.1.0 e reconciliar as credenciais com o
-journal transacional actual. O transporte antigo `/api/principal` de
-`stalwart_write.py` não é compatível com a API corrente e não pode ser activado.
+O Maily mantém as escritas reais bloqueadas. `JmapWriteAdapter` implementa o
+envelope `x:Domain/set`, `x:Account/set` e `x:MailingList/set`, valida a forma
+das respostas e preserva os IDs opacos em cadeia. Ainda é apenas uma primitiva:
+o fluxo de contas recusa mutações até integrar credenciais num fluxo dedicado,
+o journal Core só aceita IDs inteiros e não representa com segurança o ID
+JMAP string, e nenhuma escrita foi ensaiada numa instância descartável 1.1.0.
+`JMAP_WRITE_ENABLED` fica permanentemente falso nesta entrega. O transporte
+antigo `/api/principal` é legado, incompatível com a API corrente e não pode
+ser activado.
+
+Lacuna específica de contrato para encaminhar ao Core: permitir IDs externos
+opacos (string com fornecedor e tipo), payload de reconciliação tipado e
+idempotência associada ao `creationId` JMAP no journal. O journal actual
+converte `remote_id` em inteiro nos fluxos de recuperação de credenciais; uma
+conversão truncada ou re-resolução por endereço não satisfaz a pré-condição de
+identidade atómica. Até existir migração compatível do schema e dos leitores,
+as rotas operacionais devem continuar fechadas.
 
 ## Fontes primárias consultadas
 
