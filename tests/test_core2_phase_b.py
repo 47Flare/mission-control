@@ -104,6 +104,19 @@ class Core2PhaseBTests(unittest.TestCase):
             self.store.create_customer_operation(self.actor, key, modified,
                 available_capabilities=("servers:view",), available_features=("core.client_services",))
 
+    def test_customer_form_disables_custom_package_validation_for_existing_package(self):
+        package = self.store.create_package(
+            self.actor, "Synthetic Existing Package", "", ["servers:view"],
+            features=["core.client_services"])
+        response = self.admin.get("/dashboard/admin/core/customers")
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        javascript = html.rsplit("<script>", 1)[1].split("</script>", 1)[0]
+        self.assertLess(javascript.index("const choice="), javascript.index("if(saved)apply(saved)"))
+        self.assertIn("i.required=on&&i.name==='custom_package_name'", javascript)
+        self.assertIn("i.disabled=!on", javascript)
+        self.assertIn(f'value="{package}"', html)
+
     def test_new_client_identity_can_join_multiple_accounts_and_custom_service_is_not_provisioned(self):
         first = self.store.create_customer_operation(self.actor, secrets.token_urlsafe(32),
             self.make_operation(email="shared@example.test", new_service={
