@@ -214,12 +214,10 @@ def initialise():
 
 
 def authorised(db, client_id, domain):
-    query='''SELECT c.google_sub,c.session_version FROM clients c JOIN assignments a ON a.client_id=c.id
-        JOIN assignment_services s ON s.domain=a.domain AND s.service='email'
-        JOIN email_domains d ON d.domain=a.domain AND d.client_id=c.id
-        WHERE c.id=? AND c.active=1 AND a.domain=?'''
-    row=db.execute(query,(client_id,domain)).fetchone()
-    if not row: return False
+    row=db.execute('SELECT google_sub,session_version FROM clients WHERE id=? AND active=1',(client_id,)).fetchone()
+    if (not row or not db.execute('SELECT 1 FROM email_domains WHERE domain=?',(domain,)).fetchone()
+            or not core.hosting.email_domain_assigned(db,client_id,domain)):
+        return False
     # Reconciliation and write authorization must have a live Core actor.
     # Background callers without a current authenticated context fail closed.
     if not has_request_context():

@@ -67,6 +67,15 @@ class MailAuthorizationRevocationTests(unittest.TestCase):
         with clients.connect() as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM email_accounts WHERE address=?', (self.ADDRESS,)).fetchone()[0], 1)
 
+    def test_core_email_assignment_is_authoritative_when_local_owner_cache_is_empty(self):
+        with clients.connect() as db:
+            db.execute('UPDATE email_domains SET client_id=NULL WHERE domain=?',(self.DOMAIN,))
+        op=self.create(key='core-assignment-source')
+        self.assertEqual((op['state'],op['resource_state']),('confirmed','confirmed'))
+        with clients.connect() as db:
+            account=db.execute('SELECT client_id FROM email_accounts WHERE address=?',(self.ADDRESS,)).fetchone()
+            self.assertEqual(account['client_id'],f.CA)
+
     def test_individual_permission_revoked_before_write_is_denied_without_journal_or_provider_call(self):
         self.revoke_user_grant()
         with self.assertRaisesRegex(engine.LabError, 'forbidden'):
@@ -216,7 +225,8 @@ class MailAuthorizationRevocationTests(unittest.TestCase):
         adapter.verify_mail_auth = Mock(return_value={'imap': 'verified', 'smtp': 'verified'})
         f.app.config['STALWART_WRITE_ADAPTER'] = adapter
         client = f.session_client(f.CA, 'subject-a')
-        with patch.object(stalwart_write, 'OPERATIONAL_WRITES_ENABLED', True):
+        with patch.object(stalwart_write, 'OPERATIONAL_WRITES_ENABLED', True), \
+             patch.object(stalwart_write, 'JMAP_WRITE_ENABLED', True):
             response = client.post('/dashboard/client/email/' + self.DOMAIN + '/accounts', headers=f.H,
                 data={'csrf': 'client-csrf', 'address': self.ADDRESS, 'quota_bytes': '100',
                       'idempotency_key': 'a' * 32, 'password': 'synthetic-temporary-password'})

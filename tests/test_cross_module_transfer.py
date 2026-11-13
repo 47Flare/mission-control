@@ -12,6 +12,7 @@ class CrossModuleTransfer(unittest.TestCase):
    for t in ('email_audit','email_aliases','email_accounts','email_domains','database_hostings','database_catalog','database_sources'):db.execute('DELETE FROM '+t)
    db.execute("INSERT INTO email_domains VALUES(?,?,'active',1000,0,?)",('loja.example',f.CA,f.NOW))
    db.execute("INSERT INTO email_accounts VALUES(?,?,?,?,'active',500,0,?)",('c'*32,'info@loja.example','loja.example',f.CA,f.NOW))
+   db.execute("INSERT INTO assignment_services VALUES(?,'email')",('loja.example',))
    db.execute("INSERT INTO database_sources VALUES(?,'available',?,?)",(f.servers.SHARED,f.NOW,f.NOW))
    db.execute("INSERT INTO database_catalog(id,server_id,name,engine,version,observed_at) VALUES(?,?,?,'MariaDB','10.11',?)",('d'*32,f.servers.SHARED,'historic_db',f.NOW))
    db.execute('INSERT INTO database_hostings VALUES(?,?,1)',('d'*32,f.ONE))
@@ -24,7 +25,7 @@ class CrossModuleTransfer(unittest.TestCase):
   path='/dashboard/clients/'+f.CA+'/domains/loja.example'
   self.assertEqual(self.admin.post(path,headers=f.H,data={'csrf':'admin-csrf','action':'remove'}).status_code,303)
   for client in (f.CB,f.CA):
-   self.assertEqual(self.admin.post('/dashboard/clients/'+client+'/assign',headers=f.H,data={'csrf':'admin-csrf','domain':'loja.example','source':'manual','scope':'local'}).status_code,303)
+   self.assertEqual(self.admin.post('/dashboard/clients/'+client+'/assign',headers=f.H,data={'csrf':'admin-csrf','domain':'loja.example','source':'manual','scope':'local','service':['email']}).status_code,303)
    self.assertNotIn(b'info@loja.example',f.session_client(client,'subject-a' if client==f.CA else 'subject-b').get('/dashboard/client/email',headers=f.H).data)
    self.assertEqual(self.admin.post('/dashboard/clients/'+client+'/domains/loja.example',headers=f.H,data={'csrf':'admin-csrf','action':'remove'}).status_code,303)
  def test_hosting_transfer_disables_database_visibility(self):
