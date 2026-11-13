@@ -310,7 +310,7 @@ class MailyPluginTests(unittest.TestCase):
                     inventory_source="stalwart",dns_status_by_domain={},audit_rows=[])
             if view == "settings":
                 return render_template("maily/settings_mail.html", message=None, endpoint="indisponível",
-                    credential_source="Não disponível", last=None, diagnostic_enabled=False, csrf="fixture")
+                    credential_available=False, last=None, diagnostic_enabled=False, csrf="fixture")
             if view == "lab":
                 return render_template("maily/email_lab.html", admin=True, manage=True,
                     client_id="fixture-client", customers=[],

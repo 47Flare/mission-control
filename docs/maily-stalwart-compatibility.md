@@ -1,8 +1,10 @@
 # Maily: compatibilidade Stalwart e contratos Core
 
-Verificação documental iniciada em 13-11-2026. A versão estável mais recente
-publicada no repositório oficial consultado é **Stalwart 1.1.0**, lançada em
-09-11-2026. A API de gestão documentada para a série 1.x é JMAP em `/jmap/`,
+Verificação documental iniciada e reconfirmada em 13-11-2026.
+A versão estável mais recente publicada no [repositório oficial de releases]
+(https://github.com/stalwartlabs/stalwart/releases) continua a ser
+**Stalwart 1.1.0**, lançada em 09-11-2026. A [API de gestão documentada]
+(https://www.stalw.art/docs/management/) para a série 1.x é JMAP em `/jmap/`,
 com capacidade `urn:stalwart:jmap`; os antigos endpoints `/api/principal` e
 `/api/dns/records/...` não são a interface documentada atual.
 
@@ -173,6 +175,15 @@ e não foram ensaiados num servidor real.
   testes com sucesso e 7 ignorados**. Inclui controlo de estado, bloqueio por
   dependências e reconciliação de remoção sem reenvio; são fixtures, sem
   chamadas ao Stalwart.
+- Validação combinada em 13-11-2026 dos grupos `test_mail_stalwart_engine`,
+  `test_email_manager`, `test_stalwart_write`, `test_stalwart_jmap`,
+  `test_maily_plugin`, `test_settings_mail`, `test_core_plugin_catalog` e
+  `test_plugin_source_catalog`: **163 passaram e 7 foram ignorados**. Inclui
+  allowlist/canonicalização do endpoint, SNI para o IP privado e apresentação
+  da presença de credencial sem classificar incorretamente o armazenamento
+  scoped do Core. O wheel foi construído e os módulos Stalwart, definições e
+  manifesto foram confirmados no arquivo; sem testes de rede nem chamadas ao
+  Stalwart.
 - Registo histórico de uma execução completa anterior do checkout (1082 testes):
   a suite não ficou verde, com falhas Core relacionadas com classificação G47,
   expectativa de compatibilidade do catálogo e renderização do Dashboard. Essa
