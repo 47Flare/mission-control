@@ -81,7 +81,10 @@ Estas validações externas não são operação contínua nem validam DNS de do
 
 ## Validação DW-05 (branch)
 
-- 34 testes específicos de Domainer/SQLite passaram após a introdução do adapter, incluindo reopen, integridade, transação rollback, outbox persistente/retry e exclusão mútua de leases.
+- Suite completa executada com `FLAREBO_LAB=1`: 1.140 testes, zero falhas, 17 ignorados. Foi antes de acrescentar o caso de indisponibilidade do storage; por isso esse caso não entra na contagem da suite completa.
+- Validação focada posterior: 63 testes passaram, cobrindo Domainer, SQLite, regressão de painel, dashboard operacional e testes SDK/Resource Registry. Inclui o caso adicional de falha de storage sem resultado/incidente/evento fictício.
+- Wheel standalone construída com sucesso e inspecionada: contém `worker.py`, `sqlite_store.py` e `manifest.json`. `git diff --check` passou.
+- Causa do 503 intermitente: fixture legada fixa `NOW` na importação, mas `/dashboard/domains` rejeita estado com mais de 180 segundos. Na suíte completa o fixture expira; isoladamente não. Fixture agora atualiza timestamps em cada resposta e existe regressão com relógio cinco minutos avançado.
 - A store mantém dados em tabelas próprias (`domains`, `monitors`, `monitor_results`, `plugin_state`, `event_outbox`, `worker_leases`), usa FK/constraints, SQLite `BEGIN IMMEDIATE`, savepoints, `synchronous=FULL` e migração versionada. A chave do desafio continua armazenada como hash no estado do plugin.
 - O worker tem entrypoint instalável e teste direto de ciclo; nenhum serviço persistente foi instalado e nenhum worker foi conectado ao Atlas.
 - Integração com notificações, supervisor, storage oficial e AccountDirectory permanece pendente. Não foi feita entrega real.
