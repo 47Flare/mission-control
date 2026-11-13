@@ -3,11 +3,14 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "47flare-ticker-email-gateway"
+name = "47flare-ticker-plugin"
 version = "1.3.0"
 description = "Independent 47Flare support ticket and email plugin"
 requires-python = ">=3.12"
 dependencies = []
+
+[project.entry-points."47flare.core.plugins"]
+ticker = "ticker_gateway:create_plugin"
 
 [tool.setuptools]
 packages = ["ticker_gateway"]

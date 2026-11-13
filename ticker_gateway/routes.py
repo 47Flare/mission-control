@@ -4,8 +4,12 @@
 def create_admin_blueprint(status_provider):
     # Delay Flask import until Core explicitly activates and registers the plugin.
     from flask import Blueprint, jsonify
+    from importlib.resources import files
+    from pathlib import Path
 
-    blueprint = Blueprint('ticker_gateway', __name__, url_prefix='/admin/ticker')
+    package_root = Path(str(files(__package__)))
+    blueprint = Blueprint('ticker_gateway', __name__, url_prefix='/admin/ticker',
+                          root_path=str(package_root))
 
     @blueprint.route('/status', methods=['GET'])
     def status():

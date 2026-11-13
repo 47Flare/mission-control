@@ -35,7 +35,7 @@ class DisabledCoreTests(unittest.TestCase):
         adapter.initialize(context)
         client = context.app.test_client()
         self.assertEqual(client.get('/core/health').status_code, 200)
-        self.assertEqual(client.get('/ticker/').status_code, 404)
+        self.assertEqual(client.get('/ticker/').status_code, 403)
         self.assertEqual(client.get('/admin/ticker/status').status_code, 503)
         adapter.shutdown(context)
         self.assertEqual(client.get('/core/health').status_code, 200)

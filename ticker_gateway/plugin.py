@@ -93,6 +93,9 @@ class TickerPlugin:
 
         blueprint = create_admin_blueprint(self._admin_status)
         context.add_blueprint(blueprint, policies={'status': 'ticker:manage'})
+        context.add_permission('ticker:view')
+        context.add_permission('ticker:create')
+        context.add_permission('ticker:reply')
         services = getattr(context, 'services', None)
         identity_service = getattr(services, 'identity', None)
         identity_provider = getattr(identity_service, 'current_identity', lambda: None)
@@ -102,48 +105,45 @@ class TickerPlugin:
             if repository is not None and services is not None:
                 authorization = CoreTicketAuthorization(services, identity_provider)
                 self.ticket_service = TicketService(repository, authorization)
-        if self.ticket_service is not None:
-            ticket_bp = create_ticket_blueprint(self.ticket_service, identity_provider, self.smtp_transport)
-            context.add_blueprint(ticket_bp, policies={
-                'ticket_list': {'GET': 'ticker:view'},
-                'ticket_new': {'GET': 'ticker:create'},
-                'ticket_create': {'POST': 'ticker:create'},
-                'ticket_detail': {'GET': 'ticker:view'},
-                'ticket_reply': {'POST': 'ticker:reply'},
-                'ticket_note': {'POST': 'ticker:manage'},
-                'ticket_update': {'POST': 'ticker:manage'},
-                'triage_list': {'GET': 'ticker:manage'},
-                'triage_resolve': {'POST': 'ticker:manage'},
-                'outbox_list': {'GET': 'ticker:manage'},
-                'outbox_reconcile': {'POST': 'ticker:manage'},
-                'outbox_dispatch': {'POST': 'ticker:manage'},
-            })
-        if self.store is not None or self.ticket_service is not None or self.config.enabled:
-            context.add_menu_item({
-                'key': 'ticker.email_gateway',
-                'label': {'pt': 'Gateway de Email', 'en': 'Email Gateway'},
-                'endpoint': 'ticker_gateway.status',
-                'permission': 'ticker:manage',
-            })
-        if self.ticket_service is not None:
-            context.add_menu_item({
-                'key': 'ticker.tickets',
-                'label': {'pt': 'Tickets', 'en': 'Tickets'},
-                'endpoint': 'ticker_tickets.ticket_list',
-                'permission': 'ticker:view',
-            })
-            context.add_menu_item({
-                'key': 'ticker.triage',
-                'label': {'pt': 'Triagem de email', 'en': 'Email triage'},
-                'endpoint': 'ticker_tickets.triage_list',
-                'permission': 'ticker:manage',
-            })
-            context.add_menu_item({
-                'key': 'ticker.outbox',
-                'label': {'pt': 'Envios de email', 'en': 'Email outbox'},
-                'endpoint': 'ticker_tickets.outbox_list',
-                'permission': 'ticker:manage',
-            })
+        ticket_bp = create_ticket_blueprint(self.ticket_service, identity_provider, self.smtp_transport)
+        context.add_blueprint(ticket_bp, policies={
+            'ticket_list': {'GET': 'ticker:view'},
+            'ticket_new': {'GET': 'ticker:create'},
+            'ticket_create': {'POST': 'ticker:create'},
+            'ticket_detail': {'GET': 'ticker:view'},
+            'ticket_reply': {'POST': 'ticker:reply'},
+            'ticket_note': {'POST': 'ticker:manage'},
+            'ticket_update': {'POST': 'ticker:manage'},
+            'triage_list': {'GET': 'ticker:manage'},
+            'triage_resolve': {'POST': 'ticker:manage'},
+            'outbox_list': {'GET': 'ticker:manage'},
+            'outbox_reconcile': {'POST': 'ticker:manage'},
+            'outbox_dispatch': {'POST': 'ticker:manage'},
+        })
+        context.add_menu_item({
+            'key': 'ticker.email_gateway',
+            'label': {'pt': 'Gateway de Email', 'en': 'Email Gateway'},
+            'endpoint': 'ticker_gateway.status',
+            'permission': 'ticker:manage',
+        })
+        context.add_menu_item({
+            'key': 'ticker.tickets',
+            'label': {'pt': 'Tickets', 'en': 'Tickets'},
+            'endpoint': 'ticker_tickets.ticket_list',
+            'permission': 'ticker:view',
+        })
+        context.add_menu_item({
+            'key': 'ticker.triage',
+            'label': {'pt': 'Triagem de email', 'en': 'Email triage'},
+            'endpoint': 'ticker_tickets.triage_list',
+            'permission': 'ticker:manage',
+        })
+        context.add_menu_item({
+            'key': 'ticker.outbox',
+            'label': {'pt': 'Envios de email', 'en': 'Email outbox'},
+            'endpoint': 'ticker_tickets.outbox_list',
+            'permission': 'ticker:manage',
+        })
         self._routes_registered = True
         self.lifecycle_state = 'registered'
 

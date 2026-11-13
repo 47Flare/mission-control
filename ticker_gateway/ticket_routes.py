@@ -4,10 +4,13 @@
 def create_ticket_blueprint(service, identity_provider, smtp_transport=None):
     from flask import Blueprint, abort, current_app, redirect, render_template, request
     from .tickets import TicketActor
+    from importlib.resources import files
     from pathlib import Path
 
-    template_folder = Path(__file__).resolve().parent / 'templates'
-    bp = Blueprint('ticker_tickets', __name__, url_prefix='/ticker', template_folder=str(template_folder))
+    package_root = Path(str(files(__package__)))
+    template_folder = package_root / 'templates'
+    bp = Blueprint('ticker_tickets', __name__, url_prefix='/ticker',
+                   template_folder=str(template_folder), root_path=str(package_root))
 
     def actor():
         identity = identity_provider()
@@ -22,6 +25,7 @@ def create_ticket_blueprint(service, identity_provider, smtp_transport=None):
     @bp.get('/')
     def ticket_list():
         current = actor()
+        if service is None: abort(503)
         try:
             rows = service.list(current, status=request.args.get('status'),
                                 priority=request.args.get('priority'), query=request.args.get('q'),
@@ -36,6 +40,7 @@ def create_ticket_blueprint(service, identity_provider, smtp_transport=None):
     @bp.get('/new')
     def ticket_new():
         current = actor()
+        if service is None: abort(503)
         if current.is_superadmin:
             abort(403)
         return render_template('ticker/ticket_new.html', csrf_token=current_app.jinja_env.globals['core_csrf_token']())
@@ -43,6 +48,7 @@ def create_ticket_blueprint(service, identity_provider, smtp_transport=None):
     @bp.post('/')
     def ticket_create():
         current = actor()
+        if service is None: abort(503)
         try:
             ticket = service.create(current, current.account_id, request.form.get('subject', ''),
                                     request.form.get('body', ''), request.form.get('service', 'other'),
@@ -56,6 +62,7 @@ def create_ticket_blueprint(service, identity_provider, smtp_transport=None):
     @bp.get('/<ticket_id>')
     def ticket_detail(ticket_id):
         current = actor()
+        if service is None: abort(503)
         try:
             ticket = service.get(current, ticket_id)
         except PermissionError:
@@ -70,6 +77,7 @@ def create_ticket_blueprint(service, identity_provider, smtp_transport=None):
     @bp.post('/<ticket_id>/reply')
     def ticket_reply(ticket_id):
         current = actor()
+        if service is None: abort(503)
         if current.is_superadmin:
             abort(403)
         try:
@@ -83,6 +91,7 @@ def create_ticket_blueprint(service, identity_provider, smtp_transport=None):
     @bp.post('/<ticket_id>/note')
     def ticket_note(ticket_id):
         current = actor()
+        if service is None: abort(503)
         if not current.is_superadmin:
             abort(403)
         try:
@@ -96,6 +105,7 @@ def create_ticket_blueprint(service, identity_provider, smtp_transport=None):
     @bp.post('/<ticket_id>/update')
     def ticket_update(ticket_id):
         current = actor()
+        if service is None: abort(503)
         if not current.is_superadmin:
             abort(403)
         try:
@@ -110,6 +120,7 @@ def create_ticket_blueprint(service, identity_provider, smtp_transport=None):
     @bp.get('/triage')
     def triage_list():
         current=actor()
+        if service is None: abort(503)
         if not current.is_superadmin: abort(403)
         try:
             items=service.list_triage(current)
@@ -122,6 +133,7 @@ def create_ticket_blueprint(service, identity_provider, smtp_transport=None):
     @bp.post('/triage/<int:triage_id>')
     def triage_resolve(triage_id):
         current=actor()
+        if service is None: abort(503)
         if not current.is_superadmin: abort(403)
         action=request.form.get('action','')
         ticket_id=request.form.get('ticket_id') or None
@@ -134,6 +146,7 @@ def create_ticket_blueprint(service, identity_provider, smtp_transport=None):
     @bp.get('/outbox')
     def outbox_list():
         current=actor()
+        if service is None: abort(503)
         if not current.is_superadmin: abort(403)
         try:
             if not service.authorization.authorize_ticket(current,'ticker:manage'):
@@ -146,6 +159,7 @@ def create_ticket_blueprint(service, identity_provider, smtp_transport=None):
     @bp.post('/outbox/<int:outbox_id>/reconcile')
     def outbox_reconcile(outbox_id):
         current=actor()
+        if service is None: abort(503)
         if not current.is_superadmin: abort(403)
         try:
             service.reconcile_outbox(current,outbox_id,request.form.get('decision',''),request.form.get('evidence',''))
@@ -157,6 +171,7 @@ def create_ticket_blueprint(service, identity_provider, smtp_transport=None):
     @bp.post('/outbox/<int:outbox_id>/dispatch')
     def outbox_dispatch(outbox_id):
         current=actor()
+        if service is None: abort(503)
         if not current.is_superadmin: abort(403)
         if smtp_transport is None: abort(503)
         try: service.dispatch_outbox(current,outbox_id,smtp_transport)

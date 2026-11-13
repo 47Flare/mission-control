@@ -84,11 +84,14 @@ class CoreV1PluginContractTests(unittest.TestCase):
         adapter = create_plugin()
         plugin = adapter.plugin
         adapter.register(context)
-        self.assertEqual(context.permissions, ['ticker:manage'])
-        self.assertEqual(context.blueprints, [
-            ('ticker_gateway', {'policies': {'status': 'ticker:manage'}}),
-        ])
-        self.assertEqual(context.menus, [])
+        self.assertEqual(set(context.permissions), {'ticker:manage', 'ticker:view', 'ticker:create', 'ticker:reply'})
+        self.assertEqual([name for name, _options in context.blueprints], ['ticker_gateway', 'ticker_tickets'])
+        ticket_policies = context.blueprints[1][1]['policies']
+        self.assertEqual(ticket_policies['ticket_list'], {'GET': 'ticker:view'})
+        self.assertEqual(ticket_policies['ticket_create'], {'POST': 'ticker:create'})
+        self.assertEqual(ticket_policies['ticket_reply'], {'POST': 'ticker:reply'})
+        self.assertEqual(ticket_policies['triage_resolve'], {'POST': 'ticker:manage'})
+        self.assertEqual({item['key'] for item in context.menus}, {'ticker.tickets', 'ticker.email_gateway', 'ticker.triage', 'ticker.outbox'})
         # The Core PluginContext owns the before-request authorization guard.
         self.assertIn('/admin/ticker/status', {rule.rule for rule in context.app.url_map.iter_rules()})
         self.assertEqual(plugin.lifecycle_state, 'registered')

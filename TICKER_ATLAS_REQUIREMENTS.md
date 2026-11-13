@@ -1,6 +1,6 @@
 # Ticker — requisitos para integração Atlas
 
-**Estado:** proposta para revisão do Atlas; não altera o Core nem declara capacidades inexistentes como operacionais.
+**Estado:** alinhamento com os contratos públicos Atlas validado localmente; integração operacional real no DEV ainda não validada.
 **Branch:** `agent/ticker`
 **Commit inicial da auditoria:** `ab18f91d1bd9b422b5382c3a10b7b22f6defe9ae`; implementação atual continuada nos commits posteriores da mesma branch.
 **Contrato consultado nesta revisão:** Core Plugin Contract v1.0 / API `1.1.0`, `feature/atlas-resource-registry` no commit solicitado `b4f8953`; Resource Registry v1 e Configuration v1 conforme `docs/core/PLUGIN_AGENT_START_HERE.md`, `PLUGIN_RESOURCE_DISCOVERY.md` e `PLUGIN_CONFIGURATION_V1.md`. A worktree Ticker e os seus commits foram preservados.
@@ -56,25 +56,7 @@ Na auditoria inicial G41, o package ainda não fornecia UI, store de tickets nem
 
 O manifesto declara os campos de configuração suportados pela Configuration v1. `features`, `permissions`, `services`, `navigation`, `configuration`, `email_integrations` e `ai_actions` não ativam serviços por si. O Ticker não declara worker operacional nem integração de email ativa.
 
-```json
-{
-  "name": "ticker",
-  "version": "1.3.0",
-  "entrypoint": "ticker_gateway:create_plugin",
-  "api_min": "1.1.0",
-  "api_max": "1.1.0",
-  "dependencies": [],
-  "features": ["ticker.support"],
-  "permissions": ["ticker:view", "ticker:create", "ticker:reply", "ticker:manage", "ticker:admin"],
-  "services": [],
-  "navigation": [{"key":"ticker.home","path":"/ticker","label":{"pt":"Suporte","en":"Support"},"permission":"ticker:view"}],
-  "configuration": ["ticker.enabled", "ticker.imap.host", "ticker.imap.username", "ticker.imap.password", "ticker.smtp.host", "ticker.smtp.username", "ticker.smtp.sender", "ticker.smtp.password"],
-  "email_integrations": [],
-  "ai_actions": []
-}
-```
-
-Este exemplo só deve ser publicado no manifesto quando as rotas/capacidades correspondentes estiverem implementadas e testadas; listar permissões não concede grants. A integração deve usar `PluginContext`, autorização Core reavaliada em cada pedido e CSRF central nos métodos mutáveis.
+O manifesto mantido em `ticker_gateway/manifest.json` é a referência atual para permissões, navegação e os 14 campos declarativos. Listar permissões não concede grants. A integração deve usar `PluginContext`, autorização Core reavaliada em cada pedido e CSRF central nos métodos mutáveis.
 
 ## Dependências para coordenação Atlas
 
@@ -82,16 +64,21 @@ Pedir ao Atlas o resolver público da associação ativa do próprio plugin por 
 
 ## Atualização desta implementação
 
+- Em `feature/atlas-resource-registry` no commit `b4f8953`, o catálogo público espera a distribuição `47flare-ticker-plugin`, entry point `ticker = ticker_gateway:create_plugin`, manifesto em `ticker_gateway/manifest.json`, módulo `ticker_gateway` e `port_keys=("ticker",)`. O package e o entry point foram alinhados; o wheel passou pelo loader oficial verificado por RECORD e pelo lifecycle do Core numa composição sintética local.
+- O Plugin Manager exige que todos os itens `navigation` declarados no manifesto sejam registados no lifecycle. O Ticker regista Tickets, Gateway, Triagem e Outbox e declara primeiro as permissões de rota usadas. A composição b4 validou o estado `enabled`, health 200 e a página de configuração com os 14 campos; os dois segredos são inputs password e os valores não são devolvidos na página.
+- O catálogo b4 aprova apenas `port_keys=("ticker",)`, enquanto a implementação de tickets precisa das portas `ticker.ticket_repository` e `ticker.account_context` (e, para email, `ticker.email_recipient_authorizer`). Não alargámos o catálogo nem simulámos essas portas como existentes no Core. Sem elas, as rotas são montadas e protegidas pelo Core, mas as operações de tickets devolvem indisponível; o fluxo funcional foi exercitado em composição sintética isolada que injeta repository e contexto de conta explicitamente.
+- O conjunto de navegação e configuração validado é apenas local contra uma cópia de código público do Core b4; não foi feita instalação, ativação, escrita de dados nem deploy no host `core.47flare.com`. A página DEV observada exige autenticação e não foi possível comprovar a configuração publicada sem sessão.
+
 - O contrato v1 expõe `CoreServices.secrets` e `plugin_ports` aprovadas por `PluginSource.port_keys`, mas não define a porta plugin-owned de armazenamento nem migrations/lifecycle. O Ticker espera uma porta tipada `ticker.ticket_repository` com transações, migrações e persistência de outbox/triagem. Não se aceita caminho arbitrário nem se inicializa schema durante arranque.
 - O manifesto agora declara `configuration` e `configuration_schema` v1 para os campos de transporte, incluindo segredos opcionais. A leitura usa exclusivamente `context.settings.get()` e `context.settings.get_secret()`; não usa `context.config` nem `context.secrets`. Os adapters podem ser construídos sem iniciar ligações; dispatch e polling permanecem desligados.
 - As rotas cliente são autorizadas com identidade e contexto de conta atual. A vista global do Superadmin necessita de resolver o contexto Core da conta de cada recurso; sem uma porta tipada aprovada `ticker.account_context(account_id)`, operações por conta falham fechadas. Não fabricar `ClientContext` a partir de IDs do browser ou da store.
 - A gestão de configuração e segredos passa pelo formulário e pela vista scoped do Core. A ativação de fontes/grants e a operação dos transportes continuam sujeitas à autorização do host; o Ticker não inicia workers nem liga ao email no lifecycle.
 - A outbox, tentativas, leases, estados `pending/sending/accepted/rejected/uncertain/reconciled`, triagem e decisões têm de residir no repository plugin-owned. O Core/host precisa de aprovar o lifecycle que permite ao próprio operador chamar dispatch; retry automático e workers ficam desligados. Após crash em estado `sending`, o repository converte lease expirado em `uncertain`; nunca requeue automaticamente.
 - O Core/host deve fornecer verificação atual do destinatário e identidade remetente por ticket/conta antes de criar outbox e imediatamente antes de submeter SMTP (`ticker.email_recipient_authorizer`). Sem esta decisão server-side, a submissão é recusada, mesmo que um Superadmin tenha acesso ao ticket.
-- O Resource Registry v1 está disponível como `context.resources`, mas `register()` exige `service_id` da associação ativa do serviço à conta. O contexto público atual não fornece um resolver dessa associação. O Ticker não declara ainda `resource_registry` nem inventa esse ID, não lê bases internas e não regista referências incompletas; é necessária uma API pública Core que resolva a associação ativa do próprio plugin para o contexto autorizado.
+- O Resource Registry v1 está disponível como `context.resources`, mas `register()` exige `service_id` da associação ativa do serviço à conta. O catálogo b4 não aprova resolver público nem porta de recursos para Ticker, e os contratos consultados não expõem a resolução necessária para obter esse ID no lifecycle. O Ticker não declara ainda `resource_registry` nem inventa esse ID, não lê bases internas e não regista referências incompletas; é necessária uma API pública que resolva a associação ativa do próprio plugin para o contexto autorizado.
 - O plugin agora tem rotas próprias para tickets, mas a declaração de capacidades não cria grants. A composição e a política de grants precisam de permitir `ticker:view/create/reply/manage/admin`; o Core deve revalidar cada pedido e resolver contexto da conta. O worker continua desativado: falta o contrato de tarefas supervisionadas.
 - As respostas públicas são gravadas numa outbox durável; a submissão SMTP só ocorre por dispatch explícito, após autorização atual do destinatário. Não há despacho automático, retry automático ou worker. A recuperação de submissões ambíguas exige reconciliação manual com evidência e nunca reenvia automaticamente.
-- As novas funções ainda têm validação sintética local; não são integração validada no Plugin Manager do Core nem operação real de IMAP/SMTP.
+- As novas funções têm validação sintética local e a composição do wheel no Plugin Manager público b4. Não houve integração autenticada no Core DEV nem operação real de IMAP/SMTP.
 
 ## Trabalho independente já executado
 
