@@ -1,5 +1,7 @@
 # SDK mínimo de plugins 47Flare — v1
 
+Para o fluxo ponta a ponta e os estados de implementação, consulta [`PLUGIN_INTEGRATION_FLOW.md`](PLUGIN_INTEGRATION_FLOW.md).
+
 Estado desta base: **PARCIAL, com primeiro ciclo standalone real demonstrado**. O contrato documental é v1.0 e o contrato de execução é Core API `1.1.0`; manifesto, rotas, políticas, CSRF, loader verificado e estados SQLite estão implementados. O standalone DEV usa uma allowlist JSON privada do host e instala wheels apenas por operação do host. O Dashboard controla ativação pretendida; uma composição/reinício aplica-a. Não há descoberta automática, hot-unload, sandbox de processo ou instalação pelo processo Web. Ver o relatório real `releases/atlas-reference-plugin-standalone.md`.
 
 Consulte `PLUGIN_DOCUMENTATION_INDEX.md` para a matriz completa do que está implementado ou apenas especificado e `PLUGIN_MIGRATION_GUIDE_V1.md` para adaptação de módulos BO.

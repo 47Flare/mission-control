@@ -29,6 +29,7 @@ Não usar a branch `feature/atlas-core2-consolidation` como base: é uma linha d
 
 ## Documentação e exemplos
 
+- Fluxo Core → plugin → conta → recurso → ação: [`PLUGIN_INTEGRATION_FLOW.md`](PLUGIN_INTEGRATION_FLOW.md).
 - Contrato: [`PLUGIN_CONTRACT_V1.md`](PLUGIN_CONTRACT_V1.md)
 - APIs e build: [`PLUGIN_SDK_V1.md`](PLUGIN_SDK_V1.md), [`sdk/README.md`](../../sdk/README.md)
 - Permissões e isolamento: [`PLUGIN_PERMISSIONS_ISOLATION_V1.md`](PLUGIN_PERMISSIONS_ISOLATION_V1.md)

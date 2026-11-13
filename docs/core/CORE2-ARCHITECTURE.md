@@ -61,16 +61,16 @@ Ver `PLUGIN_PACKAGES_SERVICES_V1.md` e `docs/core/CORE2-PHASE-B.md`.
 | Autorização e CSRF de rotas plugin | Guard por pedido, política explícita por rota/método | Implementado e coberto por testes sintéticos |
 | Navegação para shell Core | `add_menu_item`; shell usa entradas autorizadas para menu, pesquisa, cartões e pins | Implementado na composição modular; depende de plugin ativo no host |
 | Pacotes e associação de serviços | Catálogos, versões, associações administrativas e validação de capacidades/features | Implementado no Core 2.0 Phase B; não executa provisioning |
-| Integração manifesto → pacotes | Features/permissões ativas são consultáveis pelo host para validação de pacote | Implementada na rota Phase B da composição modular; a standalone atual não carrega plugins |
+| Integração manifesto → pacotes | Features/permissões ativas são consultáveis pelo host para validação de pacote | Implementada na rota Phase B; o standalone usa catálogo aprovado pelo host |
 | Integração manifesto → catálogo de serviços | O manifesto anuncia serviços; criação/associação permanece configuração Core | Parcial; não há sincronização automática de catálogo |
 | Ciclo de estado no Plugin Manager | Estado pretendido/aplicado e revogação antes de composição nova | Implementado em harness/laboratório; não existe hot-unload |
 | Instalação/remoção de artefactos | Journal e worker offline com catálogo aprovado | Demonstrado em laboratório; não é instalador operacional publicado |
-| Plugins na instância standalone publicada | `create_standalone_app` exige fontes/allowlist/plugins vazios | **Desativado por desenho**; não activar plugins nesta instância através deste guia |
+| Plugins na instância standalone publicada | `create_standalone_app` carrega apenas distribuições e IDs explicitamente aprovados pelo host; estado Plugin Manager persiste separado | Implementado; o plugin de referência foi instalado, ativado, removido e reinstalado no DEV. Não implica que outros plugins estejam aprovados ou instalados |
 | Templates de email comuns | Convite Core usa mailer transacional do host | Não existe API plugin reutilizável nem catálogo central de templates |
 | Armazenamento próprio de plugin | `plugin_ports` permite adapter host-owned isolado | Não existe storage port genérica implementada |
 | Ações de assistente | `ai_actions` v1 e extensão separada `assistant_actions` | `ai_actions` continua metadata; ações tipadas/broker são experimentais, sem endpoint, confirmação persistente ou handoff; ver `PLUGIN_ASSISTANT_ACTIONS_EXPERIMENTAL.md` |
 
-O Plugin Manager visível no standalone é read-only e apresenta catálogo vazio. A prova de SDK ou uma wheel presente não altera essa política.
+O Plugin Manager standalone é limitado pelo catálogo privado e aprovado pelo host. Uma wheel presente não é suficiente para a carregar; o host tem de autorizar a distribuição e a sua chave.
 
 ## Compatibilidade futura com Android e iOS
 
