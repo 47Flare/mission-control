@@ -155,13 +155,18 @@ e não foram ensaiados num servidor real.
   `test_mail_stalwart_engine`, `test_mail_authorization_revocation` e
   `test_maily_plugin`: **125 passaram, 7 ignorados e 12 subtestes**. São fixtures;
   nenhuma chamada foi feita a Stalwart.
-- A suite completa do checkout foi executada (1082 testes) e não ficou verde.
-  Após corrigir as quatro falhas de criação do adaptador sem configuração Core,
-  os testes Maily/Core focados passaram. Um grupo de 39 verificações Core ainda
-  apresenta três falhas e um erro: classificação G47 de rotas do Dashboard,
-  versão Maily fixa em 1.1.0 no teste do catálogo, e erro de renderização do
-  Dashboard ao ordenar categorias tuple/list. Estes testes/caminhos pertencem ao
-  Core e não foram alterados nesta branch.
+- Execução combinada em ambiente sem instalação da wheel, para não duplicar o
+  package importável e o source tree, cobrindo os nove grupos Maily/Core focados
+  mais `test_core_plugin_catalog` e `test_plugin_source_catalog`:
+  **168 passaram, 7 ignorados e 39 subtestes**. A ativação e as políticas das
+  rotas modulares passaram; este ensaio não valida migrations do host nem usa
+  Stalwart real.
+- Registo histórico de uma execução completa anterior do checkout (1082 testes):
+  a suite não ficou verde, com falhas Core relacionadas com classificação G47,
+  expectativa de compatibilidade do catálogo e renderização do Dashboard. Essa
+  execução antecede a validação combinada atual. Os testes atuais
+  `test_core_plugin_catalog`, `test_plugin_source_catalog` e `test_maily_plugin`
+  passaram em source-only; a suite completa não foi repetida nesta atualização.
 
 ## Core e integração declarativa
 
