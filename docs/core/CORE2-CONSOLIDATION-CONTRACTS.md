@@ -55,6 +55,8 @@ Envelope: `event_id` opaco, `event_type`, `schema_version`, `occurred_at`, `prod
 
 Nova superfície REST, sem retirar as rotas HTML: prefixo `/api/v1`; esquemas OpenAPI versionados no repositório e testes contra as mesmas funções de domínio. Sessão/bearer é fornecido pelo Core; autorização usa exatamente as portas Core utilizadas pela UI. Recursos e writes exigem request id/idempotency key conforme operação, ETag/revision quando concorrente, CSRF quando autenticação via cookie e resposta de erro com código estável sem dados internos. Segredos não têm endpoint `GET value`.
 
+Primeiro corte implementado: `GET /api/v1/core/accounts`, somente Superadmin, paginação `limit` 1–100 e `offset` não negativo, ordenação estável e leitura de itens/total no mesmo snapshot SQLite. Reutiliza a verificação `admin:core` da UI, devolve erro JSON estável e `Cache-Control: no-store`; a projeção limita-se a id, nome, estado, estado administrativo e timestamps. O contrato OpenAPI 3.1 está em `docs/api/openapi-v1.yaml`. Não existem ainda endpoints REST de escrita nem outros domínios nesta versão.
+
 ## Lifecycle e dados
 
 Instalar não ativa; ativar aplica somente na composição seguinte. Desativar remove rotas e revoga grants efetivos antes de marcar composição aplicada. Remover preserva dados por defeito, remove subscriptions/consumers e invalida referências para futuras chamadas; nenhuma migration ou configuração do plugin é executada por GET. Todos os stores têm owner, versão, retenção, backup e procedimento de compatibilidade definidos antes de qualquer migration DEV.

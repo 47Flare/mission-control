@@ -1,5 +1,6 @@
 """Superadmin-only Dashboard for Core accounts, users and inventory."""
-from flask import abort, current_app, redirect, render_template, request
+from flask import abort, current_app, jsonify, redirect, render_template, request
+from werkzeug.exceptions import HTTPException
 
 from .contracts import AuthorizationDecision, AuthorizationRequest
 
@@ -103,6 +104,33 @@ def register_administration_routes(app, store, client_access):
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
+
+    @app.get("/api/v1/core/accounts")
+    def core_accounts_api():
+        try:
+            require_admin()
+        except HTTPException as exc:
+            code = {401: "authentication_required", 403: "forbidden",
+                    503: "authorization_unavailable"}.get(exc.code, "request_rejected")
+            return no_store((jsonify(error={"code": code}), exc.code))
+        if (set(request.args) - {"limit", "offset"}
+                or any(len(request.args.getlist(key)) > 1 for key in ("limit", "offset"))):
+            return no_store((jsonify(error={"code": "invalid_query"}), 400))
+        try:
+            raw_limit = request.args.get("limit", "50")
+            raw_offset = request.args.get("offset", "0")
+            if (not raw_limit.isascii() or not raw_limit.isdigit()
+                    or not raw_offset.isascii() or not raw_offset.isdigit()):
+                raise ValueError("invalid_pagination")
+            limit = int(raw_limit)
+            offset = int(raw_offset)
+            page = store.list_accounts(limit=limit, offset=offset)
+        except (TypeError, ValueError):
+            return no_store((jsonify(error={"code": "invalid_pagination"}), 400))
+        except Exception:
+            current_app.logger.error("Core accounts API read failed")
+            return no_store((jsonify(error={"code": "core_unavailable"}), 503))
+        return no_store(jsonify(data=page))
 
     def grantable_permissions():
         manager = current_app.extensions.get("47flare.plugin_manager")

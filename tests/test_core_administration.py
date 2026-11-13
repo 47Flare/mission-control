@@ -699,6 +699,60 @@ class CoreAdministrationStoreTests(unittest.TestCase):
         self.assertIn(b'class="error"', error_page.data)
         self.assertNotIn(b"Method Not Allowed", error_page.data)
 
+    def test_versioned_accounts_api_reuses_admin_authorization_and_allowlists_fields(self):
+        root = Path(self.temp.name) / "api-instance"
+        initialize_standalone_instance(root)
+        auth = LocalAuthStore(root / "standalone.sqlite3",
+                              rate_limit_key=b"synthetic-api-test-rate-limit-key-32")
+        auth.bootstrap_admin("api-admin@example.test", "Synthetic-Long-API-Passphrase-2030!")
+        app = create_standalone_app(root)
+        client = app.test_client()
+        anonymous = client.get("/api/v1/core/accounts")
+        self.assertEqual(anonymous.status_code, 401)
+        self.assertEqual(anonymous.get_json(), {
+            "error": {"code": "authentication_required"}})
+        self.assertEqual(anonymous.headers["Cache-Control"], "no-store")
+        client.get("/dashboard/login")
+        with client.session_transaction() as session:
+            csrf = session["csrf"]
+        login = client.post("/dashboard/login", data={
+            "username": "api-admin@example.test",
+            "password": "Synthetic-Long-API-Passphrase-2030!", "csrf": csrf})
+        self.assertEqual(login.status_code, 303)
+        store = AdministrationStore(root / "standalone.sqlite3")
+        account_id = store.mutate("synthetic-api-admin", "account_create", {
+            "name": "API synthetic account"})
+        response = client.get("/api/v1/core/accounts?limit=1&offset=0")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        body = response.get_json()["data"]
+        self.assertEqual(body["total"], 1)
+        self.assertEqual(body["items"][0]["id"], account_id)
+        self.assertEqual(set(body["items"][0]), {
+            "id", "name", "status", "created_at", "updated_at", "administration_state"})
+        self.assertEqual(client.get("/api/v1/core/accounts?limit=1000").status_code, 400)
+        self.assertEqual(client.get("/api/v1/core/accounts?email=x").status_code, 400)
+        self.assertEqual(client.get("/api/v1/core/accounts?limit=1&limit=2").status_code, 400)
+        self.assertEqual(client.get("/api/v1/core/accounts?offset=+1").status_code, 400)
+        client_user = store.mutate("synthetic-api-admin", "user_create", {
+            "display_name": "API client", "email": "api-client@example.test"})
+        store.mutate("synthetic-api-admin", "membership_add", {
+            "account_id": account_id, "user_id": client_user, "role": "manager"})
+        activation = store.issue_activation(client_user, "synthetic-api-admin")
+        self.assertTrue(store.activate_client(
+            activation, "Synthetic-Long-API-Client-Passphrase-2030!"))
+        customer = app.test_client()
+        customer.get("/dashboard/client/login")
+        with customer.session_transaction() as session:
+            csrf = session["csrf"]
+        customer_login = customer.post("/dashboard/client/login", data={
+            "email": "api-client@example.test",
+            "password": "Synthetic-Long-API-Client-Passphrase-2030!", "csrf": csrf})
+        self.assertEqual(customer_login.status_code, 303)
+        denied = customer.get("/api/v1/core/accounts")
+        self.assertEqual(denied.status_code, 403)
+        self.assertEqual(denied.get_json(), {"error": {"code": "forbidden"}})
+
 
 if __name__ == "__main__":
     unittest.main()

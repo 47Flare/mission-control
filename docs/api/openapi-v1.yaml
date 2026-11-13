@@ -1,0 +1,102 @@
+openapi: 3.1.0
+info:
+  title: 47Flare Core API
+  version: 1.0.0
+  description: Initial read-only REST slice for Core account administration.
+servers:
+  - url: /
+paths:
+  /api/v1/core/accounts:
+    get:
+      operationId: listCoreAccounts
+      summary: List Core accounts (Superadmin only)
+      security:
+        - coreSession: []
+      parameters:
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100, default: 50}
+        - name: offset
+          in: query
+          schema: {type: integer, minimum: 0, default: 0}
+      responses:
+        '200':
+          description: Allowlisted account projection and pagination metadata.
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [items, limit, offset, total]
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          required: [id, name, status, created_at, updated_at, administration_state]
+                          properties:
+                            id: {type: string}
+                            name: {type: string}
+                            status: {type: string, enum: [active, disabled]}
+                            created_at: {type: string, format: date-time}
+                            updated_at: {type: string, format: date-time}
+                            administration_state: {type: string, enum: [setup, active, recovery]}
+                      limit: {type: integer}
+                      offset: {type: integer}
+                      total: {type: integer}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/AuthenticationRequired'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/CoreUnavailable'}
+components:
+  securitySchemes:
+    coreSession:
+      type: apiKey
+      in: cookie
+      name: session
+  schemas:
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code]
+          properties:
+            code:
+              type: string
+              enum: [invalid_query, invalid_pagination, authentication_required, forbidden, authorization_unavailable, core_unavailable, request_rejected]
+  responses:
+    InvalidRequest:
+      description: Invalid or unsupported query parameters.
+      headers:
+        Cache-Control: {schema: {type: string, const: no-store}}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+    AuthenticationRequired:
+      description: No authenticated identity.
+      headers:
+        Cache-Control: {schema: {type: string, const: no-store}}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+    Forbidden:
+      description: Identity is not an authorized Superadmin.
+      headers:
+        Cache-Control: {schema: {type: string, const: no-store}}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+    CoreUnavailable:
+      description: Core authorization or account store unavailable.
+      headers:
+        Cache-Control: {schema: {type: string, const: no-store}}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}

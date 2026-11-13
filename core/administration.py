@@ -466,6 +466,32 @@ class AdministrationStore:
         finally:
             db.close()
 
+    def list_accounts(self, *, limit=50, offset=0):
+        """Return the small, public-to-Core account projection for REST reads."""
+        if (isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100
+                or isinstance(offset, bool) or not isinstance(offset, int) or offset < 0):
+            raise ValueError("pagination_invalid")
+        db = self._connect()
+        try:
+            db.execute("BEGIN")
+            rows = db.execute("""SELECT a.id,a.name,a.status,a.created_at,a.updated_at,
+                    s.state AS administration_state
+                FROM core_accounts a JOIN core_account_administration_state s
+                  ON s.account_id=a.id
+                ORDER BY a.name COLLATE NOCASE,a.id LIMIT ? OFFSET ?""",
+                (limit, offset)).fetchall()
+            total = db.execute("""SELECT COUNT(*) FROM core_accounts a
+                JOIN core_account_administration_state s ON s.account_id=a.id""").fetchone()[0]
+            result = {"items": [dict(row) for row in rows], "limit": limit,
+                      "offset": offset, "total": total}
+            db.commit()
+            return result
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
     def account_rights_snapshot(self, capabilities, resource_types):
         """Return account entitlements and explicit exceptions, never user grants."""
         capabilities = tuple(sorted({self._capability(value) for value in capabilities}))
