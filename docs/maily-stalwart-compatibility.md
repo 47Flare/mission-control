@@ -95,6 +95,14 @@ alteração do Core ou configuração explícita do host. Além disso, o teste
 ler a versão esperada de forma dinâmica. Isto é uma lacuna de manutenção do
 contrato, não uma incompatibilidade de runtime observada.
 
+O loader instalado também recusa um package quando encontra outro módulo
+`maily` no checkout Core em `sys.path`. A instalação da wheel foi reconhecida e
+carregada pelo verificador após retirar o checkout do caminho de importação; com
+o checkout Core e a wheel simultaneamente no caminho, o catálogo omitiu Maily
+por duplicação/shadowing. O host tem de definir como distribuições instaladas
+coexistem com o source tree confiável do mesmo plugin sem enfraquecer a
+verificação de origem.
+
 Lacunas a encaminhar para Atlas (genéricas para plugins que integram serviços
 externos):
 
@@ -120,6 +128,9 @@ externos):
    remover esse módulo num ensaio, a inicialização da composição do Core falha
    antes de os restantes testes arrancarem. A composição modular usa as portas
    injetadas; a ponte legada actual é apenas compatibilidade para esse host.
+7. Definir um layout/loader suportado para desenvolver a partir do source tree
+   e também instalar a wheel do mesmo plugin no ambiente Core sem disparar a
+   recusa de package duplicado.
 
 O Maily mantém as escritas reais bloqueadas até adaptar as mutações JMAP 1.x,
 ensaiá-las numa instância descartável 1.1.0 e reconciliar as credenciais com o
@@ -141,3 +152,4 @@ journal transacional actual. O transporte antigo `/api/principal` de
 - [Tenants](https://www.stalw.art/docs/auth/authorization/tenants/)
 - [Guia de actualização](https://www.stalw.art/docs/install/upgrade/)
 - [Migração de 0.16 para 1.x](https://www.stalw.art/docs/migration/upgrade-0-16/)
+
