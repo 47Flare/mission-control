@@ -15,7 +15,7 @@ com capacidade `urn:stalwart:jmap`; os antigos endpoints `/api/principal` e
 | Contas e quotas | `x:Account/query`, `x:Account/get`, `x:Account/set`; `quotas.maxDiskQuota`, `usedDiskQuota` | Sim | Leitura de conta/quota implementada; criação e alteração pendentes |
 | Suspensão | Bloquear `authenticate`, `emailReceive` e `emailSend` conforme o modo `Inherit`/`Merge`/`Replace` | Sim | Leitura distingue suspensão completa, restrição parcial e permissões herdadas desconhecidas; escrita pendente |
 | Aliases | `Account.aliases` | Sim | Leitura incluída; mutações pendentes |
-| Mailing lists | `x:MailingList/*` | Sim | Não implementado |
+| Mailing lists | `x:MailingList/query`, `get`, `set` | Sim | Catálogo global de nome, endereço e estado implementado sem ler destinatários; CRUD pendente |
 | Estado básico | `/healthz/live`, `/healthz/ready`; sessão JMAP | Sim | Diagnóstico opt-in usa `/healthz/ready` por código HTTP, capacidades JMAP e consulta de domínios; só fixtures, sem ensaio real |
 | Zona DNS proposta pelo servidor | Campo `Domain.dnsZoneFile` | Sim | Adaptador expõe o texto da zona, sem o apresentar como DNS publicado/verificado |
 | Logs | JMAP `Log` se houver tracer de log configurado | Sim | Não implementado |
@@ -64,6 +64,10 @@ A projeção de suspensão exige os três bloqueios descritos na documentação
 Stalwart para caracterizar uma conta como totalmente suspensa. Um único bloqueio
 é apresentado como restrição parcial; no modo `Inherit`, a ausência de bloqueios
 locais não prova as permissões efetivas herdadas, por isso o estado é desconhecido.
+O catálogo de listas usa apenas `MailingList/query/get`, pede identidade,
+descrição e estado, e não pede a propriedade `recipients`. As listas ficam na
+vista administrativa global; não são expostas a clientes até existir no Core
+uma associação/grant explícita por lista.
 
 ## Verificação executada
 
@@ -73,15 +77,15 @@ locais não prova as permissões efetivas herdadas, por isso o estado é desconh
   nem dependências adicionais; `pip check` e a importação isolada do entry point
   passaram. A wheel anterior também passou pelo verificador Core de entry point/
   RECORD após retirar o checkout Core do caminho de importação. SHA-256 da wheel
-  actual: `7b94102ca68242f5a4e45533fd7aa57aa71b0a095e5b55a5140ce082ed9d09b2`.
+  actual: `93344241c891cfaaa7086662d3915e05a4a0570b0500d36617c5bd850e00cd26`.
 - Testes focados de Maily, adaptador JMAP, catálogo Core, permissões/CSRF e
   integração entre módulos: **64 passaram, 7 ignorados**.
 - Após acrescentar o diagnóstico de prontidão JMAP e a apresentação limitada
   das capacidades, os grupos `test_stalwart_jmap`, `test_settings_mail` e
   `test_maily_plugin` passaram: **38 testes**.
 - A validação combinada mais recente dos seis grupos focados (incluindo catálogo,
-  permissões, transferência entre módulos e projeção de suspensão) passou:
-  **68 testes, 7 ignorados**.
+  permissões, transferência entre módulos, projeção de suspensão e catálogo de
+  listas) passou: **70 testes, 7 ignorados**.
 - A suite completa do checkout foi executada (1082 testes) e não ficou verde.
   Após corrigir as quatro falhas de criação do adaptador sem configuração Core,
   os testes Maily/Core focados passaram. Um grupo de 39 verificações Core ainda

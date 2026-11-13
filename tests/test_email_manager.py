@@ -1,6 +1,7 @@
 """Email manager tests use only the simulated provider and synthetic identities."""
 import threading
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timedelta, timezone
 
 import test_panel as f
@@ -96,5 +97,21 @@ class DisabledWritesTests(unittest.TestCase):
   self.assertIn('Escritas reais continuam desativadas'.encode(),page.data)
   self.assertNotIn(b'Preparar suspens',page.data)
   with f.app.app_context(): self.assertIs(type(email.adapter()),email.StalwartAdapter)
+ def test_admin_domain_shows_mailing_list_catalogue_without_recipients(self):
+  class Provider:
+   def list_principals(self,kind):
+    if kind=='domain':return [{'id':'d1','type':'domain','name':'mail.example.test'}]
+    return []
+   def list_dns_records(self,_domain):return []
+   def list_mailing_lists(self,domain_id):
+    self.domain_id=domain_id
+    return [{'id':'l1','name':'news','emailAddress':'news@mail.example.test',
+             'domainId':'d1','enable':True}]
+  provider=Provider()
+  with patch.object(email,'adapter',return_value=provider):
+   page=self.admin.get('/dashboard/email/mail.example.test',headers=f.H)
+  self.assertEqual(page.status_code,200)
+  self.assertIn(b'news@mail.example.test',page.data)
+  self.assertEqual(provider.domain_id,'d1')
 
 if __name__=='__main__': unittest.main(verbosity=2)

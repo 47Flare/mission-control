@@ -102,6 +102,24 @@ class StalwartJmapTests(unittest.TestCase):
         self.assertNotIn('credentials', account_call[2]['json']['methodCalls'][0][1]['properties'])
         self.assertTrue(all(call[1].endswith('/jmap/') for call in session.calls))
 
+    def test_mailing_list_catalogue_filters_domain_without_fetching_recipients(self):
+        adapter, session = self.adapter([
+            Response(method_response('x:MailingList/query', {'ids': ['l1', 'l2'], 'total': 2})),
+            Response(method_response('x:MailingList/get', {'list': [
+                {'id': 'l1', 'name': 'news', 'emailAddress': 'news@example.test',
+                 'domainId': 'd1', 'description': 'News', 'enable': True},
+                {'id': 'l2', 'name': 'alerts', 'emailAddress': 'alerts@other.test',
+                 'domainId': 'd2', 'enable': False, 'recipients': {'private@example.test': True}},
+            ]})),
+        ])
+        self.assertEqual(adapter.list_mailing_lists('d1'), [{
+            'id': 'l1', 'name': 'news', 'emailAddress': 'news@example.test',
+            'domainId': 'd1', 'enable': True, 'description': 'News',
+        }])
+        get_call=next(call for call in session.calls
+            if call[2]['json']['methodCalls'][0][0]=='x:MailingList/get')
+        self.assertNotIn('recipients',get_call[2]['json']['methodCalls'][0][1]['properties'])
+
     def test_query_paginates_and_rejects_incomplete_page(self):
         adapter, _ = self.adapter([
             Response(method_response('x:Domain/query', {'ids': ['1'], 'total': 2})),

@@ -191,6 +191,33 @@ class StalwartAdapter:
             return [self._account_projection(item, domains) for item in raw_items
                     if isinstance(item, dict) and item.get('@type') == 'User']
 
+    def list_mailing_lists(self, domain_id=None):
+        """List free-edition MailingList objects without fetching recipients."""
+        if domain_id is not None and (not isinstance(domain_id, str) or not domain_id):
+            raise ValueError('unsupported domain id')
+        raw_items = self._query_objects('MailingList', [
+            'name', 'emailAddress', 'domainId', 'description', 'enable'
+        ])
+        result=[]
+        for item in raw_items:
+            if not isinstance(item, dict) or item.get('@type') not in (None, 'MailingList'):
+                raise EmailProviderError('Lista Stalwart inválida')
+            if domain_id is not None and item.get('domainId') != domain_id:
+                continue
+            if (not isinstance(item.get('id'), str) or not item['id']
+                    or not isinstance(item.get('name'), str)
+                    or not isinstance(item.get('emailAddress'), str)
+                    or not isinstance(item.get('domainId'), str)
+                    or type(item.get('enable', True)) is not bool):
+                raise EmailProviderError('Lista Stalwart inválida')
+            result.append({
+                'id': item['id'], 'name': item['name'],
+                'emailAddress': item['emailAddress'], 'domainId': item['domainId'],
+                'enable': item.get('enable', True),
+                **({'description': item['description']} if isinstance(item.get('description'), str) else {}),
+            })
+        return result
+
     @staticmethod
     def _domain_projection(item):
         if not isinstance(item, dict) or not isinstance(item.get('id'), str) or not isinstance(item.get('name'), str):
