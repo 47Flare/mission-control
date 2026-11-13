@@ -312,7 +312,11 @@ class MailyPluginTests(unittest.TestCase):
                     client_id="fixture-client", customers=[],
                     domains=[{"domain":"example.test","state":"active","quota_bytes":1000}],
                     accounts=[{"id":"acct","address":"info@example.test","quota_bytes":1000,
-                               "used_bytes":12,"state":"active"}], aliases=[], operations=[],
+                               "used_bytes":12,"state":"active"}], aliases=[],
+                    operations=[{"created_at":"2026-11-13T12:00:00+00:00","action":"create_account",
+                                 "domain":"example.test","address":"info@example.test","state":"confirmed",
+                                 "resource_state":"confirmed","credential_state":"unknown",
+                                 "imap_state":"available","smtp_state":"unavailable"}],
                     limits={"max_domains":2,"max_accounts":5,"total_bytes":5000},
                     allocated=1000,reserved=0,available=4000,
                     message="A quota pretendida é inferior à utilização conhecida.",
@@ -338,11 +342,13 @@ class MailyPluginTests(unittest.TestCase):
                 if view == "lab":
                     self.assertIn(b"Nova password", response.data)
                     self.assertIn("Ativa".encode(), response.data)
+                    self.assertIn("Criação de caixa".encode(), response.data)
                     self.assertIn("A quota pretendida é inferior à utilização conhecida".encode(), response.data)
                 if view == "lab":
                     response = client.get(f"/__maily_localized_fixture/{view}?lang=en")
                     self.assertIn(b"New password", response.data)
                     self.assertIn(b"Active", response.data)
+                    self.assertIn(b"Mailbox creation", response.data)
                     self.assertIn(b"The requested quota is below known usage", response.data)
 
     def test_plugin_registers_owned_handlers_without_root_dashboard_imports(self):

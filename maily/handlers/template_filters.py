@@ -41,8 +41,16 @@ _STATUS_TRANSLATIONS = {
     "laboratory catalogue": ("Catálogo de laboratório", "Laboratory catalogue"),
     "not queried in laboratory": ("Não consultado no laboratório", "Not queried in laboratory"),
     "local_catalog": ("Catálogo local", "Local catalogue"), "stalwart": ("Stalwart", "Stalwart"),
-    "indisponível": ("Indisponível", "Unavailable"), "unknown": ("Desconhecido", "Unknown"),
+    "indisponível": ("Indisponível", "Unavailable"),
     "alias": ("Alias", "Alias"), "forward": ("Encaminhamento", "Forwarder"),
+    "create_account": ("Criação de caixa", "Mailbox creation"),
+    "create_domain": ("Criação de domínio", "Domain creation"),
+    "set_limits": ("Definição de limites", "Set limits"),
+    "quota": ("Quota", "Quota"), "password": ("Password", "Password"),
+    "alias_create": ("Criação de alias", "Alias creation"),
+    "alias_delete": ("Remoção de alias", "Alias removal"),
+    "delete_account": ("Eliminação de caixa", "Mailbox deletion"),
+    "ready": ("Pronto", "Ready"), "not_configured": ("Não configurado", "Not configured"),
 }
 
 
