@@ -1,6 +1,6 @@
 # Plugins Core — começar aqui
 
-Este guia permite iniciar um plugin independente contra o contrato Core v1.0, sem alterar o Core ou os outros plugins.
+Este guia permite iniciar um plugin independente contra o Plugin Contract v1.0 / Core API 1.1.0 e as extensões aprovadas da referência Atlas atual, sem alterar o Core ou os outros plugins.
 
 ## Compatibilidade futura Android/iOS
 
@@ -24,8 +24,9 @@ Esta diretriz orienta apenas desenvolvimento novo; não pede reescrita preventiv
 
 - **Contrato normativo v1.0:** `feature/atlas-plugin-contract-v1`, commit `1d110fb47fc67bb8bc19a2bd4b46d3e18dd68e09` — [abrir no GitHub](https://github.com/47Flare/mission-control/tree/1d110fb47fc67bb8bc19a2bd4b46d3e18dd68e09).
 - **SDK e exercício standalone:** `feature/atlas-plugin-standalone`, commit `8e464ff0d9d9ece0dce2c86c896c7f9f9f2aeee5` — [abrir no GitHub](https://github.com/47Flare/mission-control/tree/8e464ff0d9d9ece0dce2c86c896c7f9f9f2aeee5). A branch pode avançar com este guia; o commit acima identifica a versão validada original.
+- **Referência atual para desenvolver plugins:** `feature/atlas-resource-registry`, código e Resource Registry v1 no commit `798cde5ac570fa18068ac8e3c062d76d79a4c7ad`; relatório da release DEV no commit `635d5b3e8fbbd3938b3e251c3505241a17ed9e03` — [branch publicada no GitHub](https://github.com/47Flare/mission-control/tree/feature/atlas-resource-registry). Confirma o HEAD remoto antes de começar, pois podem existir atualizações compatíveis posteriores.
 
-Não usar a branch `feature/atlas-core2-consolidation` como base: é uma linha divergente e não faz parte desta preparação.
+Antes de começar, regista as versões do Plugin Contract, Core API e extensões que o plugin utilizará. Usa como base atual `origin/feature/atlas-resource-registry`, salvo se o Atlas publicar uma referência posterior compatível. Não uses `feature/atlas-core2-consolidation` como base: é uma linha divergente.
 
 ## Documentação e exemplos
 
@@ -43,12 +44,12 @@ Não usar a branch `feature/atlas-core2-consolidation` como base: é uma linha d
 
 ## Criar a worktree do plugin
 
-Partir do standalone validado, que contém o código SDK usado no DEV. Criar branch e worktree próprias; substituir `ticker` por `maily`, `filer` ou `sql-eler` conforme o módulo:
+Partir da referência atual de integração, que contém o SDK, configurações e Resource Registry publicados no DEV. Criar branch e worktree próprias; substituir `ticker` por `maily`, `filer` ou `sql-eler` conforme o módulo:
 
 ```powershell
 Set-Location C:\Users\Montas\Documents\47flare\panel
 git fetch origin
-git worktree add -b feature/ticker-plugin ..\worktrees\ticker-plugin origin/feature/atlas-plugin-standalone
+git worktree add -b feature/ticker-plugin ..\worktrees\ticker-plugin origin/feature/atlas-resource-registry
 Set-Location ..\worktrees\ticker-plugin
 ```
 
@@ -65,7 +66,7 @@ Cada distribuição tem `pyproject.toml`, package Python e `manifest.json`; decl
 - `configuration` e `configuration_schema`: chaves tipadas que o Core converte num formulário genérico por plugin. O plugin lê a sua configuração através de `context.settings`; os segredos usam `get_secret`. Guia: [PLUGIN_CONFIGURATION_V1.md](PLUGIN_CONFIGURATION_V1.md).
 - `email_integrations`, `email_templates`, `events` e `ai_actions`: metadata declarativa, sujeita aos limites abaixo.
 - `assistant_actions`: contrato experimental tipado; ver [PLUGIN_ASSISTANT_ACTIONS_EXPERIMENTAL.md](PLUGIN_ASSISTANT_ACTIONS_EXPERIMENTAL.md).
-- `resource_registry` versão 1: declara tipos e relações fornecidos pelo plugin. Não concede acesso de leitura; os scopes consumidores são aprovados pelo host. Guia e API: [PLUGIN_RESOURCE_DISCOVERY.md](PLUGIN_RESOURCE_DISCOVERY.md).
+- `resource_registry` versão 1: extensão implementada e publicada no Core DEV; declara tipos e relações fornecidos pelo plugin. Não concede acesso de leitura; os scopes consumidores são aprovados pelo host. Guia e API: [PLUGIN_RESOURCE_DISCOVERY.md](PLUGIN_RESOURCE_DISCOVERY.md).
 
 Implemente `create_plugin()` e `register(context)`, `initialize(context)`, `shutdown(context)`. Registe blueprints com `context.add_blueprint(...)`; cada endpoint/método tem de ter política explícita. Exemplo:
 
@@ -113,17 +114,17 @@ Crie um teste do package instalado usando `sdk/tests/test_installed_example_plug
 
 ## O que já existe e o que não prometer
 
-Implementado no contrato/runtime v1: manifestos v1 e compatibilidade, fontes explicitamente aprovadas e import lazy, lifecycle básico, rotas protegidas por autorização Core, CSRF central, permissões opcionais, navegação PT/EN e injeção de portas `plugin_ports` aprovadas pelo host. O mecanismo standalone foi exercitado no CT 47000; a instalação da wheel e alteração do catálogo são operações privadas do host. Não existe instalação self-service pelo browser.
+Implementado e disponível na referência Core DEV (Plugin Contract v1.0 / Core API 1.1.0): manifestos v1 e compatibilidade, fontes explicitamente aprovadas e import lazy, lifecycle básico, rotas protegidas por autorização Core, CSRF central, permissões opcionais, navegação PT/EN, portas `plugin_ports` aprovadas pelo host, configurações declarativas administradas pelo Core e Resource Registry v1 por `context.resources`. A distribuição/instalação e alteração do catálogo continuam operações privadas do host. Não existe instalação self-service pelo browser.
 
 Ainda indisponível ou dependente de integração específica do host:
 
 - `StoragePort` genérica para persistência isolada de plugins;
 - serviço comum de email/templates utilizável pelos plugins;
 - criação/provisionamento automático de serviços a partir do manifesto;
-- executor de `ai_actions`;
+- executor de produção para `assistant_actions` (a superfície tipada atual é experimental);
 - sandbox de processo: plugins executam no mesmo processo Python e têm de ser revistos e confiáveis.
 
-`email_integrations`, `email_templates`, `events` e `ai_actions` são declarações, não prometem que existe um serviço operacional. O formulário e armazenamento genéricos de configuração estão implementados no standalone; `email_templates` e `events` ainda não têm renderer nem event bus comuns. `assistant_actions` é também metadata até o host aprovar a ação e fornecer execução/confirmador adequados; o broker Python atual é experimental. Não contornar uma lacuna lendo tabelas de outro plugin ou acedendo diretamente à SQLite do Core.
+`email_integrations`, `email_templates`, `events` e `ai_actions` são declarações, não prometem que existe um serviço operacional. O formulário e armazenamento genéricos de configuração estão implementados no standalone; `email_templates` e `events` ainda não têm renderer nem event bus comuns. `assistant_actions` dispõe de uma superfície tipada experimental, sem API REST, confirmação persistente nem integração da pesquisa/Kiki. Não contornar lacunas lendo tabelas de outro plugin ou acedendo diretamente à SQLite do Core.
 
 ## Comunicar uma lacuna genérica ao Atlas
 

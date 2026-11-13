@@ -2,7 +2,7 @@
 
 **Contrato:** Resource Registry v1, extensão declarativa opcional ao Plugin Contract v1.0 / Core API 1.1.0.
 **Código:** `core/resource_registry.py`, `core/contracts.py`, `core/plugin_registry.py`, `core/plugins.py`.
-**Estado deste branch:** implementação Core e testes sintéticos; ainda não validado no standalone DEV até estar publicada esta branch. Não requer Domainer, Filer, SQL-eler ou Maily instalados.
+**Estado:** implementação publicada no standalone DEV `atlas-resource-registry-798cde5`, com testes sintéticos. Nenhum plugin especializado foi instalado ou integrado nesta entrega; a adoção por Domainer, Filer, SQL-eler ou Maily continua a cargo dos respetivos agentes.
 
 ## Modelo existente e decisão
 
@@ -110,4 +110,4 @@ O broker pode usar `discover`/`get` para apresentar recursos elegíveis, mas a l
 
 `tests/test_core_resource_registry.py` usa duas contas, servidores Core sintéticos, alojamentos, domínios e bases de dados; verifica registo, idempotência, relações, autorização, isolamento, recurso inexistente/revogado/stale, serviço errado, plugin desativado/reinstalado e concorrência. Não usa serviços externos.
 
-O contrato atual é Python in-process no mesmo processo confiável do Core, não API REST ou isolamento de processos. O Core continua sem sandbox de plugins. Nenhum plugin especializado foi instalado ou alterado nesta missão; a validação de integração é sintética até os agentes usarem a extensão.
+O contrato atual é Python in-process no mesmo processo confiável do Core, não API REST ou isolamento de processos. O Core continua sem sandbox de plugins. Nenhum plugin especializado foi instalado ou alterado nesta missão; a validação de integração é sintética até os agentes usarem a extensão. As ações para a futura Kiki permanecem experimentais conforme `PLUGIN_ASSISTANT_ACTIONS_EXPERIMENTAL.md`.

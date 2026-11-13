@@ -23,7 +23,7 @@ Este índice é o ponto de entrada autónomo para desenvolver um plugin ou migra
 | Autorização de rota e CSRF | Implementado | guard Core em cada pedido plugin; coberto em aplicações sintéticas |
 | Navegação, menu, pesquisa e cartão | Implementado no shell modular | `add_menu_item`; só entradas ativas e autorizadas aparecem |
 | Configurações tipadas por plugin | Implementado no standalone | `configuration_schema`, formulário Core com CSRF/autorização, SQLite privada, segredos cifrados e vista namespaced só para o plugin ativo |
-| Resource Registry / descoberta entre plugins | Implementação Core v1 e testes sintéticos nesta branch | Store privado, manifesto opcional e vista provider-scoped; scopes de consumo continuam decisão do host. Pendente validação no standalone DEV; sem plugin especializado nem API REST |
+| Resource Registry / descoberta entre plugins | Implementado e publicado no standalone DEV (`atlas-resource-registry-798cde5`) | Store privado, manifesto opcional e vista provider-scoped; scopes de consumo continuam decisão do host. Validado com testes sintéticos; sem plugin especializado integrado nem API REST |
 | Pacotes e serviços Core | Implementado na Fase B | versões, associações e validação; serviço não provisiona |
 | Features/capabilities do manifesto para pacotes | Implementado na composição modular e agora carregável no standalone | a descoberta só aceita distribuição e spec aprovados pelo host |
 | Catálogo de serviço automático a partir do manifesto | Apenas especificado; não bloqueia a referência | criação e associação continuam explícitas no Core |

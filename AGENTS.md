@@ -1,5 +1,25 @@
 # 47Flare Mission Control — instruções específicas
 
+## Plugins Atlas — leitura obrigatória antes de desenvolver
+
+Qualquer agente que crie ou adapte um plugin tem de começar por [`docs/core/PLUGIN_AGENT_START_HERE.md`](docs/core/PLUGIN_AGENT_START_HERE.md) e seguir [`docs/core/PLUGIN_CONTRACT_V1.md`](docs/core/PLUGIN_CONTRACT_V1.md) e [`docs/core/PLUGIN_SDK_V1.md`](docs/core/PLUGIN_SDK_V1.md), além das extensões aí referenciadas, incluindo [`docs/core/PLUGIN_ASSISTANT_ACTIONS_EXPERIMENTAL.md`](docs/core/PLUGIN_ASSISTANT_ACTIONS_EXPERIMENTAL.md) quando aplicável. Esta secção é um índice obrigatório; os detalhes técnicos permanecem nesses documentos.
+
+- Antes de escrever código, regista no plano do trabalho a versão do Plugin Contract, Core API e extensões utilizadas. Confirma que a branch/commit de referência é compatível com o Core DEV alvo; não assumes que o branch de outro agente ou uma versão antiga do SDK está atualizado.
+- Desenvolve o plugin numa branch/worktree própria, como pacote independente com manifesto e wheel instalável. Integra configurações, permissões, navegação e endpoints apenas pelos contratos aprovados; não alteres o Core, as suas rotas/templates/tabelas, nem o código de outros plugins para integrar o teu plugin.
+- Para recursos partilhados, declara tipos/relações e usa `context.resources` conforme [`docs/core/PLUGIN_RESOURCE_DISCOVERY.md`](docs/core/PLUGIN_RESOURCE_DISCOVERY.md). Nunca leias diretamente a SQLite ou os dados internos de outro plugin.
+- A declaração tipada `assistant_actions` e a integração da Kiki são experimentais; não as apresentes como executor disponível. `email_templates` e `events` são metadata declarativa, sem serviço comum de envio/templates ou event bus operacional.
+- Mantém lógica de negócio independente da interface Web, componentes responsivos e operações reutilizáveis pelo backend, preservando compatibilidade futura Android/iOS; não desenvolvas integração móvel nesta fase.
+- Constrói e testa a wheel em ambiente isolado, incluindo autorização, CSRF quando aplicável, isolamento por conta, lifecycle e falha segura. Entrega branch/commit, versão do contrato, testes e limitações.
+- Se faltar uma capacidade genérica do Core/SDK, documenta uma reprodução mínima e comunica-a ao Atlas com a versão dos contratos e a fronteira de segurança afetada. Mantém essa integração opcional e falha fechadamente; não cries uma exceção no Core.
+
+### Referência de contratos
+
+O snapshot de integração Resource Registry está publicado em `feature/atlas-resource-registry`, código `798cde5ac570fa18068ac8e3c062d76d79a4c7ad`; o registo da release DEV está no commit `635d5b3e8fbbd3938b3e251c3505241a17ed9e03`. A branch é a referência viva para os documentos atuais. O contrato base continua a ser Plugin Contract v1.0 / Core API 1.1.0. Resource Registry v1 está implementado e publicado no DEV como extensão Python in-process, com scopes de leitura aprovados pelo host. Consulte sempre o guia de entrada para alterações posteriores.
+
+As ações tipadas para assistentes continuam experimentais; email/templates e eventos continuam declarações sem serviços comuns operacionais. Capacidades futuras ou experimentais não devem ser descritas como estáveis.
+
+As instruções desta raiz aplicam-se às pastas de plugins existentes. Não é necessário criar `AGENTS.md` repetidos dentro de cada diretório de plugin; consulte os documentos técnicos ligados acima.
+
 O 47Flare Mission Control está em desenvolvimento, não em produção comercial. `https://47flare.com/dashboard/` é o ambiente publicado de desenvolvimento usado para testar e evoluir o produto. O GitHub privado `47Flare/mission-control` é a referência central do código; branches e worktrees locais são áreas de trabalho.
 
 Alterações e publicações no ambiente de desenvolvimento podem ser feitas quando expressamente autorizadas pelo utilizador. Para pequenas alterações de desenvolvimento, prioriza implementação funcional e testes; não imponhas procedimentos de produção. Preserva dados existentes, clientes, autenticação e isolamento. Não alteres serviços partilhados do node1 nem as demos WooCommerce. Operações destrutivas ou com impacto em serviços partilhados exigem autorização específica. Nunca faças merge para `main` ou `develop`, nem deploy, sem autorização aplicável.
