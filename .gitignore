@@ -24,3 +24,5 @@ venv/
 backups/
 devdata/
 .pytest_cache/
+
+.venv-sftp-build/
