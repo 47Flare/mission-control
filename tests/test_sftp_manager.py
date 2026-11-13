@@ -18,6 +18,7 @@ from flask import session
 
 from sftp_manager.contracts import AgentResult, SftpAccess, SftpHosting
 from sftp_manager import create_plugin as public_factory
+from sftp_manager import plugin as plugin_module
 from sftp_manager.keys import InvalidPublicKey, validate_ed25519_public_key
 from sftp_manager.plugin import SftpManagerPlugin
 from sftp_manager.dev_demo6 import Demo6HostingResolver
@@ -608,7 +609,7 @@ class CoreCompositionTests(unittest.TestCase):
         manager = PluginManager(self.app, services, trusted_plugins={"sftp-manager"},
                                 csrf_protector=self.csrf)
         manager.discover((PluginSource(
-            PluginManifest("sftp-manager", "0.2.0", "sftp_manager:create_plugin",
+            PluginManifest("sftp-manager", "0.2.2", "sftp_manager:create_plugin",
                            CORE_API_VERSION, CORE_API_VERSION),
             lambda: SftpManagerPlugin(), port_keys=("sftp-manager",)),))
         manager.activate({"sftp-manager"})
@@ -648,6 +649,24 @@ class CoreCompositionTests(unittest.TestCase):
         source = self.manager.sources["sftp-manager"]
         self.assertEqual(source.port_keys, ("sftp-manager",))
         self.assertEqual(self.manager.states["sftp-manager"], "enabled")
+
+    def test_blueprint_root_works_with_verified_importer_without_module_file(self):
+        app = Flask("sftp-manager-verified-import")
+        manager = PluginManager(app, self.manager.services,
+            trusted_plugins={"sftp-manager"}, csrf_protector=SessionCSRF())
+        manager.discover((PluginSource(
+            PluginManifest("sftp-manager", "0.2.2", "sftp_manager:create_plugin",
+                           CORE_API_VERSION, CORE_API_VERSION),
+            lambda: SftpManagerPlugin(), port_keys=("sftp-manager",)),))
+        with patch.object(plugin_module, "__file__", None):
+            self.assertEqual(manager.activate({"sftp-manager"}),
+                             {"sftp-manager": "enabled"})
+        blueprint = app.blueprints["sftp_manager"]
+        self.assertEqual(Path(blueprint.root_path),
+                         Path(plugin_module.__spec__.origin).resolve().parent)
+        manifest = json.loads((Path(__file__).parents[1] / "sftp_manager" / "manifest.json").read_text())
+        self.assertEqual(manager.menus[0]["permission"],
+                         manifest["navigation"][0]["permission"])
 
     def test_dashboard_templates_render_bilingual_inventory_and_ed25519_form(self):
         index = self.client.get("/sftp-manager/?lang=en")

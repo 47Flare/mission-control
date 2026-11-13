@@ -4,9 +4,9 @@ Data: 2026-11-13. Âmbito autorizado: Core DEV CT47000 e somente alojamento demo
 
 ## Contratos e adapter
 
-Core API 1.1.0, Plugin Contract 1.0, Resource Registry v1 conforme `feature/atlas-resource-registry` commit `b4f8953859c07d23e61e5b9ad8b62e03b478a03`. Distribuição `47flare-sftp-manager==0.2.0`, entry point `sftp-manager = sftp_manager:create_plugin`; o standalone aprova um `PluginDistributionSpec` verificado, `port_keys=("sftp-manager",)` e scope `resource_read_types=("sftp_access",)` para confirmar invalidações repetidas.
+Core API 1.1.0, Plugin Contract 1.0, Resource Registry v1 conforme `feature/atlas-resource-registry` commit `b4f8953859c07d23e61e5b9ad8b62e03b478a03`. Distribuição `47flare-sftp-manager==0.2.2`, entry point `sftp-manager = sftp_manager:create_plugin`; o standalone aprova um `PluginDistributionSpec` verificado, `port_keys=("sftp-manager",)` e scope `resource_read_types=("sftp_access",)` para confirmar invalidações repetidas.
 
-A wheel está instalada offline na venv do Core e o Plugin Manager apresenta-a como **Installed / Disabled**. A ativação e os settings DEV ainda estão pendentes de ação Superadmin no Dashboard.
+A wheel `0.2.2` substitui as candidatas iniciais. Corrige `Blueprint.root_path` para o loader verificado e alinha a permissão do item de menu com o manifesto. Foi instalada e a composição aparece ativa. As settings do adapter ainda estão por guardar.
 
 Servers Manager ainda não fornece resolver operacional alojamento→servidor→endpoint/host key/referência administrativa. O adapter DEV é desligado por omissão e limitado em código a `demo6`, `sharedhost-demo6-dev`, `demo6-dev`, `192.168.1.101:2222` e UID existente `demo_demo6`. Só Superadmin; não dá acesso a cliente nem cria grants. A conta DEV de teste configurada no adapter é usada como owner da referência Registry. A integração permanente requer DTO/resolver host-owned com os scopes autorizados, sem ler bases privadas dos plugins.
 
@@ -30,17 +30,17 @@ Servers Manager ainda não fornece resolver operacional alojamento→servidor→
 
 ## Configuração que falta no Dashboard
 
-No Plugin Manager, ativar `sftp-manager`; depois guardar em Plugin Settings:
+O plugin está ativo no Plugin Manager (v0.2.2). A página oficial Plugin Settings é `/dashboard/admin/plugins/sftp-manager/settings`. O formulário DEV preparado ainda não foi submetido. Guardar apenas:
 
 - `sftp-manager.dev_demo6_enabled`: `true`.
-- `sftp-manager.dev_demo6_account_id`: ID da conta DEV de teste usada como owner da referência Registry (selecionar a conta identificada como `Atlas Admin Audit Account 20261113`). Isto não dá acesso à conta a clientes.
+- `sftp-manager.dev_demo6_account_id`: `acc_7258c0d64b0f4b2a8350322daff484cf`, conta DEV sintética `Atlas Admin Audit Account 20261113`. Isto não dá acesso à conta a clientes.
 - `sftp-manager.dev_demo6_host_key_fingerprint`: `SHA256:r2WGXM8s9aneHp24tj5RRBYxZ+p2jOvWcdHMX6/QMV4`.
 
-A rota `/sftp-manager/` deve listar somente demo6 para Superadmin. O endpoint de estado está em `/sftp-manager/admin/<account_id>/demo6/agent`; deve indicar `reachable: true`.
+A rota `/sftp-manager/` está montada, mas enquanto a setting permanecer desligada devolve `integration_not_configured`. Depois de guardar, deve listar somente demo6 para Superadmin. O endpoint de estado está em `/sftp-manager/admin/<account_id>/demo6/agent`; deve indicar `reachable: true`.
 
 ## Teste OpenSSH real
 
-Gerar um par Ed25519 na workstation com `ssh-keygen -t ed25519 -f <pasta-segura>\demo6-sftp`; manter a chave privada local e importar apenas o `.pub` no Dashboard. Criar o acesso e confirmar host `192.168.1.101`, port `2222`, user `demo_demo6` e fingerprint acima.
+O par Ed25519 de teste já foi criado localmente em `devdata` (privada permanece local); importar apenas o `.pub` no Dashboard quando o adapter estiver ativo. Criar o acesso e confirmar host `192.168.1.101`, port `2222`, user `demo_demo6` e fingerprint acima.
 
 Executar o harness sem introduzir a private key em logs:
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import datetime, timezone
+from pathlib import Path
 import uuid
 
 from flask import Blueprint, jsonify, redirect, render_template, request, url_for
@@ -31,7 +32,18 @@ class SftpManagerPlugin:
         if isinstance(self._bundle, Mapping):
             self._set_manager(self._bundle)
 
-        bp = Blueprint("sftp_manager", __name__, template_folder="templates",
+        # Core's approved wheel loader uses a verified import hook. Its module
+        # spec has the RECORD-verified origin, but Python intentionally does
+        # not set ``__file__`` for that loader. Give Flask the package path
+        # explicitly so template/static discovery works for both verified
+        # wheel imports and ordinary source-based tests.
+        module_origin = getattr(getattr(__import__(__name__), "__spec__", None),
+                                "origin", None)
+        if not isinstance(module_origin, str) or not module_origin:
+            raise RuntimeError("SFTP Manager package origin is unavailable")
+        package_root = Path(module_origin).resolve().parent
+        bp = Blueprint("sftp_manager", __name__, root_path=str(package_root),
+                       template_folder="templates",
                        static_folder="static")
 
         @bp.before_request
@@ -249,7 +261,7 @@ class SftpManagerPlugin:
         context.add_blueprint(bp, url_prefix="/sftp-manager", policies=policies)
         context.add_menu_item({"key": "sftp-manager.home",
             "label": {"pt": "Acessos SFTP", "en": "SFTP Access"},
-            "endpoint": "sftp_manager.index", "permission": "core:authenticated"})
+            "endpoint": "sftp_manager.index", "permission": "sftp-manager:view"})
 
     def _set_manager(self, bundle):
         repo = bundle.get("repository") if isinstance(bundle, Mapping) else None

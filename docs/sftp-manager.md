@@ -6,7 +6,7 @@ Plugin Atlas para administrar acessos SFTP autenticados exclusivamente por chave
 
 A branch implementa UI PT/EN, contrato SDK/Core API 1.1.0, permissões verificadas no handler, SQLite própria e idempotente, auditoria Core e publicação/atualização/invalidação de referências `sftp_access` através de `context.resources`. Inclui agente Linux enumerado, HTTPS mTLS, helper OpenSSH e adapter DEV fixo demo6 desligado por omissão.
 
-A distribuição `0.2.0` está instalada offline no Core DEV CT47000 e aparece no Plugin Manager como **Installed / Disabled**. A composição funciona. A ativação e os settings do adapter DEV ainda não foram aplicados pelo Dashboard.
+A distribuição `0.2.2` está instalada offline e ativa no Core DEV CT47000. Corrige duas incompatibilidades do SDK Atlas corrente: `Blueprint.root_path` vem de `__spec__.origin` no loader verificado e a permissão do item de menu coincide com o manifesto (`sftp-manager:view`). A rota está montada; o adapter demo6 continua desligado até as settings aprovadas serem guardadas.
 
 No CT47001, o agente e o OpenSSH dedicado estão ativos. O SFTP é `192.168.1.101:2222` com host key Ed25519 pinada. A API mTLS de gestão é privada em `10.50.0.101:9443`. O SSH administrativo `*:22` não foi alterado. O webroot entra no chroot por bind mount único, sem mudar owner, mode ou ACL originais.
 
@@ -18,4 +18,4 @@ O fluxo real de ficheiros só pode ser declarado concluído depois da ativação
 
 Em 2026-11-13 passaram 44 testes locais: 32 do SFTP Manager e 12 do agente Linux, incluindo snapshot de política ligado ao hash da configuração, mTLS nas fixtures, recuperação, concorrência e isolamento lógico. O harness OpenSSH real no demo6 é opt-in e não usa adapters simulados; precisa de uma chave criada no Atlas.
 
-Wheel DEV `0.2.0`, SHA-256: `2d2c4ac7bdddc1260509bbf97060d9fac27c17801534353a837da07eb747e548`.
+Wheel DEV `0.2.2`, SHA-256: `57a136d82ce5857d22a4d99b5182679bdbe07e9abb8c0c29de0ad5ea4c121345`.
