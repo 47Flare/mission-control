@@ -30,13 +30,15 @@ def require_injected_core():
         services = getattr(g, "maily_services", None)
         if services is not None:
             return services
-    # Explicit test-host injection only; production uses plugin_ports and the
-    # Core-managed blueprint lifecycle above.
+    # Explicit host injection for the standalone plugin lifecycle or the
+    # still-supported legacy Flask composition. In the standalone runtime the
+    # Core binds the Maily feature ports to each blueprint request above; the
+    # legacy composition root installs its adapter in app.extensions before
+    # plugin initialization. Neither path lets request data supply services.
     if has_app_context():
-        if current_app.testing:
-            services = current_app.extensions.get("maily.core")
-            if services is not None:
-                return services
+        services = current_app.extensions.get("maily.core")
+        if services is not None:
+            return services
     raise MailyHostUnavailable("Maily requer portas Core explicitamente injetadas")
 
 

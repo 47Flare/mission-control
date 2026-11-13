@@ -5,7 +5,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3 import PoolManager
 from flask import current_app, has_app_context
-from maily.core_adapter import core
+from maily.core_adapter import MailyHostUnavailable, core
 from maily.domain import DOMAIN, EMAIL
 from maily.errors import EmailProviderError
 
@@ -19,8 +19,18 @@ class StalwartAdapter:
     semantics have been exercised in a disposable lab.
     """
     def __init__(self, base_url=None, api_key=None, api_key_id=None, timeout=5, session=None):
-        self.base_url = (base_url if base_url is not None else core.configuration.get('STALWART_API_URL', '')).rstrip('/')
-        self.api_key = api_key if api_key is not None else core.configuration.get_secret('STALWART_API_KEY', '')
+        if base_url is None:
+            try:
+                base_url = core.configuration.get('STALWART_API_URL', '')
+            except MailyHostUnavailable:
+                base_url = ''
+        if api_key is None:
+            try:
+                api_key = core.configuration.get_secret('STALWART_API_KEY', '')
+            except MailyHostUnavailable:
+                api_key = ''
+        self.base_url = (base_url or '').rstrip('/')
+        self.api_key = api_key or ''
         # API keys are self-identifying Bearer credentials in current Stalwart;
         # keep the old constructor parameter inert for package compatibility.
         self.api_key_id = ''

@@ -36,9 +36,10 @@ que a resposta do servidor inclua extensões futuras.
 ## Laboratório e produção
 
 O estado conhecido anteriormente para CT 202 era 0.16.27 e para CT 200 era
-0.15.5. Não foi possível confirmar de forma independente o estado actual dos
-containers nesta sessão, e não foi feita qualquer ligação a CT 200 ou CT 202.
-Como o Stalwart 1.0.0 introduziu um novo layout de base de dados que **não**
+0.15.5. A consulta apenas de leitura `pct status 202` ao node1 devolveu que
+`nodes/node1/lxc/202.conf` não existe. Não foi feita qualquer ligação a CT 200
+nem ao serviço Stalwart de CT 202. Como o Stalwart 1.0.0 introduziu um novo
+layout de base de dados que **não**
 permite atualização em linha desde 0.16.x, o laboratório 0.16.27 não valida a
 compatibilidade 1.1.0. É necessária uma instância descartável 1.1.0 para
 testes de escrita e uma estratégia de migração separada; CT 200 permanece fora
@@ -50,24 +51,30 @@ validam o comportamento de um servidor Stalwart real.
 
 ## Core e integração declarativa
 
-O checkout Maily entrega `CorePlugin` com registo staged, permissões por
-blueprint e navegação PT/EN. Foi consultado o contrato normativo na worktree
-Atlas `atlas-core2-consolidation` (commit `f81eeab`):
-`docs/core/PLUGIN_CONTRACT_V1.md`, contrato 1.0 para Core API 1.1.0, e
-`docs/atlas-core-administration.md`. O `PLUGIN_AGENT_START_HERE.md` pedido na
-missão não existe nesse checkout nem no checkout Maily consultado. A referência
-deverá continuar a ser o contrato normativo e as interfaces públicas do Core.
+O plugin declara staged lifecycle, permissões por blueprint e navegação PT/EN.
+Foi seguido o guia oficial [`docs/core/PLUGIN_AGENT_START_HERE.md`](https://github.com/47Flare/mission-control/blob/feature/atlas-plugin-standalone/docs/core/PLUGIN_AGENT_START_HERE.md)
+e a linha validada `feature/atlas-plugin-standalone` (guia acrescentado em
+`ed12dc4795021a3373dc4861a5a9892969eb3ea7`; o guia identifica `8e464ff0` como
+commit original do exercício standalone). A linha divergente
+`feature/atlas-core2-consolidation` não foi usada como base para a branch de
+entrega.
 
-O contrato já fornece `CoreConfig`, `SecretProvider`, `AuditSink`, autorização,
-contexto de cliente/alojamento, `PluginContext`, `plugin_ports` genérico e
-schemas tipados de configuração que a administração Core pode apresentar. O
-manifesto Maily 1.3.0 declara URL, chave secreta e diagnóstico de ligação; isso
-não liga automaticamente os valores persistidos ao runtime do plugin. A
-composição host-owned tem de injectar no `CoreConfig` os valores não secretos e
-um `SecretProvider` com namespace Maily. `CorePluginSettingsPort` dá ao plugin
-acesso apenas a settings de utilizador/conta; não é uma porta de leitura de
-settings globais do plugin. O campo `ai_actions` é apenas declarativo e não
-executa ações nem existe um broker de ações Kiki descrito no contrato.
+O contrato fornece `CoreConfig`, `SecretProvider`, `AuditSink`, autorização,
+contexto de cliente/alojamento, `PluginContext`, `plugin_ports` e metadata de
+configuração. O manifesto Maily 1.3.0 declara URL, chave secreta e diagnóstico;
+isso não prova que os valores persistidos pela administração cheguem ao runtime.
+A composição host-owned tem de injectar settings globais e o `SecretProvider`
+namespaced. `CorePluginSettingsPort` cobre settings de utilizador/conta, não a
+leitura de settings globais do plugin. `ai_actions` é metadata e não executa
+ações; o contrato consultado não define um broker Kiki.
+
+O catálogo `core.plugin_sources._CATALOG` é uma allowlist fixa em código Core.
+O Maily já consta dela, mas o registo de qualquer plugin novo continua a exigir
+alteração do Core ou configuração explícita do host. Além disso, o teste
+`test_plugin_source_catalog` fixa a versão Maily em 1.1.0; a versão declarada
+1.3.0 faz esse teste falhar até o Core validar compatibilidade por intervalo ou
+ler a versão esperada de forma dinâmica. Isto é uma lacuna de manutenção do
+contrato, não uma incompatibilidade de runtime observada.
 
 Lacunas a encaminhar para Atlas (genéricas para plugins que integram serviços
 externos):
@@ -90,6 +97,10 @@ externos):
    destrutivas e auditoria.
 5. Serviço/adapter Core para a composição e exposição versionada de APIs
    públicas entre plugins, sem imports cruzados.
+6. Desacoplar a composição Flask legado do módulo `maily.legacy_host`: ao
+   remover esse módulo num ensaio, a inicialização da composição do Core falha
+   antes de os restantes testes arrancarem. A composição modular usa as portas
+   injetadas; a ponte legada actual é apenas compatibilidade para esse host.
 
 O Maily mantém as escritas reais bloqueadas até adaptar as mutações JMAP 1.x,
 ensaiá-las numa instância descartável 1.1.0 e reconciliar as credenciais com o

@@ -49,6 +49,13 @@ class StalwartJmapTests(unittest.TestCase):
         session = Session(responses)
         return StalwartAdapter('https://mx.47flare.com', 'fixture-key', '', session=session), session
 
+    def test_unconfigured_adapter_is_inert_without_host_ports(self):
+        adapter = StalwartAdapter()
+        self.assertEqual(adapter.base_url, '')
+        self.assertEqual(adapter.api_key, '')
+        with self.assertRaisesRegex(EmailProviderError, 'indisponível'):
+            adapter.list_principals('domain')
+
     def test_session_discovery_requires_stalwart_management_capability(self):
         adapter, session = self.adapter([Response({'capabilities': {
             'urn:ietf:params:jmap:core': {}, 'urn:stalwart:jmap': {}

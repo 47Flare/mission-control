@@ -282,6 +282,10 @@ class MailyPluginTests(unittest.TestCase):
         package=Path(__file__).parents[1]/'maily'
         forbidden={'email_manager','settings','auth','clients'}
         for path in package.rglob('*.py'):
+            # Host-only bridge for the legacy Flask composition. The modular
+            # entry point never imports it; that host injects the same ports.
+            if path.name == 'legacy_host.py':
+                continue
             tree=ast.parse(path.read_text(encoding='utf-8'))
             for node in ast.walk(tree):
                 names=[]
@@ -290,6 +294,18 @@ class MailyPluginTests(unittest.TestCase):
                     names=[node.module.split('.')[0]]
                 self.assertFalse(forbidden.intersection(names),
                                  f"{path.relative_to(package)} imports a root module")
+
+    def test_modular_entrypoint_does_not_import_the_legacy_host_bridge(self):
+        import ast
+        from pathlib import Path
+        entrypoint=Path(__file__).parents[1]/'maily'/'plugin.py'
+        tree=ast.parse(entrypoint.read_text(encoding='utf-8'))
+        imported=[]
+        for node in ast.walk(tree):
+            if isinstance(node,ast.Import): imported.extend(alias.name for alias in node.names)
+            elif isinstance(node,ast.ImportFrom) and node.module:
+                imported.append(node.module)
+        self.assertFalse(any('legacy_host' in name for name in imported))
 
     def test_initialize_does_not_touch_repository_or_services(self):
         services=make_legacy_test_services()
