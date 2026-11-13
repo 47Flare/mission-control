@@ -41,7 +41,10 @@ Resultado focado: **33 testes aprovados**. A suite completa foi executada com `F
 ## Estado e pendências
 
 - Código de referência antes desta alteração: `atlas-resource-registry-798cde5` (`798cde5ac570fa18068ac8e3c062d76d79a4c7ad`).
-- Serviço verificado no CT: `47flare-core-standalone.service`, utilizador `flarecore`, `WorkingDirectory` ainda na release `atlas-resource-registry-798cde5`.
+- Código publicado após correção: `atlas-core2-admin-bbd3618`, commit `bbd3618283af87300d8cecf03869d08533eb7ab1`; artefacto SHA-256 `e2987b34c55ce85433c960126502621036bf611dba07db44054e86f58baeddab`.
+- Serviço verificado no CT: `47flare-core-standalone.service`, utilizador `flarecore`, `WorkingDirectory` na release `atlas-core2-admin-bbd3618`; reinício com `ExecMainStatus=0`, `active/running`, listener Gunicorn em `192.168.1.100:18770`.
+- Antes do restart foi criado backup privado `/opt/47flare-core-standalone/private-backups/20261113T175435Z-atlas-core2-admin-bbd3618/`. As quatro cópias SQLite passaram `integrity_check=ok`; SHA-256 dos dados e cópias de configuração ficam apenas em `backup-manifest.private.json`, fora do Git.
+- HTTPS pós-restart: `/dashboard/login` 200, `/core/health` 200 e página administrativa sem sessão 401. Nenhuma migration ou alteração de dados foi executada pela release.
 - O acesso por `ssh root@192.168.1.1` foi recusado por chave; o helper `node1.ps1` com a chave de host/identidade provisionada permitiu consultar o estado do serviço. A tentativa de `git ls-remote` ainda falhou no helper Git Credential Manager/`gh auth git-credential`; não fazer force-push nem alterar credenciais.
 - A permissão por utilizador, a gestão de configuração dinâmica do plugin e recursos de negócio ficam por validar no Dashboard: o primeiro depende de confirmação explícita no momento do grant; os outros não têm plugin ativo/recursos operacionais nesta composição.
-- A candidata ainda não foi publicada. A publicação exige backup consistente das SQLite/configuração privadas, validação de integridade/hash e preservação do `WorkingDirectory` anterior, conforme `CORE2-FOUNDATION.md`. Sem a atualização e validação HTTPS pós-release, não declarar a missão concluída.
+- A release está publicada; a correção específica do formulário necessita da confirmação final em sessão Superadmin real pós-release. A sessão real usada antes do restart comprovou a jornada de criação e associações, mas a navegação autenticada não foi repetida após o restart.
