@@ -9,7 +9,7 @@ from flask import Blueprint, abort, current_app, has_app_context, redirect, rend
 from werkzeug.exceptions import HTTPException
 
 from maily.core_adapter import core
-from maily.handlers.template_filters import install_template_filters
+from maily.handlers.template_filters import install_template_filters, resolve_language
 
 _TEMPLATE_FOLDER = "../templates"
 bp = Blueprint('email_manager', __name__, template_folder=_TEMPLATE_FOLDER)
@@ -180,7 +180,7 @@ def _lab_context(client_id, admin, manage, message=None):
     return render_template('maily/email_lab.html',admin=admin,manage=manage,client_id=client_id,
         customers=customer_rows,domains=domains,accounts=accounts,aliases=alias_rows,
         operations=operations,limits=dict(limit) if limit else None,allocated=allocated,
-        reserved=reserved,available=max(0,quota-allocated-reserved),message=message,lang=request.accept_languages.best_match(['pt','en']) or 'pt',
+        reserved=reserved,available=max(0,quota-allocated-reserved),message=message,lang=resolve_language(),
         csrf=core.identity.csrf_token(),new_idempotency_key=secrets.token_hex)
 
 
