@@ -24,11 +24,12 @@ list only after typed address confirmation. Recipient addresses are requested
 only for that view while both write gates are enabled; the operation journal
 keeps a hash of the requested set rather than member addresses. Lists are not
 exposed to clients without a Core list grant/entitlement contract.
-Domain creation uses a dedicated actor-keyed operation journal and read-based
-reconciliation. A confirmed domain is added to the Maily catalogue without a
-client assignment; ownership and the email service assignment remain Core
-operations. Replaying an uncertain create uses the same key and never sends a
-second create request.
+Domain creation and enable/disable use actor-keyed operation journals and
+read-based reconciliation. A confirmed new domain is added to the Maily
+catalogue without a client assignment; ownership and email service assignment
+remain Core operations. Replaying an uncertain mutation uses the same key and
+never resends the write. Domain deletion is not exposed until it has its own
+reconciliation flow and dependency checks.
 Enterprise-only tenants, stored telemetry, and SCIM are outside the free-edition
 MVP.
 

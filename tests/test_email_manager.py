@@ -87,6 +87,7 @@ class DisabledWritesTests(unittest.TestCase):
   with f.app.app_context(),f.clients.connect() as db:
    self.assertEqual(db.execute('SELECT state FROM email_accounts').fetchone()[0],'active')
    self.assertEqual(db.execute('SELECT COUNT(*) FROM email_audit').fetchone()[0],0)
+
  def test_enabled_domain_create_is_journalled_and_unassigned(self):
   from maily.adapters import stalwart_write
   provider=Mock()
@@ -138,6 +139,25 @@ class DisabledWritesTests(unittest.TestCase):
   self.assertIn('As escritas reais permanecem desativadas'.encode(),page.data)
   self.assertNotIn(b'Preparar suspens',page.data)
   with f.app.app_context(): self.assertIs(type(email.adapter()),email.StalwartAdapter)
+
+ def test_domain_enable_control_uses_remote_state_and_both_write_gates(self):
+  from maily.adapters import stalwart_write
+  class Provider:
+   def list_principals(self,kind):
+    return [{'id':'domain-route-1','name':'mail.example.test','enable':True}] if kind=='domain' else []
+   def list_dns_records(self,_domain): return []
+  with patch.object(email,'adapter',return_value=Provider()), \
+       patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True), \
+       patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True):
+   page=self.admin.get('/dashboard/email/mail.example.test',headers=f.H)
+  self.assertEqual(page.status_code,200)
+  self.assertIn('Desativar domínio'.encode(),page.data)
+  self.assertIn('/dashboard/email/mail.example.test/operations'.encode(),page.data)
+  with patch.object(email,'adapter',return_value=Provider()), \
+       patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',False), \
+       patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True):
+   locked=self.admin.get('/dashboard/email/mail.example.test',headers=f.H)
+  self.assertNotIn('Desativar domínio'.encode(),locked.data)
  def test_admin_domain_shows_mailing_list_catalogue_without_recipients(self):
   class Provider:
    def list_principals(self,kind):

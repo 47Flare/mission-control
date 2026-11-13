@@ -68,6 +68,17 @@ class WriteTransportTests(unittest.TestCase):
         self.assertEqual(result,{'id':'domain-opaque-7','name':'example.test','state':'confirmed'})
         self.assertTrue(creation['id'].startswith('maily-'))
 
+    def test_jmap_domain_enable_waits_for_exact_readback(self):
+        adapter=sw.JmapWriteAdapter('https://192.168.1.200','fixture-token',session=self.session)
+        before={'id':'domain-opaque-7','name':'example.test','enable':False}
+        after={**before,'enable':True}
+        with patch.object(sw,'JMAP_WRITE_ENABLED',True), \
+             patch.object(adapter,'set_object',return_value={'updated':{'domain-opaque-7':{}}}) as call, \
+             patch.object(adapter,'list_principals',return_value=[after]):
+            result=adapter.update_domain('domain-opaque-7',True)
+        self.assertEqual(result,{'id':'domain-opaque-7','state':'confirmed'})
+        call.assert_called_once_with('Domain',update={'domain-opaque-7':{'enable':True}})
+
     def test_mailing_list_create_uses_free_jmap_object_and_confirms_recipients(self):
         adapter=sw.JmapWriteAdapter('https://192.168.1.200','fixture-token',session=self.session)
         created={}

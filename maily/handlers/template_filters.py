@@ -72,6 +72,12 @@ _MESSAGE_TRANSLATIONS = {
     "O fornecedor não confirmou a criação da caixa.": "The provider did not confirm mailbox creation.",
     "A criação do domínio ficou pendente de reconciliação. Use a mesma chave para consultar o estado; o pedido não será reenviado.":
         "Domain creation is awaiting reconciliation. Use the same key to check its state; the request will not be sent again.",
+    "A alteração do domínio aguarda reconciliação. Consulte o estado pela mesma chave; o pedido não será reenviado.":
+        "The domain change is awaiting reconciliation. Check its state with the same key; the request will not be sent again.",
+    "A alteração foi recusada, a chave conflita ou existe uma operação pendente.":
+        "The change was rejected, the key conflicts, or another operation is pending.",
+    "O Stalwart não confirmou a alteração do domínio. Consulte o estado antes de iniciar outro pedido.":
+        "Stalwart did not confirm the domain change. Check its state before starting another request.",
     "O domínio já existe, a chave conflita ou existe uma operação por reconciliar.":
         "The domain already exists, the key conflicts, or another operation is awaiting reconciliation.",
     "A criação da caixa aguarda reconciliação. Consulte o estado pela mesma chave; a password não foi guardada e a criação não será reenviada.":

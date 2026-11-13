@@ -11,7 +11,7 @@ com capacidade `urn:stalwart:jmap`; os antigos endpoints `/api/principal` e
 | Capacidade | API documentada | Edição gratuita | Estado Maily |
 |---|---|---|---|
 | Descoberta e autenticação administrativa | `GET /jmap/session`, bearer API key ou OAuth access token | Sim | Implementada no adaptador de leitura; precisa de ensaio em servidor 1.x |
-| Domínios | `x:Domain/query`, `x:Domain/get`, `x:Domain/set` | Sim, salvo campos marcados Enterprise | Leitura e criação JMAP com journal/rota superadmin; domínio criado fica sem cliente até atribuição explícita no Core. Primitivas para activar/desactivar e apagar ainda sem rotas; sem ensaio real |
+| Domínios | `x:Domain/query`, `x:Domain/get`, `x:Domain/set` | Sim, salvo campos marcados Enterprise | Leitura, criação e activação/desactivação JMAP com journal/rotas superadmin; domínio criado fica sem cliente até atribuição explícita no Core. Apagamento só tem primitiva no adaptador, sem rota; sem ensaio real |
 | Contas e quotas | `x:Account/query`, `x:Account/get`, `x:Account/set`; `quotas.maxDiskQuota`, `usedDiskQuota` | Sim | Leitura; criação User com credencial/quota por rota admin ou cliente autorizada, journal idempotente e relida antes da associação; alteração de quota e eliminação condicionada a zero utilização; flags fechadas, fixtures apenas |
 | Suspensão | Bloquear `authenticate`, `emailReceive` e `emailSend` conforme o modo `Inherit`/`Merge`/`Replace` | Sim | Leitura distingue suspensão completa, restrição parcial e permissões herdadas desconhecidas; escrita JMAP respeita `Inherit`/`Merge`/`Replace`, sem ensaio real |
 | Aliases | `Account.aliases` | Sim | Leitura e primitiva JMAP de adicionar/remover com resolução do domínio e verificação de proprietário; fixtures apenas |
@@ -161,6 +161,13 @@ e não foram ensaiados num servidor real.
   **168 passaram, 7 ignorados e 39 subtestes**. A ativação e as políticas das
   rotas modulares passaram; este ensaio não valida migrations do host nem usa
   Stalwart real.
+- Após ligar activação/desactivação do domínio a uma rota modular e journal,
+  a bateria focada nos grupos `test_mail_stalwart_engine`, `test_email_manager`,
+  `test_stalwart_write`, `test_stalwart_jmap`, `test_maily_plugin`,
+  `test_core_plugin_catalog` e `test_plugin_source_catalog` executaram **146
+  testes com sucesso e 7 ignorados**. Inclui o controlo do estado no admin,
+  reconciliação sem reenvio e confirmação JMAP por leitura; são fixtures, sem
+  chamadas ao Stalwart.
 - Registo histórico de uma execução completa anterior do checkout (1082 testes):
   a suite não ficou verde, com falhas Core relacionadas com classificação G47,
   expectativa de compatibilidade do catálogo e renderização do Dashboard. Essa
@@ -250,19 +257,16 @@ externos):
    recusa de package duplicado.
 
 O Maily mantém as escritas reais bloqueadas. `JmapWriteAdapter` implementa
-workflows JMAP para criar/editar/apagar domínios e contas, quota, alias,
-suspensão/reactivação e password; valida respostas de `set`, confirma
-propriedades por leitura e preserva IDs opacos. O journal Maily tem `remote_id`
-textual e o fluxo de criação/reconciliação aceita IDs JMAP string sem conversão
-para inteiro. Quota, alias, suspensão/reactivação, eliminação e reset de
-password têm rota superadmin e journal idempotente próprios. O reset não guarda
-a password, não a reenvia no replay e distingue aceitação JMAP de teste de
-autenticação. A rota superadmin de criação de domínio está ligada ao adaptador
-e ao journal: uma criação confirmada fica sem associação de cliente, que deve
-ser feita pela gestão de atribuições do Core. Repetições com a mesma chave
-apenas reconciliam por leitura e nunca reenviam a criação. Nenhuma escrita foi
-ensaiada numa instância descartável
-1.1.0. `JMAP_WRITE_ENABLED` e
+criação e activação/desactivação de domínios; também implementa operações de
+contas, quota, alias, suspensão/reactivação, password e eliminação condicionada.
+As mutações activas têm validação de identidade, confirmação por leitura e
+journal idempotente; replays incertos apenas reconciliam, sem reenviar a escrita.
+O journal preserva IDs JMAP opacos como texto. A rota de criação mantém o domínio
+sem associação de cliente até atribuição explícita pelo Core. O reset não guarda
+a password e distingue aceitação JMAP de teste de autenticação. A primitiva de
+apagar domínio continua sem rota, pendente de reconciliação própria e ensaios de
+dependências. Nenhuma escrita foi ensaiada numa instância descartável 1.1.0.
+`JMAP_WRITE_ENABLED` e
 `OPERATIONAL_WRITES_ENABLED` mantêm-se falsos. O transporte antigo
 `/api/principal` é legado, incompatível com a API corrente e não deve ser usado.
 
