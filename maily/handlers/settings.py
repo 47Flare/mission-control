@@ -41,6 +41,7 @@ def mail_connection_test_enabled():
 def _mail_server_context(message=None):
     # Never render raw environment input: credentials or URL userinfo could be present.
     endpoint='indisponível'
+    credential_available=bool(core.configuration.get_secret('STALWART_API_KEY'))
     try:
         endpoint=canonical_stalwart_endpoint(core.configuration.get('STALWART_API_URL','')) or endpoint
     except EmailProviderError:
@@ -51,7 +52,7 @@ def _mail_server_context(message=None):
         last=dict(last)
         last['capability_list']=[value for value in last.get('capabilities','').split('\n') if value]
     return dict(endpoint=endpoint,
-        credential_source='Ambiente do processo' if core.configuration.get_secret('STALWART_API_KEY') else 'Não disponível',
+        credential_available=credential_available,
         last=last,csrf=core.identity.csrf_token(),diagnostic_enabled=mail_connection_test_enabled(),message=message)
 
 

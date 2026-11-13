@@ -26,6 +26,8 @@ class SettingsMailTests(unittest.TestCase):
         self.assertEqual(self.admin.post('/dashboard/settings/infrastructure/mail/test',headers=f.H,data={'csrf':'wrong'}).status_code,403)
         with patch.dict('os.environ',{'STALWART_API_URL':'https://user:synthetic-password'+'@mx.47flare.com/?token=synthetic-token','STALWART_API_KEY':'synthetic-key'}):
             page=self.admin.get('/dashboard/settings/infrastructure/mail',headers=f.H)
+        self.assertIn('Credencial administrativa'.encode(),page.data)
+        self.assertIn('Configurada'.encode(),page.data)
         for value in (b'synthetic-password',b'synthetic-token',b'synthetic-key'):
             self.assertNotIn(value,page.data)
 
@@ -77,6 +79,7 @@ class SettingsMailTests(unittest.TestCase):
             page=self.admin.get('/dashboard/settings/infrastructure/mail',headers=f.H)
             response=self.admin.post('/dashboard/settings/infrastructure/mail/test',headers=f.H,data={'csrf':'admin-csrf'})
         self.assertEqual(response.status_code,200)
+        self.assertIn('Configurada'.encode(),response.data)
         self.assertIn('Nenhuma consulta externa foi executada'.encode(),response.data)
         for secret in secrets.values():
             self.assertNotIn(secret.encode(),page.data)
