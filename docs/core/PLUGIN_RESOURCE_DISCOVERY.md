@@ -6,7 +6,7 @@
 
 ## Modelo existente e decisão
 
-O Core já mantém contas, memberships, grants, `core_servers`, catálogo de serviços e associações conta-serviço em `standalone.sqlite3`. Não existe um modelo comum de recursos nem relações entre esses modelos. O Registry adiciona um **índice privado de referências** em `resource-registry.sqlite3`; não replica bases de dados de plugins e não altera o schema administrativo v6.
+O Core já mantém contas, memberships, grants, `core_servers`, catálogo de serviços e associações conta-serviço em `standalone.sqlite3`. Não existe um modelo comum de recursos nem relações entre esses modelos. O Registry adiciona um **índice privado de referências** em `instance/resource-registry.sqlite3`; não replica bases de dados de plugins e não altera o schema administrativo v6.
 
 O modelo existente continua a ser fonte de verdade para contas, catálogo/associação de serviços e servidores Core. A tabela `core_servers` é projetada para o Registry como recurso `server`, contendo apenas ID e nome. Endpoint e notas não são copiados nem expostos. Recursos técnicos adicionais são registados pelo plugin responsável. O Registry mantém tipo, conta, fornecedor, serviço, estado, referência opaca, metadados declarados, revisão e última validação.
 

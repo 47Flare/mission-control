@@ -365,7 +365,7 @@ def create_standalone_app(instance_root: str | Path):
         root / _PLUGIN_CONFIG_DATABASE, root / _PLUGIN_CONFIG_KEY)
     plugin_config.initialize_schema(create_key=True)
     resource_registry = SQLiteResourceRegistry(
-        root / "resource-registry.sqlite3",
+        root / "instance" / "resource-registry.sqlite3",
         service_is_active=administration.resource_service_is_active,
         services_for_account=administration.resource_services_for_account,
         core_servers_for_account=administration.resource_registry_servers_for_account)
