@@ -43,11 +43,30 @@ layout de base de dados que **não**
 permite atualização em linha desde 0.16.x, o laboratório 0.16.27 não valida a
 compatibilidade 1.1.0. É necessária uma instância descartável 1.1.0 para
 testes de escrita e uma estratégia de migração separada; CT 200 permanece fora
-do âmbito.
+do âmbito. Não existe Docker CLI local e WSL devolveu `Wsl/E_ACCESSDENIED`; não
+foi criado outro serviço em node1.
 
 Os testes adicionados usam respostas JMAP artificiais e confirmam serialização,
 projeção de campos, paginação e falha fechada. Não são testes de rede nem
 validam o comportamento de um servidor Stalwart real.
+
+## Verificação executada
+
+- A wheel `47flare-maily-plugin 1.3.0` foi construída sem rede com
+  `setuptools==84.2.1`, `wheel==0.48.0` e `SOURCE_DATE_EPOCH=1704067200`.
+- A wheel foi instalada numa venv temporária sem índice e sem instalar
+  dependências; `pip check` passou. O verificador de distribuições instalado do
+  Core validou o entry point/RECORD e carregou `CoreMailyPlugin` desde a wheel.
+  SHA-256: `1e644edef35cb7eb5d290fabfd244dc3fea4023e5a4e7034f900c50857d1b595`.
+- Testes focados de Maily, adaptador JMAP, catálogo Core, permissões/CSRF e
+  integração entre módulos: **64 passaram, 7 ignorados**.
+- A suite completa do checkout foi executada (1082 testes) e não ficou verde.
+  Após corrigir as quatro falhas de criação do adaptador sem configuração Core,
+  os testes Maily/Core focados passaram. Um grupo de 39 verificações Core ainda
+  apresenta três falhas e um erro: classificação G47 de rotas do Dashboard,
+  versão Maily fixa em 1.1.0 no teste do catálogo, e erro de renderização do
+  Dashboard ao ordenar categorias tuple/list. Estes testes/caminhos pertencem ao
+  Core e não foram alterados nesta branch.
 
 ## Core e integração declarativa
 
