@@ -77,7 +77,7 @@ uma associação/grant explícita por lista.
   nem dependências adicionais; `pip check` e a importação isolada do entry point
   passaram. A wheel anterior também passou pelo verificador Core de entry point/
   RECORD após retirar o checkout Core do caminho de importação. SHA-256 da wheel
-  actual: `93344241c891cfaaa7086662d3915e05a4a0570b0500d36617c5bd850e00cd26`.
+  actual: `ac9c276764a92a3d5f9868481a6ccb3bb50682823ae7407f67209eef25c89695`.
 - Testes focados de Maily, adaptador JMAP, catálogo Core, permissões/CSRF e
   integração entre módulos: **64 passaram, 7 ignorados**.
 - Após acrescentar o diagnóstico de prontidão JMAP e a apresentação limitada
