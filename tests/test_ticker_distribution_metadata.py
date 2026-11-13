@@ -18,7 +18,7 @@ class TickerDistributionMetadataTests(unittest.TestCase):
         self.assertEqual(metadata['dependencies'], [])
         self.assertEqual(project['tool']['setuptools']['packages'], ['ticker_gateway'])
         self.assertEqual(project['tool']['setuptools']['package-data'], {
-            'ticker_gateway': ['manifest.json'],
+            'ticker_gateway': ['manifest.json', 'templates/ticker/*.html'],
         })
         self.assertEqual(plugin['name'], 'ticker')
         self.assertEqual(plugin['entrypoint'], 'ticker_gateway:create_plugin')

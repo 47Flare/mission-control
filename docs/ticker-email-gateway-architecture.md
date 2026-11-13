@@ -2,9 +2,9 @@
 
 ## Âmbito e estado
 
-O pacote `ticker_gateway` define uma camada de aplicação independente de implementações internas de Flask/Core e de transportes concretos. `TickerPlugin` inicializa sem adapters e expõe capacidades disponíveis. Não é ligado ao bootstrap legado; o Core v1 pode registá-lo apenas por ativação explícita. Não contém cliente IMAP/SMTP e não arranca workers. `TickerConfig` desliga plugin, processamento, entrega e workers por omissão; workers ainda não estão implementados e a tentativa de os ativar é recusada. Os testes usam armazenamento SQLite sintético e adaptadores falsos.
+O pacote `ticker_gateway` define uma camada de aplicação independente de implementações internas de Flask/Core e de fornecedor de email. Inclui serviço de domínio para tickets, store SQLite dedicada opt-in, rotas cliente/admin e transportes IMAP/SMTP com credenciais injetadas. Não é ligado ao bootstrap legado; o Core v1 só o regista após ativação explícita. `TickerConfig` desliga plugin, processamento, entrega e workers por omissão; workers ainda não estão implementados e a tentativa de os ativar é recusada. Os testes usam contas, bases e servidores sintéticos.
 
-O plugin declara Core API `1.1.0` e o entrypoint `ticker_gateway:create_plugin` em `ticker_gateway/manifest.json`, com dependências de registry vazias. O Core Manager carrega a factory apenas quando o integrador inclui `ticker` em `enabled_plugins`; a factory devolve `TickerCoreV1Adapter`, que delega no `TickerPlugin`. O hook `register` usa o `PluginContext` do Core para registar a rota administrativa, permissão `ticker:manage` e navegação bilingue; o hook de shutdown é idempotente. Não há registo global nem registry paralelo.
+O plugin declara Core API `1.1.0`, capacidades e navegação PT/EN em `ticker_gateway/manifest.json`, sem dependências de peers. O Core Manager carrega a factory apenas quando o host aprova e ativa `ticker`; a factory devolve `TickerCoreV1Adapter`. O hook `register` usa o `PluginContext` para políticas de rota, identidade, configuração e navegação. As rotas de tickets só são montadas com `CoreServices.plugin_ports['ticker.storage_path']` aprovada e serviços Core presentes. O schema nunca é criado implicitamente no arranque; requer `SQLiteTicketRepository.initialize()` numa operação explícita de preparação de dados do plugin.
 
 O Core v1 exige allowlist `trusted_plugins`; a decisão pertence ao host. No snapshot central consultado (`a1f3992`), `create_core_app` encaminha a allowlist e o protetor CSRF para o Plugin Manager. O Ticker não se adiciona automaticamente à allowlist.
 
@@ -14,17 +14,16 @@ O pacote destina-se a revisão e futura integração; não é uma ativação ope
 
 | Área | Contrato | Responsabilidade |
 |---|---|---|
-| Receção | `InboundTransportPort` | Adaptador futuro recolhe páginas; Maily mantém mailbox e credenciais. Não existe implementação IMAP nesta entrega. |
+| Receção | `IMAPTransport` | Adapter IMAP/SSL ou STARTTLS configurado por valores injetados; UIDVALIDITY/UID, limites de página, parser e cursor durável. Não está ligado a uma caixa real. |
 | Normalização | `parse_email()` | Limites de tamanho, parsing MIME, threading, deteção conservadora de autoresponder e descritores de anexos sem escrita em disco. |
-| Identidade/autorização | `CoreAuthorizationPort` | Core autentica identidade e verifica permissões, conta, ticket, delegação e revogação dentro do UoW de escrita. Ticker não emite identidades. |
-| Tickets/histórico/triagem | `SupportCenterPort` | Adaptador Support usa a transação fornecida; o Support continua dono das regras e projeções de cliente. |
-| Persistência/fila/auditoria | `GatewayStorePort` / `GatewayUnitOfWork` | Implementação futura deve garantir reservas e gravações atómicas e duráveis. A implementação de produção não está incluída. |
-| Caixa/remetente/envio | `MailServicePort` | Maily fornece identidade de envio canónica e operação de submissão; Ticker não configura caixas nem guarda credenciais. |
-| Rotas/UI | Core `PluginContext` + `routes.py`; `TickerAdminInterface` | Rota `/admin/ticker/status` registada apenas no hook Core v1 e protegida por `ticker:manage`. Não há página de triagem nem rotas de cliente. |
+| Identidade/autorização | `CoreTicketAuthorization` | Core autentica identidade, resolve contexto ativo e revalida a capability; Ticker verifica propriedade do recurso antes de ler/escrever. |
+| Tickets/histórico | `TicketService` / `SQLiteTicketRepository` | Criação, número, estados, prioridades, respostas, notas internas, eventos, Message-ID/threading e dedupe. A store tem de ser dedicada e explicitamente inicializada. |
+| Envio | `SMTPTransport` | SMTP universal com TLS validado, threading, resultados aceites/rejeitados/incertos; só mensagens públicas são elegíveis. Sem retry automático após incerteza. |
+| Rotas/UI | Core `PluginContext` + `ticket_routes.py` | Lista/detalhe/criação/resposta do cliente e lista/admin, notas e gestão do Superadmin; CSRF e autorização por política do host. |
 
 A rota de estado aceita apenas GET e não altera dados, pelo que não tem ação sujeita a CSRF. O guard Core v1 aplica CSRF a métodos mutáveis e autorização central por rota. O Ticker não implementa sessão ou CSRF paralelos.
 
-O Core atualmente centraliza as permissões no Support Center (`support._permission_in_db()` e verificações das rotas). O adaptador real deve reutilizar esse contrato, não implementar utilizadores ou permissões paralelas. A integração Flask futura deve receber a identidade autenticada do Core e revalidar autorização no momento da escrita.
+O Ticker não importa `support.py`, `auth.py` nem a SQLite Core. Os grants `ticker:*` têm de ser aprovados/atribuídos no Core; declarar capabilities no manifesto não concede acesso. O runtime atual não cria schema nem configura uma porta de store automaticamente.
 
 ## Fluxo de entrada
 

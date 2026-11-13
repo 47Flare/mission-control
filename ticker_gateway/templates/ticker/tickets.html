@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="{{ 'pt' if request.accept_languages.best_match(['pt','en']) == 'pt' else 'en' }}">
+<head><meta charset="utf-8"><title>{{ 'Tickets' if request.accept_languages.best_match(['pt','en']) == 'en' else 'Pedidos de suporte' }}</title></head>
+<body>
+<h1>{{ 'Tickets' if request.accept_languages.best_match(['pt','en']) == 'en' else 'Pedidos de suporte' }}</h1>
+{% if not admin %}<p><a href="/ticker/new">{{ 'Open a ticket' if request.accept_languages.best_match(['pt','en']) == 'en' else 'Abrir pedido' }}</a></p>{% endif %}
+<form method="get"><label>{{ 'Search' if request.accept_languages.best_match(['pt','en']) == 'en' else 'Pesquisar' }} <input name="q" value="{{ request.args.get('q','') }}"></label><label>{{ 'Status' if request.accept_languages.best_match(['pt','en']) == 'en' else 'Estado' }} <select name="status"><option value="">—</option>{% for value in ['open','in_progress','waiting_customer','resolved','closed'] %}<option value="{{value}}" {% if request.args.get('status') == value %}selected{% endif %}>{{value}}</option>{% endfor %}</select></label><label>{{ 'Priority' if request.accept_languages.best_match(['pt','en']) == 'en' else 'Prioridade' }} <select name="priority"><option value="">—</option>{% for value in ['low','normal','high','urgent'] %}<option value="{{value}}" {% if request.args.get('priority') == value %}selected{% endif %}>{{value}}</option>{% endfor %}</select></label><button>{{ 'Filter' if request.accept_languages.best_match(['pt','en']) == 'en' else 'Filtrar' }}</button></form>
+<ul>{% for ticket in tickets %}<li><a href="/ticker/{{ ticket.id }}">47FL-{{ '%06d'|format(ticket.number) }} — {{ ticket.subject }}</a> ({{ ticket.status }}, {{ ticket.priority }})</li>{% else %}<li>{{ 'No tickets' if request.accept_languages.best_match(['pt','en']) == 'en' else 'Sem tickets' }}</li>{% endfor %}</ul>
+</body></html>

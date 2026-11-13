@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import unittest
+from types import SimpleNamespace
 
 from flask import Flask, abort
 
@@ -18,23 +19,29 @@ class CoreV1ContextFake:
         self.menus = []
         self.authenticated = True
         self.allowed = True
+        self.services = SimpleNamespace(identity=SimpleNamespace(current_identity=lambda: None), plugin_ports={})
 
     def add_permission(self, permission):
         self.permissions.append(permission)
 
     def add_blueprint(self, blueprint, **options):
         self.blueprints.append((blueprint.name, options))
-        permission = options['permission']
-        self.add_permission(permission)
+        permission = options.get('permission')
+        policies = options.get('policies', {})
+        all_permissions = {value for value in policies.values() if isinstance(value, str)}
+        for value in policies.values():
+            if isinstance(value, dict): all_permissions.update(value.values())
+        if permission: all_permissions.add(permission)
+        for value in all_permissions: self.add_permission(value)
 
         @blueprint.before_request
         def core_permission_guard():
             if not self.authenticated:
                 abort(401)
-            if not self.allowed or permission not in self.permissions:
+            if not self.allowed or (permission and permission not in self.permissions):
                 abort(403)
 
-        self.app.register_blueprint(blueprint, **options)
+        self.app.register_blueprint(blueprint)
 
     def add_menu_item(self, item):
         self.menus.append(dict(item))
@@ -48,12 +55,15 @@ class CoreV1PluginContractTests(unittest.TestCase):
 
     def test_manifest_matches_core_v1_shape_and_peers_are_optional(self):
         manifest = self.manifest()
-        self.assertEqual(set(manifest), {'name', 'version', 'entrypoint', 'api_min', 'api_max', 'dependencies'})
-        self.assertEqual(manifest, {
-            'name': 'ticker', 'version': '1.0.0',
-            'entrypoint': 'ticker_gateway:create_plugin',
-            'api_min': '1.1.0', 'api_max': '1.1.0', 'dependencies': [],
-        })
+        self.assertEqual(manifest['name'], 'ticker')
+        self.assertEqual(manifest['version'], '1.1.0')
+        self.assertEqual(manifest['entrypoint'], 'ticker_gateway:create_plugin')
+        self.assertEqual(manifest['api_min'], '1.1.0')
+        self.assertEqual(manifest['api_max'], '1.1.0')
+        self.assertEqual(manifest['dependencies'], [])
+        self.assertIn('ticker:view', manifest['permissions'])
+        self.assertIn('ticker:create', manifest['permissions'])
+        self.assertEqual(manifest['configuration'], [])
         self.assertNotIn('maily', manifest['dependencies'])
         self.assertNotIn('support', manifest['dependencies'])
 
@@ -72,15 +82,11 @@ class CoreV1PluginContractTests(unittest.TestCase):
         adapter = create_plugin()
         plugin = adapter.plugin
         adapter.register(context)
-        self.assertEqual(context.permissions, ['ticker:manage'] * 2)
+        self.assertEqual(context.permissions, ['ticker:manage'])
         self.assertEqual(context.blueprints, [
-            ('ticker_gateway', {'permission': 'ticker:manage'}),
+            ('ticker_gateway', {'policies': {'status': 'ticker:manage'}}),
         ])
-        self.assertEqual(context.menus, [{
-            'key': 'ticker.email_gateway',
-            'label': {'pt': 'Gateway de Email', 'en': 'Email Gateway'},
-            'endpoint': 'ticker_gateway.status', 'permission': 'ticker:manage',
-        }])
+        self.assertEqual(context.menus, [])
         # The Core PluginContext owns the before-request authorization guard.
         self.assertIn('/admin/ticker/status', {rule.rule for rule in context.app.url_map.iter_rules()})
         self.assertEqual(plugin.lifecycle_state, 'registered')

@@ -6,6 +6,7 @@ from .errors import AdapterUnavailable
 from .models import IngestResult
 from .service import EmailGateway
 from .workers import WorkerRuntime
+from .imap_smtp import IMAPSettings, IMAPTransport, SMTPSettings, SMTPTransport
 
 
 @dataclass(frozen=True)
@@ -26,7 +27,7 @@ class TickerPlugin:
     """Plugin may be loaded without peer plugins; missing capabilities fail closed."""
 
     def __init__(self, *, config=None, store=None, core=None, support=None,
-                 mail_service=None, inbound_transport=None):
+                 mail_service=None, inbound_transport=None, ticket_service=None):
         self.config = config or TickerConfig()
         self.store = store
         self.core = core
@@ -34,6 +35,9 @@ class TickerPlugin:
         self.mail_service = mail_service
         # An interface-only port is not an operational transport implementation.
         self.inbound_transport = inbound_transport
+        self.ticket_service = ticket_service
+        self.imap_transport = None
+        self.smtp_transport = None
         self.worker_runtime = WorkerRuntime()
         self.lifecycle_state = 'created'
         self._routes_registered = False
@@ -59,19 +63,80 @@ class TickerPlugin:
             raise RuntimeError('Ticker plugin can only register once')
         self._core_context = context
         if context.config:
-            self.config = TickerConfig.from_mapping(context.config)
+            values = dict(context.config)
+            for obsolete in ('imap', 'smtp', 'sender_identity'):
+                values.pop(obsolete, None)
+            for key in ('imap', 'smtp'):
+                if key in values:
+                    if 'password' in values[key]:
+                        raise ValueError(f'{key}_secret_must_not_be_in_configuration')
+                    value = dict(values[key])
+                    password_key = f'ticker.{key}.password'
+                    provider = getattr(context, 'secrets', None)
+                    getter = getattr(provider, 'get_secret', None)
+                    value['password'] = getter(password_key) if getter else None
+                    if not value['password']:
+                        raise ValueError(f'{key}_secret_unavailable')
+                    values[key] = value
+            self.config = TickerConfig.from_mapping(values)
+            self.config = TickerConfig(enabled=self.config.enabled,
+                                       automatic_processing=self.config.automatic_processing,
+                                       automatic_delivery=self.config.automatic_delivery,
+                                       workers_enabled=self.config.workers_enabled)
             self._rebuild_gateway()
+        if self.config.imap:
+            self.imap_transport = IMAPTransport(IMAPSettings(**dict(self.config.imap)))
+        if self.config.smtp:
+            self.smtp_transport = SMTPTransport(SMTPSettings(**dict(self.config.smtp)))
+        if self.config.imap or self.config.smtp:
+            self.config = TickerConfig(enabled=self.config.enabled,
+                                       automatic_processing=self.config.automatic_processing,
+                                       automatic_delivery=self.config.automatic_delivery,
+                                       workers_enabled=self.config.workers_enabled,
+                                       sender_identity=self.config.sender_identity)
 
         from .routes import create_admin_blueprint
+        from .ticket_authorization import CoreTicketAuthorization
+        from .tickets import SQLiteTicketRepository, TicketService
+        from .ticket_routes import create_ticket_blueprint
 
         blueprint = create_admin_blueprint(self._admin_status)
-        context.add_blueprint(blueprint, permission='ticker:manage')
-        context.add_menu_item({
-            'key': 'ticker.email_gateway',
-            'label': {'pt': 'Gateway de Email', 'en': 'Email Gateway'},
-            'endpoint': 'ticker_gateway.status',
-            'permission': 'ticker:manage',
-        })
+        context.add_blueprint(blueprint, policies={'status': 'ticker:manage'})
+        services = getattr(context, 'services', None)
+        identity_service = getattr(services, 'identity', None)
+        identity_provider = getattr(identity_service, 'current_identity', lambda: None)
+        if self.ticket_service is None:
+            ports = getattr(services, 'plugin_ports', {}) if services is not None else {}
+            path = ports.get('ticker.storage_path') if isinstance(ports, dict) else None
+            if path and services is not None:
+                repository = SQLiteTicketRepository(path)
+                authorization = CoreTicketAuthorization(services, identity_provider)
+                self.ticket_service = TicketService(repository, authorization)
+        if self.ticket_service is not None:
+            ticket_bp = create_ticket_blueprint(self.ticket_service, identity_provider)
+            context.add_blueprint(ticket_bp, policies={
+                'ticket_list': {'GET': 'ticker:view'},
+                'ticket_new': {'GET': 'ticker:create'},
+                'ticket_create': {'POST': 'ticker:create'},
+                'ticket_detail': {'GET': 'ticker:view'},
+                'ticket_reply': {'POST': 'ticker:reply'},
+                'ticket_note': {'POST': 'ticker:manage'},
+                'ticket_update': {'POST': 'ticker:manage'},
+            })
+        if self.store is not None or self.ticket_service is not None or self.config.enabled:
+            context.add_menu_item({
+                'key': 'ticker.email_gateway',
+                'label': {'pt': 'Gateway de Email', 'en': 'Email Gateway'},
+                'endpoint': 'ticker_gateway.status',
+                'permission': 'ticker:manage',
+            })
+        if self.ticket_service is not None:
+            context.add_menu_item({
+                'key': 'ticker.tickets',
+                'label': {'pt': 'Tickets', 'en': 'Tickets'},
+                'endpoint': 'ticker_tickets.ticket_list',
+                'permission': 'ticker:view',
+            })
         self._routes_registered = True
         self.lifecycle_state = 'registered'
 

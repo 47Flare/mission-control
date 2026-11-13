@@ -9,6 +9,10 @@ from .plugin import PluginStatus, TickerPlugin
 from .core_adapter import TickerCoreV1Adapter
 from .configuration import TickerConfig
 from .web_contracts import CoreRouteAuthorization, TickerAdminInterface
+from .tickets import (PRIORITIES, STATUSES, SQLiteTicketRepository, Ticket,
+                      TicketActor, TicketAuthorizationPort, TicketMessage,
+                      TicketRepository, TicketService)
+from .imap_smtp import IMAPSettings, IMAPTransport, SMTPSettings, SMTPTransport
 
 
 def create_plugin():
@@ -22,4 +26,7 @@ __all__ = [
     'MailServicePort', 'OutboundMessage', 'ParsedEmail', 'PluginStatus', 'QueueState',
     'SubmissionResult', 'SupportCenterPort', 'TickerAdminInterface', 'TickerConfig',
     'TickerCoreV1Adapter', 'TickerPlugin', 'TicketMatch', 'create_plugin',
+    'IMAPSettings', 'IMAPTransport', 'PRIORITIES', 'STATUSES', 'SMTPSettings',
+    'SMTPTransport', 'SQLiteTicketRepository', 'Ticket', 'TicketActor',
+    'TicketAuthorizationPort', 'TicketMessage', 'TicketRepository', 'TicketService',
 ]
