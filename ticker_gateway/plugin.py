@@ -37,6 +37,10 @@ class TickerPlugin:
         # An interface-only port is not an operational transport implementation.
         self.inbound_transport = inbound_transport
         self.ticket_service = ticket_service
+        self.ticket_repository = None
+        self._resource_registry = None
+        self._account_context_resolver = None
+        self.resource_registration_available = False
         self.imap_transport = None
         self.smtp_transport = None
         self.worker_runtime = WorkerRuntime()
@@ -101,10 +105,19 @@ class TickerPlugin:
         identity_provider = getattr(identity_service, 'current_identity', lambda: None)
         if self.ticket_service is None:
             ports = getattr(services, 'plugin_ports', {}) if services is not None else {}
-            repository = ports.get('ticker.ticket_repository') if isinstance(ports, Mapping) else None
-            if repository is not None and services is not None:
+            storage = ports.get('core.plugin_storage') if isinstance(ports, Mapping) else None
+            self._account_context_resolver = ports.get('core.account_context') if isinstance(ports, Mapping) else None
+            self._resource_registry = getattr(context, 'resources', None)
+            if storage is not None and callable(getattr(storage, 'connect', None)) and services is not None:
                 authorization = CoreTicketAuthorization(services, identity_provider)
-                self.ticket_service = TicketService(repository, authorization)
+                from .tickets import SQLiteTicketRepository
+                self.ticket_repository = SQLiteTicketRepository(storage)
+                self.ticket_service = TicketService(
+                    self.ticket_repository, authorization,
+                    resource_registry=self._resource_registry,
+                    account_context_resolver=self._account_context_resolver)
+        elif self.ticket_service is not None:
+            self._resource_registry = getattr(context, 'resources', None)
         ticket_bp = create_ticket_blueprint(self.ticket_service, identity_provider, self.smtp_transport)
         context.add_blueprint(ticket_bp, policies={
             'ticket_list': {'GET': 'ticker:view'},
@@ -148,9 +161,12 @@ class TickerPlugin:
         self.lifecycle_state = 'registered'
 
     def initialize(self, context):
-        """Core API v1 lifecycle hook; deliberately starts no external resources."""
+        """Run versioned private-store migrations; never starts external resources."""
         if self.lifecycle_state != 'registered' or context is not self._core_context:
             raise RuntimeError('Ticker plugin must be registered with this Core context first')
+        if self.ticket_repository is not None:
+            self.ticket_repository.initialize()
+        self.resource_registration_available = self._resource_registry is not None
         self.lifecycle_state = 'initialized'
 
     def shutdown(self, context):
@@ -177,6 +193,9 @@ class TickerPlugin:
                 'mail_service': status.mail_service_available,
             },
             'inbound_transport': status.inbound_transport_available,
+            'ticket_storage_available': self.ticket_repository is not None,
+            'resource_registry': (self.ticket_service.resource_registration_status
+                                  if self.ticket_service is not None else 'unavailable'),
             'workers_running': status.workers_running,
             'state': ('disabled' if not status.enabled else
                       'ready' if not missing and status.inbound_transport_available else 'degraded'),

@@ -23,7 +23,7 @@ class CoreTicketAuthorization:
                 if client is None or client.owner_account_id != owner_account_id:
                     return False
             if actor.is_superadmin and owner_account_id is not None:
-                resolver = self.services.plugin_ports.get('ticker.account_context')
+                resolver = self.services.plugin_ports.get('core.account_context')
                 if not callable(resolver):
                     return False
                 client = resolver(owner_account_id)
@@ -33,7 +33,7 @@ class CoreTicketAuthorization:
                 AuthorizationRequest(identity=identity, permission=permission,
                                      client=client, resource_id=owner_account_id))
             return bool(decision and decision.allowed)
-        except (ImportError, AttributeError, TypeError, ValueError):
+        except Exception:
             return False
 
     def authorize_email_recipient(self, actor, owner_account_id, recipient, sender_identity):

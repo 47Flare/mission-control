@@ -53,6 +53,14 @@ class TicketCoreRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertNotIn(b'private note', response.data)
 
+    def test_superadmin_can_post_public_reply_through_authorized_route(self):
+        ticket = self.service.create(TicketActor('u1', 'acct1'), 'acct1', 'Subject', 'Public')
+        self.identity = SimpleNamespace(subject_id='admin', account_id=None, role='superadmin', authenticated=True)
+        response = self.client.post(f'/ticker/{ticket.id}/reply', data={'body':'Public staff response'})
+        self.assertEqual(response.status_code,303)
+        self.identity = SimpleNamespace(subject_id='u1', account_id='acct1', role='client', authenticated=True)
+        self.assertIn(b'Public staff response', self.client.get('/ticker/' + ticket.id).data)
+
     def test_superadmin_triage_and_outbox_pages_are_available_only_to_admin(self):
         raw=b'From: unknown@example.test\r\nSubject: unknown\r\n\r\nprivate'
         from ticker_gateway.models import EmailOrigin,InboundEnvelope

@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
 from typing import Protocol, Sequence
+import sqlite3
 
 
 STATUSES = ('open', 'in_progress', 'waiting_customer', 'resolved', 'closed')
@@ -81,9 +82,45 @@ class TicketRepository(Protocol):
 
 class TicketService:
     """Domain use cases; repository and Core authorization are injected."""
-    def __init__(self, repository: TicketRepository, authorization: TicketAuthorizationPort):
+    def __init__(self, repository: TicketRepository, authorization: TicketAuthorizationPort,
+                 resource_registry=None, account_context_resolver=None):
         self.repository = repository
         self.authorization = authorization
+        self.resource_registry = resource_registry
+        self.account_context_resolver = account_context_resolver
+        self.resource_registration_status = 'unavailable' if resource_registry is None else 'ready'
+
+    def _register_resource(self, actor, ticket, *, client_permission='ticker:create'):
+        """Index only a safe reference; the private repository remains authoritative."""
+        if self.resource_registry is None:
+            self.resource_registration_status = 'unavailable'
+            return False
+        try:
+            if actor.is_superadmin:
+                if not callable(self.account_context_resolver):
+                    return False
+                account = self.account_context_resolver(ticket.owner_account_id)
+                if account is None:
+                    self.resource_registration_status = 'account_context_denied'
+                    return False
+                services = self.resource_registry.own_services(context=account)
+            else:
+                services = self.resource_registry.own_services(permission=client_permission)
+            service = next((item for item in services
+                            if item.get('status') == 'active'), None)
+            if service is None:
+                self.resource_registration_status = 'active_service_unavailable'
+                return False
+            self.resource_registry.register(
+                ticket.owner_account_id, service['id'], 'ticket', ticket.id,
+                {'number': ticket.number, 'status': ticket.status,
+                 'priority': ticket.priority})
+            self.resource_registration_status = 'registered'
+            return True
+        except Exception:
+            # Registry outages must not expose or corrupt private ticket data.
+            self.resource_registration_status = 'registry_unavailable'
+            return False
 
     @staticmethod
     def _text(value, maximum):
@@ -107,8 +144,10 @@ class TicketService:
             raise ValueError('invalid_priority')
         if not isinstance(service, str) or not service or len(service) > 64:
             raise ValueError('invalid_service')
-        return self.repository.create_ticket(owner_account_id, subject, service, priority, actor, body,
-                                             message_id, in_reply_to, tuple(references))
+        ticket = self.repository.create_ticket(owner_account_id, subject, service, priority, actor, body,
+                                               message_id, in_reply_to, tuple(references))
+        self._register_resource(actor, ticket)
+        return ticket
 
     def get(self, actor: TicketActor, ticket_id: str):
         ticket = self.repository.get_ticket(ticket_id)
@@ -117,6 +156,7 @@ class TicketService:
         permission = 'ticker:admin' if actor.is_superadmin else 'ticker:view'
         if (not actor.is_superadmin and actor.account_id != ticket.owner_account_id) or not self.authorization.authorize_ticket(actor, permission, ticket.owner_account_id):
             raise PermissionError('authorization_denied')
+        self._register_resource(actor, ticket, client_permission='ticker:view')
         return ticket
 
     def list(self, actor: TicketActor, *, status=None, priority=None, query=None, limit=100, account_id=None):
@@ -135,6 +175,8 @@ class TicketService:
                                             status, priority, query, max(1, min(int(limit), 200)),actor.is_superadmin)
         if actor.is_superadmin:
             rows=tuple(ticket for ticket in rows if self.authorization.authorize_ticket(actor,'ticker:manage',ticket.owner_account_id))
+        for ticket in rows:
+            self._register_resource(actor, ticket, client_permission='ticker:view')
         return rows
 
     def inbound(self, identity: TicketActor, parsed, envelope):
@@ -159,6 +201,7 @@ class TicketService:
                     identity, parsed.message_id, parsed.in_reply_to, parsed.references)
                 if ticket is None:
                     return {'status': 'duplicate', 'source_key': source_key}
+                self._register_resource(identity, ticket)
                 return {'status': 'created', 'source_key': source_key, 'ticket_id': ticket.id}
             if match.owner_account_id != identity.account_id or not self.authorization.authorize_ticket(identity, 'ticker:reply', match.owner_account_id):
                 repository.place_in_triage(envelope, parsed, 'ticket_not_authorized')
@@ -211,7 +254,9 @@ class TicketService:
             raise ValueError('invalid_status')
         if priority is not None and priority not in PRIORITIES:
             raise ValueError('invalid_priority')
-        return self.repository.update_ticket(ticket_id, actor, status, priority)
+        updated = self.repository.update_ticket(ticket_id, actor, status, priority)
+        self._register_resource(actor, updated)
+        return updated
 
     def deliver_public_reply(self, actor: TicketActor, ticket_id: str, message_id: int,
                              recipient: str, sender_identity: str, transport):
@@ -315,26 +360,36 @@ class TicketService:
 
 
 class SQLiteTicketRepository:
-    """Dedicated SQLite store. Caller supplies a plugin-owned path explicitly."""
-    def __init__(self, path):
-        if not path:
-            raise ValueError('dedicated_store_path_required')
-        self.path = str(path)
+    """Repository over Core-scoped storage; path support remains for isolated tests."""
+    def __init__(self, storage):
+        if storage is None:
+            raise ValueError('plugin_storage_required')
+        self.storage = storage
+        self.path = str(storage) if isinstance(storage, (str, bytes)) or hasattr(storage, '__fspath__') else None
 
     def _connect(self):
         import sqlite3
-        db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
-        db.row_factory = sqlite3.Row
+        if self.path is None:
+            db = self.storage.connect()
+        else:
+            db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+            db.row_factory = sqlite3.Row
         db.execute('PRAGMA foreign_keys=ON')
         db.execute('PRAGMA busy_timeout=10000')
         return db
 
     def initialize(self):
-        """Explicit setup hook; never invoked by plugin import/register."""
+        """Apply explicit, versioned plugin-owned migrations atomically."""
         db = self._connect()
         try:
-            db.executescript('''
-            PRAGMA journal_mode=DELETE;
+            db.execute('BEGIN IMMEDIATE')
+            db.execute('CREATE TABLE IF NOT EXISTS ticker_schema_migrations '
+                       '(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)')
+            current = db.execute('SELECT COALESCE(MAX(version),0) FROM ticker_schema_migrations').fetchone()[0]
+            if current > 1:
+                raise RuntimeError('ticker_schema_version_newer_than_plugin')
+            if current < 1:
+                schema = '''
             CREATE TABLE IF NOT EXISTS ticker_tickets (
               id TEXT PRIMARY KEY, number INTEGER NOT NULL UNIQUE,
               owner_account_id TEXT NOT NULL, subject TEXT NOT NULL CHECK(length(subject) BETWEEN 1 AND 180),
@@ -392,7 +447,22 @@ class SQLiteTicketRepository:
             CREATE INDEX IF NOT EXISTS ticker_messages_ticket ON ticker_messages(ticket_id,id);
             CREATE INDEX IF NOT EXISTS ticker_messages_message_id ON ticker_messages(message_id);
             CREATE INDEX IF NOT EXISTS ticker_events_ticket ON ticker_events(ticket_id,id);
-            ''')
+            '''
+                statement = ''
+                for line in schema.splitlines():
+                    statement += line + '\n'
+                    if sqlite3.complete_statement(statement):
+                        sql = statement.strip()
+                        if sql:
+                            db.execute(sql)
+                        statement = ''
+                if statement.strip():
+                    raise RuntimeError('ticker_migration_incomplete_statement')
+                db.execute('INSERT INTO ticker_schema_migrations(version,applied_at) VALUES(1,?)', (_now(),))
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
         finally:
             db.close()
 

@@ -1,6 +1,8 @@
 """Structural conformance tests for the public Core Plugin Manager v1 contract."""
 import json
 from pathlib import Path
+import sqlite3
+import tempfile
 import unittest
 from types import SimpleNamespace
 
@@ -56,7 +58,7 @@ class CoreV1PluginContractTests(unittest.TestCase):
     def test_manifest_matches_core_v1_shape_and_peers_are_optional(self):
         manifest = self.manifest()
         self.assertEqual(manifest['name'], 'ticker')
-        self.assertEqual(manifest['version'], '1.3.0')
+        self.assertEqual(manifest['version'], '1.4.0')
         self.assertEqual(manifest['entrypoint'], 'ticker_gateway:create_plugin')
         self.assertEqual(manifest['api_min'], '1.1.0')
         self.assertEqual(manifest['api_max'], '1.1.0')
@@ -65,7 +67,8 @@ class CoreV1PluginContractTests(unittest.TestCase):
         self.assertIn('ticker:create', manifest['permissions'])
         self.assertTrue(manifest['configuration'])
         self.assertEqual(len(manifest['configuration']), len(manifest['configuration_schema']))
-        self.assertEqual(manifest['resource_registry'] if 'resource_registry' in manifest else None, None)
+        self.assertEqual(manifest['resource_registry']['version'], 1)
+        self.assertEqual(manifest['resource_registry']['types'][0]['id'], 'ticket')
         self.assertNotIn('maily', manifest['dependencies'])
         self.assertNotIn('support', manifest['dependencies'])
 
@@ -109,6 +112,8 @@ class CoreV1PluginContractTests(unittest.TestCase):
         self.assertEqual(body['state'], 'disabled')
         self.assertFalse(body['automatic_processing'])
         self.assertFalse(body['automatic_delivery'])
+        self.assertFalse(body['ticket_storage_available'])
+        self.assertEqual(body['resource_registry'], 'unavailable')
         self.assertFalse(body['workers_running'])
 
     def test_status_route_requires_core_authorization_and_has_no_mutating_method(self):
@@ -142,6 +147,28 @@ class CoreV1PluginContractTests(unittest.TestCase):
             TickerConfig.from_mapping({'automatic_delivery': 'true'})
         with self.assertRaises(ValueError):
             TickerConfig.from_mapping({'workers_enabled': True})
+
+    def test_host_scoped_storage_is_injected_and_migrated_by_lifecycle(self):
+        class Storage:
+            def __init__(self, path): self.path = path
+            def connect(self):
+                db = sqlite3.connect(self.path, isolation_level=None)
+                db.row_factory = sqlite3.Row
+                return db
+        with tempfile.TemporaryDirectory() as root:
+            context = CoreV1ContextFake()
+            context.services.plugin_ports = {'core.plugin_storage': Storage(str(Path(root) / 'plugin.sqlite3'))}
+            adapter = create_plugin()
+            plugin = adapter.plugin
+            adapter.register(context)
+            self.assertIsNotNone(plugin.ticket_service)
+            adapter.initialize(context)
+            db = plugin.ticket_repository._connect()
+            try:
+                self.assertEqual(db.execute('SELECT version FROM ticker_schema_migrations').fetchone()[0], 1)
+                self.assertIsNone(plugin.ticket_repository.path)
+            finally:
+                db.close()
 
     def test_settings_secret_is_read_only_from_official_secret_view(self):
         class Settings:

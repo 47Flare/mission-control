@@ -42,6 +42,82 @@ class TicketDomainTests(unittest.TestCase):
         updated = self.service.update(self.admin, first.id, status='waiting_customer', priority='high')
         self.assertEqual((updated.status, updated.priority), ('waiting_customer', 'high'))
 
+    def test_resource_registry_uses_own_service_and_safe_metadata(self):
+        class Registry:
+            def __init__(self): self.calls = []
+            def own_services(self, **kwargs):
+                self.lookup = kwargs
+                return ({'id':'service-public-id','status':'active'},)
+            def register(self, *args): self.calls.append(args)
+        registry = Registry()
+        service = TicketService(self.repository, self.auth, resource_registry=registry)
+        ticket = service.create(self.client, 'acct-a', 'Safe summary', 'private body')
+        self.assertEqual(registry.lookup, {'permission':'ticker:create'})
+        self.assertEqual(registry.calls[0][:4], ('acct-a','service-public-id','ticket',ticket.id))
+        self.assertEqual(registry.calls[0][4], {'number':ticket.number,'status':'open','priority':'normal'})
+        self.assertNotIn('private body', repr(registry.calls[0]))
+        self.assertEqual(service.resource_registration_status, 'registered')
+
+    def test_resource_registry_missing_service_fails_closed_without_fabricating_id(self):
+        class Registry:
+            def own_services(self, **kwargs): return ()
+            def register(self, *args): raise AssertionError('must not register without service')
+        service = TicketService(self.repository, self.auth, resource_registry=Registry())
+        ticket = service.create(self.client, 'acct-a', 'Ticket without association', 'body')
+        self.assertIsNotNone(self.repository.get_ticket(ticket.id))
+        self.assertEqual(service.resource_registration_status, 'active_service_unavailable')
+
+    def test_plugin_storage_handle_migrations_are_versioned_and_restart_safe(self):
+        class PluginStorage:
+            def __init__(self, path): self.path = path
+            def connect(self):
+                db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+                db.row_factory = sqlite3.Row
+                db.execute('PRAGMA foreign_keys=ON')
+                return db
+        storage = PluginStorage(os.path.join(self.temp.name,'host-plugin.sqlite3'))
+        first = SQLiteTicketRepository(storage)
+        first.initialize()
+        first.initialize()
+        ticket = TicketService(first, self.auth).create(self.client,'acct-a','Restart','persists')
+        restarted = SQLiteTicketRepository(storage)
+        restarted.initialize()
+        self.assertEqual(restarted.get_ticket(ticket.id).number, ticket.number)
+        db = restarted._connect()
+        try:
+            versions = db.execute('SELECT version FROM ticker_schema_migrations').fetchall()
+        finally:
+            db.close()
+        self.assertEqual([row['version'] for row in versions], [1])
+
+    def test_plugin_storage_migration_failure_rolls_back_partial_schema(self):
+        class PluginStorage:
+            def __init__(self, path, fail=False): self.path, self.fail = path, fail
+            def connect(self):
+                db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+                db.row_factory = sqlite3.Row
+                if self.fail:
+                    db.set_authorizer(lambda action, name, *_args:
+                        sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_CREATE_TABLE
+                        and name == 'ticker_messages' else sqlite3.SQLITE_OK)
+                return db
+        path=os.path.join(self.temp.name,'migration-failure.sqlite3')
+        with self.assertRaises(sqlite3.DatabaseError):
+            SQLiteTicketRepository(PluginStorage(path,fail=True)).initialize()
+        db=sqlite3.connect(path)
+        try:
+            tables={row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        finally:
+            db.close()
+        self.assertEqual(tables,set())
+        recovered=SQLiteTicketRepository(PluginStorage(path))
+        recovered.initialize()
+        db=recovered._connect()
+        try:
+            self.assertEqual(db.execute('SELECT version FROM ticker_schema_migrations').fetchone()[0],1)
+        finally:
+            db.close()
+
     def test_account_isolation_and_authorization_are_rechecked(self):
         ticket = self.service.create(self.client, 'acct-a', 'Private', 'Details')
         other = TicketActor('other-user', 'acct-b')

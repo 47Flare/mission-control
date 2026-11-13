@@ -78,8 +78,6 @@ def create_ticket_blueprint(service, identity_provider, smtp_transport=None):
     def ticket_reply(ticket_id):
         current = actor()
         if service is None: abort(503)
-        if current.is_superadmin:
-            abort(403)
         try:
             service.reply(current, ticket_id, request.form.get('body', ''))
         except PermissionError:
