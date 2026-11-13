@@ -46,6 +46,15 @@ testes de escrita e uma estratégia de migração separada; CT 200 permanece for
 do âmbito. Não existe Docker CLI local e WSL devolveu `Wsl/E_ACCESSDENIED`; não
 foi criado outro serviço em node1.
 
+Foi obtido o binário oficial Windows x86_64 do release 1.1.0 e verificado pelo
+SHA-256 publicado pelo GitHub (`26f0373e8206cbd9bd9d3ad1bdef4cf25897850e3093c6591c8c65fe61cead91`);
+`stalwart.exe --help` identificou a versão 1.1.0. O artefacto local está em
+`devdata/stalwart-1.1.0-lab/` e é ignorado pelo Git. O servidor não foi iniciado:
+em bootstrap/recovery, o listener HTTP de setup liga a todas as interfaces e a
+consulta à firewall do Windows falhou com acesso CIM indisponível. Sem provar o
+bloqueio de entrada, iniciar esse listener exporia a administração fora do
+loopback. Assim, não há ensaio JMAP real nem mudança de rede/serviço.
+
 Os testes adicionados usam respostas JMAP artificiais e confirmam serialização,
 projeção de campos, paginação e falha fechada. Não são testes de rede nem
 validam o comportamento de um servidor Stalwart real.
@@ -192,3 +201,6 @@ journal transacional actual. O transporte antigo `/api/principal` de
 - [Tenants](https://www.stalw.art/docs/auth/authorization/tenants/)
 - [Guia de actualização](https://www.stalw.art/docs/install/upgrade/)
 - [Migração de 0.16 para 1.x](https://www.stalw.art/docs/migration/upgrade-0-16/)
+- [Instalação Windows](https://www.stalw.art/docs/install/platform/windows/)
+- [Listeners e endereços bind](https://www.stalw.art/docs/server/listener/)
+- [Deploy declarativo e modo recovery](https://www.stalw.art/docs/configuration/declarative-deployments/)
