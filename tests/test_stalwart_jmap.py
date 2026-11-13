@@ -1,0 +1,144 @@
+"""Contract tests for the read-only Stalwart 1.x JMAP management adapter."""
+import json
+import unittest
+
+from maily.adapters.stalwart import StalwartAdapter
+from maily.errors import EmailProviderError
+
+
+class Response:
+    status_code = 200
+
+    def __init__(self, payload, status=200):
+        self.payload = payload
+        self.status_code = status
+        self.closed = False
+
+    def iter_content(self, _size):
+        yield json.dumps(self.payload).encode()
+
+    def close(self):
+        self.closed = True
+
+
+class Session:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    def mount(self, *_args):
+        pass
+
+    def _next(self, method, url, **kwargs):
+        self.calls.append((method, url, kwargs))
+        return self.responses.pop(0)
+
+    def get(self, url, **kwargs):
+        return self._next('GET', url, **kwargs)
+
+    def post(self, url, **kwargs):
+        return self._next('POST', url, **kwargs)
+
+
+def method_response(name, result):
+    return {'methodResponses': [[name, result, 'maily']]}
+
+
+class StalwartJmapTests(unittest.TestCase):
+    def adapter(self, responses):
+        session = Session(responses)
+        return StalwartAdapter('https://mx.47flare.com', 'fixture-key', '', session=session), session
+
+    def test_session_discovery_requires_stalwart_management_capability(self):
+        adapter, session = self.adapter([Response({'capabilities': {
+            'urn:ietf:params:jmap:core': {}, 'urn:stalwart:jmap': {}
+        }})])
+        self.assertEqual(adapter.capabilities(), ['urn:ietf:params:jmap:core', 'urn:stalwart:jmap'])
+        self.assertEqual(session.calls[0][1], 'https://mx.47flare.com/jmap/session')
+        self.assertEqual(session.calls[0][2]['headers']['Authorization'], 'Bearer fixture-key')
+
+    def test_account_query_and_get_map_current_fields_without_credentials(self):
+        responses = [
+            Response(method_response('x:Domain/query', {'ids': ['d1'], 'total': 1})),
+            Response(method_response('x:Domain/get', {'list': [{'id': 'd1', 'name': 'example.test'}]})),
+            Response(method_response('x:Account/query', {'ids': ['a1', 'g1'], 'total': 2})),
+            Response(method_response('x:Account/get', {'list': [
+                {'id': 'a1', '@type': 'User', 'name': 'alice', 'emailAddress': 'alice@example.test',
+                 'aliases': [{'name': 'a', 'domainId': 'd1', 'enable': True}],
+                 'quotas': {'maxDiskQuota': 4096}, 'usedDiskQuota': 1024,
+                 'permissions': {'@type': 'Merge', 'disabledPermissions': {'authenticate': True}}},
+                {'id': 'g1', '@type': 'Group', 'emailAddress': 'team@example.test'}
+            ]})),
+        ]
+        adapter, session = self.adapter(responses)
+        accounts = adapter.list_principals('individual')
+        self.assertEqual(accounts, [{
+            'id': 'a1', 'type': 'individual', 'name': 'alice@example.test',
+            'emails': ['a@example.test', 'alice@example.test'],
+            'quota': 4096, 'usedQuota': 1024, 'suspended': True,
+        }])
+        account_call = next(call for call in session.calls if call[0] == 'POST' and
+                            call[2]['json']['methodCalls'][0][0] == 'x:Account/get')
+        self.assertNotIn('credentials', account_call[2]['json']['methodCalls'][0][1]['properties'])
+        self.assertTrue(all(call[1].endswith('/jmap/') for call in session.calls))
+
+    def test_query_paginates_and_rejects_incomplete_page(self):
+        adapter, _ = self.adapter([
+            Response(method_response('x:Domain/query', {'ids': ['1'], 'total': 2})),
+            Response(method_response('x:Domain/get', {'list': [{'id': '1', 'name': 'one.test'}]})),
+            Response(method_response('x:Domain/query', {'ids': ['2'], 'total': 2})),
+            Response(method_response('x:Domain/get', {'list': [{'id': '2', 'name': 'two.test'}]})),
+        ])
+        self.assertEqual([x['name'] for x in adapter.list_principals('domain')], ['one.test', 'two.test'])
+
+        adapter, _ = self.adapter([Response(method_response('x:Domain/query', {'ids': ['1'], 'total': 1})),
+                                  Response(method_response('x:Domain/get', {'list': []}))])
+        with self.assertRaisesRegex(EmailProviderError, 'incompleta'):
+            adapter.list_principals('domain')
+
+    def test_jmap_method_error_is_reported_as_refusal(self):
+        adapter, _ = self.adapter([Response({'methodResponses': [['error', {
+            'type': 'forbidden', 'description': 'private server detail'
+        }, 'maily']]} )])
+        with self.assertRaisesRegex(EmailProviderError, 'recusada') as caught:
+            adapter._jmap('x:Domain/query', {'position': 0, 'limit': 100})
+        self.assertNotIn('private server detail', str(caught.exception))
+
+    def test_dns_returns_server_zone_not_claimed_live_dns_records(self):
+        adapter, _ = self.adapter([
+            Response(method_response('x:Domain/query', {'ids': ['d1'], 'total': 1})),
+            Response(method_response('x:Domain/get', {'list': [
+                {'id': 'd1', 'name': 'example.test', 'dnsZoneFile': '$ORIGIN example.test.'}
+            ]})),
+        ])
+        self.assertEqual(adapter.list_dns_records('example.test'), [{
+            'type': 'ZONE', 'name': 'example.test', 'content': '$ORIGIN example.test.'
+        }])
+
+    def test_dns_zone_payload_is_bounded(self):
+        adapter, _ = self.adapter([
+            Response(method_response('x:Domain/query', {'ids': ['d1'], 'total': 1})),
+            Response(method_response('x:Domain/get', {'list': [
+                {'id': 'd1', 'name': 'example.test', 'dnsZoneFile': 'x' * (128 * 1024 + 1)}
+            ]})),
+        ])
+        with self.assertRaisesRegex(EmailProviderError, 'Zona DNS indisponível'):
+            adapter.list_dns_records('example.test')
+
+    def test_unauthorized_session_and_all_mutations_fail_closed(self):
+        adapter, _ = self.adapter([Response({'capabilities': {'urn:ietf:params:jmap:core': {}}})])
+        with self.assertRaisesRegex(EmailProviderError, 'não anunciada'):
+            adapter.get_session()
+        with self.assertRaisesRegex(EmailProviderError, 'escrita'):
+            adapter.execute('create_account', {})
+
+    def test_replace_permission_mode_without_authenticate_is_suspended(self):
+        projected = StalwartAdapter._account_projection({
+            'id': 'a2', '@type': 'User', 'emailAddress': 'suspended@example.test',
+            'quotas': {}, 'permissions': {'@type': 'Replace', 'enabledPermissions': {}}
+        }, {})
+        self.assertTrue(projected['suspended'])
+
+
+if __name__ == '__main__':
+    unittest.main()

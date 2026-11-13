@@ -1,0 +1,8 @@
+{% extends 'maily/client_base.html' %}{% block title %}Mail Server{% endblock %}{% block content %}
+<p><a href="/dashboard/settings">← Settings</a></p><h1>Mail Server</h1>
+{% if message %}<p role="status">{{ message }}</p>{% endif %}
+<section class="group"><p>Endpoint configurado: {{ endpoint }}</p><p>Origem da credencial: {{ credential_source }}</p>
+{% if last %}<p>Último teste: {{ last.tested_at|maily_local_time }} · {{ 'Ligação disponível' if last.result == 'ok' else 'Ligação indisponível' }}</p>{% else %}<p>Sem testes registados.</p>{% endif %}
+{% if diagnostic_enabled %}<form method="post" action="/dashboard/settings/infrastructure/mail/test"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Testar ligação</button></form>{% else %}<p>Diagnóstico de ligação desativado. Nenhum pedido será enviado ao Stalwart.</p><button disabled>Testar ligação</button>{% endif %}
+<p>O teste confirma apenas a consulta administrativa de domínios. A configuração do endpoint e a substituição da credencial ainda não estão disponíveis nesta página.</p></section>
+{% endblock %}

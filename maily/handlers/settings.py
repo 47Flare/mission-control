@@ -5,15 +5,20 @@ from flask import Blueprint, render_template, redirect
 from maily.core_adapter import core
 from maily.errors import EmailProviderError
 from maily.adapters.stalwart import create_read_adapter
+from maily.handlers.template_filters import install_template_filters
 
-bp = Blueprint('settings', __name__)
+_TEMPLATE_FOLDER = "../templates"
+bp = Blueprint('settings', __name__, template_folder=_TEMPLATE_FOLDER)
+install_template_filters(bp)
 MAIL_CONNECTION_TEST_ENABLED = False
 
 
 def create_plugin_blueprints():
     """Return Settings routes split by Core v1 authorization policy."""
-    read = Blueprint('maily_settings_read', __name__)
-    manage = Blueprint('maily_settings_manage', __name__)
+    read = Blueprint('maily_settings_read', __name__, template_folder=_TEMPLATE_FOLDER)
+    manage = Blueprint('maily_settings_manage', __name__, template_folder=_TEMPLATE_FOLDER)
+    install_template_filters(read)
+    install_template_filters(manage)
     read.add_url_rule('/dashboard/settings', 'index', index, methods=['GET'])
     read.add_url_rule('/dashboard/settings/infrastructure/mail', 'mail_server',
                       mail_server, methods=['GET'])
@@ -62,20 +67,20 @@ def initialise():
 @bp.get('/dashboard/settings')
 def index():
     core.authorization.require_superadmin()
-    return render_template('settings.html', csrf=core.identity.csrf_token())
+    return render_template('maily/settings.html', csrf=core.identity.csrf_token())
 
 
 @bp.get('/dashboard/settings/infrastructure/mail')
 def mail_server():
     core.authorization.require_superadmin()
-    return render_template('settings_mail.html',**_mail_server_context())
+    return render_template('maily/settings_mail.html',**_mail_server_context())
 
 
 @bp.post('/dashboard/settings/infrastructure/mail/test')
 def test_mail_server():
     core.authorization.require_superadmin();core.authorization.require_csrf()
     if not mail_connection_test_enabled():
-        return render_template('settings_mail.html',**_mail_server_context(
+        return render_template('maily/settings_mail.html',**_mail_server_context(
             'Teste de ligação desativado por segurança. Nenhuma consulta externa foi executada.'))
     result='unavailable'
     try:

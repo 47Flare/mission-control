@@ -9,8 +9,11 @@ from flask import Blueprint, abort, current_app, has_app_context, redirect, rend
 from werkzeug.exceptions import HTTPException
 
 from maily.core_adapter import core
+from maily.handlers.template_filters import install_template_filters
 
-bp = Blueprint('email_manager', __name__)
+_TEMPLATE_FOLDER = "../templates"
+bp = Blueprint('email_manager', __name__, template_folder=_TEMPLATE_FOLDER)
+install_template_filters(bp)
 
 
 def create_plugin_blueprints():
@@ -20,8 +23,10 @@ def create_plugin_blueprints():
     must never share a blueprint. This explicit table uses only Flask's public
     Blueprint.add_url_rule API; it does not clone another blueprint's internals.
     """
-    read = Blueprint('maily_email_read', __name__)
-    manage = Blueprint('maily_email_manage', __name__)
+    read = Blueprint('maily_email_read', __name__, template_folder=_TEMPLATE_FOLDER)
+    manage = Blueprint('maily_email_manage', __name__, template_folder=_TEMPLATE_FOLDER)
+    install_template_filters(read)
+    install_template_filters(manage)
     read_routes = (
         ('/dashboard/email', 'admin_list', ['GET']),
         ('/dashboard/email/<domain>', 'admin_domain', ['GET']),
@@ -51,7 +56,7 @@ def _log_create_form_rejection(stage):
 from maily.domain import DOMAIN, LOCAL, EMAIL, MAX_QUOTA, source_state, normalize_domain, validate_quota_value
 from maily.errors import EmailProviderError
 from maily.adapters.stalwart import (
-    OPERATIONS, READ_FIELDS, DNS_FIELDS, API_HOSTNAME, StalwartAdapter, SimulatedStalwartAdapter, create_read_adapter,
+    OPERATIONS, StalwartAdapter, SimulatedStalwartAdapter, create_read_adapter,
 )
 from maily.adapters.catalogue import SimulatedCatalogueAdapter
 
@@ -80,7 +85,9 @@ def inventory(adapter_instance=None):
             observed.setdefault(domain, []).append({
                 'principal_id': principal.get('id'), 'address': address,
                 'quota': principal.get('quota'), 'used': principal.get('usedQuota'),
-                'state': None, 'alias_candidate': len(principal.get('emails', [])) > 1,
+                'state': ('suspended' if principal.get('suspended') else 'active'
+                          if 'suspended' in principal else None),
+                'alias_candidate': len(principal.get('emails', [])) > 1,
                 'principal_domains': principal_domains, 'principal_emails': list(principal.get('emails', [])),
             })
     return {'domains': domains, 'accounts_by_domain': observed, 'synced_at': stamp(), 'source': getattr(provider,'source','stalwart')}
@@ -95,7 +102,7 @@ def safe_dns_snapshot(provider, domain):
         return [], 'unavailable'
 
 def writes_disabled():
-    return render_template('email_error.html', message='Operações de email desativadas: falta confirmação e reconciliação do fornecedor.', csrf=core.identity.csrf_token()), 503
+    return render_template('maily/email_error.html', message='Operações de email desativadas: falta confirmação e reconciliação do fornecedor.', csrf=core.identity.csrf_token()), 503
 
 
 def _lab_ui_enabled():
@@ -169,7 +176,7 @@ def _lab_context(client_id, admin, manage, message=None):
     if client_id:
         with core.repository.transaction() as db:
             reserved=db.execute("SELECT COALESCE(SUM(quota),0) FROM lab_mail_operations WHERE client_id=? AND action IN ('quota','create_account') AND state IN ('pending','uncertain')",(client_id,)).fetchone()[0]
-    return render_template('email_lab.html',admin=admin,manage=manage,client_id=client_id,
+    return render_template('maily/email_lab.html',admin=admin,manage=manage,client_id=client_id,
         customers=customer_rows,domains=domains,accounts=accounts,aliases=alias_rows,
         operations=operations,limits=dict(limit) if limit else None,allocated=allocated,
         reserved=reserved,available=max(0,quota-allocated-reserved),message=message,lang=request.accept_languages.best_match(['pt','en']) or 'pt',
@@ -205,17 +212,17 @@ def _create_mailbox_request(client_id, domain):
         operation=engine.create_account(provider,client_id,address,domain,quota,key,password=password)
     except engine.LabError as exc:
         if str(exc)=='writes_disabled': return writes_disabled()
-        return render_template('email_error.html',message='Não foi possível iniciar a operação de email.',csrf=core.identity.csrf_token()),409
+        return render_template('maily/email_error.html',message='Não foi possível iniciar a operação de email.',csrf=core.identity.csrf_token()),409
     except EmailProviderError:
-        return render_template('email_error.html',message='O serviço de email está indisponível.',csrf=core.identity.csrf_token()),503
+        return render_template('maily/email_error.html',message='O serviço de email está indisponível.',csrf=core.identity.csrf_token()),503
     if operation['state']=='confirmed':
         destination='/dashboard/email/'+domain if core.identity.is_superadmin() else '/dashboard/client/email'
         return redirect(destination,code=303)
     if operation['state']=='uncertain':
         if operation.get('resource_state')=='confirmed':
-            return render_template('email_error.html',message='O fornecedor confirmou a criação, mas a autorização mudou antes da associação local. O recurso ficou sem associação local e requer reconciliação administrativa; a operação não será repetida.',csrf=core.identity.csrf_token()),202
-        return render_template('email_error.html',message='A operação ficou pendente de reconciliação. Não será repetida automaticamente.',csrf=core.identity.csrf_token()),202
-    return render_template('email_error.html',message='O fornecedor não confirmou a criação da caixa.',csrf=core.identity.csrf_token()),502
+            return render_template('maily/email_error.html',message='O fornecedor confirmou a criação, mas a autorização mudou antes da associação local. O recurso ficou sem associação local e requer reconciliação administrativa; a operação não será repetida.',csrf=core.identity.csrf_token()),202
+        return render_template('maily/email_error.html',message='A operação ficou pendente de reconciliação. Não será repetida automaticamente.',csrf=core.identity.csrf_token()),202
+    return render_template('maily/email_error.html',message='O fornecedor não confirmou a criação da caixa.',csrf=core.identity.csrf_token()),502
 
 def initialise():
     with core.repository.transaction() as db:
@@ -285,7 +292,7 @@ def admin_list():
     except EmailProviderError as exc:
         live = None
         status = str(exc)
-    return render_template('email.html',domains=list(local_rows.values()),customers=customer_rows,q=q,owner=owner,csrf=core.identity.csrf_token(),configured=status=='available',sync_status=status, synced_at=live['synced_at'] if live else None,creation_domains=[C7_ALLOWED_DOMAIN],lab_ui_enabled=_lab_ui_enabled())
+    return render_template('maily/email.html',domains=list(local_rows.values()),customers=customer_rows,q=q,owner=owner,csrf=core.identity.csrf_token(),configured=status=='available',sync_status=status, synced_at=live['synced_at'] if live else None,creation_domains=[C7_ALLOWED_DOMAIN],lab_ui_enabled=_lab_ui_enabled())
 
 @bp.post('/dashboard/email/create-account')
 def create_account_request():
@@ -335,7 +342,7 @@ def create_account_request():
         abort(400)
     # Password variables remain request-local and are never passed to a logger,
     # template, session, database, audit row or provider in this stage.
-    return render_template('email_error.html',message='Criação de caixas ainda não ativada.',csrf=core.identity.csrf_token()),503
+    return render_template('maily/email_error.html',message='Criação de caixas ainda não ativada.',csrf=core.identity.csrf_token()),503
 
 
 @bp.post('/dashboard/email/domains')
@@ -358,7 +365,7 @@ def admin_domain(domain):
         provider=adapter();live=inventory(provider);live_accounts=live['accounts_by_domain'].get(domain,[]);sync_status='laboratory catalogue' if live.get('source')=='local_catalog' else 'available';synced_at=live['synced_at']
         live_dns,dns_status=safe_dns_snapshot(provider,domain)
     except EmailProviderError as exc: sync_status=str(exc)
-    return render_template('email_domain.html',row=dict(row),accounts=accounts,aliases=aliases,live_accounts=live_accounts,live_dns=live_dns,dns_status=dns_status,sync_status=sync_status,synced_at=synced_at,inventory_source='local_catalog' if sync_status=='laboratory catalogue' else 'stalwart',audit_rows=audit_rows,stale=source_state(row['observed_at'])!='available',csrf=core.identity.csrf_token())
+    return render_template('maily/email_domain.html',row=dict(row),accounts=accounts,aliases=aliases,live_accounts=live_accounts,live_dns=live_dns,dns_status=dns_status,sync_status=sync_status,synced_at=synced_at,inventory_source='local_catalog' if sync_status=='laboratory catalogue' else 'stalwart',audit_rows=audit_rows,stale=source_state(row['observed_at'])!='available',csrf=core.identity.csrf_token())
 
 @bp.post('/dashboard/email/<domain>/accounts')
 def create_account(domain):
@@ -525,7 +532,7 @@ def client_list():
                         or not {address.casefold() for address in scoped.get('principal_emails', [entry['address']])}.issubset(explicitly_owned)):
                     scoped['quota']=None;scoped['used']=None;scoped['shared_resource']=True
                 observed.append(scoped)
-    return render_template('client_email.html',domains=current_domains,accounts=current_accounts,observed_accounts=observed,dns_by_domain=dns_by_domain,dns_status_by_domain=dns_status_by_domain,sync_status=sync_status,synced_at=synced_at,csrf=core.identity.csrf_token(),lab_ui_enabled=_lab_ui_enabled())
+    return render_template('maily/client_email.html',domains=current_domains,accounts=current_accounts,observed_accounts=observed,dns_by_domain=dns_by_domain,dns_status_by_domain=dns_status_by_domain,sync_status=sync_status,synced_at=synced_at,csrf=core.identity.csrf_token(),lab_ui_enabled=_lab_ui_enabled())
 
 @bp.post('/dashboard/client/email/<domain>/accounts')
 def client_create_account(domain):

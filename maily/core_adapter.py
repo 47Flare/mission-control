@@ -30,13 +30,13 @@ def require_injected_core():
         services = getattr(g, "maily_services", None)
         if services is not None:
             return services
-    # Explicit host composition for the still-supported legacy Dashboard.
-    # Modular plugin requests use the request-local bundle above; there is no
-    # implicit lookup or fallback to Dashboard modules here.
+    # Explicit test-host injection only; production uses plugin_ports and the
+    # Core-managed blueprint lifecycle above.
     if has_app_context():
-        services = current_app.extensions.get("maily.core")
-        if services is not None:
-            return services
+        if current_app.testing:
+            services = current_app.extensions.get("maily.core")
+            if services is not None:
+                return services
     raise MailyHostUnavailable("Maily requer portas Core explicitamente injetadas")
 
 
