@@ -39,6 +39,14 @@ _G47_ROUTE_CLASSES = {
         "intentional_endpoint_alias",
         "Same static asset URL; endpoint name differs between compositions.",
     ),
+    "/dashboard/core-customers.js": (
+        "modular_shell_asset",
+        "Customer form behavior is served as a same-origin modular shell asset to satisfy the host script policy.",
+    ),
+    "/dashboard/core-admin-ui.js": (
+        "modular_shell_asset",
+        "Core administration interactions are served as a same-origin modular shell asset to satisfy the host script policy.",
+    ),
     "/dashboard/brand.svg": (
         "modular_shell_asset",
         "Brand asset is served by the modular shell; legacy has no same-path asset route.",
@@ -92,6 +100,8 @@ _G47_ROUTE_CLASSES = {
 _G48_ROUTE_GROUPS = {
     "/dashboard/": "endpoint_alias",
     "/dashboard/preferences.js": "endpoint_alias",
+    "/dashboard/core-customers.js": "modular_shell_asset",
+    "/dashboard/core-admin-ui.js": "modular_shell_asset",
     "/dashboard/quick-actions": "quick_actions_csrf",
     "/dashboard/logout": "lab_logout_substitution",
     "/dashboard/login": "legacy_auth_routes",

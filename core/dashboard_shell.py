@@ -363,6 +363,20 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
         return send_from_directory(static_root, "preferences.js",
                                    mimetype="application/javascript")
 
+    @app.get("/dashboard/core-customers.js", endpoint="core_dashboard_customers_js")
+    def modular_core_customers_js():
+        if not current_app.extensions["47flare.plugin_manager"].services.identity.current_identity():
+            abort(401)
+        return send_from_directory(static_root, "core_customers.js",
+                                   mimetype="application/javascript")
+
+    @app.get("/dashboard/core-admin-ui.js", endpoint="core_dashboard_admin_ui_js")
+    def modular_core_admin_ui_js():
+        if not current_app.extensions["47flare.plugin_manager"].services.identity.current_identity():
+            abort(401)
+        return send_from_directory(static_root, "core_admin_ui.js",
+                                   mimetype="application/javascript")
+
     @app.get("/dashboard/superadmin-autofill-guard.js",
              endpoint="core_superadmin_autofill_guard_js")
     def superadmin_autofill_guard_js():

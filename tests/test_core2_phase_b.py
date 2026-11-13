@@ -111,11 +111,30 @@ class Core2PhaseBTests(unittest.TestCase):
         response = self.admin.get("/dashboard/admin/core/customers")
         self.assertEqual(response.status_code, 200)
         html = response.get_data(as_text=True)
-        javascript = html.rsplit("<script>", 1)[1].split("</script>", 1)[0]
-        self.assertLess(javascript.index("const choice="), javascript.index("if(saved)apply(saved)"))
-        self.assertIn("i.required=on&&i.name==='custom_package_name'", javascript)
-        self.assertIn("i.disabled=!on", javascript)
+        self.assertIn('/dashboard/core-customers.js?', html)
+        script = self.admin.get('/dashboard/core-customers.js')
+        self.assertEqual(script.status_code, 200)
+        javascript = script.get_data(as_text=True)
+        self.assertIn('input.required = isCustom && input.name === "custom_package_name"', javascript)
+        self.assertIn('input.disabled = !isCustom', javascript)
+        self.assertLess(javascript.index('const choice ='), javascript.index('const savedLanguage ='))
+        self.assertEqual(self.app.test_client().get('/dashboard/core-customers.js').status_code, 401)
         self.assertIn(f'value="{package}"', html)
+
+    def test_core_admin_interactions_use_csp_allowed_authenticated_asset(self):
+        anonymous = self.app.test_client()
+        self.assertEqual(anonymous.get('/dashboard/core-admin-ui.js').status_code, 401)
+        asset = self.admin.get('/dashboard/core-admin-ui.js')
+        self.assertEqual(asset.status_code, 200)
+        self.assertIn(b'window.confirm', asset.data)
+        for path in ('/dashboard/admin/core/accounts', '/dashboard/admin/core/packages',
+                     '/dashboard/admin/core/services'):
+            with self.subTest(path=path):
+                response = self.admin.get(path)
+                self.assertEqual(response.status_code, 200)
+                html = response.get_data(as_text=True)
+                self.assertIn('/dashboard/core-admin-ui.js?', html)
+                self.assertNotIn('<script>', html)
 
     def test_new_client_identity_can_join_multiple_accounts_and_custom_service_is_not_provisioned(self):
         first = self.store.create_customer_operation(self.actor, secrets.token_urlsafe(32),
