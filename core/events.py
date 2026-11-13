@@ -408,6 +408,46 @@ class CoreEventStore:
         finally:
             db.close()
 
+    def revoke_plugin_subscriptions(self, plugin_id, *, actor_ref):
+        """Audit subscription removal and block undelivered events atomically.
+
+        Used by an explicitly composed lifecycle service before physical plugin
+        removal. Rows remain disabled as history; reinstall needs a new explicit
+        reconciliation to enable subscriptions again.
+        """
+        if not isinstance(plugin_id, str) or _PLUGIN_ID.fullmatch(plugin_id) is None:
+            raise CoreEventError("invalid plugin ID")
+        _text(actor_ref, "subscription actor", 200)
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        db = self._connect()
+        transitions = []
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute("SELECT event_type FROM core_event_subscriptions "
+                              "WHERE plugin_id=? AND enabled=1 ORDER BY event_type",
+                              (plugin_id,)).fetchall()
+            for row in rows:
+                event_type = row["event_type"]
+                db.execute("UPDATE core_event_subscriptions SET enabled=0,updated_at=? "
+                           "WHERE plugin_id=? AND event_type=? AND enabled=1",
+                           (now, plugin_id, event_type))
+                db.execute("INSERT INTO core_event_subscription_audit "
+                           "(occurred_at,actor_ref,plugin_id,event_type,action) "
+                           "VALUES(?,?,?,?, 'disabled')",
+                           (now, actor_ref, plugin_id, event_type))
+                transitions.append((event_type, "disabled"))
+            db.execute("UPDATE core_event_deliveries SET state='blocked', "
+                       "lease_owner=NULL,lease_until=NULL,last_error='plugin_removed' "
+                       "WHERE plugin_id=? AND state IN ('pending','processing')",
+                       (plugin_id,))
+            db.commit()
+            return tuple(transitions)
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
     def publish(self, event_type, *, subject_ref, idempotency_key, payload=None,
                 producer="core", account_id=None, correlation_id=None,
                 schema_version=1):

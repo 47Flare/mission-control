@@ -95,7 +95,7 @@ def _lifecycle_actor_ref(identity):
 
 def prepare_core_plugin_lifecycle_admin(
         app, *, store, approved_artifacts, installed_provider,
-        core_api_version=CORE_API_VERSION):
+        core_api_version=CORE_API_VERSION, event_subscription_store=None):
     """Validate host-owned lifecycle configuration before plugin activation.
 
     ``installed_provider`` must be a host-owned callable returning an immutable
@@ -112,9 +112,17 @@ def prepare_core_plugin_lifecycle_admin(
     artifacts = tuple(approved_artifacts)
     if not artifacts or any(not isinstance(item, ApprovedArtifact) for item in artifacts):
         raise ValueError("plugin lifecycle requires a non-empty host-approved artifact catalogue")
+    event_revoker = None
+    if event_subscription_store is not None:
+        revoke = getattr(event_subscription_store, "revoke_plugin_subscriptions", None)
+        if not callable(revoke):
+            raise ValueError("plugin lifecycle event store cannot revoke subscriptions")
+        event_revoker = lambda plugin_id, actor_ref: revoke(
+            plugin_id, actor_ref=actor_ref)
     service = PluginLifecycleService(
         store=store, approved_artifacts=artifacts,
-        core_api_version=core_api_version)
+        core_api_version=core_api_version,
+        event_subscription_revoker=event_revoker)
     app.extensions["47flare.plugin_lifecycle.store"] = store
     app.extensions["47flare.plugin_lifecycle.service"] = service
     app.extensions["47flare.plugin_lifecycle.installed_provider"] = installed_provider
@@ -125,7 +133,7 @@ def prepare_core_plugin_lifecycle_admin(
 
 def register_core_plugin_lifecycle_routes(
         app, *, store=None, approved_artifacts=(), installed_provider=None,
-        core_api_version=CORE_API_VERSION):
+        core_api_version=CORE_API_VERSION, event_subscription_store=None):
     """Register typed, lab-only lifecycle endpoints after Core manager setup."""
     if store is None and "47flare.plugin_lifecycle.store" not in app.extensions:
         if approved_artifacts or installed_provider is not None:
@@ -135,7 +143,8 @@ def register_core_plugin_lifecycle_routes(
         prepare_core_plugin_lifecycle_admin(
             app, store=store, approved_artifacts=approved_artifacts,
             installed_provider=installed_provider,
-            core_api_version=core_api_version)
+            core_api_version=core_api_version,
+            event_subscription_store=event_subscription_store)
     if "47flare.plugin_manager" not in app.extensions:
         raise ValueError("plugin lifecycle requires the Core Plugin Manager")
     store = app.extensions["47flare.plugin_lifecycle.store"]

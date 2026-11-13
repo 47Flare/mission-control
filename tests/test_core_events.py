@@ -199,6 +199,35 @@ class CoreEventTests(unittest.TestCase):
             plugin_active=lambda _plugin: True,
             authorize_event=lambda _plugin, _event: True), "empty")
 
+    def test_plugin_removal_revokes_subscriptions_audits_and_blocks_deliveries(self):
+        self.events.publish("sample-plugin.record.created", subject_ref="record-1",
+                            producer="sample-plugin", idempotency_key="remove-pending")
+        self.events.reconcile_subscriptions("sample-plugin",
+            desired_event_types={"sample-plugin.record.created"},
+            approved_event_types={"sample-plugin.record.created"}, actor_ref="admin-1")
+        self.assertEqual(self.events.dispatch_once("sample-plugin", lambda _event: None,
+            plugin_active=lambda _plugin: True,
+            authorize_event=lambda _plugin, _event: True), "delivered")
+        self.events.publish("sample-plugin.record.created", subject_ref="record-2",
+                            producer="sample-plugin", idempotency_key="remove-pending-2")
+        self.assertEqual(self.events.dispatch_once("sample-plugin",
+            lambda _event: (_ for _ in ()).throw(RuntimeError("temporary")),
+            plugin_active=lambda _plugin: True,
+            authorize_event=lambda _plugin, _event: True), "retry")
+
+        changes = self.events.revoke_plugin_subscriptions(
+            "sample-plugin", actor_ref="admin-remove")
+        self.assertEqual(changes, (("sample-plugin.record.created", "disabled"),))
+        self.assertEqual(self.events.revoke_plugin_subscriptions(
+            "sample-plugin", actor_ref="admin-remove-replay"), ())
+        self.assertEqual(self.events.subscription_snapshot()[0]["enabled"], 0)
+        deliveries = {row["subject_ref"]: row
+                      for row in self.events.delivery_snapshot("sample-plugin")}
+        self.assertEqual(deliveries["record-2"]["state"], "blocked")
+        audit = self.events.subscription_history(plugin_id="sample-plugin")
+        self.assertEqual(audit[0]["actor_ref"], "admin-remove")
+        self.assertEqual(audit[0]["action"], "disabled")
+
     def test_manifest_subscription_reconciliation_rejects_unapproved_or_invalid_values(self):
         with self.assertRaisesRegex(CoreEventError, "not host-approved"):
             self.events.reconcile_subscriptions("sample-plugin",

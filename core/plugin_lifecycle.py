@@ -580,7 +580,8 @@ class PluginLifecycleService:
     def __init__(self, *, store: SQLitePluginLifecycleStore,
                  approved_artifacts: Sequence[ApprovedArtifact],
                  core_api_version: str,
-                 permission_revoker: Callable[[str, str], None] | None = None):
+                 permission_revoker: Callable[[str, str], None] | None = None,
+                 event_subscription_revoker: Callable[[str, str], object] | None = None):
         if not isinstance(store, SQLitePluginLifecycleStore):
             raise LifecycleValidationError("a host-owned lifecycle store is required")
         self.store = store
@@ -589,7 +590,10 @@ class PluginLifecycleService:
         self.core_api_version_text = core_api_version
         if permission_revoker is not None and not callable(permission_revoker):
             raise LifecycleValidationError("permission revoker must be host supplied")
+        if event_subscription_revoker is not None and not callable(event_subscription_revoker):
+            raise LifecycleValidationError("event subscription revoker must be host supplied")
         self.permission_revoker = permission_revoker
+        self.event_subscription_revoker = event_subscription_revoker
 
     def submit(self, *, plugin_id: str, action: LifecycleAction,
                target_artifact_id: str | None, expected_revision: int,
@@ -605,6 +609,12 @@ class PluginLifecycleService:
         current = installed.get(plugin_id)
         current_artifact = (self.approved_artifacts.get(current.artifact_id)
                             if current is not None else None)
+        if action == "remove" and self.event_subscription_revoker is not None:
+            try:
+                self.event_subscription_revoker(plugin_id, actor_ref)
+            except Exception as exc:
+                raise LifecycleValidationError(
+                    "plugin event subscription revocation is unavailable") from exc
         if action == "remove" and current_artifact and current_artifact.permissions:
             if self.permission_revoker is None:
                 raise LifecycleValidationError("plugin permission revocation is unavailable")

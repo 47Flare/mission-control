@@ -50,6 +50,7 @@ def create_core_app(*, secret_key, services, sources=(), enabled_plugins=(), tru
                     approved_plugin_artifacts=(), lifecycle_installed_provider=None,
                     _defer_plugin_state_apply=False, _standalone_root=None,
                     mail_service=None, mail_plugin_bindings=None,
+                    event_lifecycle_store=None,
                     settings_access=None, settings_plugin_bindings=None,
                     settings_routes=False, event_subscription_store=None,
                     approved_event_subscriptions=None, event_publisher_store=None,
@@ -90,7 +91,8 @@ def create_core_app(*, secret_key, services, sources=(), enabled_plugins=(), tru
     prepare_core_plugin_lifecycle_admin(
         app, store=plugin_lifecycle_store,
         approved_artifacts=approved_plugin_artifacts,
-        installed_provider=lifecycle_installed_provider)
+        installed_provider=lifecycle_installed_provider,
+        event_subscription_store=(event_lifecycle_store or event_subscription_store))
     mount_core_plugins(
         app, services=services, sources=sources, enabled_plugins=enabled_plugins,
         trusted_plugins=trusted_plugins, config=config, csrf_protector=csrf_protector,
@@ -367,7 +369,8 @@ def register_core_plugin_lifecycle_admin_routes(
 
 
 def prepare_core_plugin_lifecycle_admin(
-        app, *, store=None, approved_artifacts=(), installed_provider=None):
+        app, *, store=None, approved_artifacts=(), installed_provider=None,
+        event_subscription_store=None):
     """Validate optional lifecycle setup before any plugin factory is loaded."""
     if store is None:
         if approved_artifacts or installed_provider is not None:
@@ -376,4 +379,5 @@ def prepare_core_plugin_lifecycle_admin(
     from .plugin_lifecycle_admin import prepare_core_plugin_lifecycle_admin as prepare
     return prepare(
         app, store=store, approved_artifacts=approved_artifacts,
-        installed_provider=installed_provider)
+        installed_provider=installed_provider,
+        event_subscription_store=event_subscription_store)

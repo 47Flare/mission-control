@@ -11,7 +11,11 @@ from flask import Flask, session
 from core.contracts import (AuthorizationDecision, AuthorizationRequest,
                             CoreServices, Identity)
 from core.app import create_core_app
-from core.plugin_lifecycle import ApprovedArtifact, SQLitePluginLifecycleStore
+from core.administration import AdministrationStore
+from core.events import CoreEventStore
+from core.local_auth import LocalAuthStore
+from core.plugin_lifecycle import (ApprovedArtifact, InstalledArtifact,
+                                   SQLitePluginLifecycleStore)
 from core.plugin_lifecycle_admin import register_core_plugin_lifecycle_routes
 from core.plugin_state import SQLitePluginStateStore
 
@@ -197,6 +201,42 @@ class G62PluginLifecycleAdminTests(unittest.TestCase):
         response = client.get("/dashboard/admin/plugin-lifecycle/status")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(client.get("/core/health").status_code, 200)
+
+    def test_core_lifecycle_removal_revokes_event_consumers_when_store_is_composed(self):
+        core_path = self.root / "event-core.sqlite3"
+        LocalAuthStore(core_path,
+            rate_limit_key=b"synthetic-event-lifecycle-rate-limit-key").initialize_schema()
+        AdministrationStore(core_path).initialize_schema()
+        events = CoreEventStore(core_path)
+        events.publish("demo.record.created", subject_ref="record-1",
+                       producer="demo", idempotency_key="event-before-remove")
+        events.reconcile_subscriptions("demo", desired_event_types={"demo.record.created"},
+            approved_event_types={"demo.record.created"}, actor_ref="admin-subject")
+        services = CoreServices(
+            identity=_SyntheticIdentity(),
+            authorization=_SyntheticAuthorization(),
+            audit=SimpleNamespace(emit=lambda *_args, **_kwargs: None),
+        )
+        app = create_core_app(
+            secret_key=SECRET, services=services,
+            host_config={"FLAREBO_LAB": "1",
+                         "FLAREBO_PLUGIN_LIFECYCLE_ROOT": str(self.root),
+                         "TESTING": True},
+            plugin_lifecycle_store=self.store,
+            approved_plugin_artifacts=(self.artifact,),
+            lifecycle_installed_provider=lambda: {
+                "demo": InstalledArtifact("demo", self.artifact.artifact_id,
+                                          self.artifact.version)},
+            event_lifecycle_store=events)
+        service = app.extensions["47flare.plugin_lifecycle.service"]
+        service.submit(plugin_id="demo", action="remove", target_artifact_id=None,
+            expected_revision=0,
+            installed={"demo": InstalledArtifact("demo", self.artifact.artifact_id,
+                                                  self.artifact.version)},
+            actor_ref="admin-subject-1234567", idempotency_key="remove-with-events-001")
+        self.assertEqual(events.subscription_snapshot()[0]["enabled"], 0)
+        self.assertEqual(events.subscription_history(plugin_id="demo")[0]["action"],
+                         "disabled")
 
     def test_g61_plugins_page_and_g62_lifecycle_api_compose_together(self):
         state_store = SQLitePluginStateStore(self.root / "plugin-state.sqlite")

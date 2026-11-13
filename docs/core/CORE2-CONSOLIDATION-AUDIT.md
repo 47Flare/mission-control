@@ -64,3 +64,8 @@ Foi tentada uma leitura não destrutiva pelo acesso `node1.ps1` documentado em `
 ## Decisão da auditoria
 
 A fundação Core 2.0 está efetivamente publicada segundo o último registo disponível (`dcce9ec`) e há trabalho de identidade posterior documentado. A auditoria **local de código/contratos** está concluída. A auditoria **ao estado atual do CT/SQLite** fica pendente por uma restrição de rede do ambiente de execução. A branch de consolidação não será publicada até essa confirmação e até cada fase passar os testes e a revisão de compatibilidade.
+
+
+## Incremento de eventos após a auditoria
+
+A composição Core recebeu publisher de eventos opt-in, limitado por plugin confiável, porta, namespace declarado e allowlist do host; eventos publicados por plugins ficam globalmente scoped (account_id=NULL). O lifecycle pode receber explicitamente o Event Store e, ao enfileirar uma remoção, audita a revogação das subscriptions e bloqueia entregas pendentes antes do enqueue. Esta ligação não é transação distribuída entre as SQLite event store/journal: falha depois da revogação conserva o bloqueio e requer repetição administrativa. Callbacks externos já iniciados não são canceláveis. Nenhum worker foi iniciado. Suite sintética desta consolidação: 1215 executados, 1198 aprovados, 17 ignorados, zero falhas. O estado do DEV não foi revalidado; o incremento não está publicado.

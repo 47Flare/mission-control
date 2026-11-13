@@ -54,6 +54,7 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
                                  plugin_lifecycle_store=None,
                                  approved_plugin_artifacts=(),
                                  lifecycle_installed_provider=None,
+                                 event_lifecycle_store=None,
                                  event_subscription_store=None,
                                  approved_event_subscriptions=None,
                                  event_publisher_store=None,
@@ -99,6 +100,7 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
                 or enabled or additional_plugin_specs or allow_source_tree
                 or plugin_lifecycle_store is not None or approved_plugin_artifacts
                 or lifecycle_installed_provider is not None
+                or event_lifecycle_store is not None
                 or event_subscription_store is not None
                 or approved_event_subscriptions is not None
                 or event_publisher_store is not None
@@ -234,7 +236,8 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
         prepare_core_plugin_lifecycle_admin(
             app, store=plugin_lifecycle_store,
             approved_artifacts=approved_plugin_artifacts,
-            installed_provider=lifecycle_installed_provider)
+            installed_provider=lifecycle_installed_provider,
+            event_subscription_store=(event_lifecycle_store or event_subscription_store))
         if plugin_state_store is not None:
             app.extensions["47flare.plugin_state.store"] = plugin_state_store
             app.extensions["47flare.plugin_state.defer"] = True
@@ -299,6 +302,7 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
         plugin_lifecycle_store=plugin_lifecycle_store,
         approved_plugin_artifacts=approved_plugin_artifacts,
         lifecycle_installed_provider=lifecycle_installed_provider,
+        event_lifecycle_store=event_lifecycle_store,
         event_subscription_store=event_subscription_store,
         approved_event_subscriptions=approved_event_subscriptions,
         _defer_plugin_state_apply=True,

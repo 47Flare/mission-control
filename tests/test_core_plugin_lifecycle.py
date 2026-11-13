@@ -240,6 +240,31 @@ class PluginLifecycleStoreTests(unittest.TestCase):
         self.assertEqual(remove.action, "remove")
         self.assertEqual(revoked, [("reports", "actor-pseudonym-000001")])
 
+    def test_uninstall_revokes_event_subscriptions_before_queueing(self):
+        revoked = []
+        service = PluginLifecycleService(store=self.store,
+            approved_artifacts=(self.artifact,), core_api_version="1.1.0",
+            event_subscription_revoker=lambda plugin, actor: revoked.append((plugin, actor)))
+        remove = service.submit(plugin_id="reports", action="remove",
+            target_artifact_id=None, expected_revision=0,
+            installed={"reports": InstalledArtifact("reports", self.artifact.artifact_id,
+                                                       self.artifact.version)},
+            actor_ref="actor-pseudonym-000001", idempotency_key="remove-events-key")
+        self.assertEqual(remove.action, "remove")
+        self.assertEqual(revoked, [("reports", "actor-pseudonym-000001")])
+
+    def test_uninstall_fails_closed_when_event_subscription_revocation_fails(self):
+        service = PluginLifecycleService(store=self.store,
+            approved_artifacts=(self.artifact,), core_api_version="1.1.0",
+            event_subscription_revoker=lambda *_args: (_ for _ in ()).throw(RuntimeError()))
+        with self.assertRaisesRegex(LifecycleValidationError, "event subscription revocation"):
+            service.submit(plugin_id="reports", action="remove", target_artifact_id=None,
+                expected_revision=0,
+                installed={"reports": InstalledArtifact("reports", self.artifact.artifact_id,
+                                                          self.artifact.version)},
+                actor_ref="actor-pseudonym-000001", idempotency_key="remove-events-fail")
+        self.assertEqual(self.store.history(), ())
+
     def test_uninstall_fails_closed_if_permission_revoker_is_missing(self):
         permissioned = artifact(permissions=("reports:view",))
         service = PluginLifecycleService(store=self.store, approved_artifacts=(permissioned,),

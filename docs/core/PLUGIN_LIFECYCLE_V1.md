@@ -172,3 +172,15 @@ e aplicado só convergiram depois da confirmação de cada composição.
 - O worker não tem permissões reduzidas de sistema operativo; continuidade
   operacional e disponibilidade não foram validadas.
 - A confirmação de sucesso depende de uma composição host confiável e explícita.
+
+Quando o host injeta `event_lifecycle_store` (ou reutiliza o Event Store de
+subscriptions), um pedido `remove` revoga as subscriptions ativas de forma
+transacional, escreve a auditoria `disabled` e bloqueia entregas `pending` ou
+`processing` antes de enfileirar a remoção. O adapter é idempotente e a
+reinstalação exige reconciliação explícita para voltar a ativar subscriptions.
+Esta composição é opcional; hosts que persistam eventos devem ligá-la ao
+lifecycle. O Event Store e o journal de lifecycle podem ser SQLite distintas:
+uma falha após a revogação e antes do enqueue pode deixar subscriptions
+desativadas sem remoção enfileirada, um estado seguro que requer intervenção
+administrativa/repetição. Esta integração não arranca workers nem remove
+fisicamente wheels ou venvs.
