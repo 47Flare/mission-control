@@ -50,6 +50,8 @@ O Core versiona pacotes e associa cada conta a uma versão concreta. Uma ediçã
 
 O catálogo de serviços e as associações de conta mantêm registos administrativos. Associar um serviço não executa provisionamento remoto. O manifesto pode anunciar IDs, mas a sincronização automática do manifesto com o catálogo de serviços ainda não é um contrato operacional geral.
 
+O Resource Registry v1 oferece um índice Core genérico de recursos e relações para fornecedores e consumidores autorizados. A fonte administrativa existente continua a governar contas, serviços e `core_servers`; os servidores são projetados com ID/nome apenas. O store dedicado do Registry não contém endpoints, credenciais nem tabelas operacionais de plugins. Scopes de descoberta pertencem à allowlist do host; consultar o Registry não dá autorização para executar operações.
+
 Ver `PLUGIN_PACKAGES_SERVICES_V1.md` e `docs/core/CORE2-PHASE-B.md`.
 
 ## Estado de implementação
@@ -68,6 +70,7 @@ Ver `PLUGIN_PACKAGES_SERVICES_V1.md` e `docs/core/CORE2-PHASE-B.md`.
 | Plugins na instância standalone publicada | `create_standalone_app` carrega apenas distribuições e IDs explicitamente aprovados pelo host; estado Plugin Manager persiste separado | Implementado; o plugin de referência foi instalado, ativado, removido e reinstalado no DEV. Não implica que outros plugins estejam aprovados ou instalados |
 | Templates de email comuns | Convite Core usa mailer transacional do host | Não existe API plugin reutilizável nem catálogo central de templates |
 | Armazenamento próprio de plugin | `plugin_ports` permite adapter host-owned isolado | Não existe storage port genérica implementada |
+| Resource Registry entre plugins | Extensão opcional `resource_registry` v1; `context.resources` com registo, relações, descoberta por conta/permissão e lifecycle por época | Implementação Core e testes sintéticos nesta branch; pendente publicação/validação no standalone DEV. Não é storage operacional de plugins nem API REST |
 | Ações de assistente | `ai_actions` v1 e extensão separada `assistant_actions` | `ai_actions` continua metadata; ações tipadas/broker são experimentais, sem endpoint, confirmação persistente ou handoff; ver `PLUGIN_ASSISTANT_ACTIONS_EXPERIMENTAL.md` |
 
 O Plugin Manager standalone é limitado pelo catálogo privado e aprovado pelo host. Uma wheel presente não é suficiente para a carregar; o host tem de autorizar a distribuição e a sua chave.

@@ -18,6 +18,8 @@ _ID = re.compile(r"[a-z][a-z0-9-]{0,62}\Z")
 _VERSION = re.compile(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}\Z")
 _CAPABILITY = re.compile(r"[a-z][a-z0-9_-]*:[a-z][a-z0-9_.-]*\Z")
 _KEY = re.compile(r"[a-z][a-z0-9_.-]{0,79}\Z")
+_METADATA_KEY = re.compile(r"[a-z][a-z0-9_.-]{0,63}\Z")
+_RESOURCE_SCALARS = frozenset({"string", "integer", "boolean"})
 
 
 class PluginManifestError(ValueError):
@@ -87,6 +89,64 @@ def manifest_from_mapping(data: Mapping) -> PluginManifest:
             raise PluginManifestError("duplicate assistant action ID")
         seen_action_ids.add(local_id)
         assistant_actions.append(dict(action))
+    raw_resource_registry = data.get("resource_registry")
+    if raw_resource_registry is None:
+        resource_registry_version = None
+        raw_resource_types, raw_resource_relations = [], []
+    elif (not isinstance(raw_resource_registry, Mapping)
+          or set(raw_resource_registry) != {"version", "types", "relations"}
+          or type(raw_resource_registry.get("version")) is not int
+          or raw_resource_registry["version"] != 1):
+        raise PluginManifestError("invalid resource registry contract version")
+    else:
+        resource_registry_version = raw_resource_registry["version"]
+        raw_resource_types = raw_resource_registry["types"]
+        raw_resource_relations = raw_resource_registry["relations"]
+    if not isinstance(raw_resource_types, list) or len(raw_resource_types) > 100:
+        raise PluginManifestError("invalid resource types")
+    resource_types = []
+    seen_resource_types = set()
+    for item in raw_resource_types:
+        if (not isinstance(item, Mapping) or set(item) != {"id", "version", "metadata"}
+                or not isinstance(item.get("id"), str)
+                or _KEY.fullmatch(item["id"]) is None
+                or item["id"] in seen_resource_types
+                or not isinstance(item.get("version"), str)
+                or _VERSION.fullmatch(item["version"]) is None
+                or not isinstance(item.get("metadata"), Mapping)
+                or len(item["metadata"]) > 64):
+            raise PluginManifestError("invalid resource type declaration")
+        metadata = {}
+        for key, field_type in item["metadata"].items():
+            if (not isinstance(key, str) or _METADATA_KEY.fullmatch(key) is None
+                    or re.search(r"password|secret|token|credential|private.?key|api.?key", key, re.I)
+                    or not isinstance(field_type, str)
+                    or field_type not in _RESOURCE_SCALARS):
+                raise PluginManifestError("invalid resource metadata schema")
+            metadata[key] = field_type
+        seen_resource_types.add(item["id"])
+        resource_types.append({"id": item["id"], "version": item["version"],
+                               "metadata": metadata})
+    if not isinstance(raw_resource_relations, list) or len(raw_resource_relations) > 200:
+        raise PluginManifestError("invalid resource relations")
+    resource_relations = []
+    seen_relation_ids = set()
+    for item in raw_resource_relations:
+        if (not isinstance(item, Mapping)
+                or set(item) != {"id", "source_type", "target_type"}
+                or not isinstance(item.get("id"), str)
+                or _KEY.fullmatch(item["id"]) is None
+                or not item["id"].startswith(name + ".")
+                or item["id"] in seen_relation_ids
+                or not isinstance(item.get("source_type"), str)
+                or item.get("source_type") not in seen_resource_types
+                or not isinstance(item.get("target_type"), str)
+                or _KEY.fullmatch(item["target_type"]) is None):
+            raise PluginManifestError("invalid resource relation declaration")
+        seen_relation_ids.add(item["id"])
+        resource_relations.append({"id": item["id"],
+                                   "source_type": item["source_type"],
+                                   "target_type": item["target_type"]})
     navigation = data.get("navigation", [])
     if not isinstance(navigation, list) or len(navigation) > 100:
         raise PluginManifestError("invalid navigation")
@@ -118,10 +178,13 @@ def manifest_from_mapping(data: Mapping) -> PluginManifest:
         events=events, ai_actions=ai_actions,
         assistant_actions=tuple(assistant_actions),
         configuration_schema=configuration_schema,
+        resource_registry_version=resource_registry_version,
+        resource_types=tuple(resource_types),
+        resource_relations=tuple(resource_relations),
         integration_contract=any(key in data for key in (
             "features", "permissions", "services", "navigation", "configuration",
             "configuration_schema", "email_integrations", "email_templates", "events",
-            "ai_actions", "assistant_actions")))
+            "ai_actions", "assistant_actions", "resource_registry")))
 
 
 class PluginRegistry:
@@ -150,6 +213,11 @@ class PluginRegistry:
                 "ai_actions": list(manifest.ai_actions),
                 "assistant_actions": [dict(item) for item in manifest.assistant_actions],
                 "configuration_schema": [dict(item) for item in manifest.configuration_schema],
+                "resource_registry": (None if manifest.resource_registry_version is None else {
+                    "version": manifest.resource_registry_version,
+                    "types": [dict(item) for item in manifest.resource_types],
+                    "relations": [dict(item) for item in manifest.resource_relations],
+                }),
             "integration_contract": manifest.integration_contract,
             })
             if parsed.name in self._sources:
@@ -176,6 +244,9 @@ class PluginRegistry:
             "assistant_actions": tuple(
                 dict(item) for item in manifest.assistant_actions
                 if item.get("id") in approved_actions),
+            "resource_types": tuple(dict(item) for item in manifest.resource_types),
+            "resource_relations": tuple(dict(item) for item in manifest.resource_relations),
+            "resource_registry_version": manifest.resource_registry_version,
             "state": state,
         }
 

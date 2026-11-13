@@ -22,6 +22,7 @@ import sys
 from .contracts import DashboardPreferencesSnapshot, DashboardReadData
 from .plugin_state import SQLitePluginStateStore
 from .plugin_configuration import SQLitePluginConfigurationStore
+from .resource_registry import SQLiteResourceRegistry
 
 
 _INSTANCE_FORMAT = "47flare-standalone-v1"
@@ -122,19 +123,27 @@ def _load_plugin_catalog(root: Path):
         raise StandaloneConfigurationError("standalone plugin catalog has invalid entries")
     specs = []
     for item in entries:
-        if not isinstance(item, dict) or set(item) != {
-                "name", "distribution_name", "entry_point_name", "entry_point_value",
-                "module_name", "manifest_path", "port_keys", "initialize_on_startup"}:
+        required = {"name", "distribution_name", "entry_point_name", "entry_point_value",
+                    "module_name", "manifest_path", "port_keys", "initialize_on_startup"}
+        optional = {"resource_read_types", "resource_read_relations"}
+        if (not isinstance(item, dict) or not required.issubset(item)
+                or set(item) - required - optional):
             raise StandaloneConfigurationError("standalone plugin catalog entry is invalid")
         if not isinstance(item["port_keys"], list):
             raise StandaloneConfigurationError("standalone plugin catalog capabilities are invalid")
+        read_types = item.get("resource_read_types", [])
+        read_relations = item.get("resource_read_relations", [])
+        if not isinstance(read_types, list) or not isinstance(read_relations, list):
+            raise StandaloneConfigurationError("standalone plugin resource scopes are invalid")
         try:
             specs.append(PluginDistributionSpec(
                 name=item["name"], distribution_name=item["distribution_name"],
                 entry_point_name=item["entry_point_name"],
                 entry_point_value=item["entry_point_value"], module_name=item["module_name"],
                 manifest_path=item["manifest_path"], port_keys=tuple(item["port_keys"]),
-                initialize_on_startup=item["initialize_on_startup"]))
+                initialize_on_startup=item["initialize_on_startup"],
+                resource_read_types=tuple(read_types),
+                resource_read_relations=tuple(read_relations)))
         except (TypeError, ValueError) as exc:
             raise StandaloneConfigurationError("standalone plugin catalog entry is invalid") from exc
     if len({spec.name for spec in specs}) != len(specs):
@@ -355,6 +364,12 @@ def create_standalone_app(instance_root: str | Path):
     plugin_config = SQLitePluginConfigurationStore(
         root / _PLUGIN_CONFIG_DATABASE, root / _PLUGIN_CONFIG_KEY)
     plugin_config.initialize_schema(create_key=True)
+    resource_registry = SQLiteResourceRegistry(
+        root / "resource-registry.sqlite3",
+        service_is_active=administration.resource_service_is_active,
+        services_for_account=administration.resource_services_for_account,
+        core_servers_for_account=administration.resource_registry_servers_for_account)
+    resource_registry.initialize_schema()
     plugin_specs = _load_plugin_catalog(root)
     from .plugin_sources import core_plugin_sources
     from .plugin_permissions import SQLitePluginPermissionLifecycle
@@ -364,7 +379,8 @@ def create_standalone_app(instance_root: str | Path):
     services = replace(
         auth.services,
         plugin_permission_lifecycle=SQLitePluginPermissionLifecycle(administration, approved_sources),
-        plugin_configuration=plugin_config)
+        plugin_configuration=plugin_config,
+        resource_registry=resource_registry)
     try:
         auth = replace(auth, services=services)
     except TypeError:
@@ -411,6 +427,7 @@ def create_standalone_app(instance_root: str | Path):
         raise StandaloneConfigurationError("standalone composition imported legacy or optional code")
     app.extensions["47flare.standalone.config"] = config
     app.extensions["47flare.plugin_configuration.store"] = plugin_config
+    app.extensions["47flare.resource_registry"] = resource_registry
     app.extensions["47flare.standalone.plugin_catalog"] = tuple(spec.name for spec in plugin_specs)
     app.extensions["47flare.local_auth_store"] = auth.store
     from .transactional_mail import CoreTransactionalMailer

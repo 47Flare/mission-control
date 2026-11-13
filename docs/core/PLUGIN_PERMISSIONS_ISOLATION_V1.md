@@ -38,6 +38,8 @@ Este isolamento é de capacidade acidental e composição, não uma fronteira co
 
 Ainda não há contrato uniforme de persistência plugin-owned. Dados devem ficar numa store dedicada ao plugin e account scope, fornecida pelo host ou aprovada separadamente. Nunca misturar dados do plugin com tabelas de identidade/admin Core. Em falta de adapter, a funcionalidade deve ficar desativada.
 
+O Resource Registry v1 é um índice de descoberta, não um substituto dessa persistência. A composição entrega `context.resources` com o ID do fornecedor vinculado; o host aprova separadamente os tipos/relações legíveis. `discover`, `get` e `related` usam o `ClientContext` resolvido pelo servidor, exigem uma permission declarada pelo plugin consumidor e voltam a chamar o autorizador Core por recurso. A consulta não recebe `account_id` do plugin/browser. Para registar, o fornecedor tem de provar associação de serviço ativa na conta; para relacionar, tem de possuir o recurso de origem e o alvo tem de ser ativo na mesma conta. Ver [PLUGIN_RESOURCE_DISCOVERY.md](PLUGIN_RESOURCE_DISCOVERY.md).
+
 ## Revogação e estados
 
 O Core volta a autorizar cada pedido. Revogar grant impede novas operações. Uma operação longa revalida antes de efeitos e antes de publicar resultados. Não é possível retirar bytes após uma resposta HTTP já iniciada.

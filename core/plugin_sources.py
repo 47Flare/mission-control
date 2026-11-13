@@ -64,6 +64,8 @@ class PluginDistributionSpec:
     manifest_path: str
     port_keys: tuple[str, ...] = ()
     initialize_on_startup: bool = True
+    resource_read_types: tuple[str, ...] = ()
+    resource_read_relations: tuple[str, ...] = ()
 
     def __post_init__(self):
         if not isinstance(self.name, str) or not re.fullmatch(
@@ -98,6 +100,18 @@ class PluginDistributionSpec:
                 or any(not isinstance(key, str) or not key for key in self.port_keys)
                 or len(set(self.port_keys)) != len(self.port_keys)):
             raise ValueError("plugin distribution spec has invalid host capability keys")
+        if (not isinstance(self.resource_read_types, tuple)
+                or any(not isinstance(item, str) or not re.fullmatch(
+                    r"[a-z][a-z0-9_.-]{0,79}", item)
+                       for item in self.resource_read_types)
+                or len(set(self.resource_read_types)) != len(self.resource_read_types)):
+            raise ValueError("plugin distribution spec has invalid resource read scope")
+        if (not isinstance(self.resource_read_relations, tuple)
+                or any(not isinstance(item, str) or not re.fullmatch(
+                    r"[a-z][a-z0-9_.-]{0,79}", item)
+                       for item in self.resource_read_relations)
+                or len(set(self.resource_read_relations)) != len(self.resource_read_relations)):
+            raise ValueError("plugin distribution spec has invalid resource relation scope")
         if type(self.initialize_on_startup) is not bool:
             raise ValueError("plugin distribution spec lifecycle flag must be boolean")
 
@@ -125,6 +139,8 @@ def _additional_spec_source(spec):
         )),
         port_keys=spec.port_keys,
         initialize_on_startup=spec.initialize_on_startup,
+        resource_read_types=spec.resource_read_types,
+        resource_read_relations=spec.resource_read_relations,
     )
 
 

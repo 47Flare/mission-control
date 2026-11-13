@@ -1,0 +1,722 @@
+"""Tenant-scoped registry for resources shared across trusted Core plugins.
+
+The registry stores references and declared metadata, not plugin-owned data or
+credentials. Plugins receive a provider-bound view from PluginManager; they
+never receive a SQLite connection or the unscoped store.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+from collections.abc import Mapping
+import stat
+from types import MappingProxyType
+from uuid import uuid4
+
+from .contracts import AuthorizationRequest
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _text(value, field, maximum=160):
+    if (not isinstance(value, str) or not value.strip() or len(value) > maximum
+            or any(ord(char) < 32 for char in value)):
+        raise ValueError(f"{field}_invalid")
+    return value.strip()
+
+
+def _metadata(value, schema):
+    if not isinstance(value, Mapping) or set(value) - set(schema):
+        raise ValueError("resource_metadata_invalid")
+    clean = {}
+    for key, field_type in schema.items():
+        if key not in value:
+            continue
+        item = value[key]
+        if field_type == "string":
+            if (not isinstance(item, str) or len(item) > 512
+                    or any(ord(char) < 32 for char in item)):
+                raise ValueError("resource_metadata_invalid")
+        elif field_type == "integer":
+            if type(item) is not int or not -(2**63) < item < 2**63:
+                raise ValueError("resource_metadata_invalid")
+        elif field_type == "boolean":
+            if type(item) is not bool:
+                raise ValueError("resource_metadata_invalid")
+        else:
+            raise ValueError("resource_metadata_schema_invalid")
+        clean[key] = item
+    encoded = json.dumps(clean, ensure_ascii=True, sort_keys=True,
+                         separators=(",", ":"))
+    if len(encoded.encode("utf-8")) > 8192:
+        raise ValueError("resource_metadata_too_large")
+    return encoded
+
+
+@dataclass(frozen=True)
+class Resource:
+    id: str
+    type: str
+    account_id: str
+    provider_id: str
+    service_id: str
+    status: str
+    metadata: object
+    revision: int
+    last_validated_at: str
+    external_ref: str | None = None
+
+
+@dataclass(frozen=True)
+class ResourceRelation:
+    id: str
+    type: str
+    source_id: str
+    target_id: str
+    account_id: str
+    provider_id: str
+    revision: int
+
+
+class ResourceRegistryError(RuntimeError):
+    """Base class for fail-closed registry errors."""
+
+
+class ResourceRegistryDenied(ResourceRegistryError):
+    """The plugin, account, service, resource, or user is outside scope."""
+
+
+class ResourceRegistryConflict(ResourceRegistryError):
+    """A concurrent update changed the expected resource revision."""
+
+
+class SQLiteResourceRegistry:
+    """Private Core-owned resource index with provider and tenant boundaries."""
+
+    def __init__(self, path, *, service_is_active, services_for_account,
+                 core_servers_for_account=None):
+        if path is None or str(path).strip() in ("", ":memory:"):
+            raise ValueError("an explicit private resource registry path is required")
+        self.path = Path(path)
+        if not callable(service_is_active) or not callable(services_for_account):
+            raise ValueError("Core service association adapters are required")
+        self._service_is_active = service_is_active
+        self._services_for_account = services_for_account
+        self._core_servers_for_account = core_servers_for_account
+
+    def _connect(self):
+        if self.path.is_symlink():
+            raise ResourceRegistryError("resource_registry_path_invalid")
+        if self.path.exists() and os.name != "nt":
+            metadata = self.path.stat()
+            if (stat.S_IMODE(metadata.st_mode) & 0o077
+                    or hasattr(os, "geteuid") and metadata.st_uid != os.geteuid()):
+                raise ResourceRegistryError("resource_registry_permissions_invalid")
+        old_umask = os.umask(0o077)
+        try:
+            db = sqlite3.connect(str(self.path), timeout=10, isolation_level=None)
+        finally:
+            os.umask(old_umask)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("PRAGMA busy_timeout=10000")
+        return db
+
+    def initialize_schema(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        db = self._connect()
+        try:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS resource_registry_schema (
+                    version INTEGER NOT NULL CHECK(version=1)
+                );
+                INSERT INTO resource_registry_schema(version)
+                    SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM resource_registry_schema);
+                CREATE TABLE IF NOT EXISTS resource_registry_providers (
+                    plugin_id TEXT PRIMARY KEY,
+                    active INTEGER NOT NULL CHECK(active IN (0,1)),
+                    epoch INTEGER NOT NULL CHECK(epoch > 0),
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS core_resources (
+                    id TEXT PRIMARY KEY,
+                    resource_type TEXT NOT NULL,
+                    account_id TEXT NOT NULL,
+                    provider_id TEXT NOT NULL,
+                    service_id TEXT NOT NULL,
+                    provider_epoch INTEGER NOT NULL,
+                    external_ref TEXT NOT NULL,
+                    incarnation INTEGER NOT NULL CHECK(incarnation > 0),
+                    status TEXT NOT NULL CHECK(status IN
+                        ('active','stale','revoked','unavailable')),
+                    metadata_json TEXT NOT NULL,
+                    revision INTEGER NOT NULL CHECK(revision > 0),
+                    last_validated_at TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(account_id,provider_id,resource_type,provider_epoch,external_ref,incarnation)
+                );
+                CREATE INDEX IF NOT EXISTS core_resources_discovery
+                    ON core_resources(account_id,resource_type,status);
+                CREATE INDEX IF NOT EXISTS core_resources_provider
+                    ON core_resources(provider_id,provider_epoch,status);
+                CREATE TABLE IF NOT EXISTS core_resource_relations (
+                    id TEXT PRIMARY KEY,
+                    account_id TEXT NOT NULL,
+                    source_id TEXT NOT NULL REFERENCES core_resources(id),
+                    target_id TEXT NOT NULL REFERENCES core_resources(id),
+                    relation_type TEXT NOT NULL,
+                    provider_id TEXT NOT NULL,
+                    provider_epoch INTEGER NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN ('active','revoked','unavailable')),
+                    revision INTEGER NOT NULL CHECK(revision > 0),
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(source_id,relation_type,target_id,provider_epoch),
+                    CHECK(source_id <> target_id)
+                );
+                CREATE INDEX IF NOT EXISTS core_resource_relations_lookup
+                    ON core_resource_relations(account_id,source_id,relation_type,status);
+                CREATE TABLE IF NOT EXISTS core_resource_audit (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    occurred_at TEXT NOT NULL,
+                    actor_plugin TEXT NOT NULL,
+                    account_id TEXT,
+                    event TEXT NOT NULL,
+                    entity_id TEXT NOT NULL,
+                    permission TEXT NOT NULL DEFAULT '',
+                    result_count INTEGER NOT NULL DEFAULT 0 CHECK(result_count >= 0)
+                );
+            """)
+            version = db.execute(
+                "SELECT version FROM resource_registry_schema LIMIT 1").fetchone()
+            if version is None or version[0] != 1:
+                raise ResourceRegistryError("resource_registry_schema_unsupported")
+            db.execute("INSERT OR IGNORE INTO resource_registry_providers VALUES('core',1,1,?)",
+                       (_now(),))
+        finally:
+            db.close()
+        if os.name != "nt":
+            self.path.chmod(0o600)
+
+    def synchronize_lifecycle(self, catalog_states):
+        """Reconcile activation epochs; reactivation never revives old records."""
+        if not isinstance(catalog_states, dict) or any(
+                not isinstance(name, str) or type(active) is not bool
+                for name, active in catalog_states.items()):
+            raise ValueError("plugin_catalog_states_invalid")
+        catalog_states = dict(catalog_states)
+        catalog_states["core"] = True
+        now, db = _now(), self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            known = {row[0] for row in db.execute(
+                "SELECT plugin_id FROM resource_registry_providers")}
+            for plugin_id in known | set(catalog_states):
+                requested = catalog_states.get(plugin_id, False)
+                row = db.execute("SELECT active,epoch FROM resource_registry_providers "
+                                 "WHERE plugin_id=?", (plugin_id,)).fetchone()
+                if row is None:
+                    db.execute("INSERT INTO resource_registry_providers VALUES(?,?,?,?)",
+                               (plugin_id, int(requested), 1, now))
+                    continue
+                was_active, epoch = bool(row["active"]), row["epoch"]
+                if was_active != requested:
+                    db.execute("INSERT INTO core_resource_audit(occurred_at,actor_plugin,account_id,event,entity_id) "
+                               "VALUES(?,?,NULL,?,?)",
+                               (now, "core", "provider." + ("activated" if requested else "deactivated"),
+                                plugin_id))
+                if was_active and not requested:
+                    db.execute("UPDATE core_resources SET status='unavailable',revision=revision+1,updated_at=? "
+                               "WHERE provider_id=? AND provider_epoch=? AND status IN ('active','stale')",
+                               (now, plugin_id, epoch))
+                    db.execute("UPDATE core_resource_relations SET status='unavailable',revision=revision+1,updated_at=? "
+                               "WHERE provider_id=? AND provider_epoch=? AND status='active'",
+                               (now, plugin_id, epoch))
+                if not was_active and requested:
+                    epoch += 1
+                db.execute("UPDATE resource_registry_providers SET active=?,epoch=?,updated_at=? WHERE plugin_id=?",
+                           (int(requested), epoch, now, plugin_id))
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def for_plugin(self, plugin_id, manifest, *, readable_types=(), identity,
+                   readable_relations=(), client_context, authorization,
+                   active_plugin):
+        if (not isinstance(plugin_id, str) or manifest.name != plugin_id
+                or not isinstance(readable_types, tuple)
+                or any(not isinstance(item, str) for item in readable_types)
+                or not isinstance(readable_relations, tuple)
+                or any(not isinstance(item, str) for item in readable_relations)
+                or not callable(active_plugin)):
+            raise ValueError("resource registry plugin scope is invalid")
+        types = {item["id"]: item for item in manifest.resource_types}
+        relations = {item["id"]: item for item in manifest.resource_relations}
+        if len(set(readable_types)) != len(readable_types):
+            raise ValueError("resource registry read scope is invalid")
+        return PluginResourceRegistryView(
+            self, plugin_id, types, relations, frozenset(readable_types),
+            frozenset(readable_relations),
+            frozenset(manifest.permissions), identity, client_context, authorization,
+            active_plugin)
+
+    def _epoch(self, plugin_id, active_plugin):
+        if active_plugin(plugin_id) is not True:
+            raise ResourceRegistryDenied("plugin_unavailable")
+        db = self._connect()
+        try:
+            row = db.execute("SELECT active,epoch FROM resource_registry_providers WHERE plugin_id=?",
+                             (plugin_id,)).fetchone()
+        finally:
+            db.close()
+        if row is None or not row["active"]:
+            raise ResourceRegistryDenied("plugin_unavailable")
+        return row["epoch"]
+
+    @staticmethod
+    def _resource(row, *, include_external_ref=False):
+        return Resource(
+            id=row["id"], type=row["resource_type"], account_id=row["account_id"],
+            provider_id=row["provider_id"], service_id=row["service_id"],
+            status=row["status"],
+            metadata=MappingProxyType(json.loads(row["metadata_json"])),
+            revision=row["revision"], last_validated_at=row["last_validated_at"],
+            external_ref=row["external_ref"] if include_external_ref else None)
+
+    def _sync_core_servers(self, account_id):
+        """Refresh a minimal index of existing Core servers; Core DB remains source."""
+        if self._core_servers_for_account is None:
+            return
+        source_rows = self._core_servers_for_account(account_id)
+        if not isinstance(source_rows, (tuple, list)):
+            raise ResourceRegistryError("core_server_projection_invalid")
+        current = {}
+        for source in source_rows:
+            if (not isinstance(source, Mapping) or source.get("account_id") != account_id
+                    or not isinstance(source.get("id"), str)
+                    or not isinstance(source.get("name"), str)):
+                raise ResourceRegistryError("core_server_projection_invalid")
+            current[source["id"]] = source
+        now, db = _now(), self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            provider = db.execute("SELECT active,epoch FROM resource_registry_providers "
+                                  "WHERE plugin_id='core'").fetchone()
+            if provider is None or not provider["active"]:
+                raise ResourceRegistryError("core_resource_provider_unavailable")
+            epoch = provider["epoch"]
+            existing = {row["id"]: row for row in db.execute(
+                "SELECT * FROM core_resources WHERE account_id=? AND provider_id='core' "
+                "AND resource_type='server' AND provider_epoch=?",
+                (account_id, epoch)).fetchall()}
+            for resource_id, source in current.items():
+                metadata = json.dumps({"name": source["name"]}, ensure_ascii=True,
+                                      sort_keys=True, separators=(",", ":"))
+                row = existing.pop(resource_id, None)
+                if row is None:
+                    db.execute("INSERT INTO core_resources VALUES(?,?,?,?,?,?,?,?,?,?,1,?,?,?)",
+                               (resource_id, "server", account_id, "core",
+                                "core.server_inventory", epoch, resource_id, 1,
+                                "active", metadata, now, now, now))
+                    self._audit(db, "core", account_id, "resource.core_server_indexed", resource_id)
+                else:
+                    changed = row["metadata_json"] != metadata or row["status"] != "active"
+                    db.execute("UPDATE core_resources SET metadata_json=?,status='active',"
+                               "revision=revision+?,last_validated_at=?,updated_at=? WHERE id=?",
+                               (metadata, int(changed), now, now, resource_id))
+                    if changed:
+                        self._audit(db, "core", account_id, "resource.core_server_refreshed", resource_id)
+            for resource_id, row in existing.items():
+                db.execute("UPDATE core_resources SET status='unavailable',revision=revision+1,"
+                           "updated_at=? WHERE id=?", (now, resource_id))
+                db.execute("UPDATE core_resource_relations SET status='unavailable',revision=revision+1,"
+                           "updated_at=? WHERE target_id=? AND status='active'",
+                           (now, resource_id))
+                self._audit(db, "core", account_id, "resource.core_server_unavailable", resource_id)
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def _audit(self, db, actor_plugin, account_id, event, entity_id):
+        db.execute("INSERT INTO core_resource_audit(occurred_at,actor_plugin,account_id,event,entity_id) "
+                   "VALUES(?,?,?,?,?)", (_now(), actor_plugin, account_id, event, entity_id))
+
+    def audit_rows(self):
+        """Test/admin read helper; never exposed through plugin-facing views."""
+        db = self._connect()
+        try:
+            return tuple(dict(row) for row in db.execute(
+                "SELECT occurred_at,actor_plugin,account_id,event,entity_id "
+                "FROM core_resource_audit ORDER BY id"))
+        finally:
+            db.close()
+
+
+class PluginResourceRegistryView:
+    """Manifest and host-scoped resource operations for one active plugin."""
+
+    def __init__(self, store, plugin_id, resource_types, relations, readable_types,
+                 readable_relations,
+                 permissions, identity, client_context, authorization,
+                 active_plugin):
+        self._store = store
+        self.plugin_id = plugin_id
+        self._resource_types = resource_types
+        self._relations = relations
+        self._readable_types = readable_types
+        self._readable_relations = readable_relations
+        self._permissions = permissions
+        self._identity = identity
+        self._client_context = client_context
+        self._authorization = authorization
+        self._active_plugin = active_plugin
+
+    def _epoch(self):
+        return self._store._epoch(self.plugin_id, self._active_plugin)
+
+    def register(self, account_id, service_id, resource_type, external_ref, metadata):
+        account_id = _text(account_id, "account_id", 64)
+        service_id = _text(service_id, "service_id", 64)
+        external_ref = _text(external_ref, "external_ref", 255)
+        declaration = self._resource_types.get(resource_type)
+        if declaration is None:
+            raise ResourceRegistryDenied("resource_type_not_declared")
+        epoch = self._epoch()
+        if self._store._service_is_active(account_id, service_id, self.plugin_id) is not True:
+            raise ResourceRegistryDenied("service_not_owned_or_active")
+        encoded = _metadata(metadata, declaration["metadata"])
+        now, db = _now(), self._store._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM core_resources WHERE account_id=? AND provider_id=? "
+                             "AND resource_type=? AND provider_epoch=? AND external_ref=? "
+                             "ORDER BY incarnation DESC LIMIT 1",
+                             (account_id, self.plugin_id, resource_type, epoch, external_ref)).fetchone()
+            if row is not None and row["status"] == "revoked":
+                row = None
+                incarnation = db.execute("SELECT COALESCE(MAX(incarnation),0)+1 FROM core_resources "
+                    "WHERE account_id=? AND provider_id=? AND resource_type=? AND provider_epoch=? AND external_ref=?",
+                    (account_id, self.plugin_id, resource_type, epoch, external_ref)).fetchone()[0]
+            else:
+                incarnation = (row["incarnation"] if row is not None else 1)
+            if row is None:
+                resource_id = "res_" + uuid4().hex
+                db.execute("INSERT INTO core_resources VALUES(?,?,?,?,?,?,?,?,?,?,1,?,?,?)",
+                           (resource_id, resource_type, account_id, self.plugin_id, service_id,
+                            epoch, external_ref, incarnation, "active", encoded, now, now, now))
+                self._store._audit(db, self.plugin_id, account_id,
+                                   "resource.registered", resource_id)
+            else:
+                resource_id = row["id"]
+                changed = any((row["service_id"] != service_id,
+                               row["metadata_json"] != encoded,
+                               row["status"] != "active"))
+                revision = row["revision"] + int(changed)
+                db.execute("UPDATE core_resources SET service_id=?,status='active',metadata_json=?,"
+                           "revision=?,last_validated_at=?,updated_at=? WHERE id=?",
+                           (service_id, encoded, revision, now, now, resource_id))
+                self._store._audit(db, self.plugin_id, account_id,
+                                   "resource.validated", resource_id)
+            result = db.execute("SELECT * FROM core_resources WHERE id=?", (resource_id,)).fetchone()
+            db.commit()
+            return self._store._resource(result, include_external_ref=True)
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def update(self, resource_id, *, expected_revision, metadata=None, status=None,
+               service_id=None):
+        resource_id = _text(resource_id, "resource_id", 64)
+        if type(expected_revision) is not int or expected_revision < 1:
+            raise ValueError("resource_revision_invalid")
+        if status is not None and status not in {"active", "stale", "revoked"}:
+            raise ValueError("resource_status_invalid")
+        epoch, now, db = self._epoch(), _now(), self._store._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM core_resources WHERE id=? AND provider_id=? AND provider_epoch=?",
+                             (resource_id, self.plugin_id, epoch)).fetchone()
+            if row is None:
+                raise ResourceRegistryDenied("resource_not_owned")
+            if row["revision"] != expected_revision:
+                raise ResourceRegistryConflict("resource_revision_conflict")
+            updated_service = service_id or row["service_id"]
+            if self._store._service_is_active(row["account_id"], updated_service,
+                                              self.plugin_id) is not True:
+                raise ResourceRegistryDenied("service_not_owned_or_active")
+            encoded = (row["metadata_json"] if metadata is None else
+                       _metadata(metadata, self._resource_types[row["resource_type"]]["metadata"]))
+            updated_status = status or row["status"]
+            changed = (encoded != row["metadata_json"] or updated_status != row["status"]
+                       or updated_service != row["service_id"])
+            if changed:
+                db.execute("UPDATE core_resources SET service_id=?,status=?,metadata_json=?,revision=revision+1,"
+                           "last_validated_at=?,updated_at=? WHERE id=?",
+                           (updated_service, updated_status, encoded, now, now, resource_id))
+                self._store._audit(db, self.plugin_id, row["account_id"],
+                                   "resource.updated", resource_id)
+            result = db.execute("SELECT * FROM core_resources WHERE id=?", (resource_id,)).fetchone()
+            db.commit()
+            return self._store._resource(result, include_external_ref=True)
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def invalidate(self, resource_id, *, expected_revision):
+        return self.update(resource_id, expected_revision=expected_revision, status="revoked")
+
+    def relate(self, source_id, relation_type, target_id):
+        source_id = _text(source_id, "source_id", 64)
+        target_id = _text(target_id, "target_id", 64)
+        relation = self._relations.get(relation_type)
+        if relation is None:
+            raise ResourceRegistryDenied("relation_not_declared")
+        epoch, now = self._epoch(), _now()
+        probe = self._store._connect()
+        try:
+            source_scope = probe.execute(
+                "SELECT account_id FROM core_resources WHERE id=? AND provider_id=? AND provider_epoch=?",
+                (source_id, self.plugin_id, epoch)).fetchone()
+        finally:
+            probe.close()
+        if source_scope is None:
+            raise ResourceRegistryDenied("resource_not_owned")
+        self._store._sync_core_servers(source_scope["account_id"])
+        db = self._store._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            source = db.execute("SELECT * FROM core_resources WHERE id=? AND provider_id=? "
+                                "AND provider_epoch=? AND status='active'",
+                                (source_id, self.plugin_id, epoch)).fetchone()
+            target = db.execute("SELECT * FROM core_resources WHERE id=? AND status='active'",
+                                (target_id,)).fetchone()
+            if (source is None or target is None or source["resource_type"] != relation["source_type"]
+                    or target["resource_type"] != relation["target_type"]
+                    or target["account_id"] != source["account_id"]
+                    or not self._active_plugin(target["provider_id"])
+                    or self._store._service_is_active(source["account_id"], source["service_id"], self.plugin_id) is not True
+                    or self._store._service_is_active(target["account_id"], target["service_id"], target["provider_id"]) is not True):
+                raise ResourceRegistryDenied("resource_relation_not_authorized")
+            row = db.execute("SELECT * FROM core_resource_relations WHERE source_id=? AND relation_type=? "
+                             "AND target_id=? AND provider_epoch=?",
+                             (source_id, relation_type, target_id, epoch)).fetchone()
+            if row is None:
+                relation_id = "rel_" + uuid4().hex
+                db.execute("INSERT INTO core_resource_relations VALUES(?,?,?,?,?,?,?, 'active',1,?,?)",
+                           (relation_id, source["account_id"], source_id, target_id,
+                            relation_type, self.plugin_id, epoch, now, now))
+                self._store._audit(db, self.plugin_id, source["account_id"],
+                                   "resource.relation_created", relation_id)
+            else:
+                relation_id = row["id"]
+                if row["status"] != "active":
+                    db.execute("UPDATE core_resource_relations SET status='active',revision=revision+1,updated_at=? WHERE id=?",
+                               (now, relation_id))
+                self._store._audit(db, self.plugin_id, source["account_id"],
+                                   "resource.relation_validated", relation_id)
+            result = db.execute("SELECT * FROM core_resource_relations WHERE id=?", (relation_id,)).fetchone()
+            db.commit()
+            return self._relation(result)
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def unrelate(self, relation_id):
+        relation_id = _text(relation_id, "relation_id", 64)
+        epoch, now, db = self._epoch(), _now(), self._store._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM core_resource_relations WHERE id=? AND provider_id=? "
+                             "AND provider_epoch=? AND status='active'",
+                             (relation_id, self.plugin_id, epoch)).fetchone()
+            if row is None:
+                raise ResourceRegistryDenied("relation_not_owned")
+            db.execute("UPDATE core_resource_relations SET status='revoked',revision=revision+1,updated_at=? WHERE id=?",
+                       (now, relation_id))
+            self._store._audit(db, self.plugin_id, row["account_id"],
+                               "resource.relation_revoked", relation_id)
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def _authorized_context(self, permission):
+        if not isinstance(permission, str) or permission not in self._permissions:
+            raise ResourceRegistryDenied("permission_not_declared")
+        if not self._active_plugin(self.plugin_id):
+            raise ResourceRegistryDenied("plugin_unavailable")
+        identity = self._identity.current_identity()
+        client = self._client_context()
+        if (identity is None or identity.authenticated is not True or client is None
+                or not isinstance(client.access_account_id, str) or not client.access_account_id):
+            raise ResourceRegistryDenied("client_context_required")
+        return identity, client, client.access_account_id
+
+    def _authorize(self, identity, client, permission, resource_id, resource_type):
+        try:
+            decision = self._authorization.authorize(AuthorizationRequest(
+                identity=identity, permission=permission, client=client,
+                resource_id=resource_id, resource_type=resource_type))
+            return getattr(decision, "allowed", False) is True
+        except Exception:
+            return False
+
+    def discover(self, resource_type, *, permission):
+        if resource_type not in self._readable_types:
+            raise ResourceRegistryDenied("resource_type_not_approved_for_discovery")
+        identity, client, account_id = self._authorized_context(permission)
+        self._store._sync_core_servers(account_id)
+        epoch_by_provider = {}
+        db = self._store._connect()
+        try:
+            rows = db.execute("SELECT r.*,p.epoch,p.active FROM core_resources r "
+                              "JOIN resource_registry_providers p ON p.plugin_id=r.provider_id "
+                              "WHERE r.account_id=? AND r.resource_type=? AND r.status='active' "
+                              "ORDER BY r.id", (account_id, resource_type)).fetchall()
+        finally:
+            db.close()
+        visible = []
+        for row in rows:
+            if (not row["active"] or row["epoch"] != row["provider_epoch"]
+                    or not self._active_plugin(row["provider_id"])):
+                continue
+            if self._store._service_is_active(account_id, row["service_id"],
+                                              row["provider_id"]) is not True:
+                continue
+            if self._authorize(identity, client, permission, row["id"], resource_type):
+                visible.append(self._store._resource(row))
+        self._read_audit(account_id, resource_type, permission, len(visible))
+        return tuple(visible)
+
+    def get(self, resource_id, *, permission):
+        """Re-resolve one resource immediately before a consumer operation."""
+        resource_id = _text(resource_id, "resource_id", 64)
+        identity, client, account_id = self._authorized_context(permission)
+        self._store._sync_core_servers(account_id)
+        db = self._store._connect()
+        try:
+            row = db.execute("SELECT r.*,p.epoch,p.active FROM core_resources r "
+                             "JOIN resource_registry_providers p ON p.plugin_id=r.provider_id "
+                             "WHERE r.id=? AND r.account_id=? AND r.status='active'",
+                             (resource_id, account_id)).fetchone()
+        finally:
+            db.close()
+        if (row is None or row["resource_type"] not in self._readable_types
+                or not row["active"] or row["epoch"] != row["provider_epoch"]
+                or not self._active_plugin(row["provider_id"])
+                or self._store._service_is_active(account_id, row["service_id"],
+                                                  row["provider_id"]) is not True
+                or not self._authorize(identity, client, permission, resource_id,
+                                       row["resource_type"])):
+            self._read_audit(account_id, "resource", permission, 0)
+            return None
+        self._read_audit(account_id, row["resource_type"], permission, 1)
+        return self._store._resource(row)
+
+    def related(self, resource_id, relation_type, *, permission):
+        resource_id = _text(resource_id, "resource_id", 64)
+        identity, client, account_id = self._authorized_context(permission)
+        if relation_type not in self._readable_relations:
+            raise ResourceRegistryDenied("relation_type_not_approved_for_discovery")
+        self._store._sync_core_servers(account_id)
+        db = self._store._connect()
+        try:
+            source = db.execute("SELECT * FROM core_resources WHERE id=? AND account_id=? AND status='active'",
+                                (resource_id, account_id)).fetchone()
+            if source is None:
+                self._read_audit(account_id, relation_type, permission, 0)
+                return ()
+            provider = db.execute("SELECT active,epoch FROM resource_registry_providers WHERE plugin_id=?",
+                                  (source["provider_id"],)).fetchone()
+            if (provider is None or not provider["active"]
+                    or provider["epoch"] != source["provider_epoch"]
+                    or not self._active_plugin(source["provider_id"])
+                    or source["resource_type"] not in self._readable_types
+                    or self._store._service_is_active(account_id, source["service_id"],
+                                                      source["provider_id"]) is not True):
+                self._read_audit(account_id, relation_type, permission, 0)
+                return ()
+            if not self._authorize(identity, client, permission, source["id"], source["resource_type"]):
+                return ()
+            rows = db.execute("SELECT t.*,p.epoch,p.active FROM core_resource_relations x "
+                              "JOIN core_resources t ON t.id=x.target_id "
+                              "JOIN resource_registry_providers p ON p.plugin_id=t.provider_id "
+                              "WHERE x.source_id=? AND x.relation_type=? AND x.account_id=? "
+                              "AND x.status='active' AND t.status='active'",
+                              (resource_id, relation_type, account_id)).fetchall()
+        finally:
+            db.close()
+        visible = []
+        for row in rows:
+            if (not row["active"] or row["epoch"] != row["provider_epoch"]
+                    or row["resource_type"] not in self._readable_types
+                    or not self._active_plugin(row["provider_id"])
+                    or self._store._service_is_active(account_id, row["service_id"], row["provider_id"]) is not True):
+                continue
+            if self._authorize(identity, client, permission, row["id"], row["resource_type"]):
+                visible.append(self._store._resource(row))
+        self._read_audit(account_id, relation_type, permission, len(visible))
+        return tuple(visible)
+
+    def discover_services(self, resource_type, *, permission):
+        if resource_type not in self._readable_types:
+            raise ResourceRegistryDenied("resource_type_not_approved_for_discovery")
+        identity, client, account_id = self._authorized_context(permission)
+        resources = self.discover(resource_type, permission=permission)
+        service_ids = {resource.service_id for resource in resources}
+        services = [service for service in self._store._services_for_account(account_id)
+                    if service.get("id") in service_ids]
+        if "core.server_inventory" in service_ids:
+            services.append({"id": "core.server_inventory", "name": "Core server inventory",
+                             "service_type": "server_inventory", "status": "active",
+                             "catalog_status": "active", "plugin_id": "core"})
+        visible = []
+        for service in services:
+            service_id = service.get("id")
+            if (not isinstance(service_id, str) or service.get("status") != "active"
+                    or service.get("catalog_status") != "active"):
+                continue
+            if self._authorize(identity, client, permission, service_id, "service"):
+                visible.append(MappingProxyType(dict(service)))
+        self._read_audit(account_id, "service", permission, len(visible))
+        return tuple(visible)
+
+    def _read_audit(self, account_id, resource_type, permission, result_count):
+        db = self._store._connect()
+        try:
+            db.execute("INSERT INTO core_resource_audit(occurred_at,actor_plugin,account_id,event,entity_id,permission,result_count) "
+                       "VALUES(?,?,?,?,?,?,?)", (_now(), self.plugin_id, account_id,
+                                             "resource.discovered", resource_type,
+                                             permission, result_count))
+            db.commit()
+        finally:
+            db.close()
+
+    @staticmethod
+    def _relation(row):
+        return ResourceRelation(id=row["id"], type=row["relation_type"],
+                                source_id=row["source_id"], target_id=row["target_id"],
+                                account_id=row["account_id"], provider_id=row["provider_id"],
+                                revision=row["revision"])

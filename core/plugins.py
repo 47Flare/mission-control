@@ -52,18 +52,23 @@ def _freeze_mapping(value):
 
 class _PluginServicesView:
     """Delegate common Core services while exposing only scoped feature ports."""
-    __slots__ = ("_base", "plugin_ports", "_plugin_configuration")
+    __slots__ = ("_base", "plugin_ports", "_plugin_configuration", "resources")
 
-    def __init__(self, base, plugin_ports, plugin_configuration=None):
+    def __init__(self, base, plugin_ports, plugin_configuration=None, *, resources=None):
         object.__setattr__(self, "_base", base)
         object.__setattr__(self, "plugin_ports", plugin_ports)
         object.__setattr__(self, "_plugin_configuration", plugin_configuration)
+        object.__setattr__(self, "resources", resources)
 
     def __getattr__(self, name):
+        if name == "resource_registry":
+            raise AttributeError("unscoped resource registry is host-only")
         if name == "plugin_ports":
             return object.__getattribute__(self, name)
         if name == "plugin_configuration":
             return object.__getattribute__(self, "_plugin_configuration")
+        if name == "resources":
+            return object.__getattribute__(self, name)
         return getattr(object.__getattribute__(self, "_base"), name)
 
     def __setattr__(self, name, _value):
@@ -81,6 +86,9 @@ class PluginSource:
     initialize_on_startup: bool = True
     # Host-owned approval per action. Manifest declarations alone are not approval.
     approved_assistant_actions: tuple[str, ...] = ()
+    # Host-owned list of resource and relation IDs this plugin may discover.
+    resource_read_types: tuple[str, ...] = ()
+    resource_read_relations: tuple[str, ...] = ()
 
 
 def lazy_module_factory(module_name, factory_name="create_plugin"):
@@ -110,6 +118,7 @@ class PluginContext:
         self.secrets = getattr(services, "secrets", None)
         self._stage = stage
         self.settings = getattr(services, "plugin_configuration", None)
+        self.resources = getattr(services, "resources", None)
         self._assistant_action_ids = frozenset(
             item.get("id") for item in getattr(manifest, "assistant_actions", ()))
         self._approved_assistant_actions = frozenset(approved_assistant_actions)
@@ -349,8 +358,20 @@ class PluginManager:
                                     source.manifest.name,
                                     source.manifest.configuration_schema)
                                 if configuration is not None else None)
+        resource_registry = getattr(self.services, "resource_registry", None)
+        resources = (resource_registry.for_plugin(
+            source.manifest.name, source.manifest,
+            readable_types=source.resource_read_types,
+            readable_relations=source.resource_read_relations,
+            identity=self.services.identity,
+            client_context=self.services.client_context,
+            authorization=self.services.authorization,
+            active_plugin=lambda plugin_id: (plugin_id == "core"
+                                             or self.states.get(plugin_id) == "enabled"))
+            if resource_registry is not None else None)
         return _PluginServicesView(
-            self.services, MappingProxyType(allowed), scoped_configuration)
+            self.services, MappingProxyType(allowed), scoped_configuration,
+            resources=resources)
 
     @staticmethod
     def _validate_port_keys(source):
@@ -360,6 +381,14 @@ class PluginManager:
                 or len(set(keys)) != len(keys)):
             raise PluginFatalError(
                 f"invalid capability allowlist for {source.manifest.name}")
+        for field, values in (("resource types", source.resource_read_types),
+                              ("resource relations", source.resource_read_relations)):
+            if (not isinstance(values, tuple)
+                    or any(not isinstance(item, str) or re.fullmatch(
+                        r"[a-z][a-z0-9_.-]{0,79}", item) is None for item in values)
+                    or len(set(values)) != len(values)):
+                raise PluginFatalError(
+                    f"invalid host {field} allowlist for {source.manifest.name}")
 
     @staticmethod
     def _validate_assistant_action_allowlist(source):

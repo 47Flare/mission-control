@@ -65,6 +65,7 @@ Cada distribuição tem `pyproject.toml`, package Python e `manifest.json`; decl
 - `configuration` e `configuration_schema`: chaves tipadas que o Core converte num formulário genérico por plugin. O plugin lê a sua configuração através de `context.settings`; os segredos usam `get_secret`. Guia: [PLUGIN_CONFIGURATION_V1.md](PLUGIN_CONFIGURATION_V1.md).
 - `email_integrations`, `email_templates`, `events` e `ai_actions`: metadata declarativa, sujeita aos limites abaixo.
 - `assistant_actions`: contrato experimental tipado; ver [PLUGIN_ASSISTANT_ACTIONS_EXPERIMENTAL.md](PLUGIN_ASSISTANT_ACTIONS_EXPERIMENTAL.md).
+- `resource_registry` versão 1: declara tipos e relações fornecidos pelo plugin. Não concede acesso de leitura; os scopes consumidores são aprovados pelo host. Guia e API: [PLUGIN_RESOURCE_DISCOVERY.md](PLUGIN_RESOURCE_DISCOVERY.md).
 
 Implemente `create_plugin()` e `register(context)`, `initialize(context)`, `shutdown(context)`. Registe blueprints com `context.add_blueprint(...)`; cada endpoint/método tem de ter política explícita. Exemplo:
 
@@ -84,6 +85,8 @@ context.add_menu_item({
 Políticas podem usar `core:authenticated` apenas para operações apropriadas a qualquer membro autenticado da conta; não usar para escrita privilegiada. A autorização é reavaliada no backend em cada pedido. O Core fornece identidade e contexto de conta; o plugin valida a propriedade do seu recurso nesse contexto. Métodos mutáveis exigem CSRF do Core, mesmo quando a autorização permite a operação. A navegação não é controlo de acesso.
 
 Não crie login, sessão, autorização, auditoria ou acesso a dados de outro plugin. Portas só podem ser usadas se o host as injetar explicitamente para o plugin e aprovar a respetiva chave.
+
+Para descobrir recursos de outro plugin, use apenas `context.resources` e os tipos/relações que o host aprovou para esta distribuição. Não abra SQLite alheia nem importe módulos de outro plugin. As consultas derivam o contexto da conta da sessão Core e revalidam permissões; a descoberta não substitui a validação de propriedade e limites no plugin executor.
 
 ## Construir e testar uma wheel
 

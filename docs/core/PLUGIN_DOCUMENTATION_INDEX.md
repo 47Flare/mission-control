@@ -9,7 +9,7 @@ Este índice é o ponto de entrada autónomo para desenvolver um plugin ou migra
 3. Para código BO existente, seguir o [guia de migração](PLUGIN_MIGRATION_GUIDE_V1.md).
 4. Rever [permissões e isolamento](PLUGIN_PERMISSIONS_ISOLATION_V1.md).
 5. Rever [pacotes e serviços](PLUGIN_PACKAGES_SERVICES_V1.md).
-6. Declarar configurações tipadas em [configuração de plugins](PLUGIN_CONFIGURATION_V1.md).
+6. Declarar configurações tipadas em [configuração de plugins](PLUGIN_CONFIGURATION_V1.md) e recursos partilhados em [Resource Registry](PLUGIN_RESOURCE_DISCOVERY.md).
 7. Usar [instalação e remoção](PLUGIN_INSTALL_UNINSTALL_V1.md) e executar a checklist do SDK.
 
 ## Estado dos contratos
@@ -23,6 +23,7 @@ Este índice é o ponto de entrada autónomo para desenvolver um plugin ou migra
 | Autorização de rota e CSRF | Implementado | guard Core em cada pedido plugin; coberto em aplicações sintéticas |
 | Navegação, menu, pesquisa e cartão | Implementado no shell modular | `add_menu_item`; só entradas ativas e autorizadas aparecem |
 | Configurações tipadas por plugin | Implementado no standalone | `configuration_schema`, formulário Core com CSRF/autorização, SQLite privada, segredos cifrados e vista namespaced só para o plugin ativo |
+| Resource Registry / descoberta entre plugins | Implementação Core v1 e testes sintéticos nesta branch | Store privado, manifesto opcional e vista provider-scoped; scopes de consumo continuam decisão do host. Pendente validação no standalone DEV; sem plugin especializado nem API REST |
 | Pacotes e serviços Core | Implementado na Fase B | versões, associações e validação; serviço não provisiona |
 | Features/capabilities do manifesto para pacotes | Implementado na composição modular e agora carregável no standalone | a descoberta só aceita distribuição e spec aprovados pelo host |
 | Catálogo de serviço automático a partir do manifesto | Apenas especificado; não bloqueia a referência | criação e associação continuam explícitas no Core |

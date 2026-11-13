@@ -33,6 +33,8 @@ manifest = PluginManifest(
 
 O manifesto pode anunciar `features`, `permissions`, `services`, `navigation`, `configuration`, `email_integrations` e `ai_actions`. Todos estes campos podem estar vazios. `features` descreve produto, `permissions` descreve capabilities próprias e `services` identifica serviços oferecidos; nenhum destes campos, por si, concede grants, cria catálogo operacional, envia email ou executa ações. `navigation` declara entradas PT/EN e a permission opcional; o código tem de registar a entrada equivalente pelo `PluginContext`. No shell Core modular, entradas ativas e autorizadas são apresentadas no menu, pesquisa e cartões.
 
+O campo opcional `resource_registry` é uma extensão aditiva versionada; não altera o contrato base v1.0. A versão 1 e a API `context.resources` estão especificadas e limitadas em [`PLUGIN_RESOURCE_DISCOVERY.md`](PLUGIN_RESOURCE_DISCOVERY.md). Declarar recursos não concede leitura: os scopes são aprovados separadamente pelo host.
+
 ## 3. Interfaces públicas
 
 As definições normativas estão em `core/contracts.py`:

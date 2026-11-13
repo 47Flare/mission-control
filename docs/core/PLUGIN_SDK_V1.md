@@ -123,3 +123,11 @@ O contrato de configuração tipada está disponível no Core API 1.1 e mantém 
 O plugin recebe uma vista imutável, limitada ao próprio ID e ao schema ativo: `context.settings.get(key)` lê valores normais e `context.settings.get_secret(key)` lê campos `secret: true`. A página Core administra os valores; o plugin não recebe método de escrita. Os segredos não admitem defaults, não são renderizados de volta, e ficam cifrados por AES-GCM em `plugin-config.sqlite3`, com chave separada `plugin-config.key` na raiz privada da instância. O plugin valida regras próprias e testa ligações através das suas operações protegidas.
 
 O formulário e a leitura isolada estão implementados no standalone DEV e cobertos pelo fixture sintético em `tests/test_plugin_configuration.py`. Os campos `email_templates` e `events` também são aceites no manifesto, mas continuam metadata: ainda não existe renderer/sender comum de email nem event bus genérico.
+
+## Resource Registry v1 — extensão aditiva
+
+O manifesto pode declarar `resource_registry: {version: 1, types: [...], relations: [...]}`. O plugin regista os seus recursos com `context.resources.register(...)` e consulta dados apenas através de `discover`, `get`, `related` e `discover_services`. Consulte [PLUGIN_RESOURCE_DISCOVERY.md](PLUGIN_RESOURCE_DISCOVERY.md) para schemas, ownership, allowlists do host e exemplos.
+
+Esta extensão não altera o significado do contrato de manifesto v1.0 nem o Core API `1.1.0`: campos ausentes continuam válidos. O host injeta a vista somente a fontes aprovadas e configura scopes de leitura explicitamente em `PluginSource.resource_read_types`/`resource_read_relations` ou no catálogo privado de distribuição. Declaração de tipo não é aprovação de leitura.
+
+O Resource Registry usa uma SQLite privada separada para referências e metadados allowlisted; a SQLite administrativa existente continua a ser fonte de verdade para contas, serviços associados e servidores Core. O plugin não recebe conexão SQLite. As operações Python in-process estão implementadas e cobertas por testes sintéticos nesta branch; ainda não foram validadas na release standalone DEV nem usadas por plugins especializados. Não há endpoints REST ou API para processos remotos nesta extensão.

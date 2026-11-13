@@ -1509,6 +1509,56 @@ class AdministrationStore:
         finally:
             db.close()
 
+    def resource_service_is_active(self, account_id, service_id, plugin_id):
+        """Bind a resource write to an active account service owned by its plugin."""
+        if plugin_id == "core" and service_id == "core.server_inventory":
+            db = self._connect()
+            try:
+                return db.execute("""SELECT 1 FROM core_servers s JOIN core_accounts a
+                    ON a.id=s.account_id WHERE s.account_id=? AND a.status='active' LIMIT 1""",
+                    (account_id,)).fetchone() is not None
+            finally:
+                db.close()
+        if not all(isinstance(value, str) and value for value in
+                   (account_id, service_id, plugin_id)):
+            return False
+        db = self._connect()
+        try:
+            return db.execute("""SELECT 1 FROM core_account_services s
+                JOIN core_service_catalog c ON c.id=s.catalog_service_id
+                JOIN core_accounts a ON a.id=s.account_id
+                WHERE s.id=? AND s.account_id=? AND s.plugin_id=? AND s.status='active'
+                  AND c.plugin_id=? AND c.status='active' AND a.status='active'""",
+                (service_id, account_id, plugin_id, plugin_id)).fetchone() is not None
+        finally:
+            db.close()
+
+    def resource_registry_servers_for_account(self, account_id):
+        """Read-only source-of-truth projection; deliberately omits endpoints and notes."""
+        db = self._connect()
+        try:
+            return tuple(dict(row) for row in db.execute("""SELECT s.id,s.account_id,s.name
+                FROM core_servers s JOIN core_accounts a ON a.id=s.account_id
+                WHERE s.account_id=? AND a.status='active' ORDER BY s.id""",
+                (account_id,)).fetchall())
+        finally:
+            db.close()
+
+    def resource_services_for_account(self, account_id):
+        """Safe service projection for the server-derived active account."""
+        db = self._connect()
+        try:
+            return tuple(dict(row) for row in db.execute("""SELECT s.id,s.name,s.service_type,
+                s.status,s.plugin_id,s.catalog_service_id,c.status AS catalog_status,
+                c.description FROM core_account_services s
+                JOIN core_service_catalog c ON c.id=s.catalog_service_id
+                JOIN core_accounts a ON a.id=s.account_id
+                WHERE s.account_id=? AND s.status='active' AND c.status='active'
+                  AND a.status='active' ORDER BY s.name COLLATE NOCASE""",
+                (account_id,)).fetchall())
+        finally:
+            db.close()
+
     def create_account_service(self, actor, account_id, name, service_type, *, status="unprovisioned", plugin_id=None, reference=""):
         actor,account_id,name,service_type=_text(actor,200),_text(account_id,64),_text(name),_text(service_type,80)
         if status not in {"linked","unprovisioned"}: raise ValueError("service_state_invalid")

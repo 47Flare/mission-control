@@ -65,4 +65,10 @@ Exemplo de definição de manifesto:
 - Email integration é metadata; não existe ainda porta universal de templates/envio para plugins.
 - Sem composição plugin ativa, não publiques o recurso como disponível.
 
+## Recursos e relações entre plugins
+
+Uma associação de serviço ativa pode autorizar o plugin fornecedor a indexar referências à conta no [Resource Registry v1](PLUGIN_RESOURCE_DISCOVERY.md). O Registry não provisiona o serviço e não transforma o pacote em grant; autorização do utilizador continua a validar entitlement, serviço, capability, recurso e `deny`. Consumidores só consultam tipos e relações incluídos pelo host no scope da distribuição, dentro da conta Core atual. Para relacionar recursos, o fornecedor tem de ser proprietário da origem e o destino tem de existir, estar ativo e pertencer à mesma conta.
+
+Os IDs de serviço em `context.resources.discover_services()` são projeções de associações ativas autorizadas. Credenciais e detalhes de conexão continuam no Secret Store ou no adaptador do plugin. A existência de um servidor associado não implica acesso a bases de dados, ficheiros ou caixas de email.
+
 Ver endpoints e migrations em `CORE2-PHASE-B.md`; ver as regras de grants em `PLUGIN_PERMISSIONS_ISOLATION_V1.md`.
