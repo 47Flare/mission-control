@@ -1,0 +1,221 @@
+import unittest
+import socket
+import ssl
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+
+from domain_watcher.contracts import Monitor
+from domain_watcher.domains import DomainConflict, DomainService, VerificationError
+from domain_watcher.monitoring import MonitorEngine, in_maintenance
+from domain_watcher.monitor_admin import MaintenanceService, MonitorService
+from domain_watcher.preferences import NotificationPreferences
+from domain_watcher.security import UnsafeTarget, canonical_domain, public_addresses, validate_url
+from domain_watcher_fakes import AccountDirectory, Clock, Controls, DNS, Events, Repository, Transport
+
+
+class DomainWatcherTests(unittest.TestCase):
+    def setUp(self):
+        self.clock, self.repo, self.dns = Clock(), Repository(), DNS()
+        self.service = DomainService(self.repo, self.dns, self.clock)
+
+    def test_canonical_domain_idn(self):
+        self.assertEqual(canonical_domain("BÜCHER.example."), "xn--bcher-kva.example")
+
+    def test_admin_registration_without_dns(self):
+        d = self.service.add_admin("demo.example", "acct1")
+        self.assertEqual(d.account_id, "acct1"); self.assertFalse(d.verified)
+
+    def test_txt_verification_and_single_use(self):
+        challenge = self.service.begin_verification("site.example", "acct1")
+        self.dns.txt[challenge["record_name"]] = [challenge["record_value"]]
+        d = self.service.confirm_verification("site.example", "acct1")
+        self.assertTrue(d.verified)
+        with self.assertRaises(VerificationError): self.service.confirm_verification("site.example", "acct1")
+
+    def test_invalid_txt_and_expired_challenge(self):
+        c = self.service.begin_verification("site.example", "acct1")
+        self.dns.txt[c["record_name"]] = ["garbage", "47flare-verification=short"]
+        with self.assertRaises(VerificationError): self.service.confirm_verification("site.example", "acct1")
+        self.clock.value += timedelta(hours=2)
+        with self.assertRaises(VerificationError): self.service.confirm_verification("site.example", "acct1")
+
+    def test_domain_conflict_and_account_isolation(self):
+        self.service.add_admin("site.example", "acct1")
+        with self.assertRaises(DomainConflict): self.service.begin_verification("site.example", "acct2")
+        self.assertEqual(self.service.list_for("acct2"), ())
+        self.assertEqual(len(self.service.list_for(superadmin=True)), 1)
+
+    def test_admin_association_history_and_archive_scope(self):
+        d = self.service.add_admin("site.example")
+        self.service.associate(d.id, "acct1", superadmin=True)
+        self.service.disassociate(d.id, superadmin=True)
+        self.assertEqual(len(self.repo.get_state("associations:" + d.id)["history"]), 2)
+        with self.assertRaises(PermissionError): self.service.archive(d.id, account_id="acct2")
+
+    def test_monitor_configuration_is_bounded(self):
+        d = self.service.add_admin("site.example", "acct1")
+        monitors = MonitorService(self.repo)
+        self.assertEqual(monitors.create(d.id, "https://site.example/").interval_seconds, 60)
+        with self.assertRaises(ValueError): monitors.create(d.id, "http://site.example:8080/")
+        with self.assertRaises(ValueError): monitors.create(d.id, "https://site.example/", timeout_seconds=60)
+
+    def engine(self, outcomes=(), controls=None):
+        self.repo.save_monitor(Monitor("m1", "d1", "https://site.example/"))
+        self.transport, self.events = Transport(outcomes), Events()
+        return MonitorEngine(self.repo, self.dns, self.transport, controls or Controls(), self.events, self.clock)
+
+    def test_http_200_404_500(self):
+        for code, state in ((200, "ONLINE"), (404, "OFFLINE"), (500, "OFFLINE")):
+            self.repo = Repository(); engine = self.engine([(code, {}, 2)])
+            self.assertEqual(engine.run_once()[0].state, state)
+
+    def test_timeout_and_dns_failure(self):
+        engine = self.engine([TimeoutError()]); self.assertEqual(engine.run_once()[0].error, "timeout")
+        self.repo = Repository(); self.dns.addresses["site.example"] = []
+        engine = self.engine(); self.assertEqual(engine.run_once()[0].state, "UNKNOWN")
+
+    def test_dns_tls_errors_and_redirect_ssrf(self):
+        engine = self.engine([socket.gaierror("dns")])
+        self.assertEqual(engine.run_once()[0].error, "dns_error")
+        self.repo = Repository(); engine = self.engine([ssl.SSLError("tls")])
+        self.assertEqual(engine.run_once()[0].error, "tls_error")
+        self.repo = Repository(); self.dns.addresses["private.example"] = ["10.1.2.3"]
+        engine = self.engine([(302, {"Location": "http://private.example/"}, 0)])
+        self.assertEqual(engine.run_once()[0].state, "UNKNOWN")
+
+    def test_two_failures_open_one_incident_two_successes_recover(self):
+        engine = self.engine([(500, {}, 1), (500, {}, 1), (200, {}, 1), (200, {}, 1)])
+        states = [engine.run_once()[0].state for _ in range(4)]
+        self.assertEqual(states, ["OFFLINE", "OFFLINE", "ONLINE", "ONLINE"])
+        self.assertEqual([e[0] for e in self.events.rows],
+                         ["domain_watcher.incident.opened", "domain_watcher.incident.recovered"])
+
+    def test_concurrent_workers_open_one_incident(self):
+        engine = self.engine([(500, {}, 1), (500, {}, 1)])
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            list(workers.map(lambda _i: engine.run_once(), range(2)))
+        opened = [e for e in self.events.rows if e[0] == "domain_watcher.incident.opened"]
+        self.assertEqual(len(opened), 1)
+
+    def test_observer_outage_marks_unknown_without_incident(self):
+        engine = self.engine([(500, {}, 1)], Controls({"a": False, "b": False, "c": False}))
+        self.assertEqual(engine.run_once()[0].state, "UNKNOWN")
+        self.assertFalse(any(e[0] == "domain_watcher.incident.opened" for e in self.events.rows))
+        self.assertEqual(self.transport.calls, 0)
+
+    def test_unknown_recovery_has_no_fabricated_incident_duration(self):
+        engine = self.engine([(200, {}, 1), (200, {}, 1)], Controls({"a": False, "b": False, "c": False}))
+        self.assertEqual(engine.run_once()[0].state, "UNKNOWN")
+        engine.observability = Controls()
+        engine.run_once()
+        self.assertEqual(self.repo.get_state("incident:m1")["state"], "UNKNOWN")
+        engine.run_once()
+        self.assertEqual(self.repo.get_state("incident:m1")["state"], "ONLINE")
+        self.assertIsNone(self.repo.get_state("incident:m1").get("incident_id"))
+        self.assertTrue(any(row[0] == "domain_watcher.monitor.restored" for row in self.events.rows))
+
+    def test_unknown_after_incident_recovers_without_claiming_duration(self):
+        engine = self.engine([(500, {}, 1), (500, {}, 1), (200, {}, 1), (200, {}, 1)])
+        engine.run_once(); engine.run_once()
+        engine.observability = Controls({"a": False, "b": False, "c": False})
+        self.assertEqual(engine.run_once()[0].state, "UNKNOWN")
+        engine.observability = Controls()
+        engine.run_once()
+        self.assertEqual(self.repo.get_state("incident:m1")["state"], "UNKNOWN")
+        engine.run_once()
+        self.assertEqual(self.repo.get_state("incident:m1")["state"], "ONLINE")
+        state = self.repo.get_state("incident:m1")
+        self.assertIsNone(state["incident_id"])
+        recovery = next(row for row in self.events.rows if row[0] == "domain_watcher.incident.recovered")
+        self.assertFalse(recovery[1]["duration_available"])
+
+    def test_partial_control_outage_still_observes(self):
+        engine = self.engine([(200, {}, 1)], Controls({"a": True, "b": False, "c": True}))
+        self.assertEqual(engine.run_once()[0].state, "ONLINE")
+
+    def test_disabled_monitor_is_paused(self):
+        self.repo.save_monitor(Monitor("m1", "d1", "https://site.example/", enabled=False))
+        engine = MonitorEngine(self.repo, self.dns, Transport(), Controls(), Events(), self.clock)
+        self.assertEqual(engine.run_once()[0].state, "PAUSED")
+        self.assertEqual(self.repo.get_state("incident:m1")["state"], "PAUSED")
+
+    def test_ssrf_blocks_private_ipv4_ipv6_and_ports(self):
+        for address in ("127.0.0.1", "10.0.0.1", "::1", "169.254.1.1"):
+            with self.assertRaises(UnsafeTarget): public_addresses([address])
+        with self.assertRaises(UnsafeTarget): validate_url("http://site.example:8080/")
+
+    def test_preferences_admin_suppression_wins(self):
+        prefs = NotificationPreferences(self.repo)
+        prefs.set_admin_suppressed("m1", True); prefs.set_user_enabled("u1", "m1", True)
+        self.assertFalse(prefs.should_notify("u1", "m1"))
+        prefs.set_admin_suppressed("m1", False); self.assertTrue(prefs.should_notify("u1", "m1"))
+
+    def test_maintenance_half_open_timezone_aware(self):
+        start, end = self.clock.now(), self.clock.now() + timedelta(hours=1)
+        self.assertTrue(in_maintenance(start, start, end)); self.assertFalse(in_maintenance(end, start, end))
+        with self.assertRaises(ValueError): in_maintenance(start.replace(tzinfo=None), start, end)
+
+    def test_maintenance_marks_incident_events_suppressed_but_records_incident(self):
+        d = self.service.add_admin("site.example", "acct1")
+        self.repo.save_monitor(Monitor("m1", d.id, "https://site.example/"))
+        maintenance = MaintenanceService(self.repo)
+        maintenance.create("m1", self.clock.now(), self.clock.now() + timedelta(hours=1))
+        engine = MonitorEngine(self.repo, self.dns,
+            Transport([(500, {}, 1), (500, {}, 1)]), Controls(), Events(), self.clock, maintenance)
+        engine.run_once(); engine.run_once()
+        incident = engine.events.rows[0]
+        self.assertEqual(incident[0], "domain_watcher.incident.opened")
+        self.assertTrue(incident[1]["notifications_suppressed"])
+        self.assertEqual(self.repo.get_state("incident:m1")["state"], "OFFLINE")
+
+    def test_event_sink_failure_does_not_lose_incident_and_retries(self):
+        class FailOnce(Events):
+            def __init__(self): super().__init__(); self.fail = True
+            def emit(self, event_type, payload, idempotency_key):
+                if self.fail: self.fail = False; raise RuntimeError("outbox unavailable")
+                return super().emit(event_type, payload, idempotency_key)
+
+        self.repo.save_monitor(Monitor("m1", "d1", "https://site.example/"))
+        self.events = FailOnce()
+        engine = MonitorEngine(self.repo, self.dns, Transport([(500, {}, 1), (500, {}, 1)]),
+                               Controls(), self.events, self.clock)
+        engine.run_once(); engine.run_once(); engine.run_once()
+        self.assertEqual(self.repo.get_state("incident:m1")["state"], "OFFLINE")
+        self.assertEqual(len(self.events.rows), 1)
+        self.assertEqual(self.events.rows[0][0], "domain_watcher.incident.opened")
+        self.assertEqual(self.repo.get_state("incident:m1")["pending_events"], [])
+
+    def test_sdk_registration_uses_only_v1_plugin_context_surface(self):
+        from core.contracts import CoreConfig
+        from core.plugins import PluginContext
+        from domain_watcher.plugin import DomainWatcherPlugin
+        from flask import Flask
+
+        class Scheduler:
+            def __init__(self): self.job = None
+            def register_periodic(self, name, interval, callback): self.job = (name, interval, callback)
+
+        scheduler = Scheduler()
+        bundle = {"repository": self.repo, "dns": self.dns, "transport": Transport(),
+                  "observability": Controls(), "events": Events(), "clock": self.clock,
+                  "scheduler": scheduler, "account_directory": AccountDirectory()}
+        services = type("Services", (), {"plugin_ports": {"domain-watcher": bundle},
+            "identity": type("IdentityPort", (), {"current_identity": lambda _self:
+                type("Identity", (), {"authenticated": True, "role": "superadmin",
+                                        "account_id": None, "subject_id": "admin-test"})()})(),
+            "authorization": object()})()
+        stage = type("Stage", (), {"blueprints": [], "menus": [], "permissions": []})()
+        context = PluginContext("domain-watcher", services, CoreConfig(), stage)
+        plugin = DomainWatcherPlugin(); plugin.register(context); plugin.initialize(context)
+        self.assertIn("domain-watcher:admin", stage.permissions)
+        self.assertEqual(stage.menus[0]["label"]["en"], "Domains and monitoring")
+        self.assertEqual(scheduler.job[:2], ("domain-watcher.probe", 60))
+        app = Flask("domain-watcher-test")
+        blueprint, options, _permission, _policies = stage.blueprints[0]
+        app.register_blueprint(blueprint, **options)
+        response = app.test_client().get("/domain-watcher/")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Domínios e monitorização", response.get_data(as_text=True))
+
+
+if __name__ == "__main__": unittest.main()

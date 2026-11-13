@@ -1,0 +1,178 @@
+"""HTTP probe runner and incident state machine, independent of any scheduler."""
+from __future__ import annotations
+
+from datetime import datetime
+import socket
+import ssl
+from time import monotonic
+from urllib.parse import urljoin
+
+from .contracts import ProbeResult
+from .security import UnsafeTarget, public_addresses, validate_url
+
+
+class MonitorEngine:
+    def __init__(self, repository, dns, transport, observability, events, clock, maintenance=None,
+                 *, fail_threshold=2, recover_threshold=2, max_redirects=3,
+                 max_response_bytes=65536):
+        self.repo, self.dns, self.transport = repository, dns, transport
+        self.observability, self.events, self.clock = observability, events, clock
+        self.maintenance = maintenance
+        self.fail_threshold, self.recover_threshold = fail_threshold, recover_threshold
+        self.max_redirects, self.max_response_bytes = max_redirects, max_response_bytes
+
+    def _probe(self, monitor):
+        url = monitor.url
+        start = monotonic()
+        deadline = start + monitor.timeout_seconds
+        for hop in range(self.max_redirects + 1):
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                return None, int((monotonic()-start)*1000), "timeout"
+            host, port = validate_url(url)
+            try:
+                addresses = public_addresses(self.dns.resolve(host, port))
+                code, headers, _size = self.transport.request(
+                    url, addresses, remaining, self.max_response_bytes)
+            except UnsafeTarget: raise
+            except (TimeoutError, socket.timeout): return None, int((monotonic()-start)*1000), "timeout"
+            except socket.gaierror: return None, int((monotonic()-start)*1000), "dns_error"
+            except ssl.SSLError: return None, int((monotonic()-start)*1000), "tls_error"
+            except OSError as exc: return None, int((monotonic()-start)*1000), "connection_error"
+            except ValueError: return None, int((monotonic()-start)*1000), "response_too_large"
+            if code not in (301, 302, 303, 307, 308):
+                return code, int((monotonic()-start)*1000), None
+            location = next((v for k, v in headers.items() if k.lower() == "location"), None)
+            if not location: return code, int((monotonic()-start)*1000), None
+            if hop >= self.max_redirects: return None, int((monotonic()-start)*1000), "redirect_limit"
+            url = urljoin(url, location)
+        return None, int((monotonic()-start)*1000), "redirect_limit"
+
+    def run_once(self):
+        try:
+            controls = self.observability.check_controls()
+            if not isinstance(controls, dict): controls = {}
+        except Exception:
+            controls = {}
+        # Require a majority of at least three independent controls. Partial loss
+        # still permits observation; total/majority loss makes all probes UNKNOWN.
+        healthy = sum(v is True for v in controls.values())
+        observable = len(controls) >= 3 and healthy >= (len(controls)//2 + 1)
+        outcomes = []
+        for monitor in self.repo.list_monitors():
+            if not monitor.enabled:
+                result = ProbeResult(monitor.id, self.clock.now(), "PAUSED")
+                self.repo.append_result(result)
+                self._transition(monitor.id, "PAUSED", None, None, monitor.domain_id)
+                outcomes.append(result)
+                continue
+            if not observable:
+                result = ProbeResult(monitor.id, self.clock.now(), "UNKNOWN", error="observer_unhealthy")
+                self.repo.append_result(result)
+                self._transition(monitor.id, "UNKNOWN", None, None, monitor.domain_id)
+                outcomes.append(result)
+                continue
+            try:
+                code, latency, error = self._probe(monitor)
+                ok = code is not None and monitor.accepted_status_min <= code <= monitor.accepted_status_max
+                result = ProbeResult(monitor.id, self.clock.now(), "ONLINE" if ok else "OFFLINE",
+                                     code, latency, error)
+            except UnsafeTarget as exc:
+                result = ProbeResult(monitor.id, self.clock.now(), "UNKNOWN", error="unsafe_target")
+            self.repo.append_result(result)
+            self._transition(monitor.id, result.state, result.status_code, result.latency_ms,
+                             monitor.domain_id)
+            outcomes.append(result)
+        return tuple(outcomes)
+
+    def _transition(self, monitor_id, observed, status, latency, domain_id):
+        key = "incident:" + monitor_id
+        # Repository transaction is the concurrency boundary. A production
+        # adapter must implement it with row locking/CAS and durable outbox.
+        with self.repo.transaction():
+            state = dict(self.repo.get_state(key) or {"state": "UNKNOWN", "failures": 0,
+                                                      "successes": 0, "incident_id": None,
+                                                      "transitions": [], "pending_events": []})
+            self._apply_transition(key, state, monitor_id, observed, status, latency, domain_id)
+        self._flush_events(key)
+
+    def _apply_transition(self, key, state, monitor_id, observed, status, latency, domain_id):
+        prior = state["state"]
+        now = self.clock.now()
+        suppress = bool(self.maintenance and self.maintenance.suppresses(monitor_id, domain_id, now))
+        if observed == "PAUSED":
+            state.update(state="PAUSED", failures=0, successes=0)
+        elif observed == "UNKNOWN":
+            state.update(state="UNKNOWN", failures=0, successes=0)
+            if prior != "UNKNOWN":
+                self._queue(state, "domain_watcher.monitor.unknown",
+                            {"monitor_id": monitor_id}, f"{monitor_id}:unknown:{now.isoformat()}")
+        elif observed == "OFFLINE":
+            state["failures"] = int(state.get("failures", 0)) + 1
+            state["successes"] = 0
+            if prior != "OFFLINE" and state["failures"] >= self.fail_threshold:
+                incident_id = state.get("incident_id")
+                new_incident = incident_id is None
+                incident_id = incident_id or __import__("uuid").uuid4().hex
+                state.update(state="OFFLINE", incident_id=incident_id, opened_at=now.isoformat())
+                if new_incident:
+                    self._queue(state, "domain_watcher.incident.opened",
+                        {"monitor_id": monitor_id, "incident_id": incident_id,
+                         "status_code": status, "latency_ms": latency,
+                         "notifications_suppressed": suppress}, incident_id + ":opened")
+        else:
+            state["successes"] = int(state.get("successes", 0)) + 1
+            state["failures"] = 0
+            if prior == "OFFLINE" and state["successes"] >= self.recover_threshold:
+                incident_id = state.get("incident_id")
+                state.update(state="ONLINE", incident_id=None, recovered_at=now.isoformat())
+                self._queue(state, "domain_watcher.incident.recovered",
+                    {"monitor_id": monitor_id, "incident_id": incident_id,
+                     "notifications_suppressed": suppress},
+                    str(incident_id) + ":recovered")
+            elif prior == "UNKNOWN" and state["successes"] >= self.recover_threshold:
+                incident_id = state.get("incident_id")
+                state["state"] = "ONLINE"
+                if incident_id:
+                    state.update(incident_id=None, recovered_at=now.isoformat())
+                    self._queue(state, "domain_watcher.incident.recovered",
+                        {"monitor_id": monitor_id, "incident_id": incident_id,
+                         "recovered_at": now.isoformat(), "duration_available": False,
+                         "notifications_suppressed": suppress}, str(incident_id) + ":recovered")
+                else:
+                    self._queue(state, "domain_watcher.monitor.restored", {"monitor_id": monitor_id},
+                                f"{monitor_id}:restored:{now.isoformat()}")
+        transitions = list(state.get("transitions", []))
+        if prior != state["state"]:
+            transitions.append({"from": prior, "to": state["state"], "at": now.isoformat()})
+        state["transitions"] = transitions
+        self.repo.set_state(key, state)
+
+    @staticmethod
+    def _queue(state, event_type, payload, idempotency_key):
+        pending = list(state.get("pending_events", []))
+        if not any(item.get("idempotency_key") == idempotency_key for item in pending):
+            pending.append({"event_type": event_type, "payload": dict(payload),
+                            "idempotency_key": idempotency_key})
+        state["pending_events"] = pending
+
+    def _flush_events(self, key):
+        # Delivery failures leave the event in plugin-owned state for the next
+        # invocation. Event delivery does not share the incident transaction.
+        for item in tuple((self.repo.get_state(key) or {}).get("pending_events", [])):
+            try:
+                self.events.emit(item["event_type"], item["payload"], item["idempotency_key"])
+            except Exception:
+                return
+            with self.repo.transaction():
+                current = dict(self.repo.get_state(key) or {})
+                current["pending_events"] = [event for event in current.get("pending_events", [])
+                                             if event.get("idempotency_key") != item["idempotency_key"]]
+                self.repo.set_state(key, current)
+
+
+def in_maintenance(now: datetime, starts_at: datetime, ends_at: datetime) -> bool:
+    """UTC-aware half-open maintenance interval [start, end)."""
+    if now.tzinfo is None or starts_at.tzinfo is None or ends_at.tzinfo is None:
+        raise ValueError("maintenance datetimes must be timezone-aware")
+    return starts_at <= now < ends_at

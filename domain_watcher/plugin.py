@@ -1,0 +1,369 @@
+"""Official SDK v1 lifecycle adapter for Domain Watcher."""
+from __future__ import annotations
+
+from collections.abc import Mapping
+from datetime import datetime
+import uuid
+from flask import Blueprint, jsonify, render_template_string, request
+
+from .domains import DomainService
+from .monitoring import MonitorEngine
+from .monitor_admin import MaintenanceService, MonitorService
+from .preferences import NotificationPreferences
+
+
+class DomainWatcherCompatibilityError(RuntimeError): pass
+
+
+def _port(ports, name):
+    value = ports.get(name) if isinstance(ports, Mapping) else None
+    if value is None: raise DomainWatcherCompatibilityError(f"missing domain-watcher port: {name}")
+    return value
+
+
+def _valid(port, methods):
+    return all(callable(getattr(port, name, None)) for name in methods)
+
+
+class DomainWatcherPlugin:
+    def __init__(self):
+        self._services = None
+        self._engine = None
+        self._scheduler = None
+
+    def register(self, context):
+        if context.name != "domain-watcher":
+            raise DomainWatcherCompatibilityError("manifest/plugin id mismatch")
+        ports = getattr(context.services, "plugin_ports", {})
+        bundle = ports.get("domain-watcher") if isinstance(ports, Mapping) else None
+        if bundle is None: raise DomainWatcherCompatibilityError("CoreServices.plugin_ports['domain-watcher'] required")
+        repository = _port(bundle, "repository")
+        account_directory = _port(bundle, "account_directory")
+        dns, transport = _port(bundle, "dns"), _port(bundle, "transport")
+        observability, events, clock = (_port(bundle, "observability"),
+                                        _port(bundle, "events"), _port(bundle, "clock"))
+        required = ((repository, ("get_domain", "find_domain", "save_domain", "list_domains",
+                    "get_monitor", "list_monitors", "save_monitor", "append_result", "results",
+                    "get_state", "set_state", "transaction")),
+                    (dns, ("txt_records", "resolve")),
+                    (transport, ("request",)), (observability, ("check_controls",)),
+                    (events, ("emit",)), (clock, ("now",)),
+                    (account_directory, ("exists",)))
+        if any(not _valid(obj, methods) for obj, methods in required):
+            raise DomainWatcherCompatibilityError("incompatible domain-watcher adapter")
+        self._services = bundle
+        domain_service = DomainService(repository, dns, clock)
+        monitor_service = MonitorService(repository)
+        maintenance = MaintenanceService(repository)
+        preferences = NotificationPreferences(repository)
+        engine = MonitorEngine(repository, dns, transport, observability, events, clock, maintenance)
+        self._engine = engine
+        self._scheduler = bundle.get("scheduler") if isinstance(bundle, Mapping) else None
+        bp = Blueprint("domain_watcher", __name__)
+
+        def identity():
+            item = context.services.identity.current_identity()
+            if item is None or not item.authenticated: return None
+            return item
+
+        def active_account(item):
+            if item.role == "superadmin": return item.account_id
+            resolver = getattr(context.services, "client_context", None)
+            if not callable(resolver): return None
+            client = resolver()
+            return getattr(client, "access_account_id", None) if client is not None else None
+
+        def can_access_domain(item, domain):
+            if item.role == "superadmin": return domain is not None
+            account_id = active_account(item)
+            return bool(domain and account_id and domain.account_id == account_id)
+
+        def authorized(permission, *, resource_id=None):
+            item = identity()
+            if item is None: return None, (jsonify(error="unauthenticated"), 401)
+            # The SDK's staged route policy has already made the live Core
+            # authorization decision. Never duplicate Core auth with a private
+            # import; handlers still scope every returned/mutated resource.
+            return item, None
+
+        @bp.get("/")
+        def index():
+            item, failure = authorized("domain-watcher:view")
+            if failure: return failure
+            admin = item.role == "superadmin"
+            domains = domain_service.list_for(active_account(item), superadmin=admin)
+            domain_ids = {d.id for d in domains}
+            monitors = [m for m in repository.list_monitors() if m.domain_id in domain_ids]
+            rows = []
+            for monitor in monitors:
+                history = repository.results(monitor.id, limit=1)
+                latest = history[-1] if history else None
+                state = repository.get_state("incident:" + monitor.id) or {}
+                rows.append({"monitor": monitor, "domain": repository.get_domain(monitor.domain_id),
+                             "state": state.get("state", "UNKNOWN"),
+                             "code": latest.status_code if latest else None,
+                             "latency": latest.latency_ms if latest else None,
+                             "checked": latest.checked_at.isoformat() if latest else "—"})
+            if request.args.get("format") == "json" or "application/json" in request.headers.get("Accept", ""):
+                return jsonify({"domains": [d.__dict__ for d in domains],
+                    "monitors": [{"id": r["monitor"].id, "domain": r["domain"].name,
+                                  "state": r["state"], "status_code": r["code"],
+                                  "latency_ms": r["latency"], "last_checked": r["checked"]} for r in rows],
+                    "operational": False})
+            language = "en" if request.args.get("lang") == "en" else "pt"
+            labels = ({"title": "Domains and monitoring", "domains": "Domains", "monitors": "Monitors",
+                       "domain": "Domain", "client": "Account", "state": "State", "url": "URL",
+                       "http": "HTTP", "latency": "Latency", "checked": "Last check",
+                       "history": "History", "verified": "Verified", "unverified": "Unverified",
+                       "unavailable": "Monitoring adapters or scheduler are not operational."}
+                      if language == "en" else
+                      {"title": "Domínios e monitorização", "domains": "Domínios", "monitors": "Monitores",
+                       "domain": "Domínio", "client": "Conta", "state": "Estado", "url": "URL",
+                       "http": "HTTP", "latency": "Latência", "checked": "Última verificação",
+                       "history": "Histórico", "verified": "Verificado", "unverified": "Por verificar",
+                       "unavailable": "Os adapters de monitorização ou o scheduler ainda não estão operacionais."})
+            return render_template_string("""<!doctype html><html lang="{{ lang }}"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{ labels.title }} · 47Flare</title><style>
+body{font:16px system-ui,sans-serif;margin:0;background:#f4f6f8;color:#18212b}main{max-width:1100px;margin:auto;padding:1.25rem}
+h1{font-size:1.6rem}.note{padding:.8rem 1rem;border-left:4px solid #c58a16;background:#fff8e6;border-radius:.4rem}
+section{background:white;margin:1rem 0;padding:1rem;border-radius:.6rem;box-shadow:0 1px 5px #15202b18}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;min-width:650px}th,td{text-align:left;padding:.65rem;border-bottom:1px solid #e6eaee}
+.state{font-weight:700}.ONLINE{color:#147847}.OFFLINE{color:#b42318}.UNKNOWN,.PAUSED{color:#8a6100}
+a{color:#135f9b}@media(max-width:600px){main{padding:.75rem}section{padding:.7rem}}
+</style></head><body><main><header><h1>{{ labels.title }}</h1><nav><a href="?lang=pt">PT</a> · <a href="?lang=en">EN</a></nav></header>
+<p class="note">{{ labels.unavailable }}</p><section><h2>{{ labels.domains }} ({{ domains|length }})</h2>
+<div class="scroll"><table><thead><tr><th>{{ labels.domain }}</th><th>{{ labels.client }}</th><th>{{ labels.verified }}</th></tr></thead><tbody>
+{% for d in domains %}<tr><td>{{ d.name }}</td><td>{{ d.account_id or '—' }}</td><td>{{ labels.verified if d.verified else labels.unverified }}</td></tr>
+{% else %}<tr><td colspan="3">—</td></tr>{% endfor %}</tbody></table></div></section>
+<section><h2>{{ labels.monitors }} ({{ rows|length }})</h2><div class="scroll"><table><thead><tr><th>{{ labels.domain }}</th><th>{{ labels.url }}</th><th>{{ labels.state }}</th><th>{{ labels.http }}</th><th>{{ labels.latency }}</th><th>{{ labels.checked }}</th><th>{{ labels.history }}</th></tr></thead><tbody>
+{% for r in rows %}<tr><td>{{ r.domain.name if r.domain else '—' }}</td><td>{{ r.monitor.url }}</td><td class="state {{ r.state }}">{{ r.state }}</td><td>{{ r.code or '—' }}</td><td>{{ (r.latency|string + ' ms') if r.latency is not none else '—' }}</td><td>{{ r.checked }}</td><td><a href="{{ url_for('domain_watcher.monitor_history', monitor_id=r.monitor.id) }}">{{ labels.history }}</a></td></tr>
+{% else %}<tr><td colspan="7">—</td></tr>{% endfor %}</tbody></table></div></section></main></body></html>""",
+                lang=language, labels=labels, domains=domains, rows=rows)
+
+        @bp.post("/domains/verification")
+        def begin_verification():
+            item, failure = authorized("domain-watcher:add")
+            if failure: return failure
+            data = request.get_json(silent=True) or {}
+            if item.role == "superadmin": return jsonify(error="use_admin_registration"), 400
+            try:
+                account_id = active_account(item)
+                challenge = domain_service.begin_verification(data.get("domain", ""), account_id)
+                events.emit("domain_watcher.domain.verification_requested",
+                    {"domain": challenge["domain"], "account_id": account_id,
+                     "expires_at": challenge["expires_at"]},
+                    "verification-request:" + challenge["domain"] + ":" + challenge["expires_at"])
+                return jsonify(challenge), 201
+            except (ValueError, TypeError) as exc: return jsonify(error=str(exc)), 400
+
+        @bp.post("/domains/verification/confirm")
+        def confirm_verification():
+            item, failure = authorized("domain-watcher:add")
+            if failure: return failure
+            data = request.get_json(silent=True) or {}
+            current = repository.get_domain(domain_id)
+            if not can_access_domain(item, current): return jsonify(error="domain_unavailable"), 404
+            try:
+                account_id = active_account(item)
+                domain = domain_service.confirm_verification(data.get("domain", ""), account_id)
+                events.emit("domain_watcher.domain.verified",
+                    {"domain_id": domain.id, "account_id": account_id},
+                    "domain-verified:" + domain.id)
+                return jsonify({"id": domain.id, "domain": domain.name, "verified": True}), 200
+            except PermissionError as exc: return jsonify(error=str(exc)), 403
+            except ValueError as exc: return jsonify(error=str(exc)), 409
+
+        @bp.patch("/domains/<domain_id>")
+        def update_domain(domain_id):
+            item, failure = authorized("domain-watcher:manage")
+            if failure: return failure
+            current = repository.get_domain(domain_id)
+            if not can_access_domain(item, current): return jsonify(error="domain_unavailable"), 404
+            data = request.get_json(silent=True) or {}
+            try:
+                domain = domain_service.update_metadata(domain_id,
+                    account_id=active_account(item), superadmin=item.role == "superadmin",
+                    hosting_type=data.get("hosting_type"))
+                return jsonify({"id": domain.id, "domain": domain.name,
+                                "hosting_type": domain.hosting_type}), 200
+            except PermissionError as exc: return jsonify(error=str(exc)), 404
+            except ValueError as exc: return jsonify(error=str(exc)), 400
+
+        @bp.post("/domains/<domain_id>/archive")
+        def archive_domain(domain_id):
+            item, failure = authorized("domain-watcher:manage")
+            if failure: return failure
+            current = repository.get_domain(domain_id)
+            if not can_access_domain(item, current): return jsonify(error="domain_unavailable"), 404
+            try:
+                domain_service.archive(domain_id, account_id=active_account(item),
+                                       superadmin=item.role == "superadmin")
+                return jsonify({"domain_id": domain_id, "archived": True}), 200
+            except PermissionError as exc: return jsonify(error=str(exc)), 404
+
+        @bp.post("/admin/domains")
+        def admin_add():
+            item, failure = authorized("domain-watcher:admin")
+            if failure: return failure
+            if item.role != "superadmin": return jsonify(error="forbidden"), 403
+            data = request.get_json(silent=True) or {}
+            account_id = data.get("account_id")
+            if account_id is not None and (not isinstance(account_id, str) or
+                                           not account_directory.exists(account_id)):
+                return jsonify(error="account_unavailable"), 400
+            try:
+                domain = domain_service.add_admin(data.get("domain", ""), account_id,
+                                                  data.get("hosting_type", "other"))
+                events.emit("domain_watcher.domain.registered",
+                    {"domain_id": domain.id, "account_id": account_id, "method": "admin"},
+                    "domain-registered:" + domain.id)
+                return jsonify({"id": domain.id, "domain": domain.name}), 201
+            except ValueError as exc: return jsonify(error=str(exc)), 409
+
+        @bp.post("/admin/domains/<domain_id>/association")
+        def admin_associate(domain_id):
+            item, failure = authorized("domain-watcher:admin")
+            if failure: return failure
+            if item.role != "superadmin": return jsonify(error="forbidden"), 403
+            data = request.get_json(silent=True) or {}
+            account_id = data.get("account_id")
+            if account_id is not None and (not isinstance(account_id, str) or
+                                           not account_directory.exists(account_id)):
+                return jsonify(error="account_unavailable"), 400
+            try:
+                domain = (domain_service.disassociate(domain_id, superadmin=True)
+                          if account_id is None else
+                          domain_service.associate(domain_id, account_id, superadmin=True))
+                events.emit("domain_watcher.domain.associated",
+                    {"domain_id": domain.id, "account_id": account_id},
+                    f"domain-association:{domain.id}:{domain.updated_at.isoformat()}")
+                return jsonify({"domain_id": domain.id, "account_id": domain.account_id}), 200
+            except ValueError as exc: return jsonify(error=str(exc)), 404
+
+        @bp.post("/admin/domains/<domain_id>/archive")
+        def admin_archive(domain_id):
+            item, failure = authorized("domain-watcher:admin")
+            if failure: return failure
+            if item.role != "superadmin": return jsonify(error="forbidden"), 403
+            try:
+                domain_service.archive(domain_id, superadmin=True)
+                events.emit("domain_watcher.domain.archived", {"domain_id": domain_id},
+                            "domain-archived:" + domain_id)
+                return jsonify({"domain_id": domain_id, "archived": True}), 200
+            except PermissionError as exc: return jsonify(error=str(exc)), 404
+
+        @bp.post("/admin/monitor/run-once")
+        def admin_run_once():
+            item, failure = authorized("domain-watcher:admin")
+            if failure: return failure
+            if item.role != "superadmin": return jsonify(error="forbidden"), 403
+            return jsonify({"results": [r.__dict__ for r in engine.run_once()]}), 200
+
+        @bp.post("/domains/<domain_id>/monitors")
+        def create_monitor(domain_id):
+            item, failure = authorized("domain-watcher:manage")
+            if failure: return failure
+            domain = repository.get_domain(domain_id)
+            if not can_access_domain(item, domain):
+                return jsonify(error="domain_unavailable"), 404
+            data = request.get_json(silent=True) or {}
+            try:
+                monitor = monitor_service.create(domain_id, data.get("url", ""),
+                    interval_seconds=data.get("interval_seconds", 60),
+                    timeout_seconds=data.get("timeout_seconds", 10),
+                    accepted_status_min=data.get("accepted_status_min", 200),
+                    accepted_status_max=data.get("accepted_status_max", 399))
+                events.emit("domain_watcher.monitor.created",
+                    {"monitor_id": monitor.id, "domain_id": domain_id},
+                    "monitor-created:" + monitor.id)
+                return jsonify(monitor.__dict__), 201
+            except ValueError as exc: return jsonify(error=str(exc)), 400
+
+        @bp.get("/monitors/<monitor_id>/history")
+        def monitor_history(monitor_id):
+            item, failure = authorized("domain-watcher:view")
+            if failure: return failure
+            monitor = repository.get_monitor(monitor_id)
+            domain = repository.get_domain(monitor.domain_id) if monitor else None
+            if not monitor or not can_access_domain(item, domain):
+                return jsonify(error="monitor_unavailable"), 404
+            return jsonify({"monitor_id": monitor_id,
+                            "results": [r.__dict__ for r in repository.results(monitor_id)]})
+
+        @bp.post("/preferences/<scope>")
+        def set_preference(scope):
+            item, failure = authorized("domain-watcher:preferences")
+            if failure: return failure
+            if item.role != "superadmin":
+                monitor = repository.get_monitor(scope)
+                domain = (repository.get_domain(monitor.domain_id) if monitor else
+                          repository.get_domain(scope))
+                if not can_access_domain(item, domain): return jsonify(error="scope_unavailable"), 404
+            data = request.get_json(silent=True) or {}
+            enabled = data.get("enabled")
+            if not isinstance(enabled, bool): return jsonify(error="enabled_boolean_required"), 400
+            if item.role == "superadmin" and data.get("administrative") is True:
+                preferences.set_admin_suppressed(scope, not enabled)
+            else:
+                preferences.set_user_enabled(item.subject_id, scope, enabled)
+            events.emit("domain_watcher.notification.preference_changed",
+                {"scope": scope,
+                 "enabled": enabled, "administrative": bool(data.get("administrative"))},
+                "notification-preference:" + uuid.uuid4().hex)
+            return jsonify({"scope": scope, "enabled": enabled}), 200
+
+        @bp.post("/admin/maintenance")
+        def create_maintenance():
+            item, failure = authorized("domain-watcher:admin")
+            if failure: return failure
+            if item.role != "superadmin": return jsonify(error="forbidden"), 403
+            data = request.get_json(silent=True) or {}
+            try:
+                window = maintenance.create(data.get("scope", ""),
+                    datetime.fromisoformat(data["starts_at"]),
+                    datetime.fromisoformat(data["ends_at"]),
+                    suppress_incident_events=data.get("suppress_incident_events", True))
+                events.emit("domain_watcher.maintenance.created",
+                    {"window_id": window.id, "scope": window.scope,
+                     "starts_at": window.starts_at.isoformat(), "ends_at": window.ends_at.isoformat()},
+                    "maintenance-created:" + window.id)
+                return jsonify(window.__dict__), 201
+            except (KeyError, TypeError, ValueError) as exc: return jsonify(error=str(exc)), 400
+
+        context.add_blueprint(bp, url_prefix="/domain-watcher", policies={
+            "index": {"GET": "domain-watcher:view"},
+            "begin_verification": {"POST": "domain-watcher:add"},
+            "confirm_verification": {"POST": "domain-watcher:add"},
+            "update_domain": {"PATCH": "domain-watcher:manage"},
+            "archive_domain": {"POST": "domain-watcher:manage"},
+            "admin_add": {"POST": "domain-watcher:admin"},
+            "admin_associate": {"POST": "domain-watcher:admin"},
+            "admin_archive": {"POST": "domain-watcher:admin"},
+            "admin_run_once": {"POST": "domain-watcher:admin"},
+            "create_monitor": {"POST": "domain-watcher:manage"},
+            "monitor_history": {"GET": "domain-watcher:view"},
+            "set_preference": {"POST": "domain-watcher:preferences"},
+            "create_maintenance": {"POST": "domain-watcher:admin"},
+        })
+        context.add_menu_item({"key": "domain-watcher.home",
+            "label": {"pt": "Domínios e monitorização", "en": "Domains and monitoring"},
+            "endpoint": "domain_watcher.index", "permission": "domain-watcher:view"})
+
+    def initialize(self, context):
+        # Register with a host worker only when supplied; never start a loop.
+        if self._scheduler is not None:
+            interval = int(context.config.get("interval_seconds", 60))
+            if not 30 <= interval <= 86400:
+                raise DomainWatcherCompatibilityError("invalid monitor interval")
+            self._scheduler.register_periodic("domain-watcher.probe", interval, self._engine.run_once)
+        # No schema creation, network calls, or worker loops in plugin lifecycle.
+        return None
+
+    def shutdown(self, context):
+        self._services = None
+        self._engine = None
+        self._scheduler = None
+
+
+def create_plugin(): return DomainWatcherPlugin()
