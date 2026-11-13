@@ -200,6 +200,29 @@ class AssistantActionBroker:
         self.audit_reference = audit_reference
         self.clock = clock
 
+    @classmethod
+    def from_manager(cls, manager, **host_services):
+        """Build the broker inputs from one composed PluginManager snapshot."""
+        actions = {}
+        handlers = {}
+        for action_id, metadata in manager.assistant_actions.items():
+            plugin_id = action_id.split(".", 1)[0]
+            source = manager.sources.get(plugin_id)
+            if source is None or manager.states.get(plugin_id) != "enabled":
+                continue
+            parsed = parse_assistant_action(
+                metadata, plugin_id=plugin_id,
+                plugin_permissions=source.manifest.permissions)
+            if parsed.id != action_id:
+                raise ActionUnavailable("manager action identity is inconsistent")
+            handler = manager.assistant_action_handlers.get(action_id)
+            if handler is None:
+                continue
+            actions[action_id] = parsed
+            handlers[action_id] = handler
+        return cls(actions=actions, handlers=handlers,
+                   plugin_states=manager.states, **host_services)
+
     def _principal(self) -> ActionPrincipal:
         identity = self.identity()
         if identity is None or identity.authenticated is not True:

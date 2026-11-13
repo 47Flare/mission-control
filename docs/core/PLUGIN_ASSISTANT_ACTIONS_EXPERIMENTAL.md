@@ -51,7 +51,7 @@ The host approves action IDs in its trusted `PluginSource.approved_assistant_act
 
 ## Descoberta e execução
 
-The experimental Python surface is `core.assistant_actions.AssistantActionBroker`:
+The experimental Python surface is `core.assistant_actions.AssistantActionBroker`. `AssistantActionBroker.from_manager(manager, ...)` builds its action/handler snapshot from one composed `PluginManager`; the host must still supply current session/account resolvers, authorization, package/service availability, resource discovery/ownership checks, durable audit and confirmation store:
 
 1. `discover()` returns only live, approved and currently authorized action metadata, including only resource IDs the trusted host has checked for the active account.
 2. The assistant proposes parameters; the broker validates the strict schema and rejects unknown or oversized input.

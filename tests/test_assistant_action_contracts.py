@@ -134,6 +134,13 @@ class AssistantActionContractTests(unittest.TestCase):
         manager = app.extensions["47flare.plugin_manager"]
         self.assertTrue(plugin.registered)
         self.assertEqual(tuple(manager.assistant_action_handlers), ("mailer.mailbox.create",))
+        broker = AssistantActionBroker.from_manager(
+            manager, identity=lambda: self.identity, client_context=lambda: self.context,
+            authorization=self.host, audit=self.audit,
+            confirmation_store=self.store,
+            availability_check=lambda _action, _client: True,
+            audit_reference=lambda value: "synthetic-ref-" + value)
+        self.assertEqual([row["id"] for row in broker.discover()], ["mailer.mailbox.create"])
 
         unapproved = Plugin()
         app = create_core_app(
