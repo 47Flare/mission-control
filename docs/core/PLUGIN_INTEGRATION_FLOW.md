@@ -54,7 +54,7 @@ Uma permissão revogada bloqueia novos pedidos. O plugin deve repetir a validaç
 
 Para a configuração v1, o plugin declara esquema e labels; o Core renderiza e valida o formulário, exige sessão Superadmin, autorização e CSRF, audita sem guardar valores secretos e oferece ao plugin uma leitura namespaced. A credencial nunca regressa ao browser. Alterar o esquema ou ativar uma extensão experimental de configuração requer revisão do contrato e dos stores; não alterar o schema v1 silenciosamente.
 
-Não existe uma porta genérica estável para persistência operacional própria. O Resource Registry v1 indexa referências e metadata allowlisted, não substitui a store do plugin. Usar `context.resources` só para recursos partilhados autorizados; não abrir a SQLite do Core nem a dados de outros plugins. Configuração cifrada não é substituto de storage operacional.
+O Resource Registry v1 indexa referências e metadata allowlisted; não substitui a store operacional do plugin. A extensão `PLUGIN_HOST_CAPABILITIES_V1.md` implementa nesta branch `core.plugin_storage` para um SQLite privado por plugin, `core.account_context` para contexto de conta Superadmin autorizado e `context.resources.own_services(...)` para resolver associações ativas do provider. Ainda não estão na release DEV b4f8953. Não abrir a SQLite do Core nem a dados de outros plugins.
 
 ## Pacotes, serviços e lifecycle
 
@@ -87,7 +87,8 @@ Exemplo conceptual de criação de mailbox, sem chamada real: descobrir ação a
 | Outbox/email/templates comuns | Primitivas locais de outbox, renderer e templates; não afirmar submissão/entrega SMTP nem integração com plugins. Convite atual continua no mailer host existente. | `CORE2-MAIL-OUTBOX.md`, `CORE2-MAIL-SETTINGS-INTEGRATION.md` na branch local. |
 | API REST/OpenAPI | Fase B expõe endpoints autenticados para clientes/pacotes/serviços; o OpenAPI completo e GET de contas read-only são incrementos locais, não parte da release `451db80`. | `CORE2-PHASE-B.md`; `docs/api/openapi-v1.yaml` existe apenas na branch de consolidação. |
 | Preferências e definições pessoais | Pins, idioma e tema existem; não há página pessoal abrangente nem fluxo self-service de alteração de email e recuperação 72 h. | `CORE2-ARCHITECTURE.md`. |
-| Persistência isolada de plugins | Não existe storage port genérica. | `PLUGIN_PERMISSIONS_ISOLATION_V1.md`. |
+| Storage próprio por plugin | Implementado/testado nesta branch; ainda não publicado no DEV. | `core.plugin_storage`, SQLite privado por plugin; `tests/test_plugin_storage.py`; `PLUGIN_HOST_CAPABILITIES_V1.md`. |
+| Contexto Superadmin e associação de serviço própria | Implementado/testado nesta branch; ainda não publicado no DEV. | `core.account_context`; `context.resources.own_services(...)`; `tests/test_core_account_context.py`, `tests/test_core_resource_registry.py`. |
 | Ações Kiki | Experimentais; sem OpenAI, endpoint de execução, confirmação persistida ou executor. | `PLUGIN_ASSISTANT_ACTIONS_EXPERIMENTAL.md`. |
 
 Executar a suite com `FLAREBO_LAB=1` e dados sintéticos. A suite não comprova instalação, autenticação ou entrega SMTP no CT. Antes de publicar uma versão que inclua migrations ou composição de novos stores, criar backup consistente de cada SQLite, validar o rollback e testar HTTPS e autorização na instância DEV.

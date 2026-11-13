@@ -182,6 +182,14 @@ class StandaloneCompositionTests(unittest.TestCase):
         self.assertEqual(manager.trusted_plugins, frozenset())
         self.assertEqual(manager._instances, {})
         self.assertEqual(manager.states, {})
+        self.assertIn("core.plugin_storage", manager.services.plugin_ports)
+        self.assertIn("core.account_context", manager.services.plugin_ports)
+        store = manager.services.plugin_ports["core.plugin_storage"].for_plugin(
+            "synthetic-plugin")
+        with store.transaction() as db:
+            db.execute("CREATE TABLE probe(value TEXT)")
+        self.assertTrue((self.root / "plugin-data" / "synthetic-plugin" /
+                         "plugin.sqlite3").is_file())
         self.assertTrue(app.extensions["47flare.plugin_admin.read_only"])
         self.assertNotIn("FLAREBO_LAB", app.config)
         rules = {(rule.rule, method) for rule in app.url_map.iter_rules()

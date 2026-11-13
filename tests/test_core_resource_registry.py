@@ -29,8 +29,11 @@ def manifest(name, *, permissions=(), resource_types=(), relations=()):
 class IdentityStub:
     def __init__(self):
         self.account = "acct_a"
+        self.role = "client"
 
     def current_identity(self):
+        if self.role == "superadmin":
+            return Identity("synthetic-admin", None, "superadmin")
         return Identity("user_a", self.account, "client")
 
 
@@ -57,6 +60,9 @@ class ResourceRegistryTests(unittest.TestCase):
         self.auth = AuthorizationStub()
         self.active = {name: True for name in ("core", "filer", "domainer", "sql-eler", "maily")}
         self.service_map = {}
+        self.account_context_resolver = lambda account_id: (
+            ClientContext(account_id, account_id, delegated=True)
+            if self.identity.role == "superadmin" and account_id in self.services else None)
         self.services = {"acct_a": [], "acct_b": []}
         self.core_servers = {
             "acct_a": [{"id": "srv_a", "account_id": "acct_a", "name": "server-a"}],
@@ -118,6 +124,7 @@ class ResourceRegistryTests(unittest.TestCase):
             plugin, plugin_manifest, readable_types=tuple(readable),
             readable_relations=tuple(relations), identity=self.identity,
             client_context=self.client_context, authorization=self.auth,
+            account_context_resolver=self.account_context_resolver,
             active_plugin=lambda name: self.active.get(name) is True)
 
     def register(self, plugin, account, type_, ref, metadata):
@@ -127,6 +134,25 @@ class ResourceRegistryTests(unittest.TestCase):
     def allow(self, account, permission, *resources):
         for resource in resources or ("*",):
             self.auth.grants.add((account, permission, resource))
+
+    def test_own_service_resolution_is_scoped_to_selected_client_account(self):
+        self.allow("acct_a", "maily:read")
+        services = self.views["maily"].own_services(permission="maily:read")
+        self.assertEqual([row["id"] for row in services], ["maily-acct_a"])
+        with self.assertRaises(ResourceRegistryDenied):
+            self.views["maily"].own_services(
+                permission="maily:read", context=ClientContext("acct_b", "acct_b"))
+
+    def test_superadmin_service_resolution_requires_host_resolved_account_context(self):
+        self.identity.role = "superadmin"
+        self.allow("acct_b", "admin:accounts:view", "acct_b")
+        context = self.account_context_resolver("acct_b")
+        services = self.views["maily"].own_services(
+            context=context)
+        self.assertEqual([row["id"] for row in services], ["maily-acct_b"])
+        with self.assertRaises(ResourceRegistryDenied):
+            self.views["maily"].own_services(
+                permission="not-used", context=ClientContext("acct_a", "acct_a", True))
 
     def test_registry_links_two_accounts_without_cross_account_discovery(self):
         hosting_a = self.register("filer", "acct_a", "hosting", "h-a", {"label": "hosting-a"})
@@ -279,6 +305,48 @@ class ResourceRegistryTests(unittest.TestCase):
         with self.assertRaises(AttributeError):
             _ = captured[0][1].resource_registry
         self.assertEqual(manager.states["maily"], "enabled")
+
+    def test_plugin_manager_only_injects_account_resolver_when_host_approved(self):
+        captured = []
+        self.identity.role = "superadmin"
+        self.allow("acct_a", "admin:accounts:view", "acct_a")
+        host = type("Host", (), {"emit": lambda *_args: None})()
+        core_services = CoreServices(
+            identity=self.identity, authorization=self.auth, audit=host,
+            client_context=self.client_context, resource_registry=self.registry,
+            plugin_ports={"core.account_context": self.account_context_resolver})
+
+        class Consumer:
+            def register(self, context):
+                captured.append(context.resources)
+            def initialize(self, _context):
+                return None
+            def shutdown(self, _context):
+                return None
+
+        app = Flask("account-context-scope")
+        manager = PluginManager(app, core_services, trusted_plugins=("maily",),
+                                csrf_protector=SessionCSRF())
+        manager.discover((PluginSource(self.maily_manifest, Consumer,
+                                      port_keys=("core.account_context",)),))
+        manager.activate(("maily",))
+        context = self.account_context_resolver("acct_a")
+        services = captured[0].own_services(context=context)
+        self.assertEqual([row["id"] for row in services], ["maily-acct_a"])
+
+        denied = []
+        no_port = PluginManager(Flask("account-context-denied"),
+            CoreServices(identity=self.identity, authorization=self.auth,
+                          audit=host, client_context=self.client_context,
+                          resource_registry=self.registry),
+            trusted_plugins=("maily",), csrf_protector=SessionCSRF())
+        class UnapprovedConsumer(Consumer):
+            def register(self, plugin_context):
+                denied.append(plugin_context.resources)
+        no_port.discover((PluginSource(self.maily_manifest, UnapprovedConsumer),))
+        no_port.activate(("maily",))
+        with self.assertRaises(ResourceRegistryDenied):
+            denied[0].own_services(context=context)
 
 
 if __name__ == "__main__":

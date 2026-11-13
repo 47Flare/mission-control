@@ -27,7 +27,8 @@ Este índice é o ponto de entrada autónomo para desenvolver um plugin ou migra
 | Pacotes e serviços Core | Implementado na Fase B | versões, associações e validação; serviço não provisiona |
 | Features/capabilities do manifesto para pacotes | Implementado na composição modular e agora carregável no standalone | a descoberta só aceita distribuição e spec aprovados pelo host |
 | Catálogo de serviço automático a partir do manifesto | Apenas especificado; não bloqueia a referência | criação e associação continuam explícitas no Core |
-| Armazenamento isolado de plugin | Apenas especificado por adapter host | `plugin_ports` existe, mas não há StoragePort genérica; bloqueia plugins que precisem persistir dados próprios no Core |
+| Armazenamento isolado de plugin | Implementado/testado nesta branch Atlas; ainda não publicado no DEV | `core.plugin_storage` dá ao plugin aprovado um SQLite privado. O plugin gere schema/migrations e isolamento tenant. Ver `PLUGIN_HOST_CAPABILITIES_V1.md` |
+| Resolução do contexto Superadmin e serviço do plugin | Implementado/testado nesta branch Atlas; ainda não publicado no DEV | `core.account_context` resolve apenas contas ativas após autorização Core; `context.resources.own_services(...)` devolve associações ativas do próprio provider |
 | Email comum/templates para plugins | Apenas especificado | `email_integrations` e `email_templates` são metadata; mailer de convites é privado ao host; bloqueia integração de email comum, não plugins sem email |
 | Eventos comuns | Apenas especificado | `events` é reconhecido como metadata; não existe event bus genérico |
 | Ações de IA / assistentes | Parcial/experimental | `ai_actions` v1 continua metadata; `assistant_actions` tipado, aprovação host e broker sintético em `PLUGIN_ASSISTANT_ACTIONS_EXPERIMENTAL.md`; API REST, confirmação persistente, idempotência e handoff da pesquisa ainda não existem |

@@ -65,6 +65,7 @@ Métodos do contrato `ResourceRegistryView` (`core.contracts`):
 - `get(resource_id, permission=...)` — revalida conta, estado, fornecedor, serviço e permissão imediatamente antes de uma operação consumidora.
 - `related(resource_id, relation_type, permission=...)` — scope de relação do host, e autorização verificada para origem e cada destino.
 - `discover_services(resource_type, permission=...)` — serviços ativos associados aos recursos desse tipo que o utilizador já pode descobrir; não lista todo o catálogo da conta.
+- `own_services(permission=..., context=...)` — associação de serviço ativa do próprio plugin para a conta selecionada. Clientes têm de fornecer uma permission declarada; Superadmins têm de passar um contexto devolvido pela capacidade host `core.account_context`. Só devolve ID/nome/tipo/estado/provider do próprio plugin. Ver [`PLUGIN_HOST_CAPABILITIES_V1.md`](PLUGIN_HOST_CAPABILITIES_V1.md).
 
 As consultas não aceitam uma conta indicada pelo browser/plugin. O `account_id` explícito de registo é validado pela associação ativa ao serviço do fornecedor. A autorização de leitura usa a identidade, contexto da conta e `AuthorizationService` Core, incluindo pacote, grants, estado e `deny`. Cada plugin deve continuar a validar propriedade, limites e estado do seu próprio recurso antes de efeitos externos.
 

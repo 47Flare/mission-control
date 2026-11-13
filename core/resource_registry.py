@@ -18,7 +18,7 @@ import stat
 from types import MappingProxyType
 from uuid import uuid4
 
-from .contracts import AuthorizationRequest
+from .contracts import AuthorizationRequest, ClientContext
 
 
 def _now():
@@ -253,7 +253,7 @@ class SQLiteResourceRegistry:
 
     def for_plugin(self, plugin_id, manifest, *, readable_types=(), identity,
                    readable_relations=(), client_context, authorization,
-                   active_plugin):
+                   active_plugin, account_context_resolver=None):
         if (not isinstance(plugin_id, str) or manifest.name != plugin_id
                 or not isinstance(readable_types, tuple)
                 or any(not isinstance(item, str) for item in readable_types)
@@ -269,7 +269,7 @@ class SQLiteResourceRegistry:
             self, plugin_id, types, relations, frozenset(readable_types),
             frozenset(readable_relations),
             frozenset(manifest.permissions), identity, client_context, authorization,
-            active_plugin)
+            active_plugin, account_context_resolver)
 
     def _epoch(self, plugin_id, active_plugin):
         if active_plugin(plugin_id) is not True:
@@ -372,7 +372,7 @@ class PluginResourceRegistryView:
     def __init__(self, store, plugin_id, resource_types, relations, readable_types,
                  readable_relations,
                  permissions, identity, client_context, authorization,
-                 active_plugin):
+                 active_plugin, account_context_resolver=None):
         self._store = store
         self.plugin_id = plugin_id
         self._resource_types = resource_types
@@ -384,6 +384,7 @@ class PluginResourceRegistryView:
         self._client_context = client_context
         self._authorization = authorization
         self._active_plugin = active_plugin
+        self._account_context_resolver = account_context_resolver
 
     def _epoch(self):
         return self._store._epoch(self.plugin_id, self._active_plugin)
@@ -702,6 +703,56 @@ class PluginResourceRegistryView:
                 visible.append(MappingProxyType(dict(service)))
         self._read_audit(account_id, "service", permission, len(visible))
         return tuple(visible)
+
+    def own_services(self, *, permission=None, context=None):
+        """Resolve this provider's active service associations in an authorized account.
+
+        Client calls are bound to the currently selected account and a declared
+        plugin permission. Superadmin calls require a context returned by the
+        host-approved account-context resolver and Core account-view authority.
+        Only this provider's active, non-secret service projection is returned.
+        """
+        identity = self._identity.current_identity()
+        if (identity is None or identity.authenticated is not True
+                or not self._active_plugin(self.plugin_id)):
+            raise ResourceRegistryDenied("identity_or_plugin_unavailable")
+        if identity.role == "superadmin":
+            if (not isinstance(context, ClientContext)
+                    or not callable(self._account_context_resolver)):
+                raise ResourceRegistryDenied("superadmin_account_context_required")
+            try:
+                resolved = self._account_context_resolver(context.access_account_id)
+            except Exception:
+                resolved = None
+            if resolved != context:
+                raise ResourceRegistryDenied("superadmin_account_context_invalid")
+            account_id = context.access_account_id
+            authorized_permission = "admin:accounts:view"
+        else:
+            if not isinstance(permission, str) or permission not in self._permissions:
+                raise ResourceRegistryDenied("permission_not_declared")
+            if context is not None and not isinstance(context, ClientContext):
+                raise ResourceRegistryDenied("client_context_invalid")
+            current = self._client_context()
+            if current is None or (context is not None and context != current):
+                raise ResourceRegistryDenied("client_context_mismatch")
+            context = current
+            account_id = context.access_account_id
+            authorized_permission = permission
+        decision = self._authorize(identity, context, authorized_permission,
+                                    account_id, "account")
+        if not decision:
+            raise ResourceRegistryDenied("service_lookup_not_authorized")
+        rows = self._store._services_for_account(account_id)
+        services = [MappingProxyType({
+            "id": row["id"], "name": row["name"],
+            "service_type": row["service_type"], "status": row["status"],
+            "plugin_id": row["plugin_id"],
+        }) for row in rows if row.get("plugin_id") == self.plugin_id
+            and row.get("status") == "active"
+            and row.get("catalog_status") == "active"]
+        self._read_audit(account_id, "service", authorized_permission, len(services))
+        return tuple(services)
 
     def _read_audit(self, account_id, resource_type, permission, result_count):
         db = self._store._connect()

@@ -352,7 +352,11 @@ class PluginManager:
         self._validate_port_keys(source)
         for key in source.port_keys:
             if key in ports:
-                allowed[key] = ports[key]
+                capability = ports[key]
+                scope = getattr(capability, "for_plugin", None)
+                # Providers use this optional hook to bind a generic capability
+                # to the allowlisted plugin before it crosses the boundary.
+                allowed[key] = scope(source.manifest.name) if callable(scope) else capability
         configuration = getattr(self.services, "plugin_configuration", None)
         scoped_configuration = (configuration.for_plugin(
                                     source.manifest.name,
@@ -366,6 +370,7 @@ class PluginManager:
             identity=self.services.identity,
             client_context=self.services.client_context,
             authorization=self.services.authorization,
+            account_context_resolver=allowed.get("core.account_context"),
             active_plugin=lambda plugin_id: (plugin_id == "core"
                                              or self.states.get(plugin_id) == "enabled"))
             if resource_registry is not None else None)
