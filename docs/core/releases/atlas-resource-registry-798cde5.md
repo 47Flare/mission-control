@@ -1,9 +1,9 @@
 # Atlas Resource Registry v1 — release DEV
 
-Data: 2026-11-13  
-Branch: `feature/atlas-resource-registry`  
-Código publicado: `798cde5ac570fa18068ac8e3c062d76d79a4c7ad`  
-Release ativa no CT 47000: `atlas-resource-registry-798cde5`  
+Data: 2026-11-13
+Branch: `feature/atlas-resource-registry`
+Código publicado: `798cde5ac570fa18068ac8e3c062d76d79a4c7ad`
+Release ativa no CT 47000: `atlas-resource-registry-798cde5`
 URL: <https://core.47flare.com>
 
 ## Artefacto e publicação
