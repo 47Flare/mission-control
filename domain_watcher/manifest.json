@@ -23,6 +23,12 @@
         }
       }
     ],
-    "relations": []
+    "relations": [
+      {
+        "id": "domain-watcher.domain.hosted_on",
+        "source_type": "domain",
+        "target_type": "hosting"
+      }
+    ]
   }
 }

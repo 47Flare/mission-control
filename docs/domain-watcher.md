@@ -31,6 +31,10 @@ Prefixo `/domain-watcher`; todas as rotas passam pelas políticas Core e CSRF of
 | `POST /domains/verification` | `domain-watcher:add` | Gera TXT `_47flare-verification.<domínio>`; desafio hash/expira em 1h |
 | `POST /domains/verification/confirm` | `domain-watcher:add` | Consulta DNS TXT e confirma propriedade |
 | `POST /domains/<id>/archive` | `domain-watcher:manage` | Arquiva no escopo autorizado |
+| `GET /hosting-resources` | `domain-watcher:manage` | Descobre alojamentos permitidos pelo scope Resource Registry do host |
+| `GET /domains/<id>/hosting` | `domain-watcher:view` | Consulta a associação ativa no Resource Registry |
+| `POST /domains/<id>/hosting` | `domain-watcher:manage` | Associa domínio verificado a alojamento existente via `domain-watcher.domain.hosted_on` |
+| `DELETE /domains/<id>/hosting` | `domain-watcher:manage` | Revoga a associação armazenando o ID da relação no estado do Domain Repository |
 | `POST /admin/domains` | `domain-watcher:admin` + Superadmin | Registo administrativo |
 | `POST /admin/domains/<id>/archive` | `domain-watcher:admin` + Superadmin | Arquivo administrativo |
 | `POST /admin/domains/<id>/association` | `domain-watcher:admin` + Superadmin | Associação/transferência de conta |
@@ -44,7 +48,7 @@ No pedido administrativo de associação a conta, o ID de conta é validado pelo
 
 ## Resource Registry v1
 
-O manifesto declara apenas o recurso `domain` (`fqdn`). O Domainer publica as referências do seu inventário por `context.resources`; o Registry usa IDs opacos e metadados allowlisted. A associação ao serviço provider é validada no registo. O host controla `resource_read_types` para cada consumidor. Não há provider/porta privada nem acesso à store de outros plugins. A declaração e publicação de hosting foi removida. Resource Registry v1 não permite ao Domainer criar uma relação de origem própria para um recurso de outro provider em nome do Servers; autoridade e operação de associação Domain→Hosting continuam pendentes de contrato aprovado.
+O manifesto `domain-watcher` declara o recurso `domain` (`fqdn`) e a relação `domain-watcher.domain.hosted_on` para tipo `hosting`. O Domainer publica os seus domínios por `context.resources`; a relação liga domínio próprio a alojamento existente, sem alterar o recurso Servers. O host controla `resource_read_types` e `resource_read_relations`. Não há provider/porta privada nem acesso à store de outros plugins. O Registry não oferece pesquisa por FQDN e `related()` não devolve o ID da relação; por isso o adapter Domain guarda esse ID no seu estado durável para permitir revogação após reinício. Associações preexistentes sem esse registo não podem ser revogadas por ID até reconciliação autorizada.
 
 ## Eventos e dependências
 

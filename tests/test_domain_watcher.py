@@ -299,7 +299,155 @@ class DomainWatcherTests(unittest.TestCase):
         self.assertEqual(domain_register[1:3], ("acct1", "domain-watcher.domains"))
         self.assertFalse(any(call[3] == "domain-watcher.hosting" for call in resources.calls
                              if call[0] == "register"))
-        self.assertFalse(any("hosting" in rule.rule for rule in client.url_map.iter_rules()))
+        self.assertFalse(any("/admin/hosting" in rule.rule or "/hosting-servers" in rule.rule
+                             for rule in client.url_map.iter_rules()))
+
+    def test_registry_relation_associates_domain_to_existing_hosting_without_owning_it(self):
+        from core.contracts import CoreConfig
+        from domain_watcher.plugin import DomainWatcherPlugin
+        from domain_watcher_fakes import ResourceRegistry
+        from flask import Flask
+
+        resources = ResourceRegistry()
+        accounts = AccountDirectory()
+        accounts.set_service("acct1", "domain-watcher", "domain-watcher.domains")
+        resources.allow_service("acct1", "domain-watcher.domains")
+        resources.allow_service("acct1", "servers.hosting", "servers")
+        host = resources.register("acct1", "servers.hosting", "hosting", "host-1", {"name": "Test"})
+        services = type("Services", (), {
+            "plugin_ports": {"domain-watcher": {"domain_repository": self.repo,
+                "account_directory": accounts, "dns": self.dns, "monitor_repository": self.repo,
+                "transport": Transport(), "observability": Controls(), "events": Events(),
+                "clock": self.clock}}, "resources": resources,
+            "identity": type("IdentityPort", (), {"current_identity": lambda _self:
+                type("Identity", (), {"authenticated": True, "role": "superadmin",
+                    "account_id": None, "subject_id": "admin-test"})()})(),
+            "authorization": object(),
+            "audit": type("Audit", (), {"emit": staticmethod(lambda *_a, **_kw: None)})(),
+        })()
+        stage = type("Stage", (), {"blueprints": [], "menus": [], "permissions": []})()
+        context = type("Context", (), {"name": "domain-watcher", "services": services,
+            "resources": resources, "config": CoreConfig().for_plugin("domain-watcher"),
+            "add_blueprint": lambda self, bp, **kwargs: stage.blueprints.append(
+                (bp, {k: v for k, v in kwargs.items() if k not in {"policies", "permission"}},
+                 kwargs.get("permission"), kwargs.get("policies", {}))),
+            "add_permission": lambda self, perm: stage.permissions.append(perm),
+            "add_menu_item": lambda self, item: stage.menus.append(item)})()
+        DomainWatcherPlugin().register(context)
+        app = Flask("domain-hosting-relation")
+        blueprint, options, _, _ = stage.blueprints[0]
+        app.register_blueprint(blueprint, **options)
+        client = app.test_client()
+        created = client.post("/domain-watcher/admin/domains", json={
+            "domain": "relation.example", "account_id": "acct1"})
+        self.assertEqual(created.status_code, 201)
+        from dataclasses import replace
+        domain = self.repo.get_domain(created.json["id"])
+        self.repo.save_domain(replace(domain, verified=True))
+        self.assertTrue(self.repo.get_domain(created.json["id"]).verified)
+        response = client.post("/domain-watcher/domains/" + created.json["id"] + "/hosting",
+                               json={"resource_id": host.id})
+        self.assertEqual(response.status_code, 200, (response.json, resources.calls))
+        self.assertEqual(response.json["resource_id"], host.id)
+        self.assertEqual(resources.relations[response.json["relation_id"]].type,
+                         "domain-watcher.domain.hosted_on")
+        self.assertEqual(resources.rows[host.id].provider_id, "servers")
+        self.assertEqual(resources.rows[host.id].service_id, "servers.hosting")
+        listing = client.get("/domain-watcher/hosting-resources")
+        self.assertEqual(listing.status_code, 200)
+        self.assertEqual(listing.json["resources"][0]["id"], host.id)
+        association = client.get("/domain-watcher/domains/" + domain.id + "/hosting")
+        self.assertEqual(association.status_code, 200)
+        self.assertEqual(association.json["resources"][0]["id"], host.id)
+        removed = client.delete("/domain-watcher/domains/" + domain.id + "/hosting")
+        self.assertEqual(removed.status_code, 200)
+        self.assertEqual(client.get("/domain-watcher/domains/" + domain.id + "/hosting").json["resources"], [])
+
+    def test_domain_watcher_manifest_and_real_core_registry_v1_composition(self):
+        import json
+        from dataclasses import replace
+        from pathlib import Path
+        from core.contracts import CoreConfig
+        from core.plugins import PluginContext
+        from core.plugin_registry import manifest_from_mapping
+        from test_core_resource_registry import ResourceRegistryTests, manifest
+        from domain_watcher.plugin import DomainWatcherPlugin
+        from flask import Flask
+
+        raw = json.loads((Path(__file__).parents[1] / "domain_watcher" / "manifest.json").read_text())
+        plugin_manifest = manifest_from_mapping(raw)
+        self.assertEqual(plugin_manifest.resource_types[0]["id"], "domain")
+        self.assertEqual(plugin_manifest.resource_relations[0]["id"],
+                         "domain-watcher.domain.hosted_on")
+
+        fixture = ResourceRegistryTests()
+        fixture.setUp()
+        try:
+            fixture.active.update({"domain-watcher": True, "servers": True})
+            registry = fixture.registry
+            registry.synchronize_lifecycle(fixture.active)
+            fixture.service_map.update({("acct_a", "domain-watcher-acct_a"): "domain-watcher",
+                                        ("acct_a", "servers-acct_a"): "servers"})
+            fixture.services["acct_a"].extend([
+                {"id": "domain-watcher-acct_a", "status": "active", "catalog_status": "active",
+                 "plugin_id": "domain-watcher"},
+                {"id": "servers-acct_a", "status": "active", "catalog_status": "active",
+                 "plugin_id": "servers"},
+            ])
+            hosting_manifest = manifest("servers", resource_types=({"id": "hosting",
+                "version": "1.0.0", "metadata": {"label": "string"}},))
+            hosting_view = registry.for_plugin("servers", hosting_manifest,
+                identity=fixture.identity, client_context=fixture.client_context,
+                authorization=fixture.auth, active_plugin=lambda name: fixture.active.get(name) is True)
+            domain_view = registry.for_plugin("domain-watcher", plugin_manifest,
+                readable_types=("domain", "hosting"),
+                readable_relations=("domain-watcher.domain.hosted_on",),
+                identity=fixture.identity, client_context=fixture.client_context,
+                authorization=fixture.auth, active_plugin=lambda name: fixture.active.get(name) is True)
+            fixture.allow("acct_a", "domain-watcher:manage")
+            fixture.allow("acct_a", "domain-watcher:view")
+            host = hosting_view.register("acct_a", "servers-acct_a", "hosting", "host-1",
+                                         {"label": "controlled-test-host"})
+            accounts = type("Accounts", (), {
+                "exists": lambda _self, account: account == "acct_a",
+                "service_id": lambda _self, account, _provider:
+                    "domain-watcher-acct_a" if account == "acct_a" else None})()
+            identity = type("Identity", (), {"current_identity": lambda _self:
+                type("User", (), {"authenticated": True, "role": "superadmin",
+                    "account_id": "acct_a", "subject_id": "admin-integration"})()})()
+            services = type("Services", (), {"plugin_ports": {"domain-watcher": {
+                "domain_repository": self.repo, "monitor_repository": self.repo,
+                "account_directory": accounts, "dns": self.dns, "transport": Transport(),
+                "observability": Controls(), "events": Events(), "clock": self.clock}},
+                "resources": domain_view, "identity": identity, "authorization": fixture.auth,
+                "client_context": fixture.client_context,
+                "audit": type("Audit", (), {"emit": staticmethod(lambda *_a, **_kw: None)})()})()
+            stage = type("Stage", (), {"blueprints": [], "menus": [], "permissions": [],
+                                       "assistant_actions": {}})()
+            context = PluginContext("domain-watcher", services, CoreConfig(), stage,
+                                    manifest=plugin_manifest)
+            DomainWatcherPlugin().register(context)
+            app = Flask("domain-watcher-real-registry-v1")
+            blueprint, options, _, _ = stage.blueprints[0]
+            app.register_blueprint(blueprint, **options)
+            client = app.test_client()
+            created = client.post("/domain-watcher/admin/domains", json={
+                "domain": "core-registry.example", "account_id": "acct_a"})
+            self.assertEqual(created.status_code, 201)
+            domain = self.repo.get_domain(created.json["id"])
+            self.repo.save_domain(replace(domain, verified=True))
+            response = client.post("/domain-watcher/domains/" + domain.id + "/hosting",
+                                   json={"resource_id": host.id})
+            self.assertEqual(response.status_code, 200, response.json)
+            self.assertEqual(response.json["resource_id"], host.id)
+            removed = client.delete("/domain-watcher/domains/" + domain.id + "/hosting")
+            self.assertEqual(removed.status_code, 200, removed.json)
+            self.assertEqual([row.id for row in domain_view.related(
+                domain_view.discover("domain", permission="domain-watcher:manage")[0].id,
+                "domain-watcher.domain.hosted_on",
+                permission="domain-watcher:manage")], [])
+        finally:
+            fixture.tearDown()
 
 
 if __name__ == "__main__": unittest.main()

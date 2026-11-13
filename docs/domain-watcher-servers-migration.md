@@ -70,9 +70,9 @@ Antes da separação, o manifesto do Domain Watcher declarava:
 
 A declaração não publica nem concede leitura por si só. As chamadas públicas disponíveis em `context.resources` incluem `register`, `update`, `invalidate`, `relate`, `unrelate`, `discover`, `get`, `related` e `discover_services`. Leitura exige scopes permitidos pelo host em `PluginSource.resource_read_types/resource_read_relations` e autorização Core. `register` exige associação ativa à conta para serviço do próprio fornecedor.
 
-Com DW-03, Domain Watcher mantém apenas o tipo `domain`; as declarações `domain-watcher.hosting` e `domain-watcher.domain.hosted_on` são retiradas do manifesto. O Domainer não regista nem atualiza recursos de Servers. Servers Manager declara e publica os seus tipos de alojamento/servidor e relação hierárquica (por exemplo, hosting → server/VM) conforme a sua implementação aprovada.
+Com DW-03, Domain Watcher mantém apenas o tipo `domain`; deixa de declarar o tipo próprio `domain-watcher.hosting`. A relação `domain-watcher.domain.hosted_on` é restaurada em DW-04 para ligar domínio próprio a tipo comum `hosting`. O Domainer não regista nem atualiza recursos de Servers. Servers Manager publica os tipos de alojamento/servidor e a hierarquia conforme a sua implementação aprovada.
 
-**Limitação contratual:** Resource Registry v1 não tem operação genérica de “associar domínio existente a recurso de outro provider”: `relate` só permite ao fornecedor do recurso de origem criar uma relação declarada no manifesto; a documentação de integração ainda apresenta `domainer.domain.hosted_on` para esta finalidade, mas o tipo de alojamento pertencerá ao provider Servers. Para manter autoridade única no Servers e permitir associação administrativa pelo Domainer, os agentes/Core têm de definir qual provider declara a relação e quem está autorizado a criá-la. Não se improvisa endpoint privado nem se declara a relação antiga sob novo nome sem essa decisão. Até existir contrato, o Domainer conserva o ID estável de alojamento como referência não autoritativa de monitorização apenas se autorizado pelo host; não mostra detalhes de infraestrutura nem alega uma relação Registry criada.
+**Contrato v1 confirmado:** `relate` permite ao fornecedor da origem criar relação declarada para recurso ativo da mesma conta publicado por outro provider ativo. DW-04 declara `domain-watcher.domain.hosted_on`: Domainer controla a associação que parte do seu domínio; Servers continua proprietário/escritor do recurso hosting. O host controla scopes. A seleção requer descoberta/ID autorizado, pois o Registry não pesquisa por FQDN. Como `related()` devolve recursos sem `relation_id`, o Domain Repository guarda o ID retornado por `relate()` para revogação segura por `unrelate()` após reinício. Associações legadas sem esse registo exigem reconciliação autorizada.
 
 O consumidor poderá usar `discover("hosting", permission=...)`, `get(id, permission=...)` e `related(...)` apenas se Servers declarar os tipos/relações e o host conceder scope. `get` confirma que o recurso continua ativo e acessível. Não há descoberta por domínio/FQDN, busca textual ou resolução de ID externo no contrato v1.
 
@@ -97,9 +97,9 @@ O consumidor poderá usar `discover("hosting", permission=...)`, `get(id, permis
 
 Nenhum dado é eliminado nesta missão. A remoção de código de um adapter futuro não pode implicar remoção da store antiga. Não há migração em runtime nem cópia automática de dados.
 
-## Estado de remoção nesta revisão
+## Estado da separação e integração
 
-Com esta revisão ficam removidos do código ativo Domain Watcher: `HostingRegistry`, `HostingServer`, `HostingAssignment`, `HostingRepository`, `HostingServerView`, `DomainRegistryView`, endpoints de inventário/alojamento e permissões hosting. O manifesto deixa de publicar o tipo/relação antigos. Não há compatibilidade operacional temporária no plugin; este documento é a preservação do contrato de transferência. O Domainer ainda aguarda no Registry v1 um modelo de relação/autoridade compatível com a política do host para associar domínio a alojamento provido pelo Servers.
+Com a separação DW-03 ficaram removidos do código ativo Domain Watcher: `HostingRegistry`, `HostingServer`, `HostingAssignment`, `HostingRepository`, `HostingServerView`, `DomainRegistryView`, CRUD de inventário e permissões antigas de administração de hosting. DW-04 publica `domain` e cria/consulta/revoga a relação `domain-watcher.domain.hosted_on`, sem declarar recurso de propriedade Servers. O ID da relação fica no estado do Domain Repository para suportar `unrelate()` após reinício. Não há compatibilidade operacional para inventário local antigo; este documento preserva o contrato de transferência.
 
 ## Critérios de conclusão da migração
 

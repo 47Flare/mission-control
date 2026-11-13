@@ -14,7 +14,7 @@
 | Lifecycle, manifesto, rotas e permissões | Disponível | Integração via plugin; autorização e CSRF continuam no Core |
 | Identity e ClientContext | Disponível | A conta ativa deve vir do contexto Core, validada em cada acesso |
 | `plugin_ports` | Disponível | Permite adapters host-owned; bundle limita-se às portas de persistência/contas da feature |
-| Resource Registry v1 via `context.resources` | Disponível no snapshot Atlas `b4f8953` e publicado em DEV | Quando disponível, Domainer publica só `domain`; leitura é scope aprovado pelo host. Sem Registry, o domínio permanece local |
+| Resource Registry v1 via `context.resources` | SDK sincronizado com `b4f8953`; extensão publicada em DEV | Domainer publica `domain` e cria relação declarada com `hosting`; scopes dependem de aprovação do host |
 | Store genérica durável de plugin | Não identificada | Core/host deve fornecer Domain/Monitor repositories; sem store não há registo durável |
 | Scheduler periódico supervisionado | Não identificado | `run_once()` é autónomo; Core/integração tem de o agendar |
 | Outbox/entrega de notificações | Não identificada | Eventos estruturados podem ficar pendentes; email/push não operacional |
@@ -27,7 +27,7 @@ Domain Registry gere domínios, associações a contas, desafio/prova DNS TXT e 
 
 O motor HTTP/HTTPS tem execução pontual independente do scheduler. Revalida DNS/IP em redirects e conserva TLS/SNI. Control targets medem a observabilidade; quando o monitor perde conectividade, o estado é `UNKNOWN`, sem criar indisponibilidade falsa. Incidentes abrem/recuperam por limiares e manutenção marca supressão em eventos.
 
-Para descoberta partilhada, o manifesto declara apenas `domain`. O publisher usa `context.resources`; o host aprova `resource_read_types` para cada consumidor. Registar requer associação ativa do serviço provider à conta. Servidores e alojamentos pertencem ao Servers Manager. Resource Registry v1 não permite ao Domainer criar relação cross-provider Domain→Hosting mantendo Servers como autoridade; ver contrato de migração.
+Para descoberta partilhada, o manifesto declara `domain` e `domain-watcher.domain.hosted_on`. O publisher usa `context.resources`; o host aprova `resource_read_types` e `resource_read_relations` para consumidores autorizados. Registar requer associação ativa do serviço provider à conta. Domainer cria relação a partir do domínio; Servers mantém propriedade do alojamento. Ver contrato de migração para o limite de remoção da relação.
 
 ## Limites
 

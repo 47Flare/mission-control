@@ -268,6 +268,105 @@ a{color:#135f9b}@media(max-width:600px){main{padding:.75rem}section{padding:.7re
                 return jsonify({"domain_id": domain_id, "archived": True}), 200
             except PermissionError as exc: return jsonify(error=str(exc)), 404
 
+        @bp.post("/domains/<domain_id>/hosting")
+        def associate_hosting(domain_id):
+            item, failure = authorized("domain-watcher:manage")
+            if failure: return failure
+            if self._resources is None:
+                return jsonify(error="resource_registry_unavailable"), 503
+            domain = repository.get_domain(domain_id)
+            if not can_access_domain(item, domain): return jsonify(error="domain_unavailable"), 404
+            if not domain.verified: return jsonify(error="domain_unverified"), 409
+            service_id = provider_service_id(domain.account_id)
+            source_id = register_domain_resource(domain, service_id)
+            if source_id is None: return jsonify(error="domain_resource_unavailable"), 503
+            data = request.get_json(silent=True) or {}
+            target_id = data.get("resource_id")
+            if not isinstance(target_id, str) or not target_id:
+                return jsonify(error="hosting_resource_id_required"), 400
+            try:
+                target = self._resources.get(target_id, permission="domain-watcher:manage")
+                if (target is None or target.type != "hosting" or
+                        target.account_id != domain.account_id):
+                    return jsonify(error="hosting_resource_unavailable"), 404
+                existing = self._resources.related(source_id, "domain-watcher.domain.hosted_on",
+                    permission="domain-watcher:manage")
+                if existing and all(resource.id != target_id for resource in existing):
+                    return jsonify(error="domain_already_associated"), 409
+                relation = self._resources.relate(source_id, "domain-watcher.domain.hosted_on", target_id)
+                with repository.transaction():
+                    repository.set_state("hosting-relation:" + domain.id, {
+                        "status": "active", "resource_id": target_id,
+                        "relation_id": relation.id})
+                emit_event("domain_watcher.domain.hosting_associated",
+                    {"domain_id": domain.id, "resource_id": target_id},
+                    "domain-hosting:" + relation.id)
+                return jsonify({"domain_id": domain.id, "resource_id": target_id,
+                                "relation_id": relation.id}), 200
+            except Exception as exc:
+                audit_resource_error("domain_watcher.resource.relation_failed", domain.id, exc)
+                return jsonify(error="resource_relation_unavailable"), 503
+
+        @bp.get("/domains/<domain_id>/hosting")
+        def domain_hosting(domain_id):
+            item, failure = authorized("domain-watcher:view")
+            if failure: return failure
+            if self._resources is None: return jsonify(error="resource_registry_unavailable"), 503
+            domain = repository.get_domain(domain_id)
+            if not can_access_domain(item, domain): return jsonify(error="domain_unavailable"), 404
+            source_id = register_domain_resource(domain, provider_service_id(domain.account_id))
+            if source_id is None: return jsonify(error="domain_resource_unavailable"), 503
+            try:
+                rows = self._resources.related(source_id, "domain-watcher.domain.hosted_on",
+                    permission="domain-watcher:view")
+                return jsonify({"domain_id": domain.id, "resources": [
+                    {"id": row.id, "type": row.type, "metadata": dict(row.metadata)}
+                    for row in rows]})
+            except Exception as exc:
+                audit_resource_error("domain_watcher.resource.relation_read_failed", domain.id, exc)
+                return jsonify(error="resource_relation_unavailable"), 503
+
+        @bp.delete("/domains/<domain_id>/hosting")
+        def disassociate_hosting(domain_id):
+            item, failure = authorized("domain-watcher:manage")
+            if failure: return failure
+            if self._resources is None: return jsonify(error="resource_registry_unavailable"), 503
+            domain = repository.get_domain(domain_id)
+            if not can_access_domain(item, domain): return jsonify(error="domain_unavailable"), 404
+            source_id = register_domain_resource(domain, provider_service_id(domain.account_id))
+            if source_id is None: return jsonify(error="domain_resource_unavailable"), 503
+            link = repository.get_state("hosting-relation:" + domain.id) or {}
+            if link.get("status") != "active" or not link.get("relation_id"):
+                return jsonify(error="domain_hosting_not_associated"), 404
+            try:
+                rows = self._resources.related(source_id, "domain-watcher.domain.hosted_on",
+                    permission="domain-watcher:manage")
+                if not any(row.id == link.get("resource_id") for row in rows):
+                    return jsonify(error="domain_hosting_relation_unavailable"), 409
+                self._resources.unrelate(link["relation_id"])
+                with repository.transaction():
+                    repository.set_state("hosting-relation:" + domain.id, {"status": "unlinked"})
+                emit_event("domain_watcher.domain.hosting_disassociated",
+                    {"domain_id": domain.id, "resource_id": link["resource_id"]},
+                    "domain-hosting-unlinked:" + link["relation_id"])
+                return jsonify({"domain_id": domain.id, "disassociated": True}), 200
+            except Exception as exc:
+                audit_resource_error("domain_watcher.resource.relation_revoke_failed", domain.id, exc)
+                return jsonify(error="resource_relation_unavailable"), 503
+
+        @bp.get("/hosting-resources")
+        def hosting_resources():
+            item, failure = authorized("domain-watcher:manage")
+            if failure: return failure
+            if self._resources is None: return jsonify(error="resource_registry_unavailable"), 503
+            try:
+                rows = self._resources.discover("hosting", permission="domain-watcher:manage")
+                return jsonify({"resources": [{"id": row.id, "type": row.type,
+                    "metadata": dict(row.metadata)} for row in rows]})
+            except Exception as exc:
+                audit_resource_error("domain_watcher.resource.discovery_failed", "hosting", exc)
+                return jsonify(error="hosting_discovery_unavailable"), 503
+
         @bp.post("/admin/domains")
         def admin_add():
             item, failure = authorized("domain-watcher:admin")
@@ -409,6 +508,10 @@ a{color:#135f9b}@media(max-width:600px){main{padding:.75rem}section{padding:.7re
             "begin_verification": {"POST": "domain-watcher:add"},
             "confirm_verification": {"POST": "domain-watcher:add"},
             "archive_domain": {"POST": "domain-watcher:manage"},
+            "associate_hosting": {"POST": "domain-watcher:manage"},
+            "domain_hosting": {"GET": "domain-watcher:view"},
+            "disassociate_hosting": {"DELETE": "domain-watcher:manage"},
+            "hosting_resources": {"GET": "domain-watcher:manage"},
             "admin_add": {"POST": "domain-watcher:admin"},
             "admin_associate": {"POST": "domain-watcher:admin"},
             "admin_archive": {"POST": "domain-watcher:admin"},

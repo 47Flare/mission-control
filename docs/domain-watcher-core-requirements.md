@@ -1,6 +1,6 @@
 # Domain Watcher — requisitos do Core e do Registry
 
-**Referência verificada:** branch `feature/atlas-resource-registry`, HEAD `b4f8953859c07d23e61e5b9ad8b62e03b478a03f` (limpa no momento da inspeção); Resource Registry v1 e Core API 1.1.0. A branch Domain Watcher está baseada num SDK anterior e não contém o Registry no seu Core local. Não se copiou nem alterou Core.
+**Referência verificada:** branch remota `feature/atlas-resource-registry`, HEAD `b4f8953859c07d23e61e5b9ad8b62e03b478a03f` (confirmada por `git fetch`); Resource Registry v1 e Core API 1.1.0. Essa revisão foi integrada por merge Git. O plugin usa o SDK público sincronizado; não foram feitas alterações próprias ao Core.
 
 ## Responsabilidade atual
 
@@ -23,17 +23,21 @@ O manifesto declara somente:
 |---|---|---|
 | `domain` | `fqdn:string` | Publicável pelo provider Domainer quando `context.resources` existe e há associação a serviço ativo do próprio plugin. |
 
+O manifesto `domain-watcher` também declara `domain-watcher.domain.hosted_on` (`domain` → `hosting`), respeitando o namespace obrigatório `<plugin-id>.<relation>`. O Domainer pode associar um domínio seu a recurso `hosting` existente e ativo na mesma conta; o Registry valida fornecedor/serviço do destino e os scopes do host. Não publica tipos pertencentes ao Servers.
+
 O contrato `ResourceRegistryView` suporta `register`, `update`, `invalidate`, `relate`, `unrelate`, `discover`, `get`, `related` e `discover_services`. Registo exige `account_id`, `service_id` ativo da conta e do provider. Leitura é request-scoped, usa permissão do consumidor e só funciona com scope aprovado pelo host. O Registry não é store operacional e não cria associações conta-serviço.
 
-**Limite Domain→Hosting:** a v1 não oferece pesquisa por domínio nem relação cross-provider iniciada pelo consumidor. `relate` exige tipo de relação declarado pela origem e a relação só pode ser criada pelo fornecedor do recurso de origem. Como o Domain pertence ao Domainer e Hosting ao Servers, não há operação contratual para o Domainer administrar essa associação mantendo Servers como autoridade única. Não se declara nem cria relação substituta até haver decisão de autoridade/contrato compatível. O detalhe histórico está em [domain-watcher-servers-migration.md](domain-watcher-servers-migration.md).
+**Associação Domain→Hosting:** `relate` aceita relação declarada cuja origem pertence ao plugin chamador e destino existente da mesma conta, mesmo quando o destino é publicado por outro provider ativo. A associação é iniciada pelo Domainer, sem escrita sobre o recurso Servers. A seleção do alvo usa ID obtido por descoberta permitida (`discover("hosting", permission=...)`); não há pesquisa por domínio. O host tem de conceder os scopes de leitura/relacionamento. Ver [domain-watcher-servers-migration.md](domain-watcher-servers-migration.md).
 
 ### Persistência, tarefas e notificações
 
 | Capacidade | Mínimo obrigatório para operação | Melhorias futuras |
 |---|---|---|
-| Domain/Monitor storage | Repositórios duráveis, transacionais, isolamento por conta, concorrência/CAS, unicidade canónica, TTL/uso único de desafio, retenção e recuperação | Store genérica no SDK, se publicada |
-| Scheduler | Callback idempotente, lease/lock, sem overlap, timeout/retry limitado, heartbeat e shutdown | Métricas e execução multi-região |
-| Eventos/notificações | Outbox durável/idempotente, dispatch assíncrono, resolução autorizada de destinatários, preferências e supressão durante manutenção | Canais push/móveis e destinos independentes |
+| Domain/Monitor storage | Bloqueio real: adapter durável, transacional, isolamento por conta, concorrência/CAS, unicidade canónica, TTL/uso único de desafio, retenção e recuperação. Os protocolos internos já são testáveis e substituíveis. | Store genérica no SDK, se publicada; backup/replicação do host |
+| Scheduler | Bloqueio real: callback idempotente, lease/lock, sem overlap, timeout/retry limitado, heartbeat e shutdown. `run_once()` é desacoplado e testável sem scheduler. | Métricas e execução multi-região |
+| Eventos/notificações | Eventos estruturados, preferências e supressão já existem. Bloqueio real: outbox durável/idempotente, dispatch assíncrono, resolução autorizada de destinatários e entrega oficial. | Canais push/móveis e destinos independentes |
+| Diretório de contas | `account_directory` (`exists`, `service_id`) é porta host-owned proposta/injetada, não contrato explícito SDK; necessária para associação administrativa e publicação por serviço. | Diretório comum no SDK, se aprovado |
+| Domain–Hosting | Endpoints de descoberta, consulta, criação e revogação usam Registry v1; o ID da relação fica em estado do Domain Repository para `unrelate()` após reinício. O host aprova scopes `hosting` e `domain-watcher.domain.hosted_on`. | Pesquisa por FQDN no Registry; reconciliação inicial de relações sem ID de origem persistido |
 
 `MonitorEngine.run_once()` é invocável/testável sem scheduler. `events` em manifesto é metadata apenas. Sem scheduler/outbox/entrega não há monitorização periódica nem notificação operacional.
 
@@ -48,7 +52,7 @@ O contrato `ResourceRegistryView` suporta `register`, `update`, `invalidate`, `r
 - API administrativa de política/retention de monitorização;
 - controlos de observabilidade em regiões e redes independentes;
 - integração com notificação/push oficial depois de existir serviço Atlas;
-- contrato v2 ou operação host-mediated para associação Domainer→Hosting com autoridade Servers.
+- operação oficial para obter/remover relação por referência autorizada.
 
 ## Estado observado
 
@@ -56,9 +60,19 @@ O contrato `ResourceRegistryView` suporta `register`, `update`, `invalidate`, `r
 |---|---|---|
 | Domínios, contas e TXT | Implementado; testes sintéticos | Adapters duráveis e diretório Core para operação integrada |
 | Monitor HTTP e UNKNOWN | Implementado; testes sintéticos | DNS/egress/controlos no host |
-| Resource Registry | Publisher usa `context.resources` v1 quando disponível; manifesto declara `domain` | SDK local desta branch ainda não contém `context.resources`; sincronizar revisão Atlas atual. Sem Registry, domínios continuam locais, sem publicação |
+| Resource Registry | Publisher usa `context.resources` v1; manifesto declara `domain` e `domain-watcher.domain.hosted_on` | Composição Atlas deve conceder scopes para publicação/associação; sem Registry os domínios continuam locais |
 | Servidores/alojamentos | Removidos do código ativo nesta revisão | Servers Manager é autoridade |
-| Domain→Hosting | Sem implementação ativa | Limite Registry v1; requer contrato/decisão de autoridade |
+| Domain→Hosting | Descoberta, consulta, associação e revogação explícitas implementadas via Registry | Scopes host para `hosting` e `domain-watcher.domain.hosted_on`; nenhuma pesquisa reversa por FQDN no Registry |
 | Período/notificação | Engine/eventos estruturados preparados | Scheduler, store/outbox e entrega oficial |
 
 Não declarar o plugin operacional até persistência durável, scheduler e entrega de notificação estarem integrados e validados. A existência do Registry no DEV não demonstra instalação/ativação do Domainer.
+
+## Validação DW-04
+
+- Suíte focada após alterações finais: 34 testes aprovados. Uma execução completa anterior passou 1.133 testes com 17 ignorados; na repetição após os endpoints de consulta/revogação, 1.115 passaram, 17 foram ignorados e falhou `test_panel.Tests.test_navigation_is_consistent` (`/dashboard/domains` devolveu 503). O mesmo teste e os 16 testes de `test_panel` passaram quando executados isoladamente.
+- Integração real em processo com `SQLiteResourceRegistry` Core e `PluginContext` oficial: manifesto validado pelo parser oficial, registo `domain`, descoberta `hosting`, relação Domain→Hosting e revogação via `unrelate()` aprovados.
+- Consultas DNS reais de leitura a `example.com`: dois TXT e A/AAAA recebidos; não foi criado nem alterado registo DNS. Validação de desafio expirado, uso único e isolamento entre contas permanece coberta por testes automatizados sintéticos.
+- Sondagens HTTP pontuais nos endpoints públicos de diagnóstico: 200/404/500, redirect para 200, timeout, TLS inválido, NXDOMAIN e bloqueio de loopback observados. Não foram criados monitores persistentes.
+- Três controlos independentes: 2/3 responderam. Pela maioria, a observabilidade continua disponível; casos sintéticos de maioria/perda e estado `UNKNOWN` sem incidente estão testados. Não foi simulada perda real do uplink do Atlas.
+
+Estas validações externas não são operação contínua nem validam DNS de domínio de cliente, egress do ambiente DEV, scheduler ou entrega de notificações.
