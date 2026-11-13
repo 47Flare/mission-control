@@ -53,7 +53,24 @@ SHA-256 publicado pelo GitHub (`26f0373e8206cbd9bd9d3ad1bdef4cf25897850e3093c659
 em bootstrap/recovery, o listener HTTP de setup liga a todas as interfaces e a
 consulta à firewall do Windows falhou com acesso CIM indisponível. Sem provar o
 bloqueio de entrada, iniciar esse listener exporia a administração fora do
-loopback. Assim, não há ensaio JMAP real nem mudança de rede/serviço.
+loopback. A criação de uma regra temporária de bloqueio, limitada ao executável
+do laboratório e à porta TCP 58823, também recebeu `Acesso negado`; nenhuma
+regra foi criada. Assim, não há ensaio JMAP real nem mudança de rede/serviço.
+Para desbloquear o ensaio, o operador pode executar em PowerShell elevado, a
+partir da raiz da worktree:
+
+```powershell
+$labExe = (Resolve-Path 'devdata\stalwart-1.1.0-lab\bin\stalwart.exe').Path
+New-NetFirewallRule -DisplayName 'Codex Maily Stalwart Lab Inbound Block' `
+  -Name 'Codex-Maily-Stalwart-Lab-58823-Block' -Direction Inbound -Action Block `
+  -Protocol TCP -LocalPort 58823 -Program $labExe -Profile Any
+```
+
+Depois de concluídos os ensaios e parado o processo, remover a regra temporária:
+
+```powershell
+Remove-NetFirewallRule -Name 'Codex-Maily-Stalwart-Lab-58823-Block'
+```
 
 Os testes adicionados usam respostas JMAP artificiais e confirmam serialização,
 projeção de campos, paginação e falha fechada. Não são testes de rede nem
