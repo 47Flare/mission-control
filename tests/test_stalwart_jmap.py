@@ -84,7 +84,8 @@ class StalwartJmapTests(unittest.TestCase):
                 {'id': 'a1', '@type': 'User', 'name': 'alice', 'emailAddress': 'alice@example.test',
                  'aliases': [{'name': 'a', 'domainId': 'd1', 'enable': True}],
                  'quotas': {'maxDiskQuota': 4096}, 'usedDiskQuota': 1024,
-                 'permissions': {'@type': 'Merge', 'disabledPermissions': {'authenticate': True}}},
+                 'permissions': {'@type': 'Merge', 'disabledPermissions': {
+                     'authenticate': True, 'emailReceive': True, 'emailSend': True}}},
                 {'id': 'g1', '@type': 'Group', 'emailAddress': 'team@example.test'}
             ]})),
         ]
@@ -94,6 +95,7 @@ class StalwartJmapTests(unittest.TestCase):
             'id': 'a1', 'type': 'individual', 'name': 'alice@example.test',
             'emails': ['a@example.test', 'alice@example.test'],
             'quota': 4096, 'usedQuota': 1024, 'suspended': True,
+            'suspension_state': 'suspended',
         }])
         account_call = next(call for call in session.calls if call[0] == 'POST' and
                             call[2]['json']['methodCalls'][0][0] == 'x:Account/get')
@@ -156,6 +158,24 @@ class StalwartJmapTests(unittest.TestCase):
             'quotas': {}, 'permissions': {'@type': 'Replace', 'enabledPermissions': {}}
         }, {})
         self.assertTrue(projected['suspended'])
+        self.assertEqual(projected['suspension_state'], 'suspended')
+
+    def test_authentication_only_restriction_is_not_reported_as_full_suspension(self):
+        projected = StalwartAdapter._account_projection({
+            'id': 'a3', '@type': 'User', 'emailAddress': 'restricted@example.test',
+            'quotas': {}, 'permissions': {'@type': 'Merge',
+                'disabledPermissions': {'authenticate': True}}
+        }, {})
+        self.assertFalse(projected['suspended'])
+        self.assertEqual(projected['suspension_state'], 'restricted')
+
+    def test_inherited_permissions_are_not_presented_as_confirmed_active(self):
+        projected = StalwartAdapter._account_projection({
+            'id': 'a4', '@type': 'User', 'emailAddress': 'inherited@example.test',
+            'quotas': {}, 'permissions': {'@type': 'Inherit'}
+        }, {})
+        self.assertFalse(projected['suspended'])
+        self.assertEqual(projected['suspension_state'], 'unknown')
 
 
 if __name__ == '__main__':

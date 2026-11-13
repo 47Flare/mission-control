@@ -85,8 +85,9 @@ def inventory(adapter_instance=None):
             observed.setdefault(domain, []).append({
                 'principal_id': principal.get('id'), 'address': address,
                 'quota': principal.get('quota'), 'used': principal.get('usedQuota'),
-                'state': ('suspended' if principal.get('suspended') else 'active'
-                          if 'suspended' in principal else None),
+                'state': principal.get('suspension_state',
+                    'suspended' if principal.get('suspended') else 'active'
+                    if 'suspended' in principal else None),
                 'alias_candidate': len(principal.get('emails', [])) > 1,
                 'principal_domains': principal_domains, 'principal_emails': list(principal.get('emails', [])),
             })
