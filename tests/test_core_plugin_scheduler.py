@@ -1,11 +1,18 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from core.plugin_scheduler import PeriodicTask, PeriodicTaskRunner, SQLiteTaskState
+from core.plugin_worker import _approved_task_declarations
 
 
 class PeriodicTaskTests(unittest.TestCase):
+    def test_idle_worker_inspects_catalog_without_composing_plugins(self):
+        with patch("core.standalone._load_plugin_catalog", return_value=()), \
+             patch("core.plugin_sources.core_plugin_sources", return_value=()):
+            self.assertEqual(_approved_task_declarations("/synthetic/instance"), ())
+
     def test_declaration_bounds_and_stable_key(self):
         task = PeriodicTask("domainer", "check", 60, 20)
         self.assertEqual(task.key, "domainer:check")

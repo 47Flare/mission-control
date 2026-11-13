@@ -32,12 +32,30 @@ def _periodic_tasks(manager):
     return tuple(tasks)
 
 
+def _approved_task_declarations(instance_root):
+    """Inspect only trusted manifest metadata before composing any plugin code."""
+    from .standalone import _load_plugin_catalog
+    from .plugin_sources import core_plugin_sources
+    specs = _load_plugin_catalog(Path(instance_root).expanduser().absolute())
+    return tuple(source for source in core_plugin_sources(additional_plugin_specs=specs)
+                 if source.manifest.periodic_tasks)
+
+
 def run(instance_root: str | Path, *, stop_event=None, poll_seconds=2):
     root = Path(instance_root).expanduser().absolute()
-    app = create_standalone_app(root)
-    manager = app.extensions["47flare.plugin_manager"]
-    handlers = dict(manager.periodic_tasks)
-    declarations = _periodic_tasks(manager)
+    task_sources = _approved_task_declarations(root)
+    manager = None
+    if task_sources:
+        # No plugin code is composed in this worker when the approved catalog
+        # declares no scheduled work. This avoids a second full Dashboard
+        # composition alongside Gunicorn for the common idle state.
+        app = create_standalone_app(root)
+        manager = app.extensions["47flare.plugin_manager"]
+        handlers = dict(manager.periodic_tasks)
+        declarations = _periodic_tasks(manager)
+    else:
+        handlers = {}
+        declarations = ()
     state = SQLiteTaskState(root / "plugin-scheduler.sqlite3")
     owner = uuid.uuid4().hex
     import fcntl
@@ -64,7 +82,8 @@ def run(instance_root: str | Path, *, stop_event=None, poll_seconds=2):
                 log.info("plugin_task_finished", extra={"task": key, "result": result})
             stop_event.wait(poll_seconds)
     finally:
-        manager.shutdown()
+        if manager is not None:
+            manager.shutdown()
         fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
         lock_handle.close()
 
