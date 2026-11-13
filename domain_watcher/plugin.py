@@ -47,7 +47,8 @@ class DomainWatcherPlugin:
         if bundle is None: raise DomainWatcherCompatibilityError("CoreServices.plugin_ports['domain-watcher'] required")
         repository = bundle.get("domain_repository")
         if repository is None: repository = bundle.get("repository")
-        if repository is None and bundle.get("enable_dev_sqlite") is True:
+        if (repository is None and bundle.get("monitor_repository") is None
+                and bundle.get("enable_dev_sqlite") is True):
             path = bundle.get("sqlite_path")
             if not isinstance(path, str) or not path:
                 raise DomainWatcherCompatibilityError("explicit DEV SQLite requires sqlite_path")
