@@ -67,6 +67,26 @@ def initialise():
             state TEXT NOT NULL,
             at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS maily_remote_domain_mutations (
+            id TEXT PRIMARY KEY,
+            actor TEXT NOT NULL,
+            idempotency_key TEXT NOT NULL,
+            action TEXT NOT NULL CHECK(action IN ('enable','disable')),
+            domain TEXT NOT NULL COLLATE NOCASE,
+            remote_id TEXT NOT NULL,
+            state TEXT NOT NULL CHECK(state IN ('pending','confirmed','failed','uncertain')),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(actor,idempotency_key)
+        );
+        CREATE INDEX IF NOT EXISTS maily_remote_domain_mutations_resource
+            ON maily_remote_domain_mutations(remote_id,state);
+        CREATE TABLE IF NOT EXISTS maily_remote_domain_mutation_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            operation_id TEXT NOT NULL REFERENCES maily_remote_domain_mutations(id),
+            state TEXT NOT NULL,
+            at TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS maily_remote_account_creates (
             id TEXT PRIMARY KEY,
             actor TEXT NOT NULL,
@@ -449,6 +469,97 @@ def execute_domain_create(provider, actor, key, domain):
     except Exception:
         _domain_transition(row["id"],"uncertain")
         raise OperationUncertain("domain_catalog_binding_uncertain") from None
+
+
+def _domain_mutation_transition(operation_id, state):
+    with core.repository.transaction() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row=db.execute("SELECT state FROM maily_remote_domain_mutations WHERE id=?",(operation_id,)).fetchone()
+        if not row:
+            raise OperationConflict("domain_mutation_missing")
+        if row["state"] == "confirmed":
+            return
+        db.execute("UPDATE maily_remote_domain_mutations SET state=?,updated_at=? WHERE id=?",
+                   (state,_now(),operation_id))
+        db.execute("INSERT INTO maily_remote_domain_mutation_events(operation_id,state,at) VALUES(?,?,?)",
+                   (operation_id,state,_now()))
+
+
+def execute_domain_update(provider, actor, key, domain, remote_id, enabled):
+    """Change the enabled flag once; repeat submissions only reconcile by read."""
+    domain=normalize_domain(domain)
+    if not isinstance(actor,str) or not actor or len(actor)>256:
+        raise OperationConflict("actor_missing")
+    if not isinstance(key,str) or not _KEY.fullmatch(key):
+        raise ValueError("invalid idempotency key")
+    if (not isinstance(remote_id,str) or not 1<=len(remote_id)<=256
+            or any(ord(char)<32 for char in remote_id) or type(enabled) is not bool):
+        raise ValueError("invalid domain mutation")
+    action="enable" if enabled else "disable"
+    with core.repository.transaction() as db:
+        db.execute("BEGIN IMMEDIATE")
+        prior=db.execute("SELECT * FROM maily_remote_domain_mutations WHERE actor=? AND idempotency_key=?",
+                         (actor,key)).fetchone()
+        if prior:
+            row=dict(prior)
+            if (row["action"],row["domain"].casefold(),row["remote_id"]) != (action,domain.casefold(),remote_id):
+                raise OperationConflict("idempotency_conflict")
+            replay=True
+        else:
+            pending=db.execute("SELECT 1 FROM maily_remote_domain_mutations WHERE remote_id=? AND state IN ('pending','uncertain') LIMIT 1",
+                               (remote_id,)).fetchone()
+            if pending:
+                raise OperationConflict("domain_mutation_pending")
+            operation_id=uuid.uuid4().hex
+            now=_now()
+            db.execute("""INSERT INTO maily_remote_domain_mutations
+                (id,actor,idempotency_key,action,domain,remote_id,state,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,'pending',?,?)""",
+                (operation_id,actor,key,action,domain,remote_id,now,now))
+            db.execute("INSERT INTO maily_remote_domain_mutation_events(operation_id,state,at) VALUES(?,?,?)",
+                       (operation_id,"pending",now))
+            row=dict(db.execute("SELECT * FROM maily_remote_domain_mutations WHERE id=?",(operation_id,)).fetchone())
+            replay=False
+    if replay and row["state"] == "confirmed":
+        return {"id":row["id"],"remote_id":remote_id,"state":"confirmed","replayed":True}
+    if replay and row["state"] == "failed":
+        raise OperationConflict("domain_mutation_failed")
+    try:
+        observed=[item for item in provider.list_principals("domain")
+                  if item.get("id")==remote_id and item.get("name","").casefold()==domain.casefold()]
+        if len(observed)!=1:
+            _domain_mutation_transition(row["id"],"uncertain" if replay else "failed")
+            if replay:
+                raise OperationUncertain("domain_mutation_uncertain")
+            raise OperationConflict("domain_identity_unconfirmed")
+        if observed[0].get("enable") is enabled:
+            if row["state"]!="confirmed":
+                # A no-op is confirmed from the read without issuing a write.
+                _domain_mutation_transition(row["id"],"confirmed")
+            return {"id":row["id"],"remote_id":remote_id,"state":"confirmed","replayed":replay}
+        if replay:
+            _domain_mutation_transition(row["id"],"uncertain")
+            raise OperationUncertain("domain_mutation_uncertain")
+        provider.update_domain(remote_id,enabled)
+        after=[item for item in provider.list_principals("domain")
+               if item.get("id")==remote_id and item.get("name","").casefold()==domain.casefold()]
+        if len(after)!=1 or after[0].get("enable") is not enabled:
+            _domain_mutation_transition(row["id"],"uncertain")
+            raise OperationUncertain("domain_mutation_uncertain")
+        _domain_mutation_transition(row["id"],"confirmed")
+        return {"id":row["id"],"remote_id":remote_id,"state":"confirmed"}
+    except (OperationConflict,OperationUncertain):
+        raise
+    except EmailProviderError as exc:
+        from maily.adapters.stalwart_write import WriteUncertain
+        uncertain=isinstance(exc,WriteUncertain) or replay
+        _domain_mutation_transition(row["id"],"uncertain" if uncertain else "failed")
+        if uncertain:
+            raise OperationUncertain("domain_mutation_uncertain") from None
+        raise OperationConflict("domain_mutation_rejected") from None
+    except Exception:
+        _domain_mutation_transition(row["id"],"uncertain")
+        raise OperationUncertain("domain_mutation_uncertain") from None
 
 
 def _account_create_transition(operation_id, state, remote_id=None):

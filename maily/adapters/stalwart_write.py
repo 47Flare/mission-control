@@ -328,7 +328,7 @@ class JmapWriteAdapter(StalwartAdapter):
             raise WriteUncertain(remote_id=remote_id) from None
         if len(observed) != 1 or observed[0].get('enable') is not enabled:
             raise WriteUncertain(remote_id=remote_id)
-        return {'id': remote_id, 'state': 'accepted_unverified'}
+        return {'id': remote_id, 'state': 'confirmed'}
 
     def delete_domain(self, domain, remote_id, confirmation):
         domain = self._domain(domain)

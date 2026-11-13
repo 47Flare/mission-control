@@ -37,6 +37,7 @@ def create_plugin_blueprints():
     manage_routes = (
         ('/dashboard/email/create-account', 'create_account_request', ['POST']),
         ('/dashboard/email/domains', 'create_domain', ['POST']),
+        ('/dashboard/email/<domain>/operations', 'domain_operation', ['POST']),
         ('/dashboard/email/<domain>/accounts', 'create_account', ['POST']),
         ('/dashboard/email/<domain>/accounts/operations', 'remote_account_operation', ['POST']),
         ('/dashboard/email/<domain>/mailing-lists', 'mailing_list_operation', ['POST']),
@@ -466,9 +467,12 @@ def admin_domain(domain):
         audit_rows=db.execute("SELECT at,action,resource,detail FROM email_audit WHERE resource=? OR resource LIKE ? ORDER BY id DESC LIMIT 30",(domain,'%@'+domain)).fetchall()
     if not row:
         row={'domain':domain,'client_name':None,'client_id':None,'quota_bytes':None,'used_bytes':None,'state':'not_in_local_catalog','observed_at':''}
-    live_accounts=[];live_dns=[];live_mailing_lists=[];mailing_lists_status='unknown';dns_status='unknown';sync_status='unknown';synced_at=None
+    live_accounts=[];live_dns=[];live_mailing_lists=[];remote_domain=None;mailing_lists_status='unknown';dns_status='unknown';sync_status='unknown';synced_at=None
     try:
         provider=adapter();live=inventory(provider);live_accounts=live['accounts_by_domain'].get(domain,[]);sync_status='laboratory catalogue' if live.get('source')=='local_catalog' else 'available';synced_at=live['synced_at']
+        matching_domains=[item for item in live['domains'] if item.get('name','').casefold()==domain.casefold()]
+        if len(matching_domains)==1:
+            remote_domain=matching_domains[0]
         live_dns,dns_status=safe_dns_snapshot(provider,domain)
         if live.get('source')=='local_catalog':
             mailing_lists_status='not queried in laboratory'
@@ -500,7 +504,43 @@ def admin_domain(domain):
     if write_enabled:
         operation_keys.update({'list:'+item['id']:{'recipients':secrets.token_hex(16),'delete':secrets.token_hex(16)}
                                for item in live_mailing_lists})
-    return render_template('maily/email_domain.html',row=dict(row),accounts=accounts,aliases=aliases,live_accounts=live_accounts,live_mailing_lists=live_mailing_lists,mailing_lists_status=mailing_lists_status,live_dns=live_dns,dns_status=dns_status,sync_status=sync_status,synced_at=synced_at,inventory_source='local_catalog' if sync_status=='laboratory catalogue' else 'stalwart',audit_rows=audit_rows,stale=source_state(row['observed_at'])!='available',csrf=core.identity.csrf_token(),write_enabled=write_enabled,operation_keys=operation_keys,new_account_key=secrets.token_hex(16),mailing_list_create_key=secrets.token_hex(16))
+    return render_template('maily/email_domain.html',row=dict(row),remote_domain=remote_domain,accounts=accounts,aliases=aliases,live_accounts=live_accounts,live_mailing_lists=live_mailing_lists,mailing_lists_status=mailing_lists_status,live_dns=live_dns,dns_status=dns_status,sync_status=sync_status,synced_at=synced_at,inventory_source='local_catalog' if sync_status=='laboratory catalogue' else 'stalwart',audit_rows=audit_rows,stale=source_state(row['observed_at'])!='available',csrf=core.identity.csrf_token(),write_enabled=write_enabled,operation_keys=operation_keys,new_account_key=secrets.token_hex(16),mailing_list_create_key=secrets.token_hex(16),domain_operation_key=secrets.token_hex(16))
+
+
+def domain_operation(domain):
+    core.authorization.require_superadmin();core.authorization.require_csrf()
+    from maily.adapters import stalwart_write
+    from maily.services import remote_mail_operations
+    if not (stalwart_write.OPERATIONAL_WRITES_ENABLED and stalwart_write.JMAP_WRITE_ENABLED):
+        return writes_disabled()
+    domain=validate_domain(domain)
+    action=request.form.get('action','')
+    if action not in ('enable','disable'):
+        abort(400)
+    key=request.form.get('idempotency_key','')
+    if not re.fullmatch(r'[0-9a-f]{32}',key): abort(400)
+    remote_id=request.form.get('remote_id','')
+    if not isinstance(remote_id,str) or not remote_id or len(remote_id)>256 or any(ord(char)<32 for char in remote_id):
+        abort(400)
+    try:
+        provider=_write_adapter()
+        matches=[item for item in provider.list_principals('domain')
+                 if item.get('id')==remote_id and item.get('name','').casefold()==domain.casefold()]
+        if len(matches)!=1: abort(404)
+        result=remote_mail_operations.execute_domain_update(
+            provider,core.identity.admin_subject(),key,domain,remote_id,action=='enable')
+    except remote_mail_operations.OperationUncertain:
+        return render_template('maily/email_error.html',message='A alteração do domínio aguarda reconciliação. Consulte o estado pela mesma chave; o pedido não será reenviado.',csrf=core.identity.csrf_token(),reconcile_domain_mutation={'domain':domain,'action':action,'remote_id':remote_id,'idempotency_key':key}),202
+    except remote_mail_operations.OperationConflict:
+        return render_template('maily/email_error.html',message='A alteração foi recusada, a chave conflita ou existe uma operação pendente.',csrf=core.identity.csrf_token()),409
+    except ValueError:
+        abort(400)
+    except EmailProviderError:
+        return render_template('maily/email_error.html',message='O Stalwart não confirmou a alteração do domínio. Consulte o estado antes de iniciar outro pedido.',csrf=core.identity.csrf_token()),502
+    with core.repository.transaction() as db:
+        db.execute('INSERT INTO email_audit(at,actor,action,resource,detail) VALUES(?,?,?,?,?)',
+                   (stamp(),core.identity.admin_subject(),'update_domain',domain,'enabled='+str(action=='enable')+'; confirmed'))
+    return redirect('/dashboard/email/'+domain+'?operation=domain_updated',code=303)
 
 
 def mailing_list_operation(domain):

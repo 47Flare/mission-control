@@ -193,6 +193,8 @@ class MailyPluginTests(unittest.TestCase):
         self.assertIn(('/dashboard/email','GET','maily_email_read.admin_list'),routes)
         self.assertIn(('/dashboard/email/create-account','POST',
                        'maily_email_manage.create_account_request'),routes)
+        self.assertIn(('/dashboard/email/<domain>/operations','POST',
+                       'maily_email_manage.domain_operation'),routes)
         self.assertIn(('/dashboard/settings/infrastructure/mail','GET',
                        'maily_settings_read.mail_server'),routes)
         self.assertIn(('/dashboard/settings/infrastructure/mail/test','POST',
@@ -223,6 +225,7 @@ class MailyPluginTests(unittest.TestCase):
         plugin_email_routes={item for item in public_route_surface(app) if item[0].startswith('/dashboard/email')
                              or item[0].startswith('/dashboard/client/email')}
         self.assertEqual(plugin_email_routes - public_route_surface(legacy_email), {
+            ('/dashboard/email/<domain>/operations','POST','domain_operation'),
             ('/dashboard/email/<domain>/accounts/operations','POST','remote_account_operation'),
             ('/dashboard/email/<domain>/mailing-lists','POST','mailing_list_operation')})
         self.assertEqual(public_route_surface(legacy_email) - plugin_email_routes,set())
