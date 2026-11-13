@@ -48,3 +48,9 @@ Resultado focado: **33 testes aprovados**. A suite completa foi executada com `F
 - O acesso por `ssh root@192.168.1.1` foi recusado por chave; o helper `node1.ps1` com a chave de host/identidade provisionada permitiu consultar o estado do serviço. A tentativa de `git ls-remote` ainda falhou no helper Git Credential Manager/`gh auth git-credential`; não fazer force-push nem alterar credenciais.
 - A permissão por utilizador, a gestão de configuração dinâmica do plugin e recursos de negócio ficam por validar no Dashboard: o primeiro depende de confirmação explícita no momento do grant; os outros não têm plugin ativo/recursos operacionais nesta composição.
 - A release está publicada; a correção específica do formulário necessita da confirmação final em sessão Superadmin real pós-release. A sessão real usada antes do restart comprovou a jornada de criação e associações, mas a navegação autenticada não foi repetida após o restart.
+# Fecho da validação final — 2026-11-13
+
+O relatório final desta auditoria está em [`releases/atlas-core2-admin-final-7fba531.md`](releases/atlas-core2-admin-final-7fba531.md). A release atualmente ativa é `atlas-core2-admin-csp-7fba531` (commit `7fba531eab8f665e6f2edbcc170c3be71793543c`); substitui os estados intermédios descritos abaixo.
+
+Confirmações finais: suite completa 1101 aprovados/17 ignorados; HTTPS `/dashboard/login` e `/core/health` 200; administração consultada em Chrome autenticado; cópia privada consistente anterior à publicação. O utilizador de QA continua pendente, pelo que o Core recusou disponibilizar-lhe o grant live. Não foi criado grant nem override residual. A cobertura sintética HTTP comprova grant, listagem autorizada, isolamento de outra conta e bloqueio imediato após revogação.
+
