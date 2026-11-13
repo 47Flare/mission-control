@@ -72,7 +72,7 @@ class SftpManager:
         try:
             result = self.agent.create_access(
                 hosting.server_id, hosting.administrative_ref,
-                idempotency_key, normalized,
+                record.access_id, idempotency_key, normalized,
             )
         except Exception as exc:
             self._audit("sftp_create_outcome_unknown", hosting, record,

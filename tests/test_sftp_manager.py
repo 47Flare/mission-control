@@ -105,8 +105,8 @@ class Agent:
         self.results = {}
         self.fail_next = False
 
-    def create_access(self, server_id, administrative_ref, operation_id, key):
-        self.calls.append(("create", server_id, administrative_ref, operation_id, key))
+    def create_access(self, server_id, administrative_ref, access_id, operation_id, key):
+        self.calls.append(("create", server_id, administrative_ref, access_id, operation_id, key))
         if self.fail_next:
             self.fail_next = False
             raise TimeoutError("private adapter error")
@@ -206,7 +206,8 @@ class SftpManagerServiceTests(unittest.TestCase):
         access = self.manager.create_access(HOSTING, "Personal laptop", public_key(), operation_id)
         self.assertEqual(access.status, "active")
         self.assertEqual(access.username, "sftp_a1")
-        self.assertEqual(self.agent.calls[0][1:4], ("server-1", "hostref-1", operation_id))
+        self.assertEqual(self.agent.calls[0][1:5],
+            ("server-1", "hostref-1", access.access_id, operation_id))
         self.assertNotIn("path", repr(self.agent.calls[0]).lower())
         self.assertNotIn("private", repr(self.agent.calls[0]).lower())
 

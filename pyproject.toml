@@ -12,6 +12,10 @@ dependencies = ["Flask>=2.2,<4"]
 [project.entry-points."47flare.core.plugins"]
 sftp-manager = "sftp_manager:create_plugin"
 
+[project.scripts]
+47flare-sftp-agent = "sftp_manager.agent_runtime:main"
+47flare-sftp-authorized-keys = "sftp_manager.authorized_keys:authorized_keys_main"
+
 [tool.setuptools]
 packages = ["sftp_manager"]
 include-package-data = true

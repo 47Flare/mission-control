@@ -24,7 +24,7 @@ O ID e a revisão do recurso partilhado ficam na base de dados própria do plugi
 
 ## Bundle host-owned `sftp-manager` v1
 
-O bundle é construído no composition root e só contém capacidades aprovadas para este plugin:
+O bundle é construído no composition root e só contém capacidades aprovadas para este plugin. A implementação `SftpHTTPSAgent` pode ser configurada com endpoints e certificados cliente aprovados pelo host:
 
 ```python
 {
@@ -52,7 +52,7 @@ Implementação persistente, plugin-owned e transacional, injetada pelo host. `s
 ### `SftpAgent`
 
 - `capabilities(server_id) -> Mapping`; mutating calls fail closed unless the agent confirms public-key-only auth, restricted SFTP, internal-sftp, chroot, ForceCommand, no shell/password/forwarding and the requested operation.
-- `create_access(server_id, administrative_ref, operation_id, public_key) -> AgentResult`
+- `create_access(server_id, administrative_ref, access_id, operation_id, public_key) -> AgentResult`
 - `revoke_access(server_id, access_id, operation_id) -> AgentResult`
 - `replace_key(server_id, access_id, operation_id, public_key) -> AgentResult`
 - `list_accesses(server_id, administrative_ref) -> Sequence[Mapping]`
@@ -66,6 +66,12 @@ Aceitar apenas linha OpenSSH `ssh-ed25519` cujo blob SSH codifique algoritmo e 3
 
 O agente instala apenas chaves públicas. O username e diretório são determinados por inventário confiável. O servidor tem de usar uma identidade Unix restrita, chroot/internal-sftp, `ForceCommand internal-sftp`, sem shell, forwarding, tunneling ou password. O diretório chroot tem de ter owner/permissões OpenSSH corretos; o conteúdo gravável deve ser subdiretório dedicado. Não alterar ownership/permissões dos sites existentes sem ensaio isolado. O processo PHP/Nginx precisa de compatibilidade de escrita explicitamente validada.
 
+### Agente Linux nesta branch
+
+`sftp_manager.agent` implementa o executor `SftpLinuxAgent`, HTTP HTTPS com mTLS (`SftpAgentHTTPServer`), probe read-only de `sshd -T` e gravação atómica de authorized keys; `SftpHTTPSAgent` implementa o adapter do lado do host. O processo corre como utilizador de serviço sem root. Slots Unix `sftp_*`, grupo leitor das chaves, chroot e política SSH são pré-provisionados. O agente não cria utilizadores, não modifica `sshd_config`, não altera permissões/ownership dos sites e não aceita caminhos nem comandos nos pedidos. O helper `47flare-sftp-authorized-keys` emite apenas uma chave Ed25519 com `restrict`.
+
+O CLI tem ações `init` e `serve`; `init` cria somente a store SQLite dedicada, por chamada explícita. `serve` liga-se a um endereço concreto e porta não privilegiada. TLS requer CA cliente e allowlist de fingerprints SHA-256, além de validação normal do certificado/hostname no cliente. Não há instalador que configure contas Unix, OpenSSH ou firewall; deployment exige provisionamento e revisão operacional autorizados.
+
 ## Auditoria e operações
 
 O `AuditSink` do Core recebe eventos com client/hosting/server/access IDs, fingerprint, operação e resultado. Nunca recebe chave pública inteira, privada, token, cookie, credencial administrativa ou resposta de erro não sanitizada. O SDK atual permite emissão, não consulta histórica de eventos; a vista Superadmin de auditoria aguarda contrato Core de leitura.
@@ -74,16 +80,16 @@ Antes de qualquer agente real: adapter durável, contrato Domainer adotado, impl
 
 ## Domainer: lacuna observada
 
-Na worktree `feature/domain-watcher` consultada durante esta missão, os tipos públicos em desenvolvimento incluem `Domain`, `HostingServer`, `HostingAssignment` e `HostingServerView`; há relações de domínio/conta para servidor. A branch tem alterações locais ainda não commitadas. Não foi encontrada uma interface pública estável `client_id + hosting_id → servidor + endpoint SFTP + capacidades`, nem identificador administrativo de diretório de alojamento. Os docs Domain Watcher também assinalam ausência de store uniforme no SDK.
+Na worktree `feature/domain-watcher` consultada nesta missão, os tipos públicos em desenvolvimento incluem `Domain`, `HostingServer`, `HostingAssignment` e `HostingServerView`; existem relações de domínio/conta para servidor. A branch estava dirty com alterações ainda não commitadas. O metadata publicado para `domain-watcher.hosting` é de catálogo (`name`, `hosting_type`, `managed_by`); `domain-watcher.domain.hosted_on` relaciona domínio com alojamento. As referências externas do Registry são opacas e não seguem nos DTOs dos consumidores. Não existe relação pública alojamento→servidor, endpoint SFTP ou referência administrativa.
 
-Requisito para Domainer/Core: publicar um resolver host-owned `SftpHostingResolver v1` que mapeie `client_id + hosting_id` para DTO acima, valide associação ativa e autorização, e forneça somente referência opaca reconhecida pelo agente. Não ler tabelas privadas, não importar modelos do Domainer e não atribuir endpoint por CT/hostname fixo. Enquanto isso faltar, `hosting_resolver` não deve declarar alojamentos operacionais.
+SFTP Manager não infere endpoint nem servidor apenas por `context.resources` e não consulta store do Domainer. O host deve aprovar scopes de leitura para os tipos/relações necessários e fornecer um resolver host-owned (como `hosting_resolver` acima) que descubra recursos autorizados via `context.resources` e devolva DTO seguro com `server_id`, endpoint/porta, host key pinada, capacidades e `administrative_ref` opaca, validada e reconhecida pelo agente. Só deve devolver endpoint quando o serviço estiver ativo e autorizado para SFTP. Hoje não há contrato/capacidade confirmada que construa essa associação; não modificar Domainer ou Core nesta missão.
 
 ## Fases e estado real
 
-Implementado nesta branch: package do plugin, manifesto com Resource Registry v1, UI PT/EN responsiva, permissões/rotas SDK, validação de chave e host key fingerprint pinado, serviço de aplicação, repositório SQLite plugin-owned (setup explícito e migração v1→v2), idempotência e serialização transacional, ciclo de criação/revogação/substituição via adapters e auditoria Core com campos sanitizados. A publicação partilhada usa `context.resources` quando aprovada/injetada pelo host. Passaram 55 testes contra wheel isolada e Core do checkout `feature/atlas-resource-registry`; SHA-256 da wheel: `e60de5250aa3ba0c3b2cd01ff8c54360eafd13edcfa1fcda0faba0a3ee9d7777`.
+Implementado nesta branch: package do plugin, manifesto Resource Registry v1, UI PT/EN, autorização Core, validação Ed25519 e fingerprint de host key, repositório próprio, idempotência, auditoria sanitizada, publicação de `sftp_access` via `context.resources` e agente Linux mTLS com inventário local, operações enumeradas, journal e recuperação. Os testes unitários locais cobrem helper, isolamento lógico, concorrência, recuperação e mTLS. O harness OpenSSH real é opt-in e loopback-only em `tests/linux_integration/test_sftp_agent_real.py`.
 
 Simulado em testes: Core ports, inventário, armazenamento e agente. Não é integração real nem prova de instalação/funcionamento em Linux.
 
-Pendente: configuração/homologação do adapter SQLite no host, contrato final Domainer, implementação e deployment do agente Linux, hardening sshd/chroot em laboratório Linux descartável, testes OpenSSH/FileZilla/WinSCP, reconciliação automática de operações pendentes, leitura de auditoria Superadmin e integração/ativação pela composição host.
+Pendente: configuração/homologação SQLite pelo host, resolver Domainer/Registry→alojamento/servidor/endpoint, deployment/revisão operacional do agente, execução do harness em Linux real, hardening sshd/chroot, testes FileZilla/WinSCP, leitura de auditoria Superadmin e ativação pela composição host. O CT100 foi consultado em leitura no node1 e a configuração `nodes/node1/lxc/100.conf` não existe. Não foi iniciado nem alterado qualquer servidor.
 
 Risco de conteúdo: SFTP permite ao cliente substituir ficheiros do próprio site. Se PHP ou tarefas agendadas os executarem, uploads podem executar código com os privilégios do alojamento. Isolamento de CPU, memória e processos não é garantido pelo chroot/SFTP; deve ser comprovado por servidor. O plugin não altera controlos globais de hosting.
