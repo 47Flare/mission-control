@@ -1,4 +1,6 @@
 import tempfile
+import sqlite3
+from contextlib import contextmanager
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -45,6 +47,50 @@ class SQLiteStoreTests(unittest.TestCase):
         self.assertEqual(reopened.get_state("hosting-relation:d1")["relation_id"], "rel-1")
         self.assertEqual(reopened.pending_events()[0]["idempotency_key"], "incident-1:opened")
         self.assertEqual(reopened.integrity_check(), "ok")
+
+    def test_official_plugin_storage_handle_is_the_only_database_backend(self):
+        class ScopedStorage:
+            def __init__(self, path): self.path = path
+            def connect(self):
+                db = sqlite3.connect(self.path, isolation_level=None)
+                db.row_factory = sqlite3.Row
+                db.execute("PRAGMA foreign_keys=ON")
+                return db
+            @contextmanager
+            def transaction(self, mode="IMMEDIATE"):
+                db = self.connect()
+                try:
+                    db.execute("BEGIN " + mode)
+                    yield db
+                    db.commit()
+                except Exception:
+                    db.rollback()
+                    raise
+                finally:
+                    db.close()
+            def migrate(self, migrations):
+                db = self.connect()
+                try:
+                    db.execute("BEGIN EXCLUSIVE")
+                    current = db.execute("PRAGMA user_version").fetchone()[0]
+                    for version in range(current + 1, max(migrations) + 1):
+                        migrations[version](db)
+                        db.execute(f"PRAGMA user_version={version}")
+                    db.commit()
+                except Exception:
+                    db.rollback()
+                    raise
+                finally:
+                    db.close()
+
+        handle = ScopedStorage(self.path)
+        store = SQLiteDomainWatcherStore(storage=handle)
+        self.populated(store)
+        reopened = SQLiteDomainWatcherStore(storage=handle)
+        self.assertEqual(reopened.get_domain("d1").name, "example.test")
+        self.assertEqual(reopened.pending_events()[0]["event_type"],
+                         "domain_watcher.incident.opened")
+        self.assertIsNone(reopened.path)
 
     def test_results_incident_and_outbox_commit_together(self):
         store = SQLiteDomainWatcherStore(self.path)

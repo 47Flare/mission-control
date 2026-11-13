@@ -2,9 +2,9 @@
 
 ## Estado de integração
 
-Implementação na branch `feature/domain-watcher`, compatível com a superfície concreta Core API 1.1.0 / Plugin SDK v1. O plugin usa o lifecycle `create_plugin/register/initialize/shutdown`, `CoreServices.plugin_ports`, políticas do `PluginContext`, identidade, contexto de cliente, auditoria e CSRF do Core. Não importa módulos privados do Core e não altera a sua base de dados.
+Implementação na branch `feature/domain-watcher`, compatível com Plugin Contract v1.0 / Core API 1.1.0, Resource Registry v1 e APIs observadas na tree DEV `atlas-plugin-infrastructure-1fd3e57` (Core e worker após restart). O plugin usa lifecycle `create_plugin/register/initialize/shutdown`, ports `core.plugin_storage`, `core.account_context`, `core.account_directory`, `context.resources` e tarefa declarativa `context.register_periodic_task`. O commit Git completo da release carece de confirmação pela integração. Não importa módulos privados do Core e não altera a sua base de dados.
 
-O plugin ainda **não está operacional no Atlas**. A branch agora inclui uma store SQLite durável isolada e configurável para DEV, um outbox e um worker supervisionável; não há porta oficial de storage, scheduler nem entrega real de notificações no SDK atual. O host ainda tem de aprovar/configurar estes componentes e integrar um dispatcher. O Servers Manager não é dependência de composição. Ver [requisitos do Core](domain-watcher-core-requirements.md), [proposta de integração](domain-watcher-core-contract-proposal.md) e [migração Servers](domain-watcher-servers-migration.md).
+O plugin ainda **não está operacional no Atlas**. A wheel 0.1.1 está instalada e descoberta no catálogo host, com estado `disabled`. O storage oficial e o worker periódico estão disponíveis; faltam ativação e validação da persistência/ciclos no host. O publisher/outbox Core não tem dispatcher nem entrega de notificações. Ver [requisitos do Core](domain-watcher-core-requirements.md), [proposta de integração](domain-watcher-core-contract-proposal.md) e [migração Servers](domain-watcher-servers-migration.md).
 
 ## Componentes e modelos
 
@@ -15,6 +15,7 @@ O plugin ainda **não está operacional no Atlas**. A branch agora inclui uma st
 | `dns_resolver.py` | Resolver Linux baseado no `resolv.conf`, TXT/A/AAAA e fallback TCP |
 | `monitoring.py` | Transporte/execução HTTP, estado, incidentes, outbox pendente e controlos |
 | `sqlite_store.py` | Store SQLite privada do plugin, migração, transações, resultados, estado, outbox e leases |
+| `core_adapters.py` | Adapta diretório/contexto de contas e resolução de serviço do Resource Registry v1 |
 | `worker.py` | Entrypoint supervisionável independente dos handlers HTTP, rondas periódicas e health local |
 | `monitor_admin.py` | Monitores e janelas de manutenção |
 | `preferences.py` | Preferências individuais e administrativas de notificação |
@@ -54,13 +55,13 @@ O manifesto `domain-watcher` declara o recurso `domain` (`fqdn`) e a relação `
 
 ## Eventos e dependências
 
-Os eventos de domínio e monitorização usam nomes tipados, payload estruturado e chave idempotente; são registados pelo `EventSink` injetado ou mantidos pendentes no monitor store. O SDK `events` é metadata, não disponibiliza event bus nem entrega. Preferências e `notifications_suppressed` são avaliadas pela lógica local; o dispatcher e os canais de entrega continuam pendentes.
+Eventos de domínio e monitorização usam nomes tipados, payload estruturado e chave idempotente; ficam no outbox do plugin quando não há sink apto. O Core também oferece publisher/outbox tipado, mas exige contexto de operação autorizado; não há dispatcher, consumidores nem resolução de destinatários para o worker. Preferências e `notifications_suppressed` são avaliadas localmente; não há envio de email.
 
-Dependências substituíveis: `DomainRepository`, `MonitorRepository`, `DNSResolver`, `HTTPTransport`, `Observability`, `AccountDirectory`, `SchedulerPort`, `EventSink` e `context.resources`. A opção SQLite local só compõe automaticamente quando o host injeta `enable_dev_sqlite=True` e `sqlite_path` absoluto no port bundle aprovado. O ficheiro não é criado se o diretório pai não existir, não aceita symlink e falha fechado. O SQLite não substitui o contrato de armazenamento do Core e não deve ser tratado como configuração de produção.
+Dependências substituíveis: `DomainRepository`, `MonitorRepository`, `DNSResolver`, `HTTPTransport`, `Observability`, `AccountDirectory`, `SchedulerPort`, `EventSink` e `context.resources`. Se `core.plugin_storage` estiver presente, o adapter usa apenas `connect()` e `transaction(mode="IMMEDIATE")` desse handle; as migrations decorrem em `initialize`, não em `register`. A opção SQLite por caminho só é ativada explicitamente pelo host em DEV e não deve coexistir com o storage oficial.
 
 ### Worker e persistência DEV
 
-O pacote instala `domain-watcher-worker`. O host define `DOMAIN_WATCHER_WORKER_FACTORY=modulo:funcao`, `DOMAIN_WATCHER_SQLITE_PATH=<caminho absoluto>` e opcionalmente `DOMAIN_WATCHER_INTERVAL=60` e `DOMAIN_WATCHER_LEASE=180`. A factory recebe a store e devolve um engine configurado com os adapters DNS, transporte, controlos e sink disponíveis. O host deve iniciar o processo sob o seu supervisor, capturar stdout/stderr e reiniciá-lo em falhas. SIGTERM/SIGINT pedem shutdown limpo. O worker executa uma ronda por ciclo, usa lease transacional para exclusão entre processos e publica health/status por `health_check()` e logs JSON; não instala serviços nem configura systemd/Task Scheduler. `run_once()` continua diretamente invocável sem scheduler.
+O ciclo está declarado no manifesto como `probe`, intervalo 60 s/timeout 30 s, e o plugin chama `context.register_periodic_task` com `MonitorEngine.run_once`. O worker oficial systemd está ativo e executa fora do Gunicorn com claim durável, exclusão, timeout e recuperação. A tarefa só se torna elegível quando o plugin for ativado. O CLI independente é ferramenta de teste/compatibilidade e não deve abrir store privada do Core.
 
 A store usa SQLite num ficheiro dedicado ao plugin, `BEGIN IMMEDIATE`, savepoints, foreign keys, `synchronous=FULL`, restrições e migração versionada. Inclui domínios, contas, tokens de desafio (hash e expiração), monitores, estados, resultados, incidentes/preferences/manutenção/relação via estado namespaced, outbox e leases. A criação é opt-in e não cria diretórios. A operação requer backup e política de retenção do host. A entrega é at-least-once com chave idempotente: se o sink aceitar e o processo cair antes do ack, o mesmo evento pode ser reenviado; o consumidor tem de deduplicar.
 
@@ -80,4 +81,4 @@ Portas: `domain_repository` e diretório host de contas; `monitor_repository`, `
 
 Testes usam repositório, DNS, HTTP, controlos, relógio, diretório e eventos simulados. Não consultam DNS público, websites, Core real, SMTP, Atlas nem infraestrutura. O resolver Linux tem testes de protocolo com sockets simulados, mas ainda não foi validado num host Linux integrado. Não foram feitas alterações DNS, SSH/SFTP, configuração de servidor, deploy ou alterações ao Core.
 
-Estado: adapter SQLite privado, transacional e explícito para DEV, worker supervisionável e outbox durável estão implementados e cobertos por testes simulados/reinício. Não foram compostos pelo Atlas DEV nem sujeitos a carga operacional. O SDK não dispõe de scheduler oficial ou serviço de notificações; a entrega real permanece pendente. Não declarar operacional até persistência aprovada no host, execução supervisionada periódica e entrega real serem integradas e validadas.
+Estado DW-06: wheel 0.1.1 instalada e descoberta, mas desativada; adapter Core Storage e tarefa declarativa existem. Core health e worker host estão ativos. Não houve migration operacional, monitor demo, ciclo Domain Watcher real, nem validação de navegação/grants na UI após o restart (a sessão do Manager pediu autenticação). O publisher/outbox Core não tem dispatcher/destinatários. Não declarar operacional até ativação aprovada, persistência após reinício, ciclo periódico real e entrega de notificações estarem validados.

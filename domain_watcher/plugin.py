@@ -8,10 +8,12 @@ from dataclasses import asdict
 from flask import Blueprint, jsonify, render_template_string, request
 
 from .domains import DomainService
-from .monitoring import ControlTargetsObservability, MonitorEngine
+from .monitoring import (ControlTargetsObservability, MonitorEngine,
+                         SettingsControlTargetsObservability)
 from .monitor_admin import MaintenanceService, MonitorService
 from .preferences import NotificationPreferences
 from .contracts import MonitorRepository, RESOURCE_TYPE_DOMAIN
+from .core_adapters import CoreAccountDirectoryAdapter
 from .sqlite_store import SQLiteDomainWatcherStore
 from .dns_resolver import DNSResolutionError, SystemDNSResolver
 from .security import PinnedHTTPTransport
@@ -38,15 +40,28 @@ class DomainWatcherPlugin:
         self._resources = None
         self._resource_ids = {}
         self._resource_revisions = {}
+        self._repositories_to_initialize = ()
+        self._periodic_task_registered = False
 
     def register(self, context):
         if context.name != "domain-watcher":
             raise DomainWatcherCompatibilityError("manifest/plugin id mismatch")
         ports = getattr(context.services, "plugin_ports", {})
-        bundle = ports.get("domain-watcher") if isinstance(ports, Mapping) else None
-        if bundle is None: raise DomainWatcherCompatibilityError("CoreServices.plugin_ports['domain-watcher'] required")
+        bundle = ports.get("domain-watcher", {}) if isinstance(ports, Mapping) else {}
+        if not isinstance(bundle, Mapping):
+            raise DomainWatcherCompatibilityError("incompatible domain-watcher host bundle")
+        resources = getattr(context, "resources", None)
         repository = bundle.get("domain_repository")
         if repository is None: repository = bundle.get("repository")
+        core_storage = ports.get("core.plugin_storage") if isinstance(ports, Mapping) else None
+        if core_storage is not None:
+            if repository is not None or bundle.get("monitor_repository") is not None:
+                raise DomainWatcherCompatibilityError(
+                    "configure Core plugin_storage or legacy repositories, not both")
+            try:
+                repository = SQLiteDomainWatcherStore(storage=core_storage, initialize=False)
+            except (OSError, ValueError, RuntimeError) as exc:
+                raise DomainWatcherCompatibilityError("Core plugin storage handle is incompatible") from exc
         if (repository is None and bundle.get("monitor_repository") is None
                 and bundle.get("enable_dev_sqlite") is True):
             path = bundle.get("sqlite_path")
@@ -61,19 +76,36 @@ class DomainWatcherPlugin:
         monitor_repository = bundle.get("monitor_repository")
         if monitor_repository is None: monitor_repository = repository
         account_directory = bundle.get("account_directory")
+        if account_directory is None and isinstance(ports, Mapping):
+            core_accounts = ports.get("core.account_directory")
+            core_account_context = ports.get("core.account_context")
+            if (core_accounts is not None and callable(core_account_context)
+                    and resources is not None):
+                account_directory = CoreAccountDirectoryAdapter(
+                    identity=context.services.identity,
+                    client_context=getattr(context.services, "client_context", None),
+                    account_directory=core_accounts,
+                    account_context=core_account_context,
+                    resources=resources)
         dns = bundle.get("dns")
         if dns is None:
             try: dns = SystemDNSResolver()
             except (DNSResolutionError, ValueError): dns = None
         transport = bundle.get("transport") or PinnedHTTPTransport()
         observability, events = bundle.get("observability"), bundle.get("events")
-        if observability is None and dns is not None and bundle.get("control_targets"):
-            try:
-                observability = ControlTargetsObservability(
-                    dns, transport, bundle.get("control_targets"),
+        if observability is None and dns is not None:
+            targets = bundle.get("control_targets")
+            if targets:
+                try:
+                    observability = ControlTargetsObservability(
+                        dns, transport, targets,
+                        timeout_seconds=bundle.get("control_timeout_seconds", 3))
+                except (TypeError, ValueError):
+                    observability = None
+            elif getattr(context, "settings", None) is not None:
+                observability = SettingsControlTargetsObservability(
+                    dns, transport, context.settings,
                     timeout_seconds=bundle.get("control_timeout_seconds", 3))
-            except (TypeError, ValueError):
-                observability = None
         clock = bundle.get("clock") or _SystemClock()
         required = ((repository, ("get_domain", "find_domain", "save_domain", "list_domains",
                     "get_state", "set_state", "transaction")), (clock, ("now",)))
@@ -91,7 +123,10 @@ class DomainWatcherPlugin:
             name for name in MonitorRepository.__dict__ if not name.startswith("_")
             and callable(getattr(MonitorRepository, name, None))))
         self._services = bundle
-        self._resources = getattr(context, "resources", None)
+        self._resources = resources
+        self._repositories_to_initialize = tuple({id(repo): repo for repo in
+            (repository, monitor_repository) if repo is not None and
+            callable(getattr(repo, "initialize_schema", None))}.values())
         domain_service = DomainService(repository, dns, clock)
         monitor_service = MonitorService(monitor_repository) if monitor_store_ready else None
         maintenance = MaintenanceService(monitor_repository) if monitor_store_ready else None
@@ -100,6 +135,11 @@ class DomainWatcherPlugin:
         engine = (MonitorEngine(monitor_repository, dns, transport, observability, events, clock, maintenance)
                   if monitoring_ready else None)
         self._engine = engine
+        register_task = getattr(context, "register_periodic_task", None)
+        if callable(register_task):
+            register_task("probe", self._run_periodic_probe)
+            self._periodic_task_registered = True
+        # Compatibility with an explicitly injected SDK-v1 scheduler adapter.
         self._scheduler = bundle.get("scheduler") if isinstance(bundle, Mapping) else None
         bp = Blueprint("domain_watcher", __name__)
 
@@ -536,7 +576,11 @@ a{color:#135f9b}@media(max-width:600px){main{padding:.75rem}section{padding:.7re
             "endpoint": "domain_watcher.index", "permission": "domain-watcher:view"})
 
     def initialize(self, context):
-        if self._scheduler is not None and self._engine is not None:
+        for repository in self._repositories_to_initialize:
+            repository.initialize_schema()
+        # Legacy adapter is supported only when the Core has no declarative task API.
+        if (not self._periodic_task_registered and self._scheduler is not None
+                and self._engine is not None):
             interval = int(context.config.get("interval_seconds", 60))
             if not 30 <= interval <= 86400:
                 raise DomainWatcherCompatibilityError("invalid monitor interval")
@@ -546,6 +590,11 @@ a{color:#135f9b}@media(max-width:600px){main{padding:.75rem}section{padding:.7re
             register("domain-watcher.probe", interval, self._engine.run_once)
         return None
 
+    def _run_periodic_probe(self):
+        if self._engine is None:
+            raise DomainWatcherCompatibilityError("monitor engine unavailable")
+        return self._engine.run_once()
+
     def shutdown(self, context):
         self._services = None
         self._engine = None
@@ -553,5 +602,7 @@ a{color:#135f9b}@media(max-width:600px){main{padding:.75rem}section{padding:.7re
         self._resources = None
         self._resource_ids = {}
         self._resource_revisions = {}
+        self._repositories_to_initialize = ()
+        self._periodic_task_registered = False
 
 def create_plugin(): return DomainWatcherPlugin()

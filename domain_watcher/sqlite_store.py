@@ -1,10 +1,4 @@
-"""Plugin-owned SQLite persistence for explicit, isolated DEV composition.
-
-The Core does not expose a generic storage port. The host may opt into this
-adapter by supplying a dedicated absolute file path through the approved
-``domain-watcher`` plugin port bundle. It never opens Core or another plugin's
-database.
-"""
+"""Plugin-owned persistence using official Core storage or explicit DEV SQLite."""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -24,29 +18,41 @@ class StorageUnavailable(RuntimeError):
 
 
 class SQLiteDomainWatcherStore:
-    """DomainRepository + MonitorRepository backed by a private SQLite file."""
+    """Domain/monitor repositories over Core plugin_storage or isolated DEV SQLite."""
 
     SCHEMA_VERSION = 1
 
-    def __init__(self, database_path: str | os.PathLike, *, timeout_seconds: float = 5.0):
-        raw_path = Path(database_path).expanduser()
-        if not raw_path.is_absolute():
-            raise ValueError("Domain Watcher SQLite path must be absolute")
-        if raw_path.exists() and raw_path.is_symlink():
-            raise ValueError("Domain Watcher SQLite path cannot be a symlink")
-        self.path = raw_path.resolve(strict=False)
-        if not self.path.parent.is_dir():
-            raise ValueError("Domain Watcher SQLite parent directory must already exist")
+    def __init__(self, database_path: str | os.PathLike | None = None, *,
+                 storage=None, timeout_seconds: float = 5.0, initialize: bool = True):
+        if (storage is None) == (database_path is None):
+            raise ValueError("configure exactly one of plugin storage or DEV SQLite path")
+        self.storage = storage
+        self.path = None
+        if storage is not None:
+            if not all(callable(getattr(storage, name, None))
+                       for name in ("connect", "transaction", "migrate")):
+                raise ValueError("Core plugin storage handle is incompatible")
+        else:
+            raw_path = Path(database_path).expanduser()
+            if not raw_path.is_absolute():
+                raise ValueError("Domain Watcher SQLite path must be absolute")
+            if raw_path.exists() and raw_path.is_symlink():
+                raise ValueError("Domain Watcher SQLite path cannot be a symlink")
+            self.path = raw_path.resolve(strict=False)
+            if not self.path.parent.is_dir():
+                raise ValueError("Domain Watcher SQLite parent directory must already exist")
         if timeout_seconds <= 0 or timeout_seconds > 60:
             raise ValueError("SQLite busy timeout must be between 0 and 60 seconds")
         self.timeout_seconds = float(timeout_seconds)
         self._local = local()
-        self.initialize_schema()
+        if initialize:
+            self.initialize_schema()
 
     def _connect(self):
         try:
-            connection = sqlite3.connect(
-                str(self.path), timeout=self.timeout_seconds, isolation_level=None)
+            connection = (self.storage.connect() if self.storage is not None else
+                sqlite3.connect(str(self.path), timeout=self.timeout_seconds,
+                                isolation_level=None))
             connection.row_factory = sqlite3.Row
             connection.execute("PRAGMA foreign_keys=ON")
             connection.execute(f"PRAGMA busy_timeout={int(self.timeout_seconds * 1000)}")
@@ -86,38 +92,65 @@ class SQLiteDomainWatcherStore:
                 self._local.depth = depth - 1
             return
 
-        connection = self._connect()
-        self._local.connection = connection
         self._local.depth = 0
         try:
-            connection.execute("BEGIN IMMEDIATE")
-            yield self
-            connection.commit()
+            if self.storage is not None:
+                with self.storage.transaction(mode="IMMEDIATE") as connection:
+                    self._local.connection = connection
+                    yield self
+            else:
+                connection = self._connect()
+                self._local.connection = connection
+                connection.execute("BEGIN IMMEDIATE")
+                yield self
+                connection.commit()
         except sqlite3.Error as exc:
-            connection.rollback()
+            connection = getattr(self._local, "connection", None)
+            if connection is not None:
+                connection.rollback()
             raise StorageUnavailable("plugin storage transaction failed") from exc
         except Exception:
-            connection.rollback()
+            connection = getattr(self._local, "connection", None)
+            if connection is not None and self.storage is None:
+                connection.rollback()
             raise
         finally:
+            connection = getattr(self._local, "connection", None)
             self._local.connection = None
             self._local.depth = 0
-            connection.close()
+            if connection is not None and self.storage is None:
+                connection.close()
 
     def initialize_schema(self):
-        if self.path.exists() and self.path.is_symlink():
+        if self.path is not None and self.path.exists() and self.path.is_symlink():
             raise ValueError("Domain Watcher SQLite path cannot be a symlink")
-        connection = self._connect()
-        try:
+        if self.storage is not None:
+            # Core owns migration serialization, user_version, and rollback.
+            self.storage.migrate({self.SCHEMA_VERSION: self._create_schema})
+            return
+        # journal_mode is a database property and must be set outside a write
+        # transaction. All DDL and migration markers below remain atomic.
+        with self._connection() as connection:
             connection.execute("PRAGMA journal_mode=DELETE")
-            connection.execute("BEGIN IMMEDIATE")
-            connection.execute("CREATE TABLE IF NOT EXISTS schema_migrations ("
-                "version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)")
-            version = int(connection.execute("PRAGMA user_version").fetchone()[0])
-            if version > self.SCHEMA_VERSION:
-                raise StorageUnavailable("plugin storage schema is newer than this adapter")
-            if version < 1:
-                for statement in ("""
+        with self.transaction():
+            with self._connection() as connection:
+                connection.execute("CREATE TABLE IF NOT EXISTS schema_migrations ("
+                    "version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)")
+                version = int(connection.execute("PRAGMA user_version").fetchone()[0])
+                if version > self.SCHEMA_VERSION:
+                    raise StorageUnavailable("plugin storage schema is newer than this adapter")
+                if version < self.SCHEMA_VERSION:
+                    self._create_schema(connection)
+                    connection.execute(
+                        "INSERT INTO schema_migrations(version,applied_at) VALUES(1,?)",
+                        (datetime.now(timezone.utc).isoformat(),))
+                    connection.execute(f"PRAGMA user_version={self.SCHEMA_VERSION}")
+        if self.path is not None and os.name != "nt":
+            os.chmod(self.path, 0o600)
+
+    @staticmethod
+    def _create_schema(connection):
+        for statement in ("""
                     CREATE TABLE domains (
                         id TEXT PRIMARY KEY,
                         name TEXT NOT NULL UNIQUE,
@@ -168,21 +201,9 @@ class SQLiteDomainWatcherStore:
                         owner_id TEXT NOT NULL,
                         lease_until TEXT NOT NULL
                     );
-                """).split(";"):
-                    if statement.strip():
-                        connection.execute(statement)
-                connection.execute(
-                    "INSERT INTO schema_migrations(version,applied_at) VALUES(1,?)",
-                    (datetime.now(timezone.utc).isoformat(),))
-                connection.execute("PRAGMA user_version=1")
-            connection.commit()
-            if os.name != "nt":
-                os.chmod(self.path, 0o600)
-        except sqlite3.Error as exc:
-            connection.rollback()
-            raise StorageUnavailable("plugin storage schema initialization failed") from exc
-        finally:
-            connection.close()
+                    """).split(";"):
+            if statement.strip():
+                connection.execute(statement)
 
     @staticmethod
     def _domain(row):

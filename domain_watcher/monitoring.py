@@ -234,6 +234,28 @@ class ControlTargetsObservability:
         return results
 
 
+class SettingsControlTargetsObservability:
+    """Load the three host-configured independent controls on each cycle."""
+    def __init__(self, dns, transport, settings, *, timeout_seconds=3):
+        self.dns, self.transport, self.settings = dns, transport, settings
+        self.timeout_seconds = timeout_seconds
+
+    def check_controls(self):
+        if self.settings is None or not callable(getattr(self.settings, "get", None)):
+            return {}
+        targets = {
+            name: self.settings.get("domain-watcher.control_target_" + suffix)
+            for name, suffix in (("control-a", "a"), ("control-b", "b"), ("control-c", "c"))
+        }
+        if any(not isinstance(url, str) or not url.strip() for url in targets.values()):
+            return {}
+        try:
+            return ControlTargetsObservability(self.dns, self.transport, targets,
+                timeout_seconds=self.timeout_seconds).check_controls()
+        except (TypeError, ValueError):
+            return {}
+
+
 def in_maintenance(now: datetime, starts_at: datetime, ends_at: datetime) -> bool:
     """UTC-aware half-open maintenance interval [start, end)."""
     if now.tzinfo is None or starts_at.tzinfo is None or ends_at.tzinfo is None:

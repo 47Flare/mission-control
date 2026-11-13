@@ -1,31 +1,26 @@
 # Proposta de integração — Domain Watcher
 
-Referência consultada: `feature/atlas-resource-registry` HEAD `b4f8953859c07d23e61e5b9ad8b62e03b478a03f`, Resource Registry v1.
+## Estado dos contratos Atlas DEV
+
+Referência observada depois do restart: Core e worker apontam para `/opt/47flare-core-standalone/releases/atlas-plugin-infrastructure-1fd3e57/app`; Core API 1.1.0. Estão disponíveis storage com migrations, contexto/diretório de contas, `context.resources` e scheduler declarativo. A branch `feature/atlas-resource-registry` (`b4f8953`) não é a tree executada. O commit Git completo da release precisa de confirmação pela integração. Esta branch não altera o Core.
 
 ## Pedidos concretos ao responsável Core/integração
 
-1. **Concluído na DW-04:** sincronizar por merge Git com `origin/feature/atlas-resource-registry` em `b4f8953`; não foi criado fork privado do SDK.
-2. **Persistência:** aprovar `enable_dev_sqlite=True` e `sqlite_path` absoluto num port bundle DEV dedicado (adapter já incluído nesta branch) ou injetar `domain_repository`/`monitor_repository` oficiais. A solução durável oficial deve prometer transações multi-entidade, unicidade, isolamento/concorrência, migrations, backup/restore, estado namespaced, resultados e outbox persistente. Nunca partilhar tabela/db interno de outro plugin. A opção SQLite privada desta branch é só DEV e exige que o host crie o diretório, proteja e salvaguarde o ficheiro.
-3. Injetar `account_directory` através de `CoreServices.plugin_ports["domain-watcher"]`. O adapter de conta valida existência; qualquer resolução do `service_id` do provider deve ser host-owned e nunca vir do pedido browser. O contrato mínimo é `exists(account_id) -> bool`, `service_id(account_id, provider_id) -> active service id | None`, com autorização e isolamento de conta delegados às APIs oficiais.
-4. Ativar domínio como serviço provider associado às contas autorizadas. O Registry v1 valida serviço/conta/provedor no `register`.
-5. Aprovar `resource_read_types=("domain",)` para consumidores e `resource_read_types=("hosting",)` mais `resource_read_relations=("domain-watcher.domain.hosted_on",)` para a associação autorizada. A declaração do manifesto não concede leitura.
-6. Aprovar scopes host `resource_read_types=("hosting",)` e `resource_read_relations=("domain-watcher.domain.hosted_on",)` para funções autorizadas. Domainer cria a relação a partir do seu domínio; Servers continua proprietário do recurso hosting.
-7. **Worker:** aceitar o entrypoint `domain-watcher-worker` sob o supervisor escolhido pelo Atlas, configurar `DOMAIN_WATCHER_WORKER_FACTORY=modulo:funcao`, path persistente exclusivo e intervalo 60 s. Requisitar health liveness/readiness, restart-on-failure, shutdown gracioso e captura de logs. Não é necessário scheduler no Core se o host suportar este processo independente.
-8. **Notificações:** publicar `EventSink` oficial com `emit(event_type, payload, idempotency_key)` e garantias do ack, dispatcher assíncrono, resolução de destinatários autorizada, retry/backoff e dead-letter/alerta. O outbox nesta branch grava eventos atómicos no SQLite, mas não os entrega por si só; o consumer deve deduplicar pela chave idempotente.
+1. **Concluído — armazenamento:** manter o handle `core.plugin_storage` scoped por plugin (`connect`, `transaction`, `migrate`); adapter aplicado em `initialize`. A tarefa corre no processo worker oficial e recebe a composição/plugin ports do host. Confirmar a política de backup, retenção, restore e rollback de migration.
+2. **Concluído — contas:** o plugin usa `core.account_context` para contexto autorizado e `core.account_directory.list_active()` para listagem; verificar a composição no Manager após instalação. Não criar diretório paralelo.
+3. **Concluído — Resource Registry:** `context.resources.resolve_service_id` resolve o serviço provider; manter configuração host allowlisted para tipos `domain`/`hosting` e relação `domain-watcher.domain.hosted_on`. O plugin não publica recursos Servers.
+4. **Instalado, por validar — execução periódica:** o Core DEV expõe `periodic_tasks` e `context.register_periodic_task`; o worker systemd está ativo. Wheel 0.1.1 descoberta, mas plugin desativado. Após autorização, validar registo, claim, timeout, persistência após restart e shutdown limpo em runtime. Confirmar com a equipa o commit Git completo que corresponde ao sufixo de release `1fd3e57`.
+5. **Obrigatório — eventos/notificações:** publisher/outbox tipado do Core existe, mas falta dispatcher/consumer e resolução autorizada de destinatários. Fornecer ack, retry/backoff, idempotency key, dead-letter/alerta e destinatários autorizados. Deve respeitar preferências individuais e de conta, domínio/monitor associado, revogação e `notifications_suppressed` durante manutenção. Não criar um SMTP paralelo.
+6. **Instalado — ativação DEV pendente:** wheel aprovada por hash e catálogo host-owned com scopes mínimos; plugin permanece desativado. Após confirmação de ativação, validar navegação/grants e iniciar com um único monitor de demonstração controlado, sem monitorizar automaticamente o inventário.
 
-## Estado DW-05
+## Fronteiras
 
-- Nesta branch: SQLite isolado e explicitamente ativável para DEV, worker entrypoint independente, leases, logs/health e outbox durável com retry.
-- Bloqueado no Core/host: storage oficial/backup/restore; ativação e supervisão real do worker no Atlas; EventSink/dispatcher e entrega real; AccountDirectory oficial.
-- Nenhuma mudança ao Core é pedida para validar protótipo DEV isolado. A integração definitiva requer aprovar as portas acima e evitar acesso a tabelas privadas.
+- `core.plugin_storage` é a única fonte de verdade quando injetado. A SQLite dedicada permanece apenas adapter de compatibilidade explícita DEV; não se compõem simultaneamente.
+- Resource Registry armazena referências compartilhadas de domínios/alojamentos, nunca histórico, incidentes, outbox ou estado operacional.
+- Domainer associa domínio verificado a recurso `hosting` existente via Registry; Servers mantém propriedade do recurso hosting.
+- `events` no manifesto é declarativo e a publicação oficial fica na outbox. Sem dispatcher não existe entrega de email ou notificação operacional; callback periódico não pode publicar eventos que exijam sessão de utilizador.
+- Não alterar o Core, dependências do Core ou os dados privados de outros plugins para fechar esses contratos.
 
-## Contratos da feature
+## Testes para integração
 
-- Publisher Resource Registry: tipo `domain` e metadata `fqdn`; relação `domain-watcher.domain.hosted_on` aponta ao tipo `hosting` sem publicá-lo.
-- Domainer não publica nem altera recursos de servidores/hosting.
-- Domainer não usa bases, imports ou rotas privadas do Servers.
-- Persistência de domínio/monitor, DNS, HTTP, observabilidade, scheduler e EventSink são adapters da feature/host; ver [requisitos](domain-watcher-core-requirements.md).
-
-Eventos estruturados incluem `domain_watcher.incident.opened`, `domain_watcher.incident.recovered`, `domain_watcher.monitor.unknown`, `domain_watcher.monitor.restored`, eventos de verificação/associação/arquivo de domínio e alterações de preferências/manutenção. `events` no manifesto continua metadata e não entrega mensagens.
-
-O plano de retirada e transferência das entidades anteriores está em [domain-watcher-servers-migration.md](domain-watcher-servers-migration.md).
+Antes de declarar operação: instalar e compor wheel pelo Plugin Manager; validar navegação/permissões/CSRF e isolamento; provar persistência e incidentes após reinício; executar ciclos reais a 60 segundos sob supervisor; exercitar outbox/dispatcher com confirmação idempotente e política de preferências/manutenção; manter só um monitor demo. Nenhum destes critérios pode ser inferido apenas dos testes unitários/adapters simulados.

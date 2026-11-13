@@ -3,10 +3,12 @@ import socket
 import ssl
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from types import SimpleNamespace
 
 from domain_watcher.contracts import Monitor
 from domain_watcher.domains import DomainConflict, DomainService, VerificationError
-from domain_watcher.monitoring import ControlTargetsObservability, MonitorEngine, in_maintenance
+from domain_watcher.monitoring import (ControlTargetsObservability, MonitorEngine,
+                                       SettingsControlTargetsObservability, in_maintenance)
 from domain_watcher.monitor_admin import MaintenanceService, MonitorService
 from domain_watcher.preferences import NotificationPreferences
 from domain_watcher.security import UnsafeTarget, canonical_domain, public_addresses, validate_url
@@ -145,6 +147,20 @@ class DomainWatcherTests(unittest.TestCase):
             ControlTargetsObservability(self.dns, Transport(),
                 {"one": "https://same.example/", "two": "https://same.example/x",
                  "three": "https://other.example/"})
+
+    def test_control_targets_load_from_official_plugin_settings_and_fail_closed(self):
+        values = {
+            "domain-watcher.control_target_a": "https://control-a.example/",
+            "domain-watcher.control_target_b": "https://control-b.example/",
+            "domain-watcher.control_target_c": "https://control-c.example/",
+        }
+        observability = SettingsControlTargetsObservability(
+            self.dns, Transport([(204, {}, 0), (200, {}, 0), (503, {}, 0)]),
+            SimpleNamespace(get=values.get))
+        self.assertEqual(observability.check_controls(),
+                         {"control-a": True, "control-b": True, "control-c": True})
+        del values["domain-watcher.control_target_c"]
+        self.assertEqual(observability.check_controls(), {})
 
     def test_disabled_monitor_is_paused(self):
         self.repo.save_monitor(Monitor("m1", "d1", "https://site.example/", enabled=False))
