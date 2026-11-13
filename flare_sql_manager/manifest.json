@@ -1,0 +1,31 @@
+{
+  "name": "sql-manager",
+  "version": "0.1.0",
+  "entrypoint": "flare_sql_manager:create_plugin",
+  "api_min": "1.1.0",
+  "api_max": "1.1.0",
+  "dependencies": [],
+  "features": ["sql-manager.databases", "sql-manager.users", "sql-manager.quotas"],
+  "permissions": ["sql-manager:view", "sql-manager:manage", "sql-manager:delete"],
+  "services": ["sql-manager.sql"],
+  "navigation": [{
+    "key": "sql-manager.home",
+    "path": "/sql-manager",
+    "label": {"pt": "Gestor SQL", "en": "SQL Manager"},
+    "permission": "sql-manager:view"
+  }],
+  "configuration": [],
+  "email_integrations": [],
+  "ai_actions": [],
+  "resource_registry": {
+    "version": 1,
+    "types": [
+      {"id": "database", "version": "1.0.0", "metadata": {"server_id": "string", "database_name": "string", "bytes_used": "integer", "usage_measurable": "boolean"}},
+      {"id": "sql-manager.sql_user", "version": "1.0.0", "metadata": {"server_id": "string", "username": "string"}}
+    ],
+    "relations": [
+      {"id": "sql-manager.database.uses_server", "source_type": "database", "target_type": "server"},
+      {"id": "sql-manager.user.accesses_database", "source_type": "sql-manager.sql_user", "target_type": "database"}
+    ]
+  }
+}
