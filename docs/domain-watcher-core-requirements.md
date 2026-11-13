@@ -69,7 +69,7 @@ Não declarar o plugin operacional até persistência durável, scheduler e entr
 
 ## Validação DW-04
 
-- Suíte focada após alterações finais: 34 testes aprovados. Uma execução completa anterior passou 1.133 testes com 17 ignorados; na repetição após os endpoints de consulta/revogação, 1.115 passaram, 17 foram ignorados e falhou `test_panel.Tests.test_navigation_is_consistent` (`/dashboard/domains` devolveu 503). O mesmo teste e os 16 testes de `test_panel` passaram quando executados isoladamente.
+- Suíte focada após alterações finais: 34 testes aprovados. Uma execução completa anterior executou 1.133 testes: 1.116 passaram e 17 foram ignorados. Na repetição após os endpoints de consulta/revogação, dos mesmos 1.133: 1.115 passaram, 17 foram ignorados e falhou `test_panel.Tests.test_navigation_is_consistent` (`/dashboard/domains` devolveu 503). O mesmo teste e os 16 testes de `test_panel` passaram quando executados isoladamente.
 - Integração real em processo com `SQLiteResourceRegistry` Core e `PluginContext` oficial: manifesto validado pelo parser oficial, registo `domain`, descoberta `hosting`, relação Domain→Hosting e revogação via `unrelate()` aprovados.
 - Consultas DNS reais de leitura a `example.com`: dois TXT e A/AAAA recebidos; não foi criado nem alterado registo DNS. Validação de desafio expirado, uso único e isolamento entre contas permanece coberta por testes automatizados sintéticos.
 - Sondagens HTTP pontuais nos endpoints públicos de diagnóstico: 200/404/500, redirect para 200, timeout, TLS inválido, NXDOMAIN e bloqueio de loopback observados. Não foram criados monitores persistentes.
