@@ -361,12 +361,26 @@ def admin_domain(domain):
         audit_rows=db.execute("SELECT at,action,resource,detail FROM email_audit WHERE resource=? OR resource LIKE ? ORDER BY id DESC LIMIT 30",(domain,'%@'+domain)).fetchall()
     if not row:
         row={'domain':domain,'client_name':None,'client_id':None,'quota_bytes':None,'used_bytes':None,'state':'not_in_local_catalog','observed_at':''}
-    live_accounts=[];live_dns=[];dns_status='unknown';sync_status='unknown';synced_at=None
+    live_accounts=[];live_dns=[];live_mailing_lists=[];mailing_lists_status='unknown';dns_status='unknown';sync_status='unknown';synced_at=None
     try:
         provider=adapter();live=inventory(provider);live_accounts=live['accounts_by_domain'].get(domain,[]);sync_status='laboratory catalogue' if live.get('source')=='local_catalog' else 'available';synced_at=live['synced_at']
         live_dns,dns_status=safe_dns_snapshot(provider,domain)
+        if live.get('source')=='local_catalog':
+            mailing_lists_status='not queried in laboratory'
+        elif hasattr(provider,'list_mailing_lists'):
+            domain_ids=[item.get('id') for item in live['domains'] if item.get('name','').lower()==domain]
+            if len(domain_ids)==1 and isinstance(domain_ids[0],str):
+                try:
+                    live_mailing_lists=provider.list_mailing_lists(domain_ids[0])
+                    mailing_lists_status='available'
+                except EmailProviderError:
+                    mailing_lists_status='unavailable'
+            else:
+                mailing_lists_status='domain unavailable'
+        else:
+            mailing_lists_status='unsupported'
     except EmailProviderError as exc: sync_status=str(exc)
-    return render_template('maily/email_domain.html',row=dict(row),accounts=accounts,aliases=aliases,live_accounts=live_accounts,live_dns=live_dns,dns_status=dns_status,sync_status=sync_status,synced_at=synced_at,inventory_source='local_catalog' if sync_status=='laboratory catalogue' else 'stalwart',audit_rows=audit_rows,stale=source_state(row['observed_at'])!='available',csrf=core.identity.csrf_token())
+    return render_template('maily/email_domain.html',row=dict(row),accounts=accounts,aliases=aliases,live_accounts=live_accounts,live_mailing_lists=live_mailing_lists,mailing_lists_status=mailing_lists_status,live_dns=live_dns,dns_status=dns_status,sync_status=sync_status,synced_at=synced_at,inventory_source='local_catalog' if sync_status=='laboratory catalogue' else 'stalwart',audit_rows=audit_rows,stale=source_state(row['observed_at'])!='available',csrf=core.identity.csrf_token())
 
 @bp.post('/dashboard/email/<domain>/accounts')
 def create_account(domain):

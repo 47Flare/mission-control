@@ -20,5 +20,7 @@ class SimulatedCatalogueAdapter:
     def list_dns_records(self, domain):
         if not isinstance(domain,str) or not DOMAIN.fullmatch(domain.lower()): raise ValueError('unsupported domain')
         return []
+    def list_mailing_lists(self, domain_id=None):
+        return []
     def execute(self, operation, payload):
         raise EmailProviderError('O fornecedor sintético de catálogo é apenas de leitura')
