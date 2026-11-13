@@ -74,6 +74,10 @@ _MESSAGE_TRANSLATIONS = {
         "Domain creation is awaiting reconciliation. Use the same key to check its state; the request will not be sent again.",
     "O domínio já existe, a chave conflita ou existe uma operação por reconciliar.":
         "The domain already exists, the key conflicts, or another operation is awaiting reconciliation.",
+    "A criação da caixa aguarda reconciliação. Consulte o estado pela mesma chave; a password não foi guardada e a criação não será reenviada.":
+        "Mailbox creation is awaiting reconciliation. Check it with the same key; the password was not stored and creation will not be sent again.",
+    "A criação foi recusada, a chave conflita ou existe uma operação por reconciliar.":
+        "Mailbox creation was rejected, the key conflicts, or another operation is awaiting reconciliation.",
     "O fornecedor confirmou a criação, mas a autorização mudou antes da associação local. O recurso ficou sem associação local e requer reconciliação administrativa; a operação não será repetida.":
         "The provider confirmed creation, but authorization changed before the local assignment. The resource remains unassigned and requires administrator reconciliation; the operation will not be retried.",
     "A operação ficou pendente de reconciliação. Não será repetida automaticamente.":

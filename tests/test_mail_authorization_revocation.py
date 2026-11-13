@@ -220,7 +220,7 @@ class MailAuthorizationRevocationTests(unittest.TestCase):
         adapter = stalwart_write.StalwartWriteAdapter(session=Mock())
         adapter.create_individual = Mock(side_effect=self._accept_then_revoke)
         adapter.read_individual_identity = Mock(return_value={
-            'id': 777, 'type': 'individual', 'emails': [self.ADDRESS], 'name': self.ADDRESS, 'quota': 100}
+            'id': 'acct-opaque-revoked', 'type': 'individual', 'emails': [self.ADDRESS], 'name': self.ADDRESS, 'quota': 100}
         )
         adapter.verify_mail_auth = Mock(return_value={'imap': 'verified', 'smtp': 'verified'})
         f.app.config['STALWART_WRITE_ADAPTER'] = adapter
@@ -229,13 +229,15 @@ class MailAuthorizationRevocationTests(unittest.TestCase):
              patch.object(stalwart_write, 'JMAP_WRITE_ENABLED', True):
             response = client.post('/dashboard/client/email/' + self.DOMAIN + '/accounts', headers=f.H,
                 data={'csrf': 'client-csrf', 'address': self.ADDRESS, 'quota_bytes': '100',
-                      'idempotency_key': 'a' * 32, 'password': 'synthetic-temporary-password'})
+                      'idempotency_key': 'a' * 32, 'password': 'synthetic-temporary-password',
+                      'password_confirmation': 'synthetic-temporary-password'})
         # Core's after-request permission revalidation returns 403. The journal
         # must therefore preserve the independently verified remote outcome
         # and its unassociated/uncertain status rather than claiming success.
         self.assertEqual(response.status_code, 403)
-        op = self.operation()
-        self.assertEqual((op['state'], op['resource_state'], op['remote_id']), ('uncertain', 'confirmed', '777'))
+        with clients.connect() as db:
+            op=dict(db.execute('SELECT * FROM maily_remote_account_creates ORDER BY created_at DESC LIMIT 1').fetchone())
+        self.assertEqual((op['state'], op['remote_id']), ('uncertain', 'acct-opaque-revoked'))
         adapter.create_individual.assert_called_once()
         adapter.verify_mail_auth.assert_not_called()
         with clients.connect() as db:
@@ -246,7 +248,7 @@ class MailAuthorizationRevocationTests(unittest.TestCase):
 
     def _accept_then_revoke(self, *args, **kwargs):
         self.revoke_user_grant()
-        return {'id': 777, 'state': 'confirmed'}
+        return {'id': 'acct-opaque-revoked', 'state': 'confirmed'}
 
 
 if __name__ == '__main__':
