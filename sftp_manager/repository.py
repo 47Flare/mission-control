@@ -18,7 +18,7 @@ class RepositoryUnavailable(RuntimeError):
 class SQLiteAccessRepository:
     """Persistent metadata store. The Core identity/hosting databases are never opened."""
 
-    SCHEMA_VERSION = 1
+    SCHEMA_VERSION = 2
 
     def __init__(self, database_path: str | os.PathLike[str]):
         path = Path(database_path)
@@ -53,7 +53,9 @@ class SQLiteAccessRepository:
                     operation_id TEXT NOT NULL UNIQUE,
                     pending_public_key TEXT,
                     pending_fingerprint TEXT,
-                    pending_operation_id TEXT
+                    pending_operation_id TEXT,
+                    registry_resource_id TEXT,
+                    registry_revision INTEGER
                 );
                 CREATE INDEX IF NOT EXISTS sftp_access_scope
                   ON sftp_accesses(client_id, hosting_id, status);
@@ -68,8 +70,14 @@ class SQLiteAccessRepository:
                     status TEXT NOT NULL CHECK (status IN ('pending','applied','unknown')),
                     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
                 );
-                INSERT OR IGNORE INTO sftp_schema(version) VALUES (1);
             """)
+            columns = {row[1] for row in connection.execute(
+                "PRAGMA table_info(sftp_accesses)")}
+            if "registry_resource_id" not in columns:
+                connection.execute("ALTER TABLE sftp_accesses ADD COLUMN registry_resource_id TEXT")
+            if "registry_revision" not in columns:
+                connection.execute("ALTER TABLE sftp_accesses ADD COLUMN registry_revision INTEGER")
+            connection.execute("INSERT OR IGNORE INTO sftp_schema(version) VALUES (2)")
             version = connection.execute("SELECT MAX(version) FROM sftp_schema").fetchone()[0]
             if version != self.SCHEMA_VERSION:
                 raise RepositoryUnavailable("Unsupported SFTP repository schema version.")
@@ -173,6 +181,15 @@ class SQLiteAccessRepository:
             self._mark_applied(connection, result.operation_id)
             return self._required_access(connection, access_id)
 
+    def set_registry_reference(self, access_id: str, resource_id: str, revision: int):
+        if (not isinstance(resource_id, str) or not resource_id
+                or type(revision) is not int or revision < 1):
+            raise ValueError("Resource Registry reference is invalid.")
+        with self._transaction() as connection:
+            connection.execute("UPDATE sftp_accesses SET registry_resource_id=?, registry_revision=? WHERE access_id=?",
+                               (resource_id, revision, access_id))
+            return self._required_access(connection, access_id)
+
     @contextmanager
     def _transaction(self):
         connection = self._connect()
@@ -247,4 +264,6 @@ class SQLiteAccessRepository:
             hosting_id=row["hosting_id"], label=row["label"], username=row["username"],
             public_key=row["public_key"], fingerprint=row["fingerprint"],
             status=row["status"], created_at=row["created_at"],
-            revoked_at=row["revoked_at"], operation_id=row["operation_id"])
+            revoked_at=row["revoked_at"], operation_id=row["operation_id"],
+            registry_resource_id=row["registry_resource_id"],
+            registry_revision=row["registry_revision"])

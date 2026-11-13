@@ -4,5 +4,23 @@
   "entrypoint": "sftp_manager:create_plugin",
   "api_min": "1.1.0",
   "api_max": "1.1.0",
-  "dependencies": []
+  "dependencies": [],
+  "services": ["sftp-manager"],
+  "resource_registry": {
+    "version": 1,
+    "types": [
+      {
+        "id": "sftp_access",
+        "version": "1.0.0",
+        "metadata": {
+          "label": "string",
+          "username": "string",
+          "fingerprint": "string",
+          "status": "string",
+          "hosting_id": "string"
+        }
+      }
+    ],
+    "relations": []
+  }
 }

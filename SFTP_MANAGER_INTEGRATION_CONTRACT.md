@@ -1,12 +1,13 @@
 # SFTP Manager — contrato de integração v1
 
-Estado: **contrato proposto para integração**. O plugin não altera o Core nem o Domainer. A ausência de adapters deixa o plugin indisponível e não deve impedir a composição de outros plugins/Core.
+Compatibilidade declarada: Plugin Contract v1.0, Core API 1.1.0 e Resource Registry v1 (referência publicada `feature/atlas-resource-registry`, código `798cde5ac570fa18068ac8e3c062d76d79a4c7ad`; diretriz atual consultada em `b4f8953`). O plugin não altera o Core nem o Domainer. A ausência de adapters deixa o plugin indisponível e não deve impedir a composição de outros plugins/Core.
 
 ## Fronteiras
 
 - **Core** é a autoridade de identidade, conta ativa, contexto de alojamento, permissões, sessão, CSRF e auditoria.
 - **Domainer** mantém o inventário e deve resolver a relação entre conta, alojamento, domínio e servidor através de uma interface pública host-owned.
 - **SFTP Manager** conserva metadados de credenciais e pede operações enumeradas ao agente; não armazena ficheiros nem chaves privadas.
+- **Resource Registry** indexa referências partilháveis de acessos SFTP fornecidos por este plugin; não é inventário operacional de hosting nem substitui o resolver.
 - **Agente** resolve o identificador administrativo do alojamento no inventário local confiável. Recebe identificadores e uma chave pública, nunca caminhos nem comandos.
 
 ## SDK e carregamento
@@ -16,6 +17,10 @@ Plugin SDK/Core API `1.1.0`. Distribuição `47flare-sftp-manager`, entry point 
 O plugin regista um blueprint por `PluginContext`, políticas por endpoint e permissões `sftp-manager:view`, `sftp-manager:create`, `sftp-manager:replace-key`, `sftp-manager:revoke`, `sftp-manager:admin` e `sftp-manager:agents`. O Core aplica CSRF nos métodos mutáveis e autorização em cada rota. As operações de escrita revalidam a autorização Core e a delegação imediatamente antes de contactar o agente. Os handlers validam novamente a relação entre o registo, o cliente e o `hosting_id` resolvido no servidor.
 
 O plugin pede ao host apenas o bundle `CoreServices.plugin_ports["sftp-manager"]`. Sem bundle, resolver ou repositório, as operações falham de forma fechada e o lifecycle continua sem efeitos externos. Se o repositório existir mas o agente faltar, continua a ser possível consultar o estado já registado; criar/revogar/substituir fica indisponível. Isto preserva a independência de Core e plugins quando uma integração está ausente.
+
+O manifesto declara o Resource Registry v1 e o recurso fornecido `sftp_access`. Quando o host fornece `context.resources`, o plugin regista a referência após criar o acesso, atualiza metadata após substituir a chave e invalida a referência após revogação. Só publica `label`, `username`, fingerprint pública, estado e ID do alojamento; não publica endpoint, chave pública completa, path ou `administrative_ref`. O serviço `sftp-manager` tem de estar associado e ativo na conta segundo o catálogo host-owned. A política host-owned deve aprovar explicitamente a fonte e configurar o scope de leitura para consumidores; o provider precisa também de leitura `sftp_access` com a permissão `sftp-manager:view` para confirmar uma invalidação já aplicada quando uma operação remota é repetida. A declaração no manifesto não concede acesso. Sem `context.resources`, o plugin mantém compatibilidade com composições anteriores e continua a depender do resolver/repositório/agente.
+
+O ID e a revisão do recurso partilhado ficam na base de dados própria do plugin. `initialize_schema()` migra explicitamente schema v1 para v2, acrescentando estes campos. Não se consulta a store do Registry diretamente nem bases de dados de outros plugins. O host deve preparar a associação de serviço antes de ativar a publicação.
 
 ## Bundle host-owned `sftp-manager` v1
 
@@ -42,7 +47,7 @@ O Core `hosting_context(hosting_id)` tem de devolver o proprietário do mesmo al
 
 ### `AccessRepository`
 
-Implementação persistente, plugin-owned e transacional, injetada pelo host. `sftp_manager/repository.py:SQLiteAccessRepository` implementa a interface em ficheiro separado; o host deve pré-criar diretório dedicado com permissões `0700`, passar caminho absoluto e chamar explicitamente `initialize_schema()` numa fase de instalação/migração aprovada. O lifecycle plugin não cria DB/schema. Métodos estão tipados em `sftp_manager/contracts.py`; listagens estão limitadas a 100 registos por resposta. A store impõe idempotência de operação, `BEGIN IMMEDIATE` e uma operação remota pendente por alojamento, suportando `pending → active`, `active → revoking → revoked` e `active → replacing → active`. Resultado remoto desconhecido fica pendente para reconciliação; não se repete com outro ID automaticamente. Nunca persiste chave privada, password ou segredo do agente. O Core SDK não oferece armazenamento de plugins; este é um DB separado do Core.
+Implementação persistente, plugin-owned e transacional, injetada pelo host. `sftp_manager/repository.py:SQLiteAccessRepository` implementa a interface em ficheiro separado; o host deve pré-criar diretório dedicado com permissões `0700`, passar caminho absoluto e chamar explicitamente `initialize_schema()` numa fase de instalação/migração aprovada. O lifecycle plugin não cria DB/schema. Métodos estão tipados em `sftp_manager/contracts.py`; listagens estão limitadas a 100 registos por resposta. A store impõe idempotência de operação, `BEGIN IMMEDIATE` e uma operação remota pendente por alojamento, suportando `pending → active`, `active → revoking → revoked` e `active → replacing → active`. Resultado remoto desconhecido fica pendente para reconciliação; não se repete com outro ID automaticamente. Nunca persiste chave privada, password ou segredo do agente. O Resource Registry é apenas o índice partilhado de referências; não substitui esta store do plugin.
 
 ### `SftpAgent`
 
@@ -75,7 +80,7 @@ Requisito para Domainer/Core: publicar um resolver host-owned `SftpHostingResolv
 
 ## Fases e estado real
 
-Implementado nesta branch: package do plugin, manifesto, UI PT/EN responsiva, permissões/rotas SDK, validação de chave e host key fingerprint pinado, serviço de aplicação, repositório SQLite plugin-owned (setup explícito), idempotência e serialização transacional, ciclo de criação/revogação/substituição via adapters e auditoria Core com campos sanitizados. Wheel construída e testada isoladamente; 50 testes passaram.
+Implementado nesta branch: package do plugin, manifesto com Resource Registry v1, UI PT/EN responsiva, permissões/rotas SDK, validação de chave e host key fingerprint pinado, serviço de aplicação, repositório SQLite plugin-owned (setup explícito e migração v1→v2), idempotência e serialização transacional, ciclo de criação/revogação/substituição via adapters e auditoria Core com campos sanitizados. A publicação partilhada usa `context.resources` quando aprovada/injetada pelo host. Passaram 55 testes contra wheel isolada e Core do checkout `feature/atlas-resource-registry`; SHA-256 da wheel: `e60de5250aa3ba0c3b2cd01ff8c54360eafd13edcfa1fcda0faba0a3ee9d7777`.
 
 Simulado em testes: Core ports, inventário, armazenamento e agente. Não é integração real nem prova de instalação/funcionamento em Linux.
 

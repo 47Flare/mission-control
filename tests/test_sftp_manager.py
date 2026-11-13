@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import struct
 import tempfile
 import unittest
@@ -92,6 +93,11 @@ class Repository:
                                        fingerprint=fingerprint)
         return self.rows[access_id]
 
+    def set_registry_reference(self, access_id, resource_id, revision):
+        self.rows[access_id] = replace(self.rows[access_id],
+            registry_resource_id=resource_id, registry_revision=revision)
+        return self.rows[access_id]
+
 
 class Agent:
     def __init__(self):
@@ -131,6 +137,41 @@ class Agent:
         return []
 
 
+class ResourceRegistry:
+    def __init__(self):
+        self.resources = {}
+        self.calls = []
+
+    def register(self, account_id, service_id, resource_type, external_ref, metadata):
+        self.calls.append(("register", account_id, service_id, resource_type,
+                           external_ref, dict(metadata)))
+        resource = self.resources.setdefault(external_ref,
+            SimpleNamespace(id="resource-" + external_ref, revision=1,
+                metadata=dict(metadata)))
+        return resource
+
+    def update(self, resource_id, *, expected_revision, metadata=None,
+               status=None, service_id=None):
+        self.calls.append(("update", resource_id, expected_revision, dict(metadata or {})))
+        resource = next(item for item in self.resources.values() if item.id == resource_id)
+        if resource.revision != expected_revision:
+            raise ValueError("revision conflict")
+        resource.revision += 1
+        resource.metadata = dict(metadata or resource.metadata)
+        return resource
+
+    def invalidate(self, resource_id, *, expected_revision):
+        self.calls.append(("invalidate", resource_id, expected_revision))
+        resource = next(item for item in self.resources.values() if item.id == resource_id)
+        if resource.revision != expected_revision:
+            raise ValueError("revision conflict")
+        del self.resources[next(key for key, value in self.resources.items()
+                                if value.id == resource_id)]
+
+    def get(self, resource_id, *, permission):
+        return next((item for item in self.resources.values() if item.id == resource_id), None)
+
+
 class SftpManagerServiceTests(unittest.TestCase):
     def setUp(self):
         self.repository = Repository()
@@ -144,6 +185,15 @@ class SftpManagerServiceTests(unittest.TestCase):
 
     def test_manifest_factory_resolves_from_public_package_entrypoint(self):
         self.assertEqual(type(public_factory()).__name__, "SftpManagerPlugin")
+
+    def test_manifest_declares_sftp_access_resource_registry_v1(self):
+        manifest = json.loads((Path(__file__).parents[1] / "sftp_manager" / "manifest.json").read_text())
+        self.assertEqual(manifest["resource_registry"]["version"], 1)
+        resource = manifest["resource_registry"]["types"][0]
+        self.assertEqual(resource["id"], "sftp_access")
+        self.assertEqual(set(resource["metadata"]),
+            {"label", "username", "fingerprint", "status", "hosting_id"})
+        self.assertEqual(manifest["services"], ["sftp-manager"])
 
     def test_reject_password_rsa_malformed_and_invalid_length_keys(self):
         for invalid in ("password", "ssh-rsa AAAA", "ssh-ed25519 !!!", "ssh-ed25519 " + base64.b64encode(b"bad").decode()):
@@ -159,6 +209,45 @@ class SftpManagerServiceTests(unittest.TestCase):
         self.assertEqual(self.agent.calls[0][1:4], ("server-1", "hostref-1", operation_id))
         self.assertNotIn("path", repr(self.agent.calls[0]).lower())
         self.assertNotIn("private", repr(self.agent.calls[0]).lower())
+
+    def test_resource_registry_publishes_and_tracks_access_lifecycle(self):
+        registry = ResourceRegistry()
+        manager = SftpManager(self.repository, self.agent, Clock(), resources=registry)
+        created = manager.create_access(HOSTING, "Personal laptop", public_key(), str(uuid.uuid4()))
+        self.assertEqual(registry.calls[0][0:4],
+            ("register", "client-1", "sftp-manager", "sftp_access"))
+        metadata = registry.calls[0][-1]
+        self.assertEqual(metadata["fingerprint"], created.fingerprint)
+        self.assertNotIn("public_key", metadata)
+        self.assertNotIn("private_key", metadata)
+        replaced = manager.replace_key(HOSTING, created, public_key(8), str(uuid.uuid4()))
+        self.assertEqual(registry.calls[-1][0], "update")
+        self.assertEqual(registry.calls[-1][-1]["fingerprint"], replaced.fingerprint)
+        manager.revoke_access(HOSTING, replaced, str(uuid.uuid4()))
+        self.assertEqual(registry.calls[-1][0], "invalidate")
+
+    def test_resource_registry_publish_retry_reuses_applied_agent_operation(self):
+        class FailOnceRegistry(ResourceRegistry):
+            def __init__(self):
+                super().__init__()
+                self.fail = True
+
+            def register(self, *args, **kwargs):
+                if self.fail:
+                    self.fail = False
+                    raise RuntimeError("synthetic registry outage")
+                return super().register(*args, **kwargs)
+
+        registry = FailOnceRegistry()
+        manager = SftpManager(self.repository, self.agent, Clock(), resources=registry)
+        operation_id = str(uuid.uuid4())
+        with self.assertRaises(SftpOperationUncertain):
+            manager.create_access(HOSTING, "retry", public_key(), operation_id)
+        self.assertEqual(len(self.agent.calls), 1)
+        reconciled = manager.create_access(HOSTING, "retry", public_key(), operation_id)
+        self.assertEqual(reconciled.status, "active")
+        self.assertTrue(reconciled.registry_resource_id)
+        self.assertEqual(len(self.agent.calls), 1)
 
     def test_reject_arbitrary_endpoint_or_unmanaged_hosting(self):
         for hosting in (replace(HOSTING, endpoint="../etc"),
@@ -244,6 +333,24 @@ class SQLiteRepositoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             reopened.begin_create(replace(created, label="other", access_id="different"), operation_id)
 
+    def test_schema_v1_database_migrates_registry_reference_columns(self):
+        existing = SftpManager(self.repository, Agent(), Clock()).create_access(
+            HOSTING, "pre-upgrade", public_key(), str(uuid.uuid4()))
+        with SQLiteAccessRepository(self.path)._connection() as connection:
+            connection.execute("ALTER TABLE sftp_accesses DROP COLUMN registry_resource_id")
+            connection.execute("ALTER TABLE sftp_accesses DROP COLUMN registry_revision")
+            connection.execute("DELETE FROM sftp_schema")
+            connection.execute("INSERT INTO sftp_schema(version) VALUES (1)")
+        SQLiteAccessRepository(self.path).initialize_schema()
+        with SQLiteAccessRepository(self.path)._connection() as connection:
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(sftp_accesses)")}
+            version = connection.execute("SELECT MAX(version) FROM sftp_schema").fetchone()[0]
+        self.assertIn("registry_resource_id", columns)
+        self.assertIn("registry_revision", columns)
+        self.assertEqual(version, 2)
+        self.assertEqual(SQLiteAccessRepository(self.path).get_access(existing.access_id).status,
+                         "active")
+
     def test_revocation_and_key_replacement_persist_state(self):
         agent = Agent()
         manager = SftpManager(self.repository, agent, Clock())
@@ -326,6 +433,7 @@ class PluginContext:
     def __init__(self, app, services, ports):
         self.name = "sftp-manager"
         self.services = services
+        self.resources = getattr(services, "resources", None)
         self.services.plugin_ports = ports
         self.app = app
         self.permissions = set()
@@ -372,6 +480,23 @@ class PluginHTTPTests(unittest.TestCase):
         body = response.get_json()
         self.assertNotIn("public_key", body["access"])
         self.assertNotIn("private_key", repr(body).lower())
+
+    def test_plugin_uses_context_resources_to_register_access_reference(self):
+        registry = ResourceRegistry()
+        self.services.resources = registry
+        app = Flask("resource-registry")
+        app.secret_key = "test-only-secret"
+        context = PluginContext(app, self.services, {"sftp-manager": {
+            "hosting_resolver": Resolver(), "repository": self.repo,
+            "agent": self.agent, "clock": Clock()}})
+        plugin = SftpManagerPlugin()
+        plugin.register(context)
+        response = app.test_client().post("/sftp-manager/hostings/hosting-1/accesses",
+            json={"label": "registry test", "public_key": public_key(),
+                  "operation_id": str(uuid.uuid4())})
+        self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+        self.assertEqual(registry.calls[0][0:4],
+            ("register", "client-1", "sftp-manager", "sftp_access"))
 
     def test_revoked_delegation_blocks_remote_side_effect(self):
         self.delegation.valid = False

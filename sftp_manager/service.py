@@ -11,6 +11,9 @@ from .contracts import AgentResult, SftpAccess, SftpHosting
 from .keys import validate_ed25519_public_key
 
 
+_REGISTRY_LOOKUP_UNAVAILABLE = object()
+
+
 class SftpManagerUnavailable(RuntimeError):
     pass
 
@@ -26,8 +29,11 @@ class SftpOperationUncertain(RuntimeError):
 class SftpManager:
     REQUIRED_CAPABILITIES = frozenset({"sftp", "public_key_auth", "restricted_account"})
 
-    def __init__(self, repository, agent, clock):
+    RESOURCE_TYPE = "sftp_access"
+
+    def __init__(self, repository, agent, clock, resources=None):
         self.repository, self.agent, self.clock = repository, agent, clock
+        self.resources = resources
         self.audit = None
 
     def list_accesses(self, hosting: SftpHosting):
@@ -58,6 +64,8 @@ class SftpManager:
         )
         record = self.repository.begin_create(record, idempotency_key)
         if record.status == "active":
+            if self.resources is not None and not record.registry_resource_id:
+                return self._publish_access(hosting, record)
             return record
         self._audit("sftp_access_create_requested", hosting, record,
                     {"fingerprint": fingerprint, "operation_id": idempotency_key})
@@ -75,6 +83,7 @@ class SftpManager:
                         {"operation_id": idempotency_key})
             raise SftpOperationUncertain("The agent did not confirm creation; reconcile before retrying.")
         active = self.repository.finish_create(record.access_id, result)
+        active = self._publish_access(hosting, active)
         self._audit("sftp_access_created", hosting, active,
                     {"fingerprint": fingerprint, "operation_id": idempotency_key})
         return active
@@ -102,6 +111,7 @@ class SftpManager:
             self._audit("sftp_revoke_outcome_unknown", hosting, pending,
                         {"operation_id": idempotency_key})
             raise SftpOperationUncertain("The agent did not confirm revocation; reconcile before retrying.")
+        self._invalidate_access(access)
         revoked = self.repository.finish_revoke(access.access_id, result)
         self._audit("sftp_access_revoked", hosting, revoked,
                     {"operation_id": idempotency_key})
@@ -117,7 +127,7 @@ class SftpManager:
         normalized, fingerprint = validate_ed25519_public_key(public_key)
         pending = self.repository.begin_replace(access.access_id, normalized, fingerprint, idempotency_key)
         if pending.status == "active" and pending.fingerprint == fingerprint:
-            return pending
+            return self._update_published_access(hosting, pending)
         self._audit("sftp_access_key_replace_requested", hosting, pending,
                     {"fingerprint": fingerprint, "operation_id": idempotency_key})
         try:
@@ -133,9 +143,95 @@ class SftpManager:
             raise SftpOperationUncertain("The agent did not confirm replacement; reconcile before retrying.")
         updated = self.repository.finish_replace(access.access_id, normalized,
                                                  fingerprint, result)
+        updated = self._update_published_access(hosting, updated)
         self._audit("sftp_access_key_replaced", hosting, updated,
                     {"fingerprint": fingerprint, "operation_id": idempotency_key})
         return updated
+
+    def _publish_access(self, hosting, access):
+        if self.resources is None:
+            return access
+        try:
+            resource = self.resources.register(
+                hosting.client_id, "sftp-manager", self.RESOURCE_TYPE,
+                access.access_id, self._resource_metadata(hosting, access))
+            resource_id, revision = self._resource_identity(resource)
+            return self.repository.set_registry_reference(access.access_id,
+                                                          resource_id, revision)
+        except Exception as exc:
+            self._audit("sftp_resource_registry_publish_failed", hosting, access,
+                        {"operation_id": access.operation_id})
+            raise SftpOperationUncertain(
+                "Access is active; resource publication needs reconciliation.") from exc
+
+    def _update_published_access(self, hosting, access):
+        if self.resources is None:
+            return access
+        if not access.registry_resource_id:
+            return self._publish_access(hosting, access)
+        try:
+            resource = self.resources.update(
+                access.registry_resource_id,
+                expected_revision=access.registry_revision,
+                metadata=self._resource_metadata(hosting, access))
+            resource_id, revision = self._resource_identity(resource,
+                fallback_id=access.registry_resource_id,
+                fallback_revision=access.registry_revision + 1)
+            return self.repository.set_registry_reference(access.access_id,
+                                                          resource_id, revision)
+        except Exception as exc:
+            try:
+                current = self.resources.register(
+                    hosting.client_id, "sftp-manager", self.RESOURCE_TYPE,
+                    access.access_id, self._resource_metadata(hosting, access))
+                resource_id, revision = self._resource_identity(current,
+                    fallback_id=access.registry_resource_id)
+                return self.repository.set_registry_reference(access.access_id,
+                                                              resource_id, revision)
+            except Exception:
+                pass
+            self._audit("sftp_resource_registry_update_failed", hosting, access,
+                        {"operation_id": access.operation_id})
+            raise SftpOperationUncertain(
+                "Access is active; resource publication needs reconciliation.") from exc
+
+    def _invalidate_access(self, access):
+        if self.resources is None or not access.registry_resource_id:
+            return
+        try:
+            self.resources.invalidate(access.registry_resource_id,
+                                      expected_revision=access.registry_revision)
+        except Exception as exc:
+            current = self._registry_get(access.registry_resource_id)
+            if current is not None:
+                raise SftpOperationUncertain(
+                    "Access is revoked; resource invalidation needs reconciliation.") from exc
+            if current is _REGISTRY_LOOKUP_UNAVAILABLE:
+                raise SftpOperationUncertain(
+                    "Access is revoked; resource invalidation could not be confirmed.") from exc
+
+    def _registry_get(self, resource_id):
+        getter = getattr(self.resources, "get", None)
+        if not callable(getter):
+            return None
+        try:
+            return getter(resource_id, permission="sftp-manager:view")
+        except Exception:
+            return _REGISTRY_LOOKUP_UNAVAILABLE
+
+    @staticmethod
+    def _resource_identity(resource, fallback_id=None, fallback_revision=None):
+        resource_id = getattr(resource, "id", fallback_id)
+        revision = getattr(resource, "revision", fallback_revision)
+        if not isinstance(resource_id, str) or not resource_id or type(revision) is not int:
+            raise ValueError("Resource Registry returned an invalid resource reference.")
+        return resource_id, revision
+
+    @staticmethod
+    def _resource_metadata(hosting, access):
+        return {"label": access.label, "username": access.username,
+            "fingerprint": access.fingerprint, "status": access.status,
+            "hosting_id": hosting.hosting_id}
 
     def _audit(self, event, hosting, access, fields):
         if self.audit is not None:

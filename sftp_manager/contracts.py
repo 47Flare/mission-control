@@ -35,6 +35,8 @@ class SftpAccess:
     created_at: str
     revoked_at: str | None = None
     operation_id: str | None = None
+    registry_resource_id: str | None = None
+    registry_revision: int | None = None
 
 
 @dataclass(frozen=True)
@@ -68,6 +70,8 @@ class AccessRepository(Protocol):
                       fingerprint: str, idempotency_key: str) -> SftpAccess: ...
     def finish_replace(self, access_id: str, public_key: str,
                        fingerprint: str, result: AgentResult) -> SftpAccess: ...
+    def set_registry_reference(self, access_id: str, resource_id: str,
+                               revision: int) -> SftpAccess: ...
 
 
 class SftpAgent(Protocol):

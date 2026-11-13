@@ -15,12 +15,14 @@ class SftpManagerPlugin:
     def __init__(self):
         self._context = None
         self._bundle = None
+        self._resources = None
         self._manager = None
 
     def register(self, context):
         if context.name != "sftp-manager":
             raise RuntimeError("SFTP Manager manifest/plugin ID mismatch")
         self._context = context
+        self._resources = getattr(context, "resources", None)
         ports = getattr(context.services, "plugin_ports", {})
         self._bundle = ports.get("sftp-manager") if isinstance(ports, Mapping) else None
         if isinstance(self._bundle, Mapping):
@@ -28,7 +30,7 @@ class SftpManagerPlugin:
             agent = self._bundle.get("agent")
             if repo is not None:
                 clock = self._bundle.get("clock", _Clock())
-                self._manager = SftpManager(repo, agent, clock)
+                self._manager = SftpManager(repo, agent, clock, resources=self._resources)
                 self._manager.audit = context.services.audit
 
         bp = Blueprint("sftp_manager", __name__, template_folder="templates",
