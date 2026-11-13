@@ -96,15 +96,40 @@ class WriteTransportTests(unittest.TestCase):
         self.assertEqual(call.call_args_list[0].kwargs['update'],{'account-opaque-9':{'quotas/maxDiskQuota':8192}})
         self.assertEqual(call.call_args_list[1].kwargs['update'],{'account-opaque-9':{'credentials/0/secret':'temporary-password'}})
 
+    def test_jmap_quota_update_requires_exact_identity_and_never_drops_below_usage(self):
+        adapter=sw.JmapWriteAdapter('https://192.168.1.200','fixture-token',session=self.session)
+        with patch.object(sw,'JMAP_WRITE_ENABLED',True), \
+             patch.object(adapter,'read_individual_identity',return_value={'id':'other-account','quota':8192,'usedQuota':0}), \
+             patch.object(adapter,'set_object') as call, self.assertRaises(sw.EmailProviderError):
+            adapter.set_quota('one@example.test','account-opaque-9',4096)
+        call.assert_not_called()
+        with patch.object(sw,'JMAP_WRITE_ENABLED',True), \
+             patch.object(adapter,'read_individual_identity',return_value={'id':'account-opaque-9','quota':8192,'usedQuota':4096}), \
+             patch.object(adapter,'set_object') as call, self.assertRaises(sw.EmailProviderError):
+            adapter.set_quota('one@example.test','account-opaque-9',2048)
+        call.assert_not_called()
+
     def test_jmap_suspend_inherited_account_uses_documented_merge_permissions(self):
         adapter=sw.JmapWriteAdapter('https://192.168.1.200','fixture-token',session=self.session)
         identity={'id':'account-opaque-9','suspension_state':'suspended'}
-        with patch.object(sw,'JMAP_WRITE_ENABLED',True),patch.object(adapter,'read_individual_identity',return_value=identity),patch.object(adapter,'_account_raw',return_value={'permissions':{'@type':'Inherit'}}),patch.object(adapter,'set_object',return_value={'updated':{'account-opaque-9':{}}}) as call:
+        with patch.object(sw,'JMAP_WRITE_ENABLED',True),patch.object(adapter,'read_individual_identity',return_value=identity),patch.object(adapter,'_account_raw',return_value={'permissions':{'@type':'Inherit'}}),patch.object(adapter,'account_suspension_matches',return_value=True),patch.object(adapter,'set_object',return_value={'updated':{'account-opaque-9':{}}}) as call:
             result=adapter.set_account_suspended('one@example.test','account-opaque-9',True)
         self.assertEqual(result['state'],'confirmed')
         self.assertEqual(call.call_args.kwargs['update']['account-opaque-9']['permissions'],{
             '@type':'Merge','enabledPermissions':{},
             'disabledPermissions':{'authenticate':True,'emailReceive':True,'emailSend':True}})
+
+    def test_jmap_suspension_confirmation_checks_explicit_permission_overrides(self):
+        adapter=sw.JmapWriteAdapter('https://192.168.1.200','fixture-token',session=self.session)
+        with patch.object(adapter,'_account_raw',return_value={'permissions':{'@type':'Merge',
+             'disabledPermissions':{'authenticate':True,'emailReceive':True,'emailSend':True}}}):
+            self.assertTrue(adapter.account_suspension_matches('account-opaque-9',True))
+        with patch.object(adapter,'_account_raw',return_value={'permissions':{'@type':'Merge',
+             'disabledPermissions':{'authenticate':True,'emailReceive':True}}}):
+            self.assertFalse(adapter.account_suspension_matches('account-opaque-9',True))
+        with patch.object(adapter,'_account_raw',return_value={'permissions':{'@type':'Merge',
+             'disabledPermissions':{}}}):
+            self.assertTrue(adapter.account_suspension_matches('account-opaque-9',False))
 
     def test_jmap_alias_add_uses_domain_id_and_next_free_list_position(self):
         adapter=sw.JmapWriteAdapter('https://192.168.1.200','fixture-token',session=self.session)

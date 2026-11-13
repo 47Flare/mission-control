@@ -238,45 +238,46 @@ def remote_account_operation(domain):
     core.authorization.require_superadmin();core.authorization.require_csrf()
     from maily.adapters import stalwart_write
     from maily.adapters.stalwart_write import WriteUncertain
+    from maily.services import remote_mail_operations
     domain=validate_domain(domain)
     remote_id=request.form.get('remote_id','')
     if not isinstance(remote_id,str) or not 1<=len(remote_id)<=256 or any(ord(char)<32 for char in remote_id): abort(400)
     if not (stalwart_write.OPERATIONAL_WRITES_ENABLED and stalwart_write.JMAP_WRITE_ENABLED):
         return writes_disabled()
-    action=request.form.get('action','')
     address=request.form.get('address','').strip().lower()
     if not EMAIL.fullmatch(address) or address.rsplit('@',1)[1] != domain:
         abort(400)
+    action=request.form.get('action','')
+    key=request.form.get('idempotency_key','')
+    if not re.fullmatch(r'[0-9a-f]{32}',key): abort(400)
+    value=None
+    if action=='quota':
+        value=validate_quota(request.form.get('quota_bytes',''))
+    elif action in ('alias_add','alias_remove'):
+        value=request.form.get('alias','').strip().lower()
+        if not EMAIL.fullmatch(value) or value.rsplit('@',1)[1] != domain: abort(400)
+    elif action=='delete':
+        if request.form.get('confirm_address','').strip().lower()!=address: abort(400)
+        value=address
+    elif action not in ('suspend','reactivate'):
+        abort(400)
     try:
         provider=_write_adapter()
-        observed=provider.read_individual_identity(address)
-        if (not isinstance(observed,dict) or observed.get('id') != remote_id
-                or address.casefold() not in {item.casefold() for item in observed.get('emails',[])}):
-            abort(404)
         core.audit.record('superadmin','remote_email_operation_requested',address,action)
-        if action=='quota':
-            quota=validate_quota(request.form.get('quota_bytes',''))
-            if quota<=0 or (observed.get('usedQuota') is not None and quota<observed['usedQuota']): abort(400)
-            result=provider.set_quota(address,remote_id,quota)
-        elif action in ('suspend','reactivate'):
-            result=provider.set_account_suspended(address,remote_id,action=='suspend')
-        elif action in ('alias_add','alias_remove'):
-            alias=request.form.get('alias','').strip().lower()
-            if not EMAIL.fullmatch(alias): abort(400)
-            if alias.rsplit('@',1)[1] != domain: abort(400)
-            result=provider.change_alias(address,remote_id,alias,action=='alias_add')
-        elif action=='delete':
-            confirmation=request.form.get('confirm_address','').strip().lower()
-            if confirmation!=address: abort(400)
-            result=provider.delete_account(address,remote_id,confirmation)
-        else:
-            abort(400)
+        result=remote_mail_operations.execute(provider,core.identity.admin_subject(),key,
+            action,domain,address,remote_id,value)
         core.audit.record('superadmin','remote_email_'+action,address,'confirmed' if result.get('state')=='confirmed' else 'accepted_unverified')
     except HTTPException:
         raise
-    except WriteUncertain:
+    except (WriteUncertain,remote_mail_operations.OperationUncertain):
         core.audit.record('superadmin','remote_email_'+action,address,'uncertain')
-        return render_template('maily/email_error.html',message='O resultado ficou por reconciliar; não repita a operação sem consultar o estado remoto.',csrf=core.identity.csrf_token()),202
+        return render_template('maily/email_error.html',message='O resultado ficou por reconciliar. Use o mesmo pedido para consultar o estado; não será reenviado automaticamente.',csrf=core.identity.csrf_token(),reconcile_operation={
+            'domain':domain,'remote_id':remote_id,'address':address,'action':action,
+            'idempotency_key':key,'quota_bytes':value if action=='quota' else None,
+            'alias':value if action in ('alias_add','alias_remove') else None,
+            'confirm_address':address if action=='delete' else None}),202
+    except remote_mail_operations.OperationConflict:
+        return render_template('maily/email_error.html',message='A operação foi recusada, a chave conflita ou existe outra ação por reconciliar.',csrf=core.identity.csrf_token()),409
     except EmailProviderError:
         return render_template('maily/email_error.html',message='A operação JMAP não foi confirmada pelo servidor.',csrf=core.identity.csrf_token()),409
     return redirect('/dashboard/email/'+domain,code=303)
@@ -304,6 +305,8 @@ def initialise():
     # Stalwart integration. It is initialized only after its catalogue tables.
     from maily.services import mail_lab_engine
     mail_lab_engine.initialise_operations()
+    from maily.services import remote_mail_operations
+    remote_mail_operations.initialise()
 
 def audit(db, action, resource, detail=''):
     db.execute('INSERT INTO email_audit(at,actor,action,resource,detail) VALUES(?,?,?,?,?)',(stamp(),'superadmin',action,resource,detail))
@@ -438,7 +441,12 @@ def admin_domain(domain):
     except EmailProviderError as exc: sync_status=str(exc)
     from maily.adapters import stalwart_write
     write_enabled=bool(sync_status=='available' and stalwart_write.OPERATIONAL_WRITES_ENABLED and stalwart_write.JMAP_WRITE_ENABLED)
-    return render_template('maily/email_domain.html',row=dict(row),accounts=accounts,aliases=aliases,live_accounts=live_accounts,live_mailing_lists=live_mailing_lists,mailing_lists_status=mailing_lists_status,live_dns=live_dns,dns_status=dns_status,sync_status=sync_status,synced_at=synced_at,inventory_source='local_catalog' if sync_status=='laboratory catalogue' else 'stalwart',audit_rows=audit_rows,stale=source_state(row['observed_at'])!='available',csrf=core.identity.csrf_token(),write_enabled=write_enabled)
+    operation_keys={item['address']:{
+        'quota':secrets.token_hex(16),'alias_add':secrets.token_hex(16),
+        'alias_remove':{alias:secrets.token_hex(16) for alias in item.get('principal_emails',[]) if alias.casefold()!=item['address'].casefold()},
+        'suspend':secrets.token_hex(16),'reactivate':secrets.token_hex(16),'delete':secrets.token_hex(16),
+    } for item in live_accounts} if write_enabled else {}
+    return render_template('maily/email_domain.html',row=dict(row),accounts=accounts,aliases=aliases,live_accounts=live_accounts,live_mailing_lists=live_mailing_lists,mailing_lists_status=mailing_lists_status,live_dns=live_dns,dns_status=dns_status,sync_status=sync_status,synced_at=synced_at,inventory_source='local_catalog' if sync_status=='laboratory catalogue' else 'stalwart',audit_rows=audit_rows,stale=source_state(row['observed_at'])!='available',csrf=core.identity.csrf_token(),write_enabled=write_enabled,operation_keys=operation_keys)
 
 @bp.post('/dashboard/email/<domain>/accounts')
 def create_account(domain):

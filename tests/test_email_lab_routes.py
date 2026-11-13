@@ -9,6 +9,7 @@ import clients
 import email_manager as email
 import mail_lab_engine as engine
 import stalwart_write
+from maily.services import remote_mail_operations as remote_ops
 
 
 class EmailLabRoutesTests(unittest.TestCase):
@@ -21,11 +22,14 @@ class EmailLabRoutesTests(unittest.TestCase):
         self.admin=f.session_admin()
         self.owner=f.session_client(f.CA,'subject-a')
         self.other=f.session_client(f.CB,'subject-b')
+        with f.app.app_context(): remote_ops.initialise()
         with f.app.app_context(),clients.connect() as db:
             for table in ('lab_mail_credential_attempts','lab_mail_operation_audit','lab_mail_operations',
                           'lab_mail_limits','lab_mail_aliases','lab_mail_usage','email_audit',
                           'email_aliases','email_accounts','email_domains'):
                 db.execute('DELETE FROM '+table)
+            db.execute('DELETE FROM maily_remote_operation_events')
+            db.execute('DELETE FROM maily_remote_operations')
             db.execute('INSERT INTO assignments VALUES(?,?,?)',(self.DOMAIN,f.CA,'local'))
             db.execute("INSERT INTO assignment_services VALUES(?,'email')",(self.DOMAIN,))
             db.execute("INSERT INTO email_domains VALUES(?,?, 'active',1073741824,0,?)",(self.DOMAIN,f.CA,f.NOW))
@@ -42,6 +46,8 @@ class EmailLabRoutesTests(unittest.TestCase):
             for table in ('lab_mail_credential_attempts','lab_mail_operation_audit','lab_mail_operations',
                           'lab_mail_limits','lab_mail_aliases','lab_mail_usage'):
                 db.execute('DELETE FROM '+table)
+            db.execute('DELETE FROM maily_remote_operation_events')
+            db.execute('DELETE FROM maily_remote_operations')
         f.app.testing=self.original_testing
 
     def post(self, action, **values):
@@ -122,13 +128,14 @@ class EmailLabRoutesTests(unittest.TestCase):
 
     def test_remote_account_operation_is_locked_and_checks_exact_jmap_identity(self):
         payload={'csrf':'admin-csrf','action':'quota','remote_id':'acct-opaque','address':'info@'+self.DOMAIN,
-                 'quota_bytes':'1048576'}
-        from werkzeug.exceptions import NotFound
+                 'quota_bytes':'1048576','idempotency_key':'7'*32}
         from unittest.mock import Mock
         provider=Mock()
+        provider.set_quota.return_value={'state':'confirmed'}
         with f.app.test_request_context('/dashboard/email/'+self.DOMAIN+'/accounts/operations',method='POST',data=payload), \
              patch.object(email.core.authorization,'require_superadmin'), \
              patch.object(email.core.authorization,'require_csrf'), \
+             patch.object(email.core.identity,'admin_subject',return_value='test-superadmin'), \
              patch.object(email.core.identity,'csrf_token',return_value='csrf'), \
              patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True), \
              patch.object(stalwart_write,'JMAP_WRITE_ENABLED',False), \
@@ -136,31 +143,51 @@ class EmailLabRoutesTests(unittest.TestCase):
             response=email.remote_account_operation(self.DOMAIN)
         self.assertEqual(response[1],503)
 
-        provider.read_individual_identity.return_value={'id':'different-id','emails':['info@'+self.DOMAIN]}
-        with f.app.test_request_context('/dashboard/email/'+self.DOMAIN+'/accounts/operations',method='POST',data=payload), \
-             patch.object(email.core.authorization,'require_superadmin'), \
-             patch.object(email.core.authorization,'require_csrf'), \
-             patch.object(email.core.identity,'csrf_token',return_value='csrf'), \
-             patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True), \
-             patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True), \
-             patch.object(email,'_write_adapter',return_value=provider), \
-             self.assertRaises(NotFound):
-            email.remote_account_operation(self.DOMAIN)
-        provider.set_quota.assert_not_called()
-
-        provider.reset_mock()
         provider.read_individual_identity.return_value={'id':'acct-opaque','emails':['info@'+self.DOMAIN],
                                                          'usedQuota':0,'quota':1048576}
-        provider.set_quota.return_value={'state':'confirmed'}
         with f.app.test_request_context('/dashboard/email/'+self.DOMAIN+'/accounts/operations',method='POST',data=payload), \
              patch.object(email.core.authorization,'require_superadmin'), \
              patch.object(email.core.authorization,'require_csrf'), \
+             patch.object(email.core.identity,'admin_subject',return_value='test-superadmin'), \
+             patch.object(email.core.identity,'csrf_token',return_value='csrf'), \
              patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True), \
              patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True), \
              patch.object(email,'_write_adapter',return_value=provider):
             response=email.remote_account_operation(self.DOMAIN)
         self.assertEqual(response.status_code,303)
         provider.set_quota.assert_called_once_with('info@'+self.DOMAIN,'acct-opaque',1048576)
+
+    def test_remote_operation_journal_replays_and_reconciles_without_resending(self):
+        from unittest.mock import Mock
+        from maily.adapters.stalwart_write import WriteUncertain
+        provider=Mock()
+        provider.set_quota.return_value={'id':'acct-opaque','state':'confirmed'}
+        actor='superadmin-subject'
+        key='9'*32
+        with f.app.app_context():
+            first=remote_ops.execute(provider,actor,key,'quota',self.DOMAIN,'info@'+self.DOMAIN,
+                                     'acct-opaque',1048576)
+            replay=remote_ops.execute(provider,actor,key,'quota',self.DOMAIN,'info@'+self.DOMAIN,
+                                      'acct-opaque',1048576)
+        self.assertEqual(first['state'],'confirmed')
+        self.assertTrue(replay['replayed'])
+        provider.set_quota.assert_called_once()
+        with f.app.app_context(),self.assertRaises(remote_ops.OperationConflict):
+            remote_ops.execute(provider,actor,key,'quota',self.DOMAIN,'info@'+self.DOMAIN,
+                                'acct-opaque',2097152)
+
+        pending_key='8'*32
+        provider.reset_mock()
+        provider.set_quota.side_effect=WriteUncertain(remote_id='acct-opaque')
+        provider.read_individual_identity.return_value={'id':'acct-opaque','quota':524288,'emails':['info@'+self.DOMAIN]}
+        with f.app.app_context(),self.assertRaises(remote_ops.OperationUncertain):
+            remote_ops.execute(provider,actor,pending_key,'quota',self.DOMAIN,'info@'+self.DOMAIN,
+                                'acct-opaque',2097152)
+        with f.app.app_context(),self.assertRaises(remote_ops.OperationUncertain):
+            remote_ops.execute(provider,actor,pending_key,'quota',self.DOMAIN,'info@'+self.DOMAIN,
+                                'acct-opaque',2097152)
+        provider.set_quota.assert_called_once()
+        self.assertEqual(provider.read_individual_identity.call_count,2)
 
     def test_csrf_and_client_id_spoofing_fail_closed(self):
         bad=self.admin.post('/dashboard/email/lab/operations',headers=f.H,

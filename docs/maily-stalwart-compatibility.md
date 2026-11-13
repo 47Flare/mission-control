@@ -222,19 +222,25 @@ workflows JMAP para criar/editar/apagar domínios e contas, quota, alias,
 suspensão/reactivação e password; valida respostas de `set`, confirma
 propriedades por leitura e preserva IDs opacos. O journal Maily tem `remote_id`
 textual e o fluxo de criação/reconciliação aceita IDs JMAP string sem conversão
-para inteiro. As restantes mutações ainda não têm journal idempotente próprio
-nem rotas administrativas ligadas ao adaptador. Nenhuma escrita foi ensaiada
-numa instância descartável 1.1.0. `JMAP_WRITE_ENABLED` e
+para inteiro. Quota, alias, suspensão/reactivação e eliminação de contas têm
+rota superadmin e journal idempotente próprios. As mutações de domínio e
+password ainda não têm rotas administrativas ligadas ao adaptador. Nenhuma
+escrita foi ensaiada numa instância descartável 1.1.0. `JMAP_WRITE_ENABLED` e
 `OPERATIONAL_WRITES_ENABLED` mantêm-se falsos. O transporte antigo
 `/api/principal` é legado, incompatível com a API corrente e não deve ser usado.
 
 Lacunas Core ainda relevantes: endpoint/egress seguro para múltiplos servidores,
-entitlements `email_domain` resolvidos pelo Core e integração runtime da vista
-de configuração scoped no host DEV. A rota de quota, alias, suspensão e
-eliminação é superadmin-only e valida a identidade remota; permanece fechada
-pelas duas flags e deve ganhar journal idempotente no Maily antes de qualquer
-ensaio operacional. O journal de criação já suporta IDs opacos. Nenhuma flag
-foi activada nesta entrega.
+entitlements `email_domain` resolvidos pelo Core, integração runtime da vista
+de configuração scoped no host DEV e owner/contrato de migrations para o schema
+do plugin no Core modular. O journal remoto usa `EmailRepositoryPort`, mas a
+criação do respetivo schema permanece no inicializador legacy; não é executada
+por `CoreMailyPlugin.initialize`, conforme o contrato Core. A rota de quota,
+alias, suspensão e eliminação é superadmin-only e valida a identidade remota; permanece fechada
+pelas duas flags. As acções usam journal Maily próprio, com chave por actor,
+fingerprint da intenção e reconciliação por leitura; replay pendente não
+reenfileira a escrita. O journal de criação também suporta IDs opacos. Estes
+fluxos têm testes sintéticos, sem confirmação real numa instância 1.1.0.
+Nenhuma flag foi activada nesta entrega.
 
 ## Fontes primárias consultadas
 

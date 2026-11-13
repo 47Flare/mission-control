@@ -26,9 +26,13 @@ compatibility path for the earlier `CoreConfig` and `SecretProvider` contract.
 The JMAP write workflows and opaque string IDs are covered by synthetic tests,
 but no real write has been exercised against Stalwart 1.1.0. A superadmin route
 for account quota, aliases, suspension and guarded deletion is present, but
-those actions do not yet have a dedicated idempotent operation journal. The
-operational flags remain false.
+those actions use a separate actor-keyed journal with read-based reconciliation;
+replaying an uncertain request does not resend it. The operational flags remain
+false.
 This adapter has not yet been run inside the new settings provider composition.
+The new Core lifecycle does not run the legacy schema initializer, and the
+current Maily/Core ports have no plugin migration owner; a host-managed schema
+migration contract is still required before using this journal there.
 Server endpoint configuration remains
 restricted to the current approved 47Flare Stalwart hosts; a generic
 endpoint/egress resolver and per customer list grants are still Core

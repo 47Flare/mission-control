@@ -157,6 +157,8 @@ class JmapWriteAdapter(StalwartAdapter):
         observed = self.read_individual_identity(address)
         if not isinstance(observed, dict) or observed.get('id') != remote_id:
             raise EmailProviderError('Identidade do recurso não confirmada')
+        if observed.get('usedQuota') is not None and quota < observed['usedQuota']:
+            raise EmailProviderError('Quota inferior à utilização observada')
         result = self.set_object('Account', update={remote_id: {'quotas/maxDiskQuota': quota}},
                                  _allow_account=True)
         if remote_id not in result.get('updated', {}):
@@ -185,6 +187,21 @@ class JmapWriteAdapter(StalwartAdapter):
         if not isinstance(values, list) or len(values) != 1 or not isinstance(values[0], dict) or values[0].get('id') != remote_id:
             raise EmailProviderError('Conta Stalwart não confirmada')
         return values[0]
+
+    def account_suspension_matches(self, remote_id, suspended):
+        """Verify Maily's explicit account suspension overrides after a write."""
+        if type(suspended) is not bool:
+            raise ValueError('invalid suspension state')
+        raw = self._account_raw(remote_id)
+        permissions = raw.get('permissions', {})
+        if not isinstance(permissions, dict) or permissions.get('@type', 'Inherit') not in ('Inherit', 'Merge', 'Replace'):
+            raise EmailProviderError('Permissões Stalwart inválidas')
+        disabled = permissions.get('disabledPermissions', {})
+        if not isinstance(disabled, dict):
+            raise EmailProviderError('Permissões Stalwart inválidas')
+        required = ('authenticate', 'emailReceive', 'emailSend')
+        blocked = [disabled.get(name) is True for name in required]
+        return all(blocked) if suspended else not any(blocked)
 
     def change_alias(self, address, remote_id, alias, add=True):
         address, alias = self._address(address), self._address(alias)
@@ -269,10 +286,10 @@ class JmapWriteAdapter(StalwartAdapter):
             raise WriteUncertain(remote_id=remote_id)
         try:
             observed = self.read_individual_identity(address)
+            permissions_match = self.account_suspension_matches(remote_id, suspended)
         except EmailProviderError:
             raise WriteUncertain(remote_id=remote_id) from None
-        expected = 'suspended' if suspended else 'active'
-        if isinstance(observed, dict) and observed.get('suspension_state') == expected:
+        if isinstance(observed, dict) and observed.get('id') == remote_id and permissions_match:
             return {'id': remote_id, 'state': 'confirmed'}
         return {'id': remote_id, 'state': 'accepted_unverified'}
 
