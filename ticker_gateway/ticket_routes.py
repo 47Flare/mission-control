@@ -1,7 +1,7 @@
 """Dashboard ticket UI mounted only by an explicitly enabled Core plugin."""
 
 
-def create_ticket_blueprint(service, identity_provider):
+def create_ticket_blueprint(service, identity_provider, smtp_transport=None):
     from flask import Blueprint, abort, current_app, redirect, render_template, request
     from .tickets import TicketActor
     from pathlib import Path
@@ -24,7 +24,8 @@ def create_ticket_blueprint(service, identity_provider):
         current = actor()
         try:
             rows = service.list(current, status=request.args.get('status'),
-                                priority=request.args.get('priority'), query=request.args.get('q'))
+                                priority=request.args.get('priority'), query=request.args.get('q'),
+                                account_id=request.args.get('account_id') or None)
         except PermissionError:
             abort(403)
         except ValueError:
@@ -64,7 +65,7 @@ def create_ticket_blueprint(service, identity_provider):
         return render_template('ticker/ticket_detail.html', ticket=ticket,
                                messages=service.messages(current, ticket_id), admin=current.is_superadmin,
                                csrf_token=current_app.jinja_env.globals['core_csrf_token'](),
-                               events=service.repository.events(ticket_id))
+                               events=service.events(current,ticket_id))
 
     @bp.post('/<ticket_id>/reply')
     def ticket_reply(ticket_id):
@@ -105,5 +106,62 @@ def create_ticket_blueprint(service, identity_provider):
         except ValueError:
             abort(400)
         return redirect(f'/ticker/{ticket_id}', code=303)
+
+    @bp.get('/triage')
+    def triage_list():
+        current=actor()
+        if not current.is_superadmin: abort(403)
+        try:
+            items=service.list_triage(current)
+            candidates=service.triage_candidates(current,request.args.get('q',''))
+        except PermissionError: abort(403)
+        return render_template('ticker/triage.html',items=items,candidates=candidates,
+                               query=request.args.get('q',''),
+                               csrf_token=current_app.jinja_env.globals['core_csrf_token']())
+
+    @bp.post('/triage/<int:triage_id>')
+    def triage_resolve(triage_id):
+        current=actor()
+        if not current.is_superadmin: abort(403)
+        action=request.form.get('action','')
+        ticket_id=request.form.get('ticket_id') or None
+        try: service.resolve_triage(current,triage_id,action,ticket_id)
+        except PermissionError: abort(403)
+        except LookupError: abort(404)
+        except ValueError: abort(400)
+        return redirect('/ticker/triage',code=303)
+
+    @bp.get('/outbox')
+    def outbox_list():
+        current=actor()
+        if not current.is_superadmin: abort(403)
+        try:
+            if not service.authorization.authorize_ticket(current,'ticker:manage'):
+                abort(403)
+            rows=service.repository.list_outbox()
+        except PermissionError: abort(403)
+        return render_template('ticker/outbox.html',items=rows,
+                               csrf_token=current_app.jinja_env.globals['core_csrf_token']())
+
+    @bp.post('/outbox/<int:outbox_id>/reconcile')
+    def outbox_reconcile(outbox_id):
+        current=actor()
+        if not current.is_superadmin: abort(403)
+        try:
+            service.reconcile_outbox(current,outbox_id,request.form.get('decision',''),request.form.get('evidence',''))
+        except PermissionError: abort(403)
+        except LookupError: abort(404)
+        except ValueError: abort(400)
+        return redirect('/ticker/outbox',code=303)
+
+    @bp.post('/outbox/<int:outbox_id>/dispatch')
+    def outbox_dispatch(outbox_id):
+        current=actor()
+        if not current.is_superadmin: abort(403)
+        if smtp_transport is None: abort(503)
+        try: service.dispatch_outbox(current,outbox_id,smtp_transport)
+        except PermissionError: abort(403)
+        except LookupError: abort(404)
+        return redirect('/ticker/outbox',code=303)
 
     return bp

@@ -18,6 +18,7 @@ class TicketCoreRouteTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         repo = SQLiteTicketRepository(os.path.join(self.tmp.name, 'tickets.sqlite3'))
         repo.initialize()
+        self.repo=repo
         self.service = TicketService(repo, AllowAll())
         self.identity = SimpleNamespace(subject_id='u1', account_id='acct1', role='client', authenticated=True)
         app = Flask(__name__)
@@ -51,6 +52,18 @@ class TicketCoreRouteTests(unittest.TestCase):
         response = self.client.get('/ticker/' + ticket.id)
         self.assertEqual(response.status_code, 200)
         self.assertNotIn(b'private note', response.data)
+
+    def test_superadmin_triage_and_outbox_pages_are_available_only_to_admin(self):
+        raw=b'From: unknown@example.test\r\nSubject: unknown\r\n\r\nprivate'
+        from ticker_gateway.models import EmailOrigin,InboundEnvelope
+        from ticker_gateway.parsing import parse_email
+        self.repo.place_in_triage(InboundEnvelope(EmailOrigin('INBOX','1',8),raw),parse_email(raw),'identity_unverified')
+        self.assertEqual(self.client.get('/ticker/triage').status_code,403)
+        self.identity=SimpleNamespace(subject_id='admin',account_id=None,role='superadmin',authenticated=True)
+        triage=self.client.get('/ticker/triage')
+        self.assertEqual(triage.status_code,200)
+        self.assertIn(b'unknown@example.test',triage.data)
+        self.assertEqual(self.client.get('/ticker/outbox').status_code,200)
 
 
 if __name__ == '__main__': unittest.main()

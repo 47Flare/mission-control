@@ -56,7 +56,7 @@ class CoreV1PluginContractTests(unittest.TestCase):
     def test_manifest_matches_core_v1_shape_and_peers_are_optional(self):
         manifest = self.manifest()
         self.assertEqual(manifest['name'], 'ticker')
-        self.assertEqual(manifest['version'], '1.1.0')
+        self.assertEqual(manifest['version'], '1.3.0')
         self.assertEqual(manifest['entrypoint'], 'ticker_gateway:create_plugin')
         self.assertEqual(manifest['api_min'], '1.1.0')
         self.assertEqual(manifest['api_max'], '1.1.0')
@@ -132,6 +132,18 @@ class CoreV1PluginContractTests(unittest.TestCase):
             TickerConfig.from_mapping({'automatic_delivery': 'true'})
         with self.assertRaises(ValueError):
             TickerConfig.from_mapping({'workers_enabled': True})
+
+    def test_secret_config_is_namespaced_and_never_retained_in_config_object(self):
+        class Secrets:
+            def get_secret(self,key): return 'synthetic-config-secret' if key=='ticker.smtp.password' else None
+        config=TickerConfig.from_core({'enabled':True,'smtp':{
+            'host':'smtp.example.test','username':'ticker','sender':'support@example.test',
+            'password_secret':'ticker.smtp.password'}},Secrets())
+        self.assertNotIn('synthetic-config-secret',repr(config))
+        with self.assertRaisesRegex(ValueError,'must_not_be_in_configuration'):
+            TickerConfig.from_core({'smtp':{'host':'example','username':'u','sender':'a@b.test','password':'plain'}},Secrets())
+        with self.assertRaisesRegex(ValueError,'secret_reference_invalid'):
+            TickerConfig.from_core({'smtp':{'host':'example','username':'u','sender':'a@b.test','password_secret':'other.secret'}},Secrets())
 
     def test_shutdown_is_idempotent_and_starts_no_workers(self):
         context = CoreV1ContextFake()

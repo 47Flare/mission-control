@@ -13,6 +13,7 @@ from .tickets import (PRIORITIES, STATUSES, SQLiteTicketRepository, Ticket,
                       TicketActor, TicketAuthorizationPort, TicketMessage,
                       TicketRepository, TicketService)
 from .imap_smtp import IMAPSettings, IMAPTransport, SMTPSettings, SMTPTransport
+from .email_templates import RenderedEmail, public_reply, ticket_confirmation
 
 
 def create_plugin():
@@ -29,4 +30,5 @@ __all__ = [
     'IMAPSettings', 'IMAPTransport', 'PRIORITIES', 'STATUSES', 'SMTPSettings',
     'SMTPTransport', 'SQLiteTicketRepository', 'Ticket', 'TicketActor',
     'TicketAuthorizationPort', 'TicketMessage', 'TicketRepository', 'TicketService',
+    'RenderedEmail', 'public_reply', 'ticket_confirmation',
 ]

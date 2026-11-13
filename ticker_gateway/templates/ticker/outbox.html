@@ -1,0 +1,6 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Email outbox</title></head><body>
+<h1>Email outbox</h1><p>Accepted means accepted by SMTP, not delivered. Uncertain messages are never resent automatically.</p>
+<ul>{% for item in items %}<li>{{ item.id }} · {{ item.state }} · {{ item.recipient }} · {{ item.attempts }} attempts
+{% if item.state == 'pending' %}<form method="post" action="/ticker/outbox/{{ item.id }}/dispatch"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button>Send once now</button></form>{% endif %}
+{% if item.state == 'uncertain' %}<form method="post" action="/ticker/outbox/{{ item.id }}/reconcile"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><select name="decision"><option value="accepted">Accepted</option><option value="rejected">Rejected</option></select><input name="evidence" maxlength="500" required><button>Reconcile (no resend)</button></form>{% endif %}</li>{% else %}<li>No messages</li>{% endfor %}</ul>
+</body></html>

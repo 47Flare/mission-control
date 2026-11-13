@@ -35,3 +35,12 @@ class CoreTicketAuthorization:
             return bool(decision and decision.allowed)
         except (ImportError, AttributeError, TypeError, ValueError):
             return False
+
+    def authorize_email_recipient(self, actor, owner_account_id, recipient, sender_identity):
+        ports=getattr(self.services,'plugin_ports',{})
+        checker=ports.get('ticker.email_recipient_authorizer') if hasattr(ports,'get') else None
+        if not callable(checker): return False
+        try:
+            return bool(checker(actor,owner_account_id,recipient,sender_identity))
+        except Exception:
+            return False

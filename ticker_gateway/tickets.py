@@ -1,6 +1,6 @@
 """Account-scoped ticket domain and repository contracts."""
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Protocol, Sequence
 
 
@@ -51,6 +51,8 @@ class TicketAuthorizationPort(Protocol):
     """Core authorization is evaluated for every operation."""
     def authorize_ticket(self, actor: TicketActor, permission: str,
                          owner_account_id: str | None = None) -> bool: ...
+    def authorize_email_recipient(self, actor: TicketActor, owner_account_id: str,
+                                  recipient: str, sender_identity: str) -> bool: ...
 
 
 class TicketRepository(Protocol):
@@ -61,7 +63,8 @@ class TicketRepository(Protocol):
     def get_ticket(self, ticket_id: str) -> Ticket | None: ...
     def list_tickets(self, owner_account_id: str | None = None,
                      status: str | None = None, priority: str | None = None,
-                     query: str | None = None, limit: int = 100) -> Sequence[Ticket]: ...
+                     query: str | None = None, limit: int = 100,
+                     include_internal_search: bool = False) -> Sequence[Ticket]: ...
     def messages(self, ticket_id: str, include_internal: bool) -> Sequence[TicketMessage]: ...
     def add_message(self, ticket_id: str, actor: TicketActor, body: str,
                     internal: bool = False, message_id: str | None = None,
@@ -72,6 +75,8 @@ class TicketRepository(Protocol):
     def ingest_new_ticket(self, source_key: str, owner_account_id: str, subject: str,
                           body: str, actor: TicketActor, message_id: str | None,
                           in_reply_to: str | None, references: tuple[str, ...]) -> Ticket | None: ...
+    def enqueue_public_message(self, ticket_id: str, message_id: int, recipient: str,
+                               sender_identity: str, idempotency_key: str) -> int: ...
 
 
 class TicketService:
@@ -114,7 +119,7 @@ class TicketService:
             raise PermissionError('authorization_denied')
         return ticket
 
-    def list(self, actor: TicketActor, *, status=None, priority=None, query=None, limit=100):
+    def list(self, actor: TicketActor, *, status=None, priority=None, query=None, limit=100, account_id=None):
         permission = 'ticker:admin' if actor.is_superadmin else 'ticker:view'
         if status is not None and status not in STATUSES:
             raise ValueError('invalid_status')
@@ -122,8 +127,15 @@ class TicketService:
             raise ValueError('invalid_priority')
         if not self.authorization.authorize_ticket(actor, permission, None if actor.is_superadmin else actor.account_id):
             raise PermissionError('authorization_denied')
-        return self.repository.list_tickets(None if actor.is_superadmin else actor.account_id,
-                                            status, priority, query, max(1, min(int(limit), 200)))
+        if account_id is not None and not actor.is_superadmin:
+            raise PermissionError('account_filter_admin_only')
+        if account_id is not None and not self.authorization.authorize_ticket(actor,'ticker:manage',account_id):
+            raise PermissionError('authorization_denied')
+        rows=self.repository.list_tickets(account_id if actor.is_superadmin and account_id else None if actor.is_superadmin else actor.account_id,
+                                            status, priority, query, max(1, min(int(limit), 200)),actor.is_superadmin)
+        if actor.is_superadmin:
+            rows=tuple(ticket for ticket in rows if self.authorization.authorize_ticket(actor,'ticker:manage',ticket.owner_account_id))
+        return rows
 
     def inbound(self, identity: TicketActor, parsed, envelope):
         """Process a verified inbound envelope once; unknown identity remains triage."""
@@ -131,16 +143,16 @@ class TicketService:
         repository = self.repository
         try:
             if getattr(parsed, 'auto_submitted', False):
-                if not repository.reserve_email_origin(source_key):
-                    return {'status': 'duplicate', 'source_key': source_key}
-                repository.complete_email_origin(source_key, 'triage')
+                repository.place_in_triage(envelope, parsed, 'automatic_or_loop_message')
                 return {'status': 'triage', 'reason': 'automatic_message', 'source_key': source_key}
-            match = repository.find_thread_ticket(parsed.references, parsed.in_reply_to)
+            matches=repository.find_thread_matches(parsed.references,parsed.in_reply_to)
+            if len(matches)>1:
+                repository.place_in_triage(envelope,parsed,'ambiguous_thread')
+                return {'status':'triage','reason':'ambiguous_thread','source_key':source_key}
+            match=matches[0] if matches else None
             if match is None:
                 if not self.authorization.authorize_ticket(identity, 'ticker:create', identity.account_id):
-                    if not repository.reserve_email_origin(source_key):
-                        return {'status': 'duplicate', 'source_key': source_key}
-                    repository.complete_email_origin(source_key, 'triage')
+                    repository.place_in_triage(envelope, parsed, 'identity_not_authorized')
                     return {'status': 'triage', 'reason': 'identity_not_authorized', 'source_key': source_key}
                 ticket = repository.ingest_new_ticket(source_key, identity.account_id,
                     parsed.subject[:MAX_SUBJECT] or 'Email support', parsed.text[:MAX_BODY] or '[empty message]',
@@ -149,9 +161,7 @@ class TicketService:
                     return {'status': 'duplicate', 'source_key': source_key}
                 return {'status': 'created', 'source_key': source_key, 'ticket_id': ticket.id}
             if match.owner_account_id != identity.account_id or not self.authorization.authorize_ticket(identity, 'ticker:reply', match.owner_account_id):
-                if not repository.reserve_email_origin(source_key):
-                    return {'status': 'duplicate', 'source_key': source_key}
-                repository.complete_email_origin(source_key, 'triage')
+                repository.place_in_triage(envelope, parsed, 'ticket_not_authorized')
                 return {'status': 'triage', 'reason': 'ticket_not_authorized', 'source_key': source_key}
             if not repository.ingest_inbound_reply(source_key, match.id, identity, parsed):
                 return {'status': 'duplicate', 'source_key': source_key}
@@ -159,11 +169,19 @@ class TicketService:
         except Exception:
             raise
 
+    def inbound_unverified(self, parsed, envelope, reason='identity_unverified'):
+        return self.repository.place_in_triage(envelope, parsed, reason)
+
     def messages(self, actor: TicketActor, ticket_id: str):
         ticket = self.get(actor, ticket_id)
         if ticket is None:
             return None
         return self.repository.messages(ticket_id, include_internal=actor.is_superadmin)
+
+    def events(self, actor:TicketActor, ticket_id:str):
+        ticket=self.get(actor,ticket_id)
+        if ticket is None: return None
+        return self.repository.events(ticket_id,include_internal=actor.is_superadmin)
 
     def reply(self, actor: TicketActor, ticket_id: str, body: str, *, internal=False,
               message_id=None, in_reply_to=None, references=()):
@@ -208,6 +226,9 @@ class TicketService:
             raise PermissionError('message_not_deliverable')
         if not self.authorization.authorize_ticket(actor, 'ticker:manage', ticket.owner_account_id):
             raise PermissionError('authorization_denied')
+        recipient_check=getattr(self.authorization,'authorize_email_recipient',None)
+        if not callable(recipient_check) or not recipient_check(actor,ticket.owner_account_id,recipient,sender_identity):
+            raise PermissionError('recipient_not_authorized')
         thread = tuple(item.message_id for item in messages
                        if not item.internal and item.message_id and item.id != message.id)
         outbound = OutboundMessage(
@@ -222,14 +243,75 @@ class TicketService:
             public_ticket_number=f'47FL-{ticket.number:06d}')
         if message.author_id != actor.user_id and not actor.is_superadmin:
             raise PermissionError('delivery_actor_mismatch')
-        result = transport.submit(outbound, outbound.idempotency_key)
-        if result not in (SubmissionResult.ACCEPTED, SubmissionResult.REJECTED, SubmissionResult.UNKNOWN):
-            raise ValueError('invalid_submission_result')
-        self.repository.record_event(ticket.id, actor,
-            'smtp_accepted_not_delivery' if result == SubmissionResult.ACCEPTED else
-            'smtp_rejected' if result == SubmissionResult.REJECTED else 'smtp_result_uncertain',
-            new_value=outbound.idempotency_key)
-        return result
+        return self.repository.enqueue_public_message(ticket.id, message.id, recipient,
+                                                       sender_identity, outbound.idempotency_key)
+
+    def list_triage(self, actor):
+        if not actor.is_superadmin or not self.authorization.authorize_ticket(actor, 'ticker:manage'):
+            raise PermissionError('authorization_denied')
+        return self.repository.list_triage()
+
+    def triage_candidates(self, actor, query=''):
+        if not actor.is_superadmin or not self.authorization.authorize_ticket(actor,'ticker:manage'):
+            raise PermissionError('authorization_denied')
+        return tuple(ticket for ticket in self.repository.triage_candidates(query)
+                     if self.authorization.authorize_ticket(actor,'ticker:manage',ticket.owner_account_id))
+
+    def resolve_triage(self, actor, triage_id, action, ticket_id=None):
+        if not actor.is_superadmin or not self.authorization.authorize_ticket(actor, 'ticker:manage'):
+            raise PermissionError('authorization_denied')
+        if action == 'associate':
+            ticket = self.get(actor, ticket_id)
+            if ticket is None: raise LookupError('ticket_not_found')
+            if not self.authorization.authorize_ticket(actor, 'ticker:manage', ticket.owner_account_id):
+                raise PermissionError('authorization_denied')
+        triage=self.repository.triage_record(triage_id)
+        if triage is None: raise LookupError('triage_not_found')
+        return self.repository.resolve_triage(triage_id, actor, action, ticket_id)
+
+    def dispatch_outbox(self, actor, outbox_id, transport):
+        if not actor.is_superadmin or not self.authorization.authorize_ticket(actor, 'ticker:manage'):
+            raise PermissionError('authorization_denied')
+        item, attempt = self.repository.claim_outbox(outbox_id)
+        if item is None: return attempt
+        ticket = self.get(actor, item['ticket_id'])
+        if ticket is None:
+            self.repository.cancel_outbox_claim(item['id'],attempt)
+            return 'ticket_unavailable'
+        if not self.authorization.authorize_ticket(actor,'ticker:manage',ticket.owner_account_id):
+            self.repository.cancel_outbox_claim(item['id'],attempt)
+            raise PermissionError('authorization_denied')
+        recipient_check=getattr(self.authorization,'authorize_email_recipient',None)
+        if not callable(recipient_check) or not recipient_check(actor,ticket.owner_account_id,item['recipient'],item['sender_identity']):
+            self.repository.cancel_outbox_claim(item['id'],attempt)
+            raise PermissionError('recipient_not_authorized')
+        messages = self.repository.messages(ticket.id, include_internal=False)
+        message = next((entry for entry in messages if entry.id == item['message_id']), None)
+        if message is None:
+            self.repository.cancel_outbox_claim(item['id'],attempt)
+            return 'message_not_deliverable'
+        thread = tuple(entry.message_id for entry in messages if entry.message_id and entry.id != message.id)
+        from .models import OutboundMessage, SubmissionResult
+        outbound = OutboundMessage(str(item['id']),item['idempotency_key'],ticket.id,ticket.owner_account_id,
+            'superadmin',item['recipient'],item['sender_identity'],
+            f'Re: [47FL-{ticket.number:06d}] {ticket.subject}',message.body,
+            message.message_id or f'<ticker-{ticket.id}-{message.id}@47flare.invalid>',
+            message.in_reply_to,tuple(message.references) or thread,f'47FL-{ticket.number:06d}')
+        try:
+            result = transport.submit(outbound, attempt)
+        except Exception:
+            result = SubmissionResult.UNKNOWN
+        return self.repository.finish_outbox(item['id'], attempt, result)
+
+    def reconcile_outbox(self, actor, outbox_id, decision, evidence):
+        if not actor.is_superadmin or not self.authorization.authorize_ticket(actor, 'ticker:manage'):
+            raise PermissionError('authorization_denied')
+        item=self.repository.outbox_item(outbox_id)
+        if item is None: raise LookupError('outbox_not_found')
+        ticket=self.get(actor,item['ticket_id'])
+        if ticket is None or not self.authorization.authorize_ticket(actor,'ticker:manage',ticket.owner_account_id):
+            raise PermissionError('authorization_denied')
+        return self.repository.reconcile_outbox(outbox_id, actor, decision, evidence)
 
 
 class SQLiteTicketRepository:
@@ -264,8 +346,7 @@ class SQLiteTicketRepository:
               id INTEGER PRIMARY KEY AUTOINCREMENT, ticket_id TEXT NOT NULL REFERENCES ticker_tickets(id) ON DELETE RESTRICT,
               author_id TEXT NOT NULL, body TEXT NOT NULL CHECK(length(body) BETWEEN 1 AND 6000),
               internal INTEGER NOT NULL CHECK(internal IN (0,1)), created_at TEXT NOT NULL,
-              message_id TEXT, in_reply_to TEXT, references_json TEXT NOT NULL DEFAULT '[]',
-              UNIQUE(message_id)
+              message_id TEXT, in_reply_to TEXT, references_json TEXT NOT NULL DEFAULT '[]'
             );
             CREATE TABLE IF NOT EXISTS ticker_email_origins (
               source_key TEXT PRIMARY KEY, ticket_id TEXT REFERENCES ticker_tickets(id) ON DELETE RESTRICT,
@@ -275,12 +356,41 @@ class SQLiteTicketRepository:
               mailbox TEXT PRIMARY KEY, uidvalidity TEXT NOT NULL, last_uid INTEGER NOT NULL CHECK(last_uid >= 0),
               updated_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS ticker_email_triage (
+              id INTEGER PRIMARY KEY AUTOINCREMENT, source_key TEXT NOT NULL UNIQUE,
+              mailbox TEXT NOT NULL, uidvalidity TEXT NOT NULL, uid INTEGER NOT NULL,
+              sender TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL,
+              message_id TEXT, in_reply_to TEXT, references_json TEXT NOT NULL,
+              status TEXT NOT NULL CHECK(status IN ('pending','associated','rejected','archived')),
+              reason TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+              resolved_by TEXT, resolved_ticket_id TEXT
+            );
+            CREATE TABLE IF NOT EXISTS ticker_email_triage_events (
+              id INTEGER PRIMARY KEY AUTOINCREMENT, triage_id INTEGER NOT NULL REFERENCES ticker_email_triage(id) ON DELETE RESTRICT,
+              actor_id TEXT NOT NULL, action TEXT NOT NULL, ticket_id TEXT, created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS ticker_outbox (
+              id INTEGER PRIMARY KEY AUTOINCREMENT, idempotency_key TEXT NOT NULL UNIQUE,
+              ticket_id TEXT NOT NULL REFERENCES ticker_tickets(id) ON DELETE RESTRICT,
+              message_id INTEGER NOT NULL REFERENCES ticker_messages(id) ON DELETE RESTRICT,
+              recipient TEXT NOT NULL, sender_identity TEXT NOT NULL,
+              state TEXT NOT NULL CHECK(state IN ('pending','sending','accepted','rejected','uncertain','reconciled')),
+              attempts INTEGER NOT NULL DEFAULT 0, lease_token TEXT, lease_until TEXT,
+              smtp_reference TEXT, last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+              UNIQUE(message_id)
+            );
+            CREATE TABLE IF NOT EXISTS ticker_outbox_attempts (
+              id INTEGER PRIMARY KEY AUTOINCREMENT, outbox_id INTEGER NOT NULL REFERENCES ticker_outbox(id) ON DELETE RESTRICT,
+              attempt_token TEXT NOT NULL UNIQUE, state TEXT NOT NULL,
+              started_at TEXT NOT NULL, finished_at TEXT, detail TEXT
+            );
             CREATE TABLE IF NOT EXISTS ticker_events (
               id INTEGER PRIMARY KEY AUTOINCREMENT, ticket_id TEXT NOT NULL REFERENCES ticker_tickets(id) ON DELETE RESTRICT,
               actor_id TEXT NOT NULL, action TEXT NOT NULL, old_value TEXT, new_value TEXT, created_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS ticker_tickets_owner_updated ON ticker_tickets(owner_account_id,updated_at DESC);
             CREATE INDEX IF NOT EXISTS ticker_messages_ticket ON ticker_messages(ticket_id,id);
+            CREATE INDEX IF NOT EXISTS ticker_messages_message_id ON ticker_messages(message_id);
             CREATE INDEX IF NOT EXISTS ticker_events_ticket ON ticker_events(ticket_id,id);
             ''')
         finally:
@@ -347,14 +457,15 @@ class SQLiteTicketRepository:
             return self._ticket(db.execute('SELECT * FROM ticker_tickets WHERE id=?', (ticket_id,)).fetchone())
         finally: db.close()
 
-    def list_tickets(self, owner_account_id=None, status=None, priority=None, query=None, limit=100):
+    def list_tickets(self, owner_account_id=None, status=None, priority=None, query=None, limit=100,
+                     include_internal_search=False):
         clauses, args = [], []
         if owner_account_id is not None: clauses.append('owner_account_id=?'); args.append(owner_account_id)
         if status is not None: clauses.append('status=?'); args.append(status)
         if priority is not None: clauses.append('priority=?'); args.append(priority)
         if query:
-            clauses.append('(subject LIKE ? OR id LIKE ? OR CAST(number AS TEXT) LIKE ?)')
-            args.extend([f'%{query}%'] * 3)
+            clauses.append('(subject LIKE ? OR id LIKE ? OR CAST(number AS TEXT) LIKE ? OR EXISTS(SELECT 1 FROM ticker_messages sm WHERE sm.ticket_id=ticker_tickets.id AND sm.body LIKE ?'+('' if include_internal_search else ' AND sm.internal=0')+'))')
+            args.extend([f'%{query}%'] * 4)
         sql = 'SELECT * FROM ticker_tickets' + (' WHERE ' + ' AND '.join(clauses) if clauses else '') + ' ORDER BY updated_at DESC LIMIT ?'
         args.append(max(1, min(int(limit), 200)))
         db = self._connect()
@@ -371,11 +482,11 @@ class SQLiteTicketRepository:
         return tuple(TicketMessage(row['id'], row['ticket_id'], row['author_id'], row['body'], bool(row['internal']),
                                    row['created_at'], row['message_id'], row['in_reply_to'], tuple(json.loads(row['references_json']))) for row in rows)
 
-    def events(self, ticket_id):
+    def events(self, ticket_id, include_internal=False):
         db = self._connect()
         try:
-            return tuple(dict(row) for row in db.execute(
-                'SELECT * FROM ticker_events WHERE ticket_id=? ORDER BY id', (ticket_id,)).fetchall())
+            query='SELECT * FROM ticker_events WHERE ticket_id=?'+('' if include_internal else " AND action!='internal_note'")+' ORDER BY id'
+            return tuple(dict(row) for row in db.execute(query,(ticket_id,)).fetchall())
         finally: db.close()
 
     def record_event(self, ticket_id, actor, action, old_value=None, new_value=None):
@@ -407,17 +518,245 @@ class SQLiteTicketRepository:
     def find_by_message_id(self, message_id):
         db = self._connect()
         try:
-            row = db.execute('''SELECT t.* FROM ticker_tickets t JOIN ticker_messages m ON m.ticket_id=t.id
-                                WHERE m.message_id=? LIMIT 1''', (message_id,)).fetchone()
+            rows = db.execute('''SELECT DISTINCT t.* FROM ticker_tickets t JOIN ticker_messages m ON m.ticket_id=t.id
+                                WHERE m.message_id=? LIMIT 2''', (message_id,)).fetchall()
+            if len(rows)>1: return None
+            row=rows[0] if rows else None
             return self._ticket(row)
         finally: db.close()
 
+    def place_in_triage(self, envelope, parsed, reason):
+        import json
+        key = envelope.origin.source_key
+        db = self._connect()
+        try:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute('INSERT OR IGNORE INTO ticker_email_origins(source_key,outcome,created_at) VALUES(?,?,?)',
+                       (key, 'triage', _now()))
+            sender = parsed.sender if parsed else '[unparseable]'
+            subject = parsed.subject if parsed else '[unparseable message]'
+            body = parsed.text if parsed else ''
+            message_id = parsed.message_id if parsed else None
+            in_reply_to = parsed.in_reply_to if parsed else None
+            references = json.dumps(list(parsed.references)) if parsed else '[]'
+            db.execute('''INSERT OR IGNORE INTO ticker_email_triage
+                (source_key,mailbox,uidvalidity,uid,sender,subject,body,message_id,in_reply_to,references_json,status,reason,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,'pending',?,?,?)''',
+                (key,envelope.origin.mailbox,envelope.origin.uidvalidity,envelope.origin.uid,
+                 sender,subject,body,message_id,in_reply_to,references,str(reason)[:120],_now(),_now()))
+            db.commit()
+            return db.execute('SELECT id FROM ticker_email_triage WHERE source_key=?',(key,)).fetchone()['id']
+        except Exception:
+            db.rollback(); raise
+        finally: db.close()
+
+    def list_triage(self, status='pending', limit=100):
+        db = self._connect()
+        try:
+            return tuple(dict(row) for row in db.execute(
+                'SELECT id,source_key,sender,subject,body,message_id,in_reply_to,references_json,status,reason,created_at FROM ticker_email_triage WHERE status=? ORDER BY id LIMIT ?',
+                (status,max(1,min(int(limit),200)))).fetchall())
+        finally: db.close()
+
+    def resolve_triage(self, triage_id, actor, action, ticket_id=None):
+        import json
+        if action not in ('associate','reject','archive'):
+            raise ValueError('invalid_triage_action')
+        db = self._connect()
+        try:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT * FROM ticker_email_triage WHERE id=? AND status=\'pending\'',(triage_id,)).fetchone()
+            if row is None:
+                db.rollback(); return False
+            outcome = {'associate':'associated','reject':'rejected','archive':'archived'}[action]
+            if action == 'associate':
+                ticket = db.execute('SELECT * FROM ticker_tickets WHERE id=?',(ticket_id,)).fetchone()
+                if ticket is None: raise LookupError('ticket_not_found')
+                # The caller has already performed current Core authorization for this ticket.
+                db.execute('''INSERT INTO ticker_messages(ticket_id,author_id,body,internal,created_at,message_id,in_reply_to,references_json)
+                              VALUES(?,?,?,0,?,?,?,?)''',
+                    (ticket_id,actor.user_id,row['body'] or '[empty message]',_now(),row['message_id'],row['in_reply_to'],row['references_json']))
+                db.execute('UPDATE ticker_tickets SET updated_at=? WHERE id=?',(_now(),ticket_id))
+            db.execute('UPDATE ticker_email_triage SET status=?,updated_at=?,resolved_by=?,resolved_ticket_id=? WHERE id=?',
+                       (outcome,_now(),actor.user_id,ticket_id if action=='associate' else None,triage_id))
+            db.execute('UPDATE ticker_email_origins SET outcome=?,ticket_id=? WHERE source_key=?',
+                       (outcome,ticket_id if action=='associate' else None,row['source_key']))
+            db.execute('INSERT INTO ticker_email_triage_events(triage_id,actor_id,action,ticket_id,created_at) VALUES(?,?,?,?,?)',
+                       (triage_id,actor.user_id,action,ticket_id,_now()))
+            db.execute('INSERT INTO ticker_events(ticket_id,actor_id,action,new_value,created_at) VALUES(?,?,?,?,?)',
+                       (ticket_id or 'triage',actor.user_id,'email_triage_'+action,str(triage_id),_now())) if ticket_id else None
+            db.commit(); return True
+        except Exception:
+            db.rollback(); raise
+        finally: db.close()
+
+    def triage_record(self, triage_id):
+        db=self._connect()
+        try:
+            row=db.execute('SELECT * FROM ticker_email_triage WHERE id=?',(triage_id,)).fetchone()
+            return dict(row) if row else None
+        finally: db.close()
+
+    def triage_candidates(self, query='', limit=50):
+        db=self._connect()
+        try:
+            term='%'+str(query)[:100]+'%'
+            return tuple(self._ticket(row) for row in db.execute('''SELECT * FROM ticker_tickets
+                WHERE subject LIKE ? OR id LIKE ? OR CAST(number AS TEXT) LIKE ?
+                ORDER BY updated_at DESC LIMIT ?''',(term,term,term,max(1,min(int(limit),100)))).fetchall())
+        finally: db.close()
+
+    def enqueue_public_message(self, ticket_id, message_id, recipient, sender_identity, idempotency_key):
+        db = self._connect()
+        try:
+            db.execute('BEGIN IMMEDIATE')
+            message = db.execute('SELECT internal FROM ticker_messages WHERE id=? AND ticket_id=?',
+                                 (message_id,ticket_id)).fetchone()
+            if message is None or message['internal']:
+                raise PermissionError('message_not_deliverable')
+            existing=db.execute('SELECT id,ticket_id,message_id,recipient,sender_identity FROM ticker_outbox WHERE idempotency_key=?',(idempotency_key,)).fetchone()
+            if existing:
+                if (existing['ticket_id'],existing['message_id'],existing['recipient'],existing['sender_identity']) != (ticket_id,message_id,recipient,sender_identity):
+                    raise ValueError('outbox_idempotency_conflict')
+                db.commit(); return existing['id']
+            db.execute('''INSERT OR IGNORE INTO ticker_outbox
+                (idempotency_key,ticket_id,message_id,recipient,sender_identity,state,created_at,updated_at)
+                VALUES(?,?,?,?,?,'pending',?,?)''',
+                (idempotency_key,ticket_id,message_id,recipient,sender_identity,_now(),_now()))
+            row = db.execute('SELECT id FROM ticker_outbox WHERE idempotency_key=?',(idempotency_key,)).fetchone()
+            db.commit(); return row['id']
+        except Exception:
+            db.rollback(); raise
+        finally: db.close()
+
+    def claim_outbox(self, outbox_id):
+        import uuid
+        db=self._connect()
+        try:
+            db.execute('BEGIN IMMEDIATE')
+            row=db.execute('SELECT * FROM ticker_outbox WHERE id=?',(outbox_id,)).fetchone()
+            if row is None: db.rollback(); return None,'not_found'
+            if row['state'] in ('uncertain','accepted','rejected','reconciled','sending'):
+                db.rollback(); return None,row['state']
+            token=uuid.uuid4().hex; now_dt=datetime.now(timezone.utc); now=now_dt.isoformat()
+            lease_until=(now_dt+timedelta(minutes=2)).isoformat()
+            updated=db.execute("UPDATE ticker_outbox SET state='sending',attempts=attempts+1,lease_token=?,lease_until=?,updated_at=? WHERE id=? AND state='pending'",
+                       (token,lease_until,now,outbox_id))
+            if updated.rowcount != 1: db.rollback(); return None,'busy'
+            db.execute('INSERT INTO ticker_outbox_attempts(outbox_id,attempt_token,state,started_at) VALUES(?,?,\'sending\',?)',
+                       (outbox_id,token,now))
+            claimed=dict(db.execute('SELECT * FROM ticker_outbox WHERE id=?',(outbox_id,)).fetchone())
+            db.commit(); return claimed,token
+        except Exception:
+            db.rollback(); raise
+        finally: db.close()
+
+    def finish_outbox(self, outbox_id, attempt_token, result):
+        from .models import SubmissionResult
+        state={SubmissionResult.ACCEPTED:'accepted',SubmissionResult.REJECTED:'rejected',SubmissionResult.UNKNOWN:'uncertain'}.get(result)
+        if state is None: raise ValueError('invalid_submission_result')
+        db=self._connect()
+        try:
+            db.execute('BEGIN IMMEDIATE')
+            row=db.execute('SELECT state,lease_token FROM ticker_outbox WHERE id=?',(outbox_id,)).fetchone()
+            if row is None or row['state']!='sending' or row['lease_token']!=attempt_token:
+                db.rollback(); return 'stale_attempt'
+            now=_now()
+            db.execute('UPDATE ticker_outbox SET state=?,lease_until=NULL,updated_at=? WHERE id=?',(state,now,outbox_id))
+            db.execute('UPDATE ticker_outbox_attempts SET state=?,finished_at=? WHERE attempt_token=?',(state,now,attempt_token))
+            db.commit(); return state
+        except Exception:
+            db.rollback(); raise
+        finally: db.close()
+
+    def cancel_outbox_claim(self, outbox_id, attempt_token):
+        db=self._connect()
+        try:
+            db.execute('BEGIN IMMEDIATE')
+            row=db.execute('SELECT state,lease_token FROM ticker_outbox WHERE id=?',(outbox_id,)).fetchone()
+            if row is None or row['state']!='sending' or row['lease_token']!=attempt_token:
+                db.rollback(); return False
+            now=_now()
+            db.execute("UPDATE ticker_outbox SET state='pending',lease_token=NULL,lease_until=NULL,updated_at=? WHERE id=?",(now,outbox_id))
+            db.execute("UPDATE ticker_outbox_attempts SET state='cancelled',finished_at=?,detail='authorization_revoked_before_smtp' WHERE attempt_token=?",(now,attempt_token))
+            db.commit(); return True
+        except Exception:
+            db.rollback(); raise
+        finally: db.close()
+
+    def recover_outbox_after_restart(self):
+        """A crash during SMTP is ambiguous; never turn sending back into pending."""
+        db=self._connect()
+        try:
+            db.execute('BEGIN IMMEDIATE')
+            now=_now()
+            rows=db.execute("SELECT id,lease_token FROM ticker_outbox WHERE state='sending' AND lease_until<=?",(now,)).fetchall()
+            for row in rows:
+                db.execute("UPDATE ticker_outbox SET state='uncertain',lease_until=NULL,updated_at=? WHERE id=?",
+                           (now,row['id']))
+                db.execute("UPDATE ticker_outbox_attempts SET state='uncertain',finished_at=?,detail='process_restart_during_submission' WHERE attempt_token=?",
+                           (now,row['lease_token']))
+            db.commit(); return len(rows)
+        except Exception:
+            db.rollback(); raise
+        finally: db.close()
+
+    def reconcile_outbox(self, outbox_id, actor, decision, evidence):
+        import uuid
+        if decision not in ('accepted','rejected') or not isinstance(evidence,str) or not evidence.strip() or len(evidence)>500:
+            raise ValueError('invalid_reconciliation')
+        db=self._connect()
+        try:
+            db.execute('BEGIN IMMEDIATE')
+            row=db.execute('SELECT state FROM ticker_outbox WHERE id=?',(outbox_id,)).fetchone()
+            if row is None: raise LookupError('outbox_not_found')
+            if row['state']!='uncertain': raise ValueError('outbox_not_uncertain')
+            now=_now()
+            db.execute("UPDATE ticker_outbox SET state='reconciled',smtp_reference=?,last_error=?,updated_at=? WHERE id=?",
+                       (decision, evidence.strip(), now,outbox_id))
+            db.execute('INSERT INTO ticker_outbox_attempts(outbox_id,attempt_token,state,started_at,finished_at,detail) VALUES(?,?,?,?,?,?)',
+                       (outbox_id,'reconcile-'+str(outbox_id)+'-'+str(uuid.uuid4().hex),decision,now,now,evidence.strip()))
+            db.commit(); return 'reconciled_'+decision
+        except Exception:
+            db.rollback(); raise
+        finally: db.close()
+
+    def list_outbox(self, states=None, limit=100):
+        db=self._connect()
+        try:
+            sql='SELECT id,idempotency_key,ticket_id,message_id,recipient,state,attempts,created_at,updated_at,last_error FROM ticker_outbox'
+            args=[]
+            if states:
+                values=tuple(states); sql+=' WHERE state IN ('+','.join('?' for _ in values)+')'; args.extend(values)
+            sql+=' ORDER BY id LIMIT ?'; args.append(max(1,min(int(limit),200)))
+            return tuple(dict(row) for row in db.execute(sql,args).fetchall())
+        finally: db.close()
+
+    def outbox_item(self, outbox_id):
+        db=self._connect()
+        try:
+            row=db.execute('SELECT * FROM ticker_outbox WHERE id=?',(outbox_id,)).fetchone()
+            return dict(row) if row else None
+        finally: db.close()
+
     def find_thread_ticket(self, references=(), in_reply_to=None):
+        matches=self.find_thread_matches(references,in_reply_to)
+        return matches[0] if len(matches)==1 else None
+
+    def find_thread_matches(self, references=(), in_reply_to=None):
         candidates = tuple(dict.fromkeys(([in_reply_to] if in_reply_to else []) + list(reversed(references))))
+        matches={}
         for message_id in candidates:
-            match = self.find_by_message_id(message_id)
-            if match is not None: return match
-        return None
+            for match in self.find_all_by_message_id(message_id): matches[match.id]=match
+        return tuple(matches.values())
+
+    def find_all_by_message_id(self,message_id):
+        db=self._connect()
+        try:
+            rows=db.execute('''SELECT DISTINCT t.* FROM ticker_tickets t JOIN ticker_messages m ON m.ticket_id=t.id
+                               WHERE m.message_id=? LIMIT 10''',(message_id,)).fetchall()
+            return tuple(self._ticket(row) for row in rows)
+        finally: db.close()
 
     def reserve_email_origin(self, source_key):
         db = self._connect()

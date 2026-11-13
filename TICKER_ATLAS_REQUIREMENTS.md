@@ -1,8 +1,8 @@
 # Ticker — requisitos para integração Atlas
 
-**Estado:** proposta para revisão do Atlas; não altera o Core nem declara capacidades inexistentes como operacionais.  
-**Branch:** `agent/ticker`  
-**Commit de base:** `ab18f91d1bd9b422b5382c3a10b7b22f6defe9ae`  
+**Estado:** proposta para revisão do Atlas; não altera o Core nem declara capacidades inexistentes como operacionais.
+**Branch:** `agent/ticker`
+**Commit inicial da auditoria:** `ab18f91d1bd9b422b5382c3a10b7b22f6defe9ae`; implementação atual continuada nos commits posteriores da mesma branch.
 **Contrato consultado:** Core Plugin Contract v1.0 / API `1.1.0`, guia `PLUGIN_AGENT_START_HERE.md` na worktree `atlas-plugin-standalone`; referências estáveis `1d110fb47fc67bb8bc19a2bd4b46d3e18dd68e09` e SDK `8e464ff0d9d9ece0dce2c86c896c7f9f9f2aeee5`. A versão mais recente deste contrato aprovada pelo Atlas não pôde ser confirmada: o guia fixa estas referências e a worktree local consultada não estava sincronizada com uma revisão remota verificada. A branch do Ticker já existente foi preservada.
 
 ## Resumo da auditoria e estado
@@ -18,7 +18,7 @@ O checkout contém dois níveis que não devem ser confundidos:
 | B — reutilizável após adaptação | regras históricas de número público `47FL-…`, threading por `Message-ID`/`In-Reply-To`/`References`, deduplicação, cursores IMAP, triagem e reconciliação; lógica de tickets/mensagens/notas/estados em `support.py`; templates e interação no Dashboard | Recuperar regras e casos de teste, reimplementar contra portas do plugin e identidade/contexto fornecidos pelo Core. Validar transações, isolamento, mensagens públicas versus notas e autorização no momento da operação. |
 | C — obsoleto/incompatível | inicialização Flask/BO, autenticação/sessão, autorização, configuração e segredos legacy; rotas ligadas diretamente ao Dashboard; SQL/tabelas partilhadas do módulo Support; execução automática não supervisionada | Não transportar para o plugin. Substituir por lifecycle/PluginContext e portas aprovadas pelo host. |
 
-O package atual **não** fornece ainda interface completa de tickets para cliente/admin, armazenamento persistente de produção, cliente IMAP, cliente SMTP, worker supervisionado, nem templates email operacionais. Os testes atuais são sintéticos/laboratoriais; não comprovam integração com o Dashboard nem transporte real.
+Na auditoria inicial G41, o package ainda não fornecia UI, store de tickets nem transportes. A continuação implementou domínio, UI, store SQLite plugin-owned, adapters IMAP/SMTP, outbox, triagem e templates. Estes componentes continuam validados apenas por testes sintéticos; não comprovam integração com o Dashboard ou transporte real.
 
 ## Lacunas genéricas do Core
 
@@ -84,7 +84,7 @@ O manifesto atual deve continuar conservador: declarar apenas metadata suportada
 ```json
 {
   "name": "ticker",
-  "version": "1.0.1",
+  "version": "1.3.0",
   "entrypoint": "ticker_gateway:create_plugin",
   "api_min": "1.1.0",
   "api_max": "1.1.0",
@@ -107,18 +107,26 @@ Pedir ao Atlas decisão/contrato genérico para: (1) descriptors de configuraç�
 
 ## Atualização desta implementação
 
-- O contrato v1 expõe `CoreServices.secrets` e `plugin_ports` aprovadas por `PluginSource.port_keys`, mas não define convenção para uma porta de armazenamento. O adapter pode aceitar `ticker.storage_path` apenas se o composition root do host a autorizar; esta chave não está registada por este plugin e, portanto, a store não se monta na composição v1 atual. Solicita-se uma porta tipada de armazenamento plugin-owned (não um caminho arbitrário) com transações e migrações.
+- O contrato v1 expõe `CoreServices.secrets` e `plugin_ports` aprovadas por `PluginSource.port_keys`, mas não define a porta plugin-owned de armazenamento nem migrations/lifecycle. O Ticker espera uma porta tipada `ticker.ticket_repository` com transações, migrações e persistência de outbox/triagem. Não se aceita caminho arbitrário nem se inicializa schema durante arranque.
 - `configuration` ainda não tem schema de campos executável. IMAP/SMTP podem ser construídos a partir de config namespaced fornecida pelo host e passwords através de `get_secret('ticker.imap.password')` / `get_secret('ticker.smtp.password')`; sem esses valores, falham fechados. Não existe configuração editável/UI gerada até o Atlas definir o contrato declarativo.
 - As rotas cliente são autorizadas com identidade e contexto de conta atual. A vista global do Superadmin necessita de resolver o contexto Core da conta de cada recurso; sem uma porta tipada aprovada `ticker.account_context(account_id)`, operações por conta falham fechadas. Não fabricar `ClientContext` a partir de IDs do browser ou da store.
+- A configuração IMAP/SMTP está preparada para receber host/porta/TLS/utilizador namespaced e passwords apenas por `SecretProvider` em chaves fixas `ticker.imap.password` e `ticker.smtp.password`. O contrato necessita de schema declarativo versionado, UI Core, validação, grants por campo e rotação/revogação de segredo. O manifesto mantém `configuration: []` enquanto esse formato não estiver aprovado.
+- A outbox, tentativas, leases, estados `pending/sending/accepted/rejected/uncertain/reconciled`, triagem e decisões têm de residir no repository plugin-owned. O Core/host precisa de aprovar o lifecycle que permite ao próprio operador chamar dispatch; retry automático e workers ficam desligados. Após crash em estado `sending`, o repository converte lease expirado em `uncertain`; nunca requeue automaticamente.
+- O Core/host deve fornecer verificação atual do destinatário e identidade remetente por ticket/conta antes de criar outbox e imediatamente antes de submeter SMTP (`ticker.email_recipient_authorizer`). Sem esta decisão server-side, a submissão é recusada, mesmo que um Superadmin tenha acesso ao ticket.
 - O plugin agora tem rotas próprias para tickets, mas a declaração de capacidades não cria grants. A composição e a política de grants precisam de permitir `ticker:view/create/reply/manage/admin`; o Core deve revalidar cada pedido e resolver contexto da conta. O worker continua desativado: falta o contrato de tarefas supervisionadas.
-- O SMTP é chamado por interface explícita apenas depois da seleção/autorização da mensagem; ainda não existe outbox durável integrada nas respostas web. Para automatizar notificações sem perder/duplicar mensagens, é necessário definir transação de outbox plugin-owned e worker supervisionado. Até lá, a aplicação não inicia envio nem retries por conta própria.
+- As respostas públicas são gravadas numa outbox durável; a submissão SMTP só ocorre por dispatch explícito, após autorização atual do destinatário. Não há despacho automático, retry automático ou worker. A recuperação de submissões ambíguas exige reconciliação manual com evidência e nunca reenvia automaticamente.
 - As novas funções ainda têm validação sintética local; não são integração validada no Plugin Manager do Core nem operação real de IMAP/SMTP.
 
-## Próximas tarefas Ticker
+## Trabalho independente já executado
 
-1. Reabrir testes e lógica do legado em `support.py`, `email_manager.py`, migrations e testes associados; produzir inventário funcional com regras recuperadas e lacunas.
-2. Separar serviço de domínio do gateway e definir UoW/repositório para tickets e mensagens sem importar Core.
-3. Implementar casos de uso e testes sintéticos para abertura, numeração, resposta, nota interna, estado e isolamento por conta.
-4. Implementar adapters IMAP/SMTP independentes de fornecedor apenas após contrato de configuração/segredos; manter transportes desativados por omissão.
-5. Preparar UI/rotas através de `PluginContext`, com políticas e CSRF do host, sem navegação paralela.
-6. Manter a wheel e validações offline; não publicar/ativar no host operacional sem validação autorizada.
+- Domínio de tickets, store SQLite isolada com outbox/triagem/cursor, reservas e estados duráveis, templates de email, UI cliente/admin, UI de triagem/outbox, adapters IMAP/SMTP TLS e testes concorrentes/recuperação.
+- Nenhum transporte real ou worker foi iniciado; configuração ausente mantém as capacidades inertes. O package não importa o Core internamente.
+- A integração não pode montar a store na composição Core v1 até o host aprovar e injetar a porta tipada `ticker.ticket_repository`.
+
+## Decisões Atlas solicitadas
+
+1. Aprovar contrato para `ticket_repository` plugin-owned, lifecycle de schema/migrations/backup e transações que incluem ticket, origem inbound, triagem e outbox.
+2. Aprovar resolver de contexto de conta para operações globais de Superadmin (consulta, triagem, dispatch e reconciliação), revalidado para cada recurso.
+3. Aprovar schema declarativo versionado para IMAP/SMTP, UI de configurações e grants de acesso a secrets namespaced; segredos não entram em config normal.
+4. Aprovar mecanismo de tarefas supervisionadas/leases para polling IMAP e despacho de outbox. O Ticker mantém workers automáticos desligados até então.
+5. Definir como grants individuais do Core disponibilizam `ticker:view/create/reply/manage/admin` sem tratar a declaração no manifesto como concessão.

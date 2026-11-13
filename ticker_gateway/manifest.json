@@ -1,6 +1,6 @@
 {
   "name": "ticker",
-  "version": "1.1.0",
+  "version": "1.3.0",
   "entrypoint": "ticker_gateway:create_plugin",
   "api_min": "1.1.0",
   "api_max": "1.1.0",
@@ -10,7 +10,9 @@
   "services": [],
   "navigation": [
     {"key":"ticker.tickets","path":"/ticker/","label":{"pt":"Tickets","en":"Tickets"},"permission":"ticker:view"},
-    {"key":"ticker.email_gateway","path":"/admin/ticker/status","label":{"pt":"Gateway de Email","en":"Email Gateway"},"permission":"ticker:manage"}
+    {"key":"ticker.email_gateway","path":"/admin/ticker/status","label":{"pt":"Gateway de Email","en":"Email Gateway"},"permission":"ticker:manage"},
+    {"key":"ticker.triage","path":"/ticker/triage","label":{"pt":"Triagem de email","en":"Email triage"},"permission":"ticker:manage"},
+    {"key":"ticker.outbox","path":"/ticker/outbox","label":{"pt":"Envios de email","en":"Email outbox"},"permission":"ticker:manage"}
   ],
   "configuration": [],
   "email_integrations": [],

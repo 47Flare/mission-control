@@ -78,8 +78,13 @@ def parse_email(raw: bytes) -> ParsedEmail:
     text = text[:MAX_BODY_CHARS]
     auto_header = (_header(message, 'Auto-Submitted') or 'no').casefold()
     precedence = (_header(message, 'Precedence') or '').casefold()
+    content_type = message.get_content_type().casefold()
+    subject = (_header(message, 'Subject', 500) or '').casefold()
     auto_submitted = (auto_header != 'no' or precedence in {'bulk', 'list', 'junk'} or
-                      any(_header(message, name) for name in ('X-Autoreply', 'X-Autorespond', 'X-Loop')))
+                      any(_header(message, name) for name in ('X-Autoreply', 'X-Autorespond', 'X-Loop',
+                          'List-Id','X-Failed-Recipients','X-Auto-Response-Suppress')) or
+                      content_type in ('message/delivery-status','multipart/report') or
+                      subject.startswith(('auto:', 'automatic reply', 'undeliverable:', 'delivery status notification')))
     references = tuple(_MSG_ID.findall(_header(message, 'References') or ''))[:100]
     message_id = _header(message, 'Message-ID')
     if message_id and not _MSG_ID.fullmatch(message_id):

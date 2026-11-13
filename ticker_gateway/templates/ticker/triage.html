@@ -1,0 +1,6 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Email triage</title></head><body>
+<h1>Email triage</h1>
+<form method="get"><input name="q" value="{{ query }}" placeholder="Find ticket"><button>Search tickets</button></form>
+<ul>{% for item in items %}<li><h2>{{ item.subject }}</h2><p>{{ item.reason }} · {{ item.sender }} · {{ item.created_at }}</p><pre>{{ item.body }}</pre>
+<form method="post" action="/ticker/triage/{{ item.id }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><select name="action"><option value="archive">Archive</option><option value="reject">Reject</option><option value="associate">Associate</option></select><select name="ticket_id"><option value="">Choose ticket</option>{% for ticket in candidates %}<option value="{{ ticket.id }}">47FL-{{ '%06d'|format(ticket.number) }} — {{ ticket.subject }}</option>{% endfor %}</select><button>Apply</button></form></li>{% else %}<li>No pending messages</li>{% endfor %}</ul>
+</body></html>

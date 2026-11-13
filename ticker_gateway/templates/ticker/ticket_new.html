@@ -1,6 +1,7 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><title>New ticket</title></head><body>
-<h1>Open a support ticket</h1><form method="post" action="/ticker/"><input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-<label>Subject <input name="subject" maxlength="180" required></label>
-<label>Service <input name="service" maxlength="64" value="other" required></label>
-<label>Priority <select name="priority"><option>low</option><option selected>normal</option><option>high</option><option>urgent</option></select></label>
-<label>Message <textarea name="body" maxlength="6000" required></textarea></label><button>Submit</button></form></body></html>
+{% set pt=request.accept_languages.best_match(['pt','en']) == 'pt' %}
+<!doctype html><html lang="{{ 'pt' if pt else 'en' }}"><head><meta charset="utf-8"><title>{{ 'Novo pedido' if pt else 'New ticket' }}</title></head><body>
+<h1>{{ 'Abrir pedido de suporte' if pt else 'Open a support ticket' }}</h1><form method="post" action="/ticker/"><input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+<label>{{ 'Assunto' if pt else 'Subject' }} <input name="subject" maxlength="180" required></label>
+<label>{{ 'Serviço' if pt else 'Service' }} <input name="service" maxlength="64" value="other" required></label>
+<label>{{ 'Prioridade' if pt else 'Priority' }} <select name="priority"><option>low</option><option selected>normal</option><option>high</option><option>urgent</option></select></label>
+<label>{{ 'Mensagem' if pt else 'Message' }} <textarea name="body" maxlength="6000" required></textarea></label><button>{{ 'Enviar' if pt else 'Submit' }}</button></form></body></html>

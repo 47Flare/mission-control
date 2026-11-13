@@ -1,6 +1,7 @@
 """Explicit, inert-by-default Ticker plugin configuration."""
 from dataclasses import dataclass
 from collections.abc import Mapping
+from .imap_smtp import IMAPSettings, SMTPSettings
 
 
 @dataclass(frozen=True)
@@ -12,6 +13,27 @@ class TickerConfig:
     imap: object | None = None
     smtp: object | None = None
     sender_identity: str | None = None
+
+    @classmethod
+    def from_core(cls, values, secret_provider=None):
+        """Normalize future Atlas config; secrets are fetched separately, never echoed."""
+        if not isinstance(values,Mapping): raise TypeError('Ticker configuration must be a mapping')
+        values=dict(values)
+        values.pop('configuration_version',None)
+        for key,settings_type in (('imap',IMAPSettings),('smtp',SMTPSettings)):
+            raw=values.get(key)
+            if raw is None: continue
+            if not isinstance(raw,Mapping): raise ValueError(f'invalid_{key}_configuration')
+            raw=dict(raw)
+            if 'password' in raw: raise ValueError(f'{key}_secret_must_not_be_in_configuration')
+            secret_key=raw.pop('password_secret',f'ticker.{key}.password')
+            if secret_key != f'ticker.{key}.password': raise ValueError(f'{key}_secret_reference_invalid')
+            getter=getattr(secret_provider,'get_secret',None)
+            password=getter(secret_key) if getter else None
+            if not password: raise ValueError(f'{key}_secret_unavailable')
+            raw['password']=password
+            values[key]=settings_type(**raw)
+        return cls.from_mapping(values)
 
     @classmethod
     def from_mapping(cls, values):

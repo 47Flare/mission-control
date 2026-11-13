@@ -1,4 +1,5 @@
 import unittest
+from types import SimpleNamespace
 from email.message import EmailMessage
 
 from ticker_gateway.imap_smtp import IMAPSettings, IMAPTransport, SMTPSettings, SMTPTransport
@@ -48,6 +49,7 @@ class TransportTests(unittest.TestCase):
 
     def test_invalid_tls_mode_is_rejected(self):
         with self.assertRaises(ValueError): IMAPSettings('host', 'u', 'p', tls_mode='disabled')
+        self.assertNotIn('synthetic-secret',repr(IMAPSettings('host','u','synthetic-secret')))
 
     def test_smtp_connection_loss_after_submission_is_uncertain(self):
         class UncertainSMTP(FakeSMTP):
@@ -57,6 +59,40 @@ class TransportTests(unittest.TestCase):
         message = OutboundMessage('o2', 'key2', 't2', 'a1', 'superadmin', 'to@example.test', 'from@example.test',
                                   'Subject', 'Body', '<m3@example.test>', None, (), '47FL-000002')
         self.assertEqual(transport.submit(message, 'attempt-2'), SubmissionResult.UNKNOWN)
+
+    def test_imap_poll_stops_at_transient_failure_and_resumes_same_uid(self):
+        envelope=SimpleNamespace(origin=SimpleNamespace(mailbox='INBOX',uidvalidity='88',uid=7,source_key='source-7'),
+            raw=b'From: client@example.test\r\nSubject: Resume\r\nMessage-ID: <resume@example.test>\r\n\r\nBody')
+        class Repository:
+            def __init__(self): self.saved=('87',99); self.advances=[]
+            def cursor(self,mailbox): return self.saved
+            def advance_cursor(self,mailbox,validity,uid): self.saved=(validity,uid); self.advances.append((validity,uid))
+            def place_in_triage(self,*args): self.advances.append(('triage',))
+        class TicketService:
+            def __init__(self): self.fail=True; self.calls=0
+            def inbound(self,*args):
+                self.calls+=1
+                if self.fail: raise OSError('temporary storage outage')
+                return {'status':'associated'}
+            def inbound_unverified(self,*args): return None
+        class PageTransport(IMAPTransport):
+            def __init__(self): self.settings=SimpleNamespace(mailbox='INBOX')
+            def fetch_page_with_cursor(self,*args): return '88',(envelope,)
+        repo=Repository(); service=TicketService(); transport=PageTransport()
+        identity=SimpleNamespace(user_id='u',account_id='a')
+        transport.poll_once(repo,service,lambda *_:identity)
+        self.assertEqual(repo.saved,('88',0))
+        self.assertEqual(service.calls,1)
+        service.fail=False
+        outcomes=transport.poll_once(repo,service,lambda *_:identity)
+        self.assertEqual(outcomes[0]['status'],'associated')
+        self.assertEqual(repo.saved,('88',7))
+
+    def test_malformed_and_auto_reply_messages_are_safe_to_triage(self):
+        from ticker_gateway.parsing import parse_email,MalformedEmail
+        raw=b'From: daemon@example.test\r\nSubject: Automatic reply: ticket\r\nAuto-Submitted: auto-replied\r\n\r\nLoop'
+        self.assertTrue(parse_email(raw).auto_submitted)
+        with self.assertRaises(MalformedEmail): parse_email(b'not an email')
 
 
 if __name__ == '__main__': unittest.main()

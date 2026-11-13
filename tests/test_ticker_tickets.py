@@ -1,6 +1,8 @@
 import os
+import sqlite3
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 
 from ticker_gateway.tickets import SQLiteTicketRepository, TicketActor, TicketService
 from ticker_gateway.models import EmailOrigin, InboundEnvelope
@@ -11,6 +13,7 @@ class Authorization:
     def __init__(self): self.denied = set()
     def authorize_ticket(self, actor, permission, owner_account_id=None):
         return (actor.user_id, permission, owner_account_id) not in self.denied
+    def authorize_email_recipient(self,actor,owner_account_id,recipient,sender_identity): return True
 
 
 class TicketDomainTests(unittest.TestCase):
@@ -34,7 +37,8 @@ class TicketDomainTests(unittest.TestCase):
         self.service.reply(self.admin, first.id, 'Staff only', internal=True)
         self.assertEqual(len(self.service.messages(self.client, first.id)), 2)
         self.assertEqual(len(self.service.messages(self.admin, first.id)), 3)
-        self.assertIn('internal_note', [event['action'] for event in self.repository.events(first.id)])
+        self.assertIn('internal_note', [event['action'] for event in self.repository.events(first.id,include_internal=True)])
+        self.assertNotIn('internal_note', [event['action'] for event in self.service.events(self.client,first.id)])
         updated = self.service.update(self.admin, first.id, status='waiting_customer', priority='high')
         self.assertEqual((updated.status, updated.priority), ('waiting_customer', 'high'))
 
@@ -55,29 +59,29 @@ class TicketDomainTests(unittest.TestCase):
     def test_message_id_is_unique_and_thread_metadata_is_persisted(self):
         ticket = self.service.create(self.client, 'acct-a', 'Thread', 'Start')
         self.service.reply(self.admin, ticket.id, 'First', message_id='<m1@example.test>')
-        with self.assertRaises(Exception):
-            self.service.reply(self.admin, ticket.id, 'Duplicate', message_id='<m1@example.test>')
+        other = self.service.create(self.client, 'acct-a', 'Other thread', 'Start',
+                                    message_id='<m1@example.test>')
+        self.assertNotEqual(ticket.id,other.id)
         found = self.repository.find_by_message_id('<m1@example.test>')
-        self.assertEqual(found.id, ticket.id)
+        self.assertIsNone(found)
+        self.assertEqual(len(self.repository.find_all_by_message_id('<m1@example.test>')),2)
+        raw=b'From: client@example.test\r\nSubject: Re: Thread\r\nMessage-ID: <reply-ambiguous@example.test>\r\nIn-Reply-To: <m1@example.test>\r\n\r\nFollow up'
+        envelope=InboundEnvelope(EmailOrigin('INBOX','9',88),raw)
+        result=self.service.inbound(self.client,parse_email(raw),envelope)
+        self.assertEqual(result['status'],'triage')
+        self.assertEqual(result['reason'],'ambiguous_thread')
 
     def test_internal_note_cannot_be_sent_and_public_reply_can(self):
-        class Transport:
-            def __init__(self): self.messages = []
-            def submit(self, message, attempt_id):
-                self.messages.append(message)
-                from ticker_gateway.models import SubmissionResult
-                return SubmissionResult.ACCEPTED
         ticket = self.service.create(self.client, 'acct-a', 'Mail', 'Initial')
         public = self.service.reply(self.admin, ticket.id, 'Public response', message_id='<public@example.test>')
         private = self.service.reply(self.admin, ticket.id, 'Private note', internal=True)
-        transport = Transport()
-        from ticker_gateway.models import SubmissionResult
-        self.assertEqual(self.service.deliver_public_reply(self.admin, ticket.id, public.id,
-                         'customer@example.test', 'support@example.test', transport), SubmissionResult.ACCEPTED)
+        queued = self.service.deliver_public_reply(self.admin, ticket.id, public.id,
+                         'customer@example.test', 'support@example.test', object())
+        self.assertIsInstance(queued,int)
         with self.assertRaises(PermissionError):
             self.service.deliver_public_reply(self.admin, ticket.id, private.id,
-                         'customer@example.test', 'support@example.test', transport)
-        self.assertEqual(len(transport.messages), 1)
+                         'customer@example.test', 'support@example.test', object())
+        self.assertEqual(len(self.repository.list_outbox()),1)
 
     def test_inbound_threading_and_origin_deduplication(self):
         ticket = self.service.create(self.client, 'acct-a', 'Email thread', 'First message',
@@ -91,6 +95,92 @@ class TicketDomainTests(unittest.TestCase):
         self.assertEqual(first['status'], 'associated')
         self.assertEqual(duplicate['status'], 'duplicate')
         self.assertEqual(len(self.service.messages(self.client, ticket.id)), 2)
+
+    def test_outbox_is_idempotent_and_internal_notes_are_never_queued(self):
+        ticket=self.service.create(self.client,'acct-a','Outbox','Initial')
+        public=self.service.reply(self.admin,ticket.id,'Public')
+        internal=self.service.reply(self.admin,ticket.id,'Private',internal=True)
+        first=self.repository.enqueue_public_message(ticket.id,public.id,'c@example.test','support@example.test','key-public')
+        again=self.repository.enqueue_public_message(ticket.id,public.id,'c@example.test','support@example.test','key-public')
+        self.assertEqual(first,again)
+        with self.assertRaises(PermissionError):
+            self.repository.enqueue_public_message(ticket.id,internal.id,'c@example.test','support@example.test','key-private')
+
+    def test_outbox_atomic_claim_only_one_concurrent_dispatcher(self):
+        ticket=self.service.create(self.client,'acct-a','Race','Initial')
+        message=self.service.reply(self.admin,ticket.id,'Public')
+        outbox=self.repository.enqueue_public_message(ticket.id,message.id,'c@example.test','support@example.test','race-key')
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            claims=list(pool.map(lambda _:self.repository.claim_outbox(outbox),range(8)))
+        self.assertEqual(sum(item[0] is not None for item in claims),1)
+
+    def test_expired_sending_becomes_uncertain_and_reconciliation_never_requeues(self):
+        ticket=self.service.create(self.client,'acct-a','Recovery','Initial')
+        message=self.service.reply(self.admin,ticket.id,'Public')
+        outbox=self.repository.enqueue_public_message(ticket.id,message.id,'c@example.test','support@example.test','recover-key')
+        claimed,token=self.repository.claim_outbox(outbox)
+        db=sqlite3.connect(self.repository.path)
+        try:
+            db.execute("UPDATE ticker_outbox SET lease_until='2000-01-01T00:00:00+00:00' WHERE id=?",(outbox,))
+            db.commit()
+        finally: db.close()
+        self.assertEqual(self.repository.recover_outbox_after_restart(),1)
+        self.assertIsNone(self.repository.claim_outbox(outbox)[0])
+        self.assertEqual(self.service.reconcile_outbox(self.admin,outbox,'accepted','provider log confirms acceptance'),'reconciled_accepted')
+        self.assertEqual(self.repository.claim_outbox(outbox)[1],'reconciled')
+
+    def test_dispatch_outbox_submits_once_and_persists_accepted_state(self):
+        from ticker_gateway.models import SubmissionResult
+        ticket=self.service.create(self.client,'acct-a','Dispatch','Initial')
+        message=self.service.reply(self.admin,ticket.id,'Public',message_id='<public-1@example.test>')
+        outbox=self.service.deliver_public_reply(self.admin,ticket.id,message.id,'c@example.test','support@example.test',None)
+        class Transport:
+            def __init__(self): self.calls=[]
+            def submit(self,message,attempt): self.calls.append((message,attempt)); return SubmissionResult.ACCEPTED
+        transport=Transport()
+        self.assertEqual(self.service.dispatch_outbox(self.admin,outbox,transport),'accepted')
+        self.assertEqual(self.service.dispatch_outbox(self.admin,outbox,transport),'accepted')
+        self.assertEqual(len(transport.calls),1)
+
+    def test_email_recipient_must_be_authorized_before_enqueue(self):
+        class RejectRecipient(Authorization):
+            def authorize_email_recipient(self,*args): return False
+        ticket=self.service.create(self.client,'acct-a','Recipient','Initial')
+        message=self.service.reply(self.admin,ticket.id,'Public')
+        self.service.authorization=RejectRecipient()
+        with self.assertRaises(PermissionError):
+            self.service.deliver_public_reply(self.admin,ticket.id,message.id,'external@example.test','support@example.test',None)
+        self.assertEqual(self.repository.list_outbox(),())
+
+    def test_unknown_sender_triage_is_private_and_resolution_is_admin_only(self):
+        raw=(b'From: unknown@example.test\r\nSubject: private request\r\nMessage-ID: <unknown@example.test>\r\n\r\nSecret content')
+        envelope=InboundEnvelope(EmailOrigin('INBOX','1',99),raw)
+        parsed=parse_email(raw)
+        triage_id=self.repository.place_in_triage(envelope,parsed,'identity_unverified')
+        with self.assertRaises(PermissionError): self.service.list_triage(self.client)
+        rows=self.service.list_triage(self.admin)
+        self.assertEqual(rows[0]['sender'],'unknown@example.test')
+        self.assertEqual(rows[0]['status'],'pending')
+        with self.assertRaises(PermissionError): self.service.resolve_triage(self.client,triage_id,'archive')
+        self.assertTrue(self.service.resolve_triage(self.admin,triage_id,'archive'))
+        self.assertFalse(self.service.resolve_triage(self.admin,triage_id,'reject'))
+
+    def test_email_templates_thread_public_messages_and_reject_internal(self):
+        from ticker_gateway.email_templates import public_reply,ticket_confirmation
+        ticket=self.service.create(self.client,'acct-a','Template subject','Initial')
+        public=self.service.reply(self.admin,ticket.id,'Public answer',message_id='<answer@example.test>',in_reply_to='<customer@example.test>')
+        rendered=public_reply(ticket,public,('<root@example.test>','<customer@example.test>'))
+        self.assertEqual(rendered.in_reply_to,'<customer@example.test>')
+        self.assertIn('<root@example.test>',rendered.references)
+        self.assertIn('47FL-000001',ticket_confirmation(ticket).subject)
+        internal=self.service.reply(self.admin,ticket.id,'Never mail',internal=True)
+        with self.assertRaises(PermissionError): public_reply(ticket,internal)
+
+    def test_client_search_cannot_match_internal_note_content(self):
+        ticket=self.service.create(self.client,'acct-a','Question','Public body')
+        self.service.reply(self.admin,ticket.id,'classified phrase',internal=True)
+        self.assertEqual(self.service.list(self.client,query='classified phrase'),())
+        self.assertEqual(self.service.list(self.admin,query='classified phrase')[0].id,ticket.id)
 
 
 if __name__ == '__main__': unittest.main()

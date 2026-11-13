@@ -3,22 +3,24 @@
 Credentials and endpoints are injected; this module never reads environment,
 files, Core tables, Stalwart APIs, or another plugin's state.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from email.message import EmailMessage
 from email.utils import make_msgid
 import imaplib
 import smtplib
 import ssl
+import re
 from typing import Protocol
 
 from .models import EmailOrigin, InboundEnvelope, SubmissionResult
+from .parsing import MAX_RAW_BYTES
 
 
 @dataclass(frozen=True)
 class IMAPSettings:
     host: str
     username: str
-    password: str
+    password: str = field(repr=False)
     mailbox: str = 'INBOX'
     port: int = 993
     tls_mode: str = 'implicit_tls'
@@ -37,7 +39,7 @@ class IMAPSettings:
 class SMTPSettings:
     host: str
     username: str
-    password: str
+    password: str = field(repr=False)
     sender: str
     sender_name: str = '47Flare Support'
     port: int = 465
@@ -78,6 +80,9 @@ class IMAPTransport:
         return conn
 
     def fetch_page(self, mailbox, uidvalidity, after_uid, limit):
+        return self.fetch_page_with_cursor(mailbox,uidvalidity,after_uid,limit)[1]
+
+    def fetch_page_with_cursor(self, mailbox, uidvalidity, after_uid, limit):
         if mailbox != self.settings.mailbox or not 1 <= int(limit) <= 100 or int(after_uid) < 0:
             raise ValueError('invalid_imap_cursor')
         conn = self._connect()
@@ -92,38 +97,54 @@ class IMAPTransport:
             if typ != 'OK': raise OSError('imap_search_failed')
             ids = payload[0].split() if payload and payload[0] else []
             envelopes = []
-            for raw_uid in ids[:int(limit)]:
+            for raw_uid in ids:
                 uid = int(raw_uid)
                 if uid <= cursor: continue
-                typ, fetched = conn.uid('fetch', str(uid), '(RFC822)')
+                if len(envelopes) >= int(limit): break
+                typ,size_data=conn.uid('fetch',str(uid),'(RFC822.SIZE)')
+                size_text=b' '.join(item for item in (size_data or []) if isinstance(item,bytes))
+                match=re.search(rb'RFC822\.SIZE\s+(\d+)',size_text,re.I)
+                if typ=='OK' and match and int(match.group(1))>MAX_RAW_BYTES:
+                    envelopes.append(InboundEnvelope(EmailOrigin(mailbox,current_validity,uid),b'oversized-message'))
+                    continue
+                typ, fetched = conn.uid('fetch', str(uid), '(BODY.PEEK[]<0.4194305>)')
                 if typ != 'OK': raise OSError('imap_fetch_failed')
                 raw = next((item[1] for item in fetched if isinstance(item, tuple) and isinstance(item[1], bytes)), None)
                 if raw is not None:
                     envelopes.append(InboundEnvelope(EmailOrigin(mailbox, current_validity, uid), raw))
-            return tuple(envelopes)
+            return current_validity,tuple(envelopes)
         finally:
             try: conn.logout()
             except Exception: pass
 
-    def poll_once(self, repository, identity_resolver, limit=50):
-        uidvalidity, last_uid = repository.cursor(self.settings.mailbox)
-        page = self.fetch_page(self.settings.mailbox, uidvalidity, last_uid, limit)
+    def poll_once(self, repository, ticket_service, identity_resolver, limit=50):
+        previous_validity, last_uid = repository.cursor(self.settings.mailbox)
+        uidvalidity, page = self.fetch_page_with_cursor(self.settings.mailbox, previous_validity, last_uid, limit)
+        if previous_validity != uidvalidity:
+            last_uid=0
+            repository.advance_cursor(self.settings.mailbox,uidvalidity,0)
         from .parsing import parse_email
         outcomes = []
         for envelope in page:
             try:
-                parsed = parse_email(envelope.raw)
+                try:
+                    parsed = parse_email(envelope.raw)
+                except ValueError:
+                    repository.place_in_triage(envelope,None,'malformed_message')
+                    outcomes.append({'status':'triage','reason':'malformed_message'})
+                    repository.advance_cursor(self.settings.mailbox,envelope.origin.uidvalidity,envelope.origin.uid)
+                    continue
                 identity = identity_resolver(parsed, envelope)
                 if identity is None:
-                    repository.reserve_email_origin(envelope.origin.source_key)
-                    repository.complete_email_origin(envelope.origin.source_key, 'triage')
-                    outcomes.append({'status': 'triage', 'reason': 'identity_unverified'})
+                    ticket_service.inbound_unverified(parsed,envelope,'identity_unverified')
+                    outcome={'status':'triage','reason':'identity_unverified'}
                 else:
                     from .tickets import TicketActor
-                    outcomes.append(repository.ticket_service.inbound(
-                        TicketActor(identity.user_id, identity.account_id), parsed, envelope))
+                    outcome=ticket_service.inbound(TicketActor(identity.user_id, identity.account_id),parsed,envelope)
+                outcomes.append(outcome)
             except Exception:
-                outcomes.append({'status': 'failed'})
+                # Do not advance past a transient failure: next poll replays this UID.
+                break
             repository.advance_cursor(self.settings.mailbox, envelope.origin.uidvalidity, envelope.origin.uid)
         return tuple(outcomes)
 
