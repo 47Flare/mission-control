@@ -30,28 +30,38 @@ paths:
                 type: object
                 required: [data]
                 properties:
-                  data:
-                    type: object
-                    required: [items, limit, offset, total]
-                    properties:
-                      items:
-                        type: array
-                        items:
-                          type: object
-                          required: [id, name, status, created_at, updated_at, administration_state]
-                          properties:
-                            id: {type: string}
-                            name: {type: string}
-                            status: {type: string, enum: [active, disabled]}
-                            created_at: {type: string, format: date-time}
-                            updated_at: {type: string, format: date-time}
-                            administration_state: {type: string, enum: [setup, active, recovery]}
-                      limit: {type: integer}
-                      offset: {type: integer}
-                      total: {type: integer}
+                  data: {$ref: '#/components/schemas/AccountPage'}
         '400': {$ref: '#/components/responses/InvalidRequest'}
         '401': {$ref: '#/components/responses/AuthenticationRequired'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/CoreUnavailable'}
+  /api/v1/core/accounts/{account_id}:
+    get:
+      operationId: getCoreAccount
+      summary: Read one Core account (Superadmin only)
+      security:
+        - coreSession: []
+      parameters:
+        - name: account_id
+          in: path
+          required: true
+          schema: {type: string, maxLength: 160}
+      responses:
+        '200':
+          description: Allowlisted account projection.
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: {$ref: '#/components/schemas/AccountProjection'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/AuthenticationRequired'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
         '503': {$ref: '#/components/responses/CoreUnavailable'}
 components:
   securitySchemes:
@@ -60,6 +70,27 @@ components:
       in: cookie
       name: session
   schemas:
+    AccountProjection:
+      type: object
+      additionalProperties: false
+      required: [id, name, status, created_at, updated_at, administration_state]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        status: {type: string, enum: [active, disabled]}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        administration_state: {type: string, enum: [setup, active, recovery]}
+    AccountPage:
+      type: object
+      required: [items, limit, offset, total]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/AccountProjection'}
+        limit: {type: integer}
+        offset: {type: integer}
+        total: {type: integer}
     ErrorEnvelope:
       type: object
       required: [error]
@@ -70,7 +101,7 @@ components:
           properties:
             code:
               type: string
-              enum: [invalid_query, invalid_pagination, authentication_required, forbidden, authorization_unavailable, core_unavailable, request_rejected]
+              enum: [invalid_query, invalid_pagination, invalid_account_id, authentication_required, forbidden, authorization_unavailable, core_unavailable, request_rejected, not_found]
   responses:
     InvalidRequest:
       description: Invalid or unsupported query parameters.
@@ -95,6 +126,13 @@ components:
           schema: {$ref: '#/components/schemas/ErrorEnvelope'}
     CoreUnavailable:
       description: Core authorization or account store unavailable.
+      headers:
+        Cache-Control: {schema: {type: string, const: no-store}}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorEnvelope'}
+    NotFound:
+      description: Account not found.
       headers:
         Cache-Control: {schema: {type: string, const: no-store}}
       content:

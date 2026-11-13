@@ -492,6 +492,20 @@ class AdministrationStore:
         finally:
             db.close()
 
+    def get_account(self, account_id):
+        """Return one allowlisted account projection without related identity data."""
+        if not isinstance(account_id, str) or not account_id or len(account_id) > 160:
+            raise ValueError("account_id_invalid")
+        db = self._connect()
+        try:
+            row = db.execute("""SELECT a.id,a.name,a.status,a.created_at,a.updated_at,
+                    s.state AS administration_state
+                FROM core_accounts a JOIN core_account_administration_state s
+                  ON s.account_id=a.id WHERE a.id=?""", (account_id,)).fetchone()
+            return None if row is None else dict(row)
+        finally:
+            db.close()
+
     def account_rights_snapshot(self, capabilities, resource_types):
         """Return account entitlements and explicit exceptions, never user grants."""
         capabilities = tuple(sorted({self._capability(value) for value in capabilities}))

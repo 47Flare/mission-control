@@ -105,14 +105,20 @@ def register_administration_routes(app, store, client_access):
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
 
-    @app.get("/api/v1/core/accounts")
-    def core_accounts_api():
+    def api_admin_error():
         try:
             require_admin()
         except HTTPException as exc:
             code = {401: "authentication_required", 403: "forbidden",
                     503: "authorization_unavailable"}.get(exc.code, "request_rejected")
             return no_store((jsonify(error={"code": code}), exc.code))
+        return None
+
+    @app.get("/api/v1/core/accounts")
+    def core_accounts_api():
+        denied = api_admin_error()
+        if denied is not None:
+            return denied
         if (set(request.args) - {"limit", "offset"}
                 or any(len(request.args.getlist(key)) > 1 for key in ("limit", "offset"))):
             return no_store((jsonify(error={"code": "invalid_query"}), 400))
@@ -131,6 +137,22 @@ def register_administration_routes(app, store, client_access):
             current_app.logger.error("Core accounts API read failed")
             return no_store((jsonify(error={"code": "core_unavailable"}), 503))
         return no_store(jsonify(data=page))
+
+    @app.get("/api/v1/core/accounts/<account_id>")
+    def core_account_api(account_id):
+        denied = api_admin_error()
+        if denied is not None:
+            return denied
+        try:
+            account = store.get_account(account_id)
+        except ValueError:
+            return no_store((jsonify(error={"code": "invalid_account_id"}), 400))
+        except Exception:
+            current_app.logger.error("Core account API read failed")
+            return no_store((jsonify(error={"code": "core_unavailable"}), 503))
+        if account is None:
+            return no_store((jsonify(error={"code": "not_found"}), 404))
+        return no_store(jsonify(data=account))
 
     def grantable_permissions():
         manager = current_app.extensions.get("47flare.plugin_manager")

@@ -730,6 +730,14 @@ class CoreAdministrationStoreTests(unittest.TestCase):
         self.assertEqual(body["items"][0]["id"], account_id)
         self.assertEqual(set(body["items"][0]), {
             "id", "name", "status", "created_at", "updated_at", "administration_state"})
+        detail = client.get(f"/api/v1/core/accounts/{account_id}")
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.get_json()["data"], body["items"][0])
+        missing = client.get("/api/v1/core/accounts/not-an-account")
+        self.assertEqual(missing.status_code, 404)
+        self.assertEqual(missing.get_json(), {"error": {"code": "not_found"}})
+        invalid_id = client.get("/api/v1/core/accounts/" + ("x" * 161))
+        self.assertEqual(invalid_id.status_code, 400)
         self.assertEqual(client.get("/api/v1/core/accounts?limit=1000").status_code, 400)
         self.assertEqual(client.get("/api/v1/core/accounts?email=x").status_code, 400)
         self.assertEqual(client.get("/api/v1/core/accounts?limit=1&limit=2").status_code, 400)
@@ -752,6 +760,8 @@ class CoreAdministrationStoreTests(unittest.TestCase):
         denied = customer.get("/api/v1/core/accounts")
         self.assertEqual(denied.status_code, 403)
         self.assertEqual(denied.get_json(), {"error": {"code": "forbidden"}})
+        denied_detail = customer.get(f"/api/v1/core/accounts/{account_id}")
+        self.assertEqual(denied_detail.status_code, 403)
 
 
 if __name__ == "__main__":
