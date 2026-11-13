@@ -7,6 +7,7 @@ import json
 import sys
 import tomllib
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -135,6 +136,39 @@ class MailyPluginTests(unittest.TestCase):
         self.assertIs(configuration.get("MAIL_CONNECTION_TEST_ENABLED"), False)
         self.assertEqual(configuration.get_secret("STALWART_API_KEY"), "scoped-secret")
         self.assertEqual(configuration.get_secret("other.secret", ""), "")
+
+    def test_default_stalwart_adapter_reads_scoped_settings_from_request_services(self):
+        from flask import jsonify
+        from maily.adapters.stalwart import StalwartAdapter
+        from maily.core_adapter import bind_request_services
+        from maily.plugin import _CoreConfigurationAdapter
+
+        class ScopedSettings:
+            def get(self, name, default=None):
+                return {
+                    "maily.stalwart.api_url": "https://mx.47flare.com",
+                }.get(name, default)
+
+            def get_secret(self, name):
+                return "scoped-fixture-secret" if name == "maily.stalwart.api_key" else None
+
+        services = replace(make_legacy_test_services(), configuration=
+                           _CoreConfigurationAdapter({}, None, ScopedSettings()))
+        blueprint = Blueprint("maily_scoped_adapter_probe", __name__)
+        bind_request_services(blueprint, services)
+
+        @blueprint.get("/probe")
+        def probe():
+            adapter = StalwartAdapter()
+            return jsonify(endpoint=adapter.base_url, credential_available=bool(adapter.api_key))
+
+        app = Flask("maily_scoped_adapter_probe")
+        app.register_blueprint(blueprint)
+        response = app.test_client().get("/probe")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json, {
+            "endpoint": "https://mx.47flare.com", "credential_available": True,
+        })
 
     def test_core_manifest_configuration_schema_uses_declared_namespaced_fields(self):
         manifest = manifest_data()

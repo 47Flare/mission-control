@@ -178,10 +178,11 @@ e não foram ensaiados num servidor real.
 - Validação combinada em 13-11-2026 dos grupos `test_mail_stalwart_engine`,
   `test_email_manager`, `test_stalwart_write`, `test_stalwart_jmap`,
   `test_maily_plugin`, `test_settings_mail`, `test_core_plugin_catalog` e
-  `test_plugin_source_catalog`: **163 passaram e 7 foram ignorados**. Inclui
+  `test_plugin_source_catalog`: **164 passaram e 7 foram ignorados**. Inclui
   allowlist/canonicalização do endpoint, SNI para o IP privado e apresentação
   da presença de credencial sem classificar incorretamente o armazenamento
-  scoped do Core. O wheel foi construído e os módulos Stalwart, definições e
+  scoped do Core; um teste de pedido comprova que o adaptador lê URL e segredo
+  da vista scoped injetada. O wheel foi construído e os módulos Stalwart, definições e
   manifesto foram confirmados no arquivo; sem testes de rede nem chamadas ao
   Stalwart.
 - Registo histórico de uma execução completa anterior do checkout (1082 testes):
