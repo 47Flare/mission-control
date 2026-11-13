@@ -11,6 +11,33 @@ from maily.errors import EmailProviderError
 
 OPERATIONS = frozenset(('create_domain', 'create_account', 'suspend_account', 'reactivate_account', 'delete_account'))
 API_HOSTNAME = 'mx.47flare.com'
+ALLOWED_ENDPOINT_HOSTS = frozenset((API_HOSTNAME, '192.168.1.200'))
+
+
+def canonical_stalwart_endpoint(value):
+    """Validate and canonicalize the currently approved Stalwart endpoints.
+
+    This fixed allowlist prevents a plugin setting from selecting arbitrary
+    hosts. It does not pin DNS answers or replace the Core egress contract
+    required before supporting customer registered servers.
+    """
+    if value in (None, ''):
+        return ''
+    if not isinstance(value, str) or value != value.strip() or any(ord(char) < 32 for char in value):
+        raise EmailProviderError('Configuração HTTPS inválida')
+    if '?' in value or '#' in value:
+        raise EmailProviderError('Configuração HTTPS inválida')
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port
+    except ValueError as exc:
+        raise EmailProviderError('Configuração HTTPS inválida') from exc
+    hostname = parsed.hostname.lower() if parsed.hostname else ''
+    if (parsed.scheme.lower() != 'https' or not hostname or parsed.username is not None
+            or parsed.password is not None or parsed.path not in ('', '/')
+            or port not in (None, 443) or hostname not in ALLOWED_ENDPOINT_HOSTS):
+        raise EmailProviderError('Destino Stalwart não autorizado')
+    return 'https://' + hostname
 
 class StalwartAdapter:
     """Read-only adapter for the current JMAP management API.
@@ -29,24 +56,15 @@ class StalwartAdapter:
                 api_key = core.configuration.get_secret('STALWART_API_KEY', '')
             except MailyHostUnavailable:
                 api_key = ''
-        self.base_url = (base_url or '').rstrip('/')
+        self.base_url = canonical_stalwart_endpoint(base_url)
         self.api_key = api_key or ''
         # API keys are self-identifying Bearer credentials in current Stalwart;
         # keep the old constructor parameter inert for package compatibility.
         self.api_key_id = ''
         self.timeout = timeout
         self.session = session or requests.Session()
-        try:
-            parsed = urlsplit(self.base_url)
-            port = parsed.port
-        except ValueError as exc:
-            raise EmailProviderError('Configuração HTTPS inválida') from exc
-        if self.base_url and (parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment):
-            raise EmailProviderError('Configuração HTTPS inválida')
-        if self.base_url and (parsed.path not in ('', '/') or port not in (None, 443) or parsed.hostname.lower() not in ('mx.47flare.com', '192.168.1.200')):
-            raise EmailProviderError('Destino Stalwart não autorizado')
         # The configured private IP uses the public certificate hostname.
-        if self.base_url and parsed.hostname:
+        if self.base_url:
             self.session.mount('https://', _SNIAdapter(API_HOSTNAME))
 
     def _request(self, method, path, payload=None):

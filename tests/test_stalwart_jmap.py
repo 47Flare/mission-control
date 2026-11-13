@@ -2,7 +2,7 @@
 import json
 import unittest
 
-from maily.adapters.stalwart import StalwartAdapter
+from maily.adapters.stalwart import StalwartAdapter, API_HOSTNAME
 from maily.errors import EmailProviderError
 
 
@@ -25,9 +25,10 @@ class Session:
     def __init__(self, responses):
         self.responses = list(responses)
         self.calls = []
+        self.mounts = []
 
-    def mount(self, *_args):
-        pass
+    def mount(self, prefix, adapter):
+        self.mounts.append((prefix,adapter))
 
     def _next(self, method, url, **kwargs):
         self.calls.append((method, url, kwargs))
@@ -48,6 +49,39 @@ class StalwartJmapTests(unittest.TestCase):
     def adapter(self, responses):
         session = Session(responses)
         return StalwartAdapter('https://mx.47flare.com', 'fixture-key', '', session=session), session
+
+    def test_endpoint_allowlist_canonicalizes_only_approved_https_origins(self):
+        for configured, expected in (
+            ('https://mx.47flare.com', 'https://mx.47flare.com'),
+            ('HTTPS://MX.47FLARE.COM:443/', 'https://mx.47flare.com'),
+            ('https://192.168.1.200/', 'https://192.168.1.200'),
+        ):
+            with self.subTest(configured=configured):
+                adapter = StalwartAdapter(configured, 'fixture-key', session=Session([]))
+                self.assertEqual(adapter.base_url, expected)
+
+    def test_endpoint_allowlist_rejects_credentials_ports_paths_and_untrusted_hosts(self):
+        invalid = (
+            'http://mx.47flare.com',
+            'https://user:password@mx.47flare.com',
+            'https://mx.47flare.com:8443',
+            'https://mx.47flare.com:invalid',
+            'https://mx.47flare.com/api',
+            'https://mx.47flare.com/?target=internal',
+            'https://mx.47flare.com/#fragment',
+            'https://mx.47flare.com.evil.example',
+            'https://127.0.0.1',
+            'https://mx.47flare.com.',
+        )
+        for configured in invalid:
+            with self.subTest(configured=configured), self.assertRaises(EmailProviderError):
+                StalwartAdapter(configured, 'fixture-key', session=Session([]))
+
+    def test_private_ip_connection_keeps_the_approved_certificate_hostname(self):
+        session=Session([])
+        StalwartAdapter('https://192.168.1.200','fixture-key',session=session)
+        self.assertEqual(session.mounts[0][0],'https://')
+        self.assertEqual(session.mounts[0][1].hostname,API_HOSTNAME)
 
     def test_unconfigured_adapter_is_inert_without_host_ports(self):
         adapter = StalwartAdapter()
