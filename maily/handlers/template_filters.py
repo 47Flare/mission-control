@@ -107,6 +107,10 @@ _MESSAGE_TRANSLATIONS = {
     "A operação JMAP não foi confirmada pelo servidor.": "The JMAP operation was not confirmed by the server.",
     "Não foi possível confirmar o reset. A password não ficou guardada nem será reenviada; confirme com o utilizador antes de iniciar outro reset.":
         "The reset could not be confirmed. The password was not stored and will not be resent; check with the user before starting another reset.",
+    "A operação da lista ficou pendente de reconciliação. Reenvie a mesma operação com a mesma chave; o Maily só consultará o estado e não repetirá a escrita.":
+        "The mailing list operation is awaiting reconciliation. Submit the same operation with the same key; Maily will only check its state and will not repeat the write.",
+    "A operação foi recusada, a chave já representa outro pedido ou existe uma operação incompatível.":
+        "The operation was rejected, the key already represents another request, or an incompatible operation is pending.",
 }
 
 

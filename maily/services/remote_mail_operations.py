@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import re
 import uuid
+import hashlib
+import json
 from datetime import datetime, timezone
 
 from maily.core_adapter import core
@@ -84,6 +86,28 @@ def initialise():
         CREATE TABLE IF NOT EXISTS maily_remote_account_create_events (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             operation_id TEXT NOT NULL REFERENCES maily_remote_account_creates(id),
+            state TEXT NOT NULL,
+            at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS maily_remote_list_operations (
+            id TEXT PRIMARY KEY,
+            actor TEXT NOT NULL,
+            idempotency_key TEXT NOT NULL,
+            action TEXT NOT NULL CHECK(action IN ('create','recipients','delete')),
+            address TEXT NOT NULL COLLATE NOCASE,
+            domain_id TEXT NOT NULL,
+            remote_id TEXT,
+            intent_hash TEXT NOT NULL,
+            state TEXT NOT NULL CHECK(state IN ('pending','confirmed','failed','uncertain')),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(actor,idempotency_key)
+        );
+        CREATE INDEX IF NOT EXISTS maily_remote_list_operations_resource
+            ON maily_remote_list_operations(remote_id,state);
+        CREATE TABLE IF NOT EXISTS maily_remote_list_operation_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            operation_id TEXT NOT NULL REFERENCES maily_remote_list_operations(id),
             state TEXT NOT NULL,
             at TEXT NOT NULL
         );
@@ -634,3 +658,152 @@ def reconcile_account_create(provider, actor, key, client_id, domain, address, q
     if row["state"]=="failed":
         raise OperationConflict("account_create_failed")
     return _reconcile_account_create(provider,row)
+
+
+def _list_intent_hash(action, address, description, recipients):
+    payload = {'action': action, 'address': address.casefold(),
+               'description': description, 'recipients': sorted(recipients, key=str.casefold)}
+    raw = json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(',', ':')).encode()
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _list_transition(operation_id, state, remote_id=None):
+    with core.repository.transaction() as db:
+        db.execute('BEGIN IMMEDIATE')
+        row = db.execute('SELECT state,remote_id FROM maily_remote_list_operations WHERE id=?',
+                         (operation_id,)).fetchone()
+        if not row:
+            raise OperationConflict('mailing_list_operation_missing')
+        if row['state'] == 'confirmed':
+            return
+        selected_id = remote_id if remote_id is not None else row['remote_id']
+        db.execute('UPDATE maily_remote_list_operations SET state=?,remote_id=?,updated_at=? WHERE id=?',
+                   (state, selected_id, _now(), operation_id))
+        db.execute('INSERT INTO maily_remote_list_operation_events(operation_id,state,at) VALUES(?,?,?)',
+                   (operation_id, state, _now()))
+
+
+def _reconcile_list_operation(provider, row, description, recipients):
+    remote_id = row['remote_id']
+    try:
+        observed = provider.read_mailing_list(remote_id) if remote_id else None
+        if row['action'] == 'create' and observed is None:
+            matches = [item for item in provider.list_mailing_lists(row['domain_id'])
+                       if item.get('emailAddress', '').casefold() == row['address'].casefold()]
+            if len(matches) == 1:
+                remote_id = matches[0]['id']
+                observed = provider.read_mailing_list(remote_id)
+                _list_transition(row['id'], 'uncertain', remote_id)
+        if row['action'] == 'delete':
+            matched = observed is None
+        elif observed is None or observed.get('emailAddress', '').casefold() != row['address'].casefold():
+            matched = False
+        elif row['action'] == 'recipients':
+            actual = sorted(observed.get('recipients', []), key=str.casefold)
+            matched = _list_intent_hash('recipients', row['address'], '', actual) == row['intent_hash']
+        else:
+            actual = sorted(observed.get('recipients', []), key=str.casefold)
+            matched = _list_intent_hash('create', row['address'], observed.get('description', ''), actual) == row['intent_hash']
+    except Exception:
+        matched = False
+    state = 'confirmed' if matched else 'uncertain'
+    _list_transition(row['id'], state, remote_id if row['action'] == 'create' else None)
+    if not matched:
+        raise OperationUncertain('mailing_list_operation_uncertain')
+    return {'id': row['id'], 'remote_id': remote_id, 'state': 'confirmed', 'replayed': True}
+
+
+def execute_mailing_list_operation(provider, actor, key, action, domain_id, address, *,
+                                   remote_id=None, recipients=(), description='', confirmation=''):
+    """Journal a mailing-list change without storing member addresses in the journal."""
+    from maily.adapters import stalwart_write
+    if not (stalwart_write.OPERATIONAL_WRITES_ENABLED and stalwart_write.JMAP_WRITE_ENABLED):
+        raise EmailProviderError('Stalwart writes disabled')
+    if not isinstance(actor, str) or not actor or len(actor) > 256:
+        raise OperationConflict('actor_missing')
+    if not isinstance(key, str) or not _KEY.fullmatch(key):
+        raise ValueError('invalid idempotency key')
+    if action not in ('create', 'recipients', 'delete'):
+        raise ValueError('invalid mailing list operation')
+    if not isinstance(domain_id, str) or not domain_id or len(domain_id) > 256:
+        raise ValueError('invalid domain id')
+    if not isinstance(address, str) or not EMAIL.fullmatch(address):
+        raise ValueError('invalid mailing list address')
+    if not isinstance(recipients, (list, tuple, set)) or len(recipients) > 500:
+        raise ValueError('invalid recipients')
+    if any(not isinstance(item, str) or not EMAIL.fullmatch(item) for item in recipients):
+        raise ValueError('invalid recipient address')
+    recipients = sorted(set(recipients), key=str.casefold)
+    if not isinstance(description, str) or len(description) > 500:
+        raise ValueError('invalid description')
+    if action == 'delete' and (not isinstance(confirmation, str)
+                               or confirmation.casefold() != address.casefold()):
+        raise ValueError('mailing list deletion confirmation mismatch')
+    fingerprint = _list_intent_hash(action, address, description if action == 'create' else '', recipients)
+    replay = False
+    with core.repository.transaction() as db:
+        db.execute('BEGIN IMMEDIATE')
+        prior = db.execute('SELECT * FROM maily_remote_list_operations WHERE actor=? AND idempotency_key=?',
+                           (actor, key)).fetchone()
+        if prior:
+            expected = (prior['action'], prior['address'].casefold(), prior['domain_id'],
+                        prior['intent_hash'])
+            requested = (action, address.casefold(), domain_id, fingerprint)
+            if action != 'create' and prior['remote_id'] != remote_id:
+                raise OperationConflict('mailing_list_idempotency_conflict')
+            if expected != requested:
+                raise OperationConflict('mailing_list_idempotency_conflict')
+            row = dict(prior)
+            replay = True
+        else:
+            if action != 'create' and (not isinstance(remote_id, str) or not remote_id or len(remote_id) > 256):
+                raise ValueError('invalid mailing list id')
+            if action == 'create':
+                conflict = db.execute("""SELECT 1 FROM maily_remote_list_operations
+                    WHERE address=? COLLATE NOCASE AND action='create' AND state IN ('pending','uncertain') LIMIT 1""",
+                    (address,)).fetchone()
+            else:
+                conflict = db.execute("""SELECT 1 FROM maily_remote_list_operations
+                    WHERE remote_id=? AND state IN ('pending','uncertain') LIMIT 1""", (remote_id,)).fetchone()
+            if conflict:
+                raise OperationConflict('mailing_list_operation_pending')
+            ident = uuid.uuid4().hex
+            now = _now()
+            db.execute('''INSERT INTO maily_remote_list_operations
+                (id,actor,idempotency_key,action,address,domain_id,remote_id,intent_hash,state,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,?,?, 'pending',?,?)''',
+                (ident, actor, key, action, address, domain_id, remote_id, fingerprint, now, now))
+            db.execute('INSERT INTO maily_remote_list_operation_events(operation_id,state,at) VALUES(?,?,?)',
+                       (ident, 'pending', now))
+            row = dict(db.execute('SELECT * FROM maily_remote_list_operations WHERE id=?', (ident,)).fetchone())
+    if replay:
+        if row['state'] == 'confirmed':
+            return {'id': row['id'], 'remote_id': row['remote_id'], 'state': 'confirmed', 'replayed': True}
+        if row['state'] == 'failed':
+            raise OperationConflict('mailing_list_operation_failed')
+        return _reconcile_list_operation(provider, row, description, recipients)
+    try:
+        if action == 'create':
+            result = provider.create_mailing_list(address, recipients, description)
+            selected_id = result.get('id') if isinstance(result, dict) else None
+            if not isinstance(selected_id, str) or not selected_id:
+                raise OperationUncertain('mailing_list_operation_uncertain')
+            _list_transition(row['id'], 'pending', selected_id)
+            row['remote_id'] = selected_id
+        elif action == 'recipients':
+            provider.set_mailing_list_recipients(remote_id, address, recipients)
+        else:
+            provider.delete_mailing_list(remote_id, address, confirmation)
+        return _reconcile_list_operation(provider, row, description, recipients)
+    except (OperationConflict, OperationUncertain):
+        raise
+    except EmailProviderError as exc:
+        from maily.adapters.stalwart_write import WriteUncertain
+        if isinstance(exc, WriteUncertain):
+            _list_transition(row['id'], 'uncertain', getattr(exc, 'remote_id', None))
+            raise OperationUncertain('mailing_list_operation_uncertain') from None
+        _list_transition(row['id'], 'failed')
+        raise OperationConflict('mailing_list_operation_rejected') from None
+    except Exception:
+        _list_transition(row['id'], 'uncertain')
+        raise OperationUncertain('mailing_list_operation_uncertain') from None

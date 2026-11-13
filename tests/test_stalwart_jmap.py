@@ -107,18 +107,33 @@ class StalwartJmapTests(unittest.TestCase):
             Response(method_response('x:MailingList/query', {'ids': ['l1', 'l2'], 'total': 2})),
             Response(method_response('x:MailingList/get', {'list': [
                 {'id': 'l1', 'name': 'news', 'emailAddress': 'news@example.test',
-                 'domainId': 'd1', 'description': 'News', 'enable': True},
+                 'domainId': 'd1', 'description': 'News'},
                 {'id': 'l2', 'name': 'alerts', 'emailAddress': 'alerts@other.test',
-                 'domainId': 'd2', 'enable': False, 'recipients': {'private@example.test': True}},
+                 'domainId': 'd2', 'recipients': {'private@example.test': True}},
             ]})),
         ])
         self.assertEqual(adapter.list_mailing_lists('d1'), [{
             'id': 'l1', 'name': 'news', 'emailAddress': 'news@example.test',
-            'domainId': 'd1', 'enable': True, 'description': 'News',
+            'domainId': 'd1', 'description': 'News',
         }])
         get_call=next(call for call in session.calls
             if call[2]['json']['methodCalls'][0][0]=='x:MailingList/get')
         self.assertNotIn('recipients',get_call[2]['json']['methodCalls'][0][1]['properties'])
+        self.assertNotIn('enable',get_call[2]['json']['methodCalls'][0][1]['properties'])
+
+    def test_mailing_list_members_are_requested_only_for_explicit_admin_view(self):
+        adapter, session = self.adapter([
+            Response(method_response('x:MailingList/query', {'ids': ['l1'], 'total': 1})),
+            Response(method_response('x:MailingList/get', {'list': [
+                {'id': 'l1', 'name': 'news', 'emailAddress': 'news@example.test',
+                 'domainId': 'd1', 'recipients': {'person@example.test': True}},
+            ]})),
+        ])
+        lists=adapter.list_mailing_lists('d1',include_recipients=True)
+        self.assertEqual(lists[0]['recipients'],['person@example.test'])
+        get_call=next(call for call in session.calls
+            if call[2]['json']['methodCalls'][0][0]=='x:MailingList/get')
+        self.assertIn('recipients',get_call[2]['json']['methodCalls'][0][1]['properties'])
 
     def test_query_paginates_and_rejects_incomplete_page(self):
         adapter, _ = self.adapter([

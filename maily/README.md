@@ -14,12 +14,16 @@ Requests are runtime dependencies; no Core or Ticker package is required.
 
 The Stalwart adapter targets the documented 1.1.0 JMAP management API. Its
 read catalogue covers domains, user accounts, aliases, quotas, readiness,
-advertised capabilities and mailing-list identity/status. The JMAP write adapter
+advertised capabilities and mailing-list identity. The JMAP write adapter
 implements domain and mailbox creation and supported account updates behind
 two closed operational flags. Mailbox creation uses a password-free operation
 journal, rechecks the Core domain assignment before local association, and
-offers read-only replay for uncertain outcomes. The list view does not request
-recipients.
+offers read-only replay for uncertain outcomes. Mailing-list management is
+global-superadmin only. It creates lists, replaces recipient sets and deletes a
+list only after typed address confirmation. Recipient addresses are requested
+only for that view while both write gates are enabled; the operation journal
+keeps a hash of the requested set rather than member addresses. Lists are not
+exposed to clients without a Core list grant/entitlement contract.
 Domain creation uses a dedicated actor-keyed operation journal and read-based
 reconciliation. A confirmed domain is added to the Maily catalogue without a
 client assignment; ownership and the email service assignment remain Core

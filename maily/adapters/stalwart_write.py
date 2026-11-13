@@ -37,10 +37,11 @@ class JmapWriteAdapter(StalwartAdapter):
     independent write gate remains false until an isolated current-version
     server has validated these workflows.
     """
-    def set_object(self, object_name, create=None, update=None, destroy=None, *, _allow_account=False):
+    def set_object(self, object_name, create=None, update=None, destroy=None, *,
+                   _allow_account=False, _allow_mailing_list=False):
         if has_app_context() and current_app.testing and isinstance(self.session, requests.Session):
             raise EmailProviderError('Transporte JMAP real desativado em testes')
-        if object_name not in ('Domain', 'Account'):
+        if object_name not in ('Domain', 'Account', 'MailingList'):
             raise ValueError('unsupported JMAP object')
         if not JMAP_WRITE_ENABLED:
             raise EmailProviderError('Escritas JMAP reais desativadas')
@@ -60,6 +61,8 @@ class JmapWriteAdapter(StalwartAdapter):
         # update call. Dedicated, journal-backed workflows are still required.
         if object_name == 'Account' and (create is not None or update is not None) and not _allow_account:
             raise EmailProviderError('Fluxo de conta JMAP ainda não validado')
+        if object_name == 'MailingList' and not _allow_mailing_list:
+            raise EmailProviderError('Fluxo de listas JMAP ainda não validado')
         try:
             result = self._jmap('x:' + object_name + '/set', args)
         except EmailProviderError:
@@ -93,7 +96,8 @@ class JmapWriteAdapter(StalwartAdapter):
     def _creation_result(self, object_name, creation_id, fields):
         """Create through JMAP and require the response to bind our creation id."""
         result = self.set_object(object_name, create={creation_id: fields},
-                                 _allow_account=(object_name == 'Account'))
+                                 _allow_account=(object_name == 'Account'),
+                                 _allow_mailing_list=(object_name == 'MailingList'))
         created = result.get('created', {}).get(creation_id)
         if not isinstance(created, dict) or not self._opaque_id(created.get('id')):
             raise WriteUncertain()
@@ -347,6 +351,85 @@ class JmapWriteAdapter(StalwartAdapter):
             raise WriteUncertain(remote_id=remote_id)
         try:
             if any(item.get('id') == remote_id for item in self.list_principals('domain')):
+                raise WriteUncertain(remote_id=remote_id)
+        except EmailProviderError:
+            raise WriteUncertain(remote_id=remote_id) from None
+        return {'id': remote_id, 'state': 'confirmed'}
+
+    def create_mailing_list(self, address, recipients, description=''):
+        address = self._address(address)
+        if (not isinstance(recipients, (list, tuple, set)) or len(recipients) > 500
+                or not isinstance(description, str) or len(description) > 500):
+            raise ValueError('invalid mailing list')
+        if any(not isinstance(item, str) or not EMAIL.fullmatch(item) for item in recipients):
+            raise ValueError('invalid mailing list recipient')
+        normalized = sorted(set(recipients), key=str.casefold)
+        local, domain_name = address.rsplit('@', 1)
+        domain_ids = [item.get('id') for item in self._query_objects('Domain', ['name'])
+                      if isinstance(item, dict) and item.get('name', '').casefold() == domain_name.casefold()
+                      and self._opaque_id(item.get('id'))]
+        if len(domain_ids) != 1:
+            raise EmailProviderError('Domínio Stalwart não confirmado')
+        if any(item.get('emailAddress', '').casefold() == address.casefold()
+               for item in self.list_mailing_lists(domain_ids[0])):
+            raise EmailProviderError('Endereço já existe')
+        if any(address.casefold() in {value.casefold() for value in item.get('emails', [])}
+               for item in self.list_principals('individual')):
+            raise EmailProviderError('Endereço já existe')
+        fields = {'name': local, 'domainId': domain_ids[0], 'aliases': {},
+                  'recipients': {item: True for item in normalized}}
+        if description:
+            fields['description'] = description
+        creation_id = 'maily-' + uuid.uuid4().hex
+        remote_id = self._creation_result('MailingList', creation_id, fields)
+        try:
+            observed = self.read_mailing_list(remote_id)
+        except EmailProviderError:
+            raise WriteUncertain(remote_id=remote_id) from None
+        if (not isinstance(observed, dict) or observed.get('id') != remote_id
+                or observed.get('emailAddress', '').casefold() != address.casefold()
+                or observed.get('domainId') != domain_ids[0]
+                or sorted(observed.get('recipients', []), key=str.casefold) != normalized
+                or observed.get('description', '') != description):
+            raise WriteUncertain(remote_id=remote_id)
+        return {'id': remote_id, 'emailAddress': address, 'state': 'confirmed'}
+
+    def set_mailing_list_recipients(self, remote_id, address, recipients):
+        address = self._address(address)
+        if not self._opaque_id(remote_id) or not isinstance(recipients, (list, tuple, set)) or len(recipients) > 500:
+            raise ValueError('invalid mailing list')
+        if any(not isinstance(item, str) or not EMAIL.fullmatch(item) for item in recipients):
+            raise ValueError('invalid mailing list recipient')
+        normalized = sorted(set(recipients), key=str.casefold)
+        current = self.read_mailing_list(remote_id)
+        if not current or current.get('emailAddress', '').casefold() != address.casefold():
+            raise EmailProviderError('Identidade da lista não confirmada')
+        result = self.set_object('MailingList', update={remote_id: {
+            'recipients': {item: True for item in normalized}}}, _allow_mailing_list=True)
+        if remote_id not in result.get('updated', {}):
+            raise WriteUncertain(remote_id=remote_id)
+        try:
+            observed = self.read_mailing_list(remote_id)
+        except EmailProviderError:
+            raise WriteUncertain(remote_id=remote_id) from None
+        if (not observed or observed.get('emailAddress', '').casefold() != address.casefold()
+                or sorted(observed.get('recipients', []), key=str.casefold) != normalized):
+            raise WriteUncertain(remote_id=remote_id)
+        return {'id': remote_id, 'state': 'confirmed'}
+
+    def delete_mailing_list(self, remote_id, address, confirmation):
+        address = self._address(address)
+        if (not self._opaque_id(remote_id) or not isinstance(confirmation, str)
+                or confirmation.casefold() != address.casefold()):
+            raise ValueError('invalid mailing list deletion confirmation')
+        current = self.read_mailing_list(remote_id)
+        if not current or current.get('emailAddress', '').casefold() != address.casefold():
+            raise EmailProviderError('Identidade da lista não confirmada')
+        result = self.set_object('MailingList', destroy=[remote_id], _allow_mailing_list=True)
+        if remote_id not in result.get('destroyed', []):
+            raise WriteUncertain(remote_id=remote_id)
+        try:
+            if self.read_mailing_list(remote_id) is not None:
                 raise WriteUncertain(remote_id=remote_id)
         except EmailProviderError:
             raise WriteUncertain(remote_id=remote_id) from None
