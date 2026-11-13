@@ -1,0 +1,213 @@
+"""MariaDB adapter independent from Flask and web routes."""
+
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+import re
+import threading
+
+from .policy import validate_identifier
+
+
+class MariaDBError(RuntimeError):
+    """Sanitized adapter error with a stable public code."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class MariaDBConfig:
+    server_id: str
+    host: str
+    port: int
+    username: str
+    password: str = field(repr=False)
+    ca_file: str
+    database_prefix: str
+    protected_databases: tuple[str, ...] = ()
+    connect_timeout: int = 5
+    read_timeout: int = 10
+    write_timeout: int = 10
+    max_concurrent: int = 4
+
+    def __post_init__(self):
+        if not isinstance(self.server_id, str) or not self.server_id or len(self.server_id) > 128:
+            raise ValueError("server_id_invalid")
+        if not isinstance(self.host, str) or not self.host or len(self.host) > 253:
+            raise ValueError("sql_host_invalid")
+        if type(self.port) is not int or not 1 <= self.port <= 65535:
+            raise ValueError("sql_port_invalid")
+        if not isinstance(self.username, str) or not self.username or self.username.lower() == "root":
+            raise ValueError("least_privileged_sql_user_required")
+        if not isinstance(self.password, str) or not self.password:
+            raise ValueError("sql_password_required")
+        if not isinstance(self.ca_file, str) or not self.ca_file:
+            raise ValueError("tls_ca_required")
+        if not isinstance(self.database_prefix, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,31}", self.database_prefix):
+            raise ValueError("database_prefix_invalid")
+        for timeout in (self.connect_timeout, self.read_timeout, self.write_timeout):
+            if type(timeout) is not int or not 1 <= timeout <= 120:
+                raise ValueError("sql_timeout_invalid")
+        if type(self.max_concurrent) is not int or not 1 <= self.max_concurrent <= 32:
+            raise ValueError("sql_concurrency_invalid")
+        object.__setattr__(self, "protected_databases", tuple(self.protected_databases))
+
+
+class MariaDBTransport:
+    """Transport contract; a future SSH transport can implement open()."""
+
+    def open(self, config):
+        raise NotImplementedError
+
+
+class PyMySQLTransport(MariaDBTransport):
+    """Direct TCP transport with mandatory CA and server identity validation."""
+
+    def open(self, config):
+        try:
+            import pymysql
+        except ImportError as exc:
+            raise MariaDBError("mariadb_driver_unavailable") from exc
+        try:
+            return pymysql.connect(
+                host=config.host, port=config.port, user=config.username,
+                password=config.password, connect_timeout=config.connect_timeout,
+                read_timeout=config.read_timeout, write_timeout=config.write_timeout,
+                autocommit=True, charset="utf8mb4", ssl_ca=config.ca_file,
+                ssl_verify_cert=True, ssl_verify_identity=True,
+            )
+        except Exception:
+            raise MariaDBError("sql_connection_failed") from None
+
+
+class MariaDBAdapter:
+    """Least-privilege administrative operations over one trusted account scope.
+
+    The host composition must create/select this adapter from trusted account,
+    service and server configuration. No web request can supply its endpoint or
+    credentials. Each call gets a fresh TLS-verified connection.
+    """
+
+    def __init__(self, config, transport=None, *, semaphore=None):
+        if not isinstance(config, MariaDBConfig):
+            raise TypeError("MariaDBConfig required")
+        self.config = config
+        self.transport = transport or PyMySQLTransport()
+        self._semaphore = semaphore or threading.BoundedSemaphore(config.max_concurrent)
+
+    @contextmanager
+    def _connection(self):
+        if not self._semaphore.acquire(timeout=self.config.connect_timeout):
+            raise MariaDBError("sql_concurrency_limit")
+        connection = None
+        try:
+            connection = self.transport.open(self.config)
+            yield connection
+        except MariaDBError:
+            raise
+        except Exception:
+            raise MariaDBError("sql_operation_failed") from None
+        finally:
+            if connection is not None:
+                try:
+                    connection.close()
+                except Exception:
+                    pass
+            self._semaphore.release()
+
+    def _allowed_name(self, name):
+        name = validate_identifier(name, kind="database")
+        if not name.startswith(self.config.database_prefix):
+            raise MariaDBError("database_not_authorized")
+        return name
+
+    def _quote_identifier(self, name):
+        return "`" + self._allowed_name(name).replace("`", "``") + "`"
+
+    def test_connection(self):
+        with self._connection() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT 1")
+                row = cursor.fetchone()
+        if not row or int(row[0]) != 1:
+            raise MariaDBError("sql_health_check_failed")
+        return {"status": "ok", "server_id": self.config.server_id}
+
+    def list_databases(self):
+        with self._connection() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA "
+                    "WHERE LEFT(SCHEMA_NAME, CHAR_LENGTH(%s))=%s ORDER BY SCHEMA_NAME",
+                    (self.config.database_prefix, self.config.database_prefix),
+                )
+                names = [row[0] for row in cursor.fetchall()]
+        return [self.get_database_metadata(name) for name in names]
+
+    def create_database(self, name):
+        quoted = self._quote_identifier(name)
+        with self._connection() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME=%s", (name,))
+                if cursor.fetchone():
+                    raise MariaDBError("database_already_exists")
+                cursor.execute(f"CREATE DATABASE {quoted} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")
+        return self.get_database_metadata(name)
+
+    def delete_database(self, name, *, confirm_name):
+        if confirm_name != name:
+            raise MariaDBError("explicit_name_confirmation_required")
+        quoted = self._quote_identifier(name)
+        if name in self.config.protected_databases:
+            raise MariaDBError("database_protected")
+        with self._connection() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME=%s", (name,))
+                if not cursor.fetchone():
+                    raise MariaDBError("database_not_found")
+                cursor.execute(f"DROP DATABASE {quoted}")
+        return {"name": name, "server_id": self.config.server_id, "status": "deleted"}
+
+    def get_database_metadata(self, name):
+        self._allowed_name(name)
+        with self._connection() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT COUNT(*), COALESCE(SUM(DATA_LENGTH + INDEX_LENGTH), 0) "
+                    "FROM information_schema.TABLES WHERE TABLE_SCHEMA=%s", (name,),
+                )
+                row = cursor.fetchone()
+                cursor.execute("SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME=%s", (name,))
+                exists = cursor.fetchone() is not None
+        if not exists:
+            raise MariaDBError("database_not_found")
+        return {"name": name, "server_id": self.config.server_id,
+                "table_count": int(row[0]), "bytes_used": int(row[1]),
+                "usage_measurable": True}
+
+
+class MariaDBAdapterProvider:
+    """Host-port helper resolving per-account config from trusted server state."""
+
+    def __init__(self, config_for_account, transport_factory=None):
+        if not callable(config_for_account):
+            raise TypeError("trusted config resolver required")
+        self._config_for_account = config_for_account
+        self._transport_factory = transport_factory or PyMySQLTransport
+        self._semaphores = {}
+        self._lock = threading.Lock()
+
+    def for_account(self, account_id):
+        # account_id is always supplied by Core ClientContext, never HTTP input.
+        config = self._config_for_account(account_id)
+        if not isinstance(config, MariaDBConfig):
+            raise MariaDBError("sql_service_unavailable")
+        with self._lock:
+            # The connection cap is shared across every account targeting the
+            # same SQL server, not recreated for each HTTP request.
+            semaphore = self._semaphores.get(config.server_id)
+            if semaphore is None:
+                semaphore = threading.BoundedSemaphore(config.max_concurrent)
+                self._semaphores[config.server_id] = semaphore
+        return MariaDBAdapter(config, self._transport_factory(), semaphore=semaphore)

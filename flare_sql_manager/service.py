@@ -18,10 +18,12 @@ class SqlManagerService:
         name = validate_identifier(name, kind="database")
         return self._adapter.create_database(name)
 
-    def delete_database(self, name):
+    def delete_database(self, name, *, confirm_name):
         name = validate_identifier(name, kind="database")
+        if confirm_name != name:
+            raise ValueError("explicit_name_confirmation_required")
         # Adapter must enforce account ownership and avoid retrying uncertain DDL.
-        return self._adapter.delete_database(name)
+        return self._adapter.delete_database(name, confirm_name=confirm_name)
 
     def create_user(self, username, password):
         username = validate_identifier(username, kind="user")

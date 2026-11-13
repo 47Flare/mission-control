@@ -1,7 +1,10 @@
 __pycache__/
 *.py[cod]
 .venv/
+.venv-sql-manager/
 venv/
+build/
+*.egg-info/
 .env
 .env.*
 !.env.example

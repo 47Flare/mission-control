@@ -1,0 +1,2 @@
+# Optional direct-TCP MariaDB adapter and disposable laboratory tests.
+PyMySQL==1.2.3

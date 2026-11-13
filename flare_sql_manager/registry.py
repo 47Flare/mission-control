@@ -1,0 +1,82 @@
+"""Resource Registry v1 bridge for SQL-owned database resources."""
+
+SERVICE_ID = "sql-manager.sql"
+RESOURCE_TYPE = "database"
+
+
+class DatabaseRegistry:
+    def __init__(self, view, account_id):
+        if view is None or not isinstance(account_id, str) or not account_id:
+            raise RuntimeError("resource_registry_unavailable")
+        self._view = view
+        self._account_id = account_id
+
+    @classmethod
+    def from_context(cls, context):
+        try:
+            view = getattr(context.services, "resources", None)
+            resolver = getattr(context.services, "client_context", None)
+            client = resolver() if callable(resolver) else None
+            account_id = getattr(client, "access_account_id", None)
+            return cls(view, account_id) if view is not None and account_id else None
+        except Exception:
+            return None
+
+    @staticmethod
+    def _metadata(record):
+        if not isinstance(record, dict):
+            raise ValueError("database_metadata_invalid")
+        name = record.get("name", record.get("database_name"))
+        server_id = record.get("server_id")
+        if not isinstance(name, str) or not isinstance(server_id, str) or not server_id:
+            raise ValueError("database_metadata_invalid")
+        metadata = {"database_name": name, "server_id": server_id,
+                    "usage_measurable": record.get("usage_measurable") is True}
+        bytes_used = record.get("bytes_used")
+        if type(bytes_used) is int and bytes_used >= 0:
+            metadata["bytes_used"] = bytes_used
+        return metadata
+
+    def register(self, record):
+        metadata = self._metadata(record)
+        external_ref = f"{metadata['server_id']}:{metadata['database_name']}"
+        resource = self._view.register(self._account_id, SERVICE_ID, RESOURCE_TYPE,
+                                       external_ref, metadata)
+        return resource
+
+    def reconcile(self, records):
+        normalized = [self._metadata(record) for record in records]
+        current = {(item["server_id"], item["database_name"]) for item in normalized}
+        for item in normalized:
+            self.register(item)
+        discovered = self._view.discover(RESOURCE_TYPE, permission="sql-manager:view")
+        visible = []
+        for resource in discovered:
+            if resource.service_id != SERVICE_ID:
+                continue
+            key = (resource.metadata.get("server_id"),
+                   resource.metadata.get("database_name"))
+            if key not in current:
+                if resource.status == "active":
+                    self._view.update(resource.id, expected_revision=resource.revision,
+                                      status="stale")
+                continue
+            visible.append({
+                "id": resource.id,
+                "name": resource.metadata.get("database_name"),
+                "server_id": resource.metadata.get("server_id"),
+                "status": resource.status,
+                "revision": resource.revision,
+                "bytes_used": resource.metadata.get("bytes_used"),
+                "usage_measurable": resource.metadata.get("usage_measurable", False),
+            })
+        return sorted(visible, key=lambda item: (item["server_id"], item["name"]))
+
+    def get(self, resource_id, *, permission):
+        resource = self._view.get(resource_id, permission=permission)
+        if resource is None or resource.type != RESOURCE_TYPE or resource.service_id != SERVICE_ID:
+            raise PermissionError("database_resource_not_authorized")
+        return resource
+
+    def invalidate(self, resource):
+        self._view.invalidate(resource.id, expected_revision=resource.revision)
