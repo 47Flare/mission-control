@@ -123,7 +123,9 @@ e não foram ensaiados num servidor real.
   com o schema de configuração namespaced, passou novamente `pip check` e a
   importação isolada do entry point. A wheel mais recente, com as traduções
   server-rendered, passou também `pip check` e renderização isolada em inglês; o
-  pacote inclui os oito templates Maily. SHA-256: `a10ea3ab678fdd32ddc62d2b1ff0ab937ffe9097c697746bff668c316c792311`.
+  pacote inclui os oito templates Maily. A wheel reconstruída após declarar as
+  acções futuras em `ai_actions` tem SHA-256
+  `0a60ae36b49e137f42850b1f850cf3715823a7a61e9d53d30eac6cc833a2023e`.
 - A camada de apresentação resolve `?lang=pt|en`, cookie `47flare_lang` e
   `Accept-Language`, persiste escolhas explícitas e partilha as preferências de
   idioma/tema do Core, com fallback para `prefers-color-scheme`; não herda a dock
