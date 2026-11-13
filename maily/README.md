@@ -12,5 +12,16 @@ manifest and namespaced templates. It does not contain Dashboard root modules,
 Core, Ticker, Support Center, credentials or operational data. Flask and
 Requests are runtime dependencies; no Core or Ticker package is required.
 
-Stalwart writes remain locked by default. Importing the distribution and
-initializing the plugin do not contact Stalwart or run migrations.
+The Stalwart adapter targets the documented 1.1.0 JMAP management API. Its
+read-only catalogue covers domains, user accounts, aliases, quotas, readiness,
+advertised capabilities and mailing-list identity/status. The list view does
+not request recipients. Enterprise-only tenants, stored telemetry, and SCIM
+are outside the free-edition MVP.
+
+Server endpoint configuration remains host-injected and restricted to the
+current approved 47Flare Stalwart hosts. A generic endpoint/egress resolver and
+per-customer list grants are Core contract gaps. Stalwart writes remain locked
+by default; no live 1.1.0 lab is available, so JMAP behavior is verified only
+with fixtures. Importing the distribution and initializing the plugin do not
+contact Stalwart or run migrations. See `docs/maily-stalwart-compatibility.md`
+for the capability matrix and test limits.
