@@ -229,7 +229,12 @@ sem execução Kiki. A mesma branch Atlas contém as vistas Core genéricas
 `GET/POST /dashboard/admin/plugins/<plugin_id>/settings`, protegidas por
 Superadmin e CSRF, que persistem pelo schema declarado; não é necessário criar
 uma rota de configuração paralela no Maily. Falta validar a composição do host
-que exponha essas vistas e injete o store no Mission Control usado em DEV.
+que exponha essas vistas e injete o store no Mission Control usado em DEV. O
+ensaio reproduzível `tests/core_contract/check_maily_atlas_settings.py`, contra
+o checkout Atlas indicado acima e um SQLite temporário, verificou GET/POST,
+rejeição de CSRF, persistência cifrada, não exposição da chave e leitura da
+configuração resultante pelo adaptador Stalwart. Não usa o host Mission Control
+nem faz pedidos de rede.
 
 O catálogo `core.plugin_sources._CATALOG` é uma allowlist fixa em código Core.
 O Maily já consta dela, mas o registo de qualquer plugin novo continua a exigir
