@@ -38,6 +38,7 @@ def create_plugin_blueprints():
         ('/dashboard/email/create-account', 'create_account_request', ['POST']),
         ('/dashboard/email/domains', 'create_domain', ['POST']),
         ('/dashboard/email/<domain>/accounts', 'create_account', ['POST']),
+        ('/dashboard/email/<domain>/accounts/operations', 'remote_account_operation', ['POST']),
         ('/dashboard/email/accounts/<ident>', 'account_operation', ['POST']),
         ('/dashboard/email/accounts/<ident>/aliases', 'add_alias', ['POST']),
         ('/dashboard/email/lab/operations', 'lab_operation', ['POST']),
@@ -78,19 +79,19 @@ def inventory(adapter_instance=None):
     observed = {}
     for principal in principals:
         principal_domains = sorted({address.rsplit('@', 1)[1].lower() for address in principal.get('emails', []) if '@' in address})
-        for address in principal.get('emails', []):
-            if '@' not in address:
-                continue
-            domain = address.rsplit('@', 1)[1].lower()
-            observed.setdefault(domain, []).append({
-                'principal_id': principal.get('id'), 'address': address,
-                'quota': principal.get('quota'), 'used': principal.get('usedQuota'),
-                'state': principal.get('suspension_state',
-                    'suspended' if principal.get('suspended') else 'active'
-                    if 'suspended' in principal else None),
-                'alias_candidate': len(principal.get('emails', [])) > 1,
-                'principal_domains': principal_domains, 'principal_emails': list(principal.get('emails', [])),
-            })
+        address = principal.get('name')
+        if not isinstance(address,str) or '@' not in address:
+            continue
+        domain = address.rsplit('@', 1)[1].lower()
+        observed.setdefault(domain, []).append({
+            'principal_id': principal.get('id'), 'address': address,
+            'quota': principal.get('quota'), 'used': principal.get('usedQuota'),
+            'state': principal.get('suspension_state',
+                'suspended' if principal.get('suspended') else 'active'
+                if 'suspended' in principal else None),
+            'alias_candidate': len(principal.get('emails', [])) > 1,
+            'principal_domains': principal_domains, 'principal_emails': list(principal.get('emails', [])),
+        })
     return {'domains': domains, 'accounts_by_domain': observed, 'synced_at': stamp(), 'source': getattr(provider,'source','stalwart')}
 
 def safe_dns_snapshot(provider, domain):
@@ -191,7 +192,7 @@ def _create_mailbox_request(client_id, domain):
     """Execute the sole integrated write through the shared journal; default remains locked."""
     from maily.services import mail_lab_engine as engine
     from maily.adapters import stalwart_write
-    from maily.adapters.stalwart_write import StalwartWriteAdapter
+    from maily.adapters.stalwart_write import JmapWriteAdapter
     domain=validate_domain(domain)
     address=request.form.get('address','').strip().lower()
     password=request.form.get('password','')
@@ -205,10 +206,10 @@ def _create_mailbox_request(client_id, domain):
         abort(400)
     with core.repository.transaction() as db:
         if not engine.authorised(db,client_id,domain): abort(403)
-    if not stalwart_write.OPERATIONAL_WRITES_ENABLED:
+    if not (stalwart_write.OPERATIONAL_WRITES_ENABLED and stalwart_write.JMAP_WRITE_ENABLED):
         return writes_disabled()
     try:
-        adapter_instance=core.configuration.get('STALWART_WRITE_ADAPTER') or StalwartWriteAdapter()
+        adapter_instance=core.configuration.get('STALWART_WRITE_ADAPTER') or JmapWriteAdapter()
         provider=engine.StalwartOperationProvider(adapter_instance)
         operation=engine.create_account(provider,client_id,address,domain,quota,key,password=password)
     except engine.LabError as exc:
@@ -224,6 +225,61 @@ def _create_mailbox_request(client_id, domain):
             return render_template('maily/email_error.html',message='O fornecedor confirmou a criação, mas a autorização mudou antes da associação local. O recurso ficou sem associação local e requer reconciliação administrativa; a operação não será repetida.',csrf=core.identity.csrf_token()),202
         return render_template('maily/email_error.html',message='A operação ficou pendente de reconciliação. Não será repetida automaticamente.',csrf=core.identity.csrf_token()),202
     return render_template('maily/email_error.html',message='O fornecedor não confirmou a criação da caixa.',csrf=core.identity.csrf_token()),502
+
+
+def _write_adapter():
+    from maily.adapters.stalwart_write import JmapWriteAdapter
+    factory=current_app.extensions.get('maily.stalwart.write_factory')
+    return factory() if callable(factory) else (core.configuration.get('STALWART_WRITE_ADAPTER') or JmapWriteAdapter())
+
+
+def remote_account_operation(domain):
+    """Apply an explicit superadmin action to the exact JMAP account identity."""
+    core.authorization.require_superadmin();core.authorization.require_csrf()
+    from maily.adapters import stalwart_write
+    from maily.adapters.stalwart_write import WriteUncertain
+    domain=validate_domain(domain)
+    remote_id=request.form.get('remote_id','')
+    if not isinstance(remote_id,str) or not 1<=len(remote_id)<=256 or any(ord(char)<32 for char in remote_id): abort(400)
+    if not (stalwart_write.OPERATIONAL_WRITES_ENABLED and stalwart_write.JMAP_WRITE_ENABLED):
+        return writes_disabled()
+    action=request.form.get('action','')
+    address=request.form.get('address','').strip().lower()
+    if not EMAIL.fullmatch(address) or address.rsplit('@',1)[1] != domain:
+        abort(400)
+    try:
+        provider=_write_adapter()
+        observed=provider.read_individual_identity(address)
+        if (not isinstance(observed,dict) or observed.get('id') != remote_id
+                or address.casefold() not in {item.casefold() for item in observed.get('emails',[])}):
+            abort(404)
+        core.audit.record('superadmin','remote_email_operation_requested',address,action)
+        if action=='quota':
+            quota=validate_quota(request.form.get('quota_bytes',''))
+            if quota<=0 or (observed.get('usedQuota') is not None and quota<observed['usedQuota']): abort(400)
+            result=provider.set_quota(address,remote_id,quota)
+        elif action in ('suspend','reactivate'):
+            result=provider.set_account_suspended(address,remote_id,action=='suspend')
+        elif action in ('alias_add','alias_remove'):
+            alias=request.form.get('alias','').strip().lower()
+            if not EMAIL.fullmatch(alias): abort(400)
+            if alias.rsplit('@',1)[1] != domain: abort(400)
+            result=provider.change_alias(address,remote_id,alias,action=='alias_add')
+        elif action=='delete':
+            confirmation=request.form.get('confirm_address','').strip().lower()
+            if confirmation!=address: abort(400)
+            result=provider.delete_account(address,remote_id,confirmation)
+        else:
+            abort(400)
+        core.audit.record('superadmin','remote_email_'+action,address,'confirmed' if result.get('state')=='confirmed' else 'accepted_unverified')
+    except HTTPException:
+        raise
+    except WriteUncertain:
+        core.audit.record('superadmin','remote_email_'+action,address,'uncertain')
+        return render_template('maily/email_error.html',message='O resultado ficou por reconciliar; não repita a operação sem consultar o estado remoto.',csrf=core.identity.csrf_token()),202
+    except EmailProviderError:
+        return render_template('maily/email_error.html',message='A operação JMAP não foi confirmada pelo servidor.',csrf=core.identity.csrf_token()),409
+    return redirect('/dashboard/email/'+domain,code=303)
 
 def initialise():
     with core.repository.transaction() as db:
@@ -380,13 +436,15 @@ def admin_domain(domain):
         else:
             mailing_lists_status='unsupported'
     except EmailProviderError as exc: sync_status=str(exc)
-    return render_template('maily/email_domain.html',row=dict(row),accounts=accounts,aliases=aliases,live_accounts=live_accounts,live_mailing_lists=live_mailing_lists,mailing_lists_status=mailing_lists_status,live_dns=live_dns,dns_status=dns_status,sync_status=sync_status,synced_at=synced_at,inventory_source='local_catalog' if sync_status=='laboratory catalogue' else 'stalwart',audit_rows=audit_rows,stale=source_state(row['observed_at'])!='available',csrf=core.identity.csrf_token())
+    from maily.adapters import stalwart_write
+    write_enabled=bool(sync_status=='available' and stalwart_write.OPERATIONAL_WRITES_ENABLED and stalwart_write.JMAP_WRITE_ENABLED)
+    return render_template('maily/email_domain.html',row=dict(row),accounts=accounts,aliases=aliases,live_accounts=live_accounts,live_mailing_lists=live_mailing_lists,mailing_lists_status=mailing_lists_status,live_dns=live_dns,dns_status=dns_status,sync_status=sync_status,synced_at=synced_at,inventory_source='local_catalog' if sync_status=='laboratory catalogue' else 'stalwart',audit_rows=audit_rows,stale=source_state(row['observed_at'])!='available',csrf=core.identity.csrf_token(),write_enabled=write_enabled)
 
 @bp.post('/dashboard/email/<domain>/accounts')
 def create_account(domain):
     core.authorization.require_superadmin();core.authorization.require_csrf()
     from maily.adapters import stalwart_write
-    if not stalwart_write.OPERATIONAL_WRITES_ENABLED: return writes_disabled()
+    if not (stalwart_write.OPERATIONAL_WRITES_ENABLED and stalwart_write.JMAP_WRITE_ENABLED): return writes_disabled()
     client_id=request.form.get('client_id','')
     with core.repository.transaction() as db:
         if not db.execute('SELECT 1 FROM clients WHERE id=? AND active=1',(client_id,)).fetchone(): abort(404)
@@ -554,5 +612,5 @@ def client_create_account(domain):
     core.authorization.require_module('email','manage')
     client=core.clients.current_client();core.authorization.require_csrf()
     from maily.adapters import stalwart_write
-    if not stalwart_write.OPERATIONAL_WRITES_ENABLED: return writes_disabled()
+    if not (stalwart_write.OPERATIONAL_WRITES_ENABLED and stalwart_write.JMAP_WRITE_ENABLED): return writes_disabled()
     return _create_mailbox_request(client['id'],domain)

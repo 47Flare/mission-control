@@ -12,8 +12,10 @@ import imaplib
 import smtplib
 import socket
 import ssl
+import uuid
 from urllib.parse import quote, unquote
 import requests
+from flask import current_app, has_app_context
 from maily.adapters.stalwart import StalwartAdapter, DOMAIN, EMAIL
 from maily.errors import EmailProviderError
 
@@ -29,15 +31,16 @@ JMAP_CAPABILITIES = ('urn:ietf:params:jmap:core', 'urn:stalwart:jmap')
 
 
 class JmapWriteAdapter(StalwartAdapter):
-    """Fail-closed JMAP set adapter for Stalwart 1.x.
+    """JMAP 1.x administrative workflows; network writes stay fail-closed.
 
-    This deliberately exposes only the JMAP envelope and result validation.
-    Workflow methods remain disabled until the Core journal can persist JMAP's
-    opaque string IDs and the operations have been exercised against an isolated
-    current-version server.
+    Operations use the documented JMAP object model and opaque IDs. The
+    independent write gate remains false until an isolated current-version
+    server has validated these workflows.
     """
-    def set_object(self, object_name, create=None, update=None, destroy=None):
-        if object_name not in ('Domain', 'Account', 'MailingList'):
+    def set_object(self, object_name, create=None, update=None, destroy=None, *, _allow_account=False):
+        if has_app_context() and current_app.testing and isinstance(self.session, requests.Session):
+            raise EmailProviderError('Transporte JMAP real desativado em testes')
+        if object_name not in ('Domain', 'Account'):
             raise ValueError('unsupported JMAP object')
         if not JMAP_WRITE_ENABLED:
             raise EmailProviderError('Escritas JMAP reais desativadas')
@@ -48,22 +51,305 @@ class JmapWriteAdapter(StalwartAdapter):
             args['update'] = update
         if destroy is not None:
             args['destroy'] = destroy
-        if not args or any(not isinstance(value, dict) for value in args.values()):
+        if (not args or (create is not None and not isinstance(create, dict))
+                or (update is not None and not isinstance(update, dict))
+                or (destroy is not None and (not isinstance(destroy, list)
+                    or not all(self._opaque_id(value) for value in destroy)))):
             raise ValueError('invalid JMAP set arguments')
         # Do not allow account privilege/credential changes through a generic
         # update call. Dedicated, journal-backed workflows are still required.
-        if object_name == 'Account' and (create is not None or update is not None):
+        if object_name == 'Account' and (create is not None or update is not None) and not _allow_account:
             raise EmailProviderError('Fluxo de conta JMAP ainda não validado')
         try:
             result = self._jmap('x:' + object_name + '/set', args)
         except EmailProviderError:
             raise WriteUncertain() from None
-        for key in ('created', 'updated', 'destroyed', 'notCreated', 'notUpdated', 'notDestroyed'):
+        for key in ('created', 'updated', 'notCreated', 'notUpdated', 'notDestroyed'):
             if key in result and not isinstance(result[key], dict):
                 raise WriteUncertain('Resposta JMAP de escrita inválida')
+        if 'destroyed' in result and (not isinstance(result['destroyed'], list)
+                or not all(self._opaque_id(value) for value in result['destroyed'])):
+            raise WriteUncertain('Resposta JMAP de escrita inválida')
         if any(result.get('not' + key[0].upper() + key[1:]) for key in ('created', 'updated', 'destroyed')):
             raise EmailProviderError('Operação JMAP recusada')
         return result
+
+    @staticmethod
+    def _opaque_id(value):
+        return isinstance(value, str) and 1 <= len(value) <= 256 and not any(ord(ch) < 32 for ch in value)
+
+    @staticmethod
+    def _domain(value):
+        if not isinstance(value, str) or not DOMAIN.fullmatch(value):
+            raise ValueError('invalid domain')
+        return value
+
+    @staticmethod
+    def _address(value):
+        if not isinstance(value, str) or not EMAIL.fullmatch(value) or not DOMAIN.fullmatch(value.rsplit('@', 1)[1]):
+            raise ValueError('invalid address')
+        return value
+
+    def _creation_result(self, object_name, creation_id, fields):
+        """Create through JMAP and require the response to bind our creation id."""
+        result = self.set_object(object_name, create={creation_id: fields},
+                                 _allow_account=(object_name == 'Account'))
+        created = result.get('created', {}).get(creation_id)
+        if not isinstance(created, dict) or not self._opaque_id(created.get('id')):
+            raise WriteUncertain()
+        return created['id']
+
+    def create_domain(self, domain):
+        name = self._domain(domain)
+        if any(item.get('name', '').casefold() == name.casefold()
+               for item in self.list_principals('domain')):
+            raise EmailProviderError('Domínio já existe')
+        creation_id = 'maily-' + uuid.uuid4().hex
+        remote_id = self._creation_result('Domain', creation_id, {'name': name})
+        try:
+            matches = [item for item in self.list_principals('domain')
+                       if item.get('id') == remote_id and item.get('name', '').casefold() == name.casefold()]
+        except EmailProviderError:
+            raise WriteUncertain(remote_id=remote_id) from None
+        if len(matches) != 1:
+            raise WriteUncertain(remote_id=remote_id)
+        return {'id': remote_id, 'name': name, 'state': 'confirmed'}
+
+    def create_individual(self, address, quota, password=None):
+        address = self._address(address)
+        if type(quota) is not int or quota <= 0:
+            raise ValueError('invalid quota')
+        if password is not None and (not isinstance(password, str) or not password or len(password) > 1024):
+            raise ValueError('invalid credential')
+        local, domain_name = address.rsplit('@', 1)
+        domains = self._query_objects('Domain', ['name'])
+        domain_ids = [item['id'] for item in domains
+                      if isinstance(item, dict) and item.get('name', '').casefold() == domain_name.casefold()
+                      and self._opaque_id(item.get('id'))]
+        if len(domain_ids) != 1:
+            raise EmailProviderError('Domínio Stalwart não confirmado')
+        existing = [item for item in self.list_principals('individual')
+                    if address.casefold() in {email.casefold() for email in item.get('emails', [])}]
+        if existing:
+            raise EmailProviderError('Endereço já existe')
+        fields = {
+            '@type': 'User', 'name': local, 'domainId': domain_ids[0],
+            'roles': {'@type': 'User'}, 'permissions': {'@type': 'Inherit'},
+            'quotas': {'maxDiskQuota': quota}, 'aliases': {},
+            'credentials': {'0': {'@type': 'Password', 'secret': password}} if password is not None else {},
+        }
+        creation_id = 'maily-' + uuid.uuid4().hex
+        remote_id = self._creation_result('Account', creation_id, fields)
+        try:
+            observed = self.read_individual_identity(address)
+        except EmailProviderError:
+            raise WriteUncertain(remote_id=remote_id) from None
+        if (not isinstance(observed, dict) or observed.get('id') != remote_id
+                or observed.get('type') != 'individual' or observed.get('quota') != quota
+                or address.casefold() not in {email.casefold() for email in observed.get('emails', [])}):
+            raise WriteUncertain(remote_id=remote_id)
+        return {'id': remote_id, 'state': 'confirmed', 'credential_state': 'not_configured'}
+
+    def set_quota(self, address, remote_id, quota):
+        address = self._address(address)
+        if not self._opaque_id(remote_id) or type(quota) is not int or quota <= 0:
+            raise ValueError('invalid input')
+        observed = self.read_individual_identity(address)
+        if not isinstance(observed, dict) or observed.get('id') != remote_id:
+            raise EmailProviderError('Identidade do recurso não confirmada')
+        result = self.set_object('Account', update={remote_id: {'quotas/maxDiskQuota': quota}},
+                                 _allow_account=True)
+        if remote_id not in result.get('updated', {}):
+            raise WriteUncertain(remote_id=remote_id)
+        observed = self.read_individual_identity(address)
+        if not isinstance(observed, dict) or observed.get('id') != remote_id or observed.get('quota') != quota:
+            raise WriteUncertain(remote_id=remote_id)
+        return {'id': remote_id, 'state': 'confirmed'}
+
+    def set_account_password_jmap(self, remote_id, password):
+        if not self._opaque_id(remote_id) or not isinstance(password, str) or not password or len(password) > 1024:
+            raise ValueError('invalid credential')
+        result = self.set_object('Account', update={remote_id: {'credentials/0/secret': password}},
+                                 _allow_account=True)
+        if remote_id not in result.get('updated', {}):
+            raise WriteUncertain(remote_id=remote_id)
+        return {'id': remote_id, 'state': 'confirmed'}
+
+    def _account_raw(self, remote_id):
+        if not self._opaque_id(remote_id):
+            raise ValueError('invalid remote id')
+        response = self._jmap('x:Account/get', {
+            'ids': [remote_id], 'properties': ['@type', 'emailAddress', 'domainId', 'aliases', 'usedDiskQuota', 'permissions']
+        })
+        values = response.get('list')
+        if not isinstance(values, list) or len(values) != 1 or not isinstance(values[0], dict) or values[0].get('id') != remote_id:
+            raise EmailProviderError('Conta Stalwart não confirmada')
+        return values[0]
+
+    def change_alias(self, address, remote_id, alias, add=True):
+        address, alias = self._address(address), self._address(alias)
+        if address.casefold() == alias.casefold() or type(add) is not bool:
+            raise ValueError('invalid alias operation')
+        owner = self.read_individual_identity(address)
+        if not isinstance(owner, dict) or owner.get('id') != remote_id:
+            raise EmailProviderError('Identidade do recurso não confirmada')
+        principals = self.list_principals('individual')
+        alias_owners = [item for item in principals
+                        if alias.casefold() in {email.casefold() for email in item.get('emails', [])}]
+        raw = self._account_raw(remote_id)
+        aliases = raw.get('aliases', {})
+        if isinstance(aliases, list):
+            aliases = {str(index): item for index, item in enumerate(aliases)}
+        if not isinstance(aliases, dict):
+            raise EmailProviderError('Aliases Stalwart inválidos')
+        domains = self._query_objects('Domain', ['name'])
+        domain_ids = {item.get('name', '').casefold(): item.get('id') for item in domains if isinstance(item, dict)}
+        alias_local, alias_domain = alias.rsplit('@', 1)
+        alias_domain_id = domain_ids.get(alias_domain.casefold())
+        if not self._opaque_id(alias_domain_id):
+            raise EmailProviderError('Domínio do alias não confirmado')
+        index = next((key for key, item in aliases.items()
+                      if isinstance(item, dict) and item.get('name', '').casefold() == alias_local.casefold()
+                      and item.get('domainId') == alias_domain_id), None)
+        if add:
+            if alias_owners:
+                raise EmailProviderError('Endereço já existe')
+            if index is not None:
+                raise EmailProviderError('Alias já existe')
+            index = str(max([int(key) for key in aliases if str(key).isdigit()] + [-1]) + 1)
+            value = {'name': alias_local, 'domainId': alias_domain_id}
+        else:
+            if len(alias_owners) != 1 or alias_owners[0].get('id') != remote_id or index is None:
+                raise EmailProviderError('Identidade do alias não confirmada')
+            value = None
+        result = self.set_object('Account', update={remote_id: {'aliases/' + index: value}}, _allow_account=True)
+        if remote_id not in result.get('updated', {}):
+            raise WriteUncertain(remote_id=remote_id)
+        try:
+            observed = self.read_individual_identity(address)
+        except EmailProviderError:
+            raise WriteUncertain(remote_id=remote_id) from None
+        present = isinstance(observed, dict) and alias.casefold() in {email.casefold() for email in observed.get('emails', [])}
+        if present != add:
+            raise WriteUncertain(remote_id=remote_id)
+        return {'id': remote_id, 'state': 'confirmed'}
+
+    def set_account_suspended(self, address, remote_id, suspended):
+        address = self._address(address)
+        if type(suspended) is not bool:
+            raise ValueError('invalid suspension state')
+        observed = self.read_individual_identity(address)
+        if not isinstance(observed, dict) or observed.get('id') != remote_id:
+            raise EmailProviderError('Identidade do recurso não confirmada')
+        raw = self._account_raw(remote_id)
+        permissions = raw.get('permissions', {})
+        if not isinstance(permissions, dict):
+            raise EmailProviderError('Permissões Stalwart inválidas')
+        mode = permissions.get('@type', 'Inherit')
+        if mode not in ('Inherit', 'Merge', 'Replace'):
+            raise EmailProviderError('Permissões Stalwart inválidas')
+        required = ('authenticate', 'emailReceive', 'emailSend')
+        if suspended and mode == 'Inherit':
+            patch = {'permissions': {
+                '@type': 'Merge', 'enabledPermissions': {},
+                'disabledPermissions': {permission: True for permission in required},
+            }}
+        elif suspended:
+            patch = {f'permissions/disabledPermissions/{permission}': True for permission in required}
+        else:
+            disabled = permissions.get('disabledPermissions', {})
+            if not isinstance(disabled, dict):
+                raise EmailProviderError('Permissões Stalwart inválidas')
+            patch = {f'permissions/disabledPermissions/{permission}': None
+                     for permission in required if disabled.get(permission) is True}
+            if not patch:
+                return {'id': remote_id, 'state': 'confirmed'}
+        result = self.set_object('Account', update={remote_id: patch}, _allow_account=True)
+        if remote_id not in result.get('updated', {}):
+            raise WriteUncertain(remote_id=remote_id)
+        try:
+            observed = self.read_individual_identity(address)
+        except EmailProviderError:
+            raise WriteUncertain(remote_id=remote_id) from None
+        expected = 'suspended' if suspended else 'active'
+        if isinstance(observed, dict) and observed.get('suspension_state') == expected:
+            return {'id': remote_id, 'state': 'confirmed'}
+        return {'id': remote_id, 'state': 'accepted_unverified'}
+
+    def delete_account(self, address, remote_id, confirmation):
+        address = self._address(address)
+        if confirmation != address:
+            raise EmailProviderError('Confirmação de eliminação inválida')
+        raw = self._account_raw(remote_id)
+        if raw.get('emailAddress', '').casefold() != address.casefold():
+            raise EmailProviderError('Identidade do recurso não confirmada')
+        if type(raw.get('usedDiskQuota')) is not int or raw.get('usedDiskQuota') != 0 or raw.get('aliases') not in ({}, []):
+            raise EmailProviderError('Conta com dados dependentes; eliminação bloqueada')
+        result = self.set_object('Account', destroy=[remote_id], _allow_account=True)
+        if remote_id not in result.get('destroyed', []):
+            raise WriteUncertain(remote_id=remote_id)
+        try:
+            if any(item.get('id') == remote_id for item in self.list_principals('individual')):
+                raise WriteUncertain(remote_id=remote_id)
+        except EmailProviderError:
+            raise WriteUncertain(remote_id=remote_id) from None
+        return {'id': remote_id, 'state': 'confirmed'}
+
+    def update_domain(self, remote_id, enabled):
+        if not self._opaque_id(remote_id) or type(enabled) is not bool:
+            raise ValueError('invalid domain update')
+        result = self.set_object('Domain', update={remote_id: {'enable': enabled}})
+        if remote_id not in result.get('updated', {}):
+            raise WriteUncertain(remote_id=remote_id)
+        try:
+            observed = [item for item in self.list_principals('domain') if item.get('id') == remote_id]
+        except EmailProviderError:
+            raise WriteUncertain(remote_id=remote_id) from None
+        if len(observed) != 1 or observed[0].get('enable') is not enabled:
+            raise WriteUncertain(remote_id=remote_id)
+        return {'id': remote_id, 'state': 'accepted_unverified'}
+
+    def delete_domain(self, domain, remote_id, confirmation):
+        domain = self._domain(domain)
+        if confirmation != domain:
+            raise EmailProviderError('Confirmação de eliminação inválida')
+        raw_matches = [item for item in self._query_objects('Domain', ['name', 'aliases'])
+                       if item.get('id') == remote_id and item.get('name', '').casefold() == domain.casefold()]
+        matches = raw_matches
+        if len(matches) != 1:
+            raise EmailProviderError('Identidade do recurso não confirmada')
+        if matches[0].get('aliases') not in (None, {}, []):
+            raise EmailProviderError('Domínio com aliases dependentes; eliminação bloqueada')
+        accounts = self.list_principals('individual')
+        lists = self.list_mailing_lists(remote_id)
+        if any(email.rsplit('@', 1)[-1].casefold() == domain.casefold()
+               for item in accounts for email in item.get('emails', [])) or lists:
+            raise EmailProviderError('Domínio com recursos dependentes; eliminação bloqueada')
+        result = self.set_object('Domain', destroy=[remote_id])
+        if remote_id not in result.get('destroyed', []):
+            raise WriteUncertain(remote_id=remote_id)
+        try:
+            if any(item.get('id') == remote_id for item in self.list_principals('domain')):
+                raise WriteUncertain(remote_id=remote_id)
+        except EmailProviderError:
+            raise WriteUncertain(remote_id=remote_id) from None
+        return {'id': remote_id, 'state': 'confirmed'}
+
+    def read_individual_identity(self, address):
+        address = self._address(address)
+        matches = [item for item in self.list_principals('individual')
+                   if address.casefold() in {email.casefold() for email in item.get('emails', [])}]
+        if len(matches) > 1:
+            raise EmailProviderError('Identidade do recurso ambígua')
+        if not matches:
+            return None
+        item = matches[0]
+        if not self._opaque_id(item.get('id')):
+            raise EmailProviderError('Identidade do recurso inválida')
+        return {'id': item['id'], 'type': item.get('type'), 'emails': list(item.get('emails', [])),
+                'name': item.get('name'), 'quota': item.get('quota'),
+                'usedQuota': item.get('usedQuota'),
+                'suspension_state': item.get('suspension_state')}
 
 
 class WriteUncertain(EmailProviderError):
