@@ -220,11 +220,11 @@ class MailyPluginTests(unittest.TestCase):
         legacy_email.register_blueprint(email_manager.bp)
         legacy_settings=Flask('legacy_settings_surface')
         legacy_settings.register_blueprint(settings.bp)
-        self.assertEqual(
-            {item for item in public_route_surface(app) if item[0].startswith('/dashboard/email')
-             or item[0].startswith('/dashboard/client/email')},
-            public_route_surface(legacy_email),
-        )
+        plugin_email_routes={item for item in public_route_surface(app) if item[0].startswith('/dashboard/email')
+                             or item[0].startswith('/dashboard/client/email')}
+        self.assertEqual(plugin_email_routes - public_route_surface(legacy_email), {
+            ('/dashboard/email/<domain>/accounts/operations','POST','remote_account_operation')})
+        self.assertEqual(public_route_surface(legacy_email) - plugin_email_routes,set())
         self.assertEqual(
             {item for item in public_route_surface(app) if item[0].startswith('/dashboard/settings')},
             public_route_surface(legacy_settings),

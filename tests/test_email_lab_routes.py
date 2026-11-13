@@ -120,6 +120,48 @@ class EmailLabRoutesTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM email_audit WHERE action='mail_limits_set'").fetchone()[0],1)
             self.assertEqual(db.execute("SELECT state FROM lab_mail_operations WHERE action='domain_create'").fetchone()['state'],'confirmed')
 
+    def test_remote_account_operation_is_locked_and_checks_exact_jmap_identity(self):
+        payload={'csrf':'admin-csrf','action':'quota','remote_id':'acct-opaque','address':'info@'+self.DOMAIN,
+                 'quota_bytes':'1048576'}
+        from werkzeug.exceptions import NotFound
+        from unittest.mock import Mock
+        provider=Mock()
+        with f.app.test_request_context('/dashboard/email/'+self.DOMAIN+'/accounts/operations',method='POST',data=payload), \
+             patch.object(email.core.authorization,'require_superadmin'), \
+             patch.object(email.core.authorization,'require_csrf'), \
+             patch.object(email.core.identity,'csrf_token',return_value='csrf'), \
+             patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True), \
+             patch.object(stalwart_write,'JMAP_WRITE_ENABLED',False), \
+             patch.object(email,'_write_adapter',side_effect=AssertionError('locked route must not build provider')):
+            response=email.remote_account_operation(self.DOMAIN)
+        self.assertEqual(response[1],503)
+
+        provider.read_individual_identity.return_value={'id':'different-id','emails':['info@'+self.DOMAIN]}
+        with f.app.test_request_context('/dashboard/email/'+self.DOMAIN+'/accounts/operations',method='POST',data=payload), \
+             patch.object(email.core.authorization,'require_superadmin'), \
+             patch.object(email.core.authorization,'require_csrf'), \
+             patch.object(email.core.identity,'csrf_token',return_value='csrf'), \
+             patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True), \
+             patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True), \
+             patch.object(email,'_write_adapter',return_value=provider), \
+             self.assertRaises(NotFound):
+            email.remote_account_operation(self.DOMAIN)
+        provider.set_quota.assert_not_called()
+
+        provider.reset_mock()
+        provider.read_individual_identity.return_value={'id':'acct-opaque','emails':['info@'+self.DOMAIN],
+                                                         'usedQuota':0,'quota':1048576}
+        provider.set_quota.return_value={'state':'confirmed'}
+        with f.app.test_request_context('/dashboard/email/'+self.DOMAIN+'/accounts/operations',method='POST',data=payload), \
+             patch.object(email.core.authorization,'require_superadmin'), \
+             patch.object(email.core.authorization,'require_csrf'), \
+             patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True), \
+             patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True), \
+             patch.object(email,'_write_adapter',return_value=provider):
+            response=email.remote_account_operation(self.DOMAIN)
+        self.assertEqual(response.status_code,303)
+        provider.set_quota.assert_called_once_with('info@'+self.DOMAIN,'acct-opaque',1048576)
+
     def test_csrf_and_client_id_spoofing_fail_closed(self):
         bad=self.admin.post('/dashboard/email/lab/operations',headers=f.H,
             data={**self.base,'csrf':'invalid','action':'create_domain','domain':'other.example.test'})

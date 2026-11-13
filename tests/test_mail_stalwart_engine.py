@@ -68,6 +68,26 @@ class StalwartMailboxEngineTests(unittest.TestCase):
             self.assertNotIn(hashlib.sha256(b'fixture-temporary-password').hexdigest(),persisted)
             self.assertNotIn('pbkdf2-sha256',persisted)
 
+    def test_current_jmap_opaque_account_id_survives_create_credential_and_reconcile(self):
+        adapter=stalwart_write.JmapWriteAdapter(session=Mock())
+        adapter.create_individual=Mock(return_value={'id':'acct-opaque-7f31','state':'confirmed'})
+        adapter.read_individual_identity=Mock(return_value={
+            'id':'acct-opaque-7f31','type':'individual','emails':[self.ADDRESS],
+            'name':self.ADDRESS,'quota':100})
+        adapter.set_account_password_jmap=Mock(return_value={'id':'acct-opaque-7f31','state':'accepted_unverified'})
+        adapter.verify_mail_auth=Mock(return_value={'imap':'verified','smtp':'verified'})
+        provider=engine.StalwartOperationProvider(adapter)
+        with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True):
+            op=engine.create_account(provider,f.CA,self.ADDRESS,self.DOMAIN,100,'c3'*16,
+                                     password='fixture-temporary-password')
+            reconciled=engine.reconcile(provider,op['id'])
+        self.assertEqual(op['remote_id'],'acct-opaque-7f31')
+        self.assertEqual(reconciled['state'],'confirmed')
+        adapter.create_individual.assert_called_once_with(
+            self.ADDRESS,100,password='fixture-temporary-password')
+        adapter.set_account_password_jmap.assert_not_called()
+        adapter.read_individual_identity.assert_called()
+
     def test_restart_reconciles_partial_credential_by_read_only(self):
         self.adapter.verify_mail_auth.return_value={'imap':'verified','smtp':'uncertain'}
         op=self.create('2'*32)
@@ -325,7 +345,7 @@ class StalwartMailboxEngineTests(unittest.TestCase):
         f.app.config['STALWART_WRITE_ADAPTER']=self.adapter
         f.set_client_permission(f.CA,'email',True,True)
         client=f.session_client(f.CA,'subject-a')
-        with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True):
+        with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True),patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True):
             response=client.post('/dashboard/client/email/'+self.DOMAIN+'/accounts',headers=f.H,
                 data={'csrf':'client-csrf','address':self.ADDRESS,'quota_bytes':'100','idempotency_key':'1'*32,'password':'route-temporary-password'})
         self.assertEqual(response.status_code,303)

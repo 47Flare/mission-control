@@ -13,16 +13,23 @@ Core, Ticker, Support Center, credentials or operational data. Flask and
 Requests are runtime dependencies; no Core or Ticker package is required.
 
 The Stalwart adapter targets the documented 1.1.0 JMAP management API. Its
-read-only catalogue covers domains, user accounts, aliases, quotas, readiness,
-advertised capabilities and mailing-list identity/status. The list view does
-not request recipients. Enterprise-only tenants, stored telemetry, and SCIM
-are outside the free-edition MVP.
+read catalogue covers domains, user accounts, aliases, quotas, readiness,
+advertised capabilities and mailing-list identity/status. A JMAP write adapter
+now implements account/domain creation and supported account updates behind
+two closed operational flags. The list view does not request recipients.
+Enterprise-only tenants, stored telemetry, and SCIM are outside the free-edition
+MVP.
 
 The manifest declares the Core plugin settings schema. At runtime Maily prefers
 the host's plugin scoped `context.settings` view and keeps a fail closed
 compatibility path for the earlier `CoreConfig` and `SecretProvider` contract.
-This adapter is covered by synthetic tests but has not yet been run inside the
-new settings provider composition. Server endpoint configuration remains
+The JMAP write workflows and opaque string IDs are covered by synthetic tests,
+but no real write has been exercised against Stalwart 1.1.0. A superadmin route
+for account quota, aliases, suspension and guarded deletion is present, but
+those actions do not yet have a dedicated idempotent operation journal. The
+operational flags remain false.
+This adapter has not yet been run inside the new settings provider composition.
+Server endpoint configuration remains
 restricted to the current approved 47Flare Stalwart hosts; a generic
 endpoint/egress resolver and per customer list grants are still Core
 integration gaps. Stalwart writes remain locked by default. No live 1.1.0 lab

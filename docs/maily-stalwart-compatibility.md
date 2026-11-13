@@ -11,10 +11,10 @@ com capacidade `urn:stalwart:jmap`; os antigos endpoints `/api/principal` e
 | Capacidade | API documentada | Edição gratuita | Estado Maily |
 |---|---|---|---|
 | Descoberta e autenticação administrativa | `GET /jmap/session`, bearer API key ou OAuth access token | Sim | Implementada no adaptador de leitura; precisa de ensaio em servidor 1.x |
-| Domínios | `x:Domain/query`, `x:Domain/get`, `x:Domain/set` | Sim, salvo campos marcados Enterprise | Leitura por JMAP implementada; escrita ainda bloqueada |
-| Contas e quotas | `x:Account/query`, `x:Account/get`, `x:Account/set`; `quotas.maxDiskQuota`, `usedDiskQuota` | Sim | Leitura de conta/quota implementada; criação e alteração pendentes |
-| Suspensão | Bloquear `authenticate`, `emailReceive` e `emailSend` conforme o modo `Inherit`/`Merge`/`Replace` | Sim | Leitura distingue suspensão completa, restrição parcial e permissões herdadas desconhecidas; escrita pendente |
-| Aliases | `Account.aliases` | Sim | Leitura incluída; mutações pendentes |
+| Domínios | `x:Domain/query`, `x:Domain/get`, `x:Domain/set` | Sim, salvo campos marcados Enterprise | Leitura e primitivas JMAP para criar, activar/desactivar e apagar com confirmação/dependências; sem ensaio real nem rota operacional |
+| Contas e quotas | `x:Account/query`, `x:Account/get`, `x:Account/set`; `quotas.maxDiskQuota`, `usedDiskQuota` | Sim | Leitura; criação User com credencial/quota, alteração de quota e eliminação condicionada a zero utilização; fixtures apenas |
+| Suspensão | Bloquear `authenticate`, `emailReceive` e `emailSend` conforme o modo `Inherit`/`Merge`/`Replace` | Sim | Leitura distingue suspensão completa, restrição parcial e permissões herdadas desconhecidas; escrita JMAP respeita `Inherit`/`Merge`/`Replace`, sem ensaio real |
+| Aliases | `Account.aliases` | Sim | Leitura e primitiva JMAP de adicionar/remover com resolução do domínio e verificação de proprietário; fixtures apenas |
 | Mailing lists | `x:MailingList/query`, `get`, `set` | Sim | Catálogo global de nome, endereço e estado implementado sem ler destinatários; CRUD pendente |
 | Estado básico | `/healthz/live`, `/healthz/ready`; sessão JMAP | Sim | Diagnóstico opt-in usa `/healthz/ready` por código HTTP, capacidades JMAP e consulta de domínios; só fixtures, sem ensaio real |
 | Zona DNS proposta pelo servidor | Campo `Domain.dnsZoneFile` | Sim | Adaptador expõe o texto da zona, sem o apresentar como DNS publicado/verificado |
@@ -217,23 +217,24 @@ externos):
    e também instalar a wheel do mesmo plugin no ambiente Core sem disparar a
    recusa de package duplicado.
 
-O Maily mantém as escritas reais bloqueadas. `JmapWriteAdapter` implementa o
-envelope `x:Domain/set`, `x:Account/set` e `x:MailingList/set`, valida a forma
-das respostas e preserva os IDs opacos em cadeia. Ainda é apenas uma primitiva:
-o fluxo de contas recusa mutações até integrar credenciais num fluxo dedicado,
-o journal Core só aceita IDs inteiros e não representa com segurança o ID
-JMAP string, e nenhuma escrita foi ensaiada numa instância descartável 1.1.0.
-`JMAP_WRITE_ENABLED` fica permanentemente falso nesta entrega. O transporte
-antigo `/api/principal` é legado, incompatível com a API corrente e não pode
-ser activado.
+O Maily mantém as escritas reais bloqueadas. `JmapWriteAdapter` implementa
+workflows JMAP para criar/editar/apagar domínios e contas, quota, alias,
+suspensão/reactivação e password; valida respostas de `set`, confirma
+propriedades por leitura e preserva IDs opacos. O journal Maily tem `remote_id`
+textual e o fluxo de criação/reconciliação aceita IDs JMAP string sem conversão
+para inteiro. As restantes mutações ainda não têm journal idempotente próprio
+nem rotas administrativas ligadas ao adaptador. Nenhuma escrita foi ensaiada
+numa instância descartável 1.1.0. `JMAP_WRITE_ENABLED` e
+`OPERATIONAL_WRITES_ENABLED` mantêm-se falsos. O transporte antigo
+`/api/principal` é legado, incompatível com a API corrente e não deve ser usado.
 
-Lacuna específica de contrato para encaminhar ao Core: permitir IDs externos
-opacos (string com fornecedor e tipo), payload de reconciliação tipado e
-idempotência associada ao `creationId` JMAP no journal. O journal actual
-converte `remote_id` em inteiro nos fluxos de recuperação de credenciais; uma
-conversão truncada ou re-resolução por endereço não satisfaz a pré-condição de
-identidade atómica. Até existir migração compatível do schema e dos leitores,
-as rotas operacionais devem continuar fechadas.
+Lacunas Core ainda relevantes: endpoint/egress seguro para múltiplos servidores,
+entitlements `email_domain` resolvidos pelo Core e integração runtime da vista
+de configuração scoped no host DEV. A rota de quota, alias, suspensão e
+eliminação é superadmin-only e valida a identidade remota; permanece fechada
+pelas duas flags e deve ganhar journal idempotente no Maily antes de qualquer
+ensaio operacional. O journal de criação já suporta IDs opacos. Nenhuma flag
+foi activada nesta entrega.
 
 ## Fontes primárias consultadas
 
@@ -244,6 +245,8 @@ as rotas operacionais devem continuar fechadas.
 - [Referência JMAP de Account](https://www.stalw.art/docs/ref/object/account/)
 - [Referência JMAP de Domain](https://www.stalw.art/docs/ref/object/domain/)
 - [Referência JMAP de MailingList](https://www.stalw.art/docs/ref/object/mailing-list/)
+- [Operações administrativas de contas](https://stalw.art/docs/auth/accounts/manage/)
+- [Credenciais e passwords](https://stalw.art/docs/auth/authentication/password/)
 - [API keys](https://www.stalw.art/docs/auth/authentication/api-key/)
 - [Permissões](https://www.stalw.art/docs/auth/authorization/permissions/)
 - [Telemetria armazenada](https://www.stalw.art/docs/telemetry/management/)

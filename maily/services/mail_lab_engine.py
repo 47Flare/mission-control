@@ -99,13 +99,17 @@ class StalwartOperationProvider:
     """Narrow adapter between this journal and the allowlisted Stalwart transport."""
     def __init__(self, adapter):
         from maily.adapters import stalwart_write
-        if type(adapter) is not stalwart_write.StalwartWriteAdapter:
+        if type(adapter) not in (stalwart_write.StalwartWriteAdapter, stalwart_write.JmapWriteAdapter):
             raise LabError('provider_not_allowed')
         self.adapter=adapter
 
     def create(self,address,quota,password=None):
-        result=self.adapter.create_individual(address,quota,password=password)
-        if not isinstance(result,dict) or result.get('state')!='confirmed' or type(result.get('id')) is not int:
+        from maily.adapters.stalwart_write import JmapWriteAdapter
+        if type(self.adapter) is JmapWriteAdapter:
+            result=self.adapter.create_individual(address,quota,password=password)
+        else:
+            result=self.adapter.create_individual(address,quota,password=password)
+        if not isinstance(result,dict) or result.get('state')!='confirmed' or not _valid_remote_id(result.get('id')):
             from maily.adapters.stalwart_write import WriteUncertain
             raise WriteUncertain()
         return result
@@ -114,9 +118,16 @@ class StalwartOperationProvider:
         return self.adapter.read_individual_identity(address)
 
     def set_password(self,address,remote_id,password,operation_id=None):
+        from maily.adapters.stalwart_write import JmapWriteAdapter, StalwartWriteAdapter
+        if type(self.adapter) is JmapWriteAdapter:
+            observed=self.adapter.read_individual_identity(address)
+            if not isinstance(observed,dict) or str(observed.get('id')) != str(remote_id):
+                from maily.adapters.stalwart_write import WriteUncertain
+                raise WriteUncertain(remote_id=remote_id)
+            return self.adapter.set_account_password_jmap(remote_id,password)
         self.adapter.bind_credential_operation(operation_id)
         try:
-            if self.adapter.add_password(address,remote_id,password).get('state')!='accepted_unverified':
+            if self.adapter.add_password(address,int(remote_id),password).get('state')!='accepted_unverified':
                 from maily.adapters.stalwart_write import WriteUncertain
                 raise WriteUncertain(remote_id=remote_id)
             return {'state':'accepted'}
@@ -148,6 +159,12 @@ def guard(provider):
 
 def now():
     return datetime.now(timezone.utc).isoformat()
+
+
+def _valid_remote_id(value):
+    return ((type(value) is int and value >= 0) or
+            (isinstance(value, str) and 1 <= len(value) <= 256 and
+             not any(ord(char) < 32 for char in value)))
 
 
 def initialise_operations():
@@ -318,7 +335,7 @@ def create_account(provider, client_id, address, domain, quota, idem_key, passwo
             result=provider.create(address,quota)
         remote_id=result.get('id') if isinstance(result,dict) else None
         if remote_id is not None:
-            if type(remote_id) is not int or remote_id<0:
+            if not _valid_remote_id(remote_id):
                 return finish(ident,'uncertain')
             with core.repository.transaction() as db:
                 db.execute('BEGIN IMMEDIATE')
@@ -333,7 +350,7 @@ def create_account(provider, client_id, address, domain, quota, idem_key, passwo
     except Exception as exc:
         from maily.adapters.stalwart_write import WriteUncertain
         if isinstance(exc,WriteUncertain):
-            if exc.remote_id is not None and type(exc.remote_id) is int and exc.remote_id>=0:
+            if exc.remote_id is not None and _valid_remote_id(exc.remote_id):
                 with core.repository.transaction() as db:
                     db.execute('BEGIN IMMEDIATE')
                     db.execute("UPDATE lab_mail_operations SET remote_id=? WHERE id=? AND state='pending'",(str(exc.remote_id),ident))
@@ -359,7 +376,7 @@ def _principal_matches(provider, op, initial=False):
         if not op['remote_id'] or not isinstance(observed,dict): return None
         expected_name=op['remote_name'] or (op['address'] if initial else None)
         if not expected_name or observed.get('name')!=expected_name: return None
-        return observed if (observed.get('id')==int(op['remote_id']) and observed.get('type')=='individual'
+        return observed if (str(observed.get('id'))==op['remote_id'] and observed.get('type')=='individual'
                            and op['address'].rsplit('@',1)[-1]==op['domain'] and op['address'] in observed.get('emails',[])
                            and observed.get('quota')==op['quota']) else None
     return observed if observed == op['quota'] else None
@@ -370,7 +387,7 @@ def _mark_resource_confirmed(ident, observed):
         db.execute('BEGIN IMMEDIATE')
         op=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
         if not op: raise LabError('not_found')
-        remote_id=str(observed['id']) if isinstance(observed,dict) and type(observed.get('id')) is int else op['remote_id']
+        remote_id=str(observed['id']) if isinstance(observed,dict) and _valid_remote_id(observed.get('id')) else op['remote_id']
         remote_name=observed.get('name') if isinstance(observed,dict) else None
         if op['remote_name'] and remote_name and op['remote_name']!=remote_name:
             raise LabError('identity_mismatch')
@@ -466,7 +483,7 @@ def _run_credential_attempt(provider, ident, password, attempt_key):
                 _set_credential_attempt(ident,attempt_key,'blocked')
                 return finish(ident,'uncertain')
         if type(provider) is StalwartOperationProvider:
-            provider.set_password(op['address'],int(op['remote_id']),password,ident)
+            provider.set_password(op['address'],op['remote_id'],password,ident)
         else:
             provider.set_password(op['address'],password,ident)
         _set_credential_attempt(ident,attempt_key,'accepted')
@@ -710,7 +727,7 @@ def reconcile(provider, ident):
         # only the ID returned by that POST can bind the observation to this op.
         if not op['remote_id']:
             return finish(ident,'uncertain')
-        matches=(isinstance(observed,dict) and observed.get('id')==int(op['remote_id'])
+        matches=(isinstance(observed,dict) and str(observed.get('id'))==op['remote_id']
                  and op['address'] in observed.get('emails',[]) and observed.get('quota')==op['quota'])
     else:
         matches=observed == op['quota']
