@@ -19,17 +19,27 @@ class MailyCompatibilityError(RuntimeError):
 
 class _CoreConfigurationAdapter:
     """Keep ordinary config and secrets on their separate Core v1 ports."""
+    _config_aliases = {
+        "STALWART_API_URL": "stalwart.api_url",
+        "MAIL_CONNECTION_TEST_ENABLED": "mail.connection_test_enabled",
+    }
+    _secret_aliases = {"STALWART_API_KEY": "stalwart.api_key"}
+
     def __init__(self, values, secrets):
         self._values = values if isinstance(values, Mapping) else {}
         self._secrets = secrets
 
     def get(self, name, default=None):
+        key = self._config_aliases.get(name, name)
+        if key in self._values:
+            return self._values[key]
         return self._values.get(name, default)
 
     def get_secret(self, name, default=""):
         if self._secrets is None:
             return default
-        value = self._secrets.get_secret(name)
+        key = self._secret_aliases.get(name, name)
+        value = self._secrets.get_secret(key)
         return value if isinstance(value, str) and value else default
 
 

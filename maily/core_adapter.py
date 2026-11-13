@@ -30,9 +30,11 @@ def require_injected_core():
         services = getattr(g, "maily_services", None)
         if services is not None:
             return services
-    # Explicit host composition for the still-supported legacy Dashboard.
-    # Modular plugin requests use the request-local bundle above; there is no
-    # implicit lookup or fallback to Dashboard modules here.
+    # Explicit host injection for the standalone plugin lifecycle or the
+    # still-supported legacy Flask composition. In the standalone runtime the
+    # Core binds the Maily feature ports to each blueprint request above; the
+    # legacy composition root installs its adapter in app.extensions before
+    # plugin initialization. Neither path lets request data supply services.
     if has_app_context():
         services = current_app.extensions.get("maily.core")
         if services is not None:

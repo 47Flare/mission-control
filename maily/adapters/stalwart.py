@@ -1,5 +1,4 @@
-"""Stalwart 0.15 read adapter and non-networking HTTP contract fixtures."""
-import re
+"""Stalwart 1.x JMAP management adapter and HTTP contract fixtures."""
 import json
 from urllib.parse import urlsplit
 import requests
@@ -10,27 +9,31 @@ from maily.core_adapter import MailyHostUnavailable, core
 from maily.domain import DOMAIN, EMAIL
 from maily.errors import EmailProviderError
 
-ID = re.compile(r'[0-9a-f]{32}\Z')
 OPERATIONS = frozenset(('create_domain', 'create_account', 'suspend_account', 'reactivate_account', 'delete_account'))
-READ_FIELDS = frozenset(('id', 'type', 'name', 'emails', 'quota', 'usedQuota'))
-DNS_FIELDS = frozenset(('type', 'name', 'content'))
 API_HOSTNAME = 'mx.47flare.com'
 
 class StalwartAdapter:
-    """Fail-closed compatibility adapter; only explicit, fixed GET operations exist."""
+    """Read-only adapter for the current JMAP management API.
+
+    Writes remain fail-closed until the new API's account creation and password
+    semantics have been exercised in a disposable lab.
+    """
     def __init__(self, base_url=None, api_key=None, api_key_id=None, timeout=5, session=None):
-        try:
-            configuration = core.configuration
-        except MailyHostUnavailable:
-            # Keep construction inert for legacy callers outside a composed
-            # Flask host. Empty values cannot select a provider or open a socket.
-            configuration = None
-        configured_url = configuration.get('STALWART_API_URL', '') if configuration else ''
-        configured_key = configuration.get_secret('STALWART_API_KEY', '') if configuration else ''
-        configured_key_id = configuration.get_secret('STALWART_API_KEY_ID', '') if configuration else ''
-        self.base_url = (base_url if base_url is not None else configured_url).rstrip('/')
-        self.api_key = api_key if api_key is not None else configured_key
-        self.api_key_id = api_key_id if api_key_id is not None else configured_key_id
+        if base_url is None:
+            try:
+                base_url = core.configuration.get('STALWART_API_URL', '')
+            except MailyHostUnavailable:
+                base_url = ''
+        if api_key is None:
+            try:
+                api_key = core.configuration.get_secret('STALWART_API_KEY', '')
+            except MailyHostUnavailable:
+                api_key = ''
+        self.base_url = (base_url or '').rstrip('/')
+        self.api_key = api_key or ''
+        # API keys are self-identifying Bearer credentials in current Stalwart;
+        # keep the old constructor parameter inert for package compatibility.
+        self.api_key_id = ''
         self.timeout = timeout
         self.session = session or requests.Session()
         try:
@@ -46,15 +49,17 @@ class StalwartAdapter:
         if self.base_url and parsed.hostname:
             self.session.mount('https://', _SNIAdapter(API_HOSTNAME))
 
-    def _get(self, path, params=None):
+    def _request(self, method, path, payload=None):
         if not self.base_url or not self.api_key:
             raise EmailProviderError('Fornecedor de email indisponível')
         url = self.base_url + path
         try:
-            response = self.session.get(url, params=params, headers={
+            request = getattr(self.session, method.lower())
+            response = request(url, headers={
                 'Authorization': 'Bearer ' + self.api_key,
                 'Accept': 'application/json',
-            }, timeout=self.timeout, verify=True, allow_redirects=False, stream=True)
+                **({'Content-Type': 'application/json'} if payload is not None else {}),
+            }, json=payload, timeout=self.timeout, verify=True, allow_redirects=False, stream=True)
             if 300 <= response.status_code < 400:
                 response.close()
                 raise EmailProviderError('Redirecionamento rejeitado')
@@ -85,61 +90,138 @@ class StalwartAdapter:
             raise EmailProviderError('Resposta Stalwart inválida')
         return data
 
+    def _get(self, path):
+        return self._request('GET', path)
+
+    def _jmap(self, method_name, arguments):
+        """Make one named management call; reject partial or mismatched replies."""
+        response = self._request('POST', '/jmap/', {
+            'using': ['urn:ietf:params:jmap:core', 'urn:stalwart:jmap'],
+            'methodCalls': [[method_name, arguments, 'maily']],
+        })
+        calls = response.get('methodResponses')
+        if (isinstance(calls, list) and len(calls) == 1 and
+                isinstance(calls[0], list) and len(calls[0]) == 3 and
+                calls[0][0] == 'error' and calls[0][2] == 'maily'):
+            raise EmailProviderError('Operação JMAP Stalwart recusada')
+        if (not isinstance(calls, list) or len(calls) != 1 or
+                not isinstance(calls[0], list) or len(calls[0]) != 3 or
+                calls[0][0] != method_name or calls[0][2] != 'maily' or
+                not isinstance(calls[0][1], dict)):
+            raise EmailProviderError('Resposta JMAP Stalwart inválida')
+        return calls[0][1]
+
+    def _query_objects(self, object_name, properties, filter_value=None):
+        """Query and fetch bounded pages, never silently returning a partial list."""
+        prefix = 'x:' + object_name
+        position = 0
+        result = []
+        while True:
+            args = {'position': position, 'limit': 100}
+            if filter_value is not None:
+                args['filter'] = filter_value
+            query = self._jmap(prefix + '/query', args)
+            ids = query.get('ids')
+            total = query.get('total')
+            if (not isinstance(ids, list) or not all(isinstance(x, str) and x for x in ids)
+                    or len(ids) > 100 or type(total) is not int or total < 0):
+                raise EmailProviderError('Inventário JMAP Stalwart inválido')
+            if not ids:
+                if position < total:
+                    raise EmailProviderError('Inventário JMAP Stalwart incompleto')
+                break
+            fetched = self._jmap(prefix + '/get', {'ids': ids, 'properties': properties})
+            items = fetched.get('list')
+            if not isinstance(items, list) or len(items) != len(ids):
+                raise EmailProviderError('Página JMAP Stalwart incompleta')
+            result.extend(items)
+            position += len(ids)
+            if len(result) > 10000:
+                raise EmailProviderError('Inventário Stalwart excede o limite')
+            if position >= total:
+                break
+        return result
+
+    def get_session(self):
+        """Discover advertised API capabilities and effective service endpoints."""
+        data = self._get('/jmap/session')
+        capabilities = data.get('capabilities')
+        if not isinstance(capabilities, dict) or 'urn:stalwart:jmap' not in capabilities:
+            raise EmailProviderError('API de gestão JMAP não anunciada pelo servidor')
+        return data
+
+    def capabilities(self):
+        """Return advertised standard/management capabilities only."""
+        session = self.get_session()
+        return sorted(key for key in session['capabilities'] if isinstance(key, str))
+
     def list_principals(self, resource_type):
         if resource_type not in ('domain', 'individual'):
             raise ValueError('unsupported resource type')
-        params = {'types': resource_type, 'limit': 100}
         if resource_type == 'domain':
-            params['fields'] = 'name'
+            raw_items = self._query_objects('Domain', ['name', 'enable', 'description', 'dnsZoneFile'])
+            return [self._domain_projection(item) for item in raw_items]
         else:
-            # Name is part of the identity binding used by the transactional
-            # mailbox flow. Keep secrets out of this projection.
-            params['fields'] = 'name,emails,quota,usedQuota'
-        data = self._get('/api/principal', params)
-        block = data.get('data', data)
-        items = block.get('items') if isinstance(block, dict) else None
-        if not isinstance(items, list):
-            raise EmailProviderError('Formato de inventário Stalwart inválido')
-        total = block.get('total') if isinstance(block, dict) else None
-        if isinstance(total, int) and total > len(items):
-            raise EmailProviderError('Inventário incompleto: paginação necessária')
-        output = []
-        for item in items:
-            if not isinstance(item, dict) or set(item) - READ_FIELDS:
-                raise EmailProviderError('Campos inesperados na resposta Stalwart')
-            if item.get('type') not in (None, resource_type):
-                raise EmailProviderError('Tipo de recurso Stalwart inválido')
-            safe = {key: item[key] for key in READ_FIELDS if key in item}
-            if resource_type == 'domain':
-                if not isinstance(safe.get('name'), str):
-                    raise EmailProviderError('Domínio Stalwart inválido')
-            elif not isinstance(safe.get('emails'), list) or not all(isinstance(x, str) for x in safe['emails']):
-                raise EmailProviderError('Endereços Stalwart inválidos')
-            for key in ('quota', 'usedQuota'):
-                value = safe.get(key)
-                if value is not None and (not isinstance(value, int) or isinstance(value, bool) or value < 0):
-                    raise EmailProviderError('Métrica Stalwart inválida')
-            output.append(safe)
-        return output
+            domains = {item.get('id'): item.get('name') for item in self._query_objects(
+                'Domain', ['name']) if isinstance(item, dict)}
+            raw_items = self._query_objects('Account', [
+                '@type', 'name', 'emailAddress', 'domainId', 'aliases', 'quotas', 'usedDiskQuota', 'permissions'
+            ])
+            return [self._account_projection(item, domains) for item in raw_items
+                    if isinstance(item, dict) and item.get('@type') == 'User']
+
+    @staticmethod
+    def _domain_projection(item):
+        if not isinstance(item, dict) or not isinstance(item.get('id'), str) or not isinstance(item.get('name'), str):
+            raise EmailProviderError('Domínio Stalwart inválido')
+        return {'id': item['id'], 'type': 'domain', 'name': item['name'],
+                **({'enable': item['enable']} if type(item.get('enable')) is bool else {}),
+                **({'dnsZoneFile': item['dnsZoneFile']} if isinstance(item.get('dnsZoneFile'), str) else {})}
+
+    @staticmethod
+    def _account_projection(item, domains):
+        if (not isinstance(item.get('id'), str) or not isinstance(item.get('emailAddress'), str)
+                or not isinstance(item.get('quotas', {}), dict)
+                or not isinstance(item.get('permissions', {}), dict)):
+            raise EmailProviderError('Conta Stalwart inválida')
+        emails = [item['emailAddress']]
+        aliases = item.get('aliases', [])
+        if isinstance(aliases, (list, dict)):
+            values = aliases.values() if isinstance(aliases, dict) else aliases
+            for alias in values:
+                if not isinstance(alias, dict) or alias.get('enable', True) is not True:
+                    continue
+                local, domain_id = alias.get('name'), alias.get('domainId')
+                domain = domains.get(domain_id)
+                if isinstance(local, str) and isinstance(domain, str):
+                    emails.append(local + '@' + domain)
+        quota = item.get('quotas', {}).get('maxDiskQuota')
+        used = item.get('usedDiskQuota')
+        for value in (quota, used):
+            if value is not None and (type(value) is not int or value < 0):
+                raise EmailProviderError('Quota Stalwart inválida')
+        perms = item.get('permissions', {})
+        disabled = perms.get('disabledPermissions', {})
+        enabled = perms.get('enabledPermissions', {})
+        if not isinstance(disabled, dict) or not isinstance(enabled, dict):
+            raise EmailProviderError('Permissões Stalwart inválidas')
+        suspended = (disabled.get('authenticate') is True or
+                     (perms.get('@type') == 'Replace' and enabled.get('authenticate') is not True))
+        return {'id': item['id'], 'type': 'individual', 'name': item['emailAddress'],
+                'emails': sorted(set(emails)), 'quota': quota, 'usedQuota': used, 'suspended': suspended}
 
     def list_dns_records(self, domain):
         """Read only the public DNS records Stalwart exposes for a validated domain."""
         if not isinstance(domain, str) or not DOMAIN.fullmatch(domain.lower()):
             raise ValueError('unsupported domain')
-        data = self._get('/api/dns/records/' + domain.lower())
-        records = data.get('data')
-        if not isinstance(records, list):
-            raise EmailProviderError('Formato DNS Stalwart inválido')
-        safe = []
-        for record in records:
-            if not isinstance(record, dict) or set(record) - DNS_FIELDS:
-                raise EmailProviderError('Campos DNS inesperados na resposta Stalwart')
-            if not all(isinstance(record.get(key), str) for key in DNS_FIELDS):
-                raise EmailProviderError('Registo DNS Stalwart inválido')
-            if len(record['name']) > 253 or len(record['content']) > 4096:
-                raise EmailProviderError('Registo DNS Stalwart inválido')
-            safe.append({key: record[key] for key in ('type', 'name', 'content')})
-        return safe
+        matches = [item for item in self._query_objects('Domain', ['name', 'dnsZoneFile'])
+                   if isinstance(item, dict) and item.get('name', '').lower() == domain.lower()]
+        if (len(matches) != 1 or not isinstance(matches[0].get('dnsZoneFile'), str)
+                or len(matches[0]['dnsZoneFile']) > 128 * 1024):
+            raise EmailProviderError('Zona DNS indisponível para este domínio')
+        # The API provides a DNS zone text, not normalized records. Avoid
+        # pretending the text is a verified live DNS answer.
+        return [{'type': 'ZONE', 'name': domain.lower(), 'content': matches[0]['dnsZoneFile']}]
 
     def execute(self, operation, payload):
         # No provider write path is implemented, including for simulated mode.
