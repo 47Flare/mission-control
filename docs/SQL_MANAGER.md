@@ -55,3 +55,7 @@ Wheel: `47flare_sql_manager_plugin-0.4.0-py3-none-any.whl`, SHA-256 `92cac097372
 - Não há imposição de quota de armazenamento.
 - A interface não configura credenciais nem associações; essa configuração é responsabilidade do host.
 - A suite agregada precisa ser novamente executada após a integração final para confirmar o estado total.
+
+## Missão 5 — phpMyAdmin
+
+A integração não foi ativada: `signon` oficial não resolve autorização contínua/revogação Atlas, e o Core atual exige CSRF Core em POSTs do plugin. A avaliação, ambiente consultado e requisitos para a futura porta host-owned estão documentados em [SQL_MANAGER_PHPMYADMIN.md](SQL_MANAGER_PHPMYADMIN.md). Não há wheel nova nem alteração de runtime nesta missão.
