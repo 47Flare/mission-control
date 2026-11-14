@@ -1107,9 +1107,13 @@ class InventoryStore:
                 if db.execute(f"SELECT 1 FROM sites s JOIN site_accounts a ON a.site_id=s.id WHERE s.hosting_id=? AND s.status='active' AND (a.account_id IN ({clause}) OR ?) LIMIT 1",
                               (ident, *sorted(removed), int(inactive))).fetchone():
                     raise InventoryValidationError("hosting_has_active_sites")
-                # Include published associations too, even if their local
-                # association row was already removed by a partial workflow.
-                if db.execute("SELECT 1 FROM site_registry_refs r JOIN sites s ON s.id=r.site_id WHERE s.hosting_id=? LIMIT 1", (ident,)).fetchone() and inactive:
+                # A revoked or archived site may still have an active Registry
+                # reference while its durable revoke intent is pending. Keep
+                # the parent association until child relations are reconciled.
+                if (db.execute(f"SELECT 1 FROM site_registry_refs r JOIN sites s ON s.id=r.site_id WHERE s.hosting_id=? AND (r.account_id IN ({clause}) OR ?) LIMIT 1",
+                               (ident, *sorted(removed), int(inactive))).fetchone()
+                        or db.execute(f"SELECT 1 FROM site_registry_relations r JOIN sites s ON s.id=r.site_id WHERE s.hosting_id=? AND (r.account_id IN ({clause}) OR ?) LIMIT 1",
+                                      (ident, *sorted(removed), int(inactive))).fetchone()):
                     raise InventoryValidationError("hosting_has_published_sites")
             db.execute(f"UPDATE {config['table']} SET " +
                        ("name=?,description=?,hosting_type=?,status=?,environment=?,host_kind=?,host_id=?,updated_at=? WHERE id=?"
@@ -1155,8 +1159,12 @@ class InventoryStore:
             db.execute("BEGIN IMMEDIATE")
             if db.execute(f"SELECT 1 FROM {config['table']} WHERE id=?", (ident,)).fetchone() is None:
                 raise KeyError(ident)
-            if kind == "hosting" and db.execute("SELECT 1 FROM sites WHERE hosting_id=? AND status='active' LIMIT 1", (ident,)).fetchone():
-                raise InventoryValidationError("hosting_has_active_sites")
+            if kind == "hosting":
+                if db.execute("SELECT 1 FROM sites WHERE hosting_id=? AND status='active' LIMIT 1", (ident,)).fetchone():
+                    raise InventoryValidationError("hosting_has_active_sites")
+                if (db.execute("SELECT 1 FROM site_registry_refs r JOIN sites s ON s.id=r.site_id WHERE s.hosting_id=? LIMIT 1", (ident,)).fetchone()
+                        or db.execute("SELECT 1 FROM site_registry_relations r JOIN sites s ON s.id=r.site_id WHERE s.hosting_id=? LIMIT 1", (ident,)).fetchone()):
+                    raise InventoryValidationError("hosting_has_published_sites")
             now = _now()
             db.execute(f"UPDATE {config['table']} SET status='archived',updated_at=? WHERE id=?", (now, ident))
             accounts = {r[0] for r in db.execute(

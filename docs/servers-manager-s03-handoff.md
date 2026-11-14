@@ -7,8 +7,8 @@ Versão do plugin: `1.2.0`.
 
 ## Artefacto
 
-- Wheel: `C:\Users\Montas\Documents\47flare\worktrees\artifacts\servers-manager-s03\47flare_servers_manager_plugin-1.2.0-py3-none-any.whl`
-- SHA-256: `1099ca30edc97eb14446886e0d17f62c12753a73e00dd758396634234b0f3e7b`
+- Wheel: `C:\Users\Montas\Documents\47flare\worktrees\artifacts\servers-manager-s03-r1\47flare_servers_manager_plugin-1.2.0-py3-none-any.whl`
+- SHA-256: `affe734a9f07269f5770352d4359ee367b99eab166f43a67a24ff87ee9e8de4a`
 - Build offline com setuptools 84.2.1 e wheel 0.48.0.
 - A wheel foi instalada numa venv limpa. `pip check` passou; `importlib.metadata.entry_points(group="47flare.core.plugins")` carregou `servers_manager:create_plugin`, que devolveu `ServersManagerPlugin`. O manifesto instalado carregou como `servers-manager` 1.2.0, com cinco tipos e nove relações. Os ficheiros de pacote `__init__.py`, `store.py` e `manifest.json` coincidem byte a byte com a worktree.
 
@@ -35,11 +35,11 @@ Tipos publicados: `hosting` e `site`. Relações novas declaradas:
 - `servers-manager.container.hosts_hosting` (`container` → `hosting`)
 - `servers-manager.hosting.contains_site` (`hosting` → `site`)
 
-O Registry recebe apenas nome, tipo de alojamento/aplicação, ambiente e estado administrativo. Descrição e identificadores internos não são enviados. As outboxes reprocessam publicação em ordem server→instância→alojamento→site e revogação na ordem inversa; relações são revogadas explicitamente antes do recurso. Retirar uma associação revoga apenas a referência dessa conta.
+O Registry recebe apenas nome, tipo de alojamento/aplicação, ambiente e estado administrativo. Descrição e identificadores internos não são enviados. As outboxes reprocessam publicação em ordem server→instância→alojamento→site e revogação na ordem inversa; relações são revogadas explicitamente antes do recurso. Atualizar ou arquivar um alojamento fica bloqueado enquanto sites filhos mantiverem referências ou relações publicadas nas contas afetadas. Retirar uma associação revoga apenas a referência dessa conta.
 
 ## Testes e compatibilidade
 
-`tests/test_servers_manager.py`: 32 testes passaram contra o código publicado dos contratos Atlas citados, incluindo `SQLiteResourceRegistry`. Cobrem migração S01/S02, CRUD de alojamentos/sites, hierarquia, associações subset, isolamento, publicação e revogação real, persistência, autorização Superadmin e CSRF. `compileall` e `git diff --check` também passaram.
+`tests/test_servers_manager.py`: 33 testes passaram contra o código publicado dos contratos Atlas citados, incluindo `SQLiteResourceRegistry`. Cobrem migração S01/S02; CRUD HTTP com Superadmin e CSRF; vários alojamentos no mesmo servidor; hosting direto em servidor, VM e container; vários sites por alojamento; associações subset; isolamento e revogação sem afetar outras contas; falha e recuperação de relações Registry para alojamento e site; persistência. `compileall`, `pip check`, validação do entry point/factory/manifesto na wheel e `git diff --check` passaram.
 
 O Atlas não fornece ainda seletor de contas diferente da capability administrativa oficial; o plugin consome `core.account_directory` e não mantém cópia local. A navegação SDK suporta `roles: ["superadmin"]`. O parâmetro de rota usa `hosting_key`, porque o guard Core reserva `hosting_id` para contexto próprio do host. Não foi adicionada autorização própria.
 

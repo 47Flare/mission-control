@@ -46,7 +46,7 @@ Metadados mínimos: hosting (`name`, `hosting_type`, `environment`, `status`); s
 
 As páginas foram adicionadas ao Dashboard existente, com PT/EN, responsividade, seleção de contas pelo diretório oficial e hosts/alojamentos ativos. Cada rota mantém política Core, verificação Superadmin no backend e CSRF nos POST. O nome do parâmetro de rota é `hosting_key`: `hosting_id` é reservado pelo guard do Core para o contexto de alojamentos do host. Os testes Registry usam `AdministrationStore`, `SuperadminAccountContextResolver`, `SuperadminAccountDirectory` e `SQLiteResourceRegistry` dos checkouts oficiais `c833ac3`/`b4f8953`; não usam os patches locais da antiga worktree de teste.
 
-O schema avança para a versão 3 de forma aditiva a partir de S01 e S02. Cobertura S03 inclui migração S02→S03, persistência após reabertura, conta subset sem herança, parent inválido/inativo, UI create/edit/archive, CSRF, isolamento e revogação individual por conta.
+O schema avança para a versão 3 de forma aditiva a partir de S01 e S02. Cobertura S03 inclui migração S02→S03, persistência após reabertura, conta subset sem herança, parent inválido/inativo, UI create/edit/archive, CSRF, isolamento e revogação individual por conta. Alojamento não pode ser arquivado ou perder a associação de uma conta enquanto referências ou relações dos seus sites estiverem publicadas nessa conta; primeiro se reconciliam as revogações dos sites.
 
 ## Compatibilidade Domainer
 
