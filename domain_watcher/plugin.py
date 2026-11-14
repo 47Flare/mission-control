@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from importlib.resources import files
 from datetime import datetime
 import uuid
 from dataclasses import asdict
@@ -141,7 +142,10 @@ class DomainWatcherPlugin:
             self._periodic_task_registered = True
         # Compatibility with an explicitly injected SDK-v1 scheduler adapter.
         self._scheduler = bundle.get("scheduler") if isinstance(bundle, Mapping) else None
-        bp = Blueprint("domain_watcher", __name__)
+        # Atlas imports approved wheels with a verified import hook. Flask
+        # cannot infer a Blueprint root from that loader, so use the standard
+        # package-resource protocol implemented by the SDK's verified loader.
+        bp = Blueprint("domain_watcher", __name__, root_path=str(files(__package__)))
 
         def identity():
             item = context.services.identity.current_identity()

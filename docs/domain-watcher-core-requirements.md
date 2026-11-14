@@ -99,6 +99,16 @@ O operador deve autenticar-se no separador aberto. Em seguida, usar o Plugin Man
 
 DW-07B não concluiu ativação nem operação: zero domínios, monitores, ciclos, resultados, incidentes, outbox ou publicações runtime observados. Não houve tráfego DNS/HTTP externo nesta missão até ao pedido de autenticação. Não foi necessária alteração ao código do Domainer nem nova wheel até este ponto.
 
+## Correção de compatibilidade DW-07B — 14-11-2026
+
+O diagnóstico completo do Plugin Manager autenticado foi `Current=Error`, `Desired=Active`, `Applied=Disabled`, `Diagnostic=initialization_failed`. O journal identifica a causa em `register`: `RuntimeError` de `flask.Blueprint` por não conseguir determinar `root_path` para `domain_watcher.plugin` carregado pelo importer verificado do Atlas. Este é o loader oficial com `importlib.resources` support, conforme os exemplos aprovados do SDK; não é um defeito da composição nem da configuração de ativação.
+
+Corrigido no plugin ao passar `root_path=str(importlib.resources.files(__package__))` explicitamente ao Blueprint, padrão igual ao exemplo oficial `47flare_core2_reference_plugin`. O manifesto, entry point, permissões, Registry e tarefa não mudaram. A versão do package passa a 0.1.2. Wheel construída: `47flare_domain_watcher-0.1.2-py3-none-any.whl`, SHA-256 `b123940224987680dd930acb5c85ae2f32ec69ca6fb787ef873b891358b92c30`.
+
+Verificação local: 49 testes focados passaram; suíte completa passou (1.147 executados, 17 ignorados). A wheel 0.1.2 foi instalada num diretório Python de teste e carregada pelo verified-wheel loader do Core SDK com plugin explicitamente enabled: composição enabled, root de recursos do Blueprint correto, rota `/domain-watcher/` 200 e `/core/health` 200. Esta validação é sintética/local, não representa instalação DEV.
+
+Pendente: publicar branch/wheel pelo processo oficial; atualizar a distribuição aprovada no catálogo DEV; aplicar a composição e confirmar `Current=Desired=Applied=Active`; validar os adapters oficiais e só então iniciar worker. Até essa composição e validação, não foram criados domínio/monitor nem observados ciclos, histórico, storage runtime, Registry ou outbox. O plugin continua não operacional no DEV.
+
 ## Validação DW-06 (local)
 
 - Suite completa: `1.147` casos executados, `1.130` aprovados, `17` ignorados e zero falhas (`FLAREBO_LAB=1`). Inclui os testes existentes de Resource Registry, configuração e SDK, mais adapters de storage/contas e registo da tarefa declarativa simulados.

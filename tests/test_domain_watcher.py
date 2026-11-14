@@ -382,6 +382,7 @@ class DomainWatcherTests(unittest.TestCase):
     def test_domain_watcher_manifest_and_real_core_registry_v1_composition(self):
         import json
         from dataclasses import replace
+        from importlib.resources import files
         from pathlib import Path
         from core.contracts import CoreConfig
         from core.plugins import PluginContext
@@ -445,6 +446,7 @@ class DomainWatcherTests(unittest.TestCase):
             DomainWatcherPlugin().register(context)
             app = Flask("domain-watcher-real-registry-v1")
             blueprint, options, _, _ = stage.blueprints[0]
+            self.assertEqual(blueprint.root_path, str(files("domain_watcher")))
             app.register_blueprint(blueprint, **options)
             client = app.test_client()
             created = client.post("/domain-watcher/admin/domains", json={

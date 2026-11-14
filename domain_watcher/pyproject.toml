@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "47flare-domain-watcher"
-version = "0.1.1"
+version = "0.1.2"
 requires-python = ">=3.11"
 dependencies = ["Flask>=2.2,<4"]
 
