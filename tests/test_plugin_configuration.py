@@ -28,7 +28,7 @@ def ticker_manifest():
     keys = ("ticker.imap_host", "ticker.imap_port", "ticker.imap_tls",
             "ticker.imap_user", "ticker.imap_password", "ticker.smtp_host",
             "ticker.smtp_port", "ticker.smtp_tls", "ticker.from_address",
-            "ticker.auto_process")
+            "ticker.auto_process", "ticker.optional_alias")
     schema = [
         {"key": "ticker.imap_host", "type": "string", "label": {"pt": "Host IMAP", "en": "IMAP host"}, "required": True, "max_length": 255},
         {"key": "ticker.imap_port", "type": "integer", "label": {"pt": "Porta IMAP", "en": "IMAP port"}, "required": True, "minimum": 1, "maximum": 65535},
@@ -40,6 +40,7 @@ def ticker_manifest():
         {"key": "ticker.smtp_tls", "type": "boolean", "label": {"pt": "TLS SMTP", "en": "SMTP TLS"}, "required": True},
         {"key": "ticker.from_address", "type": "string", "label": {"pt": "Remetente", "en": "Sender"}, "required": True, "max_length": 255},
         {"key": "ticker.auto_process", "type": "boolean", "label": {"pt": "Processamento automático", "en": "Automatic processing"}, "required": True},
+        {"key": "ticker.optional_alias", "type": "string", "label": {"pt": "Alias opcional", "en": "Optional alias"}, "required": False, "max_length": 80},
     ]
     return manifest_from_mapping({
         "name": PLUGIN_ID, "version": "1.0.0", "entrypoint": "ticker_fake:create_plugin",
@@ -142,12 +143,12 @@ class PluginConfigurationTests(unittest.TestCase):
             "ticker.imap_password": SYNTHETIC_PASSWORD,
             "ticker.smtp_host": "smtp.synthetic.invalid", "ticker.smtp_port": "587",
             "ticker.smtp_tls": "true", "ticker.from_address": "tickets@synthetic.invalid",
-            "ticker.auto_process": "false",
+            "ticker.auto_process": "false", "ticker.optional_alias": "synthetic-alias",
         }
 
     def test_manifest_and_plugin_manager_recognize_declarations(self):
         self.assertEqual(self.manifest.permissions, ("ticker:view", "ticker:manage"))
-        self.assertEqual(len(self.manifest.configuration_schema), 10)
+        self.assertEqual(len(self.manifest.configuration_schema), 11)
         self.assertEqual(self.manifest.events, ("ticket.created", "ticket.replied"))
         self.assertEqual(self.manifest.email_templates, ("ticker.ticket-reply",))
         manager_data = self.client.get("/dashboard/admin/plugins").get_data(as_text=True)
@@ -202,6 +203,21 @@ class PluginConfigurationTests(unittest.TestCase):
         self.assertEqual(rejected.status_code, 400)
         self.assertEqual(self.settings.for_plugin(
             PLUGIN_ID, self.manifest.configuration_schema).get("ticker.imap_host"), before)
+
+    def test_blank_optional_text_field_is_cleared_as_unset(self):
+        form = self._valid_form(self._csrf())
+        self.client.post("/dashboard/admin/plugins/ticker/settings", data=form)
+        self.assertEqual(self.settings.for_plugin(
+            PLUGIN_ID, self.manifest.configuration_schema).get("ticker.optional_alias"),
+            "synthetic-alias")
+        form = self._valid_form(self._csrf())
+        form["ticker.optional_alias"] = "   "
+        response = self.client.post("/dashboard/admin/plugins/ticker/settings", data=form)
+        self.assertEqual(response.status_code, 303)
+        self.assertIsNone(self.settings.for_plugin(
+            PLUGIN_ID, self.manifest.configuration_schema).get("ticker.optional_alias"))
+        self.assertEqual(self.settings.get_value(
+            PLUGIN_ID, "ticker.optional_alias", secret=False), None)
 
     def test_invalid_input_and_unknown_settings_are_not_saved(self):
         form = self._valid_form(self._csrf())

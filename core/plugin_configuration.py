@@ -285,13 +285,18 @@ class SQLitePluginConfigurationStore:
                 values[key] = field.get("default") if stored is None else stored
         return values, frozenset(present_secrets)
 
-    def save(self, plugin_id, fields, submitted, clear_secrets=(), *, actor_ref=None):
+    def save(self, plugin_id, fields, submitted, clear_secrets=(), *,
+             clear_fields=(), actor_ref=None):
         by_key = {field["key"]: field for field in fields}
         if not isinstance(submitted, Mapping) or set(submitted) - set(by_key):
             raise PluginConfigurationError("unknown plugin configuration setting")
         clear = set(clear_secrets)
+        clear_fields = set(clear_fields)
         if any(key not in by_key or not by_key[key]["secret"] for key in clear):
             raise PluginConfigurationError("invalid secret removal request")
+        if any(key not in by_key or by_key[key]["secret"] or by_key[key]["required"]
+               for key in clear_fields):
+            raise PluginConfigurationError("invalid optional setting removal request")
         if not isinstance(actor_ref, str) or not re.fullmatch(r"admin-[0-9a-f]{64}", actor_ref):
             raise PluginConfigurationError("a pseudonymized Core administrator is required")
         updates = {}
@@ -338,7 +343,8 @@ class SQLitePluginConfigurationStore:
             changed = {key for key, (value, _secret) in updates.items()
                        if current.get(key) != value}
             changed.update(key for key in clear if current.get(key) is not None)
-            for key in clear:
+            changed.update(key for key in clear_fields if current.get(key) is not None)
+            for key in clear | clear_fields:
                 if key in changed:
                     db.execute("DELETE FROM plugin_configuration WHERE plugin_id=? AND setting_key=?",
                                (plugin_id, key))

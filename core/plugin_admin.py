@@ -514,6 +514,7 @@ def _register_configuration_views(blueprint):
             abort(503)
         submitted = {}
         clear_secrets = []
+        clear_fields = []
         try:
             for field in fields:
                 key = field["key"]
@@ -527,15 +528,23 @@ def _register_configuration_views(blueprint):
                 elif field["type"] == "number":
                     submitted[key] = float(raw) if raw not in (None, "") else None
                 else:
+                    if (field["type"] == "string" and not field["secret"]
+                            and not field["required"] and (raw or "").strip() == ""):
+                        # Empty optional text inputs mean "unset". Storing ""
+                        # makes plugin settings consumers mistake a blank form
+                        # field for a configured credential or endpoint.
+                        clear_fields.append(key)
+                        continue
                     submitted[key] = raw if raw is not None else ("" if field["secret"] else "")
                 if field["secret"] and request.form.get("clear_" + key) == "1":
                     clear_secrets.append(key)
-            changed = tuple(sorted(set(submitted) | set(clear_secrets)))
+            changed = tuple(sorted(set(submitted) | set(clear_secrets) | set(clear_fields)))
             manager.services.audit.emit("plugin_configuration_change_requested", {
                 "plugin": plugin_id,
                 "actor_ref": _safe_actor_id(identity),
             })
             changed = store.save(plugin_id, fields, submitted, clear_secrets,
+                                 clear_fields=clear_fields,
                                  actor_ref=_safe_actor_id(identity))
             try:
                 manager.services.audit.emit("plugin_configuration_changed", {
