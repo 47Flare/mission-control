@@ -125,6 +125,22 @@ class TicketDomainTests(unittest.TestCase):
         self.auth.denied.add(('client-user', 'ticker:reply', 'acct-a'))
         with self.assertRaises(PermissionError): self.service.reply(self.client, ticket.id, 'reply')
 
+    def test_superadmin_requires_registered_admin_and_manage_grants_for_queries_and_actions(self):
+        ticket = self.service.create(self.client, 'acct-a', 'Admin access', 'Details')
+        self.assertEqual(self.service.get(self.admin, ticket.id).id, ticket.id)
+        self.assertEqual([item.id for item in self.service.list(self.admin)], [ticket.id])
+        self.service.reply(self.admin, ticket.id, 'Public answer')
+        self.service.reply(self.admin, ticket.id, 'Internal note', internal=True)
+        self.assertEqual(self.service.update(self.admin, ticket.id, status='waiting_customer', priority='high').priority, 'high')
+
+        self.auth.denied.add(('admin-user', 'ticker:admin', 'acct-a'))
+        with self.assertRaises(PermissionError): self.service.get(self.admin, ticket.id)
+        with self.assertRaises(PermissionError): self.service.reply(self.admin, ticket.id, 'Must be denied')
+
+        self.auth.denied.remove(('admin-user', 'ticker:admin', 'acct-a'))
+        self.auth.denied.add(('admin-user', 'ticker:manage', 'acct-a'))
+        with self.assertRaises(PermissionError): self.service.update(self.admin, ticket.id, status='open')
+
     def test_rejects_internal_client_note_invalid_values_and_closed_ticket(self):
         ticket = self.service.create(self.client, 'acct-a', 'Subject', 'Details')
         with self.assertRaises(PermissionError): self.service.reply(self.client, ticket.id, 'secret', internal=True)

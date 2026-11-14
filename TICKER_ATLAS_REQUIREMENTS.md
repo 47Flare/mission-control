@@ -65,14 +65,14 @@ O checkout Atlas `59f77b6` declara as capacidades ainda não publicadas no DEV. 
 1. Publicar no DEV a revisão Atlas que contém `PLUGIN_HOST_CAPABILITIES_V1.md`.
 2. No catálogo host-owned do plugin Ticker, aprovar `core.plugin_storage` e `core.account_context`, e aprovar `resource_read_types=("ticket",)` para que consultas autorizadas do Registry sejam disponibilizadas ao Ticker.
 3. Associar um serviço Ticker ativo às contas sintéticas de teste (o plugin só consulta a sua própria associação; não provisiona serviços).
-4. Instalar o wheel 1.4.0 e ativar o plugin pelo Plugin Manager oficial, com grants sintéticos explícitos para os testes Dashboard.
+4. Instalar o wheel 1.4.1 e ativar o plugin pelo Plugin Manager oficial, com grants sintéticos explícitos para os testes Dashboard.
 5. Disponibilizar uma conta/tenant sintético e janela de teste no DEV; executar o fluxo e validar persistência/reinício antes de qualquer integração com caixas reais.
 
 O contrato de workers supervisionados continua indisponível. Manter IMAP/SMTP e workers desligados. O Ticker conserva adapters e templates locais, sem dependência de Maily ou Stalwart.
 
 ## Atualização desta implementação
 
-- A distribuição `47flare-ticker-plugin` 1.4.0 é compatível com Python `>=3.11`. Não foram encontrados recursos de sintaxe/API exclusivos de 3.12; os 105 testes passaram com CPython 3.11.9, a wheel instalou numa venv 3.11.9 com `pip check` limpo e o loader verificado do Core Atlas carregou-a. O CT 47000 usa 3.11.2; a validação foi na mesma série menor 3.11, não no patch exato do CT.
+- A distribuição `47flare-ticker-plugin` 1.4.1 mantém compatibilidade com Python `>=3.11`; o release corrige o registo explícito de `ticker:admin` no lifecycle, sem alterar grants nem o modelo de autorização do Core.
 - O catálogo base mantém a distribuição `47flare-ticker-plugin`, entry point `ticker = ticker_gateway:create_plugin`, manifesto em `ticker_gateway/manifest.json`, módulo `ticker_gateway` e `port_keys=("ticker",)`. O contrato host capabilities requer aprovação host-side adicional para `core.plugin_storage` e `core.account_context`; o manifesto não os autoaprova.
 - O Ticker usa o handle isolado fornecido em `core.plugin_storage`, com migrations versionadas e transacionais, e o resolver oficial `core.account_context`. Falta storage implica ausência de operações ticket (sem fallback para caminho local). O Resource Registry é utilizado através de `context.resources.own_services(...)`; o manifesto declara tipo `ticket` com metadados limitados a número/status/prioridade.
 - O Plugin Manager exige correspondência entre navegação declarada e registada. O Ticker regista Tickets, Gateway, Triagem e Outbox. A composição sintética local comprova ativação, permissões, isolamento, armazenamento e registo condicionado à existência de associação própria ativa.

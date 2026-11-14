@@ -100,6 +100,7 @@ class TickerPlugin:
         context.add_permission('ticker:view')
         context.add_permission('ticker:create')
         context.add_permission('ticker:reply')
+        context.add_permission('ticker:admin')
         services = getattr(context, 'services', None)
         identity_service = getattr(services, 'identity', None)
         identity_provider = getattr(identity_service, 'current_identity', lambda: None)

@@ -58,13 +58,14 @@ class CoreV1PluginContractTests(unittest.TestCase):
     def test_manifest_matches_core_v1_shape_and_peers_are_optional(self):
         manifest = self.manifest()
         self.assertEqual(manifest['name'], 'ticker')
-        self.assertEqual(manifest['version'], '1.4.0')
+        self.assertEqual(manifest['version'], '1.4.1')
         self.assertEqual(manifest['entrypoint'], 'ticker_gateway:create_plugin')
         self.assertEqual(manifest['api_min'], '1.1.0')
         self.assertEqual(manifest['api_max'], '1.1.0')
         self.assertEqual(manifest['dependencies'], [])
         self.assertIn('ticker:view', manifest['permissions'])
         self.assertIn('ticker:create', manifest['permissions'])
+        self.assertEqual(set(manifest['permissions']), {'ticker:view', 'ticker:create', 'ticker:reply', 'ticker:manage', 'ticker:admin'})
         self.assertTrue(manifest['configuration'])
         self.assertEqual(len(manifest['configuration']), len(manifest['configuration_schema']))
         self.assertEqual(manifest['resource_registry']['version'], 1)
@@ -87,7 +88,7 @@ class CoreV1PluginContractTests(unittest.TestCase):
         adapter = create_plugin()
         plugin = adapter.plugin
         adapter.register(context)
-        self.assertEqual(set(context.permissions), {'ticker:manage', 'ticker:view', 'ticker:create', 'ticker:reply'})
+        self.assertEqual(set(context.permissions), {'ticker:manage', 'ticker:view', 'ticker:create', 'ticker:reply', 'ticker:admin'})
         self.assertEqual([name for name, _options in context.blueprints], ['ticker_gateway', 'ticker_tickets'])
         ticket_policies = context.blueprints[1][1]['policies']
         self.assertEqual(ticket_policies['ticket_list'], {'GET': 'ticker:view'})

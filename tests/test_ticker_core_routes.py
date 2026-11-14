@@ -61,6 +61,13 @@ class TicketCoreRouteTests(unittest.TestCase):
         self.identity = SimpleNamespace(subject_id='u1', account_id='acct1', role='client', authenticated=True)
         self.assertIn(b'Public staff response', self.client.get('/ticker/' + ticket.id).data)
 
+    def test_client_cannot_use_internal_note_or_ticket_management_actions(self):
+        ticket = self.service.create(TicketActor('u1', 'acct1'), 'acct1', 'Subject', 'Public')
+        note = self.client.post(f'/ticker/{ticket.id}/note', data={'body':'private'})
+        update = self.client.post(f'/ticker/{ticket.id}/update', data={'status':'closed','priority':'high'})
+        self.assertEqual(note.status_code, 403)
+        self.assertEqual(update.status_code, 403)
+
     def test_superadmin_triage_and_outbox_pages_are_available_only_to_admin(self):
         raw=b'From: unknown@example.test\r\nSubject: unknown\r\n\r\nprivate'
         from ticker_gateway.models import EmailOrigin,InboundEnvelope

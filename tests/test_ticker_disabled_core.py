@@ -27,6 +27,14 @@ class Context:
 
 
 class DisabledCoreTests(unittest.TestCase):
+    def test_unregistered_plugin_has_no_published_permissions_when_core_skips_disabled_lifecycle(self):
+        context = Context()
+        adapter = create_plugin()
+        self.assertEqual(context.permissions, [])
+        self.assertEqual([rule.rule for rule in context.app.url_map.iter_rules()], ['/static/<path:filename>', '/core/health'])
+        self.assertFalse(adapter.plugin.status.routes_mounted)
+        self.assertEqual(adapter.plugin.lifecycle_state, 'created')
+
     def test_ticker_absent_or_disabled_keeps_core_health_and_no_ticket_routes(self):
         context = Context()
         self.assertIn('/core/health', {rule.rule for rule in context.app.url_map.iter_rules()})
