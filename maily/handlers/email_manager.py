@@ -3,6 +3,7 @@ import re
 import sqlite3
 import secrets
 from datetime import datetime, timezone
+from importlib.resources import files
 
 
 from flask import Blueprint, abort, current_app, has_app_context, redirect, render_template, request
@@ -12,7 +13,9 @@ from maily.core_adapter import core
 from maily.handlers.template_filters import install_template_filters, resolve_language
 
 _TEMPLATE_FOLDER = "../templates"
-bp = Blueprint('email_manager', __name__, template_folder=_TEMPLATE_FOLDER)
+_BLUEPRINT_ROOT = str(files(__package__))
+bp = Blueprint('email_manager', __name__, template_folder=_TEMPLATE_FOLDER,
+               root_path=_BLUEPRINT_ROOT)
 install_template_filters(bp)
 
 
@@ -23,8 +26,10 @@ def create_plugin_blueprints():
     must never share a blueprint. This explicit table uses only Flask's public
     Blueprint.add_url_rule API; it does not clone another blueprint's internals.
     """
-    read = Blueprint('maily_email_read', __name__, template_folder=_TEMPLATE_FOLDER)
-    manage = Blueprint('maily_email_manage', __name__, template_folder=_TEMPLATE_FOLDER)
+    read = Blueprint('maily_email_read', __name__, template_folder=_TEMPLATE_FOLDER,
+                     root_path=_BLUEPRINT_ROOT)
+    manage = Blueprint('maily_email_manage', __name__, template_folder=_TEMPLATE_FOLDER,
+                       root_path=_BLUEPRINT_ROOT)
     install_template_filters(read)
     install_template_filters(manage)
     read_routes = (
