@@ -81,6 +81,24 @@ Reproduzir a composição do worker oficial com a mesma release/artefacto e conf
 
 O worker permanece parado após a falha. A validação operacional está bloqueada por composição/runtime oficial; Plugin Manager `Applied=Active` sozinho não significa que o worker ou os adapters de domínio estão operacionais.
 
+## Diagnóstico DW-07B — 14-11-2026
+
+### Manifesto e pacote instalados
+
+Inspecionada a distribuição instalada no venv oficial do Core: `47flare-domain-watcher==0.1.1`. O entry point registado é `47flare.core.plugins / domain-watcher = domain_watcher.plugin:create_plugin`; coincide com `manifest.json` (`name=domain-watcher`, `entrypoint=domain_watcher.plugin:create_plugin`). O manifesto instalado declara API `1.1.0`, sem dependências obrigatórias, service `domain-watcher.domains`, permissões `view/add/manage/admin/preferences`, Resource Registry v1 com tipo `domain` e tarefa `probe` a cada 60 s (timeout 30 s). Não foi encontrada incompatibilidade de ID, entry point, dependências, declaração de scheduler ou manifesto que explique por si o estado Disabled.
+
+### Fase da falha e atribuição
+
+O host confirma que web e worker agora usam `/opt/47flare-core-standalone/current/app`, resolvido para `atlas-plugin-worker-composition-c5f0bfc`. O journal do worker mostra `RuntimeError: worker_composition_not_applied` em `_assert_applied_composition`, depois de criar o manager isolado e antes de iniciar polling/agendamento ou executar callbacks. A verificação compara revisão, estado desejado, estado aplicado e estado real do manager; falha fechadamente se diferirem. Portanto, a tarefa não chega a ser agendada nem entra em `DomainWatcherPlugin.initialize`/`MonitorEngine`. Este guard do Core está a impedir corretamente execução sobre uma composição divergente.
+
+Segundo o estado indicado no pedido, Desired é Active, Applied é Disabled e o diagnóstico é `plugin_not_enabled`. Isto é consistente com o guard acima. A sessão do Plugin Manager no browser expirou e devolveu o ecrã oficial de login; não foi possível validar de forma independente a configuração/linha atual nem concluir a transição Applied sem autenticação Superadmin. A distribuição/manifesto não aponta para defeito do plugin; a falha observada está na aplicação da configuração/composição do host. Os ports de storage, DNS, transport, observability, contas e recursos não são exercitados enquanto Applied continuar Disabled; não se pode inferir se estão bem ligados.
+
+### Próximo passo autorizado e ainda pendente
+
+O operador deve autenticar-se no separador aberto. Em seguida, usar o Plugin Manager oficial para reaplicar `domain-watcher` como Active, confirmar Current/Desired/Applied e ler o diagnóstico resultante. Se a ação oficial continuar a produzir Applied Disabled, o Atlas deve investigar o registo/ack da composição web e `PluginStateStore` que alimentam o worker; não se deve editar o estado persistido à mão nem relaxar `_assert_applied_composition`. Só após Applied Active se deve iniciar o worker e validar adapter injection e ciclo.
+
+DW-07B não concluiu ativação nem operação: zero domínios, monitores, ciclos, resultados, incidentes, outbox ou publicações runtime observados. Não houve tráfego DNS/HTTP externo nesta missão até ao pedido de autenticação. Não foi necessária alteração ao código do Domainer nem nova wheel até este ponto.
+
 ## Validação DW-06 (local)
 
 - Suite completa: `1.147` casos executados, `1.130` aprovados, `17` ignorados e zero falhas (`FLAREBO_LAB=1`). Inclui os testes existentes de Resource Registry, configuração e SDK, mais adapters de storage/contas e registo da tarefa declarativa simulados.
