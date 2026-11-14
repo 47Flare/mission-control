@@ -157,8 +157,8 @@ def _validate_services(services: Any) -> None:
         "authorization": ("require_superadmin", "require_module", "has_current_permission",
                            "authorize_user", "require_csrf", "authorize_mailbox"),
         "clients": ("current_client", "active_clients", "is_active", "is_active_account"),
-        "hosting": ("explicit_email_domains", "email_domain_assigned",
-                    "domain_email_authorized"),
+        "hosting": ("explicit_email_domains", "domain_email_authorized",
+                    "domain_has_any_assignment", "email_service_id"),
         "repository": ("transaction", "resolve_active_mailbox"),
     }
     if services is None:

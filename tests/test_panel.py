@@ -51,6 +51,30 @@ def prepare():
         for table in ('ticket_notifications','ticket_messages','ticket_events','tickets','client_ticket_delegations','user_client_ticket_permissions'):
             db.execute('DELETE FROM '+table)
         db.execute('DELETE FROM user_access_audit')
+        db.execute('DELETE FROM maily_email_account_service_links')
+        db.execute('DROP TABLE IF EXISTS test_email_service_associations')
+        db.executescript('''
+        DROP TRIGGER IF EXISTS test_email_service_assignment_insert;
+        DROP TRIGGER IF EXISTS test_email_service_assignment_update;
+        DROP TRIGGER IF EXISTS test_email_service_assignment_delete;
+        ''')
+        db.execute('''CREATE TABLE test_email_service_associations(
+            domain TEXT PRIMARY KEY,client_id TEXT NOT NULL,association_id TEXT NOT NULL)''')
+        db.executescript('''
+        CREATE TRIGGER test_email_service_assignment_insert AFTER INSERT ON assignments BEGIN
+          INSERT INTO test_email_service_associations(domain,client_id,association_id)
+          VALUES(NEW.domain,NEW.client_id,lower(hex(randomblob(16))))
+          ON CONFLICT(domain) DO UPDATE SET client_id=excluded.client_id,association_id=excluded.association_id;
+        END;
+        CREATE TRIGGER test_email_service_assignment_update AFTER UPDATE ON assignments BEGIN
+          INSERT INTO test_email_service_associations(domain,client_id,association_id)
+          VALUES(NEW.domain,NEW.client_id,lower(hex(randomblob(16))))
+          ON CONFLICT(domain) DO UPDATE SET client_id=excluded.client_id,association_id=excluded.association_id;
+        END;
+        CREATE TRIGGER test_email_service_assignment_delete AFTER DELETE ON assignments BEGIN
+          DELETE FROM test_email_service_associations WHERE domain=OLD.domain;
+        END;
+        ''')
         db.execute('DELETE FROM client_delegations')
         db.execute('DELETE FROM user_client_module_permissions')
         db.execute('DELETE FROM user_client_memberships')

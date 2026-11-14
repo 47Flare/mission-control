@@ -450,8 +450,8 @@ def execute_domain_create(provider, actor, key, domain):
                 raise OperationConflict("idempotency_conflict")
             row=dict(prior);replay=True
         else:
-            if db.execute("SELECT 1 FROM email_domains WHERE domain=? UNION SELECT 1 FROM assignments WHERE domain=? LIMIT 1",
-                          (domain,domain)).fetchone():
+            if (db.execute("SELECT 1 FROM email_domains WHERE domain=? LIMIT 1",(domain,)).fetchone()
+                    or core.hosting.domain_has_any_assignment(domain)):
                 raise OperationConflict("domain_already_catalogued")
             lifecycle_pending=db.execute("""SELECT 1 FROM maily_remote_domain_operations
                 WHERE domain=? AND state IN ('pending','uncertain')
@@ -612,7 +612,7 @@ def _domain_deletion_transition(operation_id, state):
 
 
 def _assert_domain_unassigned(db, domain):
-    if db.execute("SELECT 1 FROM assignments WHERE domain=? LIMIT 1",(domain,)).fetchone():
+    if core.hosting.domain_has_any_assignment(domain):
         raise OperationConflict("domain_assigned")
     if db.execute("SELECT 1 FROM email_domains WHERE domain=? AND client_id IS NOT NULL LIMIT 1",(domain,)).fetchone():
         raise OperationConflict("domain_assigned")
@@ -777,6 +777,9 @@ def _bind_created_account(operation_id, remote_id):
             db.execute("INSERT INTO email_accounts(id,address,domain,client_id,state,quota_bytes,used_bytes,observed_at) VALUES(?,?,?,?,'active',?,0,?)",
                        (uuid.uuid4().hex,operation["address"],operation["domain"],operation["client_id"],
                         operation["quota_bytes"],_now()))
+            from maily.handlers.email_manager import bind_account_service
+            bind_account_service(db, db.execute('SELECT id FROM email_accounts WHERE address=? COLLATE NOCASE',
+                (operation['address'],)).fetchone()['id'], operation['client_id'], operation['domain'])
         db.execute("UPDATE maily_remote_account_creates SET state='confirmed',updated_at=? WHERE id=?",
                    (_now(),operation_id))
         db.execute("INSERT INTO maily_remote_account_create_events(operation_id,state,at) VALUES(?,?,?)",

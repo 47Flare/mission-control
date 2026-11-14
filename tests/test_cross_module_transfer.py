@@ -11,8 +11,10 @@ class CrossModuleTransfer(unittest.TestCase):
   with f.app.app_context(),f.clients.connect() as db:
    for t in ('email_audit','email_aliases','email_accounts','email_domains','database_hostings','database_catalog','database_sources'):db.execute('DELETE FROM '+t)
    db.execute("INSERT INTO email_domains VALUES(?,?,'active',1000,0,?)",('loja.example',f.CA,f.NOW))
-   db.execute("INSERT INTO email_accounts VALUES(?,?,?,?,'active',500,0,?)",('c'*32,'info@loja.example','loja.example',f.CA,f.NOW))
    db.execute("INSERT INTO assignment_services VALUES(?,'email')",('loja.example',))
+   db.execute("INSERT INTO email_accounts VALUES(?,?,?,?,'active',500,0,?)",('c'*32,'info@loja.example','loja.example',f.CA,f.NOW))
+   association=db.execute('SELECT association_id FROM test_email_service_associations WHERE domain=?',('loja.example',)).fetchone()
+   db.execute('INSERT INTO maily_email_account_service_links(account_id,service_id) VALUES(?,?)',('c'*32,association['association_id']))
    db.execute("INSERT INTO database_sources VALUES(?,'available',?,?)",(f.servers.SHARED,f.NOW,f.NOW))
    db.execute("INSERT INTO database_catalog(id,server_id,name,engine,version,observed_at) VALUES(?,?,?,'MariaDB','10.11',?)",('d'*32,f.servers.SHARED,'historic_db',f.NOW))
    db.execute('INSERT INTO database_hostings VALUES(?,?,1)',('d'*32,f.ONE))

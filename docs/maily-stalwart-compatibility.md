@@ -1,12 +1,20 @@
 # Maily: compatibilidade Stalwart e contratos Core
 
-Verificação documental iniciada e reconfirmada em 13-11-2026.
+Verificação documental iniciada em 13-11-2026 e reconfirmada em 14-11-2026.
 A versão estável mais recente publicada no [repositório oficial de releases]
 (https://github.com/stalwartlabs/stalwart/releases) continua a ser
 **Stalwart 1.1.0**, lançada em 09-11-2026. A [API de gestão documentada]
 (https://www.stalw.art/docs/management/) para a série 1.x é JMAP em `/jmap/`,
-com capacidade `urn:stalwart:jmap`; os antigos endpoints `/api/principal` e
+com capacidade `urn:stalwart:jmap`; a [documentação HTTP oficial]
+(https://www.stalw.art/docs/http/api/) limita `/api` a funções auxiliares e os
+antigos endpoints `/api/principal` e
 `/api/dns/records/...` não são a interface documentada atual.
+
+O [Community Edition gratuito](https://stalw.art/docs/server/enterprise/) é a
+base obrigatória. A [comparação oficial das edições](https://stalw.art/compare/)
+confirma que contas, domínios, aliases, listas e quotas JMAP estão disponíveis
+sem licença; funcionalidades que a documentação marca Enterprise ficam fora do
+MVP.
 
 ## Compatibilidade e edição gratuita
 
@@ -192,8 +200,8 @@ e não foram ensaiados num servidor real.
   da vista scoped injetada. A suite não faz testes de rede nem chamadas ao
   Stalwart. O wheel reconstruído inclui os oito templates e o manifesto passou
   a declarar apenas `email-domain-catalogue` e `mailbox-catalogue`.
-- Repetição da suite completa do checkout em 13-11-2026 com Python 3.12.14,
-  fixtures e `FLAREBO_LAB=1`: **1140 executados, 17 ignorados, 4 falhas e 1
+- Repetição da suite completa do checkout em 14-11-2026 com Python 3.12.14,
+  fixtures e `FLAREBO_LAB=1`: **1142 executados, 17 ignorados, 4 falhas e 1
   erro**. Falharam `test_c71_superadmin_form` e
   `test_c71b_browser_roundtrip` porque esperam o antigo formulário de criação
   de teste no dashboard; a interface actual só apresenta operações de escrita
@@ -208,6 +216,13 @@ e não foram ensaiados num servidor real.
   **206 executados, 7 ignorados, sem falhas**. Não foram feitas chamadas de
   rede nem operações contra Stalwart; esta validação não substitui um ensaio
   real numa instância descartável.
+- Depois de migrar autorização, páginas e operações de domínio para os ports de
+  conta/alojamento, retirar SQL Core do engine sintético e eliminar FKs/triggers
+  Core do DDL Maily, os 13 grupos Maily relevantes passaram: **219 executados,
+  7 ignorados, sem falhas**. Um teste inicializa o schema em SQLite privado sem
+  tabelas `clients` ou `assignments`; outro garante que a autorização consulta
+  apenas a tabela Maily `email_domains` na transação recebida. Não houve rede nem
+  chamadas ao Stalwart.
 
 ## Core e integração declarativa
 
@@ -261,18 +276,40 @@ embora as rotas Maily mantenham verificação Superadmin. O ensaio não usa o ho
 Mission Control nem faz pedidos de rede.
 
 A documentação Core v1 proíbe usar a SQLite do Core como armazenamento de domínio
-de um plugin. A versão Maily desta branch continua dependente de
-`MailyServices.repository.transaction()` como ligação SQL partilhada: várias
-rotas e journals consultam `clients`, `assignments` e `assignment_services` na
-mesma transação que as tabelas Maily. A ponte `maily.legacy_host` confirma esse
-acoplamento no host legacy. A capability isolada `core.plugin_storage`, com
-`core.account_context` e resolução de serviços próprios, está implementada na
-branch Atlas `feature/atlas-generic-plugin-host-capabilities` (commit
-`59f77b64ebc822129f52534307232389a0e620a1`), mas a documentação Atlas indica
-que ainda não foi publicada no DEV. A versão Maily actual ainda não pode ser
-activada com segurança no standalone DEV: falta migrar journals e catálogos para
-armazenamento privado do plugin e passar associação/identidade por portas Core
-tipadas, sem joins SQL à base do host.
+de um plugin. Os handlers, a autorização, o laboratório sintético e o journal
+remoto Maily já consultam contas e domínios atribuídos através dos ports
+tipados; SQL a tabelas Core permanece apenas no adapter explícito
+`maily.legacy_host`. Os ports `HostingPort.domain_has_any_assignment(domain)` e
+`HostingPort.email_service_id(client_id, domain)` foram acrescentados para
+impedir remoções de domínios ainda associados a qualquer serviço e vincular cada
+caixa à geração imutável da atribuição Email que a autorizou. As leituras normal,
+de laboratório e de aliases só mostram caixas cujo vínculo continua actual;
+caixas sem vínculo ficam ocultas. A composição Core terá de resolver ambos
+através de serviços host-owned, sem dar ao plugin acesso directo ao registry ou
+à SQLite Core.
+
+O Core legado ainda não publica um ID imutável por associação. O adaptador legado
+usa um identificador estável baseado no proprietário/domínio e, por isso, não
+consegue detectar um ciclo de transferência ocorrido sem observação intermédia;
+essa compatibilidade não prova revogação nesse cenário. O host modular deve
+implementar `email_service_id` com um ID novo sempre que a associação é removida
+e recriada. O laboratório de regressão simula essa garantia e confirma que uma
+transferência A→B→A não volta a expor caixas antigas. Registos legados sem vínculo
+não são associados automaticamente durante uma leitura: exigem migração e
+validação explícitas do proprietário.
+
+O DDL Maily já não cria foreign keys nem triggers em tabelas Core, e o teste
+`test_maily_schema_initializes_in_private_database_without_core_tables` prova
+que as tabelas podem ser criadas numa base isolada. Ainda falta ligar
+`MailyServices.repository` ao `core.plugin_storage` privado e criar migrações
+Maily versionadas executadas por um caminho explícito. O `initialize` do plugin
+continua sem DDL; não executar o inicializador legacy durante `register`,
+`initialize` ou pedidos. A capability isolada `core.plugin_storage`, com
+`core.account_context` e resolução provider-scoped de serviços, está na branch
+Atlas `feature/atlas-generic-plugin-host-capabilities` (commit
+`59f77b64ebc822129f52534307232389a0e620a1`), mas ainda não foi publicada no
+DEV. Sem storage privado no host, Maily não pode ser activado com segurança no
+standalone DEV.
 
 As páginas Maily ainda não herdam o shell visual global: `maily/client_base.html`
 é um documento HTML completo e não inclui a dock global. Embora use o mesmo
@@ -372,8 +409,8 @@ nenhuma escrita foi ensaiada numa instância descartável 1.1.0.
 `/api/principal` é legado, incompatível com a API corrente e não deve ser usado.
 
 Lacunas actuais para integração: aprovação e instalação do Maily no host DEV;
-portas de persistência isolada e resolução de conta/serviço; migração do acesso
-SQL que hoje atravessa tabelas Maily e Core; e layout de página que preserve a
+port privado de persistência, migrations Maily versionadas, resolução Core
+segura de associações de qualquer serviço e layout de página que preserve a
 dock global. A configuração declarativa já está publicada no standalone DEV,
 mas não foi exercitada com Maily activo. Endpoint/egress para múltiplos
 servidores e grants `email_domain` continuam sem contrato Core.
@@ -386,19 +423,22 @@ confirmação real numa instância 1.1.0. As flags reais permanecem falsas.
 ### Persistência e migrações do plugin
 
 O contrato v1 publicado não dá ao Maily acesso a storage privado. A composição
-actual do Maily usa `EmailRepositoryPort`, mas várias operações ainda dependem
-de joins SQL a `clients`, `assignments` e `assignment_services`, e os
-inicializadores legacy criam tabelas partilhadas. Não executar esses
-inicializadores no Core modular: `CoreMailyPlugin.initialize` continua sem DDL
-e `resources.migrations_on_initialize` permanece `false`.
+actual do Maily usa `EmailRepositoryPort`; o runtime já não consulta tabelas
+Core a partir da transação Maily, mas o adapter de composição ainda fornece a
+ligação e a política de persistência. `maily.legacy_host` e os inicializadores
+legacy existem apenas para compatibilidade e criam tabelas na ligação recebida.
+Não executar esses inicializadores no Core modular: `CoreMailyPlugin.initialize`
+continua sem DDL e `resources.migrations_on_initialize` permanece `false`.
 
 A extensão `core.plugin_storage` e `core.account_context` da branch
 `feature/atlas-generic-plugin-host-capabilities` define a direcção compatível:
 storage SQLite isolado por plugin, com schema owned pelo plugin e migrações
 versionadas explícitas geridas pelo próprio plugin; o Core fornece o storage,
 mas não migra schema de domínio do plugin. Essa extensão ainda não foi publicada
-no DEV. Antes de a usar, Maily tem de remover SQL que depende de tabelas Core e
-resolver associação de conta/serviço através das portas autorizadas do host.
+no DEV. Antes de a usar, Maily tem de ligar o repository ao handle privado e
+expor migrações próprias versionadas. O host deve injectar a capacidade apenas
+a fontes aprovadas e fornecer um resolver host-owned para verificar se qualquer
+serviço ainda reivindica um domínio.
 
 Não aprovar nem activar a wheel actual no host persistente enquanto esta
 separação não estiver implementada. Até lá, a composição com fixtures comprova

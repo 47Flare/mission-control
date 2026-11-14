@@ -35,6 +35,10 @@ class EmailLabRoutesTests(unittest.TestCase):
             db.execute("INSERT INTO email_domains VALUES(?,?, 'active',1073741824,0,?)",(self.DOMAIN,f.CA,f.NOW))
             db.execute("INSERT INTO email_accounts VALUES(?,?,?,?,'active',104857600,0,?)",
                        ('c'*32,'info@'+self.DOMAIN,self.DOMAIN,f.CA,f.NOW))
+            service_id=db.execute('SELECT association_id FROM test_email_service_associations WHERE domain=?',
+                                  (self.DOMAIN,)).fetchone()['association_id']
+            db.execute('INSERT INTO maily_email_account_service_links(account_id,service_id) VALUES(?,?)',
+                       ('c'*32,service_id))
         f.set_client_permission(f.CA,'email',True,True)
         f.set_client_permission(f.CB,'email',True,False)
         with f.app.app_context(): engine.set_limits(f.CA,3,10,1073741824)

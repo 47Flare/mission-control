@@ -586,6 +586,40 @@ class MailyPluginTests(unittest.TestCase):
                 raise RuntimeError('synthetic failure')
         self.assertEqual(database.execute('SELECT value FROM sample').fetchall(),[('committed',)])
 
+    def test_maily_schema_initializes_in_private_database_without_core_tables(self):
+        from maily.adapters.sqlite_repository import SQLiteMailRepository
+        from maily.handlers import email_manager as handler
+
+        database=sqlite3.connect(':memory:')
+        database.row_factory=sqlite3.Row
+        database.execute('PRAGMA foreign_keys=ON')
+
+        @contextmanager
+        def connection_factory():
+            try:
+                with database:
+                    yield database
+            finally:
+                pass
+
+        services=replace(make_legacy_test_services(),
+                         repository=SQLiteMailRepository(connection_factory))
+        app=Flask(__name__)
+        app.extensions['maily.core']=services
+        with app.app_context():
+            handler.initialise()
+        tables={row['name'] for row in database.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        self.assertIn('email_domains',tables)
+        self.assertIn('maily_email_account_service_links',tables)
+        self.assertIn('maily_remote_operations',tables)
+        self.assertNotIn('clients',tables)
+        self.assertNotIn('assignments',tables)
+        self.assertFalse(database.execute(
+            'PRAGMA foreign_key_list(email_domains)').fetchall())
+        self.assertEqual({row['name'] for row in database.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'")},set())
+
     def test_runtime_has_no_legacy_core_fallback_or_direct_app_blueprint_registration(self):
         from pathlib import Path
         root=Path(__file__).parents[1]

@@ -9,6 +9,7 @@ import clients
 import email_manager
 import mail_lab_engine as engine
 import stalwart_write
+from maily.services.mail_authorization import authorised
 
 
 class MailAuthorizationRevocationTests(unittest.TestCase):
@@ -66,6 +67,23 @@ class MailAuthorizationRevocationTests(unittest.TestCase):
         self.assertEqual((op['state'], op['resource_state']), ('confirmed', 'confirmed'))
         with clients.connect() as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM email_accounts WHERE address=?', (self.ADDRESS,)).fetchone()[0], 1)
+
+    def test_live_account_and_service_authorization_uses_core_ports_only(self):
+        class MailyCatalogueOnly:
+            def __init__(self):
+                self.queries = []
+            def execute(self, sql, params):
+                self.queries.append((sql, params))
+                if 'FROM email_domains' not in sql:
+                    raise AssertionError('Maily queried a Core-owned table')
+                class Row:
+                    def fetchone(self):
+                        return {'domain': params[0]}
+                return Row()
+
+        catalogue = MailyCatalogueOnly()
+        self.assertTrue(authorised(catalogue, f.CA, self.DOMAIN))
+        self.assertEqual(len(catalogue.queries), 1)
 
     def test_core_email_assignment_is_authoritative_when_local_owner_cache_is_empty(self):
         with clients.connect() as db:

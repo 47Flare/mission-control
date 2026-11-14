@@ -172,10 +172,10 @@ def initialise_operations():
     with core.repository.transaction() as db:
         db.executescript('''
         CREATE TABLE IF NOT EXISTS lab_mail_limits (
-            client_id TEXT PRIMARY KEY REFERENCES clients(id), max_domains INTEGER NOT NULL CHECK(max_domains>=0),
+            client_id TEXT PRIMARY KEY, max_domains INTEGER NOT NULL CHECK(max_domains>=0),
             max_accounts INTEGER NOT NULL CHECK(max_accounts>=0), total_bytes INTEGER NOT NULL CHECK(total_bytes>=0));
         CREATE TABLE IF NOT EXISTS lab_mail_operations (
-            id TEXT PRIMARY KEY, client_id TEXT NOT NULL REFERENCES clients(id), idem_key TEXT NOT NULL,
+            id TEXT PRIMARY KEY, client_id TEXT NOT NULL, idem_key TEXT NOT NULL,
             address TEXT NOT NULL COLLATE NOCASE, domain TEXT NOT NULL, quota INTEGER NOT NULL CHECK(quota>=0),
             state TEXT NOT NULL CHECK(state IN ('pending','confirmed','failed','uncertain')),
             created_at TEXT NOT NULL, action TEXT NOT NULL DEFAULT 'create_account', desired TEXT NOT NULL DEFAULT '', remote_id TEXT, remote_name TEXT,
@@ -186,7 +186,7 @@ def initialise_operations():
             id INTEGER PRIMARY KEY, operation_id TEXT NOT NULL, state TEXT NOT NULL, at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS lab_mail_credential_attempts (
             id TEXT PRIMARY KEY, operation_id TEXT NOT NULL REFERENCES lab_mail_operations(id),
-            client_id TEXT NOT NULL REFERENCES clients(id), idem_key TEXT NOT NULL,
+            client_id TEXT NOT NULL, idem_key TEXT NOT NULL,
             state TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(client_id,idem_key));
         CREATE TABLE IF NOT EXISTS lab_mail_aliases (
             source TEXT PRIMARY KEY COLLATE NOCASE, destination TEXT NOT NULL, client_id TEXT NOT NULL, domain TEXT NOT NULL);
@@ -221,16 +221,17 @@ def set_limits(client_id, max_domains, max_accounts, total_bytes):
     lab_only()
     if any(type(x) is not int or x < 0 for x in (max_domains,max_accounts,total_bytes)):
         raise LabError('invalid_limits')
+    assigned_domains=set(core.hosting.explicit_email_domains(client_id))
     with core.repository.transaction() as db:
         db.execute('BEGIN IMMEDIATE')
         allocated=db.execute('SELECT COUNT(*),COALESCE(SUM(quota_bytes),0) FROM email_accounts WHERE client_id=?',(client_id,)).fetchone()
         pending=db.execute("SELECT COUNT(*),COALESCE(SUM(quota),0) FROM lab_mail_operations WHERE client_id=? AND action='create_account' AND state IN ('pending','uncertain')",(client_id,)).fetchone()
         reserved=db.execute("SELECT COALESCE(SUM(quota),0) FROM lab_mail_operations WHERE client_id=? AND action='quota' AND state IN ('pending','uncertain')",(client_id,)).fetchone()[0]
-        assigned=db.execute("SELECT COUNT(*) FROM assignments a JOIN assignment_services s ON s.domain=a.domain AND s.service='email' WHERE a.client_id=?",(client_id,)).fetchone()[0]
-        unassigned=db.execute('''SELECT COUNT(*) FROM lab_mail_operations o WHERE o.client_id=? AND o.action='domain_create'
-            AND o.state IN ('pending','uncertain','confirmed') AND NOT EXISTS
-            (SELECT 1 FROM assignments a JOIN assignment_services s ON s.domain=a.domain AND s.service='email'
-             WHERE a.client_id=o.client_id AND a.domain=o.domain)''',(client_id,)).fetchone()[0]
+        assigned=len(assigned_domains)
+        pending_domains=[r['domain'] for r in db.execute('''SELECT domain FROM lab_mail_operations
+            WHERE client_id=? AND action='domain_create'
+              AND state IN ('pending','uncertain','confirmed')''',(client_id,))]
+        unassigned=sum(domain not in assigned_domains for domain in pending_domains)
         if allocated[0]+pending[0]>max_accounts or allocated[1]+pending[1]+reserved>total_bytes or assigned+unassigned>max_domains:
             raise LabError('limit_below_allocated')
         db.execute('''INSERT INTO lab_mail_limits VALUES(?,?,?,?) ON CONFLICT(client_id)
@@ -259,7 +260,7 @@ def create_account(provider, client_id, address, domain, quota, idem_key, passwo
             return dict(prior)
         limit=db.execute('SELECT * FROM lab_mail_limits WHERE client_id=?',(client_id,)).fetchone()
         if not limit: raise LabError('no_limits')
-        domains=db.execute("SELECT COUNT(*) FROM assignments a JOIN assignment_services s ON s.domain=a.domain AND s.service='email' WHERE a.client_id=?",(client_id,)).fetchone()[0]
+        domains=len(core.hosting.explicit_email_domains(client_id))
         local=db.execute('SELECT COUNT(*),COALESCE(SUM(quota_bytes),0) FROM email_accounts WHERE client_id=?',(client_id,)).fetchone()
         pending=db.execute("SELECT COUNT(*),COALESCE(SUM(quota),0) FROM lab_mail_operations WHERE client_id=? AND action='create_account' AND state IN ('pending','uncertain')",(client_id,)).fetchone()
         reserved=db.execute("SELECT COALESCE(SUM(quota),0) FROM lab_mail_operations WHERE client_id=? AND action='quota' AND state IN ('pending','uncertain')",(client_id,)).fetchone()[0]
@@ -405,8 +406,11 @@ def _finalize_ready_account(ident, auth_result):
             return dict(db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone())
         # Catalog association and final state are committed atomically after fresh authorization.
         try:
+            account_id=uuid.uuid4().hex
             db.execute("INSERT INTO email_accounts VALUES(?,?,?,?,'active',?,0,?)",
-                       (uuid.uuid4().hex,op['address'],op['domain'],op['client_id'],op['quota'],now()))
+                       (account_id,op['address'],op['domain'],op['client_id'],op['quota'],now()))
+            from maily.handlers.email_manager import bind_account_service
+            bind_account_service(db, account_id, op['client_id'], op['domain'])
         except sqlite3.IntegrityError:
             db.execute("UPDATE lab_mail_operations SET state='uncertain' WHERE id=?",(ident,))
             return dict(db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone())
@@ -575,8 +579,7 @@ def reconcile(provider, ident):
             db.execute('BEGIN IMMEDIATE')
             fresh=db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone()
             if fresh['state'] in ('confirmed','failed'): return dict(fresh)
-            active=db.execute('SELECT 1 FROM clients WHERE id=? AND active=1',(fresh['client_id'],)).fetchone()
-            state='confirmed' if active else 'uncertain'
+            state='confirmed' if core.clients.is_active_account(fresh['client_id']) else 'uncertain'
             db.execute('UPDATE lab_mail_operations SET state=? WHERE id=?',(state,ident))
             db.execute('INSERT INTO lab_mail_operation_audit(operation_id,state,at) VALUES(?,?,?)',(ident,state,now()))
             return dict(db.execute('SELECT * FROM lab_mail_operations WHERE id=?',(ident,)).fetchone())
@@ -715,6 +718,9 @@ def reconcile(provider, ident):
             try:
                 db.execute("INSERT INTO email_accounts VALUES(?,?,?,?,'active',?,0,?)",
                     (uuid.uuid4().hex,fresh['address'],fresh['domain'],fresh['client_id'],fresh['quota'],now()))
+                from maily.handlers.email_manager import bind_account_service
+                account_id=db.execute('SELECT id FROM email_accounts WHERE address=? COLLATE NOCASE',(fresh['address'],)).fetchone()['id']
+                bind_account_service(db, account_id, fresh['client_id'], fresh['domain'])
             except sqlite3.IntegrityError:
                 changed=db.execute("UPDATE lab_mail_operations SET state='uncertain' WHERE id=? AND state IN ('pending','uncertain')",(ident,)).rowcount
                 if changed:
@@ -740,7 +746,7 @@ def create_domain(provider, client_id, domain, idem_key):
     if not isinstance(idem_key,str) or not 1 <= len(idem_key) <= 100: raise LabError('invalid_input')
     with core.repository.transaction() as db:
         db.execute('BEGIN IMMEDIATE')
-        if not db.execute('SELECT 1 FROM clients WHERE id=? AND active=1',(client_id,)).fetchone(): raise LabError('forbidden')
+        if not core.clients.is_active_account(client_id): raise LabError('forbidden')
         prior=db.execute('SELECT * FROM lab_mail_operations WHERE client_id=? AND idem_key=?',(client_id,idem_key)).fetchone()
         if prior:
             if (prior['action'],prior['address'],prior['domain'],prior['quota']) != ('domain_create',domain,domain,0): raise LabError('idempotency_conflict')
@@ -752,13 +758,16 @@ def create_domain(provider, client_id, domain, idem_key):
         except Exception:
             raise LabError('provider_unavailable')
         limit=db.execute('SELECT * FROM lab_mail_limits WHERE client_id=?',(client_id,)).fetchone()
-        count=db.execute("SELECT COUNT(*) FROM assignments a JOIN assignment_services s ON s.domain=a.domain AND s.service='email' WHERE a.client_id=?",(client_id,)).fetchone()[0]
-        reserved=db.execute('''SELECT COUNT(*) FROM lab_mail_operations o WHERE o.client_id=? AND o.action='domain_create'
-            AND o.state IN ('pending','uncertain','confirmed') AND NOT EXISTS
-            (SELECT 1 FROM assignments a JOIN assignment_services s ON s.domain=a.domain AND s.service='email'
-             WHERE a.client_id=o.client_id AND a.domain=o.domain)''',(client_id,)).fetchone()[0]
+        assigned_domains=set(core.hosting.explicit_email_domains(client_id))
+        count=len(assigned_domains)
+        pending_domains=[r['domain'] for r in db.execute('''SELECT domain FROM lab_mail_operations
+            WHERE client_id=? AND action='domain_create'
+              AND state IN ('pending','uncertain','confirmed')''',(client_id,))]
+        reserved=sum(domain not in assigned_domains for domain in pending_domains)
         if not limit or count+reserved+1>limit['max_domains']: raise LabError('limit_exceeded')
-        if db.execute('SELECT 1 FROM assignments WHERE domain=? UNION SELECT 1 FROM email_domains WHERE domain=?',(domain,domain)).fetchone(): raise LabError('already_exists')
+        if (db.execute('SELECT 1 FROM email_domains WHERE domain=? LIMIT 1',(domain,)).fetchone()
+                or core.hosting.domain_has_any_assignment(domain)):
+            raise LabError('already_exists')
         ident=uuid.uuid4().hex
         try:
             db.execute('INSERT INTO lab_mail_operations(id,client_id,idem_key,address,domain,quota,state,created_at,action,desired) VALUES(?,?,?,?,?,?,?,?,?,?)',(ident,client_id,idem_key,domain,domain,0,'pending',now(),'domain_create',domain))
@@ -774,14 +783,14 @@ def create_domain(provider, client_id, domain, idem_key):
 
 def quota_summary(client_id):
     lab_only()
+    assigned_domains=set(core.hosting.explicit_email_domains(client_id))
     with core.repository.transaction() as db:
         limit=db.execute('SELECT total_bytes FROM lab_mail_limits WHERE client_id=?',(client_id,)).fetchone()
         if not limit: raise LabError('no_limits')
-        accounts=[dict(r) for r in db.execute('''SELECT a.id,a.address,a.quota_bytes,u.used_bytes,u.observed_at AS usage_observed_at
+        accounts=[dict(r) for r in db.execute('''SELECT a.id,a.address,a.domain,a.quota_bytes,
+            u.used_bytes,u.observed_at AS usage_observed_at
             FROM email_accounts a LEFT JOIN lab_mail_usage u ON u.account_id=a.id
-            JOIN assignments x ON x.domain=a.domain AND x.client_id=a.client_id
-            JOIN assignment_services s ON s.domain=x.domain AND s.service='email'
-            JOIN email_domains d ON d.domain=x.domain AND d.client_id=x.client_id WHERE a.client_id=?''',(client_id,))]
+            WHERE a.client_id=?''',(client_id,)) if r['domain'] in assigned_domains]
         allocated=sum(r['quota_bytes'] for r in accounts)
         reserved=db.execute("SELECT COALESCE(SUM(quota),0) FROM lab_mail_operations WHERE client_id=? AND action IN ('quota','create_account') AND state IN ('pending','uncertain')",(client_id,)).fetchone()[0]
         for row in accounts:
