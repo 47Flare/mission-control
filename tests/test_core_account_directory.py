@@ -68,6 +68,21 @@ class AccountDirectoryTests(unittest.TestCase):
             identity=identity, permission="admin:accounts:unknown:bad!"))
         self.assertFalse(denied.allowed)
 
+    def test_standalone_superadmin_authorization_accepts_canonical_plugin_permissions(self):
+        identity = Identity("admin-1", None, "superadmin", True)
+
+        class IdentityService:
+            def current_identity(self):
+                return identity
+
+        authorization = _LocalAuthorization(IdentityService())
+        self.assertTrue(authorization.authorize(AuthorizationRequest(
+            identity=identity, permission="ticker:manage")).allowed)
+        self.assertTrue(authorization.authorize(AuthorizationRequest(
+            identity=identity, permission="servers-manager:inventory:view")).allowed)
+        self.assertFalse(authorization.authorize(AuthorizationRequest(
+            identity=identity, permission="ticker:invalid permission")).allowed)
+
     def test_superadmin_lists_minimal_active_projection_and_resolves(self):
         host = Host()
         listing = host.directory().for_plugin("sample", ("sample:manage",))
