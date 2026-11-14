@@ -15,6 +15,7 @@ class TickerDistributionMetadataTests(unittest.TestCase):
         metadata = project['project']
         self.assertEqual(metadata['name'], '47flare-ticker-plugin')
         self.assertEqual(metadata['version'], plugin['version'])
+        self.assertEqual(metadata['requires-python'], '>=3.11')
         self.assertEqual(metadata['dependencies'], [])
         self.assertEqual(project['project']['entry-points']['47flare.core.plugins']['ticker'], 'ticker_gateway:create_plugin')
         self.assertEqual(project['tool']['setuptools']['packages'], ['ticker_gateway'])

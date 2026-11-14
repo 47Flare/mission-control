@@ -72,6 +72,7 @@ O contrato de workers supervisionados continua indisponível. Manter IMAP/SMTP e
 
 ## Atualização desta implementação
 
+- A distribuição `47flare-ticker-plugin` 1.4.0 é compatível com Python `>=3.11`. Não foram encontrados recursos de sintaxe/API exclusivos de 3.12; os 105 testes passaram com CPython 3.11.9, a wheel instalou numa venv 3.11.9 com `pip check` limpo e o loader verificado do Core Atlas carregou-a. O CT 47000 usa 3.11.2; a validação foi na mesma série menor 3.11, não no patch exato do CT.
 - O catálogo base mantém a distribuição `47flare-ticker-plugin`, entry point `ticker = ticker_gateway:create_plugin`, manifesto em `ticker_gateway/manifest.json`, módulo `ticker_gateway` e `port_keys=("ticker",)`. O contrato host capabilities requer aprovação host-side adicional para `core.plugin_storage` e `core.account_context`; o manifesto não os autoaprova.
 - O Ticker usa o handle isolado fornecido em `core.plugin_storage`, com migrations versionadas e transacionais, e o resolver oficial `core.account_context`. Falta storage implica ausência de operações ticket (sem fallback para caminho local). O Resource Registry é utilizado através de `context.resources.own_services(...)`; o manifesto declara tipo `ticket` com metadados limitados a número/status/prioridade.
 - O Plugin Manager exige correspondência entre navegação declarada e registada. O Ticker regista Tickets, Gateway, Triagem e Outbox. A composição sintética local comprova ativação, permissões, isolamento, armazenamento e registo condicionado à existência de associação própria ativa.

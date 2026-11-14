@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "47flare-ticker-plugin"
 version = "1.4.0"
 description = "Independent 47Flare support ticket and email plugin"
-requires-python = ">=3.12"
+requires-python = ">=3.11"
 dependencies = []
 
 [project.entry-points."47flare.core.plugins"]
