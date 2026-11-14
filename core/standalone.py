@@ -460,6 +460,28 @@ def create_standalone_app(instance_root: str | Path):
     app.extensions["47flare.plugin_event_outbox"] = event_outbox
     app.extensions["47flare.standalone.plugin_catalog"] = tuple(spec.name for spec in plugin_specs)
     app.extensions["47flare.local_auth_store"] = auth.store
+    from .application_gateway import (load_standalone_gateway_host,
+                                      register_gateway_launch_route,
+                                      standalone_launch_context)
+    try:
+        gateway_host = load_standalone_gateway_host(
+            instance_root=root, administration=administration,
+            auth_store=auth.store, plugin_manager=manager,
+            resource_registry=resource_registry)
+    except Exception as exc:
+        raise StandaloneConfigurationError("standalone application gateway configuration is invalid") from exc
+    if gateway_host is not None:
+        app.extensions["47flare.application_gateway.host"] = gateway_host
+        register_gateway_launch_route(
+            app, gateway_host,
+            context_from_session=lambda session_data, target_id, account_id, resource_id:
+                standalone_launch_context(
+                    session_data=session_data, target_id=target_id,
+                    account_id=account_id, resource_id=resource_id,
+                    host=gateway_host, identity_service=manager.services.identity,
+                    administration=administration, plugin_manager=manager,
+                    resource_registry=resource_registry),
+            csrf_validate=auth.csrf.validate_current_request)
     from .transactional_mail import CoreTransactionalMailer
     app.extensions["47flare.core_transactional_mailer"] = CoreTransactionalMailer.from_environment()
     from .administration_routes import register_administration_routes
@@ -491,6 +513,24 @@ def _serve(instance_root: str | Path, port: int) -> int:
     return 0
 
 
+def _serve_application_gateway_host(instance_root: str | Path, bind: str, port: int,
+                                    certificate: str | Path, private_key: str | Path,
+                                    client_ca: str | Path) -> int:
+    from .application_gateway import (create_gateway_authorization_app,
+                                      create_mtls_server)
+    core_app = create_standalone_app(instance_root)
+    host = core_app.extensions.get("47flare.application_gateway.host")
+    if host is None:
+        raise SystemExit("application gateway host allowlist is not configured")
+    api = create_gateway_authorization_app(host)
+    server = create_mtls_server(
+        api, host=bind, port=port, certificate=certificate,
+        private_key=private_key, client_ca=client_ca,
+        client_certificate_fingerprints=host.certificates)
+    server.serve_forever()
+    return 0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="python -m core.standalone")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -502,6 +542,15 @@ def main(argv=None) -> int:
     serve = commands.add_parser("serve", help="serve Core on loopback only")
     serve.add_argument("--instance-root", required=True)
     serve.add_argument("--port", type=int, default=18770)
+    gateway = commands.add_parser(
+        "serve-application-gateway-host",
+        help="serve the isolated Application Gateway API over mandatory mutual TLS")
+    gateway.add_argument("--instance-root", required=True)
+    gateway.add_argument("--bind", required=True)
+    gateway.add_argument("--port", type=int, default=18771)
+    gateway.add_argument("--certificate", required=True)
+    gateway.add_argument("--private-key", required=True)
+    gateway.add_argument("--client-ca", required=True)
     args = parser.parse_args(argv)
     if args.command == "init":
         root = initialize_standalone_instance(args.instance_root)
@@ -517,6 +566,10 @@ def main(argv=None) -> int:
         store.require_schema()
         print("Additive client activation and grant tables are ready.")
         return 0
+    if args.command == "serve-application-gateway-host":
+        return _serve_application_gateway_host(
+            args.instance_root, args.bind, args.port, args.certificate,
+            args.private_key, args.client_ca)
     return _serve(args.instance_root, args.port)
 
 

@@ -144,6 +144,12 @@ def register_standalone_google(app, *, root, database_path, store, services,
             identity = Identity(resolved["user_id"], None, resolved["role"], True)
             if identity.role == "superadmin":
                 services.sessions.establish(identity)
+                gateway_host = current_app.extensions.get("47flare.application_gateway.host")
+                if gateway_host is not None:
+                    gateway_host.activate_binding(
+                        session_binding=session.get("standalone_gateway_binding"),
+                        subject_id=identity.subject_id, role=identity.role,
+                        session_version=session.get("standalone_session_version"))
             elif not client_access.establish_google_identity(identity.subject_id):
                 return "Conta Google não autorizada.", 403
             auth_store.emit("auth.google_login", {"actor_hash": identity.subject_id,

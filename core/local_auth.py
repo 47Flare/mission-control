@@ -594,10 +594,23 @@ def _write_local_identity(store: LocalAuthStore, identity: Identity) -> None:
     row = store.get_active_admin(identity.subject_id)
     if row is None or row["role"] != "superadmin":
         raise ValueError("standalone_superadmin_not_active")
+    previous_binding = session.get("standalone_gateway_binding")
+    gateway_host = current_app.extensions.get("47flare.application_gateway.host")
+    if gateway_host is not None:
+        gateway_host.revoke_binding(previous_binding)
     session.clear()
     session.permanent = True
     session["standalone_admin_id"] = str(row["admin_id"])
     session["standalone_session_version"] = int(row["session_version"])
+    session["standalone_gateway_binding"] = secrets.token_urlsafe(32)
+
+
+def _activate_gateway_binding(session_data, subject_id, role, version, account_id=None):
+    host = current_app.extensions.get("47flare.application_gateway.host")
+    if host is not None:
+        host.activate_binding(session_binding=session_data.get("standalone_gateway_binding"),
+                              subject_id=subject_id, role=role,
+                              session_version=version, account_id=account_id)
 
 
 class _LocalAuthorization:
@@ -708,6 +721,9 @@ def _create_local_login_blueprint(store, identity, sessions, csrf):
         if not changed:
             return render_template("standalone_password_change.html", csrf=csrf.token(),
                                    error="invalid_password"), 400
+        gateway_host = current_app.extensions.get("47flare.application_gateway.host")
+        if gateway_host is not None:
+            gateway_host.revoke_binding(session.get("standalone_gateway_binding"))
         sessions.invalidate()
         return redirect("/dashboard/login?password_changed=1", code=303)
 
@@ -730,6 +746,9 @@ def _create_local_login_blueprint(store, identity, sessions, csrf):
             return _invalid_credentials()
         try:
             sessions.establish(authenticated)
+            _activate_gateway_binding(session, authenticated.subject_id,
+                                      authenticated.role,
+                                      session.get("standalone_session_version"))
             store.emit("auth.local_login", {
                 "actor_hash": authenticated.subject_id, "result": "authenticated"})
         except Exception:
@@ -743,6 +762,9 @@ def _create_local_login_blueprint(store, identity, sessions, csrf):
         if csrf.validate_current_request() is not True:
             abort(400)
         was_client = isinstance(session.get("standalone_client_id"), str)
+        gateway_host = current_app.extensions.get("47flare.application_gateway.host")
+        if gateway_host is not None:
+            gateway_host.revoke_binding(session.get("standalone_gateway_binding"))
         admin_id = session.get("standalone_admin_id")
         if admin_id is not None:
             expected_session_version = session.get("standalone_session_version")

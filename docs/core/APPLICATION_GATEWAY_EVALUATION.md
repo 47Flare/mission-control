@@ -1,10 +1,12 @@
-# Atlas — Application Gateway: avaliação de integração externa
+# Atlas — Application Gateway: avaliação e implementação candidata
+
+> **Atualização 2026-11-14:** a avaliação inicial abaixo foi seguida pela implementação candidata da extensão `application-gateway-authorization/1.0.0` em `core/application_gateway.py`. O protocolo, host API mTLS, proxy independente e testes HTTP sintéticos estão agora no branch `feature/atlas-application-gateway`. Consulte [`APPLICATION_GATEWAY_AUTHORIZATION_V1.md`](APPLICATION_GATEWAY_AUTHORIZATION_V1.md) para o contrato atual e [`APPLICATION_GATEWAY_LAB_DEMO.md`](APPLICATION_GATEWAY_LAB_DEMO.md) para o que foi efetivamente demonstrado. A integração phpMyAdmin em CT47003 continua bloqueada pela ausência de rede até CT47000 e por falta de isolamento do upstream; não foi declarada operacional.
 
 **Estado:** decisão técnica documentada; não existe ainda um gateway operacional nem contrato estável para aplicações Web externas. Não foi publicado código de gateway.
 
 **Referência Atlas:** Plugin Contract v1.0 / Core API 1.1.0 / Resource Registry v1. A release standalone observada no CT 47000 é `atlas-plugin-infrastructure-1fd3e57`; o Core estava `active/running` e `/core/health` respondeu HTTP 200.
 
-**Plugin consultado:** SQL Manager, branch `feature/sql-manager-plugin`, commit documental `a4acbd6a20b8ae075dc5c3d8a6dddfa3ddf6fa3d`, documento `docs/SQL_MANAGER_PHPMYADMIN.md`. A worktree e os ficheiros do plugin não foram alterados.
+**Plugin consultado:** SQL Manager, branch `feature/sql-manager-plugin`, commit documental atual referido na missão `f715bb6`, documento `docs/SQL_MANAGER_PHPMYADMIN.md`. A worktree e os ficheiros do plugin não foram alterados.
 
 ## Decisão
 

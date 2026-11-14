@@ -1,6 +1,7 @@
 """Standalone client activation, login, account context and scoped resources."""
 from __future__ import annotations
 
+import secrets
 from pathlib import Path
 
 from flask import (Blueprint, abort, current_app, redirect, render_template,
@@ -24,10 +25,20 @@ class StandaloneClientAccess:
             db.close()
         if row is None:
             return False
+        old_binding = session.get("standalone_gateway_binding")
+        host = current_app.extensions.get("47flare.application_gateway.host")
+        if host is not None:
+            host.revoke_binding(old_binding)
         session.clear()
         session.permanent = True
         session["standalone_client_id"] = user_id
         session["standalone_client_version"] = int(row["session_version"])
+        session["standalone_gateway_binding"] = secrets.token_urlsafe(32)
+        host = current_app.extensions.get("47flare.application_gateway.host")
+        if host is not None:
+            host.activate_binding(session_binding=session["standalone_gateway_binding"],
+                                  subject_id=user_id, role="client",
+                                  session_version=int(row["session_version"]))
         return True
 
     def current_identity(self):
@@ -75,6 +86,10 @@ class StandaloneClientAccess:
         item = self.store.select_client_account(identity.subject_id, account_id)
         if not item:
             abort(403)
+        host = current_app.extensions.get("47flare.application_gateway.host")
+        binding = session.get("standalone_gateway_binding")
+        if host is not None and isinstance(binding, str):
+            host.change_binding_account(binding, item["account_id"])
         session["standalone_client_account_id"] = item["account_id"]
         return dict(item)
 
@@ -168,13 +183,25 @@ class StandaloneClientAccess:
                     "actor_hash": "anonymous", "result": "denied"})
                 return render_template("standalone_client_login.html", csrf=csrf.token(),
                                        error="invalid_credentials", activated=False), 401
+            old_binding = session.get("standalone_gateway_binding")
+            host = current_app.extensions.get("47flare.application_gateway.host")
+            if host is not None:
+                host.revoke_binding(old_binding)
             session.clear()
             session.permanent = True
             session["standalone_client_id"], session["standalone_client_version"] = authenticated
+            session["standalone_gateway_binding"] = secrets.token_urlsafe(32)
+            host = current_app.extensions.get("47flare.application_gateway.host")
+            if host is not None:
+                host.activate_binding(session_binding=session["standalone_gateway_binding"],
+                                      subject_id=authenticated[0], role="client",
+                                      session_version=authenticated[1])
             self.auth_store.emit("auth.client_login", {
                 "actor_hash": authenticated[0], "result": "authenticated"})
             contexts = self.store.client_contexts(authenticated[0])
             if not contexts:
+                if host is not None:
+                    host.revoke_binding(session.get("standalone_gateway_binding"))
                 session.clear()
                 abort(403)
             if len(contexts) == 1:
