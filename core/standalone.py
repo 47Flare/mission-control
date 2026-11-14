@@ -341,7 +341,7 @@ class _StandalonePreferences:
         self.store.update_dashboard_pin(scope, path, action, visible, visible[:4])
 
 
-def create_standalone_app(instance_root: str | Path):
+def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state=True):
     """Compose the real Core Dashboard with host-approved installed plugins."""
     root = _absolute_instance_root(instance_root)
     config, key = _load_instance(root)
@@ -428,6 +428,7 @@ def create_standalone_app(instance_root: str | Path):
             administration, getattr(auth, "client_access", None)),
         dashboard_preferences_port=_StandalonePreferences(administration),
         plugin_state_store=plugin_state,
+        acknowledge_plugin_state=acknowledge_plugin_state,
         standalone_root=root,
         local_auth_components=auth,
         csrf_protector=auth.csrf,

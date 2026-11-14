@@ -152,6 +152,15 @@ def finalize_core_plugin_state(app):
     return True
 
 
+def discard_pending_core_plugin_state(app):
+    """Drop a non-serving composition's pending applied-state acknowledgement.
+
+    Background workers may compose plugins to obtain approved task handlers,
+    but only the serving Dashboard owns the applied-state record.
+    """
+    return app.extensions.pop("47flare.plugin_state.pending", None) is not None
+
+
 def register_core_plugin_admin_routes(app, plugin_state_store):
     """Expose Plugin Manager routes only in a lab or explicit standalone host."""
     if plugin_state_store is None:

@@ -49,6 +49,7 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
                                  dashboard_preferences_port=None,
                                  dashboard_preferences_store=None,
                                  plugin_state_store=None,
+                                 acknowledge_plugin_state=True,
                                   standalone_root=None,
                                   local_auth_components=None,
                                  plugin_lifecycle_store=None,
@@ -256,7 +257,11 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
             app.extensions["47flare.identity.oauth_flow"] = oauth_flow
         register_core_plugin_admin_routes(app, plugin_state_store)
         register_core_plugin_lifecycle_admin_routes(app)
-        finalize_core_plugin_state(app)
+        if acknowledge_plugin_state:
+            finalize_core_plugin_state(app)
+        else:
+            from .app import discard_pending_core_plugin_state
+            discard_pending_core_plugin_state(app)
         return app
     app = create_core_app(
         secret_key=secret_key,
@@ -303,7 +308,11 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
     if oauth_flow is not None:
         app.extensions["47flare.identity.oauth_flow"] = oauth_flow
     register_core_plugin_admin_routes(app, plugin_state_store)
-    finalize_core_plugin_state(app)
+    if acknowledge_plugin_state:
+        finalize_core_plugin_state(app)
+    else:
+        from .app import discard_pending_core_plugin_state
+        discard_pending_core_plugin_state(app)
     return app
 
 

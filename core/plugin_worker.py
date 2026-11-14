@@ -49,7 +49,9 @@ def run(instance_root: str | Path, *, stop_event=None, poll_seconds=2):
         # No plugin code is composed in this worker when the approved catalog
         # declares no scheduled work. This avoids a second full Dashboard
         # composition alongside Gunicorn for the common idle state.
-        app = create_standalone_app(root)
+        # The Gunicorn Dashboard owns applied-state acknowledgements. This
+        # worker composes an isolated manager solely to execute approved tasks.
+        app = create_standalone_app(root, acknowledge_plugin_state=False)
         manager = app.extensions["47flare.plugin_manager"]
         handlers = dict(manager.periodic_tasks)
         declarations = _periodic_tasks(manager)

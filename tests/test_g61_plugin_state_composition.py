@@ -176,6 +176,18 @@ class G61PluginStateCompositionTests(unittest.TestCase):
         self.assertTrue(store.catalog_ids)
         self.assertEqual(len(store.applied_calls), 1)
 
+    def test_non_serving_worker_composition_does_not_acknowledge_applied_state(self):
+        store = _Store(False)
+        app = create_modular_dashboard_app(
+            secret_key="synthetic-g61-session-signing-key",
+            services=_services(), plugin_state_store=store,
+            acknowledge_plugin_state=False,
+            host_config={"FLAREBO_LAB": "1",
+                         "FLAREBO_PLUGIN_STATE_ROOT": str(store.path.parent)})
+        self.assertEqual(app.test_client().get("/core/health").status_code, 200)
+        self.assertEqual(store.applied_calls, [])
+        self.assertNotIn("47flare.plugin_state.pending", app.extensions)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
