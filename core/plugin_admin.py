@@ -466,7 +466,11 @@ def _register_configuration_views(blueprint):
         identity = _require_superadmin()
         manager = _manager()
         source = manager.sources.get(plugin_id)
-        if source is None or manager.states.get(plugin_id) != "enabled":
+        # Keep settings recoverable for a Superadmin when the desired plugin
+        # failed during composition. Intentionally disabled plugins remain
+        # hidden from the editor; the existing admin and CSRF checks still
+        # apply to both operations.
+        if source is None or manager.states.get(plugin_id) not in {"enabled", "failed"}:
             abort(404)
         fields = tuple(source.manifest.configuration_schema)
         if not fields:
@@ -500,7 +504,7 @@ def _register_configuration_views(blueprint):
             return _error("csrf_invalid", 400)
         manager = _manager()
         source = manager.sources.get(plugin_id)
-        if source is None or manager.states.get(plugin_id) != "enabled":
+        if source is None or manager.states.get(plugin_id) not in {"enabled", "failed"}:
             abort(404)
         fields = tuple(source.manifest.configuration_schema)
         if not fields:
