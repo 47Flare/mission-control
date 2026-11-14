@@ -5,6 +5,7 @@ import hashlib
 import importlib.metadata
 import importlib.resources
 import importlib.util
+from flask import Blueprint
 import io
 import marshal
 from pathlib import Path
@@ -173,6 +174,9 @@ class InstalledPluginDistributionTests(unittest.TestCase):
                     module = sys.modules["demo_plugin"]
                     verify_loaded_module(module, verified)
                     self.assertEqual(result, "fixture-plugin")
+                    blueprint = Blueprint("verified_demo", module.__name__)
+                    self.assertEqual(blueprint.root_path, str(site / "demo_plugin"))
+                    self.assertFalse(hasattr(module, "__file__"))
                     self.assertIn(
                         "fixture", importlib.resources.files(module).joinpath(
                             "templates"

@@ -171,6 +171,26 @@ class _VerifiedPluginImporter(importlib.abc.MetaPathFinder, importlib.abc.Loader
     def create_module(self, spec):
         return None
 
+    def get_filename(self, fullname):
+        """Return the RECORD-verified source path for importlib consumers.
+
+        Frameworks such as Flask use the loader protocol to locate a module's
+        root when the module does not expose ``__file__``. Resolve only names
+        already present in the verified import map; never accept a caller path.
+        """
+        entry = self.modules.get(fullname)
+        if entry is None:
+            raise ModuleNotFoundError(
+                f"module is not present in verified plugin source: {fullname}", name=fullname
+            )
+        relative, expected_path, _is_package = entry
+        path, _source = _recorded_file_bytes(
+            self.verified.distribution, relative, require_hash=True
+        )
+        if path != expected_path or not path.is_relative_to(self.package_root):
+            raise PluginDistributionError("plugin source location changed after verification")
+        return str(path)
+
     def exec_module(self, module):
         entry = self.modules.get(module.__name__)
         if entry is None:

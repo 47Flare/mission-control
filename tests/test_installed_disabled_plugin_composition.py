@@ -226,9 +226,10 @@ class InstalledDisabledPluginCompositionTests(unittest.TestCase):
             raise RuntimeError("password=synthetic-secret-value")
         except RuntimeError as exc:
             with self.assertLogs("core.plugins", level="ERROR") as captured:
-                _log_plugin_lifecycle_failure("ticker", "register", exc)
+                _log_plugin_lifecycle_failure("ticker", "register", exc, "attempt-fixture")
         output = "\n".join(captured.output)
         self.assertIn("plugin=ticker", output)
+        self.assertIn("attempt_id=attempt-fixture", output)
         self.assertIn("phase=register", output)
         self.assertIn("error_type=RuntimeError", output)
         self.assertIn("stack=", output)

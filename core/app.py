@@ -113,8 +113,10 @@ def mount_core_plugins(app, *, services, sources=(), enabled_plugins=(), trusted
         snapshot = plugin_state_store.snapshot(
             catalog_ids, default_enabled=enabled_plugins)
         enabled_plugins = {name for name, desired in snapshot.desired.items() if desired}
-    manager = PluginManager(app, services, config or CoreConfig(),
-                            trusted_plugins=trusted_plugins, csrf_protector=csrf)
+    composition_attempt_id = uuid4().hex
+    manager = PluginManager(
+        app, services, config or CoreConfig(), trusted_plugins=trusted_plugins,
+        csrf_protector=csrf, composition_attempt_id=composition_attempt_id)
     manager.discover(sources)
     manager.activate(enabled_plugins)
     app.extensions["47flare.plugin_manager"] = manager
@@ -131,7 +133,8 @@ def mount_core_plugins(app, *, services, sources=(), enabled_plugins=(), trusted
             actual_states[plugin_id] = (
                 state if state in {"enabled", "missing"} else "disabled")
         app.extensions["47flare.plugin_state.pending"] = (
-            plugin_state_store, snapshot, catalog_ids, actual_states, uuid4().hex)
+            plugin_state_store, snapshot, catalog_ids, actual_states,
+            composition_attempt_id)
         if not _defer_plugin_state_apply:
             finalize_core_plugin_state(app)
     return manager

@@ -16,7 +16,7 @@ from .assistant_actions import parse_assistant_action
 _LOGGER = logging.getLogger(__name__)
 
 
-def _log_plugin_lifecycle_failure(plugin_id, phase, exc):
+def _log_plugin_lifecycle_failure(plugin_id, phase, exc, attempt_id=None):
     """Log actionable private frames without exception text or local values.
 
     Plugin failures can be caused by configuration and exception messages may
@@ -29,8 +29,8 @@ def _log_plugin_lifecycle_failure(plugin_id, phase, exc):
         for frame in frames[-16:]
     ) or "unavailable"
     _LOGGER.error(
-        "plugin_lifecycle_failed plugin=%s phase=%s error_type=%s stack=%s",
-        plugin_id, phase, type(exc).__name__, stack,
+        "plugin_lifecycle_failed attempt_id=%s plugin=%s phase=%s error_type=%s stack=%s",
+        attempt_id or "unavailable", plugin_id, phase, type(exc).__name__, stack,
     )
 
 
@@ -230,8 +230,10 @@ class PluginContext:
 
 
 class PluginManager:
-    def __init__(self, app, services, config=None, *, trusted_plugins=(), csrf_protector=None):
+    def __init__(self, app, services, config=None, *, trusted_plugins=(), csrf_protector=None,
+                 composition_attempt_id=None):
         self.app = app
+        self.composition_attempt_id = composition_attempt_id or "unavailable"
         # The manager owns a detached immutable snapshot. Plugins only receive
         # the named bundles explicitly granted by their trusted PluginSource.
         self.services = services
@@ -631,7 +633,8 @@ class PluginManager:
                 self.states[name] = "failed"
                 self.diagnostics[name] = {"code": "initialization_failed", "error_type": type(exc).__name__}
                 failed.add(name)
-                _log_plugin_lifecycle_failure(name, phase, exc)
+                _log_plugin_lifecycle_failure(
+                    name, phase, exc, self.composition_attempt_id)
                 self._shutdown_plugin(plugin, context)
                 try:
                     self.services.audit.emit("plugin_initialization_failed", {"plugin": name, "error_type": type(exc).__name__})
@@ -734,7 +737,8 @@ class PluginManager:
                     "plugin": name, "error_type": type(exc).__name__})
             except Exception:
                 pass
-            _log_plugin_lifecycle_failure(name, phase, exc)
+            _log_plugin_lifecycle_failure(
+                name, phase, exc, self.composition_attempt_id)
             raise PluginFatalError(
                 f"plugin initialization failed; Core app construction aborted for {name}"
             ) from exc
