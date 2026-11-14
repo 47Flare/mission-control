@@ -47,15 +47,15 @@ Não usar credenciais administrativas globais. A integração terá de provision
 
 `only_db`/ocultar bases no phpMyAdmin limita a apresentação, não substitui privilégios SQL do servidor; o isolamento efetivo tem de ser aplicado pela conta SQL.
 
-## Laboratório observado
+## Laboratório observado e preparação
 
-- CT 47003 (`sql-manager-lab`) está em execução, é unprivileged e só apresenta loopback; não há interface de rede configurada.
-- MariaDB 10.11.19 está instalado, mas a unidade está `failed`. Não iniciei o serviço nem consultei/alterei os dados existentes.
-- PHP e PHP-FPM não estão instalados e não há pacotes PHP `.deb` na cache local do CT.
-- No Windows do laboratório não estão disponíveis PHP, Docker ou Podman. WSL devolveu `Wsl/E_ACCESSDENIED`.
-- CT 47001, Caddy/Nginx, CT 247 e quaisquer bases de clientes não foram alterados.
+- CT 47003 (`sql-manager-lab`) está em execução, é unprivileged e só apresenta loopback; não há interface de rede configurada. Foi criado o snapshot `pre-atlas-app-gateway-20261113` antes da preparação.
+- MariaDB 10.11.19: `mariadb.service` permanece `failed`, com `status=226/NAMESPACE`; o journal identifica `Failed to set up mount namespacing: /run/systemd/unit-root/proc: Permission denied`. Existe também um processo `mariadbd` separado do systemd, ligado a `127.0.0.1:3306`, usando `/var/lib/mysql`. A árvore contém a base sintética `codex_lab_diag17eaa984`, mas a origem e o ciclo de vida do processo não são suficientemente claros para declarar esse datadir descartável. Não alterei nem reutilizei essa instância.
+- Para preparar a validação sem alterar a MariaDB existente, instalei na CT PHP 8.2.35 com PHP-FPM e extensões necessárias, e Nginx. Os pacotes foram obtidos a partir dos repositórios Debian e comparados com os SHA-256 dos índices APT antes da instalação.
+- O phpMyAdmin oficial 5.2.3 foi instalado em `/opt/phpmyadmin`; o arquivo oficial foi verificado pelo SHA-256 `12ba1c425fa4071abbd4e7668c9ebdeac0b0755a467a6d6d5026122bb47c102b`. O Nginx serve apenas em `127.0.0.1:18772` e o PHP-FPM está ativo. Uma requisição HTTP local real a `/` devolveu `200` e a página identificou phpMyAdmin. Não foram criadas contas SQL, bases, credenciais nem dados de teste.
+- Nginx/PHP-FPM e phpMyAdmin existem apenas na CT 47003. A CT 47001, Caddy/Nginx partilhados, CT 247, rede do node1 e bases de clientes não foram alterados.
 
-Logo, ainda não foi possível montar nem executar a validação obrigatória com phpMyAdmin real. Não transferi artefactos nem alterei rede para contornar o isolamento do CT.
+A preparação demonstra que o phpMyAdmin pode executar no laboratório, mas ainda não constitui um protótipo de gateway: não há MariaDB descartável com credenciais limitadas, nem sessões Atlas sintéticas, introspeção por pedido, proxy ou testes de autenticação/revogação.
 
 ## Validação executada
 
@@ -80,7 +80,7 @@ Antes de adicionar uma API estável ao Core/SDK:
 4. Só então integrar um adapter SQL Manager via porta host-approved e executar o phpMyAdmin real contra a MariaDB descartável, incluindo teste de privilégios SQL e terminação de conexão na revogação.
 5. Submeter qualquer rota pública/origin ou alteração de Edge ao agente responsável numa intervenção separada. Esta avaliação não altera Caddy, DNS, firewall nem CT 47001.
 
-Até estes gates passarem, o SQL Manager deve manter “Abrir phpMyAdmin” indisponível. Não existe contrato Gateway estável anunciado no SDK.
+Até estes gates passarem, o SQL Manager deve manter “Abrir phpMyAdmin” indisponível. Não existe contrato Gateway estável anunciado no SDK. O primeiro bloqueio operacional concreto para os testes completos é obter uma MariaDB descartável com lifecycle controlável dentro do CT unprivileged; não se deve desativar a proteção de namespaces do container para contornar a falha atual.
 
 ## Fontes oficiais consultadas
 
