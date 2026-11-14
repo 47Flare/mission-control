@@ -2,9 +2,10 @@ import unittest
 from flask import Flask
 
 from core.account_directory import SuperadminAccountDirectory
-from core.contracts import (AuthorizationDecision, ClientContext, CoreServices,
-                            Identity, PluginManifest)
+from core.contracts import (AuthorizationDecision, AuthorizationRequest,
+                            ClientContext, CoreServices, Identity, PluginManifest)
 from core.csrf import SessionCSRF
+from core.local_auth import _LocalAuthorization
 from core.plugins import PluginManager, PluginSource
 
 
@@ -52,6 +53,21 @@ class Host:
 
 
 class AccountDirectoryTests(unittest.TestCase):
+    def test_standalone_superadmin_authorization_accepts_scoped_admin_permissions(self):
+        identity = Identity("admin-1", None, "superadmin", True)
+
+        class IdentityService:
+            def current_identity(self):
+                return identity
+
+        authorization = _LocalAuthorization(IdentityService())
+        decision = authorization.authorize(AuthorizationRequest(
+            identity=identity, permission="admin:accounts:view"))
+        self.assertTrue(decision.allowed)
+        denied = authorization.authorize(AuthorizationRequest(
+            identity=identity, permission="admin:accounts:unknown:bad!"))
+        self.assertFalse(denied.allowed)
+
     def test_superadmin_lists_minimal_active_projection_and_resolves(self):
         host = Host()
         listing = host.directory().for_plugin("sample", ("sample:manage",))

@@ -619,7 +619,9 @@ class _LocalAuthorization:
         if current.role != "superadmin":
             return AuthorizationDecision(False, "identity_not_authorized")
         if (not isinstance(request.permission, str)
-                or not re.fullmatch(r"admin:[a-z][a-z0-9_-]*", request.permission)):
+                or not re.fullmatch(
+                    r"admin:[a-z][a-z0-9_-]*(?::[a-z][a-z0-9_-]*)*",
+                    request.permission)):
             return AuthorizationDecision(False, "permission_not_available_in_standalone")
         return AuthorizationDecision(True)
 
