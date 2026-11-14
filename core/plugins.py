@@ -2,14 +2,36 @@
 from dataclasses import dataclass, field
 from collections.abc import Mapping
 from types import MappingProxyType
+import logging
 import re
 import importlib
+import traceback
 from flask import Blueprint, abort, request
 
 from .contracts import (CORE_API_VERSION, AuthorizationDecision, AuthorizationRequest, CoreConfig,
                         CoreServices, PluginManifest)
 from .csrf import MUTATING_METHODS, SAFE_METHODS
 from .assistant_actions import parse_assistant_action
+
+_LOGGER = logging.getLogger(__name__)
+
+
+def _log_plugin_lifecycle_failure(plugin_id, phase, exc):
+    """Log actionable private frames without exception text or local values.
+
+    Plugin failures can be caused by configuration and exception messages may
+    contain submitted values. Keep the journal useful for diagnosis while
+    excluding messages, source lines, locals, and absolute paths.
+    """
+    frames = traceback.extract_tb(exc.__traceback__)
+    stack = " <- ".join(
+        f"{frame.filename.replace(chr(92), '/').rsplit('/', 1)[-1]}:{frame.lineno}:{frame.name}"
+        for frame in frames[-16:]
+    ) or "unavailable"
+    _LOGGER.error(
+        "plugin_lifecycle_failed plugin=%s phase=%s error_type=%s stack=%s",
+        plugin_id, phase, type(exc).__name__, stack,
+    )
 
 
 class PluginError(RuntimeError):
@@ -582,12 +604,14 @@ class PluginManager:
                 manifest=manifest,
                 approved_assistant_actions=source.approved_assistant_actions)
             plugin = None
+            phase = "load"
             try:
                 loader = source.loader
                 plugin = loader() if callable(loader) else loader.load()
                 if not all(callable(getattr(plugin, method, None))
                            for method in ("register", "initialize", "shutdown")):
                     raise PluginInitializationError("plugin lifecycle is incomplete")
+                phase = "register"
                 plugin.register(context)
                 if manifest.integration_contract:
                     registered_permissions = set(stage.permissions) - {"core:authenticated"}
@@ -607,6 +631,7 @@ class PluginManager:
                 self.states[name] = "failed"
                 self.diagnostics[name] = {"code": "initialization_failed", "error_type": type(exc).__name__}
                 failed.add(name)
+                _log_plugin_lifecycle_failure(name, phase, exc)
                 self._shutdown_plugin(plugin, context)
                 try:
                     self.services.audit.emit("plugin_initialization_failed", {"plugin": name, "error_type": type(exc).__name__})
@@ -694,6 +719,7 @@ class PluginManager:
                     self._endpoint_roles[item["endpoint"]] = frozenset(item["roles"])
 
         initialized = []
+        phase = "initialize"
         try:
             for name, plugin, context, _stage in candidates:
                 if not self.sources[name].initialize_on_startup:
@@ -708,6 +734,7 @@ class PluginManager:
                     "plugin": name, "error_type": type(exc).__name__})
             except Exception:
                 pass
+            _log_plugin_lifecycle_failure(name, phase, exc)
             raise PluginFatalError(
                 f"plugin initialization failed; Core app construction aborted for {name}"
             ) from exc

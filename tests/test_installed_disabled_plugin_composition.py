@@ -219,6 +219,21 @@ class InstalledDisabledPluginCompositionTests(unittest.TestCase):
                         sys.modules.pop(name, None)
                 sys.modules.update(saved_modules)
 
+    def test_plugin_lifecycle_failure_logs_private_stack_without_exception_message(self):
+        from core.plugins import _log_plugin_lifecycle_failure
+
+        try:
+            raise RuntimeError("password=synthetic-secret-value")
+        except RuntimeError as exc:
+            with self.assertLogs("core.plugins", level="ERROR") as captured:
+                _log_plugin_lifecycle_failure("ticker", "register", exc)
+        output = "\n".join(captured.output)
+        self.assertIn("plugin=ticker", output)
+        self.assertIn("phase=register", output)
+        self.assertIn("error_type=RuntimeError", output)
+        self.assertIn("stack=", output)
+        self.assertNotIn("synthetic-secret-value", output)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
