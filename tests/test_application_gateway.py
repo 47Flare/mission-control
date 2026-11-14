@@ -295,6 +295,17 @@ class ApplicationGatewayContractTests(unittest.TestCase):
             response.set_cookie("pma_csrf", "native-token", httponly=True)
             return response
 
+        @protected.get("/redirect")
+        def protected_redirect():
+            from flask import redirect
+            return redirect(f"http://127.0.0.1:{upstream.server_port}/next", code=302)
+
+        @protected.get("/slow")
+        def protected_slow():
+            import time
+            time.sleep(1.0)
+            return "late-response", 200
+
         @protected.post("/submit")
         def protected_post():
             if (request.cookies.get("pma_csrf") != "native-token"
@@ -334,7 +345,7 @@ class ApplicationGatewayContractTests(unittest.TestCase):
             host_authorize_url=f"https://127.0.0.1:{host_server.server_port}/application-gateway/v1",
             gateway_id="gateway-lab", certificate=client_cert, private_key=client_key,
             host_ca=str(ca_path), session_secret="synthetic-test-secret-32-bytes-long",
-            session_database=proxy_db)
+            session_database=proxy_db, request_timeout=0.5)
         gateway_server = make_server("127.0.0.1", gateway_port, gateway_app, threaded=True,
                                      ssl_context=(gateway_cert, gateway_key))
         gateway_thread = threading.Thread(target=gateway_server.serve_forever, daemon=True)
@@ -356,7 +367,19 @@ class ApplicationGatewayContractTests(unittest.TestCase):
             response = browser.post(base + "/__atlas/handoff",
                 data={"code": launch["code"], "target_id": "sql-manager.database"},
                 headers={"Origin": "https://core.example.test"},
-                verify=str(ca_path), timeout=5)
+                verify=str(ca_path), timeout=5, allow_redirects=False)
+            self.assertEqual(response.status_code, 303)
+            self.assertEqual(response.headers.get("Location"), "/")
+            self.assertNotIn(launch["code"], response.headers.get("Location", ""))
+            gateway_cookie = browser.cookies.get("atlas_gateway_session")
+            self.assertTrue(gateway_cookie)
+            cookie = next(item for item in browser.cookies
+                          if item.name == "atlas_gateway_session")
+            self.assertTrue(cookie.secure)
+            self.assertTrue(cookie.has_nonstandard_attr("HttpOnly"))
+            self.assertEqual(cookie.get_nonstandard_attr("SameSite"), "Lax")
+            response = browser.get(base + response.headers["Location"],
+                                   verify=str(ca_path), timeout=5)
             self.assertEqual(response.status_code, 200)
             self.assertIn("pma-index", response.text)
             self.assertIn("usr-test|acct-a|db-resource-a|sql-manager:database_access",
@@ -379,6 +402,22 @@ class ApplicationGatewayContractTests(unittest.TestCase):
                                     verify=str(ca_path), timeout=5)
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.text, "native-csrf-accepted")
+            pma_cookie = next(item for item in browser.cookies if item.name == "pma_csrf")
+            self.assertTrue(pma_cookie.secure)
+            self.assertTrue(pma_cookie.has_nonstandard_attr("HttpOnly"))
+            rejected_host = browser.get(base + "/", headers={"Host": "attacker.example"},
+                                        verify=str(ca_path), timeout=5)
+            self.assertEqual(rejected_host.status_code, 401)
+            redirected = browser.get(base + "/redirect", allow_redirects=False,
+                                     verify=str(ca_path), timeout=5)
+            self.assertEqual(redirected.status_code, 302)
+            self.assertEqual(redirected.headers.get("Location"), base + "/next")
+            timed_out = browser.get(base + "/slow", verify=str(ca_path), timeout=5)
+            self.assertEqual(timed_out.status_code, 502)
+            upstream.shutdown()
+            upstream.server_close()
+            failed_upstream = browser.get(base + "/", verify=str(ca_path), timeout=5)
+            self.assertEqual(failed_upstream.status_code, 502)
             self.authority.permission = False
             response = browser.get(base + "/", verify=str(ca_path), timeout=5)
             self.assertEqual(response.status_code, 403)
@@ -386,6 +425,10 @@ class ApplicationGatewayContractTests(unittest.TestCase):
             host_server.shutdown()
             response = browser.get(base + "/", verify=str(ca_path), timeout=5)
             self.assertEqual(response.status_code, 503)
+            gateway_server.shutdown()
+            gateway_server.server_close()
+            with self.assertRaises(requests.RequestException):
+                requests.get(base + "/health", verify=str(ca_path), timeout=2)
         self.assertEqual(APPLICATION_GATEWAY_AUTHORIZATION_VERSION, "1.0.0")
 
 

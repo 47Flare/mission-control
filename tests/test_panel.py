@@ -37,7 +37,12 @@ SNAP={'collected_at':NOW,'items':[
  {'id':TWO,'domain':'demo.example','aliases':[],'site_type':'demo','root':'/secret/b','owner':'other-owner','database':'other-db','php_version':'8.2','size_bytes':4096,'nginx_active':True,'php_active':True,'php_configured':True}]}
 CHECKS={'checked_at':NOW,'checks':[{'domain':'loja.example','scope':'local','status':'ok','checked_at':NOW,'alerts_enabled':False,'notify_scope':'admin','client_configured':False}]}
 def fake_monitor(*args):
-    if args[0]=='status':return json.dumps(CHECKS)
+    if args[0]=='status':
+        payload=json.loads(json.dumps(CHECKS))
+        checked_at=datetime.now(timezone.utc).isoformat()
+        payload['checked_at']=checked_at
+        for item in payload['checks']:item['checked_at']=checked_at
+        return json.dumps(payload)
     if args[0]=='history_page':return json.dumps({'total':0,'items':[]})
     if args[0]=='history':return '[]'
     if args[0]=='incident':return json.dumps({'id':'c'*32,'domain':'loja.example','status':'OFFLINE','client':'fixture','is_test':False,'first_failure_at':NOW,'confirmed_at':NOW,'recovered_at':None,'duration_seconds':None,'error':None})
