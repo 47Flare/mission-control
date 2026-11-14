@@ -1,11 +1,11 @@
 {
   "name": "servers-manager",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "entrypoint": "servers_manager:create_plugin",
   "api_min": "1.1.0",
   "api_max": "1.1.0",
   "dependencies": [],
-  "features": ["servers.inventory"],
+  "features": ["servers.inventory", "servers.instances"],
   "permissions": [],
   "services": ["servers-manager.inventory"],
   "navigation": [{
@@ -34,7 +34,19 @@
       "id": "server",
       "version": "1.0.0",
       "metadata": {"name": "string", "server_type": "string", "environment": "string"}
+    }, {
+      "id": "virtual_machine", "version": "1.0.0",
+      "metadata": {"name": "string", "environment": "string", "status": "string", "operating_system": "string", "virtualization_technology": "string"}
+    }, {
+      "id": "container", "version": "1.0.0",
+      "metadata": {"name": "string", "environment": "string", "status": "string", "operating_system": "string", "virtualization_technology": "string"}
     }],
-    "relations": []
+    "relations": [
+      {"id": "servers-manager.virtual_machine.hosted_on_server", "source_type": "virtual_machine", "target_type": "server"},
+      {"id": "servers-manager.virtual_machine.hosted_on_virtual_machine", "source_type": "virtual_machine", "target_type": "virtual_machine"},
+      {"id": "servers-manager.container.hosted_on_server", "source_type": "container", "target_type": "server"},
+      {"id": "servers-manager.container.hosted_on_virtual_machine", "source_type": "container", "target_type": "virtual_machine"},
+      {"id": "servers-manager.container.hosted_on_container", "source_type": "container", "target_type": "container"}
+    ]
   }
 }

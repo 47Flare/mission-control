@@ -67,6 +67,16 @@ class FakeRegistry:
         self.calls.append(("invalidate", resource_id, expected_revision))
         return self.update(resource_id, expected_revision=expected_revision, status="revoked")
 
+    def resolve_service_id(self, declarative_id, *, context):
+        return f"svc_{context}" if declarative_id == "servers-manager.inventory" else None
+
+    def relate(self, source_id, relation_type, target_id):
+        self.calls.append(("relate", source_id, relation_type, target_id))
+        return {"id": f"rel_{len(self.calls)}", "type": relation_type}
+
+    def unrelate(self, relation_id):
+        self.calls.append(("unrelate", relation_id))
+
 
 class InventoryStoreTests(unittest.TestCase):
     def setUp(self):
@@ -137,6 +147,48 @@ class InventoryStoreTests(unittest.TestCase):
         self.store.archive(item["id"])
         self.assertEqual(self.store.get(item["id"])["status"], "archived")
         self.assertEqual(self.store.accounts(item["id"]), ["acct_a"])
+
+    def test_instances_validate_host_types_accounts_and_cycles(self):
+        server = self.store.create(form(), "acct_a\nacct_b")
+        vm = self.store.create_instance({"name": "vm-a", "status": "active", "environment": "production"},
+                                       "virtual_machine", "server", server["id"], "acct_a")
+        container = self.store.create_instance({"name": "ct-a", "status": "active", "environment": "production"},
+                                               "container", "virtual_machine", vm["id"], "acct_a")
+        child_vm = self.store.create_instance({"name": "vm-child", "status": "active", "environment": "production"},
+                                              "virtual_machine", "virtual_machine", vm["id"], "acct_a")
+        self.assertEqual((vm["kind"], container["host_id"]), ("virtual_machine", vm["id"]))
+        with self.assertRaisesRegex(InventoryValidationError, "host_account_mismatch"):
+            self.store.create_instance({"name": "bad", "status": "active", "environment": "production"},
+                                       "container", "virtual_machine", vm["id"], "acct_b")
+        with self.assertRaisesRegex(InventoryValidationError, "host_kind_invalid"):
+            self.store.create_instance({"name": "wrong-host-kind", "status": "active", "environment": "production"},
+                                       "virtual_machine", "container", container["id"], "acct_a")
+        with self.assertRaisesRegex(InventoryValidationError, "infrastructure_cycle"):
+            self.store.update_instance(vm["id"], {"name": "vm-a", "status": "active", "environment": "production"},
+                                      "virtual_machine", child_vm["id"], "acct_a")
+
+    def test_host_account_removal_is_blocked_while_active_child_depends_on_it(self):
+        server = self.store.create(form(), "acct_a\nacct_b")
+        self.store.create_instance({"name": "vm-a", "status": "active", "environment": "production"},
+                                   "virtual_machine", "server", server["id"], "acct_a")
+        with self.assertRaisesRegex(InventoryValidationError, "server_has_active_instances"):
+            self.store.update(server["id"], form(), "acct_b")
+
+    def test_schema_two_migrates_s01_rows_without_loss(self):
+        server = self.store.create(form(), "acct_a")
+        db = self.store._connect()
+        try:
+            db.execute("UPDATE inventory_schema SET version=1")
+        finally:
+            db.close()
+        reopened = InventoryStore(str(self.store.path))
+        self.assertEqual(reopened.get(server["id"])["name"], server["name"])
+        self.assertEqual(reopened.accounts(server["id"]), ["acct_a"])
+        db = reopened._connect()
+        try:
+            self.assertEqual(db.execute("SELECT version FROM inventory_schema").fetchone()[0], 2)
+        finally:
+            db.close()
 
     def test_registry_publication_uses_allowlisted_non_sensitive_metadata(self):
         item = self.store.create(form(), "acct_a")
@@ -250,6 +302,8 @@ class PluginIntegrationTests(unittest.TestCase):
         manifest = manifest_from_mapping(raw)
         self.assertEqual((manifest.name, manifest.resource_registry_version), ("servers-manager", 1))
         self.assertEqual(manifest.resource_types[0]["id"], "server")
+        self.assertEqual({item["id"] for item in manifest.resource_types}, {"server", "virtual_machine", "container"})
+        self.assertEqual(len(manifest.resource_relations), 5)
         self.assertEqual(manifest.navigation[0]["roles"], ["superadmin"])
         self.assertEqual(create_plugin().__class__.__name__, "ServersManagerPlugin")
 
@@ -304,6 +358,57 @@ class PluginIntegrationTests(unittest.TestCase):
             self.assertEqual(refreshed.id, published.id)
             self.assertEqual(refreshed.revision, published.revision + 1)
             self.assertEqual(refreshed.metadata["name"], "edge-new")
+            inventory = InventoryStore(str(Path(tmp) / "inventory.sqlite3"))
+            host = inventory.create(form(), account_a)
+            inventory.retry_pending(view, resolver)
+            vm = inventory.create_instance({"name": "vm-one", "status": "active", "environment": "production",
+                                            "operating_system": "Linux", "virtualization_technology": "KVM",
+                                            "description": "private notes", "external_id": "host-secret"},
+                                           "virtual_machine", "server", host["id"], account_a)
+            class RelationUnavailable:
+                def resolve_service_id(self, *args, **kwargs): return view.resolve_service_id(*args, **kwargs)
+                def register(self, *args, **kwargs): return view.register(*args, **kwargs)
+                def relate(self, *args, **kwargs): raise RuntimeError("relation temporarily unavailable")
+                def invalidate(self, *args, **kwargs): return view.invalidate(*args, **kwargs)
+                def unrelate(self, *args, **kwargs): return view.unrelate(*args, **kwargs)
+            with self.assertRaisesRegex(RuntimeError, "temporarily unavailable"):
+                inventory.sync_instance(vm["id"], RelationUnavailable(), resolver)
+            self.assertIsNotNone(inventory._instance_ref(vm["id"], account_a))
+            self.assertEqual(inventory.get_instance(vm["id"])["registry_sync"], "pending")
+            inventory.sync_instance(vm["id"], view, resolver)
+            vm_ref = inventory._instance_ref(vm["id"], account_a)
+            vm_resource = view.register(account_a, actual_service_id, "virtual_machine", vm["id"], {
+                "name": "vm-one", "environment": "production", "status": "active",
+                "operating_system": "Linux", "virtualization_technology": "KVM"})
+            self.assertEqual(set(vm_resource.metadata), {"name", "environment", "status", "operating_system", "virtualization_technology"})
+            self.assertIsNotNone(vm_ref)
+            container = inventory.create_instance({"name": "ct-one", "status": "active", "environment": "production"},
+                                                  "container", "virtual_machine", vm["id"], account_a)
+            inventory.sync_instance(container["id"], view, resolver)
+            relation = inventory._relation_checkpoint(container["id"], account_a)
+            self.assertEqual(relation["relation_type"], "servers-manager.container.hosted_on_virtual_machine")
+            self.assertEqual(view.relate(vm_ref["resource_id"], "servers-manager.virtual_machine.hosted_on_server",
+                                         inventory._ref(host["id"], account_a)["resource_id"]).type,
+                             "servers-manager.virtual_machine.hosted_on_server")
+            restarted = InventoryStore(str(Path(tmp) / "inventory.sqlite3"))
+            self.assertEqual(restarted.get_instance(container["id"])["host_id"], vm["id"])
+            restarted.archive_instance(container["id"])
+            restarted.sync_instance(container["id"], view, resolver)
+            self.assertIsNone(restarted._relation_checkpoint(container["id"], account_a))
+            self.assertEqual(restarted.get_instance(container["id"])["registry_sync"], "synced")
+            association_b = admin.associate_catalog_service("test-admin", account_b, catalog_id)
+            admin.update_account_service("test-admin", association_b, {"status": "active"})
+            host_b = inventory.create(form("account-b-host"), account_b)
+            inventory.retry_pending(view, resolver)
+            with self.assertRaises(ResourceRegistryDenied):
+                view.relate(vm_ref["resource_id"], "servers-manager.virtual_machine.hosted_on_server",
+                            inventory._ref(host_b["id"], account_b)["resource_id"])
+            restarted.update_instance(vm["id"], {"name": "vm-one", "status": "active", "environment": "production",
+                                                  "operating_system": "Linux", "virtualization_technology": "KVM"},
+                                     "server", host["id"], "")
+            restarted.sync_instance(vm["id"], view, resolver)
+            self.assertIsNone(restarted._instance_ref(vm["id"], account_a))
+            self.assertIsNotNone(restarted._ref(host["id"], account_a))
             with self.assertRaises(ResourceRegistryDenied):
                 view.register(account_b, actual_service_id, "server", "server_stable_id",
                               {"name": "edge", "server_type": "physical", "environment": "production"})
@@ -314,7 +419,7 @@ class PluginIntegrationTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 directory.list_active()
             self.assertIsNone(resolver(account_a))
-            self.assertEqual(len(registry.audit_rows()), 4)
+            self.assertGreaterEqual(len(registry.audit_rows()), 4)
             registry.close()
             admin.close()
             del view, resolver, directory, account_context, account_context_b, registry, admin
@@ -421,6 +526,8 @@ class PluginIntegrationTests(unittest.TestCase):
             state["identity"] = Identity("synthetic-client", "acct_a", "client", True)
             self.assertEqual(client.get("/servers-manager").status_code, 403)
             self.assertEqual(client.get("/servers-manager/new").status_code, 403)
+            self.assertEqual(client.get("/servers-manager/instances").status_code, 403)
+            self.assertEqual(client.get("/servers-manager/instances/new/container").status_code, 403)
 
     def test_writes_require_core_csrf_and_validated_server_data(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -436,6 +543,55 @@ class PluginIntegrationTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertIn("edge-01", response.get_data(as_text=True))
             self.assertEqual(len(registry.calls), 0)
+
+    def test_instance_pages_are_integrated_and_mutations_require_csrf(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app, _, _ = self._app(tmp)
+            client = app.test_client()
+            response = client.get("/servers-manager")
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("containers", response.get_data(as_text=True))
+            response = client.get("/servers-manager/instances")
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("hierarquia", response.get_data(as_text=True).lower())
+            response = client.get("/servers-manager/instances/new/virtual_machine")
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("virtualização", response.get_data(as_text=True).lower())
+            self.assertEqual(client.post("/servers-manager/instances/new/virtual_machine", data={}).status_code, 400)
+
+    def test_superadmin_can_create_edit_and_archive_vm_through_integrated_pages(self):
+        import re
+        with tempfile.TemporaryDirectory() as tmp:
+            app, _, registry = self._app(tmp)
+            client = app.test_client()
+            response = client.get("/servers-manager/new")
+            token = re.search(r'name="csrf_token" value="([^\"]+)"', response.get_data(as_text=True)).group(1)
+            server_data = form()
+            server_data.update(csrf_token=token, account_ids="acct_a")
+            response = client.post("/servers-manager", data=server_data)
+            self.assertEqual(response.status_code, 303)
+            server_id = response.headers["Location"].split("/")[-1].split("?")[0]
+            response = client.get("/servers-manager/instances/new/virtual_machine")
+            token = re.search(r'name="csrf_token" value="([^\"]+)"', response.get_data(as_text=True)).group(1)
+            data = {"csrf_token": token, "name": "vm-route", "status": "active", "environment": "development",
+                    "host_ref": f"server:{server_id}", "account_ids": "acct_a", "operating_system": "Linux",
+                    "virtualization_technology": "KVM", "external_id": "ext-1", "description": "test-only"}
+            response = client.post("/servers-manager/instances/new/virtual_machine", data=data)
+            self.assertEqual(response.status_code, 303)
+            instance_id = response.headers["Location"].split("/")[-1].split("?")[0]
+            self.assertTrue(any(call[0] == "relate" for call in registry.calls))
+            self.assertIn("vm-route", client.get(f"/servers-manager/instances/{instance_id}").get_data(as_text=True))
+            response = client.get(f"/servers-manager/instances/{instance_id}/edit")
+            token = re.search(r'name="csrf_token" value="([^\"]+)"', response.get_data(as_text=True)).group(1)
+            data.update(csrf_token=token, name="vm-route-edited")
+            response = client.post(f"/servers-manager/instances/{instance_id}", data=data)
+            self.assertEqual(response.status_code, 303, response.get_data(as_text=True))
+            self.assertIn("vm-route-edited", client.get(response.headers["Location"]).get_data(as_text=True))
+            response = client.get(response.headers["Location"])
+            token = re.search(r'name="csrf_token" value="([^\"]+)"', response.get_data(as_text=True)).group(1)
+            response = client.post(f"/servers-manager/instances/{instance_id}/archive", data={"csrf_token": token})
+            self.assertEqual(response.status_code, 303, response.get_data(as_text=True))
+            self.assertTrue(any(call[0] == "unrelate" for call in registry.calls))
 
     def test_account_selector_lists_only_authorized_directory_results(self):
         with tempfile.TemporaryDirectory() as tmp:

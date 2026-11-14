@@ -41,7 +41,7 @@ table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:.65rem;b
 @media(max-width:650px){table,tbody,tr,td{display:block}thead{display:none}td{border:0;padding:.3rem}.row{border-bottom:1px solid #344253;padding:.6rem 0}}
 </style><main><h1>{{ title }}</h1>
 {% if message %}<p class="{{ 'error' if error else 'ok' }}" role="status">{{ message }}</p>{% endif %}
-{% if mode == 'list' %}<p class="muted">{{ subtitle }}</p><a class="button" href="{{ url_for('servers_manager.new_server') }}">{{ add_label }}</a>
+{% if mode == 'list' %}<p class="muted">{{ subtitle }}</p><a class="button" href="{{ url_for('servers_manager.new_server') }}">{{ add_label }}</a> <a class="button" href="{{ url_for('servers_manager.instance_index') }}">{{ 'Instâncias VM e containers' if lang == 'pt' else 'VMs and containers' }}</a>
 {% if rows %}<div class="card"><table><thead><tr>{% for head in headers %}<th>{{ head }}</th>{% endfor %}</tr></thead><tbody>
 {% for row in rows %}<tr><td><a href="{{ url_for('servers_manager.detail', server_id=row.id) }}">{{ row.name }}</a></td><td>{{ row.server_type }}</td><td>{{ row.environment }}</td><td>{{ row.status }}</td><td>{{ row.host or '—' }}</td><td>{{ row.accounts|join(', ') if row.accounts else '—' }}</td><td>{{ row.registry_sync }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<p class="card">{{ empty }}</p>{% endif %}
 {% elif mode == 'form' %}<p><a href="{{ url_for('servers_manager.index') }}">{{ back }}</a></p><form class="card" method="post" action="{{ action }}"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}">
@@ -61,6 +61,11 @@ table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:.65rem;b
 <button type="submit">{{ labels.save }}</button></form>
 {% elif mode == 'detail' %}<p><a href="{{ url_for('servers_manager.index') }}">{{ back }}</a></p><section class="card"><p>{{ server.description or '—' }}</p><dl>{% for key,value in detail.items() %}<dt>{{ key }}</dt><dd>{{ value if value else '—' }}</dd>{% endfor %}</dl><p>{{ labels.accounts }}: {{ accounts|join(', ') if accounts else '—' }}</p><p>{{ labels.registry }}: {{ server.registry_sync }}</p><a class="button" href="{{ url_for('servers_manager.edit', server_id=server.id) }}">{{ labels.edit }}</a>
 {% if server.status != 'archived' %}<form method="post" action="{{ url_for('servers_manager.archive', server_id=server.id) }}"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}"><button type="submit">{{ labels.archive }}</button></form>{% endif %}</section>{% endif %}</main></html>"""
+
+_INSTANCE_PAGE = r"""<!doctype html><html lang="{{ lang }}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{ title }}</title><script src="/dashboard/preferences.js" defer></script><style>:root{font:16px system-ui;color-scheme:dark;--bg:#071210;--text:#eff6f4;--line:#29453e;--panel:#13221e;--accent:#8bded2}html[data-theme=light]{color-scheme:light;--bg:#f2f7f5;--text:#132c27;--line:#b4cbc4;--panel:#fff;--accent:#087e76}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text)}main{max-width:1050px;margin:2rem auto;padding:0 1rem}a{color:var(--accent)}.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:1rem;margin:1rem 0}label{display:block;margin:.7rem 0 .25rem}input,textarea,select{width:100%;padding:.65rem;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--text)}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.7rem}button,.button{display:inline-block;padding:.65rem 1rem;border:0;border-radius:6px;background:var(--accent);color:#06251f;font-weight:650;text-decoration:none;cursor:pointer;margin-top:.8rem}table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:.65rem;border-bottom:1px solid var(--line)}@media(max-width:650px){table,tbody,tr,td{display:block}thead{display:none}td{border:0;padding:.3rem}.row{border-bottom:1px solid var(--line);padding:.6rem 0}}</style><main><p><a href="{{ url_for('servers_manager.index') }}">{{ back_servers }}</a> · <a href="{{ url_for('servers_manager.instance_index') }}">{{ title }}</a></p><h1>{{ title }}</h1>{% if message %}<p role="status">{{ message }}</p>{% endif %}
+{% if mode=='list' %}<a class="button" href="{{ url_for('servers_manager.instance_new', kind='virtual_machine') }}">{{ add_vm }}</a> <a class="button" href="{{ url_for('servers_manager.instance_new', kind='container') }}">{{ add_container }}</a><h2>{{ hierarchy_label }}</h2>{% if rows %}<div class="card"><table><thead><tr><th>{{ name_label }}</th><th>{{ kind_label }}</th><th>{{ host_label }}</th><th>{{ accounts_label }}</th><th>{{ status_label }}</th><th>{{ registry_label }}</th></tr></thead><tbody>{% for row in rows %}<tr><td><a href="{{ url_for('servers_manager.instance_detail', instance_id=row.id) }}">{{ row.name }}</a></td><td>{{ row.kind_label }}</td><td>{{ row.host_name }} ({{ row.host_kind }})</td><td>{{ row.accounts|join(', ') }}</td><td>{{ row.status }}</td><td>{{ row.registry_sync }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<p class="card">{{ empty }}</p>{% endif %}
+{% elif mode=='form' %}<form class="card" method="post" action="{{ action }}"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}"><div class="grid"><div><label>{{ name_label }}</label><input name="name" required maxlength="120" value="{{ instance.name if instance else '' }}"></div><div><label>{{ status_label }}</label><select name="status">{% for value in ('active','inactive','archived') %}<option value="{{ value }}" {% if instance and instance.status==value or not instance and value=='active' %}selected{% endif %}>{{ value }}</option>{% endfor %}</select></div><div><label>{{ environment_label }}</label><select name="environment">{% for value in ('production','staging','development') %}<option value="{{ value }}" {% if instance and instance.environment==value or not instance and value=='development' %}selected{% endif %}>{{ value }}</option>{% endfor %}</select></div><div><label>{{ host_label }}</label><select name="host_ref" required>{% for host in hosts %}<option value="{{ host.kind }}:{{ host.id }}" {% if instance and instance.host_kind==host.kind and instance.host_id==host.id or not instance and loop.first %}selected{% endif %}>{{ host.name }} ({{ host.kind }})</option>{% endfor %}</select></div><div><label>{{ os_label }}</label><input name="operating_system" maxlength="100" value="{{ instance.operating_system if instance else '' }}"></div><div><label>{{ technology_label }}</label><input name="virtualization_technology" maxlength="100" value="{{ instance.virtualization_technology if instance else '' }}"></div><div><label>{{ external_label }}</label><input name="external_id" maxlength="255" value="{{ instance.external_id if instance else '' }}"></div></div><label>{{ description_label }}</label><textarea name="description" maxlength="1000">{{ instance.description if instance else '' }}</textarea><label>{{ accounts_label }}</label><select name="account_ids" multiple size="8">{% for account in available_accounts %}<option value="{{ account.id }}" {% if instance and account.id in instance.accounts %}selected{% endif %}>{{ account.name }} ({{ account.id }})</option>{% endfor %}</select><button>{{ save_label }}</button></form>
+{% elif mode=='detail' %}<section class="card"><h2>{{ instance.name }}</h2><dl>{% for label,value in details %}<dt>{{ label }}</dt><dd>{{ value or '—' }}</dd>{% endfor %}</dl><a class="button" href="{{ url_for('servers_manager.instance_edit', instance_id=instance.id) }}">{{ edit_label }}</a>{% if instance.status!='archived' %}<form method="post" action="{{ url_for('servers_manager.instance_archive', instance_id=instance.id) }}"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}"><button>{{ archive_label }}</button></form>{% endif %}</section>{% endif %}</main></html>"""
 
 
 class ServersManagerPlugin:
@@ -123,14 +128,62 @@ class ServersManagerPlugin:
                 if self._account_resolver(account_id) is None:
                     raise InventoryValidationError("account_unavailable")
 
-        @bp.get("/servers-manager")
-        def index():
-            _identity(context)
-            flush_audit()
+        def instance_page(mode, **values):
+            lang = localized()
+            pt = lang == "pt"
+            values.update(lang=lang, mode=mode,
+                title="Instâncias de infraestrutura" if pt else "Infrastructure instances",
+                back_servers="Servidores" if pt else "Servers",
+                add_vm="Registar VM" if pt else "Register VM",
+                add_container="Registar container" if pt else "Register container",
+                hierarchy_label="Hierarquia de infraestrutura" if pt else "Infrastructure hierarchy",
+                name_label="Nome" if pt else "Name", kind_label="Tipo" if pt else "Type",
+                host_label="Host operacional direto" if pt else "Direct operational host",
+                accounts_label="Contas explicitamente associadas" if pt else "Explicitly associated accounts",
+                status_label="Estado administrativo" if pt else "Administrative status",
+                registry_label="Publicação Registry" if pt else "Registry publication",
+                environment_label="Ambiente" if pt else "Environment",
+                os_label="Sistema operativo" if pt else "Operating system",
+                technology_label="Tecnologia de virtualização" if pt else "Virtualization technology",
+                external_label="Identificador externo (opcional)" if pt else "External identifier (optional)",
+                description_label="Notas / descrição" if pt else "Notes / description",
+                save_label="Guardar" if pt else "Save", edit_label="Editar" if pt else "Edit",
+                archive_label="Arquivar" if pt else "Archive",
+                empty="Ainda não existem instâncias." if pt else "No instances yet.")
+            values.setdefault("message", None)
+            return render_template_string(_INSTANCE_PAGE, **values)
+
+        def parse_host_ref(raw):
+            if not isinstance(raw, str) or ":" not in raw:
+                raise InventoryValidationError("host_invalid")
+            kind, ident = raw.split(":", 1)
+            return kind, ident
+
+        def instance_hosts(kind):
+            allowed = {"server", "virtual_machine"} if kind == "virtual_machine" else {"server", "virtual_machine", "container"}
+            return [row for row in self._store.list_hosts(kind) if row["kind"] in allowed]
+
+        def retry_registry():
+            # Revoke child relations before parents; then publish parent refs
+            # before retrying children whose first attempt lacked a host ref.
+            try:
+                self._store.retry_pending_instances(self._resources, self._account_resolver)
+            except Exception:
+                current_app.logger.warning("servers_manager_instance_registry_retry_pending")
             try:
                 self._store.retry_pending(self._resources, self._account_resolver)
             except Exception:
                 current_app.logger.warning("servers_manager_registry_retry_pending")
+            try:
+                self._store.retry_pending_instances(self._resources, self._account_resolver)
+            except Exception:
+                current_app.logger.warning("servers_manager_instance_registry_retry_pending")
+
+        @bp.get("/servers-manager")
+        def index():
+            _identity(context)
+            flush_audit()
+            retry_registry()
             rows = self._store.list_servers()
             lang = localized()
             if request.args.get("error") == "sync":
@@ -199,6 +252,7 @@ class ServersManagerPlugin:
                 validate_accounts("\n".join(selected))
                 self._store.update(server_id, request.form, "\n".join(selected))
                 flush_audit()
+                retry_registry()
                 self._store.sync_server(server_id, self._resources, self._account_resolver)
                 return redirect(url_for("servers_manager.detail", server_id=server_id, message="updated"), code=303)
             except InventoryValidationError:
@@ -215,6 +269,7 @@ class ServersManagerPlugin:
             try:
                 self._store.archive(server_id)
                 flush_audit()
+                retry_registry()
                 self._store.sync_server(server_id, self._resources, self._account_resolver)
                 return redirect(url_for("servers_manager.detail", server_id=server_id, message="archived"), code=303)
             except KeyError:
@@ -222,6 +277,102 @@ class ServersManagerPlugin:
             except Exception:
                 current_app.logger.warning("servers_manager_archive_sync_pending")
                 return redirect(url_for("servers_manager.detail", server_id=server_id, error="sync"), code=303)
+
+        @bp.get("/servers-manager/instances")
+        def instance_index():
+            _identity(context)
+            retry_registry()
+            return instance_page("list", rows=[dict(r, kind_label=("Máquina virtual" if localized()=="pt" else "Virtual machine") if r["kind"]=="virtual_machine" else "Container") for r in self._store.hierarchy()])
+
+        @bp.get("/servers-manager/instances/new/<kind>")
+        def instance_new(kind):
+            _identity(context)
+            if kind not in {"virtual_machine", "container"}:
+                abort(404)
+            return instance_page("form", instance=None, hosts=instance_hosts(kind), available_accounts=account_options(), action=url_for("servers_manager.instance_create", kind=kind))
+
+        @bp.post("/servers-manager/instances/new/<kind>")
+        def instance_create(kind):
+            _identity(context)
+            if kind not in {"virtual_machine", "container"}:
+                abort(404)
+            try:
+                selected = request.form.getlist("account_ids")
+                validate_accounts("\n".join(selected))
+                host_kind, host_id = parse_host_ref(request.form.get("host_ref"))
+                item = self._store.create_instance(request.form, kind, host_kind, host_id, "\n".join(selected))
+                flush_audit()
+                self._store.sync_instance(item["id"], self._resources, self._account_resolver)
+                return redirect(url_for("servers_manager.instance_detail", instance_id=item["id"]), code=303)
+            except InventoryValidationError:
+                abort(400)
+            except Exception:
+                current_app.logger.warning("servers_manager_instance_create_sync_pending")
+                return redirect(url_for("servers_manager.instance_index"), code=303)
+
+        @bp.get("/servers-manager/instances/<instance_id>")
+        def instance_detail(instance_id):
+            _identity(context)
+            item = self._store.get_instance(instance_id)
+            if item is None:
+                abort(404)
+            pt = localized() == "pt"
+            details = [("Tipo" if pt else "Type", "Máquina virtual" if item["kind"] == "virtual_machine" and pt else "Virtual machine" if item["kind"] == "virtual_machine" else "Container"),
+                       ("Estado" if pt else "Status", item["status"]), ("Ambiente" if pt else "Environment", item["environment"]),
+                       ("Host" if pt else "Host", next((h["name"] for h in self._store.list_hosts(item["kind"]) if h["id"] == item["host_id"]), "—")),
+                       ("Sistema operativo" if pt else "Operating system", item["operating_system"]),
+                       ("Tecnologia" if pt else "Technology", item["virtualization_technology"]),
+                       ("Identificador externo" if pt else "External identifier", item["external_id"]),
+                       ("Contas" if pt else "Accounts", ", ".join(item["accounts"])),
+                       ("Publicação Registry" if pt else "Registry publication", item["registry_sync"]),
+                       ("Criado" if pt else "Created", item["created_at"]), ("Atualizado" if pt else "Updated", item["updated_at"])]
+            return instance_page("detail", instance=item, details=details)
+
+        @bp.get("/servers-manager/instances/<instance_id>/edit")
+        def instance_edit(instance_id):
+            _identity(context)
+            item = self._store.get_instance(instance_id)
+            if item is None:
+                abort(404)
+            return instance_page("form", instance=item, hosts=instance_hosts(item["kind"]), available_accounts=account_options(), action=url_for("servers_manager.instance_update", instance_id=instance_id))
+
+        @bp.post("/servers-manager/instances/<instance_id>")
+        def instance_update(instance_id):
+            _identity(context)
+            item = self._store.get_instance(instance_id)
+            if item is None:
+                abort(404)
+            try:
+                selected = request.form.getlist("account_ids")
+                validate_accounts("\n".join(selected))
+                host_kind, host_id = parse_host_ref(request.form.get("host_ref"))
+                self._store.update_instance(instance_id, request.form, host_kind, host_id, "\n".join(selected))
+                flush_audit()
+                self._store.sync_instance(instance_id, self._resources, self._account_resolver)
+                return redirect(url_for("servers_manager.instance_detail", instance_id=instance_id), code=303)
+            except InventoryValidationError:
+                abort(400)
+            except KeyError:
+                abort(404)
+            except Exception:
+                current_app.logger.warning("servers_manager_instance_update_sync_pending")
+                return redirect(url_for("servers_manager.instance_detail", instance_id=instance_id), code=303)
+
+        @bp.post("/servers-manager/instances/<instance_id>/archive")
+        def instance_archive(instance_id):
+            _identity(context)
+            try:
+                self._store.archive_instance(instance_id)
+                flush_audit()
+                self._store.sync_instance(instance_id, self._resources, self._account_resolver)
+                return redirect(url_for("servers_manager.instance_index"), code=303)
+            except InventoryValidationError:
+                abort(400)
+            except KeyError:
+                abort(404)
+            except Exception:
+                current_app.logger.warning("servers_manager_instance_archive_sync_pending")
+                return redirect(url_for("servers_manager.instance_detail", instance_id=instance_id), code=303)
 
         context.add_blueprint(bp, policies={
             "index": {"GET": "core:authenticated"},
@@ -231,6 +382,13 @@ class ServersManagerPlugin:
             "edit": {"GET": "core:authenticated"},
             "update": {"POST": "core:authenticated"},
             "archive": {"POST": "core:authenticated"},
+            "instance_index": {"GET": "core:authenticated"},
+            "instance_new": {"GET": "core:authenticated"},
+            "instance_create": {"POST": "core:authenticated"},
+            "instance_detail": {"GET": "core:authenticated"},
+            "instance_edit": {"GET": "core:authenticated"},
+            "instance_update": {"POST": "core:authenticated"},
+            "instance_archive": {"POST": "core:authenticated"},
         })
         context.add_menu_item({"key": "servers-manager.home", "label": {"pt": "Servidores", "en": "Servers Manager"}, "endpoint": "servers_manager.index", "roles": ["superadmin"]})
 

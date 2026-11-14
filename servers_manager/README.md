@@ -1,8 +1,8 @@
-# Servers Manager — plugin Atlas 1.0.0
+# Servers Manager — plugin Atlas 1.1.0
 
-Package independente para inventário de servidores. Compatibilidade: Plugin Contract v1.0, Core API 1.1.0, Resource Registry v1 e capacidades administrativas do Atlas. A publicação no DEV de 13-11-2026 fornece resolução de associação de serviço, contexto administrativo de conta, diretório autorizado e navegação por role. O plugin usa as portas allowlisted pelo host.
+Package independente para inventário administrativo de servidores, máquinas virtuais e containers. Compatibilidade: Plugin Contract v1.0, Core API 1.1.0, Resource Registry v1 e contratos administrativos Atlas para diretório/contexto de contas e resolução de associações. A implementação acrescenta funcionalidades à S01 sem alterar os modelos ou os tipos de Registry existentes para servidores.
 
-## Build e instalação isolada
+## Build e instalação
 
 Na raiz deste checkout, com setuptools 84.2.1 e wheel 0.48.0 já disponíveis:
 
@@ -11,26 +11,28 @@ $env:SOURCE_DATE_EPOCH='1704067200'
 python -m pip wheel --no-index --no-deps --no-build-isolation --no-cache-dir --wheel-dir C:\artefactos\servers-manager .
 ```
 
-A wheel fornece `servers_manager:create_plugin` no entry point `47flare.core.plugins`. O host deve aprovar distribuição, hash, manifesto e fonte através do fluxo normal; instalar não ativa o plugin. Instalar em venv descartável com `--no-index --no-deps` e correr `pip check` antes da revisão do host.
+A wheel fornece `servers_manager:create_plugin` no entry point `47flare.core.plugins`. O host aprova catálogo, hash, distribuição e ativação pelo fluxo normal. Instalar em ambiente isolado e correr `pip check` antes da instalação pelo host.
 
-## Persistência e configuração
+## Modelo de dados
 
-O inventário vive numa SQLite privada do plugin. Por omissão usa o diretório de dados do utilizador que executa o Core (`%LOCALAPPDATA%\47Flare\servers-manager\inventory.sqlite3` no Windows ou `$XDG_DATA_HOME/47flare/servers-manager/inventory.sqlite3`, por omissão `~/.local/share/47flare/...`, em POSIX). POSIX aplica modo 0700 à pasta criada por omissão e 0600 ao ficheiro. Pode definir `servers-manager.database_path` na configuração normal do plugin para um caminho absoluto num diretório persistente, dedicado e gravável pelo serviço Core. O path não é um segredo. Backup/retensão dessa SQLite é responsabilidade da operação host. Alterações e associações geram eventos numa outbox local e são entregues ao `AuditSink` do Core, com IDs de servidor/conta e sem dados de ligação; falhas de auditoria ficam pendentes e são repetidas.
+A SQLite privada mantém as tabelas S01 e acrescenta `instances`, `instance_accounts`, `instance_registry_refs`, `instance_registry_relations` e `instance_registry_outbox` (schema 2). Uma instância tem UUID estável, tipo `virtual_machine` ou `container`, nome, identificador externo opcional, estado administrativo, ambiente, SO/tecnologia opcionais, descrição e timestamps. Cada instância tem um único host operacional direto.
 
-## Resource Registry e contas
+VMs podem ter como host um servidor ou outra VM. Containers podem ter servidor, VM ou container. A validação percorre a cadeia completa e rejeita ciclos, tipos de host inválidos, hosts inativos e IDs próprios. Não existe limite artificial de profundidade. Cada associação a conta é explícita; as contas da instância têm de estar associadas ao host, mas não são herdadas. Alterar/arquivar hosts com descendentes ativos dependentes é recusado.
 
-O plugin declara `server` e publica `name`, `server_type` e `environment`, sem IP, endpoint, porta de gestão, SO, fingerprint ou referências de credenciais. Para cada conta associada regista um recurso account-scoped com referência externa igual ao UUID estável do servidor. O UUID não deriva de hostname/IP/nome. A associação fica também na tabela própria `server_accounts` e não duplica dados de conta.
+## Resource Registry
 
-Outboxes SQLite, com gerações por intenção, gravam sincronização e auditoria na mesma transação que as alterações do inventário. A API oficial idempotente `context.resources.register` reconcilia publicação/edição e mantém a revisão/ID enquanto ativo; `invalidate` revoga recursos desativados, arquivados ou desligados da conta. Falhas deixam o outbox pendente e são tentadas no próximo pedido Superadmin. A resolução requer contexto atual, por isso não ocorre no arranque sem identidade administrativa. Respostas de operações antigas não apagam intenções mais recentes, e conflitos de revogação confirmam-se apenas quando a intenção revogada continua atual. O Registry e o inventário não partilham transação distribuída.
+Os tipos v1 declarados são `server` (sem alteração ao schema S01), `virtual_machine` e `container`. São declaradas cinco relações: VM-host-servidor/VM; container-host-servidor/VM/container. Os recursos de instância publicam apenas nome, ambiente, estado, SO e tecnologia. Não são publicados identificador externo, descrição/notas, endereços, portas nem fingerprints.
 
-O plugin consulta `core.account_directory.list_active()` para preencher um seletor com ID e nome das contas ativas. Antes de cada alteração valida os IDs via `core.account_context.resolve(account_id)`. Para publicar, pede `context.resources.resolve_service_id("servers-manager.inventory", context=...)` e entrega ao Registry o ID concreto da associação ativa; não persiste contextos nem cria associações. O catálogo e as associações continuam host-owned; o operador tem de ativar a associação do serviço para cada conta.
+O plugin resolve, por conta, o ID verdadeiro da associação `servers-manager.inventory`, publica o recurso e usa `context.resources.relate` para a relação ao host ativo da mesma conta. Guarda os IDs de recurso e relação por conta e usa outbox recuperável. Na revogação, remove primeiro a relação e depois invalida o recurso; o Registry v1 não propaga revogações automaticamente. Retentativas publicam hosts antes de filhos e revogam filhos antes de hosts. O Registry e a SQLite do plugin não partilham transação distribuída.
 
-## Autorização e limites
+O seletor de contas usa `core.account_directory.list_active()` e cada alteração valida IDs com `core.account_context.resolve(account_id)`. Não há cópia local de contas nem leitura da SQLite/Core. Uma relação nunca concede acesso transversal a contas.
 
-As rotas usam `core:authenticated`, os handlers confirmam Superadmin e o Core valida CSRF/sessão. A extensão oficial `navigation.roles` oculta o menu a clientes e o guard do Core devolve 403 às rotas registadas para identidades com role diferente. Não existe interface de cliente nem ligação remota. Não se executam SSH, comandos, descoberta, DNS, firewall, Proxmox, SQL remoto, nem ações nos servidores.
+## Interface e autorização
 
-O contrato de serviço resolve associações, mas não as provisiona; essa ação continua reservada à administração Atlas. Os recursos são account-scoped, sem uma relação Registry adicional para contas. O plugin conserva SQLite própria; não lê bases do Core.
+As páginas de instâncias fazem parte do mesmo plugin, com PT/EN, layout responsivo, listagem/hierarquia, registo, edição e detalhe. Todas as rotas estão protegidas pelo Core e os handlers confirmam Superadmin; operações POST dependem do CSRF do Core. A navegação declarativa usa `roles: ["superadmin"]`.
+
+Não há ligação a Proxmox, VMware, Hyper-V, KVM, LXC, Docker ou Podman; o campo tecnologia é livre. Não há SSH, API de containers, migração, clusters, HA, descoberta ou monitorização.
 
 ## Testes
 
-`tests/test_servers_manager.py` cobre schema e validação, CRUD, relações muitos-para-muitos, contas ausentes, archive, metadados, outbox/retry de Registry e auditoria, associações aceites/recusadas pelo Registry real, autorização Superadmin, lifecycle de composição e CSRF.
+`tests/test_servers_manager.py` cobre compatibilidade e CRUD S01, validação de host e ciclos, isolamento por conta, tipos/relations do manifesto, aceitação e revogação através da implementação real `SQLiteResourceRegistry`, persistência após reinício do store, autorização Superadmin, CSRF e composição do plugin.

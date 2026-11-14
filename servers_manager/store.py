@@ -33,6 +33,18 @@ _CHOICES = {
     "status": {"active", "inactive", "archived"},
     "ownership": {"internal", "client", "third_party"},
 }
+_INSTANCE_TEXT = {"name": 120, "external_id": 255, "status": 16,
+                  "environment": 32, "operating_system": 100,
+                  "virtualization_technology": 100, "description": 1000}
+_INSTANCE_KINDS = {"virtual_machine", "container"}
+_HOST_KINDS = {"server", "virtual_machine", "container"}
+_RELATIONS = {
+    ("virtual_machine", "server"): "servers-manager.virtual_machine.hosted_on_server",
+    ("virtual_machine", "virtual_machine"): "servers-manager.virtual_machine.hosted_on_virtual_machine",
+    ("container", "server"): "servers-manager.container.hosted_on_server",
+    ("container", "virtual_machine"): "servers-manager.container.hosted_on_virtual_machine",
+    ("container", "container"): "servers-manager.container.hosted_on_container",
+}
 
 
 def _now():
@@ -109,10 +121,44 @@ class InventoryStore:
                 CREATE TABLE IF NOT EXISTS inventory_schema (version INTEGER NOT NULL);
                 INSERT INTO inventory_schema(version)
                   SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM inventory_schema);
+                CREATE TABLE IF NOT EXISTS instances (
+                  id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('virtual_machine','container')),
+                  name TEXT NOT NULL, external_id TEXT NOT NULL DEFAULT '', status TEXT NOT NULL,
+                  environment TEXT NOT NULL, operating_system TEXT NOT NULL DEFAULT '',
+                  virtualization_technology TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '',
+                  host_kind TEXT NOT NULL, host_id TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS instance_accounts (
+                  instance_id TEXT NOT NULL REFERENCES instances(id), account_id TEXT NOT NULL,
+                  created_at TEXT NOT NULL, PRIMARY KEY(instance_id,account_id)
+                );
+                CREATE TABLE IF NOT EXISTS instance_registry_refs (
+                  instance_id TEXT NOT NULL REFERENCES instances(id), account_id TEXT NOT NULL,
+                  resource_id TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(instance_id,account_id)
+                );
+                CREATE TABLE IF NOT EXISTS instance_registry_outbox (
+                  instance_id TEXT NOT NULL REFERENCES instances(id), account_id TEXT NOT NULL,
+                  desired_status TEXT NOT NULL CHECK(desired_status IN ('active','revoked')),
+                  updated_at TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 1,
+                  PRIMARY KEY(instance_id,account_id)
+                );
+                CREATE TABLE IF NOT EXISTS instance_registry_relations (
+                  instance_id TEXT NOT NULL REFERENCES instances(id), account_id TEXT NOT NULL,
+                  relation_id TEXT NOT NULL, relation_type TEXT NOT NULL,
+                  host_kind TEXT NOT NULL, host_id TEXT NOT NULL,
+                  PRIMARY KEY(instance_id,account_id)
+                );
+                CREATE INDEX IF NOT EXISTS instances_host_idx ON instances(host_kind,host_id);
+                CREATE INDEX IF NOT EXISTS instance_accounts_account_idx ON instance_accounts(account_id,instance_id);
             """)
             outbox_columns = {row[1] for row in db.execute("PRAGMA table_info(registry_outbox)")}
             if "generation" not in outbox_columns:
                 db.execute("ALTER TABLE registry_outbox ADD COLUMN generation INTEGER NOT NULL DEFAULT 1")
+            schema_version = db.execute("SELECT version FROM inventory_schema LIMIT 1").fetchone()[0]
+            if schema_version > 2:
+                raise RuntimeError("servers_manager_schema_newer_than_plugin")
+            if schema_version < 2:
+                db.execute("UPDATE inventory_schema SET version=2")
             db.commit()
             try:
                 self.path.chmod(0o600)
@@ -199,6 +245,17 @@ class InventoryStore:
             if db.execute("SELECT 1 FROM servers WHERE id=?", (server_id,)).fetchone() is None:
                 raise KeyError(server_id)
             before = {row[0] for row in db.execute("SELECT account_id FROM server_accounts WHERE server_id=?", (server_id,))}
+            removed = before - set(accounts)
+            becoming_inactive = values["status"] != "active"
+            if removed or becoming_inactive:
+                blocked = db.execute(
+                    "SELECT 1 FROM instances i JOIN instance_accounts a ON a.instance_id=i.id "
+                    "WHERE i.host_kind='server' AND i.host_id=? AND i.status='active' "
+                    "AND (a.account_id IN ({}) OR ?) LIMIT 1".format(
+                        ",".join("?" for _ in removed) or "NULL"),
+                    (server_id, *sorted(removed), int(becoming_inactive))).fetchone()
+                if blocked:
+                    raise InventoryValidationError("server_has_active_instances")
             fields = tuple(values)
             db.execute(f"UPDATE servers SET {','.join(key+'=?' for key in fields)},updated_at=? WHERE id=?",
                        (*(values[key] for key in fields), now, server_id))
@@ -232,6 +289,9 @@ class InventoryStore:
             db.execute("BEGIN IMMEDIATE")
             if db.execute("SELECT 1 FROM servers WHERE id=?", (server_id,)).fetchone() is None:
                 raise KeyError(server_id)
+            if db.execute("SELECT 1 FROM instances WHERE host_kind='server' AND host_id=? AND status='active' LIMIT 1",
+                          (server_id,)).fetchone():
+                raise InventoryValidationError("server_has_active_instances")
             now = _now()
             db.execute("UPDATE servers SET status='archived',updated_at=? WHERE id=?", (now, server_id))
             accounts = {r[0] for r in db.execute("SELECT account_id FROM server_accounts WHERE server_id=?", (server_id,))}
@@ -409,19 +469,367 @@ class InventoryStore:
         finally:
             db.close()
 
+    @staticmethod
+    def _normalize_instance(form, kind):
+        if kind not in _INSTANCE_KINDS:
+            raise InventoryValidationError("instance_kind_invalid")
+        values = {}
+        for key, limit in _INSTANCE_TEXT.items():
+            raw = form.get(key, "")
+            if not isinstance(raw, str):
+                raise InventoryValidationError("field_invalid")
+            raw = raw.strip()
+            if len(raw) > limit or any(ord(c) < 32 and c not in "\t\n\r" for c in raw):
+                raise InventoryValidationError("field_invalid")
+            values[key] = raw
+        if not values["name"]:
+            raise InventoryValidationError("name_required")
+        if values["status"] not in _CHOICES["status"] or values["environment"] not in _CHOICES["environment"]:
+            raise InventoryValidationError("choice_invalid")
+        return values
+
+    @staticmethod
+    def _host_allowed(kind, host_kind):
+        return ((kind == "virtual_machine" and host_kind in {"server", "virtual_machine"})
+                or (kind == "container" and host_kind in _HOST_KINDS))
+
+    def _host_state(self, db, host_kind, host_id):
+        if host_kind == "server":
+            row = db.execute("SELECT status FROM servers WHERE id=?", (host_id,)).fetchone()
+            return row["status"] if row else None
+        row = db.execute("SELECT kind,status FROM instances WHERE id=?", (host_id,)).fetchone()
+        return row["status"] if row and row["kind"] == host_kind else None
+
+    def _host_accounts(self, db, host_kind, host_id):
+        table, key = (("server_accounts", "server_id") if host_kind == "server"
+                      else ("instance_accounts", "instance_id"))
+        return {r[0] for r in db.execute(f"SELECT account_id FROM {table} WHERE {key}=?", (host_id,))}
+
+    def _check_instance_host(self, db, ident, kind, host_kind, host_id, accounts):
+        if host_kind not in _HOST_KINDS or not self._host_allowed(kind, host_kind):
+            raise InventoryValidationError("host_kind_invalid")
+        if not isinstance(host_id, str) or not re.fullmatch(r"[a-f0-9]{32}", host_id) or host_id == ident:
+            raise InventoryValidationError("host_invalid")
+        if self._host_state(db, host_kind, host_id) != "active":
+            raise InventoryValidationError("host_unavailable")
+        if not set(accounts).issubset(self._host_accounts(db, host_kind, host_id)):
+            raise InventoryValidationError("host_account_mismatch")
+        # Walk the single-parent chain without an artificial depth limit.
+        seen = {ident} if ident else set()
+        cursor_kind, cursor_id = host_kind, host_id
+        while cursor_kind != "server":
+            if cursor_id in seen:
+                raise InventoryValidationError("infrastructure_cycle")
+            seen.add(cursor_id)
+            row = db.execute("SELECT host_kind,host_id FROM instances WHERE id=?", (cursor_id,)).fetchone()
+            if row is None:
+                raise InventoryValidationError("host_unavailable")
+            cursor_kind, cursor_id = row["host_kind"], row["host_id"]
+
+    def create_instance(self, form, kind, host_kind, host_id, account_ids):
+        values, accounts = self._normalize_instance(_mapping(form), kind), self._accounts(account_ids)
+        ident, now = uuid.uuid4().hex, _now()
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            self._check_instance_host(db, ident, kind, host_kind, host_id, accounts)
+            db.execute("INSERT INTO instances VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (ident, kind, *(values[key] for key in _INSTANCE_TEXT), host_kind, host_id, now, now))
+            db.executemany("INSERT INTO instance_accounts VALUES(?,?,?)", [(ident, a, now) for a in accounts])
+            db.executemany("INSERT INTO instance_registry_outbox(instance_id,account_id,desired_status,updated_at,generation) VALUES(?,?,?,?,1)",
+                           [(ident, a, "active" if values["status"] == "active" else "revoked", now) for a in accounts])
+            self._enqueue_audit(db, "servers_manager_instance_created", {
+                "instance_id": ident, "kind": kind, "host_kind": host_kind,
+                "host_id": host_id, "account_ids": accounts,
+            }, now)
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+        return self.get_instance(ident)
+
+    def update_instance(self, ident, form, host_kind, host_id, account_ids):
+        values, accounts = self._normalize_instance(_mapping(form), self.get_instance(ident)["kind"] if self.get_instance(ident) else None), self._accounts(account_ids)
+        now, db = _now(), self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            current = db.execute("SELECT kind FROM instances WHERE id=?", (ident,)).fetchone()
+            if current is None:
+                raise KeyError(ident)
+            self._check_instance_host(db, ident, current["kind"], host_kind, host_id, accounts)
+            previous_accounts = {r[0] for r in db.execute("SELECT account_id FROM instance_accounts WHERE instance_id=?", (ident,))}
+            previous_accounts |= {r[0] for r in db.execute("SELECT account_id FROM instance_registry_refs WHERE instance_id=?", (ident,))}
+            removed = previous_accounts - set(accounts)
+            inactive = values["status"] != "active"
+            if removed or inactive:
+                params = [ident, *sorted(removed), int(inactive)]
+                clause = ",".join("?" for _ in removed) or "NULL"
+                if db.execute(f"SELECT 1 FROM instances c JOIN instance_accounts a ON a.instance_id=c.id WHERE c.host_kind IN ('virtual_machine','container') AND c.host_id=? AND c.status='active' AND (a.account_id IN ({clause}) OR ?) LIMIT 1", params).fetchone():
+                    raise InventoryValidationError("instance_has_active_children")
+            db.execute("UPDATE instances SET name=?,external_id=?,status=?,environment=?,operating_system=?,virtualization_technology=?,description=?,host_kind=?,host_id=?,updated_at=? WHERE id=?",
+                       (*(values[key] for key in _INSTANCE_TEXT), host_kind, host_id, now, ident))
+            db.execute("DELETE FROM instance_accounts WHERE instance_id=?", (ident,))
+            db.executemany("INSERT INTO instance_accounts VALUES(?,?,?)", [(ident, a, now) for a in accounts])
+            for account in previous_accounts | set(accounts):
+                status = "active" if account in accounts and values["status"] == "active" else "revoked"
+                db.execute("INSERT INTO instance_registry_outbox VALUES(?,?,?,?,1) ON CONFLICT(instance_id,account_id) DO UPDATE SET desired_status=excluded.desired_status,updated_at=excluded.updated_at,generation=instance_registry_outbox.generation+1",
+                           (ident, account, status, now))
+            if previous_accounts != set(accounts):
+                self._enqueue_audit(db, "servers_manager_instance_accounts_changed", {
+                    "instance_id": ident, "previous_account_ids": sorted(previous_accounts),
+                    "account_ids": accounts,
+                }, now)
+            self._enqueue_audit(db, "servers_manager_instance_updated", {
+                "instance_id": ident, "status": values["status"],
+                "host_kind": host_kind, "host_id": host_id,
+            }, now)
+            # A host change replaces the per-account Registry relation.
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+        return self.get_instance(ident)
+
+    def archive_instance(self, ident):
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT 1 FROM instances WHERE id=?", (ident,)).fetchone()
+            if not row:
+                raise KeyError(ident)
+            if db.execute("SELECT 1 FROM instances WHERE host_kind IN ('virtual_machine','container') AND host_id=? AND status='active' LIMIT 1", (ident,)).fetchone():
+                raise InventoryValidationError("instance_has_active_children")
+            now = _now()
+            db.execute("UPDATE instances SET status='archived',updated_at=? WHERE id=?", (now, ident))
+            accounts = {r[0] for r in db.execute("SELECT account_id FROM instance_accounts WHERE instance_id=? UNION SELECT account_id FROM instance_registry_refs WHERE instance_id=?", (ident, ident))}
+            db.executemany("INSERT INTO instance_registry_outbox VALUES(?,?, 'revoked', ?,1) ON CONFLICT(instance_id,account_id) DO UPDATE SET desired_status='revoked',updated_at=excluded.updated_at,generation=instance_registry_outbox.generation+1", [(ident, a, now) for a in accounts])
+            self._enqueue_audit(db, "servers_manager_instance_archived", {
+                "instance_id": ident, "account_ids": sorted(accounts),
+            }, now)
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def get_instance(self, ident):
+        if not isinstance(ident, str) or not re.fullmatch(r"[a-f0-9]{32}", ident):
+            return None
+        db = self._connect()
+        try:
+            row = db.execute("SELECT * FROM instances WHERE id=?", (ident,)).fetchone()
+            if not row:
+                return None
+            item = dict(row)
+            item["accounts"] = [r[0] for r in db.execute("SELECT account_id FROM instance_accounts WHERE instance_id=? ORDER BY account_id", (ident,))]
+            item["registry_sync"] = "pending" if db.execute("SELECT 1 FROM instance_registry_outbox WHERE instance_id=? LIMIT 1", (ident,)).fetchone() else "synced"
+            return item
+        finally:
+            db.close()
+
+    def list_instances(self):
+        db = self._connect()
+        try:
+            rows = db.execute("SELECT * FROM instances ORDER BY name COLLATE NOCASE").fetchall()
+            return [self.get_instance(row["id"]) for row in rows]
+        finally:
+            db.close()
+
+    def list_hosts(self, kind):
+        db = self._connect()
+        try:
+            servers = [dict(r) for r in db.execute("SELECT id,name,'server' AS kind,status FROM servers WHERE status='active' ORDER BY name COLLATE NOCASE")]
+            instances = [dict(r) for r in db.execute("SELECT id,name,kind,status FROM instances WHERE status='active' AND kind IN ('virtual_machine','container') ORDER BY name COLLATE NOCASE")]
+            return servers + instances
+        finally:
+            db.close()
+
+    def hierarchy(self):
+        rows = self.list_instances()
+        by_id = {(row["kind"], row["id"]): row for row in rows}
+        db = self._connect()
+        try:
+            servers = {row["id"]: dict(row) for row in db.execute("SELECT id,name,status FROM servers")}
+        finally:
+            db.close()
+        for row in rows:
+            row["host_name"] = (servers.get(row["host_id"], {}).get("name") if row["host_kind"] == "server"
+                                else by_id.get((row["host_kind"], row["host_id"]), {}).get("name")) or "—"
+        return rows
+
+    def _instance_pending(self, ident=None):
+        db = self._connect()
+        try:
+            sql = "SELECT o.*,i.kind,i.name,i.status,i.environment,i.operating_system,i.virtualization_technology,i.host_kind,i.host_id FROM instance_registry_outbox o JOIN instances i ON i.id=o.instance_id"
+            args = ()
+            if ident:
+                sql += " WHERE o.instance_id=?"
+                args = (ident,)
+            return [dict(r) for r in db.execute(sql + " ORDER BY o.updated_at", args)]
+        finally:
+            db.close()
+
+    def _instance_ref(self, ident, account):
+        db = self._connect()
+        try:
+            row = db.execute("SELECT resource_id,revision FROM instance_registry_refs WHERE instance_id=? AND account_id=?", (ident, account)).fetchone()
+            return dict(row) if row else None
+        finally:
+            db.close()
+
+    def _host_ref(self, kind, ident, account):
+        return self._ref(ident, account) if kind == "server" else self._instance_ref(ident, account)
+
+    def _save_instance(self, task, resource_id, revision, relation):
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("INSERT INTO instance_registry_refs VALUES(?,?,?,?) ON CONFLICT(instance_id,account_id) DO UPDATE SET resource_id=excluded.resource_id,revision=excluded.revision",
+                       (task["instance_id"], task["account_id"], resource_id, revision))
+            relation_id, relation_type = _value(relation, "id"), _value(relation, "type")
+            if not isinstance(relation_id, str) or not isinstance(relation_type, str):
+                raise RegistrySyncError("registry_relation_result_invalid")
+            db.execute("INSERT INTO instance_registry_relations VALUES(?,?,?,?,?,?) ON CONFLICT(instance_id,account_id) DO UPDATE SET relation_id=excluded.relation_id,relation_type=excluded.relation_type,host_kind=excluded.host_kind,host_id=excluded.host_id",
+                       (task["instance_id"], task["account_id"], relation_id, relation_type, task["host_kind"], task["host_id"]))
+            db.execute("DELETE FROM instance_registry_outbox WHERE instance_id=? AND account_id=? AND generation=? AND desired_status='active'",
+                       (task["instance_id"], task["account_id"], task["generation"]))
+            db.commit()
+        finally:
+            db.close()
+
+    def _save_instance_resource(self, ident, account, resource_id, revision):
+        db = self._connect()
+        try:
+            db.execute("INSERT INTO instance_registry_refs VALUES(?,?,?,?) ON CONFLICT(instance_id,account_id) DO UPDATE SET resource_id=excluded.resource_id,revision=excluded.revision",
+                       (ident, account, resource_id, revision))
+            db.commit()
+        finally:
+            db.close()
+
+    def _relation_checkpoint(self, ident, account):
+        db = self._connect()
+        try:
+            row = db.execute("SELECT * FROM instance_registry_relations WHERE instance_id=? AND account_id=?", (ident, account)).fetchone()
+            return dict(row) if row else None
+        finally:
+            db.close()
+
+    def _drop_relation(self, ident, account):
+        db = self._connect()
+        try:
+            db.execute("DELETE FROM instance_registry_relations WHERE instance_id=? AND account_id=?", (ident, account))
+            db.commit()
+        finally:
+            db.close()
+
+    def _finish_instance_revoke(self, task):
+        db = self._connect()
+        try:
+            row = db.execute("SELECT desired_status,generation FROM instance_registry_outbox WHERE instance_id=? AND account_id=?", (task["instance_id"], task["account_id"])).fetchone()
+            if row and row["desired_status"] == "revoked" and row["generation"] == task["generation"]:
+                db.execute("DELETE FROM instance_registry_refs WHERE instance_id=? AND account_id=?", (task["instance_id"], task["account_id"]))
+                db.execute("DELETE FROM instance_registry_relations WHERE instance_id=? AND account_id=?", (task["instance_id"], task["account_id"]))
+                db.execute("DELETE FROM instance_registry_outbox WHERE instance_id=? AND account_id=? AND generation=?", (task["instance_id"], task["account_id"], task["generation"]))
+            db.commit()
+        finally:
+            db.close()
+
+    def sync_instance(self, ident, registry, account_context=None):
+        for task in self._instance_pending(ident):
+            if not self._instance_intent_matches(task, task["desired_status"]):
+                continue
+            account = task["account_id"]
+            ref = self._instance_ref(ident, account)
+            relation = self._relation_checkpoint(ident, account)
+            if task["desired_status"] == "active" and task["status"] == "active":
+                if not callable(account_context):
+                    raise RegistrySyncError("account_context_unavailable")
+                scoped = account_context(account)
+                if scoped is None:
+                    raise RegistrySyncError("account_context_denied")
+                service = registry.resolve_service_id("servers-manager.inventory", context=scoped)
+                metadata = {key: task[key] for key in ("name", "environment", "status", "operating_system", "virtualization_technology")}
+                result = registry.register(account, service, task["kind"], ident, metadata)
+                resource_id, revision = _value(result, "id"), _value(result, "revision")
+                if not isinstance(resource_id, str) or type(revision) is not int:
+                    raise RegistrySyncError("registry_result_invalid")
+                # Checkpoint before relation creation so a later revoke can
+                # invalidate a resource even if linking the host keeps failing.
+                self._save_instance_resource(ident, account, resource_id, revision)
+                host_ref = self._host_ref(task["host_kind"], task["host_id"], account)
+                if host_ref is None:
+                    raise RegistrySyncError("host_registry_reference_unavailable")
+                relation_type = _RELATIONS[(task["kind"], task["host_kind"])]
+                if relation and (relation["host_kind"], relation["host_id"], relation["relation_type"]) != (task["host_kind"], task["host_id"], relation_type):
+                    try:
+                        registry.unrelate(relation["relation_id"])
+                    except Exception as exc:
+                        if not (type(exc).__name__ == "ResourceRegistryDenied" and str(exc) == "relation_not_owned"):
+                            raise
+                    self._drop_relation(ident, account)
+                    relation = None
+                linked = registry.relate(resource_id, relation_type, host_ref["resource_id"])
+                self._save_instance(task, resource_id, revision, linked)
+            else:
+                if relation:
+                    try:
+                        registry.unrelate(relation["relation_id"])
+                    except Exception as exc:
+                        if not (type(exc).__name__ == "ResourceRegistryDenied" and str(exc) == "relation_not_owned"):
+                            raise
+                    self._drop_relation(ident, account)
+                if ref:
+                    try:
+                        registry.invalidate(ref["resource_id"], expected_revision=ref["revision"])
+                    except Exception as exc:
+                        if not (type(exc).__name__ == "ResourceRegistryConflict" and str(exc) == "resource_revision_conflict" and self._instance_intent_matches(task, "revoked")):
+                            raise
+                self._finish_instance_revoke(task)
+        if any(item["desired_status"] == "active" for item in self._instance_pending(ident)):
+            raise RegistrySyncError("registry_sync_pending")
+
+    def _instance_intent_matches(self, task, status):
+        db = self._connect()
+        try:
+            row = db.execute("SELECT desired_status,generation FROM instance_registry_outbox WHERE instance_id=? AND account_id=?", (task["instance_id"], task["account_id"])).fetchone()
+            return bool(row and row["desired_status"] == status and row["generation"] == task["generation"])
+        finally:
+            db.close()
+
+    def retry_pending_instances(self, registry, account_context=None):
+        # Parent resources must be published before child relation targets.
+        pending = self._instance_pending()
+        ids = list(dict.fromkeys(row["instance_id"] for row in pending))
+        def depth(ident):
+            count, seen = 0, set()
+            row = self.get_instance(ident)
+            while row and row["host_kind"] != "server":
+                if row["id"] in seen:
+                    raise RegistrySyncError("infrastructure_cycle")
+                seen.add(row["id"])
+                count += 1
+                row = self.get_instance(row["host_id"])
+            return count
+        status_by_id = {}
+        for item in pending:
+            status_by_id[item["instance_id"]] = item["desired_status"]
+        ids.sort(key=lambda ident: ((0, -depth(ident)) if status_by_id.get(ident) == "revoked"
+                                    else (1, depth(ident))))
+        for ident in ids:
+            self.sync_instance(ident, registry, account_context)
+
     def reconcile_all(self):
-        """Re-register active references after the Core changes provider epoch."""
+        """Re-register active resources after a provider epoch change."""
         db = self._connect()
         try:
             now = _now()
-            db.execute("INSERT INTO registry_outbox(server_id,account_id,desired_status,updated_at,generation) "
-                       "SELECT s.id,a.account_id,CASE WHEN s.status='active' THEN 'active' ELSE 'revoked' END,?,1 "
-                       "FROM servers s JOIN server_accounts a ON a.server_id=s.id "
-                       "WHERE 1 "
-                       "ON CONFLICT(server_id,account_id) DO UPDATE SET "
-                       "desired_status=excluded.desired_status,updated_at=excluded.updated_at,"
-                       "generation=registry_outbox.generation+1",
-                       (now,))
+            db.execute("INSERT INTO registry_outbox(server_id,account_id,desired_status,updated_at,generation) SELECT s.id,a.account_id,CASE WHEN s.status='active' THEN 'active' ELSE 'revoked' END,?,1 FROM servers s JOIN server_accounts a ON a.server_id=s.id ON CONFLICT(server_id,account_id) DO UPDATE SET desired_status=excluded.desired_status,updated_at=excluded.updated_at,generation=registry_outbox.generation+1", (now,))
+            db.execute("INSERT INTO instance_registry_outbox(instance_id,account_id,desired_status,updated_at,generation) SELECT i.id,a.account_id,CASE WHEN i.status='active' THEN 'active' ELSE 'revoked' END,?,1 FROM instances i JOIN instance_accounts a ON a.instance_id=i.id ON CONFLICT(instance_id,account_id) DO UPDATE SET desired_status=excluded.desired_status,updated_at=excluded.updated_at,generation=instance_registry_outbox.generation+1", (now,))
             db.commit()
         finally:
             db.close()
