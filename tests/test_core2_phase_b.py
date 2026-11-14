@@ -8,6 +8,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 from core.administration import AdministrationStore
 from core.local_auth import LocalAuthStore
+from core.contracts import PluginManifest
+from core.plugins import PluginSource
 from core.standalone import create_standalone_app, initialize_standalone_instance
 
 
@@ -135,6 +137,34 @@ class Core2PhaseBTests(unittest.TestCase):
                 html = response.get_data(as_text=True)
                 self.assertIn('/dashboard/core-admin-ui.js?', html)
                 self.assertNotIn('<script>', html)
+
+    def test_admin_can_register_only_a_manifest_declared_plugin_service_key(self):
+        manager = self.app.extensions["47flare.plugin_manager"]
+        manifest = PluginManifest(
+            "synthetic-plugin", "1.0.0", "synthetic:create_plugin",
+            services=("synthetic-plugin.inventory",))
+        manager.sources["synthetic-plugin"] = PluginSource(manifest, object())
+        manager.states["synthetic-plugin"] = "enabled"
+        token = self.csrf(self.admin, "/dashboard/admin/core/services")
+        response = self.admin.post("/dashboard/admin/core/services", data={
+            "csrf": token, "action": "create_catalog", "name": "Synthetic Inventory",
+            "service_type": "other", "plugin_id": "synthetic-plugin",
+            "service_key": "synthetic-plugin.inventory", "description": "Synthetic only",
+        })
+        self.assertEqual(response.status_code, 303)
+        service = self.store.snapshot()["service_catalog"][0]
+        self.assertEqual(service["service_key"], "synthetic-plugin.inventory")
+        self.assertEqual(service["plugin_id"], "synthetic-plugin")
+
+        token = self.csrf(self.admin, "/dashboard/admin/core/services")
+        response = self.admin.post("/dashboard/admin/core/services", data={
+            "csrf": token, "action": "create_catalog", "name": "Forged Service",
+            "service_type": "other", "plugin_id": "synthetic-plugin",
+            "service_key": "other-plugin.inventory", "description": "",
+        })
+        self.assertEqual(response.status_code, 303)
+        self.assertIn(b"service_declaration_unavailable", response.data)
+        self.assertEqual(len(self.store.snapshot()["service_catalog"]), 1)
 
     def test_new_client_identity_can_join_multiple_accounts_and_custom_service_is_not_provisioned(self):
         first = self.store.create_customer_operation(self.actor, secrets.token_urlsafe(32),

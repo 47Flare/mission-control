@@ -249,9 +249,16 @@ def register_phase_b_routes(app, store):
                 plugin_id=request.form.get("plugin_id","") or None
                 if plugin_id and plugin_id not in available_plugins:
                     raise ValueError("plugin_unavailable")
+                service_key=request.form.get("service_key","").strip() or None
+                if service_key is not None:
+                    source=manager.sources.get(plugin_id) if plugin_id else None
+                    if (source is None or manager.states.get(plugin_id)!="enabled"
+                            or service_key not in source.manifest.services):
+                        raise ValueError("service_declaration_unavailable")
                 result=store.create_service_catalog_entry(identity.subject_id,
                     request.form.get("name",""),request.form.get("service_type","other"),
-                    plugin_id=plugin_id,description=request.form.get("description",""))
+                    plugin_id=plugin_id,description=request.form.get("description",""),
+                    service_key=service_key)
             elif action=="update_catalog":
                 plugin_id=request.form.get("plugin_id","") or None
                 if plugin_id and plugin_id not in available_plugins:

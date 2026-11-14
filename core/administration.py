@@ -1253,13 +1253,21 @@ class AdministrationStore:
         finally:
             db.close()
 
-    def create_service_catalog_entry(self, actor, name, service_type, *, plugin_id=None, description=""):
+    def create_service_catalog_entry(self, actor, name, service_type, *, plugin_id=None,
+                                     description="", service_key=None):
         actor, name, service_type = _text(actor,200), _text(name), _text(service_type,80)
         plugin_id = _optional_text(plugin_id or "", 80) or None
         if plugin_id and not re.fullmatch(r"[a-z][a-z0-9-]{0,62}", plugin_id):
             raise ValueError("plugin_id_invalid")
         description = _optional_text(description, 1000, multiline=True)
-        now, service_id, key = _now(), "sc_" + uuid4().hex, "custom-" + uuid4().hex
+        if service_key is not None:
+            service_key = _text(service_key, 128)
+            if not re.fullmatch(r"[a-z][a-z0-9-]{0,62}\.[a-z][a-z0-9_.-]{0,63}", service_key):
+                raise ValueError("service_key_invalid")
+            key = service_key
+        else:
+            key = "custom-" + uuid4().hex
+        now, service_id = _now(), "sc_" + uuid4().hex
         db = self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
