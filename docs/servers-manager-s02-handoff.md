@@ -2,15 +2,15 @@
 
 Data: 2026-11-14  
 Branch: `feature/servers-manager`  
-Implementação: `3030989` (`feat(servers-manager): add VM and container hierarchy`)  
+Implementação: `3030989` (`feat(servers-manager): add VM and container hierarchy`) e `096d9e3` (`feat(servers-manager): show full infrastructure paths`)  
 Base: commit S01 `0ca74c1`, contratos administrativos Atlas `c833ac3` e Resource Registry v1 da referência Atlas.
 
 ## Artefacto
 
 - Distribuição: `47flare-servers-manager-plugin` 1.1.0.
 - Wheel: `C:\Users\Montas\Documents\47flare\worktrees\artifacts\servers-manager-s02\47flare_servers_manager_plugin-1.1.0-py3-none-any.whl`.
-- SHA-256: `c2188082990ff0e8b8babcae1649acd8a52384899917c5170930a5c8c70bc967`.
-- Build offline com setuptools 84.2.1 e wheel 0.48.0. O conteúdo de `servers_manager/__init__.py`, `servers_manager/store.py` e `servers_manager/manifest.json` foi comparado byte a byte com o checkout.
+- SHA-256: `9aba1f8cefa0d2dc4702f594f5e5fbbef85c0b10b3afa57ec139a7d53623a1c9`.
+- Build offline com setuptools 84.2.1 e wheel 0.48.0, a partir do código final `096d9e3`. O conteúdo de `servers_manager/__init__.py`, `servers_manager/store.py` e `servers_manager/manifest.json` foi comparado byte a byte com o checkout.
 - Instalação isolada em venv limpa, sem rede: `pip check` limpo; `importlib.metadata.entry_points(group="47flare.core.plugins")` carregou `servers_manager:create_plugin`; a factory devolveu `ServersManagerPlugin`; manifesto 1.1.0 carregado com `server`, `virtual_machine`, `container` e cinco relações.
 
 ## Contratos e implementação
@@ -31,7 +31,7 @@ Metadata publicada das instâncias: nome, ambiente, estado administrativo, SO e 
 
 ## Verificação
 
-`tests/test_servers_manager.py`: 28 testes passaram contra os contratos oficiais, incluindo `SQLiteResourceRegistry` real. Cobertura acrescentada: criação/edição/arquivo por HTTP com Superadmin e CSRF; VM e container; relações servidor→VM→container; compatibilidade da migration S01; rejeição de ciclo, host incompatível e conta sem associação ao host; isolamento cross-account; aceitação/revogação Registry; retry após falha de relação; persistência depois de reabrir a SQLite.
+`tests/test_servers_manager.py`: 28 testes passaram contra os contratos oficiais, incluindo `SQLiteResourceRegistry` real. Cobertura acrescentada: criação/edição/arquivo por HTTP com Superadmin e CSRF; VM e container; caminho hierárquico servidor→VM→container; compatibilidade da migration S01; rejeição de ciclo, host incompatível e conta sem associação ao host; isolamento cross-account; aceitação/revogação Registry; retry após falha de relação; persistência depois de reabrir a SQLite.
 
 Sem testes de integração com Proxmox, VMware, Hyper-V, KVM, LXC, Docker ou Podman: não há conectores nem operações remotas nesta missão.
 
@@ -41,4 +41,4 @@ A wheel não foi instalada nem ativada no Atlas DEV; não foi alterado Core, cat
 
 ## Git
 
-O commit de implementação é local na branch `feature/servers-manager`; não foi feito push nesta missão. A branch parte do `0ca74c1` existente e preserva os commits anteriores.
+Os commits de implementação/documentação são locais na branch `feature/servers-manager`; não foi feito push nesta missão. A branch parte do `0ca74c1` existente e preserva os commits anteriores.
