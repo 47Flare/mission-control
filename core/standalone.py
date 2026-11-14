@@ -396,7 +396,9 @@ def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state
     from .plugin_sources import core_plugin_sources
     from .plugin_permissions import SQLitePluginPermissionLifecycle
     approved_sources = core_plugin_sources(additional_plugin_specs=plugin_specs)
-    if {source.manifest.name for source in approved_sources} != {spec.name for spec in plugin_specs}:
+    approved_source_ids = {source.manifest.name for source in approved_sources}
+    catalog_ids = {spec.name for spec in plugin_specs}
+    if not catalog_ids.issubset(approved_source_ids):
         raise StandaloneConfigurationError("an approved plugin distribution is unavailable or invalid")
     services = replace(
         auth.services,
@@ -445,10 +447,10 @@ def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state
 
     manager = app.extensions.get("47flare.plugin_manager")
     expected_ids = {spec.name for spec in plugin_specs}
-    if (manager is None or set(manager.trusted_plugins) != expected_ids
-            or set(manager.sources) != expected_ids):
+    if (manager is None or set(manager.trusted_plugins) != approved_source_ids
+            or set(manager.sources) != approved_source_ids):
         raise StandaloneConfigurationError("standalone Core did not compose the approved plugin catalog")
-    if set(manager.states) - expected_ids:
+    if set(manager.states) - approved_source_ids:
         raise StandaloneConfigurationError("standalone Core composed an unapproved plugin")
     if plugin_specs and "47flare.plugin_admin.read_only" in app.extensions:
         raise StandaloneConfigurationError("standalone Plugin Manager is unexpectedly read-only")
@@ -459,7 +461,8 @@ def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state
     app.extensions["47flare.plugin_configuration.store"] = plugin_config
     app.extensions["47flare.resource_registry"] = resource_registry
     app.extensions["47flare.plugin_event_outbox"] = event_outbox
-    app.extensions["47flare.standalone.plugin_catalog"] = tuple(spec.name for spec in plugin_specs)
+    app.extensions["47flare.standalone.plugin_catalog"] = tuple(
+        source.manifest.name for source in approved_sources)
     app.extensions["47flare.local_auth_store"] = auth.store
     from .transactional_mail import CoreTransactionalMailer
     app.extensions["47flare.core_transactional_mailer"] = CoreTransactionalMailer.from_environment()

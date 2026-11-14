@@ -11,6 +11,8 @@ from flask import Blueprint, abort, session
 
 from core.contracts import AuthorizationDecision, CoreServices, Identity
 from core.csrf import SessionCSRF
+from core.plugin_registry import manifest_from_mapping
+from core.plugins import PluginSource
 from core.standalone import (StandaloneConfigurationError,
                              create_standalone_app,
                              initialize_standalone_instance)
@@ -316,6 +318,31 @@ class StandaloneCompositionTests(unittest.TestCase):
             self.assertEqual(app.extensions["47flare.plugin_manager"].states[
                 "core2-reference"], "disabled")
             self.assertEqual(app.test_client().get("/reference/status").status_code, 404)
+
+    def test_standalone_allows_static_host_approved_source_alongside_external_catalog(self):
+        initialize_standalone_instance(self.root)
+        _LocalAuthStore(self.root / "standalone.sqlite3").bootstrap_admin(
+            "synthetic-admin", "synthetic-test-password")
+        static_manifest = manifest_from_mapping({
+            "name": "ticker", "version": "1.4.0",
+            "entrypoint": "ticker_gateway:create_plugin",
+            "api_min": "1.1.0", "api_max": "1.1.0",
+            "dependencies": [], "permissions": [],
+        })
+        static_source = PluginSource(
+            manifest=static_manifest, loader=lambda: None,
+            port_keys=("core.plugin_storage", "core.account_context"),
+        )
+        with patch("core.plugin_sources.core_plugin_sources",
+                   return_value=(static_source,)), \
+             patch("core.dashboard.core_plugin_sources",
+                   return_value=(static_source,)):
+            app = create_standalone_app(self.root)
+        manager = app.extensions["47flare.plugin_manager"]
+        self.assertEqual(set(manager.sources), {"ticker"})
+        self.assertEqual(manager.trusted_plugins, frozenset({"ticker"}))
+        self.assertEqual(manager.states["ticker"], "disabled")
+        self.assertEqual(app.test_client().get("/core/health").status_code, 200)
 
     def test_dashboard_manager_and_logout_are_superadmin_only_and_csrf_protected(self):
         app = self._initialized_app()

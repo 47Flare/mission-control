@@ -98,7 +98,10 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
         if not include_core_dashboard_shell:
             raise ValueError("standalone composition requires the Core Dashboard shell")
         sources = core_plugin_sources(additional_plugin_specs=additional_plugin_specs)
-        trusted = {spec.name for spec in additional_plugin_specs}
+        # The fixed Core catalog is also a host-owned approval boundary. In a
+        # standalone deployment, trust only sources returned by that catalog
+        # (plus the host-supplied external specs), never arbitrary metadata.
+        trusted = {source.manifest.name for source in sources}
     else:
         sources = core_plugin_sources(
             allow_source_tree=allow_source_tree,
@@ -282,7 +285,7 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
     )
     if standalone:
         app.extensions["47flare.standalone.plugin_catalog"] = tuple(
-            spec.name for spec in additional_plugin_specs)
+            source.manifest.name for source in sources)
     if auth_blueprint is not None:
         if standalone:
             _register_standalone_auth_blueprint(app, auth_blueprint)
