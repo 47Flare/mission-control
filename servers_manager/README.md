@@ -1,4 +1,4 @@
-# Servers Manager — plugin Atlas 1.1.0
+# Servers Manager — plugin Atlas 1.3.0
 
 Package independente para inventário administrativo de servidores, máquinas virtuais e containers. Compatibilidade: Plugin Contract v1.0, Core API 1.1.0, Resource Registry v1 e contratos administrativos Atlas para diretório/contexto de contas e resolução de associações. A implementação acrescenta funcionalidades à S01 sem alterar os modelos ou os tipos de Registry existentes para servidores.
 
@@ -33,6 +33,14 @@ As páginas de instâncias fazem parte do mesmo plugin, com PT/EN, layout respon
 
 Não há ligação a Proxmox, VMware, Hyper-V, KVM, LXC, Docker ou Podman; o campo tecnologia é livre. Não há SSH, API de containers, migração, clusters, HA, descoberta ou monitorização.
 
+## S04A — Diretórios e raízes documentais
+
+O schema 4 acrescenta diretórios com UUID próprio, caminho absoluto declarativo POSIX ou Windows, tipo extensível, estado, ambiente, anfitrião direto (servidor/VM/container), alojamento opcional e relação muitos-para-muitos com sites. Um site pode designar no máximo um dos diretórios associados como raiz documental. Alterar o caminho preserva o UUID. A validação é lexical; o plugin não consulta nem resolve o filesystem.
+
+O acesso administrativo mantém-se Superadmin no backend e usa CSRF do Core. As contas são selecionadas por `core.account_directory` e validadas por `core.account_context`; associação de diretório é explícita e tem de estar autorizada no anfitrião/alojamento. O Registry v1 publica `directory` e relações `has_directory`, `uses_directory` e `document_root`. O caminho, notas e outros dados privados ficam fora do Registry. Revogações removem relações antes de invalidar recursos. Reassociações de sites/hosts são bloqueadas enquanto diretórios dependentes as tornarem incoerentes.
+
+Não existe no SDK/Registry consultado um contrato de leitura partilhada e autorizada do caminho privado do plugin por Filer/SFTP. A S04A não passa caminhos para esses plugins nem executa operações de ficheiros; essa integração requer contrato próprio e autorização explícita no Atlas.
+
 ## Testes
 
-`tests/test_servers_manager.py` cobre compatibilidade e CRUD S01, validação de host e ciclos, isolamento por conta, tipos/relations do manifesto, aceitação e revogação através da implementação real `SQLiteResourceRegistry`, persistência após reinício do store, autorização Superadmin, CSRF e composição do plugin.
+`tests/test_servers_manager.py`: 37 testes passam contra os contratos Atlas e o `SQLiteResourceRegistry` real. Cobrem migração S01–S03, caminhos POSIX/Windows, associação a host/alojamento/sites, unicidade da raiz documental, isolamento por conta, metadados allowlisted, publicação/revogação de relações, CRUD HTTP Superadmin com CSRF e bloqueio de utilizadores sem privilégios.

@@ -1,11 +1,11 @@
 {
   "name": "servers-manager",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "entrypoint": "servers_manager:create_plugin",
   "api_min": "1.1.0",
   "api_max": "1.1.0",
   "dependencies": [],
-  "features": ["servers.inventory", "servers.instances", "servers.hostings", "servers.sites"],
+  "features": ["servers.inventory", "servers.instances", "servers.hostings", "servers.sites", "servers.directories"],
   "permissions": [],
   "services": ["servers-manager.inventory"],
   "navigation": [{
@@ -46,6 +46,9 @@
     }, {
       "id": "site", "version": "1.0.0",
       "metadata": {"name": "string", "application_type": "string", "environment": "string", "status": "string"}
+    }, {
+      "id": "directory", "version": "1.0.0",
+      "metadata": {"name": "string", "directory_type": "string", "environment": "string", "status": "string"}
     }],
     "relations": [
       {"id": "servers-manager.virtual_machine.hosted_on_server", "source_type": "virtual_machine", "target_type": "server"},
@@ -56,7 +59,13 @@
       {"id": "servers-manager.server.hosts_hosting", "source_type": "server", "target_type": "hosting"},
       {"id": "servers-manager.virtual_machine.hosts_hosting", "source_type": "virtual_machine", "target_type": "hosting"},
       {"id": "servers-manager.container.hosts_hosting", "source_type": "container", "target_type": "hosting"},
-      {"id": "servers-manager.hosting.contains_site", "source_type": "hosting", "target_type": "site"}
+      {"id": "servers-manager.hosting.contains_site", "source_type": "hosting", "target_type": "site"},
+      {"id": "servers-manager.server.has_directory", "source_type": "server", "target_type": "directory"},
+      {"id": "servers-manager.virtual_machine.has_directory", "source_type": "virtual_machine", "target_type": "directory"},
+      {"id": "servers-manager.container.has_directory", "source_type": "container", "target_type": "directory"},
+      {"id": "servers-manager.hosting.has_directory", "source_type": "hosting", "target_type": "directory"},
+      {"id": "servers-manager.site.uses_directory", "source_type": "site", "target_type": "directory"},
+      {"id": "servers-manager.site.document_root", "source_type": "site", "target_type": "directory"}
     ]
   }
 }

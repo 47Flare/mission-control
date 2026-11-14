@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 import ipaddress
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import sqlite3
 import uuid
@@ -61,6 +61,12 @@ _HOSTING_RELATIONS = {
     "server": "servers-manager.server.hosts_hosting",
     "virtual_machine": "servers-manager.virtual_machine.hosts_hosting",
     "container": "servers-manager.container.hosts_hosting",
+}
+_DIRECTORY_TYPE = re.compile(r"[a-z][a-z0-9_.-]{0,39}\Z")
+_DIRECTORY_RELATIONS = {
+    "server": "servers-manager.server.has_directory",
+    "virtual_machine": "servers-manager.virtual_machine.has_directory",
+    "container": "servers-manager.container.has_directory",
 }
 
 
@@ -224,15 +230,60 @@ class InventoryStore:
                 );
                 CREATE INDEX IF NOT EXISTS sites_hosting_idx ON sites(hosting_id);
                 CREATE INDEX IF NOT EXISTS site_accounts_account_idx ON site_accounts(account_id,site_id);
+                CREATE TABLE IF NOT EXISTS directories (
+                  id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+                  directory_type TEXT NOT NULL, status TEXT NOT NULL, environment TEXT NOT NULL,
+                  path TEXT NOT NULL, path_style TEXT NOT NULL,
+                  host_kind TEXT NOT NULL, host_id TEXT NOT NULL,
+                  hosting_id TEXT REFERENCES hostings(id),
+                  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS directory_accounts (
+                  directory_id TEXT NOT NULL REFERENCES directories(id), account_id TEXT NOT NULL,
+                  created_at TEXT NOT NULL, PRIMARY KEY(directory_id,account_id)
+                );
+                CREATE TABLE IF NOT EXISTS site_directories (
+                  site_id TEXT NOT NULL REFERENCES sites(id),
+                  directory_id TEXT NOT NULL REFERENCES directories(id),
+                  is_document_root INTEGER NOT NULL DEFAULT 0 CHECK(is_document_root IN (0,1)),
+                  created_at TEXT NOT NULL, PRIMARY KEY(site_id,directory_id)
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS site_single_document_root_idx
+                  ON site_directories(site_id) WHERE is_document_root=1;
+                CREATE INDEX IF NOT EXISTS directories_host_idx ON directories(host_kind,host_id);
+                CREATE INDEX IF NOT EXISTS directories_hosting_idx ON directories(hosting_id);
+                CREATE INDEX IF NOT EXISTS directory_accounts_account_idx ON directory_accounts(account_id,directory_id);
+                CREATE INDEX IF NOT EXISTS site_directories_directory_idx ON site_directories(directory_id,site_id);
+                CREATE TABLE IF NOT EXISTS directory_registry_refs (
+                  directory_id TEXT NOT NULL REFERENCES directories(id), account_id TEXT NOT NULL,
+                  resource_id TEXT NOT NULL, revision INTEGER NOT NULL,
+                  PRIMARY KEY(directory_id,account_id)
+                );
+                CREATE TABLE IF NOT EXISTS directory_registry_outbox (
+                  directory_id TEXT NOT NULL REFERENCES directories(id), account_id TEXT NOT NULL,
+                  desired_status TEXT NOT NULL CHECK(desired_status IN ('active','revoked')),
+                  updated_at TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 1,
+                  PRIMARY KEY(directory_id,account_id)
+                );
+                CREATE TABLE IF NOT EXISTS directory_registry_relations (
+                  directory_id TEXT NOT NULL REFERENCES directories(id), account_id TEXT NOT NULL,
+                  edge_key TEXT NOT NULL, relation_id TEXT NOT NULL UNIQUE,
+                  relation_type TEXT NOT NULL, source_resource_id TEXT NOT NULL,
+                  target_resource_id TEXT NOT NULL, source_kind TEXT NOT NULL,
+                  source_local_id TEXT NOT NULL,
+                  PRIMARY KEY(directory_id,account_id,edge_key)
+                );
+                CREATE INDEX IF NOT EXISTS directory_registry_site_relation_idx
+                  ON directory_registry_relations(account_id,source_kind,source_local_id);
             """)
             outbox_columns = {row[1] for row in db.execute("PRAGMA table_info(registry_outbox)")}
             if "generation" not in outbox_columns:
                 db.execute("ALTER TABLE registry_outbox ADD COLUMN generation INTEGER NOT NULL DEFAULT 1")
             schema_version = db.execute("SELECT version FROM inventory_schema LIMIT 1").fetchone()[0]
-            if schema_version > 3:
+            if schema_version > 4:
                 raise RuntimeError("servers_manager_schema_newer_than_plugin")
-            if schema_version < 3:
-                db.execute("UPDATE inventory_schema SET version=3")
+            if schema_version < 4:
+                db.execute("UPDATE inventory_schema SET version=4")
             db.commit()
             try:
                 self.path.chmod(0o600)
@@ -338,6 +389,9 @@ class InventoryStore:
                     (server_id, *sorted(removed), int(becoming_inactive))).fetchone()
                 if hosting_blocked:
                     raise InventoryValidationError("server_has_active_hostings")
+                scope = sorted(removed) if not becoming_inactive else None
+                if self._has_directory_dependents(db, "server", server_id, scope):
+                    raise InventoryValidationError("server_has_active_directories")
             fields = tuple(values)
             db.execute(f"UPDATE servers SET {','.join(key+'=?' for key in fields)},updated_at=? WHERE id=?",
                        (*(values[key] for key in fields), now, server_id))
@@ -374,7 +428,8 @@ class InventoryStore:
             if (db.execute("SELECT 1 FROM instances WHERE host_kind='server' AND host_id=? AND status='active' LIMIT 1",
                            (server_id,)).fetchone()
                     or db.execute("SELECT 1 FROM hostings WHERE host_kind='server' AND host_id=? AND status='active' LIMIT 1",
-                                  (server_id,)).fetchone()):
+                                  (server_id,)).fetchone()
+                    or self._has_directory_dependents(db, "server", server_id)):
                 raise InventoryValidationError("server_has_active_dependents")
             now = _now()
             db.execute("UPDATE servers SET status='archived',updated_at=? WHERE id=?", (now, server_id))
@@ -589,6 +644,64 @@ class InventoryStore:
                       else ("instance_accounts", "instance_id"))
         return {r[0] for r in db.execute(f"SELECT account_id FROM {table} WHERE {key}=?", (host_id,))}
 
+    @staticmethod
+    def _has_directory_dependents(db, host_kind, host_id, accounts=None):
+        if accounts is None:
+            account_scope = "1=1"
+            params = (host_kind, host_id)
+        else:
+            if not accounts:
+                return False
+            marks = ",".join("?" for _ in accounts)
+            account_scope = f"{{alias}}.account_id IN ({marks})"
+            params = (host_kind, host_id, *accounts)
+        return bool(
+            db.execute(f"SELECT 1 FROM directories d JOIN directory_accounts a ON a.directory_id=d.id "
+                       f"WHERE d.host_kind=? AND d.host_id=? AND d.status='active' AND "
+                       f"{account_scope.format(alias='a') if accounts is not None else account_scope} LIMIT 1",
+                       params).fetchone()
+            or db.execute(f"SELECT 1 FROM directory_registry_refs r JOIN directories d ON d.id=r.directory_id "
+                          f"WHERE d.host_kind=? AND d.host_id=? AND "
+                          f"{account_scope.format(alias='r') if accounts is not None else account_scope} LIMIT 1", params).fetchone()
+            or db.execute(f"SELECT 1 FROM directory_registry_relations r JOIN directories d ON d.id=r.directory_id "
+                          f"WHERE d.host_kind=? AND d.host_id=? AND "
+                          f"{account_scope.format(alias='r') if accounts is not None else account_scope} LIMIT 1", params).fetchone())
+
+    @staticmethod
+    def _has_hosting_directory_dependents(db, hosting_id, accounts=None):
+        if accounts is None:
+            account_scope = "1=1"
+            params = (hosting_id,)
+        else:
+            if not accounts:
+                return False
+            marks = ",".join("?" for _ in accounts)
+            account_scope = f"{{alias}}.account_id IN ({marks})"
+            params = (hosting_id, *accounts)
+        return bool(
+            db.execute(f"SELECT 1 FROM directories d JOIN directory_accounts a ON a.directory_id=d.id "
+                       f"WHERE d.hosting_id=? AND d.status='active' AND "
+                       f"{account_scope.format(alias='a') if accounts is not None else account_scope} LIMIT 1",
+                       params).fetchone()
+            or db.execute(f"SELECT 1 FROM directory_registry_refs r JOIN directories d ON d.id=r.directory_id "
+                          f"WHERE d.hosting_id=? AND "
+                          f"{account_scope.format(alias='r') if accounts is not None else account_scope} LIMIT 1", params).fetchone()
+            or db.execute(f"SELECT 1 FROM directory_registry_relations r JOIN directories d ON d.id=r.directory_id "
+                          f"WHERE d.hosting_id=? AND "
+                          f"{account_scope.format(alias='r') if accounts is not None else account_scope} LIMIT 1", params).fetchone()
+            or db.execute(f"SELECT 1 FROM site_directories sd JOIN sites s ON s.id=sd.site_id "
+                          f"JOIN directories d ON d.id=sd.directory_id JOIN directory_accounts a ON a.directory_id=d.id "
+                          f"WHERE s.hosting_id=? AND d.status='active' AND "
+                          f"{account_scope.format(alias='a') if accounts is not None else account_scope} LIMIT 1", params).fetchone()
+            or db.execute(f"SELECT 1 FROM site_directories sd JOIN sites s ON s.id=sd.site_id "
+                          f"JOIN directories d ON d.id=sd.directory_id JOIN directory_registry_refs r ON r.directory_id=d.id "
+                          f"WHERE s.hosting_id=? AND "
+                          f"{account_scope.format(alias='r') if accounts is not None else account_scope} LIMIT 1", params).fetchone()
+            or db.execute(f"SELECT 1 FROM site_directories sd JOIN sites s ON s.id=sd.site_id "
+                          f"JOIN directories d ON d.id=sd.directory_id JOIN directory_registry_relations r ON r.directory_id=d.id "
+                          f"WHERE s.hosting_id=? AND "
+                          f"{account_scope.format(alias='r') if accounts is not None else account_scope} LIMIT 1", params).fetchone())
+
     def _check_instance_host(self, db, ident, kind, host_kind, host_id, accounts):
         if host_kind not in _HOST_KINDS or not self._host_allowed(kind, host_kind):
             raise InventoryValidationError("host_kind_invalid")
@@ -639,10 +752,13 @@ class InventoryStore:
         now, db = _now(), self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
-            current = db.execute("SELECT kind FROM instances WHERE id=?", (ident,)).fetchone()
+            current = db.execute("SELECT kind,host_kind,host_id FROM instances WHERE id=?", (ident,)).fetchone()
             if current is None:
                 raise KeyError(ident)
             self._check_instance_host(db, ident, current["kind"], host_kind, host_id, accounts)
+            if (current["host_kind"], current["host_id"]) != (host_kind, host_id) and \
+                    self._has_directory_dependents(db, current["kind"], ident):
+                raise InventoryValidationError("instance_has_active_directories")
             previous_accounts = {r[0] for r in db.execute("SELECT account_id FROM instance_accounts WHERE instance_id=?", (ident,))}
             previous_accounts |= {r[0] for r in db.execute("SELECT account_id FROM instance_registry_refs WHERE instance_id=?", (ident,))}
             removed = previous_accounts - set(accounts)
@@ -654,6 +770,9 @@ class InventoryStore:
                     raise InventoryValidationError("instance_has_active_children")
                 if db.execute(f"SELECT 1 FROM hostings h JOIN hosting_accounts a ON a.hosting_id=h.id WHERE h.host_kind IN ('virtual_machine','container') AND h.host_id=? AND h.status='active' AND (a.account_id IN ({clause}) OR ?) LIMIT 1", params).fetchone():
                     raise InventoryValidationError("instance_has_active_hostings")
+                scope = sorted(removed) if not inactive else None
+                if self._has_directory_dependents(db, current["kind"], ident, scope):
+                    raise InventoryValidationError("instance_has_active_directories")
             db.execute("UPDATE instances SET name=?,external_id=?,status=?,environment=?,operating_system=?,virtualization_technology=?,description=?,host_kind=?,host_id=?,updated_at=? WHERE id=?",
                        (*(values[key] for key in _INSTANCE_TEXT), host_kind, host_id, now, ident))
             db.execute("DELETE FROM instance_accounts WHERE instance_id=?", (ident,))
@@ -684,11 +803,12 @@ class InventoryStore:
         db = self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT 1 FROM instances WHERE id=?", (ident,)).fetchone()
+            row = db.execute("SELECT kind FROM instances WHERE id=?", (ident,)).fetchone()
             if not row:
                 raise KeyError(ident)
             if (db.execute("SELECT 1 FROM instances WHERE host_kind IN ('virtual_machine','container') AND host_id=? AND status='active' LIMIT 1", (ident,)).fetchone()
-                    or db.execute("SELECT 1 FROM hostings WHERE host_kind IN ('virtual_machine','container') AND host_id=? AND status='active' LIMIT 1", (ident,)).fetchone()):
+                    or db.execute("SELECT 1 FROM hostings WHERE host_kind IN ('virtual_machine','container') AND host_id=? AND status='active' LIMIT 1", (ident,)).fetchone()
+                    or self._has_directory_dependents(db, row["kind"], ident)):
                 raise InventoryValidationError("instance_has_active_dependents")
             now = _now()
             db.execute("UPDATE instances SET status='archived',updated_at=? WHERE id=?", (now, ident))
@@ -1095,6 +1215,9 @@ class InventoryStore:
                 raise KeyError(ident)
             parent_id = parent_id if kind == "site" else None
             if kind == "site":
+                if current["hosting_id"] != parent_id and db.execute(
+                        "SELECT 1 FROM site_directories WHERE site_id=? LIMIT 1", (ident,)).fetchone():
+                    raise InventoryValidationError("site_has_directories")
                 host_kind = host_id = None
             self._check_logical_parent(db, kind, parent_id, host_kind, host_id, accounts)
             previous = {r[0] for r in db.execute(
@@ -1115,6 +1238,12 @@ class InventoryStore:
                         or db.execute(f"SELECT 1 FROM site_registry_relations r JOIN sites s ON s.id=r.site_id WHERE s.hosting_id=? AND (r.account_id IN ({clause}) OR ?) LIMIT 1",
                                       (ident, *sorted(removed), int(inactive))).fetchone()):
                     raise InventoryValidationError("hosting_has_published_sites")
+                scope = sorted(removed) if not inactive else None
+                if self._has_hosting_directory_dependents(db, ident, scope):
+                    raise InventoryValidationError("hosting_has_active_directories")
+            if kind == "hosting" and (current["host_kind"] != host_kind or current["host_id"] != host_id):
+                if self._has_hosting_directory_dependents(db, ident):
+                    raise InventoryValidationError("hosting_has_active_directories")
             db.execute(f"UPDATE {config['table']} SET " +
                        ("name=?,description=?,hosting_type=?,status=?,environment=?,host_kind=?,host_id=?,updated_at=? WHERE id=?"
                         if kind == "hosting" else
@@ -1130,6 +1259,22 @@ class InventoryStore:
                 desired = "active" if account in accounts and values["status"] == "active" else "revoked"
                 db.execute(f"INSERT INTO {config['outbox']} VALUES(?,?,?,?,1) ON CONFLICT({config['id_column']},account_id) DO UPDATE SET desired_status=excluded.desired_status,updated_at=excluded.updated_at,generation={config['outbox']}.generation+1",
                            (ident, account, desired, now))
+            if kind == "site":
+                # Site relations are owned by the directory outbox. A changed
+                # site account/status/hosting must therefore reconcile them.
+                for (directory_id,) in db.execute("SELECT DISTINCT directory_id FROM site_directories WHERE site_id=?", (ident,)):
+                    directory_accounts = {row[0] for row in db.execute(
+                        "SELECT account_id FROM directory_accounts WHERE directory_id=? UNION "
+                        "SELECT account_id FROM directory_registry_refs WHERE directory_id=?", (directory_id, directory_id))}
+                    wanted_accounts = {row[0] for row in db.execute(
+                        "SELECT account_id FROM directory_accounts WHERE directory_id=?", (directory_id,))}
+                    directory_status = db.execute("SELECT status FROM directories WHERE id=?", (directory_id,)).fetchone()
+                    for account in directory_accounts:
+                        desired = "active" if account in wanted_accounts and directory_status and directory_status[0] == "active" else "revoked"
+                        db.execute("INSERT INTO directory_registry_outbox VALUES(?,?,?,?,1) "
+                                   "ON CONFLICT(directory_id,account_id) DO UPDATE SET desired_status=excluded.desired_status,"
+                                   "updated_at=excluded.updated_at,generation=directory_registry_outbox.generation+1",
+                                   (directory_id, account, desired, now))
             if previous != set(accounts):
                 self._enqueue_audit(db, f"servers_manager_{kind}_accounts_changed", {
                     "resource_id": ident, "previous_account_ids": sorted(previous), "account_ids": accounts,
@@ -1165,6 +1310,8 @@ class InventoryStore:
                 if (db.execute("SELECT 1 FROM site_registry_refs r JOIN sites s ON s.id=r.site_id WHERE s.hosting_id=? LIMIT 1", (ident,)).fetchone()
                         or db.execute("SELECT 1 FROM site_registry_relations r JOIN sites s ON s.id=r.site_id WHERE s.hosting_id=? LIMIT 1", (ident,)).fetchone()):
                     raise InventoryValidationError("hosting_has_published_sites")
+                if self._has_hosting_directory_dependents(db, ident):
+                    raise InventoryValidationError("hosting_has_active_directories")
             now = _now()
             db.execute(f"UPDATE {config['table']} SET status='archived',updated_at=? WHERE id=?", (now, ident))
             accounts = {r[0] for r in db.execute(
@@ -1187,6 +1334,506 @@ class InventoryStore:
 
     def archive_site(self, ident):
         self._archive_logical("site", ident)
+
+    @staticmethod
+    def _normalize_directory(form):
+        fields = {"name": 120, "description": 1000, "directory_type": 40,
+                  "status": 16, "environment": 32}
+        values = {}
+        for key, limit in fields.items():
+            raw = form.get(key, "")
+            if not isinstance(raw, str):
+                raise InventoryValidationError("field_invalid")
+            raw = raw.strip()
+            if len(raw) > limit or any(ord(char) < 32 for char in raw):
+                raise InventoryValidationError("field_invalid")
+            values[key] = raw
+        raw_path = form.get("path", "")
+        if not isinstance(raw_path, str) or not raw_path or len(raw_path) > 2048:
+            raise InventoryValidationError("directory_path_invalid")
+        if any(ord(char) < 32 for char in raw_path):
+            raise InventoryValidationError("directory_path_invalid")
+        style = form.get("path_style", "")
+        if not isinstance(style, str):
+            raise InventoryValidationError("directory_path_style_invalid")
+        style = style.strip().lower()
+        if not style:
+            style = ("windows" if re.match(r"^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)", raw_path)
+                     else "posix" if raw_path.startswith("/") else "")
+        if style not in {"posix", "windows"}:
+            raise InventoryValidationError("directory_path_style_invalid")
+        try:
+            absolute = (PurePosixPath(raw_path).is_absolute() if style == "posix"
+                        else PureWindowsPath(raw_path).is_absolute())
+        except (TypeError, ValueError):
+            absolute = False
+        if not absolute:
+            raise InventoryValidationError("directory_path_not_absolute")
+        if not values["name"]:
+            raise InventoryValidationError("name_required")
+        if not _DIRECTORY_TYPE.fullmatch(values["directory_type"]):
+            raise InventoryValidationError("directory_type_invalid")
+        if values["status"] not in _CHOICES["status"] or values["environment"] not in _CHOICES["environment"]:
+            raise InventoryValidationError("choice_invalid")
+        values.update(path=raw_path, path_style=style)
+        return values
+
+    @staticmethod
+    def _directory_ids(values, field):
+        result = []
+        for ident in values:
+            if not isinstance(ident, str) or not re.fullmatch(r"[a-f0-9]{32}", ident):
+                raise InventoryValidationError(f"{field}_invalid")
+            if ident not in result:
+                result.append(ident)
+        return result
+
+    def _check_directory_links(self, db, status, host_kind, host_id, hosting_id,
+                               accounts, site_ids, document_root_site_ids, exclude_id=None):
+        if host_kind not in _HOST_KINDS or not isinstance(host_id, str) or not re.fullmatch(r"[a-f0-9]{32}", host_id):
+            raise InventoryValidationError("host_invalid")
+        host_status = self._host_state(db, host_kind, host_id)
+        if host_status is None or status == "active" and host_status != "active":
+            raise InventoryValidationError("host_unavailable")
+        if not set(accounts).issubset(self._host_accounts(db, host_kind, host_id)):
+            raise InventoryValidationError("host_account_mismatch")
+        if hosting_id:
+            if not isinstance(hosting_id, str) or not re.fullmatch(r"[a-f0-9]{32}", hosting_id):
+                raise InventoryValidationError("hosting_invalid")
+            hosting = db.execute("SELECT status,host_kind,host_id FROM hostings WHERE id=?", (hosting_id,)).fetchone()
+            if hosting is None or status == "active" and hosting["status"] != "active":
+                raise InventoryValidationError("hosting_unavailable")
+            if (hosting["host_kind"], hosting["host_id"]) != (host_kind, host_id):
+                raise InventoryValidationError("directory_hosting_host_mismatch")
+            hosting_accounts = {row[0] for row in db.execute(
+                "SELECT account_id FROM hosting_accounts WHERE hosting_id=?", (hosting_id,))}
+            if not set(accounts).issubset(hosting_accounts):
+                raise InventoryValidationError("hosting_account_mismatch")
+        for site_id in site_ids:
+            site = db.execute("SELECT s.status,s.hosting_id,h.host_kind,h.host_id FROM sites s "
+                               "JOIN hostings h ON h.id=s.hosting_id WHERE s.id=?", (site_id,)).fetchone()
+            if site is None or status == "active" and site["status"] != "active":
+                raise InventoryValidationError("site_unavailable")
+            if (site["host_kind"], site["host_id"]) != (host_kind, host_id):
+                raise InventoryValidationError("directory_site_host_mismatch")
+            if hosting_id and site["hosting_id"] != hosting_id:
+                raise InventoryValidationError("directory_site_hosting_mismatch")
+            site_accounts = {row[0] for row in db.execute(
+                "SELECT account_id FROM site_accounts WHERE site_id=?", (site_id,))}
+            if not set(accounts).intersection(site_accounts):
+                raise InventoryValidationError("directory_site_account_mismatch")
+        if not set(document_root_site_ids).issubset(site_ids):
+            raise InventoryValidationError("document_root_site_not_associated")
+        if document_root_site_ids:
+            marks = ",".join("?" for _ in document_root_site_ids)
+            params = list(document_root_site_ids)
+            exclude_sql = ""
+            if exclude_id:
+                exclude_sql = " AND directory_id<>?"
+                params.append(exclude_id)
+            if db.execute(f"SELECT 1 FROM site_directories WHERE is_document_root=1 AND site_id IN ({marks})"
+                          f"{exclude_sql} LIMIT 1", params).fetchone():
+                raise InventoryValidationError("site_document_root_exists")
+
+    def create_directory(self, form, host_kind, host_id, hosting_id, account_ids,
+                         site_ids=(), document_root_site_ids=()):
+        values = self._normalize_directory(_mapping(form))
+        accounts = self._accounts(account_ids)
+        site_ids = self._directory_ids(site_ids, "site")
+        roots = self._directory_ids(document_root_site_ids, "document_root")
+        if hosting_id == "":
+            hosting_id = None
+        ident, now = uuid.uuid4().hex, _now()
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            self._check_directory_links(db, values["status"], host_kind, host_id, hosting_id,
+                                       accounts, site_ids, roots)
+            db.execute("INSERT INTO directories VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (ident, values["name"], values["description"], values["directory_type"],
+                        values["status"], values["environment"], values["path"], values["path_style"],
+                        host_kind, host_id, hosting_id, now, now))
+            db.executemany("INSERT INTO directory_accounts VALUES(?,?,?)",
+                           [(ident, account, now) for account in accounts])
+            db.executemany("INSERT INTO site_directories VALUES(?,?,?,?)",
+                           [(site_id, ident, int(site_id in roots), now) for site_id in site_ids])
+            db.executemany("INSERT INTO directory_registry_outbox(directory_id,account_id,desired_status,updated_at,generation) VALUES(?,?,?,?,1)",
+                           [(ident, account, "active" if values["status"] == "active" else "revoked", now)
+                            for account in accounts])
+            self._enqueue_audit(db, "servers_manager_directory_created", {
+                "directory_id": ident, "account_ids": accounts, "host_kind": host_kind,
+                "hosting_id": hosting_id, "site_ids": site_ids,
+            }, now)
+            db.commit()
+        except sqlite3.IntegrityError as exc:
+            db.rollback()
+            if "site_directories.site_id" in str(exc) or "site_single_document_root_idx" in str(exc):
+                raise InventoryValidationError("site_document_root_exists") from exc
+            raise
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+        return self.get_directory(ident)
+
+    def update_directory(self, ident, form, host_kind, host_id, hosting_id, account_ids,
+                         site_ids=(), document_root_site_ids=()):
+        values = self._normalize_directory(_mapping(form))
+        accounts = self._accounts(account_ids)
+        site_ids = self._directory_ids(site_ids, "site")
+        roots = self._directory_ids(document_root_site_ids, "document_root")
+        if hosting_id == "":
+            hosting_id = None
+        now, db = _now(), self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            current = db.execute("SELECT id FROM directories WHERE id=?", (ident,)).fetchone()
+            if current is None:
+                raise KeyError(ident)
+            self._check_directory_links(db, values["status"], host_kind, host_id, hosting_id,
+                                       accounts, site_ids, roots, exclude_id=ident)
+            previous = {row[0] for row in db.execute(
+                "SELECT account_id FROM directory_accounts WHERE directory_id=? UNION "
+                "SELECT account_id FROM directory_registry_refs WHERE directory_id=?", (ident, ident))}
+            db.execute("UPDATE directories SET name=?,description=?,directory_type=?,status=?,environment=?,"
+                       "path=?,path_style=?,host_kind=?,host_id=?,hosting_id=?,updated_at=? WHERE id=?",
+                       (values["name"], values["description"], values["directory_type"], values["status"],
+                        values["environment"], values["path"], values["path_style"], host_kind, host_id,
+                        hosting_id, now, ident))
+            db.execute("DELETE FROM directory_accounts WHERE directory_id=?", (ident,))
+            db.executemany("INSERT INTO directory_accounts VALUES(?,?,?)",
+                           [(ident, account, now) for account in accounts])
+            db.execute("DELETE FROM site_directories WHERE directory_id=?", (ident,))
+            db.executemany("INSERT INTO site_directories VALUES(?,?,?,?)",
+                           [(site_id, ident, int(site_id in roots), now) for site_id in site_ids])
+            for account in previous | set(accounts):
+                desired = "active" if account in accounts and values["status"] == "active" else "revoked"
+                db.execute("INSERT INTO directory_registry_outbox VALUES(?,?,?,?,1) "
+                           "ON CONFLICT(directory_id,account_id) DO UPDATE SET desired_status=excluded.desired_status,"
+                           "updated_at=excluded.updated_at,generation=directory_registry_outbox.generation+1",
+                           (ident, account, desired, now))
+            if previous != set(accounts):
+                self._enqueue_audit(db, "servers_manager_directory_accounts_changed", {
+                    "directory_id": ident, "previous_account_ids": sorted(previous), "account_ids": accounts,
+                }, now)
+            self._enqueue_audit(db, "servers_manager_directory_updated", {
+                "directory_id": ident, "status": values["status"], "path_style": values["path_style"],
+                "host_kind": host_kind, "hosting_id": hosting_id, "site_ids": site_ids,
+            }, now)
+            db.commit()
+        except sqlite3.IntegrityError as exc:
+            db.rollback()
+            if "site_directories.site_id" in str(exc) or "site_single_document_root_idx" in str(exc):
+                raise InventoryValidationError("site_document_root_exists") from exc
+            raise
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+        return self.get_directory(ident)
+
+    def archive_directory(self, ident):
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM directories WHERE id=?", (ident,)).fetchone() is None:
+                raise KeyError(ident)
+            now = _now()
+            db.execute("UPDATE directories SET status='archived',updated_at=? WHERE id=?", (now, ident))
+            accounts = {row[0] for row in db.execute(
+                "SELECT account_id FROM directory_accounts WHERE directory_id=? UNION "
+                "SELECT account_id FROM directory_registry_refs WHERE directory_id=? UNION "
+                "SELECT account_id FROM directory_registry_relations WHERE directory_id=?", (ident, ident, ident))}
+            db.executemany("INSERT INTO directory_registry_outbox VALUES(?,?, 'revoked', ?,1) "
+                           "ON CONFLICT(directory_id,account_id) DO UPDATE SET desired_status='revoked',"
+                           "updated_at=excluded.updated_at,generation=directory_registry_outbox.generation+1",
+                           [(ident, account, now) for account in accounts])
+            self._enqueue_audit(db, "servers_manager_directory_archived", {
+                "directory_id": ident, "account_ids": sorted(accounts),
+            }, now)
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def get_directory(self, ident):
+        if not isinstance(ident, str) or not re.fullmatch(r"[a-f0-9]{32}", ident):
+            return None
+        db = self._connect()
+        try:
+            row = db.execute("SELECT * FROM directories WHERE id=?", (ident,)).fetchone()
+            if row is None:
+                return None
+            item = dict(row)
+            item["accounts"] = [r[0] for r in db.execute(
+                "SELECT account_id FROM directory_accounts WHERE directory_id=? ORDER BY account_id", (ident,))]
+            item["sites"] = [dict(site) for site in db.execute(
+                "SELECT s.id,s.name,s.application_type,s.status,sd.is_document_root FROM site_directories sd "
+                "JOIN sites s ON s.id=sd.site_id WHERE sd.directory_id=? ORDER BY s.name COLLATE NOCASE", (ident,))]
+            item["site_ids"] = [site["id"] for site in item["sites"]]
+            item["root_site_ids"] = [site["id"] for site in item["sites"] if site["is_document_root"]]
+            item["registry_sync"] = "pending" if db.execute(
+                "SELECT 1 FROM directory_registry_outbox WHERE directory_id=? LIMIT 1", (ident,)).fetchone() else "synced"
+            return item
+        finally:
+            db.close()
+
+    def directory_detail(self, ident):
+        item = self.get_directory(ident)
+        if item is None:
+            return None
+        item["host_name"] = next((host["name"] for host in self.list_hosts("directory")
+                                  if host["id"] == item["host_id"] and host["kind"] == item["host_kind"]), "—")
+        item["hosting_name"] = (self._logical_get("hosting", item["hosting_id"])["name"]
+                                 if item["hosting_id"] and self._logical_get("hosting", item["hosting_id"]) else "—")
+        return item
+
+    def list_directories(self):
+        db = self._connect()
+        try:
+            ids = [row[0] for row in db.execute("SELECT id FROM directories ORDER BY name COLLATE NOCASE")]
+        finally:
+            db.close()
+        return [self.directory_detail(ident) for ident in ids]
+
+    def _directory_pending(self, ident=None, desired_status=None):
+        sql = ("SELECT o.*,d.name,d.status AS resource_status,d.environment,d.directory_type,"
+               "d.host_kind,d.host_id,d.hosting_id,d.path_style FROM directory_registry_outbox o "
+               "JOIN directories d ON d.id=o.directory_id")
+        clauses, args = [], []
+        if ident:
+            clauses.append("o.directory_id=?")
+            args.append(ident)
+        if desired_status in {"active", "revoked"}:
+            clauses.append("o.desired_status=?")
+            args.append(desired_status)
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY o.updated_at"
+        db = self._connect()
+        try:
+            return [dict(row) for row in db.execute(sql, args)]
+        finally:
+            db.close()
+
+    def _directory_ref(self, ident, account):
+        db = self._connect()
+        try:
+            row = db.execute("SELECT resource_id,revision FROM directory_registry_refs WHERE directory_id=? AND account_id=?",
+                             (ident, account)).fetchone()
+            return dict(row) if row else None
+        finally:
+            db.close()
+
+    def _directory_relations(self, ident, account):
+        db = self._connect()
+        try:
+            return [dict(row) for row in db.execute(
+                "SELECT * FROM directory_registry_relations WHERE directory_id=? AND account_id=? ORDER BY edge_key",
+                (ident, account))]
+        finally:
+            db.close()
+
+    def _directory_intent_matches(self, task, desired_status):
+        db = self._connect()
+        try:
+            row = db.execute("SELECT desired_status,generation FROM directory_registry_outbox "
+                             "WHERE directory_id=? AND account_id=?", (task["directory_id"], task["account_id"])).fetchone()
+            return bool(row and row["desired_status"] == desired_status and row["generation"] == task["generation"])
+        finally:
+            db.close()
+
+    def _directory_parent_edges(self, task, directory_resource_id):
+        account = task["account_id"]
+        edges = []
+        host = self._host_ref(task["host_kind"], task["host_id"], account)
+        if not host or not isinstance(host.get("resource_id"), str):
+            raise RegistrySyncError("directory_host_registry_reference_unavailable")
+        edges.append({"key": "host", "relation_type": _DIRECTORY_RELATIONS[task["host_kind"]],
+                      "source_id": host["resource_id"], "target_id": directory_resource_id,
+                      "source_kind": task["host_kind"], "source_local_id": task["host_id"]})
+        if task["hosting_id"]:
+            hosting = self._logical_ref("hosting", task["hosting_id"], account)
+            if not hosting or not isinstance(hosting.get("resource_id"), str):
+                raise RegistrySyncError("directory_hosting_registry_reference_unavailable")
+            edges.append({"key": "hosting", "relation_type": "servers-manager.hosting.has_directory",
+                          "source_id": hosting["resource_id"], "target_id": directory_resource_id,
+                          "source_kind": "hosting", "source_local_id": task["hosting_id"]})
+        db = self._connect()
+        try:
+            sites = [dict(row) for row in db.execute(
+                "SELECT s.id,sd.is_document_root FROM site_directories sd JOIN sites s ON s.id=sd.site_id "
+                "JOIN site_accounts a ON a.site_id=s.id WHERE sd.directory_id=? AND a.account_id=? AND s.status='active'",
+                (task["directory_id"], account))]
+        finally:
+            db.close()
+        for site in sites:
+            site_ref = self._logical_ref("site", site["id"], account)
+            if not site_ref or not isinstance(site_ref.get("resource_id"), str):
+                raise RegistrySyncError("directory_site_registry_reference_unavailable")
+            edges.append({"key": f"site:{site['id']}:uses", "relation_type": "servers-manager.site.uses_directory",
+                          "source_id": site_ref["resource_id"], "target_id": directory_resource_id,
+                          "source_kind": "site", "source_local_id": site["id"]})
+            if site["is_document_root"]:
+                edges.append({"key": f"site:{site['id']}:document_root",
+                              "relation_type": "servers-manager.site.document_root",
+                              "source_id": site_ref["resource_id"], "target_id": directory_resource_id,
+                              "source_kind": "site", "source_local_id": site["id"]})
+        return edges
+
+    def _directory_checkpoint_resource(self, ident, account, resource_id, revision):
+        db = self._connect()
+        try:
+            db.execute("INSERT INTO directory_registry_refs VALUES(?,?,?,?) ON CONFLICT(directory_id,account_id) "
+                       "DO UPDATE SET resource_id=excluded.resource_id,revision=excluded.revision",
+                       (ident, account, resource_id, revision))
+            db.commit()
+        finally:
+            db.close()
+
+    def _directory_checkpoint_relation(self, task, edge, relation):
+        relation_id, relation_type = _value(relation, "id"), _value(relation, "type")
+        if not isinstance(relation_id, str) or relation_type != edge["relation_type"]:
+            raise RegistrySyncError("registry_relation_result_invalid")
+        db = self._connect()
+        try:
+            db.execute("INSERT INTO directory_registry_relations VALUES(?,?,?,?,?,?,?,?,?) "
+                       "ON CONFLICT(directory_id,account_id,edge_key) DO UPDATE SET relation_id=excluded.relation_id,"
+                       "relation_type=excluded.relation_type,source_resource_id=excluded.source_resource_id,"
+                       "target_resource_id=excluded.target_resource_id,source_kind=excluded.source_kind,"
+                       "source_local_id=excluded.source_local_id",
+                       (task["directory_id"], task["account_id"], edge["key"], relation_id, relation_type,
+                        edge["source_id"], edge["target_id"], edge["source_kind"], edge["source_local_id"]))
+            db.commit()
+        finally:
+            db.close()
+
+    def _directory_drop_relation(self, ident, account, edge_key):
+        db = self._connect()
+        try:
+            db.execute("DELETE FROM directory_registry_relations WHERE directory_id=? AND account_id=? AND edge_key=?",
+                       (ident, account, edge_key))
+            db.commit()
+        finally:
+            db.close()
+
+    def _directory_finish_revoke(self, task):
+        ident, account = task["directory_id"], task["account_id"]
+        db = self._connect()
+        try:
+            current = db.execute("SELECT desired_status,generation FROM directory_registry_outbox "
+                                 "WHERE directory_id=? AND account_id=?", (ident, account)).fetchone()
+            if current and current["desired_status"] == "revoked" and current["generation"] == task["generation"]:
+                db.execute("DELETE FROM directory_registry_refs WHERE directory_id=? AND account_id=?", (ident, account))
+                db.execute("DELETE FROM directory_registry_relations WHERE directory_id=? AND account_id=?", (ident, account))
+                db.execute("DELETE FROM directory_registry_outbox WHERE directory_id=? AND account_id=? AND generation=?",
+                           (ident, account, task["generation"]))
+            db.commit()
+        finally:
+            db.close()
+
+    def _directory_finish_active(self, task):
+        db = self._connect()
+        try:
+            db.execute("DELETE FROM directory_registry_outbox WHERE directory_id=? AND account_id=? AND generation=? AND desired_status='active'",
+                       (task["directory_id"], task["account_id"], task["generation"]))
+            db.commit()
+        finally:
+            db.close()
+
+    @staticmethod
+    def _unrelate_or_already_gone(registry, relation_id):
+        try:
+            registry.unrelate(relation_id)
+        except Exception as exc:
+            if not (type(exc).__name__ == "ResourceRegistryDenied" and str(exc) == "relation_not_owned"):
+                raise
+
+    def _drop_site_directory_relations(self, site_id, account, registry):
+        db = self._connect()
+        try:
+            rows = [dict(row) for row in db.execute(
+                "SELECT directory_id,edge_key,relation_id FROM directory_registry_relations "
+                "WHERE account_id=? AND source_kind='site' AND source_local_id=? ORDER BY edge_key",
+                (account, site_id))]
+        finally:
+            db.close()
+        for row in rows:
+            self._unrelate_or_already_gone(registry, row["relation_id"])
+            self._directory_drop_relation(row["directory_id"], account, row["edge_key"])
+
+    def sync_directory(self, ident, registry, account_context=None):
+        for task in self._directory_pending(ident):
+            desired, account = task["desired_status"], task["account_id"]
+            if not self._directory_intent_matches(task, desired):
+                continue
+            ref = self._directory_ref(ident, account)
+            relations = self._directory_relations(ident, account)
+            if desired == "active" and task["resource_status"] == "active":
+                if not callable(account_context):
+                    raise RegistrySyncError("account_context_unavailable")
+                scoped = account_context(account)
+                if scoped is None:
+                    raise RegistrySyncError("account_context_denied")
+                service_id = registry.resolve_service_id("servers-manager.inventory", context=scoped)
+                if not isinstance(service_id, str) or not service_id:
+                    raise RegistrySyncError("service_association_unavailable")
+                metadata = {"name": task["name"], "directory_type": task["directory_type"],
+                            "environment": task["environment"], "status": task["resource_status"]}
+                resource = registry.register(account, service_id, "directory", ident, metadata)
+                resource_id, revision = _value(resource, "id"), _value(resource, "revision")
+                if not isinstance(resource_id, str) or type(revision) is not int:
+                    raise RegistrySyncError("registry_result_invalid")
+                self._directory_checkpoint_resource(ident, account, resource_id, revision)
+                desired_edges = self._directory_parent_edges(task, resource_id)
+                wanted = {edge["key"]: edge for edge in desired_edges}
+                for current in relations:
+                    edge = wanted.get(current["edge_key"])
+                    matches = (edge and current["relation_type"] == edge["relation_type"]
+                               and current["source_resource_id"] == edge["source_id"]
+                               and current["target_resource_id"] == edge["target_id"])
+                    if not matches:
+                        self._unrelate_or_already_gone(registry, current["relation_id"])
+                        self._directory_drop_relation(ident, account, current["edge_key"])
+                current_by_key = {row["edge_key"]: row for row in self._directory_relations(ident, account)}
+                for edge in desired_edges:
+                    existing = next((row for row in current_by_key.values()
+                                     if row["edge_key"] == edge["key"] and
+                                     row["relation_type"] == edge["relation_type"] and
+                                     row["source_resource_id"] == edge["source_id"] and
+                                     row["target_resource_id"] == edge["target_id"]), None)
+                    if existing is None:
+                        linked = registry.relate(edge["source_id"], edge["relation_type"], edge["target_id"])
+                        self._directory_checkpoint_relation(task, edge, linked)
+                if self._directory_intent_matches(task, "active"):
+                    self._directory_finish_active(task)
+            else:
+                for relation in relations:
+                    self._unrelate_or_already_gone(registry, relation["relation_id"])
+                    self._directory_drop_relation(ident, account, relation["edge_key"])
+                if ref:
+                    try:
+                        registry.invalidate(ref["resource_id"], expected_revision=ref["revision"])
+                    except Exception as exc:
+                        if not (type(exc).__name__ == "ResourceRegistryConflict"
+                                and str(exc) == "resource_revision_conflict"
+                                and self._directory_intent_matches(task, "revoked")):
+                            raise
+                self._directory_finish_revoke(task)
+        if any(row["desired_status"] == "active" for row in self._directory_pending(ident)):
+            raise RegistrySyncError("registry_sync_pending")
+
+    def retry_pending_directories(self, registry, account_context=None, desired_status=None):
+        seen = set()
+        for task in self._directory_pending(desired_status=desired_status):
+            ident = task["directory_id"]
+            if ident not in seen:
+                self.sync_directory(ident, registry, account_context)
+                seen.add(ident)
 
     def _logical_pending(self, kind, ident=None, desired_status=None):
         config = _LOGICAL[kind]
@@ -1351,6 +1998,10 @@ class InventoryStore:
                 linked = registry.relate(source_id, relation_type, target_id)
                 self._logical_checkpoint(kind, task, resource_id, revision, linked, source_id, target_id)
             else:
+                if kind == "site":
+                    # Remove site→directory edges before invalidating the site;
+                    # Registry v1 does not cascade relation revocation.
+                    self._drop_site_directory_relations(ident, account, registry)
                 if relation:
                     try:
                         registry.unrelate(relation["relation_id"])

@@ -174,7 +174,68 @@ class InventoryStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(InventoryValidationError, "server_has_active_instances"):
             self.store.update(server["id"], form(), "acct_b")
 
-    def test_schema_three_migrates_s01_rows_without_loss(self):
+    def test_s04a_directory_paths_are_lexically_valid_and_id_survives_path_change(self):
+        server = self.store.create(form(), "acct_a")
+        record = {"name": "site-root", "directory_type": "document_root", "path": "/srv/www/site",
+                  "path_style": "posix", "status": "active", "environment": "development"}
+        item = self.store.create_directory(record, "server", server["id"], None, "acct_a")
+        self.assertEqual(item["path"], "/srv/www/site")
+        record.update(path=r"C:\\sites\\site", path_style="windows")
+        changed = self.store.update_directory(item["id"], record, "server", server["id"], None, "acct_a")
+        self.assertEqual(changed["id"], item["id"])
+        self.assertEqual(changed["path"], record["path"])
+        inferred = self.store.create_directory({**record, "name": "windows-root", "path": r"C:\\srv\\site", "path_style": ""},
+                                               "server", server["id"], None, "acct_a")
+        self.assertEqual(inferred["path_style"], "windows")
+        with self.assertRaisesRegex(InventoryValidationError, "directory_path_not_absolute"):
+            self.store.create_directory({**record, "path": "relative\\path"}, "server", server["id"], None, "acct_a")
+
+    def test_s04a_directory_account_isolation_hosting_sites_and_unique_document_root(self):
+        server = self.store.create(form(), "acct_a\nacct_b")
+        hosting = self.store.create_hosting({"name": "Web", "hosting_type": "shared", "status": "active",
+                                             "environment": "development"}, "server", server["id"], "acct_a")
+        site_a = self.store.create_site({"name": "Site A", "status": "active", "environment": "development"}, hosting["id"], "acct_a")
+        site_b = self.store.create_site({"name": "Site B", "status": "active", "environment": "development"}, hosting["id"], "acct_a")
+        directory = {"name": "public", "directory_type": "document_root", "path": "/srv/site/public",
+                     "path_style": "posix", "status": "active", "environment": "development"}
+        first = self.store.create_directory(directory, "server", server["id"], hosting["id"], "acct_a",
+                                            [site_a["id"], site_b["id"]], [site_a["id"]])
+        self.assertEqual({site["id"] for site in first["sites"]}, {site_a["id"], site_b["id"]})
+        self.assertEqual(first["root_site_ids"], [site_a["id"]])
+        with self.assertRaisesRegex(InventoryValidationError, "site_document_root_exists"):
+            self.store.create_directory({**directory, "name": "another"}, "server", server["id"], hosting["id"],
+                                        "acct_a", [site_a["id"]], [site_a["id"]])
+        with self.assertRaisesRegex(InventoryValidationError, "directory_site_account_mismatch"):
+            self.store.create_directory({**directory, "name": "cross-account"}, "server", server["id"], None,
+                                        "acct_b", [site_a["id"]])
+
+    def test_s04a_directory_registry_excludes_private_path_and_revokes_relations_first(self):
+        server = self.store.create(form(), "acct_a")
+        hosting = self.store.create_hosting({"name": "Web", "hosting_type": "shared", "status": "active",
+                                             "environment": "development"}, "server", server["id"], "acct_a")
+        site = self.store.create_site({"name": "Docs", "status": "active", "environment": "development"}, hosting["id"], "acct_a")
+        registry = FakeRegistry()
+        self.store.sync_server(server["id"], registry, lambda account: account)
+        self.store.sync_logical("hosting", hosting["id"], registry, lambda account: account)
+        self.store.sync_logical("site", site["id"], registry, lambda account: account)
+        directory = self.store.create_directory({"name": "root", "directory_type": "document_root",
+            "path": "/private/site", "path_style": "posix", "status": "active", "environment": "development"},
+            "server", server["id"], hosting["id"], "acct_a", [site["id"]], [site["id"]])
+        self.store.sync_directory(directory["id"], registry, lambda account: account)
+        call = next(call for call in registry.calls if call[0] == "register" and call[3] == "directory")
+        self.assertEqual(set(call[5]), {"name", "directory_type", "environment", "status"})
+        self.assertNotIn("/private/site", repr(call[5]))
+        relation_types = {call[2] for call in registry.calls if call[0] == "relate"}
+        self.assertIn("servers-manager.site.uses_directory", relation_types)
+        self.assertIn("servers-manager.site.document_root", relation_types)
+        self.store.archive_directory(directory["id"])
+        start = len(registry.calls)
+        self.store.sync_directory(directory["id"], registry, lambda account: account)
+        revoke_calls = registry.calls[start:]
+        first_invalidate = next(i for i, call in enumerate(revoke_calls) if call[0] == "invalidate")
+        self.assertTrue(all(call[0] == "unrelate" for call in revoke_calls[:first_invalidate]))
+
+    def test_schema_one_migrates_s01_rows_to_s04_without_loss(self):
         server = self.store.create(form(), "acct_a")
         db = self.store._connect()
         try:
@@ -186,7 +247,7 @@ class InventoryStoreTests(unittest.TestCase):
         self.assertEqual(reopened.accounts(server["id"]), ["acct_a"])
         db = reopened._connect()
         try:
-            self.assertEqual(db.execute("SELECT version FROM inventory_schema").fetchone()[0], 3)
+            self.assertEqual(db.execute("SELECT version FROM inventory_schema").fetchone()[0], 4)
         finally:
             db.close()
 
@@ -295,7 +356,7 @@ class InventoryStoreTests(unittest.TestCase):
         self.assertEqual(registry.items[("acct_a", item["id"])]["status"], "revoked")
         self.assertIsNotNone(self.store.get(item["id"]))
 
-    def test_s02_schema_migrates_to_s03_without_losing_instance_associations(self):
+    def test_s02_schema_migrates_to_s04_without_losing_instance_associations(self):
         server = self.store.create(form(), "acct_a")
         instance = self.store.create_instance({"name": "vm-migration", "status": "active", "environment": "development"},
                                               "virtual_machine", "server", server["id"], "acct_a")
@@ -309,9 +370,29 @@ class InventoryStoreTests(unittest.TestCase):
         self.assertEqual(reopened.get_instance(instance["id"])["id"], instance["id"])
         db = reopened._connect()
         try:
-            self.assertEqual(db.execute("SELECT version FROM inventory_schema").fetchone()[0], 3)
+            self.assertEqual(db.execute("SELECT version FROM inventory_schema").fetchone()[0], 4)
             self.assertEqual([row[0] for row in db.execute(
                 "SELECT account_id FROM instance_accounts WHERE instance_id=?", (instance["id"],))], ["acct_a"])
+        finally:
+            db.close()
+
+    def test_s03_schema_migrates_to_s04_without_losing_inventory_or_accounts(self):
+        server = self.store.create(form(), "acct_a")
+        instance = self.store.create_instance({"name": "vm-s03", "status": "active", "environment": "development"},
+                                              "virtual_machine", "server", server["id"], "acct_a")
+        db = self.store._connect()
+        try:
+            db.execute("UPDATE inventory_schema SET version=3")
+        finally:
+            db.close()
+        reopened = InventoryStore(str(self.store.path))
+        self.assertEqual(reopened.get(server["id"])["id"], server["id"])
+        self.assertEqual(reopened.get_instance(instance["id"])["id"], instance["id"])
+        self.assertEqual(reopened.get_instance(instance["id"])["accounts"], ["acct_a"])
+        db = reopened._connect()
+        try:
+            self.assertEqual(db.execute("SELECT version FROM inventory_schema").fetchone()[0], 4)
+            self.assertTrue(db.execute("SELECT 1 FROM directory_registry_outbox").fetchone() is None)
         finally:
             db.close()
 
@@ -423,8 +504,8 @@ class PluginIntegrationTests(unittest.TestCase):
         self.assertEqual((manifest.name, manifest.resource_registry_version), ("servers-manager", 1))
         self.assertEqual(manifest.resource_types[0]["id"], "server")
         self.assertEqual({item["id"] for item in manifest.resource_types},
-                         {"server", "virtual_machine", "container", "hosting", "site"})
-        self.assertEqual(len(manifest.resource_relations), 9)
+                         {"server", "virtual_machine", "container", "hosting", "site", "directory"})
+        self.assertEqual(len(manifest.resource_relations), 15)
         self.assertEqual(manifest.navigation[0]["roles"], ["superadmin"])
         self.assertEqual(create_plugin().__class__.__name__, "ServersManagerPlugin")
 
@@ -593,6 +674,27 @@ class PluginIntegrationTests(unittest.TestCase):
             self.assertEqual(published_site.type, "site")
             self.assertEqual(set(published_site.metadata), {"name", "environment", "status", "application_type"})
             self.assertEqual(published_site.id, site_ref["resource_id"])
+            directory_item = inventory.create_directory({"name": "Synthetic document root",
+                "directory_type": "document_root", "path": "/synthetic/private/site", "path_style": "posix",
+                "status": "active", "environment": "development"}, "virtual_machine", vm["id"],
+                hosting["id"], account_a, [site["id"]], [site["id"]])
+            inventory.sync_directory(directory_item["id"], view, resolver)
+            actual_directory = view.register(account_a, actual_service_id, "directory", directory_item["id"], {
+                "name": "Synthetic document root", "directory_type": "document_root",
+                "environment": "development", "status": "active"})
+            self.assertEqual(actual_directory.id, inventory._directory_ref(directory_item["id"], account_a)["resource_id"])
+            self.assertEqual(set(actual_directory.metadata), {"name", "directory_type", "environment", "status"})
+            directory_relation_types = {row["relation_type"] for row in inventory._directory_relations(directory_item["id"], account_a)}
+            self.assertEqual(directory_relation_types, {"servers-manager.virtual_machine.has_directory",
+                "servers-manager.hosting.has_directory", "servers-manager.site.uses_directory",
+                "servers-manager.site.document_root"})
+            inventory.archive_site(site["id"])
+            inventory.sync_logical("site", site["id"], view, resolver)
+            remaining_directory_relations = inventory._directory_relations(directory_item["id"], account_a)
+            self.assertFalse(any(row["source_kind"] == "site" for row in remaining_directory_relations))
+            inventory.archive_directory(directory_item["id"])
+            inventory.sync_directory(directory_item["id"], view, resolver)
+            self.assertIsNone(inventory._directory_ref(directory_item["id"], account_a))
             site_two = inventory.create_site({"name": "Synthetic Site Two", "status": "active",
                                               "environment": "production"}, hosting["id"], account_a)
             inventory.sync_logical("site", site_two["id"], view, resolver)
@@ -753,6 +855,8 @@ class PluginIntegrationTests(unittest.TestCase):
             self.assertEqual(client.get("/servers-manager/instances/new/container").status_code, 403)
             self.assertEqual(client.get("/servers-manager/hostings").status_code, 403)
             self.assertEqual(client.get("/servers-manager/sites").status_code, 403)
+            self.assertEqual(client.get("/servers-manager/directories").status_code, 403)
+            self.assertEqual(client.get("/servers-manager/directories/new").status_code, 403)
 
     def test_writes_require_core_csrf_and_validated_server_data(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -834,8 +938,35 @@ class PluginIntegrationTests(unittest.TestCase):
             response = client.post(f"/servers-manager/sites/{site_id}", data=site_data)
             self.assertEqual(response.status_code, 303)
             self.assertIn("QA Site Updated", client.get(response.headers["Location"]).get_data(as_text=True))
+            site_detail_url = response.headers["Location"]
 
-            response = client.get(response.headers["Location"] + "/edit")
+            response = client.get("/servers-manager/directories/new", headers={"Accept-Language": "en"})
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("Not read from the filesystem or published to Registry", response.get_data(as_text=True))
+            token = re.search(r'name="csrf_token" value="([^\"]+)"', response.get_data(as_text=True)).group(1)
+            directory_data = {"csrf_token": token, "name": "QA root", "directory_type": "document_root",
+                "path": "/synthetic/qa-root", "path_style": "posix", "status": "active",
+                "environment": "development", "host_ref": f"server:{server_id}", "hosting_id": hosting_id,
+                "account_ids": ["acct_a"], "site_ids": [site_id], "document_root_site_ids": [site_id]}
+            response = client.post("/servers-manager/directories", data=directory_data)
+            self.assertEqual(response.status_code, 303)
+            directory_url = response.headers["Location"]
+            directory_id = directory_url.rstrip("/").split("/")[-1]
+            self.assertIn("/synthetic/qa-root", client.get(directory_url).get_data(as_text=True))
+            self.assertTrue(any(call[0] == "relate" and call[2] == "servers-manager.site.document_root"
+                                for call in registry.calls))
+            response = client.get(directory_url + "/edit")
+            token = re.search(r'name="csrf_token" value="([^\"]+)"', response.get_data(as_text=True)).group(1)
+            directory_data.update(csrf_token=token, path="/synthetic/qa-root-updated")
+            response = client.post(f"/servers-manager/directories/{directory_id}", data=directory_data)
+            self.assertEqual(response.status_code, 303)
+            self.assertIn("/synthetic/qa-root-updated", client.get(response.headers["Location"]).get_data(as_text=True))
+            response = client.get(response.headers["Location"])
+            token = re.search(r'name="csrf_token" value="([^\"]+)"', response.get_data(as_text=True)).group(1)
+            response = client.post(f"/servers-manager/directories/{directory_id}/archive", data={"csrf_token": token})
+            self.assertEqual(response.status_code, 303)
+
+            response = client.get(site_detail_url + "/edit")
             token = re.search(r'name="csrf_token" value="([^\"]+)"', response.get_data(as_text=True)).group(1)
             response = client.post(f"/servers-manager/sites/{site_id}/archive", data={"csrf_token": token})
             self.assertEqual(response.status_code, 303)
