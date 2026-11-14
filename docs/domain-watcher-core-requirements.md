@@ -113,3 +113,28 @@ Pendente: publicar branch/wheel pelo processo oficial; atualizar a distribuiçã
 
 - Suite completa: `1.147` casos executados, `1.130` aprovados, `17` ignorados e zero falhas (`FLAREBO_LAB=1`). Inclui os testes existentes de Resource Registry, configuração e SDK, mais adapters de storage/contas e registo da tarefa declarativa simulados.
 - Não é uma validação em processo do Core DEV nem prova de instalação/reinício do plugin.
+
+## DW-07B — validação no Atlas DEV (14-11-2026)
+
+### Bloqueio resolvido
+
+Plugin Manager autenticado mostrou `Current=Error`, `Desired=Active`, `Applied=Disabled`, `Diagnostic=initialization_failed`. O journal do Core apontou a falha em `register`: Flask não conseguia inferir a raiz de `domain_watcher.plugin` importado pelo verified loader. O SDK mantém o pacote como recurso verificável, pelo que a correção de compatibilidade foi definir `Blueprint(..., root_path=str(importlib.resources.files(__package__)))`, seguindo os exemplos do SDK. A alteração está em `9187ae5`, sem mudanças ao Core.
+
+A wheel 0.1.2 foi instalada pelo processo standalone oficial (offline, sem dependências). SHA-256: `b123940224987680dd930acb5c85ae2f32ec69ca6fb787ef873b891358b92c30`. Foram guardados backups antes da atualização em `/var/backups/47flare-core-standalone/domain-watcher-dw07b-20261114/`; `standalone.sqlite3` e `plugin-state.sqlite` passaram `integrity_check`. O Plugin Manager passou a apresentar `Current=Desired=Applied=Active`, versão 0.1.2. O Core permaneceu `active` após restart.
+
+### Worker e limites
+
+A unidade oficial `47flare-core-plugin-worker.service` ficou ativa, sem `NRestarts`, e foi reiniciada de forma limpa. O journal regista 8 tarefas `plugin_task_finished` entre 21:44:18 e 21:51:21 UTC, com intervalos de 60–61 s e uma conclusão após o restart às 21:50:30. A declaração do manifesto mantém `probe` em 60 s / timeout 30 s. Isto valida scheduler, composição e callback; como ainda não há monitores, não prova requests HTTP.
+
+A página `/domain-watcher/` apresenta uma mensagem de indisponibilidade estática; a implementação devolve sempre `operational: false`. O worker executou com sucesso, portanto a mensagem não reflete o runtime. Corrigir a apresentação no plugin numa alteração posterior.
+
+A criação e o teste real ficaram bloqueados por duas condições concretas:
+
+1. A página Superadmin não expõe formulário de domínio/monitor. Os endpoints do plugin são POST JSON sob CSRF de sessão. Não havia cliente oficial com ação autenticada de escrita disponível; não contornei CSRF nem usei a store diretamente.
+2. Os campos oficiais `domain-watcher.control_target_a/b/c` estão vazios. A máquina de estados só permite ONLINE/OFFLINE com maioria de três controlos independentes saudáveis; sem configuração, grava UNKNOWN e não envia tráfego ao domínio monitorizado. Não escolhi serviços de terceiros por iniciativa própria.
+
+Não foram criados domínios, monitores ou resultados; não houve requests DNS/HTTP monitorizados, alterações DNS ou emails. Consequentemente, persistência escrita após restart, Resource Registry para um domínio, incidentes, recuperação, outbox operacional, isolamento entre contas e revogação permanecem por validar no host. O ciclo periódico e composição estão efetivamente integrados, mas o plugin não está operacional para monitorização de websites.
+
+### Verificação de código
+
+49 testes focados aprovados; suite completa aplicável com 1.147 aprovados e 17 ignorados. O harness de wheel instalado localmente verificou verified-wheel composition, root de recursos do Blueprint, rota 200 e Core health 200. A branch `feature/domain-watcher` foi publicada no commit `9187ae5`.
