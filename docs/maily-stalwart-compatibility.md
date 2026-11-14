@@ -96,6 +96,20 @@ a `127.0.0.1` ou `::1`; se algum estiver em endereço wildcard, parar o servidor
 e não prosseguir. Não contornar um bloqueio local para testar listeners que
 estejam expostos em interfaces externas.
 
+Depois da configuração descartável, o smoke test de leitura local valida
+prontidão, descoberta de capacidades e inventário de domínios, contas e listas
+através do adaptador Maily, sem imprimir nomes ou endereços:
+
+```powershell
+.\.venv\Scripts\python.exe dev\stalwart_live_smoke.py http://127.0.0.1:8080
+```
+
+O script pede a chave da instância de laboratório sem eco, desactiva proxies do
+ambiente e aceita apenas `http://127.0.0.1:<porta>` ou `http://[::1]:<porta>`.
+Usar apenas uma chave de laboratório e uma instância descartável. Este smoke
+test é somente de leitura; não testa operações de escrita nem valida a edição
+Community/licença do servidor.
+
 Depois de concluídos os ensaios e parado o processo, remover a regra temporária:
 
 ```powershell
@@ -245,6 +259,10 @@ e não foram ensaiados num servidor real.
   cinco bloqueios operacionais, proibição de rede, rollback para 1.1.0 e
   restauro para 1.3.0. Continua a ser um ensaio sintético, sem host DEV ou
   servidor Stalwart real.
+- Após acrescentar o smoke test estritamente loopback e os testes do seu
+  validador de URL, os 13 grupos Maily mais `test_stalwart_live_smoke`
+  passaram: **221 executados, 7 ignorados, sem falhas**. Só o validador local
+  foi executado; o script não contactou qualquer servidor Stalwart.
 
 ## Core e integração declarativa
 
