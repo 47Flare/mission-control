@@ -660,6 +660,19 @@ class InventoryStore:
         for row in rows:
             row["host_name"] = (servers.get(row["host_id"], {}).get("name") if row["host_kind"] == "server"
                                 else by_id.get((row["host_kind"], row["host_id"]), {}).get("name")) or "—"
+            chain, seen, cursor = [row["name"]], {row["id"]}, row
+            while cursor["host_kind"] != "server":
+                parent = by_id.get((cursor["host_kind"], cursor["host_id"]))
+                if parent is None or parent["id"] in seen:
+                    break
+                seen.add(parent["id"])
+                chain.append(parent["name"])
+                cursor = parent
+            if cursor["host_kind"] == "server":
+                server = servers.get(cursor["host_id"])
+                if server:
+                    chain.append(server["name"])
+            row["hierarchy_path"] = " → ".join(reversed(chain))
         return rows
 
     def _instance_pending(self, ident=None):

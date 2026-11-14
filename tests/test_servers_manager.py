@@ -580,6 +580,7 @@ class PluginIntegrationTests(unittest.TestCase):
             self.assertEqual(response.status_code, 303)
             instance_id = response.headers["Location"].split("/")[-1].split("?")[0]
             self.assertTrue(any(call[0] == "relate" for call in registry.calls))
+            self.assertIn("edge-01 → vm-route", client.get("/servers-manager/instances").get_data(as_text=True))
             self.assertIn("vm-route", client.get(f"/servers-manager/instances/{instance_id}").get_data(as_text=True))
             response = client.get(f"/servers-manager/instances/{instance_id}/edit")
             token = re.search(r'name="csrf_token" value="([^\"]+)"', response.get_data(as_text=True)).group(1)
