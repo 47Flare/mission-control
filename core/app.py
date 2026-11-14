@@ -149,6 +149,12 @@ def finalize_core_plugin_state(app):
     if applied is not True:
         raise RuntimeError("plugin state changed during composition; discard this app")
     app.extensions["47flare.plugin_state.composition_id"] = composition_id
+    # Keep the exact acknowledged runtime snapshot on the serving app. If a
+    # second serving process has overwritten the shared applied-state row with
+    # its own composition ID, this process may safely re-acknowledge its
+    # already-loaded state only while the desired revision is still unchanged.
+    app.extensions["47flare.plugin_state.runtime_snapshot"] = (
+        store, snapshot, dict(actual_states), composition_id)
     return True
 
 

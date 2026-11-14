@@ -111,11 +111,55 @@ def _applied_state(store, plugin_id):
         return "unknown"
     applied = store.applied(plugin_id)
     if not isinstance(applied, dict) or applied.get("composition_id") != composition_id:
+        _reconcile_serving_composition(store)
+        applied = store.applied(plugin_id)
+    if not isinstance(applied, dict) or applied.get("composition_id") != composition_id:
         return "unknown"
     value = applied.get("enabled")
     if type(value) is not bool:
         return "unknown"
     return "enabled" if value else "disabled"
+
+
+def _is_pending(desired, applied, current):
+    """A known state transition is pending; unknown/error states are not queued work."""
+    return (desired != applied and applied in {"enabled", "disabled"}
+            and current not in {"error", "dependency_missing", "incompatible", "missing"})
+
+
+def _reconcile_serving_composition(store):
+    """Idempotently repair an applied row from this fully loaded app only.
+
+    A composition ID is process-local, while the applied table is shared by
+    worker processes. Reconcile only the exact snapshot this serving app
+    already acknowledged, and only if desired state has not advanced since
+    that snapshot. This never activates a plugin or infers state from intent.
+    """
+    runtime = current_app.extensions.get(
+        "47flare.plugin_state.runtime_snapshot")
+    if (not isinstance(runtime, tuple) or len(runtime) != 4
+            or runtime[0] is not store):
+        return False
+    _store, snapshot, actual_states, composition_id = runtime
+    if not isinstance(composition_id, str) or not composition_id:
+        return False
+    manager = current_app.extensions.get("47flare.plugin_manager")
+    states = getattr(manager, "states", None)
+    catalog_ids = getattr(snapshot, "catalog_ids", None)
+    if (not isinstance(states, dict) or not isinstance(catalog_ids, tuple)
+            or set(actual_states) != set(catalog_ids)):
+        return False
+    live_states = {}
+    for name in catalog_ids:
+        state = states.get(name, "missing")
+        live_states[name] = state if state in {"enabled", "missing"} else "disabled"
+    if live_states != actual_states:
+        return False
+    try:
+        return store.record_applied_snapshot(
+            snapshot, actual_states, composition_id) is True
+    except Exception:
+        return False
 
 
 def _plugin_rows(manager, store):
@@ -148,7 +192,10 @@ def _plugin_rows(manager, store):
             "dependencies_known": source is not None,
             "status": {"current": current, "desired": state, "applied": applied},
             "revision": persisted.revision,
-            "pending": state != applied,
+            # Pending means a known enabled/disabled transition is awaiting a
+            # new composition. Unknown and failed runtime states are surfaced
+            # as such and are not mislabelled as queued transitions.
+            "pending": _is_pending(state, applied, current),
             "diagnostic": diagnostic_code,
             "manifest": metadata,
         })
