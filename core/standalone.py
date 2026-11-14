@@ -44,6 +44,39 @@ _PLUGIN_CONFIG_DATABASE = "plugin-config.sqlite3"
 _PLUGIN_CONFIG_KEY = "plugin-config.key"
 
 
+def _validate_standalone_imports(imported_modules, approved_sources):
+    """Reject legacy imports and optional packages outside the host allowlist.
+
+    A host-approved plugin is expected to import its entrypoint package when it
+    is composed. The distribution resolver has already verified that package's
+    installed files and import origin; this check protects the standalone from
+    legacy modules and optional roots that have no corresponding approved
+    source.
+    """
+    imported_roots = {name.split(".", 1)[0] for name in imported_modules
+                      if isinstance(name, str) and name}
+    if imported_roots.intersection({"auth", "legacy_dashboard_composition"}):
+        raise StandaloneConfigurationError(
+            "standalone composition imported legacy code")
+    approved_roots = set()
+    for source in approved_sources:
+        entrypoint = getattr(getattr(source, "manifest", None), "entrypoint", None)
+        if isinstance(entrypoint, str) and ":" in entrypoint:
+            module_name = entrypoint.split(":", 1)[0]
+            approved_roots.add(module_name.split(".", 1)[0])
+    unapproved = imported_roots.intersection(_OPTIONAL_PLUGIN_ROOTS) - approved_roots
+    if unapproved:
+        raise StandaloneConfigurationError(
+            "standalone composition imported unapproved optional code")
+    optional_imports = imported_roots.intersection(_OPTIONAL_PLUGIN_ROOTS)
+    if optional_imports:
+        from .plugin_distributions import is_verified_plugin_module
+        for root in optional_imports:
+            if not is_verified_plugin_module(root):
+                raise StandaloneConfigurationError(
+                    "standalone composition imported optional code outside a verified distribution")
+
+
 class StandaloneConfigurationError(RuntimeError):
     """The standalone instance is absent, unsafe, or incomplete."""
 
@@ -454,9 +487,8 @@ def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state
         raise StandaloneConfigurationError("standalone Core composed an unapproved plugin")
     if plugin_specs and "47flare.plugin_admin.read_only" in app.extensions:
         raise StandaloneConfigurationError("standalone Plugin Manager is unexpectedly read-only")
-    if any(module in set(sys.modules) - before_modules
-           for module in {"auth", "legacy_dashboard_composition", *_OPTIONAL_PLUGIN_ROOTS}):
-        raise StandaloneConfigurationError("standalone composition imported legacy or optional code")
+    _validate_standalone_imports(set(sys.modules) - before_modules,
+                                 manager.sources.values())
     app.extensions["47flare.standalone.config"] = config
     app.extensions["47flare.plugin_configuration.store"] = plugin_config
     app.extensions["47flare.resource_registry"] = resource_registry

@@ -234,6 +234,32 @@ _VERIFIED_IMPORTERS = {}
 _VERIFIED_IMPORTERS_LOCK = threading.RLock()
 
 
+def is_verified_plugin_module(module_name: str) -> bool:
+    """Return whether a loaded module came from the active verified importer."""
+    if not isinstance(module_name, str) or not re.fullmatch(
+            r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*", module_name):
+        return False
+    top_level = module_name.split(".", 1)[0]
+    with _VERIFIED_IMPORTERS_LOCK:
+        importer = _VERIFIED_IMPORTERS.get(top_level)
+    module = sys.modules.get(module_name)
+    spec = getattr(module, "__spec__", None) if module is not None else None
+    entry = importer.modules.get(module_name) if importer is not None else None
+    if (importer is None or entry is None or spec is None
+            or getattr(spec, "loader", None) is not importer
+            or not isinstance(getattr(spec, "origin", None), str)):
+        return False
+    relative, expected_path, _is_package = entry
+    if Path(spec.origin).resolve() != expected_path:
+        return False
+    try:
+        recorded_path, _source = _recorded_file_bytes(
+            importer.verified.distribution, relative, require_hash=True)
+    except (OSError, PluginDistributionError):
+        return False
+    return recorded_path == expected_path
+
+
 def _install_verified_importer(verified: PluginDistribution):
     candidate = _VerifiedPluginImporter(verified)
     with _VERIFIED_IMPORTERS_LOCK:
