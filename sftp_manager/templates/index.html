@@ -14,11 +14,11 @@
       <p>{% if lang == 'pt' %}O inventário autorizado não devolveu alojamentos com gestão SFTP configurada.{% else %}The authorized inventory returned no hostings with configured SFTP management.{% endif %}</p></section>{% endif %}
     <section class="cards" aria-label="{% if lang == 'pt' %}Alojamentos{% else %}Hostings{% endif %}">
       {% for row in rows %}<article class="card">
-        <div class="card-head"><div><p class="eyebrow">{{ row.server }}</p><h2><a href="{{ url_for('sftp_manager.hosting_detail', hosting_id=row.id, lang=lang) }}">{{ row.name }}</a></h2><p class="domain">{{ row.domain }}</p></div>
+        <div class="card-head"><div><p class="eyebrow">{{ row.server }}</p><h2><a href="{{ url_for('sftp_manager.hosting_detail', hosting_ref=row.id, lang=lang) }}">{{ row.name }}</a></h2><p class="domain">{{ row.domain }}</p></div>
           <span class="badge {{ 'ready' if row.available else 'muted' }}">{% if row.available %}{% if lang == 'pt' %}Disponível{% else %}Available{% endif %}{% else %}{% if lang == 'pt' %}Não configurado{% else %}Not configured{% endif %}{% endif %}</span></div>
         <dl><div><dt>{% if lang == 'pt' %}Servidor{% else %}Server{% endif %}</dt><dd>{{ row.endpoint }}:{{ row.port }}</dd></div>
           <div><dt>{% if lang == 'pt' %}Acessos ativos{% else %}Active accesses{% endif %}</dt><dd>{{ row.accesses|selectattr('status', 'equalto', 'active')|list|length }}</dd></div></dl>
-        {% if admin %}<a class="admin-link" href="{{ url_for('sftp_manager.admin_accesses', client_id=row.client_id, hosting_id=row.id) }}">{% if lang == 'pt' %}Administrar acessos{% else %}Manage access{% endif %}</a>{% endif %}
+        {% if admin %}<a class="admin-link" href="{{ url_for('sftp_manager.admin_accesses', client_id=row.client_id, hosting_ref=row.id) }}">{% if lang == 'pt' %}Administrar acessos{% else %}Manage access{% endif %}</a>{% endif %}
       </article>{% endfor %}
     </section>
     <footer>{% if lang == 'pt' %}A chave privada nunca é enviada nem guardada pelo Atlas.{% else %}Your private key is never sent to or stored by Atlas.{% endif %}</footer>

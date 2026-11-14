@@ -72,7 +72,7 @@ def _build(config):
             and paths["sshd_config"] == "/etc/ssh/sshd_config_sftp_demo6"
             and len(hostings) == 1 and demo6_profile is not None
             and demo6_profile.hosting_id == "demo6"
-            and demo6_profile.slots == ("demo_demo6",)):
+            and demo6_profile.slots == ("sftp_demo6e2e",)):
         # LXC's systemd manager inherits NoNewPrivs=1, so sudo cannot cross
         # the UID boundary from this unprivileged service. The dedicated sshd
         # unit writes a root-owned `sshd -T` snapshot before starting; its

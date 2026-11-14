@@ -30,7 +30,7 @@ _ACCESS_ID = re.compile(r"[a-f0-9]{32}\Z")
 _OPERATION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\Z")
 _SERVER_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}\Z")
 _HOSTING_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
-_SFTP_USER = re.compile(r"(?:sftp_[a-z0-9]{8,27}|demo_demo6)\Z")
+_SFTP_USER = re.compile(r"sftp_[a-z0-9]{8,27}\Z")
 _MAX_BODY = 16384
 
 
@@ -247,8 +247,7 @@ class OpenSSHPolicyProbe:
             and values.get("x11forwarding") == "no"
             and values.get("permittunnel") == "no"
             and values.get("permittty") == "no"
-            and (username != "demo_demo6"
-                 or values.get("allowusers") == "demo_demo6"))
+            and username in values.get("allowusers", "").split())
 
 
 class SftpLinuxAgent:
@@ -551,15 +550,19 @@ class SftpLinuxAgent:
                 if (user.pw_shell.rsplit("/", 1)[-1] != "nologin"
                         or user.pw_uid == 0 or user.pw_gid == 0):
                     return False
-                if username == "demo_demo6":
-                    # The DEV adapter reuses the existing demo6 site owner so
-                    # PHP-FPM/Nginx ownership remains unchanged. OpenSSH's
-                    # dedicated config, not passwd's home, pins the chroot.
+                if username == "sftp_demo6e2e":
+                    # demo_demo6 stays locked for other services. The demo6
+                    # DEV slot is a dedicated nologin SSH identity sharing the
+                    # site's existing UID/GID, so PHP-FPM ownership and webroot
+                    # modes remain unchanged. The separate SFTP daemon's own
+                    # AllowUsers/Match/Chroot policy constrains this identity.
+                    site_owner_uid = pwd.getpwnam("demo_demo6").pw_uid
                     if (profile.hosting_id != "demo6"
                             or str(jail) != "/srv/47flare-sftp-demo6"
-                            or profile.slots != ("demo_demo6",)
+                            or profile.slots != ("sftp_demo6e2e",)
                             or profile.site_group != "www-data"
-                            or site_metadata.st_uid != user.pw_uid
+                            or user.pw_uid != site_owner_uid
+                            or site_metadata.st_uid != site_owner_uid
                             or not stat.S_IMODE(site_metadata.st_mode) & stat.S_IWUSR
                             or not stat.S_IMODE(site_metadata.st_mode) & stat.S_IXUSR
                             or group_id in os.getgrouplist(username, user.pw_gid)):

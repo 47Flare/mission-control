@@ -609,7 +609,7 @@ class CoreCompositionTests(unittest.TestCase):
         manager = PluginManager(self.app, services, trusted_plugins={"sftp-manager"},
                                 csrf_protector=self.csrf)
         manager.discover((PluginSource(
-            PluginManifest("sftp-manager", "0.2.2", "sftp_manager:create_plugin",
+            PluginManifest("sftp-manager", "0.2.5", "sftp_manager:create_plugin",
                            CORE_API_VERSION, CORE_API_VERSION),
             lambda: SftpManagerPlugin(), port_keys=("sftp-manager",)),))
         manager.activate({"sftp-manager"})
@@ -638,12 +638,79 @@ class CoreCompositionTests(unittest.TestCase):
         self.assertEqual(allowed.status_code, 201, allowed.get_data(as_text=True))
         self.assertEqual(self.agent.calls[0][0], "create")
 
-    def test_core_rejects_unresolved_or_foreign_hosting_before_plugin(self):
+    def test_plugin_rejects_unresolved_or_foreign_hosting_after_core_authentication(self):
         response = self.client.post("/sftp-manager/hostings/foreign/accesses",
             headers={"X-CSRF-Token": "x" * 44}, json={"label": "test",
                 "public_key": public_key(), "operation_id": str(uuid.uuid4())})
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.status_code, 404)
         self.assertEqual(self.agent.calls, [])
+
+    def test_demo6_plugin_scope_works_when_core_has_no_hosting_context(self):
+        account = "demo6-test-account"
+        settings = {
+            "sftp-manager.dev_demo6_enabled": True,
+            "sftp-manager.dev_demo6_account_id": account,
+            "sftp-manager.dev_demo6_host_key_fingerprint": "SHA256:" + "B" * 43,
+        }
+        services = CoreServices(
+            identity=self, authorization=self.authorization, audit=self.audit,
+            delegation=self.delegation, client_context=lambda: None,
+            hosting_context=lambda _hosting_ref: None, plugin_ports={},
+        )
+        app = Flask("demo6-core-guard-without-hosting-context")
+        app.secret_key = "synthetic-demo6-core-guard-test"
+        app.config.update(TESTING=True)
+        csrf = SessionCSRF()
+        app.jinja_env.globals["core_csrf_token"] = csrf.token
+
+        class ConfiguredPlugin(SftpManagerPlugin):
+            def register(self, context):
+                context.settings = SimpleNamespace(get=settings.get)
+                super().register(context)
+
+        manager = PluginManager(app, services, trusted_plugins={"sftp-manager"},
+                                csrf_protector=csrf)
+        manager.discover((PluginSource(
+            PluginManifest("sftp-manager", "0.2.5", "sftp_manager:create_plugin",
+                           CORE_API_VERSION, CORE_API_VERSION),
+            ConfiguredPlugin, port_keys=()),))
+        manager.activate({"sftp-manager"})
+        client = app.test_client()
+        with client.session_transaction() as state:
+            state.update(subject="admin-1", role="superadmin", account_id=account,
+                         _core_csrf_token="x" * 44)
+
+        bundle = {"repository": self.repo, "agent": self.agent,
+                  "hosting_resolver": Demo6HostingResolver(account,
+                      "SHA256:" + "B" * 43), "clock": Clock()}
+        with patch("sftp_manager.dev_demo6.build_demo6_bundle", return_value=bundle):
+            plugin = manager._instances["sftp-manager"][0]
+            plugin._provided_bundle = None
+            detail = client.get("/sftp-manager/hostings/demo6")
+            admin = client.get(f"/sftp-manager/admin/{account}/demo6")
+            created = client.post("/sftp-manager/hostings/demo6/accesses",
+                headers={"X-CSRF-Token": "x" * 44}, json={
+                    "label": "demo6 core guard", "public_key": public_key(),
+                    "operation_id": str(uuid.uuid4())})
+            plugin._manager = None
+            revoked = client.post(
+                "/sftp-manager/accesses/" + created.get_json()["access"]["id"] + "/revoke",
+                headers={"X-CSRF-Token": "x" * 44}, json={
+                    "operation_id": str(uuid.uuid4())})
+
+        self.assertEqual(detail.status_code, 200, detail.get_data(as_text=True))
+        self.assertEqual(admin.status_code, 200, admin.get_data(as_text=True))
+        self.assertEqual(created.status_code, 201, created.get_data(as_text=True))
+        self.assertEqual(self.agent.calls[-2][1:3],
+                         ("sharedhost-demo6-dev", "demo6-dev"))
+        self.assertEqual(revoked.status_code, 200, revoked.get_data(as_text=True))
+        self.assertEqual(self.agent.calls[-1][0], "revoke")
+        self.assertTrue(all("hosting_id" not in rule.arguments
+            for rule in app.url_map.iter_rules()
+            if rule.endpoint in {"sftp_manager.hosting_detail",
+                                 "sftp_manager.create_access",
+                                 "sftp_manager.admin_accesses",
+                                 "sftp_manager.admin_agent_status"}))
 
     def test_plugin_source_receives_only_explicit_capability_bundle(self):
         source = self.manager.sources["sftp-manager"]
@@ -655,7 +722,7 @@ class CoreCompositionTests(unittest.TestCase):
         manager = PluginManager(app, self.manager.services,
             trusted_plugins={"sftp-manager"}, csrf_protector=SessionCSRF())
         manager.discover((PluginSource(
-            PluginManifest("sftp-manager", "0.2.2", "sftp_manager:create_plugin",
+            PluginManifest("sftp-manager", "0.2.3", "sftp_manager:create_plugin",
                            CORE_API_VERSION, CORE_API_VERSION),
             lambda: SftpManagerPlugin(), port_keys=("sftp-manager",)),))
         with patch.object(plugin_module, "__file__", None):

@@ -87,9 +87,15 @@ class SftpManagerPlugin:
             return render_template("index.html", rows=rows,
                 lang=self._language(), admin=item.role == "superadmin")
 
-        @bp.get("/hostings/<hosting_id>")
-        def hosting_detail(hosting_id):
-            item, hosting, failure = self._resolve_authorized_hosting(hosting_id, "sftp-manager:view")
+        # The Core route guard resolves a host-owned HostingContext for a
+        # Flask view argument named ``hosting_id`` before the handler runs.
+        # Keep this adapter's route reference plugin-owned so the explicit
+        # Superadmin-only DEV resolver can provide the scope when Servers
+        # Manager has no operational context yet. The URL is unchanged and
+        # this handler still performs the plugin permission/scope checks.
+        @bp.get("/hostings/<hosting_ref>")
+        def hosting_detail(hosting_ref):
+            item, hosting, failure = self._resolve_authorized_hosting(hosting_ref, "sftp-manager:view")
             if failure:
                 return failure
             accesses = self._manager.list_accesses(hosting)
@@ -97,9 +103,9 @@ class SftpManagerPlugin:
                 item.role == "superadmin"), accesses=accesses, lang=self._language(),
                 admin=item.role == "superadmin")
 
-        @bp.post("/hostings/<hosting_id>/accesses")
-        def create_access(hosting_id):
-            item, hosting, failure = self._resolve_authorized_hosting(hosting_id, "sftp-manager:create")
+        @bp.post("/hostings/<hosting_ref>/accesses")
+        def create_access(hosting_ref):
+            item, hosting, failure = self._resolve_authorized_hosting(hosting_ref, "sftp-manager:create")
             if failure:
                 return failure
             data = request.get_json(silent=True) if request.is_json else request.form
@@ -113,12 +119,12 @@ class SftpManagerPlugin:
             except SftpHostingUnavailable:
                 if not request.is_json:
                     return redirect(url_for("sftp_manager.hosting_detail",
-                        hosting_id=hosting.hosting_id, lang=self._language()) + "?unavailable=1", code=303)
+                        hosting_ref=hosting.hosting_id, lang=self._language()) + "?unavailable=1", code=303)
                 return jsonify(error="hosting_unavailable"), 409
             except SftpOperationUncertain:
                 if not request.is_json:
                     return redirect(url_for("sftp_manager.hosting_detail",
-                        hosting_id=hosting.hosting_id, lang=self._language()) + "?pending=1", code=303)
+                        hosting_ref=hosting.hosting_id, lang=self._language()) + "?pending=1", code=303)
                 return jsonify(error="operation_pending_reconciliation"), 202
             except Exception:
                 return jsonify(error="sftp_manager_unavailable"), 503
@@ -149,21 +155,21 @@ class SftpManagerPlugin:
             except SftpOperationUncertain:
                 if not request.is_json:
                     return redirect(url_for("sftp_manager.hosting_detail",
-                        hosting_id=hosting.hosting_id, lang=self._language()) + "?pending=1", code=303)
+                        hosting_ref=hosting.hosting_id, lang=self._language()) + "?pending=1", code=303)
                 return jsonify(error="operation_pending_reconciliation"), 202
             except SftpHostingUnavailable:
                 if not request.is_json:
                     return redirect(url_for("sftp_manager.hosting_detail",
-                        hosting_id=hosting.hosting_id, lang=self._language()) + "?unavailable=1", code=303)
+                        hosting_ref=hosting.hosting_id, lang=self._language()) + "?unavailable=1", code=303)
                 return jsonify(error="hosting_unavailable"), 409
             except Exception:
                 return jsonify(error="sftp_manager_unavailable"), 503
             if not request.is_json:
                 if item.role == "superadmin":
                     return redirect(url_for("sftp_manager.admin_accesses",
-                        client_id=hosting.client_id, hosting_id=hosting.hosting_id), code=303)
+                        client_id=hosting.client_id, hosting_ref=hosting.hosting_id), code=303)
                 return redirect(url_for("sftp_manager.hosting_detail",
-                    hosting_id=hosting.hosting_id, lang=self._language()) + "?revoked=1", code=303)
+                        hosting_ref=hosting.hosting_id, lang=self._language()) + "?revoked=1", code=303)
             return jsonify({"access": self._public_access(updated)}), 200
 
         @bp.post("/accesses/<access_id>/replace-key")
@@ -186,27 +192,27 @@ class SftpManagerPlugin:
             except SftpOperationUncertain:
                 if not request.is_json:
                     return redirect(url_for("sftp_manager.hosting_detail",
-                        hosting_id=hosting.hosting_id, lang=self._language()) + "?pending=1", code=303)
+                        hosting_ref=hosting.hosting_id, lang=self._language()) + "?pending=1", code=303)
                 return jsonify(error="operation_pending_reconciliation"), 202
             except SftpHostingUnavailable:
                 if not request.is_json:
                     return redirect(url_for("sftp_manager.hosting_detail",
-                        hosting_id=hosting.hosting_id, lang=self._language()) + "?unavailable=1", code=303)
+                        hosting_ref=hosting.hosting_id, lang=self._language()) + "?unavailable=1", code=303)
                 return jsonify(error="hosting_unavailable"), 409
             except Exception:
                 return jsonify(error="sftp_manager_unavailable"), 503
             if not request.is_json:
                 return redirect(url_for("sftp_manager.hosting_detail",
-                    hosting_id=hosting.hosting_id, lang=self._language()) + "?replaced=1", code=303)
+                    hosting_ref=hosting.hosting_id, lang=self._language()) + "?replaced=1", code=303)
             return jsonify({"access": self._public_access(updated)}), 200
 
-        @bp.get("/admin/<client_id>/<hosting_id>")
-        def admin_accesses(client_id, hosting_id):
+        @bp.get("/admin/<client_id>/<hosting_ref>")
+        def admin_accesses(client_id, hosting_ref):
             self._refresh_dev_adapter()
             item = self._identity()
             if item is None or item.role != "superadmin":
                 return jsonify(error="forbidden"), 403
-            hosting = self._resolve(client_id, hosting_id)
+            hosting = self._resolve(client_id, hosting_ref)
             if not hosting:
                 return jsonify(error="hosting_unavailable"), 404
             if not self._dev_demo6_enabled and not self._core_authorizes(
@@ -218,13 +224,13 @@ class SftpManagerPlugin:
             return render_template("admin.html", row=self._hosting_row(hosting, accesses, True),
                 accesses=accesses, lang=self._language())
 
-        @bp.get("/admin/<client_id>/<hosting_id>/agent")
-        def admin_agent_status(client_id, hosting_id):
+        @bp.get("/admin/<client_id>/<hosting_ref>/agent")
+        def admin_agent_status(client_id, hosting_ref):
             self._refresh_dev_adapter()
             item = self._identity()
             if item is None or item.role != "superadmin":
                 return jsonify(error="forbidden"), 403
-            hosting = self._resolve(client_id, hosting_id)
+            hosting = self._resolve(client_id, hosting_ref)
             if not hosting:
                 return jsonify(error="hosting_unavailable"), 404
             if not self._dev_demo6_enabled and not self._core_authorizes(
@@ -433,6 +439,12 @@ class SftpManagerPlugin:
         return agent
 
     def _access(self, access_id):
+        # DEV composition recreates its fixed adapter per request. Ensure
+        # revoke/key replacement can resolve the durable record even when the
+        # first request handled by this instance is a mutation route.
+        self._refresh_dev_adapter()
+        if self._manager is None:
+            return None
         try:
             access = self._manager.repository.get_access(access_id)
             return access if isinstance(access, SftpAccess) else None

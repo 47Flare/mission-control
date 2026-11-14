@@ -23,7 +23,7 @@
     </section>
     {% if row.available %}<section class="panel"><h2>{% if lang == 'pt' %}Criar acesso{% else %}Create access{% endif %}</h2>
       <p>{% if lang == 'pt' %}Importa uma chave pública OpenSSH Ed25519. Nunca coles uma chave privada. Para gerar um par localmente, segue as instruções abaixo.{% else %}Import an OpenSSH Ed25519 public key. Never paste a private key. See the instructions below to generate a key pair locally.{% endif %}</p>
-      <form method="post" action="{{ url_for('sftp_manager.create_access', hosting_id=row.id) }}" class="stack">
+      <form method="post" action="{{ url_for('sftp_manager.create_access', hosting_ref=row.id) }}" class="stack">
         <input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}"><input type="hidden" name="operation_id" value="">
         <label>{% if lang == 'pt' %}Descrição{% else %}Description{% endif %}<input name="label" maxlength="80" required placeholder="{% if lang == 'pt' %}Portátil pessoal{% else %}Personal laptop{% endif %}"></label>
         <label>{% if lang == 'pt' %}Chave pública Ed25519{% else %}Ed25519 public key{% endif %}<textarea name="public_key" rows="4" required spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="ssh-ed25519 AAAA…"></textarea></label>
