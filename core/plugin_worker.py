@@ -41,6 +41,43 @@ def _approved_task_declarations(instance_root):
                  if source.manifest.periodic_tasks)
 
 
+def _assert_applied_composition(store, catalog_ids, manager_states):
+    """Fail closed unless this worker matches the web-served composition.
+
+    The worker is allowed to execute only handlers from the exact desired
+    snapshot that the serving Core acknowledged.  A shared composition ID
+    prevents mixing rows from interrupted or stale web compositions.
+    """
+    snapshot = store.snapshot(tuple(catalog_ids))
+    composition_ids = set()
+    for plugin_id in catalog_ids:
+        desired = snapshot.desired.get(plugin_id)
+        applied = store.applied(plugin_id)
+        actual = manager_states.get(plugin_id, "missing")
+        if (applied is None or desired is None
+                or applied["revision"] != store.get(plugin_id).revision
+                or applied["enabled"] != desired
+                or applied["enabled"] != (actual == "enabled")
+                or actual not in {"enabled", "disabled", "missing"}):
+            raise RuntimeError("worker_composition_not_applied")
+        composition_ids.add(applied["composition_id"])
+    if store.snapshot(tuple(catalog_ids)).revision != snapshot.revision:
+        raise RuntimeError("worker_plugin_state_changed")
+    if not composition_ids or len(composition_ids) != 1 or not next(iter(composition_ids)):
+        raise RuntimeError("worker_composition_inconsistent")
+    return next(iter(composition_ids))
+
+
+def _guard_task_handlers(handlers, store, catalog_ids, manager_states):
+    guarded = {}
+    for task_key, handler in handlers.items():
+        def execute(handler=handler):
+            _assert_applied_composition(store, catalog_ids, manager_states)
+            return handler()
+        guarded[task_key] = execute
+    return guarded
+
+
 def run(instance_root: str | Path, *, stop_event=None, poll_seconds=2):
     root = Path(instance_root).expanduser().absolute()
     task_sources = _approved_task_declarations(root)
@@ -53,8 +90,20 @@ def run(instance_root: str | Path, *, stop_event=None, poll_seconds=2):
         # worker composes an isolated manager solely to execute approved tasks.
         app = create_standalone_app(root, acknowledge_plugin_state=False)
         manager = app.extensions["47flare.plugin_manager"]
+        state_store = app.extensions["47flare.plugin_state.store"]
+        catalog_ids = tuple(app.extensions["47flare.standalone.plugin_catalog"])
         handlers = dict(manager.periodic_tasks)
         declarations = _periodic_tasks(manager)
+        # Recheck persisted authorization immediately before each callback.
+        # A stale worker may stay alive briefly during a web composition
+        # restart; it must never run a task with revoked or pending state.
+        try:
+            _assert_applied_composition(state_store, catalog_ids, manager.states)
+        except Exception:
+            manager.shutdown()
+            raise
+        handlers = _guard_task_handlers(handlers, state_store, catalog_ids,
+                                        manager.states)
     else:
         handlers = {}
         declarations = ()

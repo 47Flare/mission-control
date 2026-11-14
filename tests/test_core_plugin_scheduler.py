@@ -4,10 +4,86 @@ from pathlib import Path
 from unittest.mock import patch
 
 from core.plugin_scheduler import PeriodicTask, PeriodicTaskRunner, SQLiteTaskState
-from core.plugin_worker import _approved_task_declarations
+from core.plugin_worker import (_approved_task_declarations,
+                                _assert_applied_composition,
+                                _guard_task_handlers)
 
 
 class PeriodicTaskTests(unittest.TestCase):
+    class StateStore:
+        def __init__(self, enabled=True, revision=3, applied_revision=3,
+                     composition_id="composition-a"):
+            self.enabled = enabled
+            self.revision = revision
+            self.applied_revision = applied_revision
+            self.composition_id = composition_id
+
+        def snapshot(self, catalog_ids):
+            from types import SimpleNamespace
+            return SimpleNamespace(desired={plugin_id: self.enabled
+                                            for plugin_id in catalog_ids},
+                                   revision=self.revision)
+
+        def get(self, _plugin_id):
+            from types import SimpleNamespace
+            return SimpleNamespace(revision=self.revision)
+
+        def applied(self, _plugin_id):
+            return {"enabled": self.enabled, "revision": self.applied_revision,
+                    "composition_id": self.composition_id}
+
+    def test_worker_accepts_coherent_applied_web_composition(self):
+        store = self.StateStore()
+        self.assertEqual(_assert_applied_composition(
+            store, ("domain-watcher",), {"domain-watcher": "enabled"}),
+            "composition-a")
+
+    def test_worker_rejects_pending_or_revoked_plugin_state(self):
+        cases = (
+            (self.StateStore(revision=4), {"domain-watcher": "enabled"}),
+            (self.StateStore(enabled=False), {"domain-watcher": "enabled"}),
+            (self.StateStore(applied_revision=2), {"domain-watcher": "enabled"}),
+            (self.StateStore(), {"domain-watcher": "disabled"}),
+        )
+        for store, states in cases:
+            with self.subTest(states=states, revision=store.revision):
+                with self.assertRaisesRegex(RuntimeError, "worker_composition_not_applied"):
+                    _assert_applied_composition(store, ("domain-watcher",), states)
+
+    def test_worker_rejects_mixed_composition_ids(self):
+        class MixedStore(self.StateStore):
+            def applied(self, plugin_id):
+                result = super().applied(plugin_id)
+                result["composition_id"] = "composition-" + plugin_id
+                return result
+        with self.assertRaisesRegex(RuntimeError, "worker_composition_inconsistent"):
+            _assert_applied_composition(
+                MixedStore(), ("domain-watcher", "ticker"),
+                {"domain-watcher": "enabled", "ticker": "enabled"})
+
+    def test_worker_rechecks_state_immediately_before_task(self):
+        store = self.StateStore()
+        invoked = []
+        handlers = _guard_task_handlers(
+            {"domain-watcher:probe": lambda: invoked.append("ran")}, store,
+            ("domain-watcher",), {"domain-watcher": "enabled"})
+        store.revision = 4  # Desired state changed after worker startup.
+        with self.assertRaisesRegex(RuntimeError, "worker_composition_not_applied"):
+            handlers["domain-watcher:probe"]()
+        self.assertEqual(invoked, [])
+
+    def test_worker_rejects_snapshot_changed_during_validation(self):
+        class RacyStore(self.StateStore):
+            calls = 0
+            def snapshot(self, catalog_ids):
+                self.calls += 1
+                if self.calls == 2:
+                    self.revision += 1
+                return super().snapshot(catalog_ids)
+        with self.assertRaisesRegex(RuntimeError, "worker_plugin_state_changed"):
+            _assert_applied_composition(
+                RacyStore(), ("domain-watcher",), {"domain-watcher": "enabled"})
+
     def test_idle_worker_inspects_catalog_without_composing_plugins(self):
         with patch("core.standalone._load_plugin_catalog", return_value=()), \
              patch("core.plugin_sources.core_plugin_sources", return_value=()):

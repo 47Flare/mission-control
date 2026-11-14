@@ -1,5 +1,7 @@
 [Unit]
 Description=47Flare Core isolated plugin task worker
+StartLimitIntervalSec=300
+StartLimitBurst=3
 After=network-online.target
 Wants=network-online.target
 Requires=47flare-core-standalone.service
@@ -11,10 +13,10 @@ Type=simple
 User=flarecore
 Group=flarecore
 UMask=0077
-WorkingDirectory=/opt/47flare-core-standalone/releases/@RELEASE@/app
+WorkingDirectory=/opt/47flare-core-standalone/current/app
 ExecStart=/opt/47flare-core-standalone/venv/bin/python -m core.plugin_worker --instance-root /opt/47flare-core-standalone/instance
 Restart=on-failure
-RestartSec=5
+RestartSec=30
 TimeoutStopSec=65
 KillMode=mixed
 NoNewPrivileges=true
