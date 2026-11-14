@@ -6,6 +6,8 @@ A distribuição `47flare-sql-manager-plugin` passou para **0.5.0**. Mantém Plu
 
 O adaptador agora oferece TCP/TLS direto e SSH local forwarding como transportes selecionáveis por configuração confiável. O SSH é opcional; sem `ssh` na configuração, o transporte TCP anterior continua a funcionar.
 
+Para a especificação implementável da porta host-owned, configuração Atlas e passos de catálogo DEV, ver [SQL_MANAGER_ATLAS_PORT_V1.md](SQL_MANAGER_ATLAS_PORT_V1.md).
+
 ## Segurança do transporte
 
 - `SSHForwardConfig` exige host, porta, utilizador e fingerprint SHA-256 OpenSSH explicitamente confiados. A fingerprint é comparada antes de autenticar; uma chave desconhecida ou alterada falha fechada.
