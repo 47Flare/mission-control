@@ -1,4 +1,4 @@
-# Servers Manager — plugin Atlas 1.3.0
+# Servers Manager — plugin Atlas 1.4.0
 
 Package independente para inventário administrativo de servidores, máquinas virtuais e containers. Compatibilidade: Plugin Contract v1.0, Core API 1.1.0, Resource Registry v1 e contratos administrativos Atlas para diretório/contexto de contas e resolução de associações. A implementação acrescenta funcionalidades à S01 sem alterar os modelos ou os tipos de Registry existentes para servidores.
 
@@ -43,4 +43,14 @@ Não existe no SDK/Registry consultado um contrato de leitura partilhada e autor
 
 ## Testes
 
-`tests/test_servers_manager.py`: 37 testes passam contra os contratos Atlas e o `SQLiteResourceRegistry` real. Cobrem migração S01–S03, caminhos POSIX/Windows, associação a host/alojamento/sites, unicidade da raiz documental, isolamento por conta, metadados allowlisted, publicação/revogação de relações, CRUD HTTP Superadmin com CSRF e bloqueio de utilizadores sem privilégios.
+## S04B — Serviços e bases de dados (inventário declarativo)
+
+O schema 5 acrescenta serviços de bases de dados e bases lógicas registadas, com IDs estáveis, timestamps, ambiente, estado administrativo e relações explícitas. Um serviço pode ser externo ou estar alojado num servidor, VM ou container; uma base pertence a um serviço e pode associar-se a vários sites. A hierarquia operacional existente continua a determinar apenas o anfitrião direto. As contas da base têm de pertencer ao serviço, e os sites associados têm de partilhar pelo menos uma conta com a base. Não há herança implícita de acesso.
+
+O Registry v1 declara `database_service` e `database`, mais relações server/VM/container→serviço, serviço→base e site→base. A publicação é por associação real de serviço à conta e usa outbox/checkpoints recuperáveis. A allowlist publica apenas nome administrativo, ambiente, estado administrativo e motor do serviço. Endpoint, porta, protocolo, versão de motor, nome real da base e descrição ficam privados. O plugin não liga ao servidor de bases nem executa SQL.
+
+A interface administrativa PT/EN permite listar, registar, editar, associar a host, contas e sites, consultar detalhe e arquivar serviços/bases. Rotas exigem Superadmin no backend e POST usa CSRF do Core. Serviços com bases ativas ou ainda publicadas não podem ser arquivados nem perder associações necessárias; não há cascata de eliminação.
+
+Interoperabilidade futura com SQL Manager continua sem contrato de provider/importação aprovado: requer ingestão autorizada e idempotente, mapeamento de IDs, origem, confirmação de operações/tombstones e reconciliação de renomeações/migrações. Esta versão não depende do SQL Manager nem altera o seu plugin.
+
+`tests/test_servers_manager.py`: 40 testes passam contra os contratos Atlas e o `SQLiteResourceRegistry` real. Incluem migração schema 4→5, isolamento e associação explícita, metadados allowlisted, publicação/update/revogação das relações, integração HTTP Superadmin com CSRF e bloqueio de utilizadores sem privilégios. A instalação DEV não faz parte da S04B.

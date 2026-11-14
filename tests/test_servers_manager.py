@@ -247,7 +247,7 @@ class InventoryStoreTests(unittest.TestCase):
         self.assertEqual(reopened.accounts(server["id"]), ["acct_a"])
         db = reopened._connect()
         try:
-            self.assertEqual(db.execute("SELECT version FROM inventory_schema").fetchone()[0], 4)
+            self.assertEqual(db.execute("SELECT version FROM inventory_schema").fetchone()[0], 5)
         finally:
             db.close()
 
@@ -370,7 +370,7 @@ class InventoryStoreTests(unittest.TestCase):
         self.assertEqual(reopened.get_instance(instance["id"])["id"], instance["id"])
         db = reopened._connect()
         try:
-            self.assertEqual(db.execute("SELECT version FROM inventory_schema").fetchone()[0], 4)
+            self.assertEqual(db.execute("SELECT version FROM inventory_schema").fetchone()[0], 5)
             self.assertEqual([row[0] for row in db.execute(
                 "SELECT account_id FROM instance_accounts WHERE instance_id=?", (instance["id"],))], ["acct_a"])
         finally:
@@ -387,14 +387,57 @@ class InventoryStoreTests(unittest.TestCase):
             db.close()
         reopened = InventoryStore(str(self.store.path))
         self.assertEqual(reopened.get(server["id"])["id"], server["id"])
-        self.assertEqual(reopened.get_instance(instance["id"])["id"], instance["id"])
         self.assertEqual(reopened.get_instance(instance["id"])["accounts"], ["acct_a"])
         db = reopened._connect()
         try:
-            self.assertEqual(db.execute("SELECT version FROM inventory_schema").fetchone()[0], 4)
-            self.assertTrue(db.execute("SELECT 1 FROM directory_registry_outbox").fetchone() is None)
+            self.assertEqual(db.execute("SELECT version FROM inventory_schema").fetchone()[0], 5)
+            self.assertIsNone(db.execute("SELECT 1 FROM directory_registry_outbox").fetchone())
         finally:
             db.close()
+    def test_schema_four_migrates_to_five_without_losing_existing_records(self):
+        server = self.store.create(form("migration-host"), "acct_a")
+        instance = self.store.create_instance({"name": "migration-vm", "status": "active", "environment": "development"},
+                                              "virtual_machine", "server", server["id"], "acct_a")
+        hosting = self.store.create_hosting({"name": "migration-hosting", "hosting_type": "shared", "status": "active",
+            "environment": "development"}, "server", server["id"], "acct_a")
+        site = self.store.create_site({"name": "migration-site", "status": "active", "environment": "development"},
+                                      hosting["id"], "acct_a")
+        directory = self.store.create_directory({"name": "migration-dir", "directory_type": "document_root",
+            "path": "/tmp/migration", "status": "active", "environment": "development"},
+            "server", server["id"], hosting["id"], "acct_a", [site["id"]], [site["id"]])
+        db = self.store._connect()
+        try:
+            db.execute("UPDATE inventory_schema SET version=4")
+        finally:
+            db.close()
+        reopened = InventoryStore(str(self.store.path))
+        self.assertEqual(reopened.get(server["id"])["name"], "migration-host")
+        self.assertEqual(reopened.get_instance(instance["id"])["accounts"], ["acct_a"])
+        self.assertEqual(reopened._logical_get("site", site["id"])["id"], site["id"])
+        self.assertEqual(reopened.get_directory(directory["id"])["id"], directory["id"])
+        db = reopened._connect()
+        try:
+            self.assertEqual(db.execute("SELECT version FROM inventory_schema").fetchone()[0], 5)
+        finally:
+            db.close()
+
+    def test_database_inventory_enforces_explicit_account_scope_and_stable_ids(self):
+        server = self.store.create(form("database-host"), "acct_a\nacct_b")
+        service = self.store.create_database_service({"name": "DB service", "engine": "postgresql", "status": "active",
+            "environment": "development", "ownership": "internal", "endpoint": "private.test", "port": "5432"},
+            "server", server["id"], "acct_a")
+        with self.assertRaisesRegex(InventoryValidationError, "database_service_account_mismatch"):
+            self.store.create_database({"name": "bad", "database_name": "bad", "status": "active",
+                "environment": "development"}, service["id"], "acct_b")
+        database = self.store.create_database({"name": "App DB", "database_name": "real_app_schema", "status": "active",
+            "environment": "development"}, service["id"], "acct_a")
+        updated = self.store.update_database(database["id"], {"name": "App DB renamed", "database_name": "new_schema",
+            "status": "active", "environment": "staging"}, service["id"], "acct_a")
+        self.assertEqual(updated["id"], database["id"])
+        self.assertEqual(self.store.get_database(database["id"])["database_name"], "new_schema")
+        with self.assertRaisesRegex(InventoryValidationError, "database_service_has_active_databases"):
+            self.store.archive_database_service(service["id"])
+        self.assertEqual(self.store.get_database(database["id"])["accounts"], ["acct_a"])
 
     def test_hostings_and_sites_validate_direct_parent_and_account_scope(self):
         server = self.store.create(form(), "acct_a\nacct_b")
@@ -504,8 +547,9 @@ class PluginIntegrationTests(unittest.TestCase):
         self.assertEqual((manifest.name, manifest.resource_registry_version), ("servers-manager", 1))
         self.assertEqual(manifest.resource_types[0]["id"], "server")
         self.assertEqual({item["id"] for item in manifest.resource_types},
-                         {"server", "virtual_machine", "container", "hosting", "site", "directory"})
-        self.assertEqual(len(manifest.resource_relations), 15)
+                         {"server", "virtual_machine", "container", "hosting", "site", "directory",
+                          "database_service", "database"})
+        self.assertEqual(len(manifest.resource_relations), 20)
         self.assertEqual(manifest.navigation[0]["roles"], ["superadmin"])
         self.assertEqual(create_plugin().__class__.__name__, "ServersManagerPlugin")
 
@@ -698,6 +742,60 @@ class PluginIntegrationTests(unittest.TestCase):
             site_two = inventory.create_site({"name": "Synthetic Site Two", "status": "active",
                                               "environment": "production"}, hosting["id"], account_a)
             inventory.sync_logical("site", site_two["id"], view, resolver)
+            database_service = inventory.create_database_service({"name": "Synthetic DB service", "engine": "mariadb",
+                "engine_version": "11", "status": "active", "environment": "development", "ownership": "internal",
+                "endpoint": "db.internal.test", "port": "3306", "protocol": "mysql"},
+                "virtual_machine", vm["id"], account_a)
+            inventory.retry_pending(view, resolver)
+            inventory.retry_pending_instances(view, resolver, "active")
+            inventory.retry_pending_hostings(view, resolver, "active")
+            inventory.retry_pending_sites(view, resolver, "active")
+            self.assertIsNotNone(inventory._instance_ref(vm["id"], account_a))
+            inventory.sync_database_resource("database_service", database_service["id"], view, resolver)
+            actual_db_service = view.register(account_a, actual_service_id, "database_service", database_service["id"], {
+                "name": "Synthetic DB service", "environment": "development", "administrative_status": "active",
+                "engine": "mariadb"})
+            self.assertEqual(set(actual_db_service.metadata), {"name", "environment", "administrative_status", "engine"})
+            self.assertEqual(inventory._database_relations("database_service", database_service["id"], account_a)[0]["relation_type"],
+                             "servers-manager.virtual_machine.hosts_database_service")
+            database = inventory.create_database({"name": "Synthetic inventory DB", "database_name": "private_schema",
+                "status": "active", "environment": "development", "description": "private"},
+                database_service["id"], account_a, [site_two["id"]])
+            inventory.sync_database_resource("database", database["id"], view, resolver)
+            published_db = view.register(account_a, actual_service_id, "database", database["id"], {
+                "name": "Synthetic inventory DB", "environment": "development", "administrative_status": "active"})
+            self.assertEqual(set(published_db.metadata), {"name", "environment", "administrative_status"})
+            self.assertNotIn("private_schema", repr(published_db.metadata))
+            self.assertEqual({row["relation_type"] for row in inventory._database_relations("database", database["id"], account_a)},
+                {"servers-manager.database_service.contains_database", "servers-manager.site.uses_database"})
+            hosting_b = inventory.create_hosting({"name": "Tenant B hosting", "hosting_type": "shared",
+                "status": "active", "environment": "development"}, "server", host["id"], account_b)
+            inventory.sync_logical("hosting", hosting_b["id"], view, resolver)
+            active_site_b = inventory.create_site({"name": "Active tenant B site", "status": "active",
+                "environment": "development"}, hosting_b["id"], account_b)
+            inventory.sync_logical("site", active_site_b["id"], view, resolver)
+            with self.assertRaises(ResourceRegistryDenied):
+                view.relate(inventory._logical_ref("site", active_site_b["id"], account_b)["resource_id"],
+                            "servers-manager.site.uses_database", published_db.id)
+            changed_db = inventory.update_database(database["id"], {"name": "Synthetic inventory DB v2",
+                "database_name": "private_schema_renamed", "status": "active", "environment": "staging",
+                "description": "private"}, database_service["id"], account_a, [])
+            self.assertEqual(changed_db["id"], database["id"])
+            inventory.sync_database_resource("database", database["id"], view, resolver)
+            updated_db = view.register(account_a, actual_service_id, "database", database["id"], {
+                "name": "Synthetic inventory DB v2", "environment": "staging", "administrative_status": "active"})
+            self.assertEqual(updated_db.id, published_db.id)
+            self.assertEqual(updated_db.metadata["name"], "Synthetic inventory DB v2")
+            self.assertEqual({row["relation_type"] for row in inventory._database_relations("database", database["id"], account_a)},
+                             {"servers-manager.database_service.contains_database"})
+            inventory.archive_database(database["id"])
+            inventory.sync_database_resource("database", database["id"], view, resolver)
+            self.assertFalse(inventory._database_relations("database", database["id"], account_a))
+            self.assertEqual(inventory._database_ref("database", database["id"], account_a), None)
+            self.assertIsNotNone(inventory._database_ref("database_service", database_service["id"], account_a))
+            inventory.archive_database_service(database_service["id"])
+            inventory.sync_database_resource("database_service", database_service["id"], view, resolver)
+            self.assertIsNone(inventory._database_ref("database_service", database_service["id"], account_a))
             inventory.archive_site(site["id"])
             inventory.sync_logical("site", site["id"], view, resolver)
             self.assertIsNone(inventory._logical_relation("site", site["id"], account_a))
@@ -857,6 +955,55 @@ class PluginIntegrationTests(unittest.TestCase):
             self.assertEqual(client.get("/servers-manager/sites").status_code, 403)
             self.assertEqual(client.get("/servers-manager/directories").status_code, 403)
             self.assertEqual(client.get("/servers-manager/directories/new").status_code, 403)
+            self.assertEqual(client.get("/servers-manager/database-services").status_code, 403)
+            self.assertEqual(client.get("/servers-manager/databases").status_code, 403)
+            state["identity"] = Identity("synthetic-admin", None, "superadmin", True)
+            import re
+            token = re.search(r'name="csrf_token" value="([^"]+)"',
+                              client.get("/servers-manager/databases/new").get_data(as_text=True)).group(1)
+            state["identity"] = Identity("synthetic-client", "acct_a", "client", True)
+            self.assertEqual(client.post("/servers-manager/databases", data={"csrf_token": token}).status_code, 403)
+
+    def test_database_pages_support_admin_create_edit_and_core_csrf(self):
+        import re
+        with tempfile.TemporaryDirectory() as tmp:
+            app, _, registry = self._app(tmp)
+            client = app.test_client()
+            response = client.get("/servers-manager")
+            self.assertIn("database-services", response.get_data(as_text=True))
+            self.assertEqual(client.post("/servers-manager/database-services", data={}).status_code, 400)
+            response = client.get("/servers-manager/database-services/new")
+            self.assertEqual(response.status_code, 200)
+            token = re.search(r'name="csrf_token" value="([^"]+)"', response.get_data(as_text=True)).group(1)
+            service_data = {"csrf_token": token, "name": "QA DB service", "engine": "mariadb",
+                "engine_version": "11", "status": "active", "environment": "development",
+                "ownership": "internal", "host_ref": "", "endpoint": "private.test", "port": "3306",
+                "protocol": "mysql", "account_ids": ["acct_a"], "description": "test-only"}
+            response = client.post("/servers-manager/database-services", data=service_data)
+            self.assertEqual(response.status_code, 303)
+            service_url = response.headers["Location"]
+            service_id = service_url.rstrip("/").split("/")[-1]
+            self.assertIn("QA DB service", client.get(service_url).get_data(as_text=True))
+            response = client.get("/servers-manager/databases/new")
+            token = re.search(r'name="csrf_token" value="([^"]+)"', response.get_data(as_text=True)).group(1)
+            database_data = {"csrf_token": token, "name": "QA database", "database_name": "private_test_schema",
+                "database_service_id": service_id, "status": "active", "environment": "development",
+                "account_ids": ["acct_a"], "description": "test-only"}
+            response = client.post("/servers-manager/databases", data=database_data)
+            self.assertEqual(response.status_code, 303)
+            db_url = response.headers["Location"]
+            db_id = db_url.rstrip("/").split("/")[-1]
+            detail = client.get(db_url).get_data(as_text=True)
+            self.assertIn("private_test_schema", detail)
+            self.assertTrue(any(call[0] == "register" and call[3] == "database_service" for call in registry.calls))
+            self.assertTrue(any(call[0] == "register" and call[3] == "database" for call in registry.calls))
+            response = client.get(db_url + "/edit")
+            token = re.search(r'name="csrf_token" value="([^"]+)"', response.get_data(as_text=True)).group(1)
+            database_data.update(csrf_token=token, name="QA database updated", database_name="private_test_schema_v2")
+            response = client.post(f"/servers-manager/databases/{db_id}", data=database_data)
+            self.assertEqual(response.status_code, 303)
+            self.assertIn("QA database updated", client.get(response.headers["Location"]).get_data(as_text=True))
+            self.assertEqual(client.post(f"/servers-manager/databases/{db_id}/archive", data={}).status_code, 400)
 
     def test_writes_require_core_csrf_and_validated_server_data(self):
         with tempfile.TemporaryDirectory() as tmp:

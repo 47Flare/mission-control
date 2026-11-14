@@ -68,6 +68,17 @@ _DIRECTORY_RELATIONS = {
     "virtual_machine": "servers-manager.virtual_machine.has_directory",
     "container": "servers-manager.container.has_directory",
 }
+_DATABASE_OWNERSHIP = {"internal", "external", "client"}
+_DATABASE_ENGINE = re.compile(r"[a-z][a-z0-9_.+-]{0,39}\Z")
+_DATABASE_SERVICE_RELATIONS = {
+    "server": "servers-manager.server.hosts_database_service",
+    "virtual_machine": "servers-manager.virtual_machine.hosts_database_service",
+    "container": "servers-manager.container.hosts_database_service",
+}
+_DATABASE_RELATIONS = {
+    "database_service": "servers-manager.database_service.contains_database",
+    "site": "servers-manager.site.uses_database",
+}
 
 
 def _now():
@@ -275,15 +286,70 @@ class InventoryStore:
                 );
                 CREATE INDEX IF NOT EXISTS directory_registry_site_relation_idx
                   ON directory_registry_relations(account_id,source_kind,source_local_id);
+                CREATE TABLE IF NOT EXISTS database_services (
+                  id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+                  engine TEXT NOT NULL, engine_version TEXT NOT NULL DEFAULT '',
+                  status TEXT NOT NULL, environment TEXT NOT NULL, ownership TEXT NOT NULL,
+                  host_kind TEXT, host_id TEXT, endpoint TEXT NOT NULL DEFAULT '',
+                  port INTEGER, protocol TEXT NOT NULL DEFAULT '',
+                  created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                  CHECK((host_kind IS NULL AND host_id IS NULL) OR (host_kind IS NOT NULL AND host_id IS NOT NULL))
+                );
+                CREATE TABLE IF NOT EXISTS database_service_accounts (
+                  database_service_id TEXT NOT NULL REFERENCES database_services(id), account_id TEXT NOT NULL,
+                  created_at TEXT NOT NULL, PRIMARY KEY(database_service_id,account_id)
+                );
+                CREATE TABLE IF NOT EXISTS databases (
+                  id TEXT PRIMARY KEY, name TEXT NOT NULL, database_name TEXT NOT NULL,
+                  description TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, environment TEXT NOT NULL,
+                  database_service_id TEXT NOT NULL REFERENCES database_services(id),
+                  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS database_accounts (
+                  database_id TEXT NOT NULL REFERENCES databases(id), account_id TEXT NOT NULL,
+                  created_at TEXT NOT NULL, PRIMARY KEY(database_id,account_id)
+                );
+                CREATE TABLE IF NOT EXISTS site_databases (
+                  site_id TEXT NOT NULL REFERENCES sites(id), database_id TEXT NOT NULL REFERENCES databases(id),
+                  created_at TEXT NOT NULL, PRIMARY KEY(site_id,database_id)
+                );
+                CREATE INDEX IF NOT EXISTS database_services_host_idx ON database_services(host_kind,host_id);
+                CREATE INDEX IF NOT EXISTS database_service_accounts_account_idx ON database_service_accounts(account_id,database_service_id);
+                CREATE INDEX IF NOT EXISTS databases_service_idx ON databases(database_service_id);
+                CREATE INDEX IF NOT EXISTS database_accounts_account_idx ON database_accounts(account_id,database_id);
+                CREATE INDEX IF NOT EXISTS site_databases_database_idx ON site_databases(database_id,site_id);
+                CREATE TABLE IF NOT EXISTS database_registry_refs (
+                  resource_kind TEXT NOT NULL CHECK(resource_kind IN ('database_service','database')),
+                  object_id TEXT NOT NULL, account_id TEXT NOT NULL,
+                  registry_resource_id TEXT NOT NULL, revision INTEGER NOT NULL,
+                  PRIMARY KEY(resource_kind,object_id,account_id)
+                );
+                CREATE TABLE IF NOT EXISTS database_registry_outbox (
+                  resource_kind TEXT NOT NULL CHECK(resource_kind IN ('database_service','database')),
+                  object_id TEXT NOT NULL, account_id TEXT NOT NULL,
+                  desired_status TEXT NOT NULL CHECK(desired_status IN ('active','revoked')),
+                  updated_at TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 1,
+                  PRIMARY KEY(resource_kind,object_id,account_id)
+                );
+                CREATE TABLE IF NOT EXISTS database_registry_relations (
+                  resource_kind TEXT NOT NULL CHECK(resource_kind IN ('database_service','database')),
+                  object_id TEXT NOT NULL, account_id TEXT NOT NULL, edge_key TEXT NOT NULL,
+                  relation_id TEXT NOT NULL UNIQUE, relation_type TEXT NOT NULL,
+                  source_resource_id TEXT NOT NULL, target_resource_id TEXT NOT NULL,
+                  source_kind TEXT NOT NULL, source_local_id TEXT NOT NULL,
+                  PRIMARY KEY(resource_kind,object_id,account_id,edge_key)
+                );
+                CREATE INDEX IF NOT EXISTS database_registry_source_idx
+                  ON database_registry_relations(account_id,source_kind,source_local_id);
             """)
             outbox_columns = {row[1] for row in db.execute("PRAGMA table_info(registry_outbox)")}
             if "generation" not in outbox_columns:
                 db.execute("ALTER TABLE registry_outbox ADD COLUMN generation INTEGER NOT NULL DEFAULT 1")
             schema_version = db.execute("SELECT version FROM inventory_schema LIMIT 1").fetchone()[0]
-            if schema_version > 4:
+            if schema_version > 5:
                 raise RuntimeError("servers_manager_schema_newer_than_plugin")
-            if schema_version < 4:
-                db.execute("UPDATE inventory_schema SET version=4")
+            if schema_version < 5:
+                db.execute("UPDATE inventory_schema SET version=5")
             db.commit()
             try:
                 self.path.chmod(0o600)
@@ -392,6 +458,8 @@ class InventoryStore:
                 scope = sorted(removed) if not becoming_inactive else None
                 if self._has_directory_dependents(db, "server", server_id, scope):
                     raise InventoryValidationError("server_has_active_directories")
+                if self._has_database_services_on_host(db, "server", server_id, scope):
+                    raise InventoryValidationError("server_has_database_services")
             fields = tuple(values)
             db.execute(f"UPDATE servers SET {','.join(key+'=?' for key in fields)},updated_at=? WHERE id=?",
                        (*(values[key] for key in fields), now, server_id))
@@ -429,7 +497,8 @@ class InventoryStore:
                            (server_id,)).fetchone()
                     or db.execute("SELECT 1 FROM hostings WHERE host_kind='server' AND host_id=? AND status='active' LIMIT 1",
                                   (server_id,)).fetchone()
-                    or self._has_directory_dependents(db, "server", server_id)):
+                    or self._has_directory_dependents(db, "server", server_id)
+                    or self._has_database_services_on_host(db, "server", server_id)):
                 raise InventoryValidationError("server_has_active_dependents")
             now = _now()
             db.execute("UPDATE servers SET status='archived',updated_at=? WHERE id=?", (now, server_id))
@@ -759,6 +828,9 @@ class InventoryStore:
             if (current["host_kind"], current["host_id"]) != (host_kind, host_id) and \
                     self._has_directory_dependents(db, current["kind"], ident):
                 raise InventoryValidationError("instance_has_active_directories")
+            if (current["host_kind"], current["host_id"]) != (host_kind, host_id) and \
+                    self._has_database_services_on_host(db, current["kind"], ident):
+                raise InventoryValidationError("instance_has_database_services")
             previous_accounts = {r[0] for r in db.execute("SELECT account_id FROM instance_accounts WHERE instance_id=?", (ident,))}
             previous_accounts |= {r[0] for r in db.execute("SELECT account_id FROM instance_registry_refs WHERE instance_id=?", (ident,))}
             removed = previous_accounts - set(accounts)
@@ -773,6 +845,8 @@ class InventoryStore:
                 scope = sorted(removed) if not inactive else None
                 if self._has_directory_dependents(db, current["kind"], ident, scope):
                     raise InventoryValidationError("instance_has_active_directories")
+                if self._has_database_services_on_host(db, current["kind"], ident, scope):
+                    raise InventoryValidationError("instance_has_database_services")
             db.execute("UPDATE instances SET name=?,external_id=?,status=?,environment=?,operating_system=?,virtualization_technology=?,description=?,host_kind=?,host_id=?,updated_at=? WHERE id=?",
                        (*(values[key] for key in _INSTANCE_TEXT), host_kind, host_id, now, ident))
             db.execute("DELETE FROM instance_accounts WHERE instance_id=?", (ident,))
@@ -808,7 +882,8 @@ class InventoryStore:
                 raise KeyError(ident)
             if (db.execute("SELECT 1 FROM instances WHERE host_kind IN ('virtual_machine','container') AND host_id=? AND status='active' LIMIT 1", (ident,)).fetchone()
                     or db.execute("SELECT 1 FROM hostings WHERE host_kind IN ('virtual_machine','container') AND host_id=? AND status='active' LIMIT 1", (ident,)).fetchone()
-                    or self._has_directory_dependents(db, row["kind"], ident)):
+                    or self._has_directory_dependents(db, row["kind"], ident)
+                    or self._has_database_services_on_host(db, row["kind"], ident)):
                 raise InventoryValidationError("instance_has_active_dependents")
             now = _now()
             db.execute("UPDATE instances SET status='archived',updated_at=? WHERE id=?", (now, ident))
@@ -1275,6 +1350,20 @@ class InventoryStore:
                                    "ON CONFLICT(directory_id,account_id) DO UPDATE SET desired_status=excluded.desired_status,"
                                    "updated_at=excluded.updated_at,generation=directory_registry_outbox.generation+1",
                                    (directory_id, account, desired, now))
+                for (database_id,) in db.execute("SELECT DISTINCT database_id FROM site_databases WHERE site_id=?", (ident,)):
+                    database_accounts = {row[0] for row in db.execute(
+                        "SELECT account_id FROM database_accounts WHERE database_id=? UNION "
+                        "SELECT account_id FROM database_registry_refs WHERE resource_kind='database' AND object_id=?",
+                        (database_id, database_id))}
+                    wanted_accounts = {row[0] for row in db.execute(
+                        "SELECT account_id FROM database_accounts WHERE database_id=?", (database_id,))}
+                    database_status = db.execute("SELECT status FROM databases WHERE id=?", (database_id,)).fetchone()
+                    for account in database_accounts:
+                        desired = "active" if account in wanted_accounts and database_status and database_status[0] == "active" else "revoked"
+                        db.execute("INSERT INTO database_registry_outbox VALUES('database',?,?,?,?,1) "
+                                   "ON CONFLICT(resource_kind,object_id,account_id) DO UPDATE SET desired_status=excluded.desired_status,"
+                                   "updated_at=excluded.updated_at,generation=database_registry_outbox.generation+1",
+                                   (database_id, account, desired, now))
             if previous != set(accounts):
                 self._enqueue_audit(db, f"servers_manager_{kind}_accounts_changed", {
                     "resource_id": ident, "previous_account_ids": sorted(previous), "account_ids": accounts,
@@ -1766,6 +1855,19 @@ class InventoryStore:
             self._unrelate_or_already_gone(registry, row["relation_id"])
             self._directory_drop_relation(row["directory_id"], account, row["edge_key"])
 
+    def _drop_site_database_relations(self, site_id, account, registry):
+        db = self._connect()
+        try:
+            rows = [dict(row) for row in db.execute(
+                "SELECT object_id,edge_key,relation_id FROM database_registry_relations "
+                "WHERE resource_kind='database' AND account_id=? AND source_kind='site' AND source_local_id=? ORDER BY edge_key",
+                (account, site_id))]
+        finally:
+            db.close()
+        for row in rows:
+            self._unrelate_or_already_gone(registry, row["relation_id"])
+            self._database_drop_relation(row["object_id"], account, row["edge_key"])
+
     def sync_directory(self, ident, registry, account_context=None):
         for task in self._directory_pending(ident):
             desired, account = task["desired_status"], task["account_id"]
@@ -1834,6 +1936,656 @@ class InventoryStore:
             if ident not in seen:
                 self.sync_directory(ident, registry, account_context)
                 seen.add(ident)
+
+    @staticmethod
+    def _normalize_database_service(form):
+        fields = {"name": 120, "description": 1000, "engine": 40, "engine_version": 80,
+                  "status": 16, "environment": 32, "ownership": 16,
+                  "endpoint": 253, "protocol": 40}
+        values = {}
+        for key, limit in fields.items():
+            value = form.get(key, "")
+            if not isinstance(value, str):
+                raise InventoryValidationError("field_invalid")
+            value = value.strip()
+            if len(value) > limit or any(ord(char) < 32 for char in value):
+                raise InventoryValidationError("field_invalid")
+            values[key] = value
+        raw_port = form.get("port", "")
+        if raw_port is None:
+            raw_port = ""
+        if isinstance(raw_port, int) and not isinstance(raw_port, bool):
+            raw_port = str(raw_port)
+        if not isinstance(raw_port, str) or raw_port.strip() and not raw_port.strip().isdigit():
+            raise InventoryValidationError("port_invalid")
+        port = int(raw_port) if raw_port.strip() else None
+        if port is not None and not 1 <= port <= 65535:
+            raise InventoryValidationError("port_invalid")
+        if not values["name"]:
+            raise InventoryValidationError("name_required")
+        if not _DATABASE_ENGINE.fullmatch(values["engine"]):
+            raise InventoryValidationError("database_engine_invalid")
+        if values["status"] not in _CHOICES["status"] or values["environment"] not in _CHOICES["environment"]:
+            raise InventoryValidationError("choice_invalid")
+        if values["ownership"] not in _DATABASE_OWNERSHIP:
+            raise InventoryValidationError("ownership_invalid")
+        values["port"] = port
+        return values
+
+    @staticmethod
+    def _normalize_database(form):
+        fields = {"name": 120, "database_name": 128, "description": 1000,
+                  "status": 16, "environment": 32}
+        values = {}
+        for key, limit in fields.items():
+            value = form.get(key, "")
+            if not isinstance(value, str):
+                raise InventoryValidationError("field_invalid")
+            value = value.strip()
+            if len(value) > limit or any(ord(char) < 32 for char in value):
+                raise InventoryValidationError("field_invalid")
+            values[key] = value
+        if not values["name"]:
+            raise InventoryValidationError("name_required")
+        if not values["database_name"]:
+            raise InventoryValidationError("database_name_required")
+        if values["status"] not in _CHOICES["status"] or values["environment"] not in _CHOICES["environment"]:
+            raise InventoryValidationError("choice_invalid")
+        return values
+
+    @staticmethod
+    def _database_ids(values, field):
+        result = []
+        for ident in values:
+            if not isinstance(ident, str) or not re.fullmatch(r"[a-f0-9]{32}", ident):
+                raise InventoryValidationError(f"{field}_invalid")
+            if ident not in result:
+                result.append(ident)
+        return result
+
+    def _check_database_service_host(self, db, status, host_kind, host_id, accounts):
+        if host_kind in (None, "") and host_id in (None, ""):
+            return None, None
+        if host_kind not in _HOST_KINDS or not isinstance(host_id, str) or not re.fullmatch(r"[a-f0-9]{32}", host_id):
+            raise InventoryValidationError("host_invalid")
+        host_status = self._host_state(db, host_kind, host_id)
+        if host_status is None or status == "active" and host_status != "active":
+            raise InventoryValidationError("host_unavailable")
+        if not set(accounts).issubset(self._host_accounts(db, host_kind, host_id)):
+            raise InventoryValidationError("host_account_mismatch")
+        return host_kind, host_id
+
+    @staticmethod
+    def _database_service_has_children(db, service_id, accounts=None):
+        if accounts is None:
+            scope, params = "1=1", (service_id,)
+        else:
+            if not accounts:
+                return False
+            marks = ",".join("?" for _ in accounts)
+            scope, params = f"{{alias}}.account_id IN ({marks})", (service_id, *accounts)
+        scope_a = scope.format(alias="a") if accounts is not None else scope
+        scope_r = scope.format(alias="r") if accounts is not None else scope
+        return bool(
+            db.execute(f"SELECT 1 FROM databases d JOIN database_accounts a ON a.database_id=d.id "
+                       f"WHERE d.database_service_id=? AND d.status='active' AND {scope_a} LIMIT 1", params).fetchone()
+            or db.execute(f"SELECT 1 FROM database_registry_refs r JOIN databases d ON d.id=r.object_id "
+                          f"WHERE d.database_service_id=? AND r.resource_kind='database' AND {scope_r} LIMIT 1", params).fetchone()
+            or db.execute(f"SELECT 1 FROM database_registry_relations r JOIN databases d ON d.id=r.object_id "
+                          f"WHERE d.database_service_id=? AND r.resource_kind='database' AND {scope_r} LIMIT 1", params).fetchone())
+
+    def _has_database_services_on_host(self, db, host_kind, host_id, accounts=None):
+        if accounts is None:
+            scope, params = "1=1", (host_kind, host_id)
+        else:
+            if not accounts:
+                return False
+            marks = ",".join("?" for _ in accounts)
+            scope, params = f"{{alias}}.account_id IN ({marks})", (host_kind, host_id, *accounts)
+        return bool(
+            db.execute(f"SELECT 1 FROM database_services s JOIN database_service_accounts a ON a.database_service_id=s.id "
+                       f"WHERE s.host_kind=? AND s.host_id=? AND s.status='active' AND "
+                       f"{scope.format(alias='a') if accounts is not None else scope} LIMIT 1", params).fetchone()
+            or db.execute(f"SELECT 1 FROM database_registry_refs r JOIN database_services s ON s.id=r.object_id "
+                          f"WHERE r.resource_kind='database_service' AND s.host_kind=? AND s.host_id=? AND "
+                          f"{scope.format(alias='r') if accounts is not None else scope} LIMIT 1", params).fetchone()
+            or db.execute(f"SELECT 1 FROM database_registry_relations r JOIN database_services s ON s.id=r.object_id "
+                          f"WHERE r.resource_kind='database_service' AND s.host_kind=? AND s.host_id=? AND "
+                          f"{scope.format(alias='r') if accounts is not None else scope} LIMIT 1", params).fetchone())
+
+    def create_database_service(self, form, host_kind, host_id, account_ids):
+        values, accounts = self._normalize_database_service(_mapping(form)), self._accounts(account_ids)
+        ident, now = uuid.uuid4().hex, _now()
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            host_kind, host_id = self._check_database_service_host(
+                db, values["status"], host_kind, host_id, accounts)
+            db.execute("INSERT INTO database_services VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (ident, values["name"], values["description"], values["engine"], values["engine_version"],
+                 values["status"], values["environment"], values["ownership"], host_kind, host_id,
+                 values["endpoint"], values["port"], values["protocol"], now, now))
+            db.executemany("INSERT INTO database_service_accounts VALUES(?,?,?)",
+                           [(ident, account, now) for account in accounts])
+            db.executemany("INSERT INTO database_registry_outbox VALUES('database_service',?,?,?,?,1)",
+                           [(ident, account, "active" if values["status"] == "active" else "revoked", now)
+                            for account in accounts])
+            self._enqueue_audit(db, "servers_manager_database_service_created", {
+                "database_service_id": ident, "host_kind": host_kind, "host_id": host_id,
+                "account_ids": accounts, "engine": values["engine"],
+            }, now)
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+        return self.get_database_service(ident)
+
+    def update_database_service(self, ident, form, host_kind, host_id, account_ids):
+        values, accounts = self._normalize_database_service(_mapping(form)), self._accounts(account_ids)
+        now, db = _now(), self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            current = db.execute("SELECT * FROM database_services WHERE id=?", (ident,)).fetchone()
+            if current is None:
+                raise KeyError(ident)
+            host_kind, host_id = self._check_database_service_host(db, values["status"], host_kind, host_id, accounts)
+            previous = {row[0] for row in db.execute(
+                "SELECT account_id FROM database_service_accounts WHERE database_service_id=? UNION "
+                "SELECT account_id FROM database_registry_refs WHERE resource_kind='database_service' AND object_id=?", (ident, ident))}
+            removed, inactive = previous - set(accounts), values["status"] != "active"
+            if removed or inactive:
+                scope = sorted(removed) if not inactive else None
+                if self._database_service_has_children(db, ident, scope):
+                    raise InventoryValidationError("database_service_has_active_databases")
+            db.execute("UPDATE database_services SET name=?,description=?,engine=?,engine_version=?,status=?,environment=?,"
+                       "ownership=?,host_kind=?,host_id=?,endpoint=?,port=?,protocol=?,updated_at=? WHERE id=?",
+                (values["name"], values["description"], values["engine"], values["engine_version"],
+                 values["status"], values["environment"], values["ownership"], host_kind, host_id,
+                 values["endpoint"], values["port"], values["protocol"], now, ident))
+            db.execute("DELETE FROM database_service_accounts WHERE database_service_id=?", (ident,))
+            db.executemany("INSERT INTO database_service_accounts VALUES(?,?,?)",
+                           [(ident, account, now) for account in accounts])
+            for account in previous | set(accounts):
+                desired = "active" if account in accounts and values["status"] == "active" else "revoked"
+                db.execute("INSERT INTO database_registry_outbox VALUES('database_service',?,?,?,?,1) "
+                           "ON CONFLICT(resource_kind,object_id,account_id) DO UPDATE SET desired_status=excluded.desired_status,"
+                           "updated_at=excluded.updated_at,generation=database_registry_outbox.generation+1",
+                           (ident, account, desired, now))
+            self._enqueue_audit(db, "servers_manager_database_service_updated", {
+                "database_service_id": ident, "host_kind": host_kind, "host_id": host_id,
+                "account_ids": accounts, "engine": values["engine"],
+            }, now)
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+        return self.get_database_service(ident)
+
+    def archive_database_service(self, ident):
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM database_services WHERE id=?", (ident,)).fetchone() is None:
+                raise KeyError(ident)
+            if self._database_service_has_children(db, ident):
+                raise InventoryValidationError("database_service_has_active_databases")
+            now = _now()
+            db.execute("UPDATE database_services SET status='archived',updated_at=? WHERE id=?", (now, ident))
+            accounts = {row[0] for row in db.execute(
+                "SELECT account_id FROM database_service_accounts WHERE database_service_id=? UNION "
+                "SELECT account_id FROM database_registry_refs WHERE resource_kind='database_service' AND object_id=?", (ident, ident))}
+            db.executemany("INSERT INTO database_registry_outbox VALUES('database_service',?,?, 'revoked', ?,1) "
+                           "ON CONFLICT(resource_kind,object_id,account_id) DO UPDATE SET desired_status='revoked',"
+                           "updated_at=excluded.updated_at,generation=database_registry_outbox.generation+1",
+                           [(ident, account, now) for account in accounts])
+            self._enqueue_audit(db, "servers_manager_database_service_archived", {
+                "database_service_id": ident, "account_ids": sorted(accounts),
+            }, now)
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def get_database_service(self, ident):
+        if not isinstance(ident, str) or not re.fullmatch(r"[a-f0-9]{32}", ident):
+            return None
+        db = self._connect()
+        try:
+            row = db.execute("SELECT * FROM database_services WHERE id=?", (ident,)).fetchone()
+            if row is None:
+                return None
+            item = dict(row)
+            item["accounts"] = [r[0] for r in db.execute(
+                "SELECT account_id FROM database_service_accounts WHERE database_service_id=? ORDER BY account_id", (ident,))]
+            item["database_ids"] = [r[0] for r in db.execute(
+                "SELECT id FROM databases WHERE database_service_id=? ORDER BY name COLLATE NOCASE", (ident,))]
+            item["registry_sync"] = "pending" if db.execute(
+                "SELECT 1 FROM database_registry_outbox WHERE resource_kind='database_service' AND object_id=? LIMIT 1", (ident,)).fetchone() else "synced"
+            return item
+        finally:
+            db.close()
+
+    def list_database_services(self):
+        db = self._connect()
+        try:
+            ids = [row[0] for row in db.execute("SELECT id FROM database_services ORDER BY name COLLATE NOCASE")]
+        finally:
+            db.close()
+        result = []
+        for ident in ids:
+            item = self.get_database_service(ident)
+            if item["host_kind"] == "server":
+                host = self.get(item["host_id"])
+            elif item["host_kind"]:
+                host = self.get_instance(item["host_id"])
+            else:
+                host = None
+            item["host_name"] = host["name"] if host else "—"
+            item["database_count"] = len(item["database_ids"])
+            result.append(item)
+        return result
+
+    def create_database(self, form, database_service_id, account_ids, site_ids=()):
+        values, accounts = self._normalize_database(_mapping(form)), self._accounts(account_ids)
+        site_ids = self._database_ids(site_ids, "site")
+        ident, now, db = uuid.uuid4().hex, _now(), self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            service = db.execute("SELECT status FROM database_services WHERE id=?", (database_service_id,)).fetchone()
+            if service is None or values["status"] == "active" and service["status"] != "active":
+                raise InventoryValidationError("database_service_unavailable")
+            service_accounts = {row[0] for row in db.execute(
+                "SELECT account_id FROM database_service_accounts WHERE database_service_id=?", (database_service_id,))}
+            if not set(accounts).issubset(service_accounts):
+                raise InventoryValidationError("database_service_account_mismatch")
+            self._check_database_sites(db, values["status"], accounts, site_ids)
+            db.execute("INSERT INTO databases VALUES(?,?,?,?,?,?,?,?,?)",
+                (ident, values["name"], values["database_name"], values["description"], values["status"],
+                 values["environment"], database_service_id, now, now))
+            db.executemany("INSERT INTO database_accounts VALUES(?,?,?)", [(ident, account, now) for account in accounts])
+            db.executemany("INSERT INTO site_databases VALUES(?,?,?)", [(site, ident, now) for site in site_ids])
+            db.executemany("INSERT INTO database_registry_outbox VALUES('database',?,?,?,?,1)",
+                [(ident, account, "active" if values["status"] == "active" else "revoked", now) for account in accounts])
+            self._enqueue_audit(db, "servers_manager_database_created", {
+                "database_id": ident, "database_service_id": database_service_id,
+                "account_ids": accounts, "site_ids": site_ids,
+            }, now)
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+        return self.get_database(ident)
+
+    @staticmethod
+    def _check_database_sites(db, status, accounts, site_ids):
+        for site_id in site_ids:
+            site = db.execute("SELECT status FROM sites WHERE id=?", (site_id,)).fetchone()
+            if site is None or status == "active" and site["status"] != "active":
+                raise InventoryValidationError("site_unavailable")
+            site_accounts = {row[0] for row in db.execute("SELECT account_id FROM site_accounts WHERE site_id=?", (site_id,))}
+            if not set(accounts).intersection(site_accounts):
+                raise InventoryValidationError("database_site_account_mismatch")
+
+    def update_database(self, ident, form, database_service_id, account_ids, site_ids=()):
+        values, accounts = self._normalize_database(_mapping(form)), self._accounts(account_ids)
+        site_ids = self._database_ids(site_ids, "site")
+        now, db = _now(), self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            current = db.execute("SELECT id FROM databases WHERE id=?", (ident,)).fetchone()
+            if current is None:
+                raise KeyError(ident)
+            service = db.execute("SELECT status FROM database_services WHERE id=?", (database_service_id,)).fetchone()
+            if service is None or values["status"] == "active" and service["status"] != "active":
+                raise InventoryValidationError("database_service_unavailable")
+            service_accounts = {row[0] for row in db.execute(
+                "SELECT account_id FROM database_service_accounts WHERE database_service_id=?", (database_service_id,))}
+            if not set(accounts).issubset(service_accounts):
+                raise InventoryValidationError("database_service_account_mismatch")
+            self._check_database_sites(db, values["status"], accounts, site_ids)
+            previous = {row[0] for row in db.execute(
+                "SELECT account_id FROM database_accounts WHERE database_id=? UNION "
+                "SELECT account_id FROM database_registry_refs WHERE resource_kind='database' AND object_id=?", (ident, ident))}
+            db.execute("UPDATE databases SET name=?,database_name=?,description=?,status=?,environment=?,database_service_id=?,updated_at=? WHERE id=?",
+                (values["name"], values["database_name"], values["description"], values["status"],
+                 values["environment"], database_service_id, now, ident))
+            db.execute("DELETE FROM database_accounts WHERE database_id=?", (ident,))
+            db.executemany("INSERT INTO database_accounts VALUES(?,?,?)", [(ident, account, now) for account in accounts])
+            db.execute("DELETE FROM site_databases WHERE database_id=?", (ident,))
+            db.executemany("INSERT INTO site_databases VALUES(?,?,?)", [(site, ident, now) for site in site_ids])
+            for account in previous | set(accounts):
+                desired = "active" if account in accounts and values["status"] == "active" else "revoked"
+                db.execute("INSERT INTO database_registry_outbox VALUES('database',?,?,?,?,1) "
+                           "ON CONFLICT(resource_kind,object_id,account_id) DO UPDATE SET desired_status=excluded.desired_status,"
+                           "updated_at=excluded.updated_at,generation=database_registry_outbox.generation+1",
+                           (ident, account, desired, now))
+            self._enqueue_audit(db, "servers_manager_database_updated", {
+                "database_id": ident, "database_service_id": database_service_id,
+                "account_ids": accounts, "site_ids": site_ids,
+            }, now)
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+        return self.get_database(ident)
+
+    def archive_database(self, ident):
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM databases WHERE id=?", (ident,)).fetchone() is None:
+                raise KeyError(ident)
+            now = _now()
+            db.execute("UPDATE databases SET status='archived',updated_at=? WHERE id=?", (now, ident))
+            accounts = {row[0] for row in db.execute(
+                "SELECT account_id FROM database_accounts WHERE database_id=? UNION "
+                "SELECT account_id FROM database_registry_refs WHERE resource_kind='database' AND object_id=? UNION "
+                "SELECT account_id FROM database_registry_relations WHERE resource_kind='database' AND object_id=?", (ident, ident, ident))}
+            db.executemany("INSERT INTO database_registry_outbox VALUES('database',?,?, 'revoked', ?,1) "
+                           "ON CONFLICT(resource_kind,object_id,account_id) DO UPDATE SET desired_status='revoked',"
+                           "updated_at=excluded.updated_at,generation=database_registry_outbox.generation+1",
+                           [(ident, account, now) for account in accounts])
+            self._enqueue_audit(db, "servers_manager_database_archived", {
+                "database_id": ident, "account_ids": sorted(accounts),
+            }, now)
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def get_database(self, ident):
+        if not isinstance(ident, str) or not re.fullmatch(r"[a-f0-9]{32}", ident):
+            return None
+        db = self._connect()
+        try:
+            row = db.execute("SELECT * FROM databases WHERE id=?", (ident,)).fetchone()
+            if row is None:
+                return None
+            item = dict(row)
+            item["accounts"] = [r[0] for r in db.execute(
+                "SELECT account_id FROM database_accounts WHERE database_id=? ORDER BY account_id", (ident,))]
+            item["site_ids"] = [r[0] for r in db.execute(
+                "SELECT site_id FROM site_databases WHERE database_id=? ORDER BY site_id", (ident,))]
+            item["registry_sync"] = "pending" if db.execute(
+                "SELECT 1 FROM database_registry_outbox WHERE resource_kind='database' AND object_id=? LIMIT 1", (ident,)).fetchone() else "synced"
+            return item
+        finally:
+            db.close()
+
+    def list_databases(self):
+        db = self._connect()
+        try:
+            ids = [row[0] for row in db.execute("SELECT id FROM databases ORDER BY name COLLATE NOCASE")]
+        finally:
+            db.close()
+        sites = {row["id"]: row["name"] for row in self.list_sites()}
+        services = {row["id"]: row for row in self.list_database_services()}
+        result = []
+        for ident in ids:
+            item = self.get_database(ident)
+            item["database_service_name"] = services.get(item["database_service_id"], {}).get("name", "—")
+            item["sites"] = [sites.get(site_id, "—") for site_id in item["site_ids"]]
+            result.append(item)
+        return result
+
+    def _database_pending(self, kind=None, ident=None, desired_status=None):
+        if kind == "database_service":
+            sql = ("SELECT o.*,s.name,s.engine,s.status AS resource_status,s.environment,s.host_kind,s.host_id "
+                   "FROM database_registry_outbox o JOIN database_services s ON s.id=o.object_id "
+                   "WHERE o.resource_kind='database_service'")
+        elif kind == "database":
+            sql = ("SELECT o.*,d.name,d.status AS resource_status,d.environment,d.database_service_id "
+                   "FROM database_registry_outbox o JOIN databases d ON d.id=o.object_id "
+                   "WHERE o.resource_kind='database'")
+        else:
+            sql = ("SELECT o.*,CASE o.resource_kind WHEN 'database_service' THEN s.name ELSE d.name END AS name,"
+                   "CASE o.resource_kind WHEN 'database_service' THEN s.status ELSE d.status END AS resource_status "
+                   "FROM database_registry_outbox o LEFT JOIN database_services s "
+                   "ON o.resource_kind='database_service' AND s.id=o.object_id "
+                   "LEFT JOIN databases d ON o.resource_kind='database' AND d.id=o.object_id")
+        clauses, params = [], []
+        if ident:
+            clauses.append("o.object_id=?")
+            params.append(ident)
+        if desired_status in {"active", "revoked"}:
+            clauses.append("o.desired_status=?")
+            params.append(desired_status)
+        if clauses:
+            sql += (" AND " if " WHERE " in sql else " WHERE ") + " AND ".join(clauses)
+        sql += " ORDER BY o.updated_at"
+        db = self._connect()
+        try:
+            return [dict(row) for row in db.execute(sql, params)]
+        finally:
+            db.close()
+
+    def _database_ref(self, kind, ident, account):
+        db = self._connect()
+        try:
+            row = db.execute("SELECT registry_resource_id,revision FROM database_registry_refs "
+                             "WHERE resource_kind=? AND object_id=? AND account_id=?", (kind, ident, account)).fetchone()
+            return dict(row) if row else None
+        finally:
+            db.close()
+
+    def _database_relations(self, kind, ident, account):
+        db = self._connect()
+        try:
+            return [dict(row) for row in db.execute(
+                "SELECT * FROM database_registry_relations WHERE resource_kind=? AND object_id=? AND account_id=? ORDER BY edge_key",
+                (kind, ident, account))]
+        finally:
+            db.close()
+
+    def _database_intent_matches(self, kind, ident, task, desired_status):
+        db = self._connect()
+        try:
+            row = db.execute("SELECT desired_status,generation FROM database_registry_outbox "
+                             "WHERE resource_kind=? AND object_id=? AND account_id=?",
+                             (kind, ident, task["account_id"])).fetchone()
+            return bool(row and row["desired_status"] == desired_status and row["generation"] == task["generation"])
+        finally:
+            db.close()
+
+    def _database_edges(self, kind, task, target_id):
+        account, ident, edges = task["account_id"], task["object_id"], []
+        if kind == "database_service":
+            if task["host_kind"] is None:
+                return edges
+            host = self._host_ref(task["host_kind"], task["host_id"], account)
+            host_resource_id = (host or {}).get("resource_id") or (host or {}).get("registry_resource_id")
+            if not isinstance(host_resource_id, str):
+                raise RegistrySyncError("database_service_host_registry_reference_unavailable")
+            edges.append({"key": "host", "relation_type": _DATABASE_SERVICE_RELATIONS[task["host_kind"]],
+                          "source_id": host_resource_id, "target_id": target_id,
+                          "source_kind": task["host_kind"], "source_local_id": task["host_id"]})
+            return edges
+        service = self._database_ref("database_service", task["database_service_id"], account)
+        service_resource_id = (service or {}).get("registry_resource_id") or (service or {}).get("resource_id")
+        if not isinstance(service_resource_id, str):
+            raise RegistrySyncError("database_service_registry_reference_unavailable")
+        edges.append({"key": "service", "relation_type": _DATABASE_RELATIONS["database_service"],
+                      "source_id": service_resource_id, "target_id": target_id,
+                      "source_kind": "database_service", "source_local_id": task["database_service_id"]})
+        db = self._connect()
+        try:
+            sites = [dict(row) for row in db.execute(
+                "SELECT s.id FROM site_databases sd JOIN sites s ON s.id=sd.site_id "
+                "JOIN site_accounts a ON a.site_id=s.id WHERE sd.database_id=? AND a.account_id=? AND s.status='active'",
+                (ident, account))]
+        finally:
+            db.close()
+        for site in sites:
+            site_ref = self._logical_ref("site", site["id"], account)
+            site_resource_id = (site_ref or {}).get("resource_id") or (site_ref or {}).get("registry_resource_id")
+            if not isinstance(site_resource_id, str):
+                raise RegistrySyncError("database_site_registry_reference_unavailable")
+            edges.append({"key": f"site:{site['id']}", "relation_type": _DATABASE_RELATIONS["site"],
+                          "source_id": site_resource_id, "target_id": target_id,
+                          "source_kind": "site", "source_local_id": site["id"]})
+        return edges
+
+    def _database_checkpoint_resource(self, kind, ident, account, resource_id, revision):
+        db = self._connect()
+        try:
+            db.execute("INSERT INTO database_registry_refs VALUES(?,?,?,?,?) "
+                       "ON CONFLICT(resource_kind,object_id,account_id) DO UPDATE SET "
+                       "registry_resource_id=excluded.registry_resource_id,revision=excluded.revision",
+                       (kind, ident, account, resource_id, revision))
+            db.commit()
+        finally:
+            db.close()
+
+    def _database_checkpoint_relation(self, kind, ident, task, edge, result):
+        relation_id, relation_type = _value(result, "id"), _value(result, "type")
+        if not isinstance(relation_id, str) or relation_type != edge["relation_type"]:
+            raise RegistrySyncError("registry_relation_result_invalid")
+        db = self._connect()
+        try:
+            db.execute("INSERT INTO database_registry_relations VALUES(?,?,?,?,?,?,?,?,?,?) "
+                       "ON CONFLICT(resource_kind,object_id,account_id,edge_key) DO UPDATE SET "
+                       "relation_id=excluded.relation_id,relation_type=excluded.relation_type,"
+                       "source_resource_id=excluded.source_resource_id,target_resource_id=excluded.target_resource_id,"
+                       "source_kind=excluded.source_kind,source_local_id=excluded.source_local_id",
+                       (kind, ident, task["account_id"], edge["key"], relation_id, relation_type,
+                        edge["source_id"], edge["target_id"], edge["source_kind"], edge["source_local_id"]))
+            db.commit()
+        finally:
+            db.close()
+
+    def _database_drop_relation(self, ident, account, edge_key):
+        db = self._connect()
+        try:
+            db.execute("DELETE FROM database_registry_relations WHERE resource_kind='database' AND object_id=? AND account_id=? AND edge_key=?",
+                       (ident, account, edge_key))
+            db.commit()
+        finally:
+            db.close()
+
+    def _database_drop_resource_relation(self, kind, ident, account, edge_key):
+        db = self._connect()
+        try:
+            db.execute("DELETE FROM database_registry_relations WHERE resource_kind=? AND object_id=? AND account_id=? AND edge_key=?",
+                       (kind, ident, account, edge_key))
+            db.commit()
+        finally:
+            db.close()
+
+    def _database_finish_active(self, kind, ident, task):
+        db = self._connect()
+        try:
+            db.execute("DELETE FROM database_registry_outbox WHERE resource_kind=? AND object_id=? AND account_id=? "
+                       "AND generation=? AND desired_status='active'",
+                       (kind, ident, task["account_id"], task["generation"]))
+            db.commit()
+        finally:
+            db.close()
+
+    def _database_finish_revoke(self, kind, ident, task):
+        db = self._connect()
+        try:
+            current = db.execute("SELECT desired_status,generation FROM database_registry_outbox "
+                                 "WHERE resource_kind=? AND object_id=? AND account_id=?",
+                                 (kind, ident, task["account_id"])).fetchone()
+            if current and current["desired_status"] == "revoked" and current["generation"] == task["generation"]:
+                db.execute("DELETE FROM database_registry_refs WHERE resource_kind=? AND object_id=? AND account_id=?",
+                           (kind, ident, task["account_id"]))
+                db.execute("DELETE FROM database_registry_relations WHERE resource_kind=? AND object_id=? AND account_id=?",
+                           (kind, ident, task["account_id"]))
+                db.execute("DELETE FROM database_registry_outbox WHERE resource_kind=? AND object_id=? AND account_id=? AND generation=?",
+                           (kind, ident, task["account_id"], task["generation"]))
+            db.commit()
+        finally:
+            db.close()
+
+    def sync_database_resource(self, kind, ident, registry, account_context=None):
+        if kind not in {"database_service", "database"}:
+            raise InventoryValidationError("database_resource_kind_invalid")
+        for task in self._database_pending(kind, ident):
+            account, desired = task["account_id"], task["desired_status"]
+            if not self._database_intent_matches(kind, ident, task, desired):
+                continue
+            ref = self._database_ref(kind, ident, account)
+            relations = self._database_relations(kind, ident, account)
+            if desired == "active" and task["resource_status"] == "active":
+                if not callable(account_context):
+                    raise RegistrySyncError("account_context_unavailable")
+                scoped = account_context(account)
+                if scoped is None:
+                    raise RegistrySyncError("account_context_denied")
+                service_id = registry.resolve_service_id("servers-manager.inventory", context=scoped)
+                if not isinstance(service_id, str) or not service_id:
+                    raise RegistrySyncError("service_association_unavailable")
+                metadata = {"name": task["name"], "environment": task["environment"],
+                            "administrative_status": task["resource_status"]}
+                if kind == "database_service":
+                    metadata["engine"] = task["engine"]
+                result = registry.register(account, service_id, kind, ident, metadata)
+                resource_id, revision = _value(result, "id"), _value(result, "revision")
+                if not isinstance(resource_id, str) or type(revision) is not int:
+                    raise RegistrySyncError("registry_result_invalid")
+                self._database_checkpoint_resource(kind, ident, account, resource_id, revision)
+                desired_edges = self._database_edges(kind, task, resource_id)
+                wanted = {edge["key"]: edge for edge in desired_edges}
+                for current in relations:
+                    edge = wanted.get(current["edge_key"])
+                    matches = (edge and current["relation_type"] == edge["relation_type"]
+                               and current["source_resource_id"] == edge["source_id"]
+                               and current["target_resource_id"] == edge["target_id"])
+                    if not matches:
+                        self._unrelate_or_already_gone(registry, current["relation_id"])
+                        self._database_drop_resource_relation(kind, ident, account, current["edge_key"])
+                current_by_key = {row["edge_key"]: row for row in self._database_relations(kind, ident, account)}
+                for edge in desired_edges:
+                    existing = current_by_key.get(edge["key"])
+                    if existing is None:
+                        linked = registry.relate(edge["source_id"], edge["relation_type"], edge["target_id"])
+                        self._database_checkpoint_relation(kind, ident, task, edge, linked)
+                if self._database_intent_matches(kind, ident, task, "active"):
+                    self._database_finish_active(kind, ident, task)
+            else:
+                for relation in relations:
+                    self._unrelate_or_already_gone(registry, relation["relation_id"])
+                    self._database_drop_resource_relation(kind, ident, account, relation["edge_key"])
+                if ref:
+                    try:
+                        registry.invalidate(ref["registry_resource_id"], expected_revision=ref["revision"])
+                    except Exception as exc:
+                        if not (type(exc).__name__ == "ResourceRegistryConflict"
+                                and str(exc) == "resource_revision_conflict"
+                                and self._database_intent_matches(kind, ident, task, "revoked")):
+                            raise
+                self._database_finish_revoke(kind, ident, task)
+        if any(row["desired_status"] == "active" for row in self._database_pending(kind, ident)):
+            raise RegistrySyncError("registry_sync_pending")
+
+    def retry_pending_database_resources(self, registry, account_context=None, desired_status=None):
+        pending = self._database_pending(desired_status=desired_status)
+        ids = list(dict.fromkeys((row["resource_kind"], row["object_id"]) for row in pending))
+        services = [item for item in ids if item[0] == "database_service"]
+        databases = [item for item in ids if item[0] == "database"]
+        for kind, ident in services + databases:
+            self.sync_database_resource(kind, ident, registry, account_context)
+
+    def retry_pending_database_services(self, registry, account_context=None, desired_status=None):
+        for row in self._database_pending("database_service", desired_status=desired_status):
+            self.sync_database_resource("database_service", row["object_id"], registry, account_context)
+
+    def retry_pending_databases(self, registry, account_context=None, desired_status=None):
+        for row in self._database_pending("database", desired_status=desired_status):
+            self.sync_database_resource("database", row["object_id"], registry, account_context)
 
     def _logical_pending(self, kind, ident=None, desired_status=None):
         config = _LOGICAL[kind]
@@ -2002,6 +2754,7 @@ class InventoryStore:
                     # Remove site→directory edges before invalidating the site;
                     # Registry v1 does not cascade relation revocation.
                     self._drop_site_directory_relations(ident, account, registry)
+                    self._drop_site_database_relations(ident, account, registry)
                 if relation:
                     try:
                         registry.unrelate(relation["relation_id"])

@@ -41,7 +41,7 @@ table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:.65rem;b
 @media(max-width:650px){table,tbody,tr,td{display:block}thead{display:none}td{border:0;padding:.3rem}.row{border-bottom:1px solid #344253;padding:.6rem 0}}
 </style><main><h1>{{ title }}</h1>
 {% if message %}<p class="{{ 'error' if error else 'ok' }}" role="status">{{ message }}</p>{% endif %}
-{% if mode == 'list' %}<p class="muted">{{ subtitle }}</p><a class="button" href="{{ url_for('servers_manager.new_server') }}">{{ add_label }}</a> <a class="button" href="{{ url_for('servers_manager.instance_index') }}">{{ 'Instâncias VM e containers' if lang == 'pt' else 'VMs and containers' }}</a> <a class="button" href="{{ url_for('servers_manager.hosting_index') }}">{{ 'Alojamentos' if lang == 'pt' else 'Hosting' }}</a> <a class="button" href="{{ url_for('servers_manager.site_index') }}">{{ 'Sites' if lang == 'pt' else 'Sites' }}</a> <a class="button" href="{{ url_for('servers_manager.directory_index') }}">{{ 'Diretórios' if lang == 'pt' else 'Directories' }}</a>
+{% if mode == 'list' %}<p class="muted">{{ subtitle }}</p><a class="button" href="{{ url_for('servers_manager.new_server') }}">{{ add_label }}</a> <a class="button" href="{{ url_for('servers_manager.instance_index') }}">{{ 'Instâncias VM e containers' if lang == 'pt' else 'VMs and containers' }}</a> <a class="button" href="{{ url_for('servers_manager.hosting_index') }}">{{ 'Alojamentos' if lang == 'pt' else 'Hosting' }}</a> <a class="button" href="{{ url_for('servers_manager.site_index') }}">{{ 'Sites' if lang == 'pt' else 'Sites' }}</a> <a class="button" href="{{ url_for('servers_manager.directory_index') }}">{{ 'Diretórios' if lang == 'pt' else 'Directories' }}</a> <a class="button" href="{{ url_for('servers_manager.database_service_index') }}">{{ 'Serviços de bases de dados' if lang == 'pt' else 'Database services' }}</a> <a class="button" href="{{ url_for('servers_manager.database_index') }}">{{ 'Bases de dados' if lang == 'pt' else 'Databases' }}</a>
 {% if rows %}<div class="card"><table><thead><tr>{% for head in headers %}<th>{{ head }}</th>{% endfor %}</tr></thead><tbody>
 {% for row in rows %}<tr><td><a href="{{ url_for('servers_manager.detail', server_id=row.id) }}">{{ row.name }}</a></td><td>{{ row.server_type }}</td><td>{{ row.environment }}</td><td>{{ row.status }}</td><td>{{ row.host or '—' }}</td><td>{{ row.accounts|join(', ') if row.accounts else '—' }}</td><td>{{ row.registry_sync }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<p class="card">{{ empty }}</p>{% endif %}
 {% elif mode == 'form' %}<p><a href="{{ url_for('servers_manager.index') }}">{{ back }}</a></p><form class="card" method="post" action="{{ action }}"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}">
@@ -73,6 +73,58 @@ _LOGICAL_PAGE = r"""<!doctype html><html lang="{{ lang }}"><meta charset="utf-8"
 {% elif mode=='detail' %}<section class="card"><h2>{{ item.name }}</h2><dl>{% for label,value in details %}<dt>{{ label }}</dt><dd>{{ value or '—' }}</dd>{% endfor %}</dl><a class="button" href="{{ edit_url }}">{{ edit_label }}</a>{% if item.status!='archived' %}<form method="post" action="{{ archive_url }}"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}"><button>{{ archive_label }}</button></form>{% endif %}{% if children %}<h3>{{ children_label }}</h3><ul>{% for child in children %}<li><a href="{{ url_for('servers_manager.site_detail', site_id=child.id) }}">{{ child.name }}</a> — {{ child.accounts|join(', ') }}</li>{% endfor %}</ul>{% endif %}</section>{% endif %}</main></html>"""
 
 _DIRECTORY_PAGE = r"""<!doctype html><html lang="{{ lang }}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{ title }}</title><script src="/dashboard/preferences.js" defer></script><style>:root{font:16px system-ui;color-scheme:dark;--bg:#071210;--text:#eff6f4;--line:#29453e;--panel:#13221e;--accent:#8bded2}html[data-theme=light]{color-scheme:light;--bg:#f2f7f5;--text:#132c27;--line:#b4cbc4;--panel:#fff;--accent:#087e76}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text)}main{max-width:1050px;margin:2rem auto;padding:0 1rem}a{color:var(--accent)}.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:1rem;margin:1rem 0}label{display:block;margin:.7rem 0 .25rem}input,textarea,select{width:100%;padding:.65rem;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--text)}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.7rem}button,.button{display:inline-block;padding:.65rem 1rem;border:0;border-radius:6px;background:var(--accent);color:#06251f;font-weight:650;text-decoration:none;cursor:pointer;margin-top:.8rem}table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:.65rem;border-bottom:1px solid var(--line)}@media(max-width:650px){table,tbody,tr,td{display:block}thead{display:none}td{border:0;padding:.3rem}.row{border-bottom:1px solid var(--line);padding:.6rem 0}}</style><main><p><a href="{{ url_for('servers_manager.index') }}">{{ 'Servidores' if lang=='pt' else 'Servers' }}</a> · <a href="{{ url_for('servers_manager.instance_index') }}">{{ 'Instâncias' if lang=='pt' else 'Instances' }}</a> · <a href="{{ url_for('servers_manager.hosting_index') }}">{{ 'Alojamentos' if lang=='pt' else 'Hosting' }}</a> · <a href="{{ url_for('servers_manager.site_index') }}">Sites</a> · <a href="{{ url_for('servers_manager.directory_index') }}">{{ 'Diretórios' if lang=='pt' else 'Directories' }}</a></p><h1>{{ title }}</h1>{% if mode=='list' %}<p>{{ 'Os caminhos são metadados privados do inventário e não são publicados no Registry.' if lang=='pt' else 'Paths are private inventory metadata and are not published to the Registry.' }}</p><a class="button" href="{{ url_for('servers_manager.directory_new') }}">{{ 'Registar diretório' if lang=='pt' else 'Register directory' }}</a>{% if rows %}<div class="card"><table><thead><tr><th>{{ 'Nome' if lang=='pt' else 'Name' }}</th><th>{{ 'Tipo' if lang=='pt' else 'Type' }}</th><th>{{ 'Caminho (privado)' if lang=='pt' else 'Path (private)' }}</th><th>{{ 'Anfitrião' if lang=='pt' else 'Host' }}</th><th>{{ 'Sites / raiz documental' if lang=='pt' else 'Sites / document root' }}</th><th>{{ 'Estado Registry' if lang=='pt' else 'Registry status' }}</th></tr></thead><tbody>{% for row in rows %}<tr><td><a href="{{ url_for('servers_manager.directory_detail', directory_key=row.id) }}">{{ row.name }}</a></td><td>{{ row.directory_type }}</td><td>{{ row.path }}</td><td>{{ row.host_name }} ({{ row.host_kind }})</td><td>{% for site in row.sites %}{{ site.name }}{% if site.is_document_root %} — {{ 'raiz documental' if lang=='pt' else 'document root' }}{% endif %}<br>{% endfor %}</td><td>{{ row.registry_sync }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<p class="card">{{ 'Ainda não existem diretórios.' if lang=='pt' else 'No directories yet.' }}</p>{% endif %}{% elif mode=='form' %}<form class="card" method="post" action="{{ action }}"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}"><div class="grid"><div><label>{{ 'Nome' if lang=='pt' else 'Name' }}</label><input name="name" required maxlength="120" value="{{ item.name if item else '' }}"></div><div><label>{{ 'Tipo extensível (slug)' if lang=='pt' else 'Extensible type (slug)' }}</label><input name="directory_type" required maxlength="40" pattern="[a-z][a-z0-9_.-]{0,39}" placeholder="document_root" value="{{ item.directory_type if item else 'document_root' }}"></div><div><label>{{ 'Estado' if lang=='pt' else 'Status' }}</label><select name="status">{% for s in ('active','inactive','archived') %}<option value="{{ s }}" {% if item and item.status==s or not item and s=='active' %}selected{% endif %}>{{ s }}</option>{% endfor %}</select></div><div><label>{{ 'Ambiente' if lang=='pt' else 'Environment' }}</label><select name="environment">{% for s in ('production','staging','development') %}<option value="{{ s }}" {% if item and item.environment==s or not item and s=='development' %}selected{% endif %}>{{ s }}</option>{% endfor %}</select></div><div><label>{{ 'Caminho absoluto (privado)' if lang=='pt' else 'Absolute path (private)' }}</label><input name="path" required maxlength="2048" value="{{ item.path if item else '' }}"><small>{{ 'Não é consultado no sistema de ficheiros nem publicado no Registry.' if lang=='pt' else 'Not read from the filesystem or published to Registry.' }}</small></div><div><label>{{ 'Estilo do caminho' if lang=='pt' else 'Path style' }}</label><select name="path_style"><option value="" {% if not item %}selected{% endif %}>{{ 'Inferir automaticamente' if lang=='pt' else 'Auto-detect' }}</option><option value="posix" {% if item and item.path_style=='posix' %}selected{% endif %}>POSIX</option><option value="windows" {% if item and item.path_style=='windows' %}selected{% endif %}>Windows</option></select></div><div><label>{{ 'Anfitrião operacional direto' if lang=='pt' else 'Direct operational host' }}</label><select name="host_ref" required>{% for host in hosts %}<option value="{{ host.kind }}:{{ host.id }}" {% if item and item.host_kind==host.kind and item.host_id==host.id or not item and loop.first %}selected{% endif %}>{{ host.name }} ({{ host.kind }})</option>{% endfor %}</select></div><div><label>{{ 'Alojamento opcional' if lang=='pt' else 'Optional hosting' }}</label><select name="hosting_id"><option value="">—</option>{% for h in hostings %}<option value="{{ h.id }}" {% if item and item.hosting_id==h.id %}selected{% endif %}>{{ h.name }}</option>{% endfor %}</select></div></div><label>{{ 'Notas / descrição' if lang=='pt' else 'Notes / description' }}</label><textarea name="description" maxlength="1000">{{ item.description if item else '' }}</textarea><label>{{ 'Contas explicitamente associadas' if lang=='pt' else 'Explicitly associated accounts' }}</label><select name="account_ids" multiple size="7">{% for a in accounts %}<option value="{{ a.id }}" {% if item and a.id in item.accounts %}selected{% endif %}>{{ a.name }} ({{ a.id }})</option>{% endfor %}</select><label>{{ 'Sites associados (vários permitidos)' if lang=='pt' else 'Associated sites (multiple allowed)' }}</label><select name="site_ids" multiple size="7">{% for s in sites %}<option value="{{ s.id }}" {% if item and s.id in item.site_ids %}selected{% endif %}>{{ s.name }} ({{ s.id }})</option>{% endfor %}</select><label>{{ 'Sites cuja raiz documental é este diretório' if lang=='pt' else 'Sites using this directory as document root' }}</label><select name="document_root_site_ids" multiple size="5">{% for s in sites %}<option value="{{ s.id }}" {% if item and s.id in item.root_site_ids %}selected{% endif %}>{{ s.name }} ({{ s.id }})</option>{% endfor %}</select><button>{{ 'Guardar' if lang=='pt' else 'Save' }}</button></form>{% elif mode=='detail' %}<section class="card"><dl>{% for label,value in details %}<dt>{{ label }}</dt><dd>{{ value or '—' }}</dd>{% endfor %}</dl><h2>{{ 'Sites / hierarquia' if lang=='pt' else 'Sites / hierarchy' }}</h2><ul>{% for s in item.sites %}<li>{{ s.name }}{% if s.is_document_root %} — {{ 'raiz documental' if lang=='pt' else 'document root' }}{% endif %}</li>{% endfor %}</ul><a class="button" href="{{ url_for('servers_manager.directory_edit', directory_key=item.id) }}">{{ 'Editar' if lang=='pt' else 'Edit' }}</a>{% if item.status!='archived' %}<form method="post" action="{{ url_for('servers_manager.directory_archive', directory_key=item.id) }}"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}"><button>{{ 'Arquivar' if lang=='pt' else 'Archive' }}</button></form>{% endif %}</section>{% endif %}</main></html>"""
+
+
+_DATABASE_PAGE = r"""<!doctype html>
+<html lang="{{ lang }}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{ title }}</title><script src="/dashboard/preferences.js" defer></script>
+<style>
+:root{font:16px system-ui;color-scheme:dark;--bg:#071210;--text:#eff6f4;--line:#29453e;--panel:#13221e;--accent:#8bded2}
+html[data-theme=light]{color-scheme:light;--bg:#f2f7f5;--text:#132c27;--line:#b4cbc4;--panel:#fff;--accent:#087e76}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text)}main{max-width:1050px;margin:2rem auto;padding:0 1rem}
+a{color:var(--accent)}.muted{opacity:.78}.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:1rem;margin:1rem 0}
+label{display:block;margin:.7rem 0 .25rem}input,textarea,select{width:100%;padding:.65rem;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--text)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.7rem}button,.button{display:inline-block;padding:.65rem 1rem;border:0;border-radius:6px;background:var(--accent);color:#06251f;font-weight:650;text-decoration:none;cursor:pointer;margin-top:.8rem}
+table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:.65rem;border-bottom:1px solid var(--line)}
+@media(max-width:650px){table,tbody,tr,td{display:block}thead{display:none}td{border:0;padding:.3rem}}
+</style><main>
+<p><a href="{{ url_for('servers_manager.index') }}">{{ 'Servidores' if lang=='pt' else 'Servers' }}</a> ·
+<a href="{{ url_for('servers_manager.instance_index') }}">{{ 'Instâncias' if lang=='pt' else 'Instances' }}</a> ·
+<a href="{{ url_for('servers_manager.hosting_index') }}">{{ 'Alojamentos' if lang=='pt' else 'Hosting' }}</a> ·
+<a href="{{ url_for('servers_manager.site_index') }}">Sites</a> ·
+<a href="{{ url_for('servers_manager.directory_index') }}">{{ 'Diretórios' if lang=='pt' else 'Directories' }}</a> ·
+<a href="{{ url_for('servers_manager.database_service_index') }}">{{ 'Serviços de bases de dados' if lang=='pt' else 'Database services' }}</a> ·
+<a href="{{ url_for('servers_manager.database_index') }}">{{ 'Bases de dados' if lang=='pt' else 'Databases' }}</a></p>
+<h1>{{ title }}</h1><p class="muted">{{ 'Inventário declarativo; não confirma disponibilidade nem executa operações SQL.' if lang=='pt' else 'Declarative inventory; it does not verify availability or execute SQL operations.' }}</p>
+{% if mode=='list' %}<a class="button" href="{{ new_url }}">{{ add_label }}</a>
+{% if rows %}<div class="card"><table><thead><tr>{% for header in headers %}<th>{{ header }}</th>{% endfor %}</tr></thead><tbody>
+{% for row in rows %}<tr><td><a href="{{ row.url }}">{{ row.name }}</a></td>{% for value in row.values %}<td>{{ value }}</td>{% endfor %}</tr>{% endfor %}
+</tbody></table></div>{% else %}<p class="card">{{ empty }}</p>{% endif %}
+{% elif mode=='form' %}<form class="card" method="post" action="{{ action }}"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}">
+<div class="grid"><div><label>{{ 'Nome administrativo' if lang=='pt' else 'Administrative name' }}</label><input name="name" required maxlength="120" value="{{ item.name if item else '' }}"></div>
+{% if kind=='service' %}
+<div><label>{{ 'Motor (slug extensível)' if lang=='pt' else 'Engine (extensible slug)' }}</label><input name="engine" required maxlength="40" pattern="[a-z][a-z0-9_.+-]{0,39}" placeholder="mariadb" value="{{ item.engine if item else '' }}"></div>
+<div><label>{{ 'Versão (opcional)' if lang=='pt' else 'Version (optional)' }}</label><input name="engine_version" maxlength="80" value="{{ item.engine_version if item else '' }}"></div>
+<div><label>{{ 'Anfitrião (opcional)' if lang=='pt' else 'Host (optional)' }}</label><select name="host_ref"><option value="">{{ 'Serviço externo / sem anfitrião' if lang=='pt' else 'External service / no host' }}</option>
+{% for host in hosts %}<option value="{{ host.kind }}:{{ host.id }}" {% if item and item.host_kind==host.kind and item.host_id==host.id %}selected{% endif %}>{{ host.name }} ({{ host.kind }})</option>{% endfor %}</select></div>
+<div><label>Endpoint</label><input name="endpoint" maxlength="253" value="{{ item.endpoint if item else '' }}"></div>
+<div><label>{{ 'Porta' if lang=='pt' else 'Port' }}</label><input name="port" type="number" min="1" max="65535" value="{{ item.port if item and item.port else '' }}"></div>
+<div><label>{{ 'Protocolo' if lang=='pt' else 'Protocol' }}</label><input name="protocol" maxlength="40" value="{{ item.protocol if item else '' }}"></div>
+<div><label>{{ 'Propriedade' if lang=='pt' else 'Ownership' }}</label><select name="ownership">{% for v in ('internal','external','client') %}<option value="{{ v }}" {% if item and item.ownership==v or not item and v=='internal' %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></div>
+{% else %}
+<div><label>{{ 'Nome real da base (privado)' if lang=='pt' else 'Real database name (private)' }}</label><input name="database_name" required maxlength="128" value="{{ item.database_name if item else '' }}"></div>
+<div><label>{{ 'Serviço principal' if lang=='pt' else 'Primary service' }}</label><select name="database_service_id" required>{% for service in services %}<option value="{{ service.id }}" {% if item and item.database_service_id==service.id or not item and loop.first %}selected{% endif %}>{{ service.name }} — {{ service.engine }} ({{ service.host_name }})</option>{% endfor %}</select></div>
+{% endif %}
+<div><label>{{ 'Estado administrativo' if lang=='pt' else 'Administrative status' }}</label><select name="status">{% for v in ('active','inactive','archived') %}<option value="{{ v }}" {% if item and item.status==v or not item and v=='active' %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></div>
+<div><label>{{ 'Ambiente' if lang=='pt' else 'Environment' }}</label><select name="environment">{% for v in ('production','staging','development') %}<option value="{{ v }}" {% if item and item.environment==v or not item and v=='development' %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></div></div>
+<label>{{ 'Descrição' if lang=='pt' else 'Description' }}</label><textarea name="description" maxlength="1000">{{ item.description if item else '' }}</textarea>
+<label>{{ 'Contas explicitamente associadas' if lang=='pt' else 'Explicitly associated accounts' }}</label><select name="account_ids" multiple size="7">{% for a in accounts %}<option value="{{ a.id }}" {% if item and a.id in item.accounts %}selected{% endif %}>{{ a.name }} ({{ a.id }})</option>{% endfor %}</select>
+{% if kind=='database' %}<label>{{ 'Sites associados (vários permitidos)' if lang=='pt' else 'Associated sites (multiple allowed)' }}</label><select name="site_ids" multiple size="7">{% for s in sites %}<option value="{{ s.id }}" {% if item and s.id in item.site_ids %}selected{% endif %}>{{ s.name }} ({{ s.id }})</option>{% endfor %}</select>{% endif %}
+<button>{{ 'Guardar' if lang=='pt' else 'Save' }}</button></form>
+{% elif mode=='detail' %}<section class="card"><dl>{% for label,value in details %}<dt>{{ label }}</dt><dd>{{ value or '—' }}</dd>{% endfor %}</dl>
+{% if children %}<h2>{{ children_label }}</h2><ul>{% for child in children %}<li><a href="{{ child.url }}">{{ child.name }}</a>{% if child.extra %} — {{ child.extra }}{% endif %}</li>{% endfor %}</ul>{% endif %}
+<a class="button" href="{{ edit_url }}">{{ 'Editar' if lang=='pt' else 'Edit' }}</a>
+{% if item.status!='archived' %}<form method="post" action="{{ archive_url }}"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}"><button>{{ 'Arquivar' if lang=='pt' else 'Archive' }}</button></form>{% endif %}</section>{% endif %}</main></html>"""
 
 
 class ServersManagerPlugin:
@@ -175,12 +227,16 @@ class ServersManagerPlugin:
             stages = (
                 ("site_revoke", lambda: self._store.retry_pending_sites(self._resources, self._account_resolver, "revoked")),
                 ("directory_revoke", lambda: self._store.retry_pending_directories(self._resources, self._account_resolver, "revoked")),
+                ("database_revoke", lambda: self._store.retry_pending_databases(self._resources, self._account_resolver, "revoked")),
+                ("database_service_revoke", lambda: self._store.retry_pending_database_services(self._resources, self._account_resolver, "revoked")),
                 ("hosting_revoke", lambda: self._store.retry_pending_hostings(self._resources, self._account_resolver, "revoked")),
                 ("instance_revoke", lambda: self._store.retry_pending_instances(self._resources, self._account_resolver, "revoked")),
                 ("server_registry", lambda: self._store.retry_pending(self._resources, self._account_resolver)),
                 ("instance_registry", lambda: self._store.retry_pending_instances(self._resources, self._account_resolver, "active")),
+                ("database_service_registry", lambda: self._store.retry_pending_database_services(self._resources, self._account_resolver, "active")),
                 ("hosting_registry", lambda: self._store.retry_pending_hostings(self._resources, self._account_resolver, "active")),
                 ("site_registry", lambda: self._store.retry_pending_sites(self._resources, self._account_resolver, "active")),
+                ("database_registry", lambda: self._store.retry_pending_databases(self._resources, self._account_resolver, "active")),
                 ("directory_registry", lambda: self._store.retry_pending_directories(self._resources, self._account_resolver, "active")),
             )
             for label, retry in stages:
@@ -726,6 +782,239 @@ class ServersManagerPlugin:
                 current_app.logger.warning("servers_manager_directory_archive_sync_pending")
                 return redirect(url_for("servers_manager.directory_detail", directory_key=directory_key), code=303)
 
+        def database_page(kind, mode, **values):
+            pt = localized() == "pt"
+            service = kind == "service"
+            values.update(lang=localized(), kind=kind, mode=mode,
+                title=("Serviços de bases de dados" if pt else "Database services") if service else ("Bases de dados" if pt else "Databases"),
+                add_label=("Registar serviço" if pt else "Register service") if service else ("Registar base" if pt else "Register database"),
+                empty=("Ainda não existem serviços de bases de dados." if pt else "No database services yet.") if service else ("Ainda não existem bases de dados." if pt else "No databases yet."),
+                accounts=account_options(), hosts=self._store.list_hosts("database_service"),
+                services=[row for row in self._store.list_database_services() if row["status"] == "active"],
+                sites=[row for row in self._store.list_sites() if row["status"] == "active"])
+            values.setdefault("children", [])
+            if mode == "list":
+                if service:
+                    rows = self._store.list_database_services()
+                    values["new_url"] = url_for("servers_manager.database_service_new")
+                    values["headers"] = (["Nome", "Motor", "Anfitrião", "Contas", "Bases", "Estado administrativo", "Registry"] if pt else
+                                          ["Name", "Engine", "Host", "Accounts", "Databases", "Administrative status", "Registry"])
+                    for row in rows:
+                        row["url"] = url_for("servers_manager.database_service_detail", service_key=row["id"])
+                        row["values"] = [row["engine"] + (" " + row["engine_version"] if row["engine_version"] else ""),
+                            row["host_name"] if row["host_kind"] else ("Externo" if pt else "External"),
+                            ", ".join(row["accounts"]), row["database_count"], row["status"], row["registry_sync"]]
+                else:
+                    rows = self._store.list_databases()
+                    values["new_url"] = url_for("servers_manager.database_new")
+                    values["headers"] = (["Nome", "Nome real (privado)", "Serviço", "Sites", "Contas", "Estado administrativo", "Registry"] if pt else
+                                          ["Name", "Real name (private)", "Service", "Sites", "Accounts", "Administrative status", "Registry"])
+                    for row in rows:
+                        row["url"] = url_for("servers_manager.database_detail", db_key=row["id"])
+                        row["values"] = [row["database_name"], row["database_service_name"], ", ".join(row["sites"]),
+                                         ", ".join(row["accounts"]), row["status"], row["registry_sync"]]
+                values["rows"] = rows
+            return render_template_string(_DATABASE_PAGE, **values)
+
+        @bp.get("/servers-manager/database-services")
+        def database_service_index():
+            _identity(context)
+            retry_registry()
+            return database_page("service", "list")
+
+        @bp.get("/servers-manager/database-services/new")
+        def database_service_new():
+            _identity(context)
+            return database_page("service", "form", item=None,
+                                 action=url_for("servers_manager.database_service_create"))
+
+        @bp.post("/servers-manager/database-services")
+        def database_service_create():
+            _identity(context)
+            try:
+                selected = request.form.getlist("account_ids")
+                validate_accounts("\n".join(selected))
+                host_ref = request.form.get("host_ref", "")
+                host_kind, host_id = parse_host_ref(host_ref) if host_ref else (None, None)
+                item = self._store.create_database_service(request.form, host_kind, host_id, "\n".join(selected))
+                flush_audit()
+                retry_registry()
+                self._store.sync_database_resource("database_service", item["id"], self._resources, self._account_resolver)
+                return redirect(url_for("servers_manager.database_service_detail", service_key=item["id"]), code=303)
+            except InventoryValidationError:
+                abort(400)
+            except Exception:
+                current_app.logger.warning("servers_manager_database_service_create_sync_pending")
+                return redirect(url_for("servers_manager.database_service_index"), code=303)
+
+        @bp.get("/servers-manager/database-services/<service_key>")
+        def database_service_detail(service_key):
+            _identity(context)
+            item = self._store.get_database_service(service_key)
+            if item is None:
+                abort(404)
+            pt = localized() == "pt"
+            host_name = "Externo" if item["host_kind"] is None and pt else "External" if item["host_kind"] is None else next(
+                (row["name"] for row in self._store.list_hosts("database_service") if row["kind"] == item["host_kind"] and row["id"] == item["host_id"]), "—")
+            details = [("Nome" if pt else "Name", item["name"]), ("Motor" if pt else "Engine", item["engine"]), ("Versão" if pt else "Version", item["engine_version"]),
+                       ("Anfitrião" if pt else "Host", host_name), ("Endpoint administrativo" if pt else "Administrative endpoint", item["endpoint"]),
+                       ("Porta" if pt else "Port", item["port"]), ("Protocolo" if pt else "Protocol", item["protocol"]),
+                       ("Propriedade" if pt else "Ownership", item["ownership"]),
+                       ("Estado administrativo" if pt else "Administrative status", item["status"]),
+                       ("Ambiente" if pt else "Environment", item["environment"]),
+                       ("Contas" if pt else "Accounts", ", ".join(item["accounts"])),
+                       ("Publicação Registry" if pt else "Registry publication", item["registry_sync"]),
+                       ("Descrição" if pt else "Description", item["description"])]
+            children = [{"name": d["name"], "url": url_for("servers_manager.database_detail", db_key=d["id"]),
+                         "extra": d["database_name"]} for d in self._store.list_databases() if d["database_service_id"] == service_key]
+            return database_page("service", "detail", item=item, details=details, children=children,
+                children_label="Bases registadas" if pt else "Registered databases",
+                edit_url=url_for("servers_manager.database_service_edit", service_key=service_key),
+                archive_url=url_for("servers_manager.database_service_archive", service_key=service_key))
+
+        @bp.get("/servers-manager/database-services/<service_key>/edit")
+        def database_service_edit(service_key):
+            _identity(context)
+            item = self._store.get_database_service(service_key)
+            if item is None:
+                abort(404)
+            return database_page("service", "form", item=item,
+                                 action=url_for("servers_manager.database_service_update", service_key=service_key))
+
+        @bp.post("/servers-manager/database-services/<service_key>")
+        def database_service_update(service_key):
+            _identity(context)
+            try:
+                selected = request.form.getlist("account_ids")
+                validate_accounts("\n".join(selected))
+                host_ref = request.form.get("host_ref", "")
+                host_kind, host_id = parse_host_ref(host_ref) if host_ref else (None, None)
+                self._store.update_database_service(service_key, request.form, host_kind, host_id, "\n".join(selected))
+                flush_audit()
+                retry_registry()
+                self._store.sync_database_resource("database_service", service_key, self._resources, self._account_resolver)
+                return redirect(url_for("servers_manager.database_service_detail", service_key=service_key), code=303)
+            except InventoryValidationError:
+                abort(400)
+            except KeyError:
+                abort(404)
+            except Exception:
+                current_app.logger.warning("servers_manager_database_service_update_sync_pending")
+                return redirect(url_for("servers_manager.database_service_detail", service_key=service_key), code=303)
+
+        @bp.post("/servers-manager/database-services/<service_key>/archive")
+        def database_service_archive(service_key):
+            _identity(context)
+            try:
+                self._store.archive_database_service(service_key)
+                flush_audit()
+                self._store.sync_database_resource("database_service", service_key, self._resources, self._account_resolver)
+                return redirect(url_for("servers_manager.database_service_index"), code=303)
+            except InventoryValidationError:
+                abort(400)
+            except KeyError:
+                abort(404)
+            except Exception:
+                current_app.logger.warning("servers_manager_database_service_archive_sync_pending")
+                return redirect(url_for("servers_manager.database_service_detail", service_key=service_key), code=303)
+
+        @bp.get("/servers-manager/databases")
+        def database_index():
+            _identity(context)
+            retry_registry()
+            return database_page("database", "list")
+
+        @bp.get("/servers-manager/databases/new")
+        def database_new():
+            _identity(context)
+            return database_page("database", "form", item=None, action=url_for("servers_manager.database_create"))
+
+        @bp.post("/servers-manager/databases")
+        def database_create():
+            _identity(context)
+            try:
+                selected = request.form.getlist("account_ids")
+                validate_accounts("\n".join(selected))
+                item = self._store.create_database(request.form, request.form.get("database_service_id", ""),
+                    "\n".join(selected), request.form.getlist("site_ids"))
+                flush_audit()
+                retry_registry()
+                self._store.sync_database_resource("database", item["id"], self._resources, self._account_resolver)
+                return redirect(url_for("servers_manager.database_detail", db_key=item["id"]), code=303)
+            except InventoryValidationError:
+                abort(400)
+            except Exception:
+                current_app.logger.warning("servers_manager_database_create_sync_pending")
+                return redirect(url_for("servers_manager.database_index"), code=303)
+
+        @bp.get("/servers-manager/databases/<db_key>")
+        def database_detail(db_key):
+            _identity(context)
+            item = self._store.get_database(db_key)
+            if item is None:
+                abort(404)
+            pt = localized() == "pt"
+            service = self._store.get_database_service(item["database_service_id"])
+            sites = {row["id"]: row["name"] for row in self._store.list_sites()}
+            details = [("Nome administrativo" if pt else "Administrative name", item["name"]),
+                       ("Nome real (privado)" if pt else "Real name (private)", item["database_name"]),
+                       ("Serviço principal" if pt else "Primary service", service["name"] if service else "—"),
+                       ("Estado administrativo" if pt else "Administrative status", item["status"]),
+                       ("Ambiente" if pt else "Environment", item["environment"]),
+                       ("Contas" if pt else "Accounts", ", ".join(item["accounts"])),
+                       ("Sites associados" if pt else "Associated sites", ", ".join(sites.get(site, "—") for site in item["site_ids"])),
+                       ("Publicação Registry" if pt else "Registry publication", item["registry_sync"]),
+                       ("Descrição" if pt else "Description", item["description"])]
+            children = [{"name": sites.get(site, "—"), "url": url_for("servers_manager.site_detail", site_id=site), "extra": ""}
+                        for site in item["site_ids"]]
+            return database_page("database", "detail", item=item, details=details, children=children,
+                children_label="Sites associados" if pt else "Associated sites",
+                edit_url=url_for("servers_manager.database_edit", db_key=db_key),
+                archive_url=url_for("servers_manager.database_archive", db_key=db_key))
+
+        @bp.get("/servers-manager/databases/<db_key>/edit")
+        def database_edit(db_key):
+            _identity(context)
+            item = self._store.get_database(db_key)
+            if item is None:
+                abort(404)
+            return database_page("database", "form", item=item,
+                                 action=url_for("servers_manager.database_update", db_key=db_key))
+
+        @bp.post("/servers-manager/databases/<db_key>")
+        def database_update(db_key):
+            _identity(context)
+            try:
+                selected = request.form.getlist("account_ids")
+                validate_accounts("\n".join(selected))
+                self._store.update_database(db_key, request.form, request.form.get("database_service_id", ""),
+                    "\n".join(selected), request.form.getlist("site_ids"))
+                flush_audit()
+                retry_registry()
+                self._store.sync_database_resource("database", db_key, self._resources, self._account_resolver)
+                return redirect(url_for("servers_manager.database_detail", db_key=db_key), code=303)
+            except InventoryValidationError:
+                abort(400)
+            except KeyError:
+                abort(404)
+            except Exception:
+                current_app.logger.warning("servers_manager_database_update_sync_pending")
+                return redirect(url_for("servers_manager.database_detail", db_key=db_key), code=303)
+
+        @bp.post("/servers-manager/databases/<db_key>/archive")
+        def database_archive(db_key):
+            _identity(context)
+            try:
+                self._store.archive_database(db_key)
+                flush_audit()
+                self._store.sync_database_resource("database", db_key, self._resources, self._account_resolver)
+                return redirect(url_for("servers_manager.database_index"), code=303)
+            except KeyError:
+                abort(404)
+            except Exception:
+                current_app.logger.warning("servers_manager_database_archive_sync_pending")
+                return redirect(url_for("servers_manager.database_detail", db_key=db_key), code=303)
+
         context.add_blueprint(bp, policies={
             "index": {"GET": "core:authenticated"},
             "new_server": {"GET": "core:authenticated"},
@@ -762,6 +1051,20 @@ class ServersManagerPlugin:
             "directory_edit": {"GET": "core:authenticated"},
             "directory_update": {"POST": "core:authenticated"},
             "directory_archive": {"POST": "core:authenticated"},
+            "database_service_index": {"GET": "core:authenticated"},
+            "database_service_new": {"GET": "core:authenticated"},
+            "database_service_create": {"POST": "core:authenticated"},
+            "database_service_detail": {"GET": "core:authenticated"},
+            "database_service_edit": {"GET": "core:authenticated"},
+            "database_service_update": {"POST": "core:authenticated"},
+            "database_service_archive": {"POST": "core:authenticated"},
+            "database_index": {"GET": "core:authenticated"},
+            "database_new": {"GET": "core:authenticated"},
+            "database_create": {"POST": "core:authenticated"},
+            "database_detail": {"GET": "core:authenticated"},
+            "database_edit": {"GET": "core:authenticated"},
+            "database_update": {"POST": "core:authenticated"},
+            "database_archive": {"POST": "core:authenticated"},
         })
         context.add_menu_item({"key": "servers-manager.home", "label": {"pt": "Servidores", "en": "Servers Manager"}, "endpoint": "servers_manager.index", "roles": ["superadmin"]})
 

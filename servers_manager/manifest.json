@@ -1,71 +1,244 @@
 {
   "name": "servers-manager",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "entrypoint": "servers_manager:create_plugin",
   "api_min": "1.1.0",
   "api_max": "1.1.0",
   "dependencies": [],
-  "features": ["servers.inventory", "servers.instances", "servers.hostings", "servers.sites", "servers.directories"],
+  "features": [
+    "servers.inventory",
+    "servers.instances",
+    "servers.hostings",
+    "servers.sites",
+    "servers.directories",
+    "servers.databases"
+  ],
   "permissions": [],
-  "services": ["servers-manager.inventory"],
-  "navigation": [{
-    "key": "servers-manager.home",
-    "path": "/servers-manager",
-    "label": {"pt": "Servidores", "en": "Servers Manager"},
-    "permission": null,
-    "roles": ["superadmin"]
-  }],
-  "configuration": ["servers-manager.database_path"],
-  "configuration_schema": [{
-    "key": "servers-manager.database_path",
-    "type": "string",
-    "label": {"pt": "Caminho da base de inventário", "en": "Inventory database path"},
-    "description": {"pt": "Opcional; por omissão usa o diretório de dados privado do utilizador de serviço.", "en": "Optional; defaults to the service user's private data directory."},
-    "required": false,
-    "max_length": 1024
-  }],
+  "services": [
+    "servers-manager.inventory"
+  ],
+  "navigation": [
+    {
+      "key": "servers-manager.home",
+      "path": "/servers-manager",
+      "label": {
+        "pt": "Servidores",
+        "en": "Servers Manager"
+      },
+      "permission": null,
+      "roles": [
+        "superadmin"
+      ]
+    }
+  ],
+  "configuration": [
+    "servers-manager.database_path"
+  ],
+  "configuration_schema": [
+    {
+      "key": "servers-manager.database_path",
+      "type": "string",
+      "label": {
+        "pt": "Caminho da base de inventário",
+        "en": "Inventory database path"
+      },
+      "description": {
+        "pt": "Opcional; por omissão usa o diretório de dados privado do utilizador de serviço.",
+        "en": "Optional; defaults to the service user's private data directory."
+      },
+      "required": false,
+      "max_length": 1024
+    }
+  ],
   "email_integrations": [],
   "email_templates": [],
   "events": [],
   "ai_actions": [],
   "resource_registry": {
     "version": 1,
-    "types": [{
-      "id": "server",
-      "version": "1.0.0",
-      "metadata": {"name": "string", "server_type": "string", "environment": "string"}
-    }, {
-      "id": "virtual_machine", "version": "1.0.0",
-      "metadata": {"name": "string", "environment": "string", "status": "string", "operating_system": "string", "virtualization_technology": "string"}
-    }, {
-      "id": "container", "version": "1.0.0",
-      "metadata": {"name": "string", "environment": "string", "status": "string", "operating_system": "string", "virtualization_technology": "string"}
-    }, {
-      "id": "hosting", "version": "1.0.0",
-      "metadata": {"name": "string", "hosting_type": "string", "environment": "string", "status": "string"}
-    }, {
-      "id": "site", "version": "1.0.0",
-      "metadata": {"name": "string", "application_type": "string", "environment": "string", "status": "string"}
-    }, {
-      "id": "directory", "version": "1.0.0",
-      "metadata": {"name": "string", "directory_type": "string", "environment": "string", "status": "string"}
-    }],
+    "types": [
+      {
+        "id": "server",
+        "version": "1.0.0",
+        "metadata": {
+          "name": "string",
+          "server_type": "string",
+          "environment": "string"
+        }
+      },
+      {
+        "id": "virtual_machine",
+        "version": "1.0.0",
+        "metadata": {
+          "name": "string",
+          "environment": "string",
+          "status": "string",
+          "operating_system": "string",
+          "virtualization_technology": "string"
+        }
+      },
+      {
+        "id": "container",
+        "version": "1.0.0",
+        "metadata": {
+          "name": "string",
+          "environment": "string",
+          "status": "string",
+          "operating_system": "string",
+          "virtualization_technology": "string"
+        }
+      },
+      {
+        "id": "hosting",
+        "version": "1.0.0",
+        "metadata": {
+          "name": "string",
+          "hosting_type": "string",
+          "environment": "string",
+          "status": "string"
+        }
+      },
+      {
+        "id": "site",
+        "version": "1.0.0",
+        "metadata": {
+          "name": "string",
+          "application_type": "string",
+          "environment": "string",
+          "status": "string"
+        }
+      },
+      {
+        "id": "directory",
+        "version": "1.0.0",
+        "metadata": {
+          "name": "string",
+          "directory_type": "string",
+          "environment": "string",
+          "status": "string"
+        }
+      },
+      {
+        "id": "database_service",
+        "version": "1.0.0",
+        "metadata": {
+          "name": "string",
+          "engine": "string",
+          "environment": "string",
+          "administrative_status": "string"
+        }
+      },
+      {
+        "id": "database",
+        "version": "1.0.0",
+        "metadata": {
+          "name": "string",
+          "environment": "string",
+          "administrative_status": "string"
+        }
+      }
+    ],
     "relations": [
-      {"id": "servers-manager.virtual_machine.hosted_on_server", "source_type": "virtual_machine", "target_type": "server"},
-      {"id": "servers-manager.virtual_machine.hosted_on_virtual_machine", "source_type": "virtual_machine", "target_type": "virtual_machine"},
-      {"id": "servers-manager.container.hosted_on_server", "source_type": "container", "target_type": "server"},
-      {"id": "servers-manager.container.hosted_on_virtual_machine", "source_type": "container", "target_type": "virtual_machine"},
-      {"id": "servers-manager.container.hosted_on_container", "source_type": "container", "target_type": "container"},
-      {"id": "servers-manager.server.hosts_hosting", "source_type": "server", "target_type": "hosting"},
-      {"id": "servers-manager.virtual_machine.hosts_hosting", "source_type": "virtual_machine", "target_type": "hosting"},
-      {"id": "servers-manager.container.hosts_hosting", "source_type": "container", "target_type": "hosting"},
-      {"id": "servers-manager.hosting.contains_site", "source_type": "hosting", "target_type": "site"},
-      {"id": "servers-manager.server.has_directory", "source_type": "server", "target_type": "directory"},
-      {"id": "servers-manager.virtual_machine.has_directory", "source_type": "virtual_machine", "target_type": "directory"},
-      {"id": "servers-manager.container.has_directory", "source_type": "container", "target_type": "directory"},
-      {"id": "servers-manager.hosting.has_directory", "source_type": "hosting", "target_type": "directory"},
-      {"id": "servers-manager.site.uses_directory", "source_type": "site", "target_type": "directory"},
-      {"id": "servers-manager.site.document_root", "source_type": "site", "target_type": "directory"}
+      {
+        "id": "servers-manager.virtual_machine.hosted_on_server",
+        "source_type": "virtual_machine",
+        "target_type": "server"
+      },
+      {
+        "id": "servers-manager.virtual_machine.hosted_on_virtual_machine",
+        "source_type": "virtual_machine",
+        "target_type": "virtual_machine"
+      },
+      {
+        "id": "servers-manager.container.hosted_on_server",
+        "source_type": "container",
+        "target_type": "server"
+      },
+      {
+        "id": "servers-manager.container.hosted_on_virtual_machine",
+        "source_type": "container",
+        "target_type": "virtual_machine"
+      },
+      {
+        "id": "servers-manager.container.hosted_on_container",
+        "source_type": "container",
+        "target_type": "container"
+      },
+      {
+        "id": "servers-manager.server.hosts_hosting",
+        "source_type": "server",
+        "target_type": "hosting"
+      },
+      {
+        "id": "servers-manager.virtual_machine.hosts_hosting",
+        "source_type": "virtual_machine",
+        "target_type": "hosting"
+      },
+      {
+        "id": "servers-manager.container.hosts_hosting",
+        "source_type": "container",
+        "target_type": "hosting"
+      },
+      {
+        "id": "servers-manager.hosting.contains_site",
+        "source_type": "hosting",
+        "target_type": "site"
+      },
+      {
+        "id": "servers-manager.server.has_directory",
+        "source_type": "server",
+        "target_type": "directory"
+      },
+      {
+        "id": "servers-manager.virtual_machine.has_directory",
+        "source_type": "virtual_machine",
+        "target_type": "directory"
+      },
+      {
+        "id": "servers-manager.container.has_directory",
+        "source_type": "container",
+        "target_type": "directory"
+      },
+      {
+        "id": "servers-manager.hosting.has_directory",
+        "source_type": "hosting",
+        "target_type": "directory"
+      },
+      {
+        "id": "servers-manager.site.uses_directory",
+        "source_type": "site",
+        "target_type": "directory"
+      },
+      {
+        "id": "servers-manager.site.document_root",
+        "source_type": "site",
+        "target_type": "directory"
+      },
+      {
+        "id": "servers-manager.server.hosts_database_service",
+        "source_type": "server",
+        "target_type": "database_service"
+      },
+      {
+        "id": "servers-manager.virtual_machine.hosts_database_service",
+        "source_type": "virtual_machine",
+        "target_type": "database_service"
+      },
+      {
+        "id": "servers-manager.container.hosts_database_service",
+        "source_type": "container",
+        "target_type": "database_service"
+      },
+      {
+        "id": "servers-manager.database_service.contains_database",
+        "source_type": "database_service",
+        "target_type": "database"
+      },
+      {
+        "id": "servers-manager.site.uses_database",
+        "source_type": "site",
+        "target_type": "database"
+      }
     ]
   }
 }
