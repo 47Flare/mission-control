@@ -56,8 +56,10 @@ Não declarar o plugin operacional até ativação/composição validada, persis
 
 - Wheel `47flare_domain_watcher-0.1.1-py3-none-any.whl`, SHA-256 `1d583511d75be0dd94e3cd7d8d152bd8e81840b07d60b66e70cf831e7df09769`; hash conferido localmente, no node1 e no CT47000 antes de `pip install --no-index --no-deps`.
 - Entrada acrescentada ao catálogo host-owned com `core.plugin_storage`, `core.account_context`, `core.account_directory` e scopes de leitura `hosting`/`domain-watcher.domain.hosted_on`; o JSON original foi preservado numa cópia de segurança host-side. A entrada não ativou o plugin.
+- Nota para upgrades: o loader exige `module_name` igual ao módulo completo do `entry_point_value` antes de `:`. A primeira entrada foi rejeitada com `module_name=domain_watcher` embora o entry point fosse `domain_watcher.plugin:create_plugin`; a configuração corrigida usa `module_name=domain_watcher.plugin`, foi validada pelo loader e o Core arrancou. Preservar esta igualdade na geração futura do catálogo.
 - Verificação oficial por `create_standalone_app`: source disponível, estado `disabled`, diagnóstico `disabled_by_configuration`. `/core/health` respondeu `200` após restart; worker systemd `active`.
-- Nenhum domínio ou monitor demo foi criado. O Plugin Manager web pediu autenticação renovada (`401`) após restart, pelo que navegação e grants visíveis na UI continuam por validar; ativação aguarda confirmação do utilizador.
+- No reteste autorizado de 14-11-2026, Plugin Manager lista 0.1.1 como instalado/compatível, mas apresenta `Applied=Unknown` e `Pending`; `Enable` está desativado. O mesmo estado apareceu para outros plugins, pelo que o bloqueio é do estado de composição/aplicação do Manager, não do manifesto Domain Watcher. Restart do Core restaurou health 200, mas não corrigiu `Applied=Unknown`. A UI bloqueia a ativação pendente com estado aplicado desconhecido; não foi usada API nem store interna para contornar o Manager.
+- Nenhum domínio ou monitor demo foi criado. Navegação, grants, persistência após reinício, worker Domain Watcher e publicação Registry em composição ativa continuam por validar, pois o plugin não pode ser ativado oficialmente enquanto o Manager está nesse estado.
 
 ## Validação DW-06 (local)
 
