@@ -16,6 +16,25 @@ from .assistant_actions import parse_assistant_action
 _LOGGER = logging.getLogger(__name__)
 
 
+def _safe_plugin_exception_message(exc):
+    """Bound and redact exception text before writing it to private logs."""
+    try:
+        message = " ".join(str(exc).split())
+    except Exception:
+        return "<unavailable>"
+    message = re.sub(
+        r"(?i)\b(password|passwd|secret|token|api[_-]?key|authorization|cookie)"
+        r"\s*[:=]\s*[^,;\s]+",
+        r"\1=<redacted>", message)
+    message = re.sub(
+        r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b",
+        "<email>", message)
+    message = re.sub(
+        r"(?<![\w])(?:[A-Za-z]:[\\/]|/)[^\s'\"<>]+",
+        "<path>", message)
+    return message[:240] or "<empty>"
+
+
 def _log_plugin_lifecycle_failure(plugin_id, phase, exc, attempt_id=None):
     """Log actionable private frames without exception text or local values.
 
@@ -29,8 +48,9 @@ def _log_plugin_lifecycle_failure(plugin_id, phase, exc, attempt_id=None):
         for frame in frames[-16:]
     ) or "unavailable"
     _LOGGER.error(
-        "plugin_lifecycle_failed attempt_id=%s plugin=%s phase=%s error_type=%s stack=%s",
-        attempt_id or "unavailable", plugin_id, phase, type(exc).__name__, stack,
+        "plugin_lifecycle_failed attempt_id=%s plugin=%s phase=%s error_type=%s message=%s stack=%s",
+        attempt_id or "unavailable", plugin_id, phase, type(exc).__name__,
+        _safe_plugin_exception_message(exc), stack,
     )
 
 

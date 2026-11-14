@@ -219,11 +219,11 @@ class InstalledDisabledPluginCompositionTests(unittest.TestCase):
                         sys.modules.pop(name, None)
                 sys.modules.update(saved_modules)
 
-    def test_plugin_lifecycle_failure_logs_private_stack_without_exception_message(self):
+    def test_plugin_lifecycle_failure_logs_sanitized_message_and_private_stack(self):
         from core.plugins import _log_plugin_lifecycle_failure
 
         try:
-            raise RuntimeError("password=synthetic-secret-value")
+            raise RuntimeError("Blueprint root failed for user@example.test password=synthetic-secret-value at /srv/private/core.py")
         except RuntimeError as exc:
             with self.assertLogs("core.plugins", level="ERROR") as captured:
                 _log_plugin_lifecycle_failure("ticker", "register", exc, "attempt-fixture")
@@ -232,6 +232,7 @@ class InstalledDisabledPluginCompositionTests(unittest.TestCase):
         self.assertIn("attempt_id=attempt-fixture", output)
         self.assertIn("phase=register", output)
         self.assertIn("error_type=RuntimeError", output)
+        self.assertIn("message=Blueprint root failed for <email> password=<redacted> at <path>", output)
         self.assertIn("stack=", output)
         self.assertNotIn("synthetic-secret-value", output)
 
