@@ -61,6 +61,26 @@ Não declarar o plugin operacional até ativação/composição validada, persis
 - No reteste autorizado de 14-11-2026, Plugin Manager lista 0.1.1 como instalado/compatível, mas apresenta `Applied=Unknown` e `Pending`; `Enable` está desativado. O mesmo estado apareceu para outros plugins, pelo que o bloqueio é do estado de composição/aplicação do Manager, não do manifesto Domain Watcher. Restart do Core restaurou health 200, mas não corrigiu `Applied=Unknown`. A UI bloqueia a ativação pendente com estado aplicado desconhecido; não foi usada API nem store interna para contornar o Manager.
 - Nenhum domínio ou monitor demo foi criado. Navegação, grants, persistência após reinício, worker Domain Watcher e publicação Registry em composição ativa continuam por validar, pois o plugin não pode ser ativado oficialmente enquanto o Manager está nesse estado.
 
+## Validação operacional Atlas DEV DW-07 — 14-11-2026
+
+### Confirmado
+
+- Plugin Manager oficial apresenta `domain-watcher` instalado, compatível, versão `0.1.1`, com `Current=Active`, `Desired=Active` e `Applied=Active`. A interface e navegação do Dashboard estão disponíveis.
+- A página `/domain-watcher/` responde, mas declara que adapters de monitorização ou scheduler não estão operacionais; apresenta zero domínios e zero monitores.
+- A unidade oficial `47flare-core-plugin-worker.service` está configurada e habilitada, mas falha logo ao compor a aplicação. O journal reproduz: `StandaloneConfigurationError: an approved plugin distribution is unavailable or invalid` em `core.standalone.create_standalone_app`, chamado pelo `core.plugin_worker`.
+- A unidade usa como `WorkingDirectory` `/opt/47flare-core-standalone/releases/atlas-ticker-host-allowlist-c5978b5/app`, não a release DEV que serve o Core ativo segundo o estado reportado pelo host (`atlas-domain-watcher-diag-20b39ce`). `ExecStart` chama o módulo `core.plugin_worker` através do venv partilhado. Isto é evidência de divergência entre a composição web e a composição worker; não prova isoladamente se a causa é código de release, catálogo/artefacto aprovado ou configuração do worker.
+- Uma tentativa autorizada de `systemctl start` reproduziu a falha e deixou `Restart=on-failure` a reiniciar. O serviço foi parado de imediato para cessar o crash loop. Nenhum ficheiro Core/unidade foi alterado.
+
+### Não executado / sem evidência runtime
+
+Não foi criado `example.com`, monitor ou conta; não se iniciou um ciclo de probe; não se fez restart com dados; não foram confirmados resultados HTTP, latência, histórico, storage/migrations, incidentes, recuperação, outbox nem publicação do recurso `domain`. Não houve consultas DNS, tráfego HTTP para terceiros, alterações DNS ou email. A UI administrativa atualmente visível não contém formulário de criação; a criação disponível no plugin é o handler autenticado `POST /domain-watcher/admin/domains`, e não foi contornado o estado indisponível escrevendo diretamente na store.
+
+### Evidência e pedido ao responsável Core/integração
+
+Reproduzir a composição do worker oficial com a mesma release/artefacto e configuração aprovados pelo Plugin Manager; verificar catálogo de distribuição, `module_name`/entry point e apontamento do `WorkingDirectory`; fazer o worker falhar de forma diagnóstica sem loop agressivo. Depois, confirmar os ports realmente injetados (`core.plugin_storage`, DNS, transport, observability) e `context.register_periodic_task` na composição ativa. A unidade não deve ser alterada pelo plugin. Fornecer ainda uma ação administrativa autenticada para criar domínio de demonstração, ou documentar o fluxo oficial autenticado do endpoint para Superadmin. Depois da correção, repetir validação de persistência, ciclo automático, Registry, isolamento/revogação, incidentes e outbox antes de declarar operação.
+
+O worker permanece parado após a falha. A validação operacional está bloqueada por composição/runtime oficial; Plugin Manager `Applied=Active` sozinho não significa que o worker ou os adapters de domínio estão operacionais.
+
 ## Validação DW-06 (local)
 
 - Suite completa: `1.147` casos executados, `1.130` aprovados, `17` ignorados e zero falhas (`FLAREBO_LAB=1`). Inclui os testes existentes de Resource Registry, configuração e SDK, mais adapters de storage/contas e registo da tarefa declarativa simulados.
