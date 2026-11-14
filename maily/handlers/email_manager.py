@@ -154,26 +154,45 @@ LAB_ERROR_MESSAGES={
 }
 
 
+def _email_owner_index():
+    """Resolve current email-domain owners through Core's typed host ports."""
+    owners={}
+    for client in core.clients.active_clients():
+        client=dict(client)
+        client_id=client.get('id')
+        if not isinstance(client_id,str):
+            continue
+        for domain in core.hosting.explicit_email_domains(client_id):
+            owners.setdefault(domain,[]).append(client)
+    return owners
+
+
+def _unique_email_owner(domain, owners=None):
+    matches=(owners if owners is not None else _email_owner_index()).get(domain,[])
+    return matches[0] if len(matches)==1 else None
+
+
 def _lab_context(client_id, admin, manage, message=None):
+    assigned_domains=set(core.hosting.explicit_email_domains(client_id)) if client_id else set()
     with core.repository.transaction() as db:
-        customer_rows=db.execute('SELECT id,name FROM clients WHERE active=1 ORDER BY name COLLATE NOCASE').fetchall() if admin else []
-        domains=[dict(r) for r in db.execute('''SELECT d.domain,d.quota_bytes,d.used_bytes,d.state,d.observed_at
-            FROM email_domains d JOIN assignments a ON a.domain=d.domain AND a.client_id=?
-            JOIN assignment_services s ON s.domain=a.domain AND s.service='email'
-            ORDER BY d.domain''',(client_id,))]
-        accounts=[dict(r) for r in db.execute('''SELECT a.id,a.address,a.domain,a.state,a.quota_bytes,a.used_bytes
-            FROM email_accounts a JOIN email_domains d ON d.domain=a.domain
-            JOIN assignments x ON x.domain=d.domain AND x.client_id=?
-            JOIN assignment_services s ON s.domain=x.domain AND s.service='email'
-            WHERE a.client_id=? ORDER BY a.address''',(client_id,client_id))]
+        customer_rows=[dict(row) for row in core.clients.active_clients()] if admin else []
+        domains=[dict(r) for r in db.execute('''SELECT domain,quota_bytes,used_bytes,state,observed_at
+            FROM email_domains ORDER BY domain''') if r['domain'] in assigned_domains]
+        account_candidates=[dict(r) for r in db.execute('''SELECT id,address,domain,client_id,state,quota_bytes,used_bytes
+            FROM email_accounts WHERE client_id=? ORDER BY address''',(client_id,))
+            if r['domain'] in assigned_domains]
+        accounts=[row for row in account_candidates if account_service_is_current(db,row)]
         limit=db.execute('SELECT * FROM lab_mail_limits WHERE client_id=?',(client_id,)).fetchone() if client_id else None
         operations=[dict(r) for r in db.execute('''SELECT id,address,domain,quota,state,created_at,action,
             resource_state,credential_state,imap_state,smtp_state FROM lab_mail_operations
             WHERE client_id=? ORDER BY created_at DESC LIMIT 50''',(client_id,))] if client_id else []
-        alias_rows=[dict(r) for r in db.execute('''SELECT source,destination,kind FROM email_aliases
-            WHERE account_id IN (SELECT id FROM email_accounts WHERE client_id=?)
-            UNION ALL SELECT source,destination,'alias' AS kind FROM lab_mail_aliases WHERE client_id=?
-            ORDER BY source''',(client_id,client_id))] if client_id else []
+        account_ids={row['id'] for row in accounts}
+        alias_rows=[{'source':row['source'],'destination':row['destination'],'kind':row['kind']}
+            for row in db.execute('''SELECT source,destination,kind,account_id FROM email_aliases
+                ORDER BY source''') if row['account_id'] in account_ids]
+        if client_id:
+            alias_rows.extend(dict(row) for row in db.execute('''SELECT source,destination,'alias' AS kind
+                FROM lab_mail_aliases WHERE client_id=? ORDER BY source''',(client_id,)))
     quota=limit['total_bytes'] if limit else 0
     allocated=sum(row['quota_bytes'] for row in accounts)
     reserved=0
@@ -304,20 +323,21 @@ def initialise():
     with core.repository.transaction() as db:
         db.executescript('''
         CREATE TABLE IF NOT EXISTS email_domains (
-          domain TEXT PRIMARY KEY, client_id TEXT REFERENCES clients(id), state TEXT NOT NULL CHECK(state IN ('active','suspended')), quota_bytes INTEGER NOT NULL CHECK(quota_bytes>=0), used_bytes INTEGER NOT NULL DEFAULT 0 CHECK(used_bytes>=0), observed_at TEXT NOT NULL
+          domain TEXT PRIMARY KEY, client_id TEXT, state TEXT NOT NULL CHECK(state IN ('active','suspended')), quota_bytes INTEGER NOT NULL CHECK(quota_bytes>=0), used_bytes INTEGER NOT NULL DEFAULT 0 CHECK(used_bytes>=0), observed_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS email_accounts (
-          id TEXT PRIMARY KEY, address TEXT NOT NULL UNIQUE COLLATE NOCASE, domain TEXT NOT NULL REFERENCES email_domains(domain) ON DELETE RESTRICT, client_id TEXT REFERENCES clients(id), state TEXT NOT NULL CHECK(state IN ('active','suspended','pending_delete')), quota_bytes INTEGER NOT NULL CHECK(quota_bytes>=0), used_bytes INTEGER NOT NULL DEFAULT 0 CHECK(used_bytes>=0), observed_at TEXT NOT NULL
+          id TEXT PRIMARY KEY, address TEXT NOT NULL UNIQUE COLLATE NOCASE, domain TEXT NOT NULL REFERENCES email_domains(domain) ON DELETE RESTRICT, client_id TEXT, state TEXT NOT NULL CHECK(state IN ('active','suspended','pending_delete')), quota_bytes INTEGER NOT NULL CHECK(quota_bytes>=0), used_bytes INTEGER NOT NULL DEFAULT 0 CHECK(used_bytes>=0), observed_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS email_aliases (
           source TEXT PRIMARY KEY COLLATE NOCASE, account_id TEXT NOT NULL REFERENCES email_accounts(id) ON DELETE CASCADE, destination TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('alias','forward'))
         );
+        CREATE TABLE IF NOT EXISTS maily_email_account_service_links (
+          account_id TEXT PRIMARY KEY REFERENCES email_accounts(id) ON DELETE CASCADE,
+          service_id TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS email_audit (
           id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, resource TEXT NOT NULL, detail TEXT NOT NULL DEFAULT ''
         );
-        CREATE TRIGGER IF NOT EXISTS email_owner_changed AFTER UPDATE OF client_id ON assignments WHEN OLD.client_id IS NOT NEW.client_id BEGIN UPDATE email_accounts SET client_id=NULL WHERE domain=OLD.domain; UPDATE email_domains SET client_id=NULL WHERE domain=OLD.domain; END;
-        CREATE TRIGGER IF NOT EXISTS email_owner_removed AFTER DELETE ON assignments BEGIN UPDATE email_accounts SET client_id=NULL WHERE domain=OLD.domain; UPDATE email_domains SET client_id=NULL WHERE domain=OLD.domain; END;
-        CREATE TRIGGER IF NOT EXISTS email_owner_added AFTER INSERT ON assignments BEGIN UPDATE email_accounts SET client_id=NULL WHERE domain=NEW.domain; UPDATE email_domains SET client_id=NULL WHERE domain=NEW.domain; END;
         ''')
     # The operation journal is shared by the synthetic engine and the locked
     # Stalwart integration. It is initialized only after its catalogue tables.
@@ -325,6 +345,23 @@ def initialise():
     mail_lab_engine.initialise_operations()
     from maily.services import remote_mail_operations
     remote_mail_operations.initialise()
+
+def bind_account_service(db, account_id, client_id, domain):
+    """Bind a newly verified mailbox to the current immutable host association."""
+    service_id=core.hosting.email_service_id(client_id,domain)
+    if not service_id:
+        return False
+    db.execute('INSERT INTO maily_email_account_service_links(account_id,service_id) VALUES(?,?)',
+        (account_id,service_id))
+    return True
+
+def account_service_is_current(db, account):
+    service_id=core.hosting.email_service_id(account['client_id'],account['domain'])
+    if not service_id:
+        return False
+    row=db.execute('SELECT service_id FROM maily_email_account_service_links WHERE account_id=?',
+        (account['id'],)).fetchone()
+    return bool(row and row['service_id']==service_id)
 
 def audit(db, action, resource, detail=''):
     db.execute('INSERT INTO email_audit(at,actor,action,resource,detail) VALUES(?,?,?,?,?)',(stamp(),'superadmin',action,resource,detail))
@@ -337,24 +374,27 @@ def validate_quota(value):
     try: return validate_quota_value(value)
     except ValueError: abort(400)
 
-def all_domains(q='', owner=''):
+def all_domains(q='', owner='', owner_index=None):
+    owners=owner_index if owner_index is not None else _email_owner_index()
     with core.repository.transaction() as db:
-        rows=[dict(x) for x in db.execute('''SELECT d.domain,d.state,d.quota_bytes,d.used_bytes,d.observed_at,
-            a.client_id,c.name AS client_name,c.active AS client_active
-            FROM email_domains d LEFT JOIN assignments a ON a.domain=d.domain
-            LEFT JOIN assignment_services s ON s.domain=a.domain AND s.service='email'
-            LEFT JOIN clients c ON c.id=CASE WHEN s.domain IS NOT NULL THEN a.client_id END
-            ORDER BY d.domain''')]
+        rows=[dict(x) for x in db.execute('''SELECT domain,state,quota_bytes,used_bytes,observed_at
+            FROM email_domains ORDER BY domain''')]
         counts={x['domain']:x['n'] for x in db.execute('SELECT domain,COUNT(*) AS n FROM email_accounts GROUP BY domain')}
-    for row in rows: row['accounts']=counts.get(row['domain'],0);row['status']=source_state(row['observed_at'])
+    for row in rows:
+        owner_row=_unique_email_owner(row['domain'],owners)
+        row['client_id']=owner_row.get('id') if owner_row else None
+        row['client_name']=owner_row.get('name') if owner_row else None
+        row['client_active']=1 if owner_row else None
+        row['accounts']=counts.get(row['domain'],0);row['status']=source_state(row['observed_at'])
     return [x for x in rows if (not q or q in x['domain']) and (not owner or (owner=='assigned')==bool(x['client_id']))]
 
 @bp.get('/dashboard/email')
 def admin_list():
     core.authorization.require_superadmin();q=request.args.get('q','').strip().lower();owner=request.args.get('owner','')
     if len(q)>100 or owner not in ('','assigned','unassigned'): abort(400)
-    with core.repository.transaction() as db: customer_rows=db.execute('SELECT id,name FROM clients WHERE active=1 ORDER BY name').fetchall()
-    all_local_rows = {row['domain']: row for row in all_domains(q, '')}
+    customer_rows=[dict(row) for row in core.clients.active_clients()]
+    owners=_email_owner_index()
+    all_local_rows = {row['domain']: row for row in all_domains(q, '', owners)}
     local_rows = {domain: row for domain,row in all_local_rows.items() if not owner or (owner=='assigned')==bool(row['client_id'])}
     try:
         live = inventory()
@@ -454,13 +494,14 @@ def create_domain():
 @bp.get('/dashboard/email/<domain>')
 def admin_domain(domain):
     core.authorization.require_superadmin();domain=validate_domain(domain)
+    assigned_owner=_unique_email_owner(domain)
     with core.repository.transaction() as db:
-        row=db.execute('''SELECT d.domain,CASE WHEN s.domain IS NOT NULL THEN a.client_id END AS client_id,
-            d.state,d.quota_bytes,d.used_bytes,d.observed_at,c.name AS client_name
-            FROM email_domains d LEFT JOIN assignments a ON a.domain=d.domain
-            LEFT JOIN assignment_services s ON s.domain=a.domain AND s.service='email'
-            LEFT JOIN clients c ON c.id=CASE WHEN s.domain IS NOT NULL THEN a.client_id END
-            WHERE d.domain=?''',(domain,)).fetchone()
+        row=db.execute('''SELECT domain,state,quota_bytes,used_bytes,observed_at
+            FROM email_domains WHERE domain=?''',(domain,)).fetchone()
+        row=dict(row) if row else None
+        if row:
+            row['client_id']=assigned_owner.get('id') if assigned_owner else None
+            row['client_name']=assigned_owner.get('name') if assigned_owner else None
         accounts=db.execute('SELECT * FROM email_accounts WHERE domain=? ORDER BY address',(domain,)).fetchall()
         aliases={x['id']:[] for x in accounts}
         for x in db.execute('SELECT * FROM email_aliases WHERE account_id IN (SELECT id FROM email_accounts WHERE domain=?) ORDER BY source',(domain,)): aliases.setdefault(x['account_id'],[]).append(x)
@@ -627,15 +668,14 @@ def create_account(domain):
     from maily.adapters import stalwart_write
     domain=validate_domain(domain)
     if request.form.get('reconcile')=='yes':
-        with core.repository.transaction() as db:
-            assignment=db.execute("SELECT a.client_id FROM assignments a JOIN assignment_services s ON s.domain=a.domain AND s.service='email' WHERE a.domain=?",(domain,)).fetchone()
-        if not assignment: abort(403)
-        return _create_mailbox_request(assignment['client_id'],domain)
+        owner=_unique_email_owner(domain)
+        if not owner: abort(403)
+        client_id=owner['id']
+        return _create_mailbox_request(client_id,domain)
     if not (stalwart_write.OPERATIONAL_WRITES_ENABLED and stalwart_write.JMAP_WRITE_ENABLED): return writes_disabled()
-    with core.repository.transaction() as db:
-        assignment=db.execute("SELECT a.client_id FROM assignments a JOIN assignment_services s ON s.domain=a.domain AND s.service='email' JOIN clients c ON c.id=a.client_id AND c.active=1 WHERE a.domain=?",(domain,)).fetchone()
-    if not assignment: abort(403)
-    client_id=assignment['client_id']
+    owner=_unique_email_owner(domain)
+    if not owner: abort(403)
+    client_id=owner['id']
     return _create_mailbox_request(client_id,domain)
 
 @bp.post('/dashboard/email/accounts/<ident>')
@@ -653,8 +693,7 @@ def admin_lab():
     if not _lab_ui_enabled(): abort(404)
     client_id=request.args.get('client_id','')
     if client_id and not re.fullmatch(r'[0-9a-f]{32}',client_id): abort(400)
-    with core.repository.transaction() as db:
-        if client_id and not db.execute('SELECT 1 FROM clients WHERE id=? AND active=1',(client_id,)).fetchone(): abort(404)
+    if client_id and not core.clients.is_active_account(client_id): abort(404)
     return _lab_context(client_id,True,True)
 
 
@@ -681,8 +720,7 @@ def lab_operation():
         client_id=core.clients.current_client()['id']
     core.authorization.require_csrf()
     if not re.fullmatch(r'[0-9a-f]{32}',client_id or ''): abort(400)
-    with core.repository.transaction() as db:
-        if not db.execute('SELECT 1 FROM clients WHERE id=? AND active=1',(client_id,)).fetchone(): abort(404)
+    if not core.clients.is_active_account(client_id): abort(404)
     action=request.form.get('action','')
     key=request.form.get('idempotency_key','')
     if action!='set_limits' and not re.fullmatch(r'[0-9a-f]{32}',key): abort(400)
@@ -735,16 +773,17 @@ def lab_operation():
 def client_domains(client_id):
     # Keep the active release's explicit domain and mailbox associations.
     # Module authorization is checked separately on every request.
+    assigned_domains=set(core.hosting.explicit_email_domains(client_id))
     with core.repository.transaction() as db:
-        rows=[dict(x) for x in db.execute('''SELECT d.domain,d.quota_bytes,d.used_bytes,d.state,d.observed_at
-            FROM email_domains d JOIN assignments x ON x.domain=d.domain AND x.client_id=?
-            JOIN assignment_services s ON s.domain=x.domain AND s.service='email'
-            ORDER BY d.domain''',(client_id,))]
-        accounts=[dict(x) for x in db.execute('''SELECT a.id,a.address,a.domain,a.state,a.quota_bytes,a.used_bytes,a.observed_at
-            FROM email_accounts a JOIN email_domains d ON d.domain=a.domain
-            JOIN assignments x ON x.domain=d.domain AND x.client_id=?
-            JOIN assignment_services s ON s.domain=x.domain AND s.service='email'
-            WHERE a.client_id=? ORDER BY a.address''',(client_id,client_id))]
+        rows=[dict(x) for x in db.execute('''SELECT domain,quota_bytes,used_bytes,state,observed_at
+            FROM email_domains ORDER BY domain''') if x['domain'] in assigned_domains]
+        candidates=[dict(x) for x in db.execute('''SELECT id,address,domain,client_id,state,quota_bytes,used_bytes,observed_at
+            FROM email_accounts WHERE client_id=? ORDER BY address''',(client_id,))
+            if x['domain'] in assigned_domains]
+        accounts=[]
+        for account in candidates:
+            if account_service_is_current(db,account):
+                accounts.append(account)
     for row in rows: row['status']=source_state(row['observed_at'])
     for row in accounts: row['status']=source_state(row['observed_at'])
     return rows,accounts

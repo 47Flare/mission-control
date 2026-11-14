@@ -55,10 +55,21 @@ but this Maily package has not been installed or activated there; its scoped
 settings adapter has only been exercised against synthetic Core fixtures. The
 published Plugin Contract does not provide isolated plugin storage. The
 unpublished Atlas `core.plugin_storage` capability supplies a private SQLite
-store and leaves versioned schema migrations to the plugin. Maily must move its
-journals/catalogues to plugin-owned storage and replace SQL joins to Core tables
-with authorized account/service ports before activation in that host. Do not
-run the legacy schema initializer from `initialize` or requests.
+store and leaves versioned schema migrations to the plugin. Request,
+authorization, laboratory and remote-operation paths now resolve account and
+email-service ownership through injected host ports; Core table SQL remains
+only inside the explicit legacy compatibility adapter. The schema DDL no
+longer creates Core foreign keys or triggers, and its private-database shape is
+covered by a synthetic initialization test. Maily still needs a versioned
+migration runner and a repository adapter bound to `core.plugin_storage` before
+activation in that host. A host port that checks whether any Core service
+claims a domain is also required to preserve safe domain deletion. A second
+host port must return an immutable email-service association ID that changes
+when a grant is removed and recreated. Maily binds each verified mailbox to
+that ID and hides old or unbound records. The legacy Core has no such ID, so its
+adapter cannot guarantee revocation after an unobserved transfer cycle; the
+modular host must provide the stronger contract. Do not run the legacy schema
+initializer from `initialize` or requests.
 
 Server endpoint configuration remains
 restricted to the current approved 47Flare Stalwart hosts; a generic
@@ -68,4 +79,3 @@ is available, so JMAP behavior is verified only with fixtures. Importing the
 distribution and initializing the plugin do not contact Stalwart or run
 migrations. See `docs/maily-stalwart-compatibility.md` for the capability matrix
 and test limits.
-

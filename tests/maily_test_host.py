@@ -81,14 +81,22 @@ class _Hosting:
             rows=db.execute('''SELECT a.domain FROM assignments a JOIN assignment_services s
                 ON s.domain=a.domain AND s.service='email' WHERE a.client_id=? ORDER BY a.domain''',(client_id,)).fetchall()
             return [row['domain'] for row in rows]
-    def email_domain_assigned(self,db,client_id,domain):
-        return bool(db.execute('''SELECT 1 FROM assignments a JOIN assignment_services s
-            ON s.domain=a.domain AND s.service='email' WHERE a.client_id=? AND a.domain=? LIMIT 1''',
-            (client_id,domain)).fetchone())
     def domain_email_authorized(self,client_id,domain):
         import clients
         with clients.connect() as db:
-            return self.email_domain_assigned(db,client_id,domain)
+            return bool(db.execute('''SELECT 1 FROM assignments a JOIN assignment_services s
+                ON s.domain=a.domain AND s.service='email' WHERE a.client_id=? AND a.domain=? LIMIT 1''',
+                (client_id,domain)).fetchone())
+    def domain_has_any_assignment(self,domain):
+        import clients
+        with clients.connect() as db:
+            return bool(db.execute('SELECT 1 FROM assignments WHERE domain=? LIMIT 1',(domain,)).fetchone())
+    def email_service_id(self,client_id,domain):
+        import clients
+        with clients.connect() as db:
+            row=db.execute('''SELECT association_id FROM test_email_service_associations
+                WHERE client_id=? AND domain=?''',(client_id,domain)).fetchone()
+        return row['association_id'] if row else None
 
 
 class _Audit:
