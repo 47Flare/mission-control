@@ -470,7 +470,7 @@ def _register_configuration_views(blueprint):
         # failed during composition. Intentionally disabled plugins remain
         # hidden from the editor; the existing admin and CSRF checks still
         # apply to both operations.
-        if source is None or manager.states.get(plugin_id) not in {"enabled", "failed"}:
+        if source is None or manager.states.get(plugin_id) not in {"enabled", "failed", "untrusted"}:
             abort(404)
         fields = tuple(source.manifest.configuration_schema)
         if not fields:
@@ -504,7 +504,7 @@ def _register_configuration_views(blueprint):
             return _error("csrf_invalid", 400)
         manager = _manager()
         source = manager.sources.get(plugin_id)
-        if source is None or manager.states.get(plugin_id) not in {"enabled", "failed"}:
+        if source is None or manager.states.get(plugin_id) not in {"enabled", "failed", "untrusted"}:
             abort(404)
         fields = tuple(source.manifest.configuration_schema)
         if not fields:

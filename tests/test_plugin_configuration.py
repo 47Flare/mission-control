@@ -234,25 +234,26 @@ class PluginConfigurationTests(unittest.TestCase):
     def test_superadmin_can_recover_settings_when_enabled_plugin_failed(self):
         failed = self.make_app(enabled=True)
         manager = failed.extensions["47flare.plugin_manager"]
-        # Simulate the standalone wrapper's recoverable runtime state after a
-        # plugin composition attempt failed; the source/manifest remain known.
-        manager.states[PLUGIN_ID] = "failed"
-        self.assertEqual(manager.states[PLUGIN_ID], "failed")
         client = failed.test_client()
 
-        page = client.get("/dashboard/admin/plugins/ticker/settings")
-        self.assertEqual(page.status_code, 200)
-        self.assertNotIn(SYNTHETIC_PASSWORD.encode(), page.data)
+        # The standalone wrapper can retain the declaration while reporting
+        # either state as an error after failed composition/reconciliation.
+        for error_state in ("failed", "untrusted"):
+            with self.subTest(state=error_state):
+                manager.states[PLUGIN_ID] = error_state
+                page = client.get("/dashboard/admin/plugins/ticker/settings")
+                self.assertEqual(page.status_code, 200)
+                self.assertNotIn(SYNTHETIC_PASSWORD.encode(), page.data)
 
-        csrf = re.search(rb'name="csrf" value="([^"]+)"', page.data).group(1).decode()
-        response = client.post("/dashboard/admin/plugins/ticker/settings",
-                               data=self._valid_form(csrf))
-        self.assertEqual(response.status_code, 303)
-        self.assertEqual(manager.states[PLUGIN_ID], "failed")
-        self.assertEqual(self.settings.for_plugin(
-            PLUGIN_ID, self.manifest.configuration_schema).get("ticker.imap_host"),
-                         "imap.synthetic.invalid")
-        self.assertNotIn(SYNTHETIC_PASSWORD.encode(), response.data)
+                csrf = re.search(rb'name="csrf" value="([^"]+)"', page.data).group(1).decode()
+                response = client.post("/dashboard/admin/plugins/ticker/settings",
+                                       data=self._valid_form(csrf))
+                self.assertEqual(response.status_code, 303)
+                self.assertEqual(manager.states[PLUGIN_ID], error_state)
+                self.assertEqual(self.settings.for_plugin(
+                    PLUGIN_ID, self.manifest.configuration_schema).get("ticker.imap_host"),
+                                 "imap.synthetic.invalid")
+                self.assertNotIn(SYNTHETIC_PASSWORD.encode(), response.data)
 
     def test_manifest_rejects_secret_defaults_and_schema_keys_not_declared(self):
         raw = {"name": "demo", "version": "1.0.0", "entrypoint": "demo:create_plugin",
