@@ -1,9 +1,8 @@
 """Core API v1 plugin entry point. Core controls discovery and activation."""
 from __future__ import annotations
 
-from dataclasses import replace
 import json
-from pathlib import Path
+from importlib.resources import files
 from typing import Any
 
 from collections.abc import Mapping
@@ -103,8 +102,12 @@ class CoreMailyPlugin:
             core_secrets = getattr(context.services, "secrets", None)
         else:
             core_secrets = context.secrets
-        services = replace(
-            feature_services,
+        services = MailyServices(
+            identity=feature_services.identity,
+            authorization=feature_services.authorization,
+            clients=feature_services.clients,
+            hosting=feature_services.hosting,
+            repository=feature_services.repository,
             audit=_CoreAuditAdapter(core_audit),
             configuration=_CoreConfigurationAdapter(
                 context.config, core_secrets, getattr(context, "settings", None)),
@@ -149,8 +152,11 @@ def create_plugin() -> CoreMailyPlugin:
 
 
 def _validate_services(services: Any) -> None:
-    if not isinstance(services, MailyServices):
-        raise MailyCompatibilityError("plugin_ports['maily'] deve implementar MailyServices")
+    if services is None:
+        raise MailyCompatibilityError("CoreServices.plugin_ports['maily'] não fornecido")
+    for field in ("identity", "authorization", "clients", "hosting", "repository"):
+        if getattr(services, field, None) is None:
+            raise MailyCompatibilityError(f"Contratos Maily ausentes: {field}")
     required = {
         "identity": ("current_user", "current_account_context", "current_client",
                      "is_superadmin", "admin_subject", "value", "csrf_token"),
@@ -161,8 +167,6 @@ def _validate_services(services: Any) -> None:
                     "domain_has_any_assignment", "email_service_id"),
         "repository": ("transaction", "resolve_active_mailbox"),
     }
-    if services is None:
-        raise MailyCompatibilityError("CoreServices.plugin_ports['maily'] não fornecido")
     missing = []
     for name, methods in required.items():
         value = getattr(services, name, None)
@@ -174,4 +178,4 @@ def _validate_services(services: Any) -> None:
 
 def manifest_data() -> dict[str, Any]:
     """Load packaged metadata; Core discovery should read JSON directly."""
-    return json.loads(Path(__file__).with_name("plugin-manifest.json").read_text(encoding="utf-8"))
+    return json.loads(files(__package__).joinpath("plugin-manifest.json").read_text(encoding="utf-8"))

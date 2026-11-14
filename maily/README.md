@@ -4,8 +4,10 @@ Installable plugin distribution for Mission Control Core API 1.1.0.
 
 The plugin entry point is `maily.plugin:create_plugin`, also published in the
 `47flare.core.plugins` entry point group. The host controls plugin
-activation and supplies the `MailyServices` adapter through
-`CoreServices.plugin_ports["maily"]`.
+activation and supplies a host-owned bundle matching the `MailyServices` port
+shape through `CoreServices.plugin_ports["maily"]`. The host can construct
+that bundle without importing Maily; the plugin creates its internal DTO only
+after Core's verified package loader activates it.
 
 The wheel contains the Maily handlers, transactional engine, adapters, plugin
 manifest and namespaced templates. It does not contain Dashboard root modules,
@@ -40,6 +42,8 @@ The manifest reserves `maily.domains.list`, `maily.mailboxes.list`, and
 integration. These actions have no handlers or executor. The typed
 `assistant_actions` contract is experimental and is intentionally not exposed.
 
+The verified Core loader does not promise `__file__` for imported modules;
+Maily resolves templates and packaged metadata through `importlib.resources`.
 The manifest declares the Core plugin settings schema. At runtime Maily prefers
 the host's plugin scoped `context.settings` view and keeps a fail closed
 compatibility path for the earlier `CoreConfig` and `SecretProvider` contract.

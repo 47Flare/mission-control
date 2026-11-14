@@ -198,7 +198,14 @@ class MailyPluginTests(unittest.TestCase):
         self.assertEqual(context.blueprints,[])
 
     def test_complete_contract_registers_only_through_core_context(self):
-        context=_CoreContext(services=SimpleNamespace(plugin_ports={'maily':make_legacy_test_services()}))
+        feature_ports=make_legacy_test_services()
+        # The composition root must not import Maily merely to construct its
+        # injected port bundle before Core's verified package loader runs.
+        feature_services=SimpleNamespace(**{
+            name:getattr(feature_ports,name)
+            for name in ('identity','authorization','clients','hosting','repository')
+        })
+        context=_CoreContext(services=SimpleNamespace(plugin_ports={'maily':feature_services}))
         plugin=create_plugin()
         with patch('maily.plugin.create_email_blueprints') as email_factory, \
              patch('maily.plugin.create_settings_blueprints') as settings_factory:

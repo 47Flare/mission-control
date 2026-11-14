@@ -61,7 +61,9 @@ try {
     Copy-Item -LiteralPath (Join-Path $root 'maily\README.md') -Destination (Join-Path $baselineTree 'maily\README.md')
     $baselineProject = Join-Path $baselineTree 'pyproject.toml'
     $projectText = [IO.File]::ReadAllText($baselineProject)
-    $projectText = [regex]::Replace($projectText,'(?m)^version = "1\.2\.0"$','version = "1.1.0"',1)
+    $versionPattern = '(?m)^version = "\d+\.\d+\.\d+"$'
+    if (-not [regex]::IsMatch($projectText,$versionPattern)) { throw 'Não foi possível localizar a versão do pacote de referência.' }
+    $projectText = [regex]::Replace($projectText,$versionPattern,'version = "1.1.0"',1)
     [IO.File]::WriteAllText($baselineProject,$projectText,[Text.UTF8Encoding]::new($false))
     & $Python -m pip wheel --no-deps --no-build-isolation --wheel-dir $baselineOut $baselineTree
     if ($LASTEXITCODE -ne 0) { throw 'Build da wheel de referência para rollback falhou.' }
@@ -109,29 +111,30 @@ assert importlib.util.find_spec("email_manager") is None
 assert importlib.util.find_spec("settings") is None
 assert importlib.util.find_spec("ticker") is None
 
-import maily
-assert pathlib.Path(maily.__file__).resolve().is_relative_to(pathlib.Path(sys.prefix).resolve())
-manifest = maily.manifest_data()
-assert manifest["version"] == maily.__version__ == "1.3.0"
+assert "maily" not in sys.modules
+dist = metadata.distribution("47flare-maily-plugin")
+manifest_path = pathlib.Path(dist.locate_file("maily/plugin-manifest.json")).resolve()
+assert manifest_path.is_relative_to(pathlib.Path(sys.prefix).resolve())
+manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+assert manifest["version"] == "1.3.0"
 assert (manifest["api_min"], manifest["api_max"]) == ("1.1.0", "1.1.0")
-root = pathlib.Path(maily.__file__).parent
-packaged = json.loads((root / "distribution-manifest.json").read_text(encoding="utf-8"))
+root = manifest_path.parent
+packaged = json.loads((manifest_path.parent / "distribution-manifest.json").read_text(encoding="utf-8"))
 assert packaged["core_api"] == {"minimum":"1.1.0","maximum":"1.1.0"}
 assert packaged["distribution"] == "47flare-maily-plugin"
 assert packaged["entry_point_group"] == "47flare.core.plugins"
 for name in ("client_base.html", "email.html", "email_domain.html", "email_error.html",
              "email_lab.html", "client_email.html", "settings.html", "settings_mail.html"):
     assert (root / "templates" / "maily" / name).is_file(), name
-assert "maily.handlers.email_manager" not in sys.modules
-
 class Port:
     def __getattr__(self, name):
         return lambda *args, **kwargs: None
 class Audit:
     def emit(self, *args, **kwargs): pass
-from maily.contracts import MailyServices
 ports = Port()
-services = MailyServices(ports, ports, ports, ports, ports, ports, ports)
+from types import SimpleNamespace
+services = SimpleNamespace(identity=ports, authorization=ports, clients=ports,
+                           hosting=ports, repository=ports)
 core_source = pathlib.Path(sys.argv[1]).resolve()
 sys.path.insert(0, str(core_source))
 from core.plugin_sources import core_plugin_sources
@@ -156,6 +159,9 @@ app = create_core_app(
 )
 manager = app.extensions["47flare.plugin_manager"]
 assert manager.states["maily"] == "enabled"
+import maily
+assert pathlib.Path(maily.__spec__.origin).resolve().is_relative_to(pathlib.Path(sys.prefix).resolve())
+assert maily.manifest_data() == manifest
 assert {"email:view", "email:manage", "settings:infrastructure-view",
         "settings:infrastructure-manage"}.issubset(manager.permissions)
 assert "maily_email_read.admin_list" in app.view_functions

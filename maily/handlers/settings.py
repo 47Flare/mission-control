@@ -1,5 +1,6 @@
 """Superadmin infrastructure settings, with server-side Stalwart checks."""
 from datetime import datetime, timezone
+from importlib.resources import files
 from flask import Blueprint, render_template, redirect
 from maily.core_adapter import core
 from maily.errors import EmailProviderError
@@ -7,15 +8,19 @@ from maily.adapters.stalwart import create_read_adapter, canonical_stalwart_endp
 from maily.handlers.template_filters import install_template_filters
 
 _TEMPLATE_FOLDER = "../templates"
-bp = Blueprint('settings', __name__, template_folder=_TEMPLATE_FOLDER)
+_BLUEPRINT_ROOT = str(files(__package__))
+bp = Blueprint('settings', __name__, template_folder=_TEMPLATE_FOLDER,
+               root_path=_BLUEPRINT_ROOT)
 install_template_filters(bp)
 MAIL_CONNECTION_TEST_ENABLED = False
 
 
 def create_plugin_blueprints():
     """Return Settings routes split by Core v1 authorization policy."""
-    read = Blueprint('maily_settings_read', __name__, template_folder=_TEMPLATE_FOLDER)
-    manage = Blueprint('maily_settings_manage', __name__, template_folder=_TEMPLATE_FOLDER)
+    read = Blueprint('maily_settings_read', __name__, template_folder=_TEMPLATE_FOLDER,
+                     root_path=_BLUEPRINT_ROOT)
+    manage = Blueprint('maily_settings_manage', __name__, template_folder=_TEMPLATE_FOLDER,
+                       root_path=_BLUEPRINT_ROOT)
     install_template_filters(read)
     install_template_filters(manage)
     read.add_url_rule('/dashboard/settings', 'index', index, methods=['GET'])

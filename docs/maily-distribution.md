@@ -70,3 +70,13 @@ it does not claim a live Core-host upgrade test.
 Record the wheel SHA-256, `pip check`, install/upgrade/rollback output, and the
 full source suite result with the release. Never include credentials or
 operational data in the manifest or wheel.
+
+On 14-11-2026, `dev/verify_distribution.ps1` passed with Python 3.12.14 and the
+offline `devdata/wheelhouse-current`: it built 1.3.0, installed the 1.1.0
+baseline, upgraded, passed `pip check`, activated the installed wheel through
+the Core verified importer, checked all templates and permission partitions,
+confirmed network and operational guards, rolled back to 1.1.0, and restored
+1.3.0. Candidate SHA-256:
+`c9a7d1d40467418e9dbe86556fdaceaa41b5c72cc24a51ae0940ee97e1698b25`.
+This is a synthetic local Core harness and does not constitute installation in
+the published DEV host or a live Stalwart test.

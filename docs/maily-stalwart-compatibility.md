@@ -223,6 +223,13 @@ e não foram ensaiados num servidor real.
   tabelas `clients` ou `assignments`; outro garante que a autorização consulta
   apenas a tabela Maily `email_domains` na transação recebida. Não houve rede nem
   chamadas ao Stalwart.
+- A mesma validação foi repetida em 14-11-2026 depois de adaptar os ports ao
+  importador verificado do Core e filtrar, também no laboratório, caixas e
+  aliases sem vínculo actual: **219 executados, 7 ignorados, sem falhas**. O
+  verificador de wheel passou ainda pela activação instalada, `pip check`,
+  cinco bloqueios operacionais, proibição de rede, rollback para 1.1.0 e
+  restauro para 1.3.0. Continua a ser um ensaio sintético, sem host DEV ou
+  servidor Stalwart real.
 
 ## Core e integração declarativa
 
