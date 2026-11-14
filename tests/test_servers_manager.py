@@ -392,6 +392,16 @@ class PluginIntegrationTests(unittest.TestCase):
                              "servers-manager.virtual_machine.hosted_on_server")
             restarted = InventoryStore(str(Path(tmp) / "inventory.sqlite3"))
             self.assertEqual(restarted.get_instance(container["id"])["host_id"], vm["id"])
+            restarted.update_instance(container["id"], {"name": "ct-one", "status": "active", "environment": "staging",
+                                                         "operating_system": "Alpine", "virtualization_technology": "Podman"},
+                                      "server", host["id"], account_a)
+            restarted.sync_instance(container["id"], view, resolver)
+            relation = restarted._relation_checkpoint(container["id"], account_a)
+            self.assertEqual(relation["relation_type"], "servers-manager.container.hosted_on_server")
+            updated_resource = view.register(account_a, actual_service_id, "container", container["id"], {
+                "name": "ct-one", "environment": "staging", "status": "active",
+                "operating_system": "Alpine", "virtualization_technology": "Podman"})
+            self.assertEqual(updated_resource.metadata["virtualization_technology"], "Podman")
             restarted.archive_instance(container["id"])
             restarted.sync_instance(container["id"], view, resolver)
             self.assertIsNone(restarted._relation_checkpoint(container["id"], account_a))
