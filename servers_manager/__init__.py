@@ -41,7 +41,7 @@ table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:.65rem;b
 @media(max-width:650px){table,tbody,tr,td{display:block}thead{display:none}td{border:0;padding:.3rem}.row{border-bottom:1px solid #344253;padding:.6rem 0}}
 </style><main><h1>{{ title }}</h1>
 {% if message %}<p class="{{ 'error' if error else 'ok' }}" role="status">{{ message }}</p>{% endif %}
-{% if mode == 'list' %}<p class="muted">{{ subtitle }}</p><a class="button" href="{{ url_for('servers_manager.new_server') }}">{{ add_label }}</a> <a class="button" href="{{ url_for('servers_manager.instance_index') }}">{{ 'Instâncias VM e containers' if lang == 'pt' else 'VMs and containers' }}</a>
+{% if mode == 'list' %}<p class="muted">{{ subtitle }}</p><a class="button" href="{{ url_for('servers_manager.new_server') }}">{{ add_label }}</a> <a class="button" href="{{ url_for('servers_manager.instance_index') }}">{{ 'Instâncias VM e containers' if lang == 'pt' else 'VMs and containers' }}</a> <a class="button" href="{{ url_for('servers_manager.hosting_index') }}">{{ 'Alojamentos' if lang == 'pt' else 'Hosting' }}</a> <a class="button" href="{{ url_for('servers_manager.site_index') }}">{{ 'Sites' if lang == 'pt' else 'Sites' }}</a>
 {% if rows %}<div class="card"><table><thead><tr>{% for head in headers %}<th>{{ head }}</th>{% endfor %}</tr></thead><tbody>
 {% for row in rows %}<tr><td><a href="{{ url_for('servers_manager.detail', server_id=row.id) }}">{{ row.name }}</a></td><td>{{ row.server_type }}</td><td>{{ row.environment }}</td><td>{{ row.status }}</td><td>{{ row.host or '—' }}</td><td>{{ row.accounts|join(', ') if row.accounts else '—' }}</td><td>{{ row.registry_sync }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<p class="card">{{ empty }}</p>{% endif %}
 {% elif mode == 'form' %}<p><a href="{{ url_for('servers_manager.index') }}">{{ back }}</a></p><form class="card" method="post" action="{{ action }}"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}">
@@ -62,10 +62,15 @@ table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:.65rem;b
 {% elif mode == 'detail' %}<p><a href="{{ url_for('servers_manager.index') }}">{{ back }}</a></p><section class="card"><p>{{ server.description or '—' }}</p><dl>{% for key,value in detail.items() %}<dt>{{ key }}</dt><dd>{{ value if value else '—' }}</dd>{% endfor %}</dl><p>{{ labels.accounts }}: {{ accounts|join(', ') if accounts else '—' }}</p><p>{{ labels.registry }}: {{ server.registry_sync }}</p><a class="button" href="{{ url_for('servers_manager.edit', server_id=server.id) }}">{{ labels.edit }}</a>
 {% if server.status != 'archived' %}<form method="post" action="{{ url_for('servers_manager.archive', server_id=server.id) }}"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}"><button type="submit">{{ labels.archive }}</button></form>{% endif %}</section>{% endif %}</main></html>"""
 
-_INSTANCE_PAGE = r"""<!doctype html><html lang="{{ lang }}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{ title }}</title><script src="/dashboard/preferences.js" defer></script><style>:root{font:16px system-ui;color-scheme:dark;--bg:#071210;--text:#eff6f4;--line:#29453e;--panel:#13221e;--accent:#8bded2}html[data-theme=light]{color-scheme:light;--bg:#f2f7f5;--text:#132c27;--line:#b4cbc4;--panel:#fff;--accent:#087e76}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text)}main{max-width:1050px;margin:2rem auto;padding:0 1rem}a{color:var(--accent)}.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:1rem;margin:1rem 0}label{display:block;margin:.7rem 0 .25rem}input,textarea,select{width:100%;padding:.65rem;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--text)}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.7rem}button,.button{display:inline-block;padding:.65rem 1rem;border:0;border-radius:6px;background:var(--accent);color:#06251f;font-weight:650;text-decoration:none;cursor:pointer;margin-top:.8rem}table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:.65rem;border-bottom:1px solid var(--line)}@media(max-width:650px){table,tbody,tr,td{display:block}thead{display:none}td{border:0;padding:.3rem}.row{border-bottom:1px solid var(--line);padding:.6rem 0}}</style><main><p><a href="{{ url_for('servers_manager.index') }}">{{ back_servers }}</a> · <a href="{{ url_for('servers_manager.instance_index') }}">{{ title }}</a></p><h1>{{ title }}</h1>{% if message %}<p role="status">{{ message }}</p>{% endif %}
+_INSTANCE_PAGE = r"""<!doctype html><html lang="{{ lang }}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{ title }}</title><script src="/dashboard/preferences.js" defer></script><style>:root{font:16px system-ui;color-scheme:dark;--bg:#071210;--text:#eff6f4;--line:#29453e;--panel:#13221e;--accent:#8bded2}html[data-theme=light]{color-scheme:light;--bg:#f2f7f5;--text:#132c27;--line:#b4cbc4;--panel:#fff;--accent:#087e76}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text)}main{max-width:1050px;margin:2rem auto;padding:0 1rem}a{color:var(--accent)}.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:1rem;margin:1rem 0}label{display:block;margin:.7rem 0 .25rem}input,textarea,select{width:100%;padding:.65rem;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--text)}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.7rem}button,.button{display:inline-block;padding:.65rem 1rem;border:0;border-radius:6px;background:var(--accent);color:#06251f;font-weight:650;text-decoration:none;cursor:pointer;margin-top:.8rem}table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:.65rem;border-bottom:1px solid var(--line)}@media(max-width:650px){table,tbody,tr,td{display:block}thead{display:none}td{border:0;padding:.3rem}.row{border-bottom:1px solid var(--line);padding:.6rem 0}}</style><main><p><a href="{{ url_for('servers_manager.index') }}">{{ back_servers }}</a> · <a href="{{ url_for('servers_manager.hosting_index') }}">{{ 'Alojamentos' if lang=='pt' else 'Hosting' }}</a> · <a href="{{ url_for('servers_manager.site_index') }}">Sites</a></p><h1>{{ title }}</h1>{% if message %}<p role="status">{{ message }}</p>{% endif %}
 {% if mode=='list' %}<a class="button" href="{{ url_for('servers_manager.instance_new', kind='virtual_machine') }}">{{ add_vm }}</a> <a class="button" href="{{ url_for('servers_manager.instance_new', kind='container') }}">{{ add_container }}</a><h2>{{ hierarchy_label }}</h2>{% if rows %}<div class="card"><table><thead><tr><th>{{ name_label }}</th><th>{{ kind_label }}</th><th>{{ path_label }}</th><th>{{ accounts_label }}</th><th>{{ status_label }}</th><th>{{ registry_label }}</th></tr></thead><tbody>{% for row in rows %}<tr><td><a href="{{ url_for('servers_manager.instance_detail', instance_id=row.id) }}">{{ row.name }}</a></td><td>{{ row.kind_label }}</td><td>{{ row.hierarchy_path }}</td><td>{{ row.accounts|join(', ') }}</td><td>{{ row.status }}</td><td>{{ row.registry_sync }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<p class="card">{{ empty }}</p>{% endif %}
 {% elif mode=='form' %}<form class="card" method="post" action="{{ action }}"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}"><div class="grid"><div><label>{{ name_label }}</label><input name="name" required maxlength="120" value="{{ instance.name if instance else '' }}"></div><div><label>{{ status_label }}</label><select name="status">{% for value in ('active','inactive','archived') %}<option value="{{ value }}" {% if instance and instance.status==value or not instance and value=='active' %}selected{% endif %}>{{ value }}</option>{% endfor %}</select></div><div><label>{{ environment_label }}</label><select name="environment">{% for value in ('production','staging','development') %}<option value="{{ value }}" {% if instance and instance.environment==value or not instance and value=='development' %}selected{% endif %}>{{ value }}</option>{% endfor %}</select></div><div><label>{{ host_label }}</label><select name="host_ref" required>{% for host in hosts %}<option value="{{ host.kind }}:{{ host.id }}" {% if instance and instance.host_kind==host.kind and instance.host_id==host.id or not instance and loop.first %}selected{% endif %}>{{ host.name }} ({{ host.kind }})</option>{% endfor %}</select></div><div><label>{{ os_label }}</label><input name="operating_system" maxlength="100" value="{{ instance.operating_system if instance else '' }}"></div><div><label>{{ technology_label }}</label><input name="virtualization_technology" maxlength="100" value="{{ instance.virtualization_technology if instance else '' }}"></div><div><label>{{ external_label }}</label><input name="external_id" maxlength="255" value="{{ instance.external_id if instance else '' }}"></div></div><label>{{ description_label }}</label><textarea name="description" maxlength="1000">{{ instance.description if instance else '' }}</textarea><label>{{ accounts_label }}</label><select name="account_ids" multiple size="8">{% for account in available_accounts %}<option value="{{ account.id }}" {% if instance and account.id in instance.accounts %}selected{% endif %}>{{ account.name }} ({{ account.id }})</option>{% endfor %}</select><button>{{ save_label }}</button></form>
 {% elif mode=='detail' %}<section class="card"><h2>{{ instance.name }}</h2><dl>{% for label,value in details %}<dt>{{ label }}</dt><dd>{{ value or '—' }}</dd>{% endfor %}</dl><a class="button" href="{{ url_for('servers_manager.instance_edit', instance_id=instance.id) }}">{{ edit_label }}</a>{% if instance.status!='archived' %}<form method="post" action="{{ url_for('servers_manager.instance_archive', instance_id=instance.id) }}"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}"><button>{{ archive_label }}</button></form>{% endif %}</section>{% endif %}</main></html>"""
+
+_LOGICAL_PAGE = r"""<!doctype html><html lang="{{ lang }}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{ title }}</title><script src="/dashboard/preferences.js" defer></script><style>:root{font:16px system-ui;color-scheme:dark;--bg:#071210;--text:#eff6f4;--line:#29453e;--panel:#13221e;--accent:#8bded2}html[data-theme=light]{color-scheme:light;--bg:#f2f7f5;--text:#132c27;--line:#b4cbc4;--panel:#fff;--accent:#087e76}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text)}main{max-width:1050px;margin:2rem auto;padding:0 1rem}a{color:var(--accent)}.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:1rem;margin:1rem 0}label{display:block;margin:.7rem 0 .25rem}input,textarea,select{width:100%;padding:.65rem;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--text)}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.7rem}button,.button{display:inline-block;padding:.65rem 1rem;border:0;border-radius:6px;background:var(--accent);color:#06251f;font-weight:650;text-decoration:none;cursor:pointer;margin-top:.8rem}table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:.65rem;border-bottom:1px solid var(--line)}@media(max-width:650px){table,tbody,tr,td{display:block}thead{display:none}td{border:0;padding:.3rem}.row{border-bottom:1px solid var(--line);padding:.6rem 0}}</style><main><p><a href="{{ url_for('servers_manager.index') }}">{{ back_servers }}</a> · <a href="{{ url_for('servers_manager.instance_index') }}">{{ 'Instâncias' if lang=='pt' else 'Instances' }}</a> · <a href="{{ url_for('servers_manager.hosting_index') }}">{{ 'Alojamentos' if lang=='pt' else 'Hosting' }}</a> · <a href="{{ url_for('servers_manager.site_index') }}">Sites</a></p><h1>{{ title }}</h1>{% if message %}<p role="status">{{ message }}</p>{% endif %}
+{% if mode=='list' %}<a class="button" href="{{ new_url }}">{{ add_label }}</a>{% if rows %}<div class="card"><table><thead><tr>{% for header in headers %}<th>{{ header }}</th>{% endfor %}</tr></thead><tbody>{% for row in rows %}<tr><td><a href="{{ row.url }}">{{ row.name }}</a></td><td>{{ row.category }}</td><td>{{ row.parent_name }}</td><td>{{ row.accounts|join(', ') }}</td><td>{{ row.status }}</td><td>{{ row.registry_sync }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<p class="card">{{ empty }}</p>{% endif %}
+{% elif mode=='form' %}<form class="card" method="post" action="{{ action }}"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}"><div class="grid"><div><label>{{ name_label }}</label><input name="name" maxlength="120" required value="{{ item.name if item else '' }}"></div><div><label>{{ status_label }}</label><select name="status">{% for v in ('active','inactive','archived') %}<option value="{{ v }}" {% if item and item.status==v or not item and v=='active' %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></div><div><label>{{ environment_label }}</label><select name="environment">{% for v in ('production','staging','development') %}<option value="{{ v }}" {% if item and item.environment==v or not item and v=='development' %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></div>{% if kind=='hosting' %}<div><label>{{ type_label }}</label><input name="hosting_type" maxlength="80" required value="{{ item.hosting_type if item else '' }}"></div><div><label>{{ host_label }}</label><select name="host_ref" required>{% for host in hosts %}<option value="{{ host.kind }}:{{ host.id }}" {% if item and item.host_kind==host.kind and item.host_id==host.id or not item and loop.first %}selected{% endif %}>{{ host.name }} ({{ host.kind }})</option>{% endfor %}</select></div>{% else %}<div><label>{{ type_label }}</label><input name="application_type" maxlength="80" value="{{ item.application_type if item else '' }}"></div><div><label>{{ parent_label }}</label><select name="hosting_id" required>{% for hosting in hostings %}<option value="{{ hosting.id }}" {% if item and item.hosting_id==hosting.id or not item and loop.first %}selected{% endif %}>{{ hosting.name }} ({{ hosting.host_name }})</option>{% endfor %}</select></div>{% endif %}</div><label>{{ description_label }}</label><textarea name="description" maxlength="1000">{{ item.description if item else '' }}</textarea><label>{{ accounts_label }}</label><select name="account_ids" multiple size="8">{% for account in available_accounts %}<option value="{{ account.id }}" {% if item and account.id in item.accounts %}selected{% endif %}>{{ account.name }} ({{ account.id }})</option>{% endfor %}</select><button>{{ save_label }}</button></form>
+{% elif mode=='detail' %}<section class="card"><h2>{{ item.name }}</h2><dl>{% for label,value in details %}<dt>{{ label }}</dt><dd>{{ value or '—' }}</dd>{% endfor %}</dl><a class="button" href="{{ edit_url }}">{{ edit_label }}</a>{% if item.status!='archived' %}<form method="post" action="{{ archive_url }}"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}"><button>{{ archive_label }}</button></form>{% endif %}{% if children %}<h3>{{ children_label }}</h3><ul>{% for child in children %}<li><a href="{{ url_for('servers_manager.site_detail', site_id=child.id) }}">{{ child.name }}</a> — {{ child.accounts|join(', ') }}</li>{% endfor %}</ul>{% endif %}</section>{% endif %}</main></html>"""
 
 
 class ServersManagerPlugin:
@@ -165,20 +170,66 @@ class ServersManagerPlugin:
             return [row for row in self._store.list_hosts(kind) if row["kind"] in allowed]
 
         def retry_registry():
-            # Revoke child relations before parents; then publish parent refs
-            # before retrying children whose first attempt lacked a host ref.
-            try:
-                self._store.retry_pending_instances(self._resources, self._account_resolver)
-            except Exception:
-                current_app.logger.warning("servers_manager_instance_registry_retry_pending")
-            try:
-                self._store.retry_pending(self._resources, self._account_resolver)
-            except Exception:
-                current_app.logger.warning("servers_manager_registry_retry_pending")
-            try:
-                self._store.retry_pending_instances(self._resources, self._account_resolver)
-            except Exception:
-                current_app.logger.warning("servers_manager_instance_registry_retry_pending")
+            stages = (
+                ("site_revoke", lambda: self._store.retry_pending_sites(self._resources, self._account_resolver, "revoked")),
+                ("hosting_revoke", lambda: self._store.retry_pending_hostings(self._resources, self._account_resolver, "revoked")),
+                ("instance_revoke", lambda: self._store.retry_pending_instances(self._resources, self._account_resolver, "revoked")),
+                ("server_registry", lambda: self._store.retry_pending(self._resources, self._account_resolver)),
+                ("instance_registry", lambda: self._store.retry_pending_instances(self._resources, self._account_resolver, "active")),
+                ("hosting_registry", lambda: self._store.retry_pending_hostings(self._resources, self._account_resolver, "active")),
+                ("site_registry", lambda: self._store.retry_pending_sites(self._resources, self._account_resolver, "active")),
+            )
+            for label, retry in stages:
+                try:
+                    retry()
+                except Exception:
+                    current_app.logger.warning("servers_manager_%s_retry_pending", label)
+
+        def logical_page(kind, mode, **values):
+            lang = localized()
+            pt = lang == "pt"
+            is_hosting = kind == "hosting"
+            title = ("Alojamentos" if pt else "Hosting") if is_hosting else "Sites"
+            values.update(
+                lang=lang, mode=mode, kind=kind, title=title,
+                back_servers="Servidores" if pt else "Servers",
+                add_label=("Registar alojamento" if pt else "Register hosting") if is_hosting else ("Registar site" if pt else "Register site"),
+                empty=("Ainda não existem alojamentos." if pt else "No hosting yet.") if is_hosting else ("Ainda não existem sites." if pt else "No sites yet."),
+                name_label="Nome" if pt else "Name",
+                type_label=("Tipo de alojamento" if pt else "Hosting type") if is_hosting else ("Tipo de aplicação (opcional)" if pt else "Application type (optional)"),
+                status_label="Estado administrativo" if pt else "Administrative status",
+                environment_label="Ambiente" if pt else "Environment",
+                host_label="Anfitrião" if pt else "Host",
+                parent_label="Alojamento principal" if pt else "Primary hosting",
+                description_label="Descrição" if pt else "Description",
+                accounts_label="Contas explicitamente associadas" if pt else "Explicitly associated accounts",
+                save_label="Guardar" if pt else "Save", edit_label="Editar" if pt else "Edit",
+                archive_label="Arquivar" if pt else "Archive",
+                children_label="Sites neste alojamento" if pt else "Sites in this hosting",
+                headers=[("Nome" if pt else "Name"), ("Tipo" if pt else "Type"),
+                         ("Anfitrião" if is_hosting and pt else "Host" if is_hosting else "Alojamento" if pt else "Hosting"),
+                         ("Contas" if pt else "Accounts"), ("Estado" if pt else "Status"),
+                         ("Registry" if pt else "Registry")],
+            )
+            values.setdefault("message", None)
+            values.setdefault("children", [])
+            return render_template_string(_LOGICAL_PAGE, **values)
+
+        def logical_rows(kind):
+            rows = self._store.list_hostings() if kind == "hosting" else self._store.list_sites()
+            endpoint = "servers_manager.hosting_detail" if kind == "hosting" else "servers_manager.site_detail"
+            id_parameter = "hosting_key" if kind == "hosting" else "site_id"
+            for row in rows:
+                row["category"] = row["hosting_type"] if kind == "hosting" else row["application_type"] or ("Personalizado" if localized()=="pt" else "Custom")
+                row["parent_name"] = (f"{row['host_name']} ({row['host_kind']})" if kind == "hosting" else row["hosting_name"])
+                row["url"] = url_for(endpoint, **{id_parameter: row["id"]})
+            return rows
+
+        def logical_hosts():
+            return self._store.list_hosts("hosting")
+
+        def logical_hostings():
+            return [row for row in self._store.list_hostings() if row["status"] == "active"]
 
         @bp.get("/servers-manager")
         def index():
@@ -375,6 +426,198 @@ class ServersManagerPlugin:
                 current_app.logger.warning("servers_manager_instance_archive_sync_pending")
                 return redirect(url_for("servers_manager.instance_detail", instance_id=instance_id), code=303)
 
+        @bp.get("/servers-manager/hostings")
+        def hosting_index():
+            _identity(context)
+            retry_registry()
+            return logical_page("hosting", "list", rows=logical_rows("hosting"),
+                                new_url=url_for("servers_manager.hosting_new"))
+
+        @bp.get("/servers-manager/hostings/new")
+        def hosting_new():
+            _identity(context)
+            return logical_page("hosting", "form", item=None, hosts=logical_hosts(),
+                                available_accounts=account_options(),
+                                action=url_for("servers_manager.hosting_create"))
+
+        @bp.post("/servers-manager/hostings")
+        def hosting_create():
+            _identity(context)
+            try:
+                selected = request.form.getlist("account_ids")
+                validate_accounts("\n".join(selected))
+                host_kind, host_id = parse_host_ref(request.form.get("host_ref"))
+                item = self._store.create_hosting(request.form, host_kind, host_id, "\n".join(selected))
+                flush_audit()
+                self._store.sync_logical("hosting", item["id"], self._resources, self._account_resolver)
+                return redirect(url_for("servers_manager.hosting_detail", hosting_key=item["id"]), code=303)
+            except InventoryValidationError:
+                abort(400)
+            except Exception:
+                current_app.logger.warning("servers_manager_hosting_create_sync_pending")
+                return redirect(url_for("servers_manager.hosting_index"), code=303)
+
+        @bp.get("/servers-manager/hostings/<hosting_key>")
+        def hosting_detail(hosting_key):
+            _identity(context)
+            item = self._store.hosting_detail(hosting_key)
+            if item is None:
+                abort(404)
+            pt = localized() == "pt"
+            details = [("Tipo de alojamento" if pt else "Hosting type", item["hosting_type"]),
+                       ("Estado" if pt else "Status", item["status"]),
+                       ("Ambiente" if pt else "Environment", item["environment"]),
+                       ("Anfitrião" if pt else "Host", f"{item['host_name']} ({item['host_kind']})"),
+                       ("Contas" if pt else "Accounts", ", ".join(item["accounts"])),
+                       ("Publicação Registry" if pt else "Registry publication", item["registry_sync"]),
+                       ("Criado" if pt else "Created", item["created_at"]),
+                       ("Atualizado" if pt else "Updated", item["updated_at"]),
+                       ("Descrição" if pt else "Description", item["description"])]
+            return logical_page("hosting", "detail", item=item, details=details,
+                edit_url=url_for("servers_manager.hosting_edit", hosting_key=hosting_key),
+                archive_url=url_for("servers_manager.hosting_archive", hosting_key=hosting_key),
+                children=item["sites"])
+
+        @bp.get("/servers-manager/hostings/<hosting_key>/edit")
+        def hosting_edit(hosting_key):
+            _identity(context)
+            item = self._store._logical_get("hosting", hosting_key)
+            if item is None:
+                abort(404)
+            return logical_page("hosting", "form", item=item, hosts=logical_hosts(),
+                available_accounts=account_options(),
+                action=url_for("servers_manager.hosting_update", hosting_key=hosting_key))
+
+        @bp.post("/servers-manager/hostings/<hosting_key>")
+        def hosting_update(hosting_key):
+            _identity(context)
+            try:
+                selected = request.form.getlist("account_ids")
+                validate_accounts("\n".join(selected))
+                host_kind, host_id = parse_host_ref(request.form.get("host_ref"))
+                self._store.update_hosting(hosting_key, request.form, host_kind, host_id, "\n".join(selected))
+                flush_audit()
+                self._store.sync_logical("hosting", hosting_key, self._resources, self._account_resolver)
+                return redirect(url_for("servers_manager.hosting_detail", hosting_key=hosting_key), code=303)
+            except InventoryValidationError:
+                abort(400)
+            except KeyError:
+                abort(404)
+            except Exception:
+                current_app.logger.warning("servers_manager_hosting_update_sync_pending")
+                return redirect(url_for("servers_manager.hosting_detail", hosting_key=hosting_key), code=303)
+
+        @bp.post("/servers-manager/hostings/<hosting_key>/archive")
+        def hosting_archive(hosting_key):
+            _identity(context)
+            try:
+                self._store.archive_hosting(hosting_key)
+                flush_audit()
+                self._store.sync_logical("hosting", hosting_key, self._resources, self._account_resolver)
+                return redirect(url_for("servers_manager.hosting_index"), code=303)
+            except InventoryValidationError:
+                abort(400)
+            except KeyError:
+                abort(404)
+            except Exception:
+                current_app.logger.warning("servers_manager_hosting_archive_sync_pending")
+                return redirect(url_for("servers_manager.hosting_detail", hosting_key=hosting_key), code=303)
+
+        @bp.get("/servers-manager/sites")
+        def site_index():
+            _identity(context)
+            retry_registry()
+            return logical_page("site", "list", rows=logical_rows("site"),
+                                new_url=url_for("servers_manager.site_new"))
+
+        @bp.get("/servers-manager/sites/new")
+        def site_new():
+            _identity(context)
+            return logical_page("site", "form", item=None, hostings=logical_hostings(),
+                                available_accounts=account_options(),
+                                action=url_for("servers_manager.site_create"))
+
+        @bp.post("/servers-manager/sites")
+        def site_create():
+            _identity(context)
+            try:
+                selected = request.form.getlist("account_ids")
+                validate_accounts("\n".join(selected))
+                item = self._store.create_site(request.form, request.form.get("hosting_id", ""), "\n".join(selected))
+                flush_audit()
+                self._store.sync_logical("site", item["id"], self._resources, self._account_resolver)
+                return redirect(url_for("servers_manager.site_detail", site_id=item["id"]), code=303)
+            except InventoryValidationError:
+                abort(400)
+            except Exception:
+                current_app.logger.warning("servers_manager_site_create_sync_pending")
+                return redirect(url_for("servers_manager.site_index"), code=303)
+
+        @bp.get("/servers-manager/sites/<site_id>")
+        def site_detail(site_id):
+            _identity(context)
+            item = self._store._logical_get("site", site_id)
+            if item is None:
+                abort(404)
+            hosting = self._store._logical_get("hosting", item["hosting_id"])
+            pt = localized() == "pt"
+            details = [("Tipo de aplicação" if pt else "Application type", item["application_type"]),
+                       ("Estado" if pt else "Status", item["status"]),
+                       ("Ambiente" if pt else "Environment", item["environment"]),
+                       ("Alojamento" if pt else "Hosting", hosting["name"] if hosting else "—"),
+                       ("Contas" if pt else "Accounts", ", ".join(item["accounts"])),
+                       ("Publicação Registry" if pt else "Registry publication", item["registry_sync"]),
+                       ("Criado" if pt else "Created", item["created_at"]),
+                       ("Atualizado" if pt else "Updated", item["updated_at"]),
+                       ("Descrição" if pt else "Description", item["description"])]
+            return logical_page("site", "detail", item=item, details=details,
+                edit_url=url_for("servers_manager.site_edit", site_id=site_id),
+                archive_url=url_for("servers_manager.site_archive", site_id=site_id))
+
+        @bp.get("/servers-manager/sites/<site_id>/edit")
+        def site_edit(site_id):
+            _identity(context)
+            item = self._store._logical_get("site", site_id)
+            if item is None:
+                abort(404)
+            return logical_page("site", "form", item=item, hostings=logical_hostings(),
+                available_accounts=account_options(),
+                action=url_for("servers_manager.site_update", site_id=site_id))
+
+        @bp.post("/servers-manager/sites/<site_id>")
+        def site_update(site_id):
+            _identity(context)
+            try:
+                selected = request.form.getlist("account_ids")
+                validate_accounts("\n".join(selected))
+                self._store.update_site(site_id, request.form, request.form.get("hosting_id", ""), "\n".join(selected))
+                flush_audit()
+                self._store.sync_logical("site", site_id, self._resources, self._account_resolver)
+                return redirect(url_for("servers_manager.site_detail", site_id=site_id), code=303)
+            except InventoryValidationError:
+                abort(400)
+            except KeyError:
+                abort(404)
+            except Exception:
+                current_app.logger.warning("servers_manager_site_update_sync_pending")
+                return redirect(url_for("servers_manager.site_detail", site_id=site_id), code=303)
+
+        @bp.post("/servers-manager/sites/<site_id>/archive")
+        def site_archive(site_id):
+            _identity(context)
+            try:
+                self._store.archive_site(site_id)
+                flush_audit()
+                self._store.sync_logical("site", site_id, self._resources, self._account_resolver)
+                return redirect(url_for("servers_manager.site_index"), code=303)
+            except InventoryValidationError:
+                abort(400)
+            except KeyError:
+                abort(404)
+            except Exception:
+                current_app.logger.warning("servers_manager_site_archive_sync_pending")
+                return redirect(url_for("servers_manager.site_detail", site_id=site_id), code=303)
+
         context.add_blueprint(bp, policies={
             "index": {"GET": "core:authenticated"},
             "new_server": {"GET": "core:authenticated"},
@@ -390,6 +633,20 @@ class ServersManagerPlugin:
             "instance_edit": {"GET": "core:authenticated"},
             "instance_update": {"POST": "core:authenticated"},
             "instance_archive": {"POST": "core:authenticated"},
+            "hosting_index": {"GET": "core:authenticated"},
+            "hosting_new": {"GET": "core:authenticated"},
+            "hosting_create": {"POST": "core:authenticated"},
+            "hosting_detail": {"GET": "core:authenticated"},
+            "hosting_edit": {"GET": "core:authenticated"},
+            "hosting_update": {"POST": "core:authenticated"},
+            "hosting_archive": {"POST": "core:authenticated"},
+            "site_index": {"GET": "core:authenticated"},
+            "site_new": {"GET": "core:authenticated"},
+            "site_create": {"POST": "core:authenticated"},
+            "site_detail": {"GET": "core:authenticated"},
+            "site_edit": {"GET": "core:authenticated"},
+            "site_update": {"POST": "core:authenticated"},
+            "site_archive": {"POST": "core:authenticated"},
         })
         context.add_menu_item({"key": "servers-manager.home", "label": {"pt": "Servidores", "en": "Servers Manager"}, "endpoint": "servers_manager.index", "roles": ["superadmin"]})
 

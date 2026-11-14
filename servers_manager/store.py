@@ -45,6 +45,23 @@ _RELATIONS = {
     ("container", "virtual_machine"): "servers-manager.container.hosted_on_virtual_machine",
     ("container", "container"): "servers-manager.container.hosted_on_container",
 }
+_LOGICAL = {
+    "hosting": {
+        "table": "hostings", "accounts": "hosting_accounts", "refs": "hosting_registry_refs",
+        "outbox": "hosting_registry_outbox", "relations": "hosting_registry_relations",
+        "id_column": "hosting_id", "resource_type": "hosting",
+    },
+    "site": {
+        "table": "sites", "accounts": "site_accounts", "refs": "site_registry_refs",
+        "outbox": "site_registry_outbox", "relations": "site_registry_relations",
+        "id_column": "site_id", "resource_type": "site",
+    },
+}
+_HOSTING_RELATIONS = {
+    "server": "servers-manager.server.hosts_hosting",
+    "virtual_machine": "servers-manager.virtual_machine.hosts_hosting",
+    "container": "servers-manager.container.hosts_hosting",
+}
 
 
 def _now():
@@ -150,15 +167,72 @@ class InventoryStore:
                 );
                 CREATE INDEX IF NOT EXISTS instances_host_idx ON instances(host_kind,host_id);
                 CREATE INDEX IF NOT EXISTS instance_accounts_account_idx ON instance_accounts(account_id,instance_id);
+                CREATE TABLE IF NOT EXISTS hostings (
+                  id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+                  hosting_type TEXT NOT NULL, status TEXT NOT NULL, environment TEXT NOT NULL,
+                  host_kind TEXT NOT NULL, host_id TEXT NOT NULL,
+                  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS hosting_accounts (
+                  hosting_id TEXT NOT NULL REFERENCES hostings(id), account_id TEXT NOT NULL,
+                  created_at TEXT NOT NULL, PRIMARY KEY(hosting_id,account_id)
+                );
+                CREATE TABLE IF NOT EXISTS hosting_registry_refs (
+                  hosting_id TEXT NOT NULL REFERENCES hostings(id), account_id TEXT NOT NULL,
+                  resource_id TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(hosting_id,account_id)
+                );
+                CREATE TABLE IF NOT EXISTS hosting_registry_outbox (
+                  hosting_id TEXT NOT NULL REFERENCES hostings(id), account_id TEXT NOT NULL,
+                  desired_status TEXT NOT NULL CHECK(desired_status IN ('active','revoked')),
+                  updated_at TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 1,
+                  PRIMARY KEY(hosting_id,account_id)
+                );
+                CREATE TABLE IF NOT EXISTS hosting_registry_relations (
+                  hosting_id TEXT NOT NULL REFERENCES hostings(id), account_id TEXT NOT NULL,
+                  relation_id TEXT NOT NULL, relation_type TEXT NOT NULL,
+                  source_resource_id TEXT NOT NULL, target_resource_id TEXT NOT NULL,
+                  host_kind TEXT NOT NULL, host_id TEXT NOT NULL,
+                  PRIMARY KEY(hosting_id,account_id)
+                );
+                CREATE INDEX IF NOT EXISTS hostings_host_idx ON hostings(host_kind,host_id);
+                CREATE INDEX IF NOT EXISTS hosting_accounts_account_idx ON hosting_accounts(account_id,hosting_id);
+                CREATE TABLE IF NOT EXISTS sites (
+                  id TEXT PRIMARY KEY, name TEXT NOT NULL, application_type TEXT NOT NULL DEFAULT '',
+                  status TEXT NOT NULL, environment TEXT NOT NULL, hosting_id TEXT NOT NULL REFERENCES hostings(id),
+                  description TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS site_accounts (
+                  site_id TEXT NOT NULL REFERENCES sites(id), account_id TEXT NOT NULL,
+                  created_at TEXT NOT NULL, PRIMARY KEY(site_id,account_id)
+                );
+                CREATE TABLE IF NOT EXISTS site_registry_refs (
+                  site_id TEXT NOT NULL REFERENCES sites(id), account_id TEXT NOT NULL,
+                  resource_id TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(site_id,account_id)
+                );
+                CREATE TABLE IF NOT EXISTS site_registry_outbox (
+                  site_id TEXT NOT NULL REFERENCES sites(id), account_id TEXT NOT NULL,
+                  desired_status TEXT NOT NULL CHECK(desired_status IN ('active','revoked')),
+                  updated_at TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 1,
+                  PRIMARY KEY(site_id,account_id)
+                );
+                CREATE TABLE IF NOT EXISTS site_registry_relations (
+                  site_id TEXT NOT NULL REFERENCES sites(id), account_id TEXT NOT NULL,
+                  relation_id TEXT NOT NULL, relation_type TEXT NOT NULL,
+                  source_resource_id TEXT NOT NULL, target_resource_id TEXT NOT NULL,
+                  hosting_id TEXT NOT NULL,
+                  PRIMARY KEY(site_id,account_id)
+                );
+                CREATE INDEX IF NOT EXISTS sites_hosting_idx ON sites(hosting_id);
+                CREATE INDEX IF NOT EXISTS site_accounts_account_idx ON site_accounts(account_id,site_id);
             """)
             outbox_columns = {row[1] for row in db.execute("PRAGMA table_info(registry_outbox)")}
             if "generation" not in outbox_columns:
                 db.execute("ALTER TABLE registry_outbox ADD COLUMN generation INTEGER NOT NULL DEFAULT 1")
             schema_version = db.execute("SELECT version FROM inventory_schema LIMIT 1").fetchone()[0]
-            if schema_version > 2:
+            if schema_version > 3:
                 raise RuntimeError("servers_manager_schema_newer_than_plugin")
-            if schema_version < 2:
-                db.execute("UPDATE inventory_schema SET version=2")
+            if schema_version < 3:
+                db.execute("UPDATE inventory_schema SET version=3")
             db.commit()
             try:
                 self.path.chmod(0o600)
@@ -256,6 +330,14 @@ class InventoryStore:
                     (server_id, *sorted(removed), int(becoming_inactive))).fetchone()
                 if blocked:
                     raise InventoryValidationError("server_has_active_instances")
+                hosting_blocked = db.execute(
+                    "SELECT 1 FROM hostings h JOIN hosting_accounts a ON a.hosting_id=h.id "
+                    "WHERE h.host_kind='server' AND h.host_id=? AND h.status='active' "
+                    "AND (a.account_id IN ({}) OR ?) LIMIT 1".format(
+                        ",".join("?" for _ in removed) or "NULL"),
+                    (server_id, *sorted(removed), int(becoming_inactive))).fetchone()
+                if hosting_blocked:
+                    raise InventoryValidationError("server_has_active_hostings")
             fields = tuple(values)
             db.execute(f"UPDATE servers SET {','.join(key+'=?' for key in fields)},updated_at=? WHERE id=?",
                        (*(values[key] for key in fields), now, server_id))
@@ -289,9 +371,11 @@ class InventoryStore:
             db.execute("BEGIN IMMEDIATE")
             if db.execute("SELECT 1 FROM servers WHERE id=?", (server_id,)).fetchone() is None:
                 raise KeyError(server_id)
-            if db.execute("SELECT 1 FROM instances WHERE host_kind='server' AND host_id=? AND status='active' LIMIT 1",
-                          (server_id,)).fetchone():
-                raise InventoryValidationError("server_has_active_instances")
+            if (db.execute("SELECT 1 FROM instances WHERE host_kind='server' AND host_id=? AND status='active' LIMIT 1",
+                           (server_id,)).fetchone()
+                    or db.execute("SELECT 1 FROM hostings WHERE host_kind='server' AND host_id=? AND status='active' LIMIT 1",
+                                  (server_id,)).fetchone()):
+                raise InventoryValidationError("server_has_active_dependents")
             now = _now()
             db.execute("UPDATE servers SET status='archived',updated_at=? WHERE id=?", (now, server_id))
             accounts = {r[0] for r in db.execute("SELECT account_id FROM server_accounts WHERE server_id=?", (server_id,))}
@@ -568,6 +652,8 @@ class InventoryStore:
                 clause = ",".join("?" for _ in removed) or "NULL"
                 if db.execute(f"SELECT 1 FROM instances c JOIN instance_accounts a ON a.instance_id=c.id WHERE c.host_kind IN ('virtual_machine','container') AND c.host_id=? AND c.status='active' AND (a.account_id IN ({clause}) OR ?) LIMIT 1", params).fetchone():
                     raise InventoryValidationError("instance_has_active_children")
+                if db.execute(f"SELECT 1 FROM hostings h JOIN hosting_accounts a ON a.hosting_id=h.id WHERE h.host_kind IN ('virtual_machine','container') AND h.host_id=? AND h.status='active' AND (a.account_id IN ({clause}) OR ?) LIMIT 1", params).fetchone():
+                    raise InventoryValidationError("instance_has_active_hostings")
             db.execute("UPDATE instances SET name=?,external_id=?,status=?,environment=?,operating_system=?,virtualization_technology=?,description=?,host_kind=?,host_id=?,updated_at=? WHERE id=?",
                        (*(values[key] for key in _INSTANCE_TEXT), host_kind, host_id, now, ident))
             db.execute("DELETE FROM instance_accounts WHERE instance_id=?", (ident,))
@@ -601,8 +687,9 @@ class InventoryStore:
             row = db.execute("SELECT 1 FROM instances WHERE id=?", (ident,)).fetchone()
             if not row:
                 raise KeyError(ident)
-            if db.execute("SELECT 1 FROM instances WHERE host_kind IN ('virtual_machine','container') AND host_id=? AND status='active' LIMIT 1", (ident,)).fetchone():
-                raise InventoryValidationError("instance_has_active_children")
+            if (db.execute("SELECT 1 FROM instances WHERE host_kind IN ('virtual_machine','container') AND host_id=? AND status='active' LIMIT 1", (ident,)).fetchone()
+                    or db.execute("SELECT 1 FROM hostings WHERE host_kind IN ('virtual_machine','container') AND host_id=? AND status='active' LIMIT 1", (ident,)).fetchone()):
+                raise InventoryValidationError("instance_has_active_dependents")
             now = _now()
             db.execute("UPDATE instances SET status='archived',updated_at=? WHERE id=?", (now, ident))
             accounts = {r[0] for r in db.execute("SELECT account_id FROM instance_accounts WHERE instance_id=? UNION SELECT account_id FROM instance_registry_refs WHERE instance_id=?", (ident, ident))}
@@ -814,9 +901,11 @@ class InventoryStore:
         finally:
             db.close()
 
-    def retry_pending_instances(self, registry, account_context=None):
+    def retry_pending_instances(self, registry, account_context=None, desired_status=None):
         # Parent resources must be published before child relation targets.
         pending = self._instance_pending()
+        if desired_status in {"active", "revoked"}:
+            pending = [row for row in pending if row["desired_status"] == desired_status]
         ids = list(dict.fromkeys(row["instance_id"] for row in pending))
         def depth(ident):
             count, seen = 0, set()
@@ -846,3 +935,439 @@ class InventoryStore:
             db.commit()
         finally:
             db.close()
+
+    @staticmethod
+    def _normalize_logical(kind, form):
+        if kind not in _LOGICAL:
+            raise InventoryValidationError("logical_kind_invalid")
+        fields = ({"name": 120, "description": 1000, "hosting_type": 80,
+                   "status": 16, "environment": 32} if kind == "hosting" else
+                  {"name": 120, "application_type": 80, "status": 16,
+                   "environment": 32, "description": 1000})
+        values = {}
+        for key, limit in fields.items():
+            raw = form.get(key, "")
+            if not isinstance(raw, str):
+                raise InventoryValidationError("field_invalid")
+            raw = raw.strip()
+            if len(raw) > limit or any(ord(char) < 32 and char not in "\t\n\r" for char in raw):
+                raise InventoryValidationError("field_invalid")
+            values[key] = raw
+        if not values["name"]:
+            raise InventoryValidationError("name_required")
+        if kind == "hosting" and not values["hosting_type"]:
+            raise InventoryValidationError("hosting_type_required")
+        if values["status"] not in _CHOICES["status"] or values["environment"] not in _CHOICES["environment"]:
+            raise InventoryValidationError("choice_invalid")
+        return values
+
+    def _logical_host_accounts(self, db, host_kind, host_id):
+        return self._host_accounts(db, host_kind, host_id)
+
+    def _check_logical_parent(self, db, kind, parent_id, host_kind, host_id, accounts):
+        if kind == "hosting":
+            if host_kind not in _HOST_KINDS:
+                raise InventoryValidationError("host_kind_invalid")
+            if not isinstance(host_id, str) or not re.fullmatch(r"[a-f0-9]{32}", host_id):
+                raise InventoryValidationError("host_invalid")
+            if self._host_state(db, host_kind, host_id) != "active":
+                raise InventoryValidationError("host_unavailable")
+            allowed = self._logical_host_accounts(db, host_kind, host_id)
+            if not set(accounts).issubset(allowed):
+                raise InventoryValidationError("host_account_mismatch")
+            return
+        if not isinstance(parent_id, str) or not re.fullmatch(r"[a-f0-9]{32}", parent_id):
+            raise InventoryValidationError("hosting_invalid")
+        parent = db.execute("SELECT status FROM hostings WHERE id=?", (parent_id,)).fetchone()
+        if parent is None or parent["status"] != "active":
+            raise InventoryValidationError("hosting_unavailable")
+        allowed = {row[0] for row in db.execute(
+            "SELECT account_id FROM hosting_accounts WHERE hosting_id=?", (parent_id,))}
+        if not set(accounts).issubset(allowed):
+            raise InventoryValidationError("hosting_account_mismatch")
+
+    def _logical_get(self, kind, ident):
+        if kind not in _LOGICAL or not isinstance(ident, str) or not re.fullmatch(r"[a-f0-9]{32}", ident):
+            return None
+        config = _LOGICAL[kind]
+        db = self._connect()
+        try:
+            row = db.execute(f"SELECT * FROM {config['table']} WHERE id=?", (ident,)).fetchone()
+            if row is None:
+                return None
+            item = dict(row)
+            item["accounts"] = [r[0] for r in db.execute(
+                f"SELECT account_id FROM {config['accounts']} WHERE {config['id_column']}=? ORDER BY account_id",
+                (ident,))]
+            item["registry_sync"] = "pending" if db.execute(
+                f"SELECT 1 FROM {config['outbox']} WHERE {config['id_column']}=? LIMIT 1",
+                (ident,)).fetchone() else "synced"
+            return item
+        finally:
+            db.close()
+
+    def _logical_list(self, kind):
+        config = _LOGICAL[kind]
+        db = self._connect()
+        try:
+            ids = [row[0] for row in db.execute(f"SELECT id FROM {config['table']} ORDER BY name COLLATE NOCASE")]
+        finally:
+            db.close()
+        return [self._logical_get(kind, ident) for ident in ids]
+
+    def list_hostings(self):
+        rows = self._logical_list("hosting")
+        db = self._connect()
+        try:
+            servers = {r["id"]: r["name"] for r in db.execute("SELECT id,name FROM servers")}
+            instances = {r["id"]: r["name"] for r in db.execute("SELECT id,name FROM instances")}
+        finally:
+            db.close()
+        for row in rows:
+            row["host_name"] = (servers if row["host_kind"] == "server" else instances).get(row["host_id"], "—")
+        return rows
+
+    def list_sites(self):
+        rows = self._logical_list("site")
+        hostings = {row["id"]: row["name"] for row in self._logical_list("hosting")}
+        for row in rows:
+            row["hosting_name"] = hostings.get(row["hosting_id"], "—")
+        return rows
+
+    def hosting_detail(self, ident):
+        item = self._logical_get("hosting", ident)
+        if item is None:
+            return None
+        item["host_name"] = next((row["host_name"] for row in self.list_hostings()
+                                  if row["id"] == ident), "—")
+        item["sites"] = [row for row in self.list_sites() if row["hosting_id"] == ident]
+        return item
+
+    def _create_logical(self, kind, form, parent_id, host_kind, host_id, account_ids):
+        values = self._normalize_logical(kind, _mapping(form))
+        accounts = self._accounts(account_ids)
+        ident, now = uuid.uuid4().hex, _now()
+        config = _LOGICAL[kind]
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            self._check_logical_parent(db, kind, parent_id, host_kind, host_id, accounts)
+            if kind == "hosting":
+                db.execute("INSERT INTO hostings VALUES(?,?,?,?,?,?,?,?,?,?)",
+                           (ident, values["name"], values["description"], values["hosting_type"],
+                            values["status"], values["environment"], host_kind, host_id, now, now))
+            else:
+                db.execute("INSERT INTO sites VALUES(?,?,?,?,?,?,?,?,?)",
+                           (ident, values["name"], values["application_type"], values["status"],
+                            values["environment"], parent_id, values["description"], now, now))
+            db.executemany(f"INSERT INTO {config['accounts']} VALUES(?,?,?)",
+                           [(ident, account, now) for account in accounts])
+            db.executemany(f"INSERT INTO {config['outbox']}({config['id_column']},account_id,desired_status,updated_at,generation) VALUES(?,?,?,?,1)",
+                           [(ident, account, "active" if values["status"] == "active" else "revoked", now)
+                            for account in accounts])
+            audit_fields = {"resource_id": ident, "account_ids": accounts}
+            audit_fields.update({"host_kind": host_kind, "host_id": host_id} if kind == "hosting"
+                                else {"hosting_id": parent_id})
+            self._enqueue_audit(db, f"servers_manager_{kind}_created", audit_fields, now)
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+        return self._logical_get(kind, ident)
+
+    def create_hosting(self, form, host_kind, host_id, account_ids):
+        return self._create_logical("hosting", form, None, host_kind, host_id, account_ids)
+
+    def create_site(self, form, hosting_id, account_ids):
+        return self._create_logical("site", form, hosting_id, None, None, account_ids)
+
+    def _update_logical(self, kind, ident, form, parent_id, host_kind, host_id, account_ids):
+        config = _LOGICAL[kind]
+        values = self._normalize_logical(kind, _mapping(form))
+        accounts, now = self._accounts(account_ids), _now()
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            current = db.execute(f"SELECT * FROM {config['table']} WHERE id=?", (ident,)).fetchone()
+            if current is None:
+                raise KeyError(ident)
+            parent_id = parent_id if kind == "site" else None
+            if kind == "site":
+                host_kind = host_id = None
+            self._check_logical_parent(db, kind, parent_id, host_kind, host_id, accounts)
+            previous = {r[0] for r in db.execute(
+                f"SELECT account_id FROM {config['accounts']} WHERE {config['id_column']}=?", (ident,))}
+            previous |= {r[0] for r in db.execute(
+                f"SELECT account_id FROM {config['refs']} WHERE {config['id_column']}=?", (ident,))}
+            removed, inactive = previous - set(accounts), values["status"] != "active"
+            if kind == "hosting" and (removed or inactive):
+                clause = ",".join("?" for _ in removed) or "NULL"
+                if db.execute(f"SELECT 1 FROM sites s JOIN site_accounts a ON a.site_id=s.id WHERE s.hosting_id=? AND s.status='active' AND (a.account_id IN ({clause}) OR ?) LIMIT 1",
+                              (ident, *sorted(removed), int(inactive))).fetchone():
+                    raise InventoryValidationError("hosting_has_active_sites")
+                # Include published associations too, even if their local
+                # association row was already removed by a partial workflow.
+                if db.execute("SELECT 1 FROM site_registry_refs r JOIN sites s ON s.id=r.site_id WHERE s.hosting_id=? LIMIT 1", (ident,)).fetchone() and inactive:
+                    raise InventoryValidationError("hosting_has_published_sites")
+            db.execute(f"UPDATE {config['table']} SET " +
+                       ("name=?,description=?,hosting_type=?,status=?,environment=?,host_kind=?,host_id=?,updated_at=? WHERE id=?"
+                        if kind == "hosting" else
+                        "name=?,application_type=?,status=?,environment=?,hosting_id=?,description=?,updated_at=? WHERE id=?"),
+                       ((values["name"], values["description"], values["hosting_type"], values["status"],
+                         values["environment"], host_kind, host_id, now, ident) if kind == "hosting" else
+                        (values["name"], values["application_type"], values["status"], values["environment"],
+                         parent_id, values["description"], now, ident)))
+            db.execute(f"DELETE FROM {config['accounts']} WHERE {config['id_column']}=?", (ident,))
+            db.executemany(f"INSERT INTO {config['accounts']} VALUES(?,?,?)",
+                           [(ident, account, now) for account in accounts])
+            for account in previous | set(accounts):
+                desired = "active" if account in accounts and values["status"] == "active" else "revoked"
+                db.execute(f"INSERT INTO {config['outbox']} VALUES(?,?,?,?,1) ON CONFLICT({config['id_column']},account_id) DO UPDATE SET desired_status=excluded.desired_status,updated_at=excluded.updated_at,generation={config['outbox']}.generation+1",
+                           (ident, account, desired, now))
+            if previous != set(accounts):
+                self._enqueue_audit(db, f"servers_manager_{kind}_accounts_changed", {
+                    "resource_id": ident, "previous_account_ids": sorted(previous), "account_ids": accounts,
+                }, now)
+            self._enqueue_audit(db, f"servers_manager_{kind}_updated", {
+                "resource_id": ident, "status": values["status"],
+                **({"host_kind": host_kind, "host_id": host_id} if kind == "hosting" else {"hosting_id": parent_id}),
+            }, now)
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+        return self._logical_get(kind, ident)
+
+    def update_hosting(self, ident, form, host_kind, host_id, account_ids):
+        return self._update_logical("hosting", ident, form, None, host_kind, host_id, account_ids)
+
+    def update_site(self, ident, form, hosting_id, account_ids):
+        return self._update_logical("site", ident, form, hosting_id, None, None, account_ids)
+
+    def _archive_logical(self, kind, ident):
+        config = _LOGICAL[kind]
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute(f"SELECT 1 FROM {config['table']} WHERE id=?", (ident,)).fetchone() is None:
+                raise KeyError(ident)
+            if kind == "hosting" and db.execute("SELECT 1 FROM sites WHERE hosting_id=? AND status='active' LIMIT 1", (ident,)).fetchone():
+                raise InventoryValidationError("hosting_has_active_sites")
+            now = _now()
+            db.execute(f"UPDATE {config['table']} SET status='archived',updated_at=? WHERE id=?", (now, ident))
+            accounts = {r[0] for r in db.execute(
+                f"SELECT account_id FROM {config['accounts']} WHERE {config['id_column']}=? UNION SELECT account_id FROM {config['refs']} WHERE {config['id_column']}=?",
+                (ident, ident))}
+            db.executemany(f"INSERT INTO {config['outbox']} VALUES(?,?, 'revoked', ?,1) ON CONFLICT({config['id_column']},account_id) DO UPDATE SET desired_status='revoked',updated_at=excluded.updated_at,generation={config['outbox']}.generation+1",
+                           [(ident, account, now) for account in accounts])
+            self._enqueue_audit(db, f"servers_manager_{kind}_archived", {
+                "resource_id": ident, "account_ids": sorted(accounts),
+            }, now)
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def archive_hosting(self, ident):
+        self._archive_logical("hosting", ident)
+
+    def archive_site(self, ident):
+        self._archive_logical("site", ident)
+
+    def _logical_pending(self, kind, ident=None, desired_status=None):
+        config = _LOGICAL[kind]
+        extra = (",x.host_kind,x.host_id" if kind == "hosting" else ",x.hosting_id")
+        sql = f"SELECT o.*,x.name,x.status AS resource_status,x.environment" + \
+              (",x.hosting_type" if kind == "hosting" else ",x.application_type") + \
+              f"{extra} FROM {config['outbox']} o JOIN {config['table']} x ON x.id=o.{config['id_column']}"
+        clauses, args = [], []
+        if ident:
+            clauses.append(f"o.{config['id_column']}=?")
+            args.append(ident)
+        if desired_status in {"active", "revoked"}:
+            clauses.append("o.desired_status=?")
+            args.append(desired_status)
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY o.updated_at"
+        db = self._connect()
+        try:
+            return [dict(row) for row in db.execute(sql, args)]
+        finally:
+            db.close()
+
+    def _logical_ref(self, kind, ident, account):
+        config = _LOGICAL[kind]
+        db = self._connect()
+        try:
+            row = db.execute(f"SELECT resource_id,revision FROM {config['refs']} WHERE {config['id_column']}=? AND account_id=?",
+                             (ident, account)).fetchone()
+            return dict(row) if row else None
+        finally:
+            db.close()
+
+    def _logical_relation(self, kind, ident, account):
+        config = _LOGICAL[kind]
+        db = self._connect()
+        try:
+            row = db.execute(f"SELECT * FROM {config['relations']} WHERE {config['id_column']}=? AND account_id=?",
+                             (ident, account)).fetchone()
+            return dict(row) if row else None
+        finally:
+            db.close()
+
+    def _logical_checkpoint_resource(self, kind, ident, account, resource_id, revision):
+        config = _LOGICAL[kind]
+        db = self._connect()
+        try:
+            db.execute(f"INSERT INTO {config['refs']} VALUES(?,?,?,?) ON CONFLICT({config['id_column']},account_id) DO UPDATE SET resource_id=excluded.resource_id,revision=excluded.revision",
+                       (ident, account, resource_id, revision))
+            db.commit()
+        finally:
+            db.close()
+
+    def _logical_checkpoint(self, kind, task, resource_id, revision, relation, source_id, target_id):
+        config = _LOGICAL[kind]
+        relation_id, relation_type = _value(relation, "id"), _value(relation, "type")
+        if not isinstance(relation_id, str) or not isinstance(relation_type, str):
+            raise RegistrySyncError("registry_relation_result_invalid")
+        ident, account = task[config["id_column"]], task["account_id"]
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(f"INSERT INTO {config['refs']} VALUES(?,?,?,?) ON CONFLICT({config['id_column']},account_id) DO UPDATE SET resource_id=excluded.resource_id,revision=excluded.revision",
+                       (ident, account, resource_id, revision))
+            if kind == "hosting":
+                db.execute("INSERT INTO hosting_registry_relations VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(hosting_id,account_id) DO UPDATE SET relation_id=excluded.relation_id,relation_type=excluded.relation_type,source_resource_id=excluded.source_resource_id,target_resource_id=excluded.target_resource_id,host_kind=excluded.host_kind,host_id=excluded.host_id",
+                           (ident, account, relation_id, relation_type, source_id, target_id, task["host_kind"], task["host_id"]))
+            else:
+                db.execute("INSERT INTO site_registry_relations VALUES(?,?,?,?,?,?,?) ON CONFLICT(site_id,account_id) DO UPDATE SET relation_id=excluded.relation_id,relation_type=excluded.relation_type,source_resource_id=excluded.source_resource_id,target_resource_id=excluded.target_resource_id,hosting_id=excluded.hosting_id",
+                           (ident, account, relation_id, relation_type, source_id, target_id, task["hosting_id"]))
+            db.execute(f"DELETE FROM {config['outbox']} WHERE {config['id_column']}=? AND account_id=? AND generation=? AND desired_status='active'",
+                       (ident, account, task["generation"]))
+            db.commit()
+        finally:
+            db.close()
+
+    def _drop_logical_relation(self, kind, ident, account):
+        config = _LOGICAL[kind]
+        db = self._connect()
+        try:
+            db.execute(f"DELETE FROM {config['relations']} WHERE {config['id_column']}=? AND account_id=?", (ident, account))
+            db.commit()
+        finally:
+            db.close()
+
+    def _finish_logical_revoke(self, kind, task):
+        config = _LOGICAL[kind]
+        ident, account = task[config["id_column"]], task["account_id"]
+        db = self._connect()
+        try:
+            row = db.execute(f"SELECT desired_status,generation FROM {config['outbox']} WHERE {config['id_column']}=? AND account_id=?",
+                             (ident, account)).fetchone()
+            if row and row["desired_status"] == "revoked" and row["generation"] == task["generation"]:
+                db.execute(f"DELETE FROM {config['refs']} WHERE {config['id_column']}=? AND account_id=?", (ident, account))
+                db.execute(f"DELETE FROM {config['relations']} WHERE {config['id_column']}=? AND account_id=?", (ident, account))
+                db.execute(f"DELETE FROM {config['outbox']} WHERE {config['id_column']}=? AND account_id=? AND generation=?",
+                           (ident, account, task["generation"]))
+            db.commit()
+        finally:
+            db.close()
+
+    def _logical_intent_matches(self, kind, task, desired_status):
+        config = _LOGICAL[kind]
+        db = self._connect()
+        try:
+            row = db.execute(f"SELECT desired_status,generation FROM {config['outbox']} WHERE {config['id_column']}=? AND account_id=?",
+                             (task[config["id_column"]], task["account_id"])).fetchone()
+            return bool(row and row["desired_status"] == desired_status and row["generation"] == task["generation"])
+        finally:
+            db.close()
+
+    def sync_logical(self, kind, ident, registry, account_context=None):
+        config = _LOGICAL[kind]
+        for task in self._logical_pending(kind, ident):
+            desired, account = task["desired_status"], task["account_id"]
+            if not self._logical_intent_matches(kind, task, desired):
+                continue
+            ref = self._logical_ref(kind, ident, account)
+            relation = self._logical_relation(kind, ident, account)
+            if desired == "active" and task["resource_status"] == "active":
+                if not callable(account_context):
+                    raise RegistrySyncError("account_context_unavailable")
+                scoped = account_context(account)
+                if scoped is None:
+                    raise RegistrySyncError("account_context_denied")
+                service = registry.resolve_service_id("servers-manager.inventory", context=scoped)
+                if not isinstance(service, str) or not service:
+                    raise RegistrySyncError("service_association_unavailable")
+                metadata = {"name": task["name"], "environment": task["environment"], "status": task["resource_status"]}
+                if kind == "hosting":
+                    metadata["hosting_type"] = task["hosting_type"]
+                elif task["application_type"]:
+                    metadata["application_type"] = task["application_type"]
+                result = registry.register(account, service, config["resource_type"], ident, metadata)
+                resource_id, revision = _value(result, "id"), _value(result, "revision")
+                if not isinstance(resource_id, str) or type(revision) is not int:
+                    raise RegistrySyncError("registry_result_invalid")
+                self._logical_checkpoint_resource(kind, ident, account, resource_id, revision)
+                if kind == "hosting":
+                    parent = self._host_ref(task["host_kind"], task["host_id"], account)
+                    relation_type = _HOSTING_RELATIONS[task["host_kind"]]
+                    source_id, target_id = (parent or {}).get("resource_id"), resource_id
+                    same_target = (relation and relation["relation_type"] == relation_type
+                                   and relation["source_resource_id"] == source_id
+                                   and relation["target_resource_id"] == target_id)
+                else:
+                    parent = self._logical_ref("hosting", task["hosting_id"], account)
+                    relation_type = "servers-manager.hosting.contains_site"
+                    source_id, target_id = (parent or {}).get("resource_id"), resource_id
+                    same_target = (relation and relation["relation_type"] == relation_type
+                                   and relation["source_resource_id"] == source_id
+                                   and relation["target_resource_id"] == target_id)
+                if not isinstance(source_id, str):
+                    raise RegistrySyncError("parent_registry_reference_unavailable")
+                if relation and not same_target:
+                    try:
+                        registry.unrelate(relation["relation_id"])
+                    except Exception as exc:
+                        if not (type(exc).__name__ == "ResourceRegistryDenied" and str(exc) == "relation_not_owned"):
+                            raise
+                    self._drop_logical_relation(kind, ident, account)
+                linked = registry.relate(source_id, relation_type, target_id)
+                self._logical_checkpoint(kind, task, resource_id, revision, linked, source_id, target_id)
+            else:
+                if relation:
+                    try:
+                        registry.unrelate(relation["relation_id"])
+                    except Exception as exc:
+                        if not (type(exc).__name__ == "ResourceRegistryDenied" and str(exc) == "relation_not_owned"):
+                            raise
+                    self._drop_logical_relation(kind, ident, account)
+                if ref:
+                    try:
+                        registry.invalidate(ref["resource_id"], expected_revision=ref["revision"])
+                    except Exception as exc:
+                        if not (type(exc).__name__ == "ResourceRegistryConflict" and str(exc) == "resource_revision_conflict"
+                                and self._logical_intent_matches(kind, task, "revoked")):
+                            raise
+                self._finish_logical_revoke(kind, task)
+        if any(row["desired_status"] == "active" for row in self._logical_pending(kind, ident)):
+            raise RegistrySyncError("registry_sync_pending")
+
+    def retry_pending_logical(self, kind, registry, account_context=None, desired_status=None):
+        for item in self._logical_pending(kind, desired_status=desired_status):
+            ident = item[_LOGICAL[kind]["id_column"]]
+            self.sync_logical(kind, ident, registry, account_context)
+
+    def retry_pending_hostings(self, registry, account_context=None, desired_status=None):
+        self.retry_pending_logical("hosting", registry, account_context, desired_status)
+
+    def retry_pending_sites(self, registry, account_context=None, desired_status=None):
+        self.retry_pending_logical("site", registry, account_context, desired_status)

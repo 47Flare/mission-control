@@ -174,7 +174,7 @@ class InventoryStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(InventoryValidationError, "server_has_active_instances"):
             self.store.update(server["id"], form(), "acct_b")
 
-    def test_schema_two_migrates_s01_rows_without_loss(self):
+    def test_schema_three_migrates_s01_rows_without_loss(self):
         server = self.store.create(form(), "acct_a")
         db = self.store._connect()
         try:
@@ -186,7 +186,7 @@ class InventoryStoreTests(unittest.TestCase):
         self.assertEqual(reopened.accounts(server["id"]), ["acct_a"])
         db = reopened._connect()
         try:
-            self.assertEqual(db.execute("SELECT version FROM inventory_schema").fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT version FROM inventory_schema").fetchone()[0], 3)
         finally:
             db.close()
 
@@ -295,6 +295,82 @@ class InventoryStoreTests(unittest.TestCase):
         self.assertEqual(registry.items[("acct_a", item["id"])]["status"], "revoked")
         self.assertIsNotNone(self.store.get(item["id"]))
 
+    def test_s02_schema_migrates_to_s03_without_losing_instance_associations(self):
+        server = self.store.create(form(), "acct_a")
+        instance = self.store.create_instance({"name": "vm-migration", "status": "active", "environment": "development"},
+                                              "virtual_machine", "server", server["id"], "acct_a")
+        db = self.store._connect()
+        try:
+            db.execute("UPDATE inventory_schema SET version=2")
+        finally:
+            db.close()
+        reopened = InventoryStore(str(self.store.path))
+        self.assertEqual(reopened.get(server["id"])["name"], server["name"])
+        self.assertEqual(reopened.get_instance(instance["id"])["id"], instance["id"])
+        db = reopened._connect()
+        try:
+            self.assertEqual(db.execute("SELECT version FROM inventory_schema").fetchone()[0], 3)
+            self.assertEqual([row[0] for row in db.execute(
+                "SELECT account_id FROM instance_accounts WHERE instance_id=?", (instance["id"],))], ["acct_a"])
+        finally:
+            db.close()
+
+    def test_hostings_and_sites_validate_direct_parent_and_account_scope(self):
+        server = self.store.create(form(), "acct_a\nacct_b")
+        vm = self.store.create_instance({"name": "vm-host", "status": "active", "environment": "development"},
+                                        "virtual_machine", "server", server["id"], "acct_a")
+        hosting = self.store.create_hosting({"name": "Shared Web", "hosting_type": "shared hosting",
+                                             "status": "active", "environment": "development"},
+                                            "server", server["id"], "acct_a")
+        nested = self.store.create_hosting({"name": "VM Hosting", "hosting_type": "custom",
+                                            "status": "active", "environment": "staging"},
+                                           "virtual_machine", vm["id"], "acct_a")
+        site = self.store.create_site({"name": "Docs", "status": "active", "environment": "development"},
+                                      hosting["id"], "acct_a")
+        self.assertEqual(self.store.hosting_detail(hosting["id"])["sites"][0]["id"], site["id"])
+        by_id = {row["id"]: row for row in self.store.list_hostings()}
+        self.assertEqual(by_id[hosting["id"]]["host_name"], server["name"])
+        self.assertEqual(by_id[nested["id"]]["host_name"], vm["name"])
+        reopened = InventoryStore(str(self.store.path))
+        self.assertEqual(reopened._logical_get("hosting", hosting["id"])["accounts"], ["acct_a"])
+        self.assertEqual(reopened._logical_get("site", site["id"])["hosting_id"], hosting["id"])
+        with self.assertRaisesRegex(InventoryValidationError, "hosting_account_mismatch"):
+            self.store.create_site({"name": "Cross account", "status": "active", "environment": "development"},
+                                   hosting["id"], "acct_b")
+        with self.assertRaisesRegex(InventoryValidationError, "host_account_mismatch"):
+            self.store.create_hosting({"name": "Invalid subset", "hosting_type": "custom", "status": "active",
+                                       "environment": "development"}, "virtual_machine", vm["id"], "acct_b")
+        with self.assertRaisesRegex(InventoryValidationError, "hosting_unavailable"):
+            self.store.create_site({"name": "Orphan", "status": "active", "environment": "development"},
+                                   "f" * 32, "acct_a")
+        with self.assertRaisesRegex(InventoryValidationError, "hosting_has_active_sites"):
+            self.store.archive_hosting(hosting["id"])
+        with self.assertRaisesRegex(InventoryValidationError, "hosting_has_active_sites"):
+            self.store.update_hosting(hosting["id"], {"name": "Shared Web", "hosting_type": "shared hosting",
+                                                      "status": "inactive", "environment": "development"},
+                                      "server", server["id"], "acct_a")
+        self.store.archive_site(site["id"])
+        self.assertEqual(self.store._logical_get("site", site["id"])["status"], "archived")
+        self.assertEqual(self.store._logical_get("hosting", nested["id"])["host_id"], vm["id"])
+
+    def test_hosting_reassociation_is_additive_and_site_hosting_change_preserves_record(self):
+        first_host = self.store.create(form("first"), "acct_a")
+        other_host = self.store.create(form("other"), "acct_a")
+        hosting = self.store.create_hosting({"name": "Origin", "hosting_type": "bare metal",
+                                             "status": "active", "environment": "production"},
+                                            "server", first_host["id"], "acct_a")
+        second = self.store.create_hosting({"name": "Secondary", "hosting_type": "application",
+                                            "status": "active", "environment": "production"},
+                                           "server", other_host["id"], "acct_a")
+        site = self.store.create_site({"name": "Storefront", "status": "active", "environment": "production"},
+                                      hosting["id"], "acct_a")
+        self.store.update_site(site["id"], {"name": "Storefront v2", "status": "active",
+                                            "environment": "staging", "application_type": "CMS"}, second["id"], "acct_a")
+        self.assertEqual(self.store._logical_get("site", site["id"])["hosting_id"], second["id"])
+        with self.assertRaisesRegex(InventoryValidationError, "host_unavailable"):
+            self.store.create_hosting({"name": "Inactive", "hosting_type": "x", "status": "active",
+                                       "environment": "development"}, "server", "f" * 32, "acct_a")
+
 
 class PluginIntegrationTests(unittest.TestCase):
     def test_manifest_is_v1_compatible_and_package_has_independent_factory(self):
@@ -302,8 +378,9 @@ class PluginIntegrationTests(unittest.TestCase):
         manifest = manifest_from_mapping(raw)
         self.assertEqual((manifest.name, manifest.resource_registry_version), ("servers-manager", 1))
         self.assertEqual(manifest.resource_types[0]["id"], "server")
-        self.assertEqual({item["id"] for item in manifest.resource_types}, {"server", "virtual_machine", "container"})
-        self.assertEqual(len(manifest.resource_relations), 5)
+        self.assertEqual({item["id"] for item in manifest.resource_types},
+                         {"server", "virtual_machine", "container", "hosting", "site"})
+        self.assertEqual(len(manifest.resource_relations), 9)
         self.assertEqual(manifest.navigation[0]["roles"], ["superadmin"])
         self.assertEqual(create_plugin().__class__.__name__, "ServersManagerPlugin")
 
@@ -318,14 +395,19 @@ class PluginIntegrationTests(unittest.TestCase):
             account_a = admin.mutate("test-admin", "account_create", {"name": "Synthetic A"})
             account_b = admin.mutate("test-admin", "account_create", {"name": "Synthetic B"})
             catalog_id = "sc_servers_manager"
-            with admin._connect() as db:
+            db = admin._connect()
+            try:
                 db.execute("INSERT INTO core_service_catalog VALUES(?,?,?,?,?,'active',?,?,?,?)",
                            (catalog_id, "servers-manager.inventory", "Servers Manager", "inventory",
                             "servers-manager", "synthetic test service", "test-admin", "now", "now"))
                 db.commit()
+            finally:
+                db.close()
             self.addCleanup(lambda: None)
             association_id = admin.associate_catalog_service("test-admin", account_a, catalog_id)
             admin.update_account_service("test-admin", association_id, {"status": "active"})
+            association_b = admin.associate_catalog_service("test-admin", account_b, catalog_id)
+            admin.update_account_service("test-admin", association_b, {"status": "active"})
             identity_state = {"value": Identity("synthetic-admin", None, "superadmin", True)}
             identity_service = type("IdentityService", (), {
                 "current_identity": lambda _self: identity_state["value"]})()
@@ -348,7 +430,7 @@ class PluginIntegrationTests(unittest.TestCase):
             actual_service_id = view.resolve_service_id("servers-manager.inventory", context=account_context)
             self.assertEqual(actual_service_id, association_id)
             self.assertNotEqual(actual_service_id, "servers-manager.inventory")
-            self.assertIsNone(view.resolve_service_id("servers-manager.inventory", context=account_context_b))
+            self.assertEqual(view.resolve_service_id("servers-manager.inventory", context=account_context_b), association_b)
             published = view.register(account_a, actual_service_id, "server", "server_stable_id",
                                        {"name": "edge", "server_type": "physical", "environment": "production"})
             self.assertEqual((published.account_id, published.provider_id, published.service_id),
@@ -359,7 +441,7 @@ class PluginIntegrationTests(unittest.TestCase):
             self.assertEqual(refreshed.revision, published.revision + 1)
             self.assertEqual(refreshed.metadata["name"], "edge-new")
             inventory = InventoryStore(str(Path(tmp) / "inventory.sqlite3"))
-            host = inventory.create(form(), account_a)
+            host = inventory.create(form(), f"{account_a}\n{account_b}")
             inventory.retry_pending(view, resolver)
             vm = inventory.create_instance({"name": "vm-one", "status": "active", "environment": "production",
                                             "operating_system": "Linux", "virtualization_technology": "KVM",
@@ -402,17 +484,64 @@ class PluginIntegrationTests(unittest.TestCase):
                 "name": "ct-one", "environment": "staging", "status": "active",
                 "operating_system": "Alpine", "virtualization_technology": "Podman"})
             self.assertEqual(updated_resource.metadata["virtualization_technology"], "Podman")
+            hosting = inventory.create_hosting({"name": "Synthetic Hosting", "hosting_type": "shared",
+                                                "status": "active", "environment": "development",
+                                                "description": "not published"},
+                                               "virtual_machine", vm["id"], account_a)
+            inventory.sync_logical("hosting", hosting["id"], view, resolver)
+            hosting_ref = inventory._logical_ref("hosting", hosting["id"], account_a)
+            hosting_relation = inventory._logical_relation("hosting", hosting["id"], account_a)
+            self.assertEqual(hosting_relation["relation_type"], "servers-manager.virtual_machine.hosts_hosting")
+            hosted_resource = view.register(account_a, actual_service_id, "hosting", hosting["id"], {
+                "name": "Synthetic Hosting", "environment": "development", "status": "active",
+                "hosting_type": "shared"})
+            self.assertEqual(hosted_resource.type, "hosting")
+            self.assertEqual(set(hosted_resource.metadata), {"name", "environment", "status", "hosting_type"})
+            shared_hosting = inventory.create_hosting({"name": "Shared Accounts", "hosting_type": "managed",
+                                                       "status": "active", "environment": "staging"},
+                                                      "server", host["id"], f"{account_a}\n{account_b}")
+            inventory.sync_logical("hosting", shared_hosting["id"], view, resolver)
+            shared_ref_a = inventory._logical_ref("hosting", shared_hosting["id"], account_a)
+            self.assertIsNotNone(inventory._logical_ref("hosting", shared_hosting["id"], account_b))
+            inventory.update_hosting(shared_hosting["id"], {"name": "Shared Accounts", "hosting_type": "managed",
+                                                            "status": "active", "environment": "staging"},
+                                     "server", host["id"], account_a)
+            inventory.sync_logical("hosting", shared_hosting["id"], view, resolver)
+            self.assertEqual(inventory._logical_ref("hosting", shared_hosting["id"], account_a), shared_ref_a)
+            self.assertIsNone(inventory._logical_ref("hosting", shared_hosting["id"], account_b))
+            site = inventory.create_site({"name": "Synthetic Site", "application_type": "CMS",
+                                          "status": "active", "environment": "development",
+                                          "description": "private notes"}, hosting["id"], account_a)
+            inventory.sync_logical("site", site["id"], view, resolver)
+            site_ref = inventory._logical_ref("site", site["id"], account_a)
+            site_relation = inventory._logical_relation("site", site["id"], account_a)
+            self.assertEqual(site_relation["relation_type"], "servers-manager.hosting.contains_site")
+            published_site = view.register(account_a, actual_service_id, "site", site["id"], {
+                "name": "Synthetic Site", "environment": "development", "status": "active",
+                "application_type": "CMS"})
+            self.assertEqual(published_site.type, "site")
+            self.assertEqual(set(published_site.metadata), {"name", "environment", "status", "application_type"})
+            self.assertEqual(published_site.id, site_ref["resource_id"])
+            inventory.archive_site(site["id"])
+            inventory.sync_logical("site", site["id"], view, resolver)
+            self.assertIsNone(inventory._logical_relation("site", site["id"], account_a))
+            self.assertIsNotNone(inventory._logical_ref("hosting", hosting["id"], account_a))
+            self.assertIn("resource.relation_revoked", {row["event"] for row in registry.audit_rows()})
+            self.assertIn("resource.updated", {row["event"] for row in registry.audit_rows()})
             restarted.archive_instance(container["id"])
             restarted.sync_instance(container["id"], view, resolver)
             self.assertIsNone(restarted._relation_checkpoint(container["id"], account_a))
             self.assertEqual(restarted.get_instance(container["id"])["registry_sync"], "synced")
-            association_b = admin.associate_catalog_service("test-admin", account_b, catalog_id)
-            admin.update_account_service("test-admin", association_b, {"status": "active"})
             host_b = inventory.create(form("account-b-host"), account_b)
             inventory.retry_pending(view, resolver)
             with self.assertRaises(ResourceRegistryDenied):
+                view.relate(inventory._ref(host_b["id"], account_b)["resource_id"],
+                            "servers-manager.server.hosts_hosting", hosting_ref["resource_id"])
+            with self.assertRaises(ResourceRegistryDenied):
                 view.relate(vm_ref["resource_id"], "servers-manager.virtual_machine.hosted_on_server",
                             inventory._ref(host_b["id"], account_b)["resource_id"])
+            inventory.archive_hosting(hosting["id"])
+            inventory.sync_logical("hosting", hosting["id"], view, resolver)
             restarted.update_instance(vm["id"], {"name": "vm-one", "status": "active", "environment": "production",
                                                   "operating_system": "Linux", "virtualization_technology": "KVM"},
                                      "server", host["id"], "")
@@ -430,8 +559,6 @@ class PluginIntegrationTests(unittest.TestCase):
                 directory.list_active()
             self.assertIsNone(resolver(account_a))
             self.assertGreaterEqual(len(registry.audit_rows()), 4)
-            registry.close()
-            admin.close()
             del view, resolver, directory, account_context, account_context_b, registry, admin
 
     def test_reactivation_republishes_resources_in_new_registry_epoch(self):
@@ -444,11 +571,14 @@ class PluginIntegrationTests(unittest.TestCase):
             admin.initialize_schema()
             account = admin.mutate("test-admin", "account_create", {"name": "Synthetic"})
             catalog_id = "sc_servers_manager"
-            with admin._connect() as db:
+            db = admin._connect()
+            try:
                 db.execute("INSERT INTO core_service_catalog VALUES(?,?,?,?,?,'active',?,?,?,?)",
                            (catalog_id, "servers-manager.inventory", "Servers Manager", "inventory",
                             "servers-manager", "synthetic test service", "test-admin", "now", "now"))
                 db.commit()
+            finally:
+                db.close()
             association_id = admin.associate_catalog_service("test-admin", account, catalog_id)
             admin.update_account_service("test-admin", association_id, {"status": "active"})
             identity_service = type("IdentityService", (), {
@@ -476,8 +606,6 @@ class PluginIntegrationTests(unittest.TestCase):
             second = store._ref(server["id"], account)["resource_id"]
             self.assertNotEqual(first, second)
             self.assertEqual(store.list_servers()[0]["registry_sync"], "synced")
-            registry.close()
-            admin.close()
             del view, resolver, identity_service, store, account, association_id, auth, active, manifest, registry, admin
 
     def _app(self, tmpdir):
@@ -538,6 +666,8 @@ class PluginIntegrationTests(unittest.TestCase):
             self.assertEqual(client.get("/servers-manager/new").status_code, 403)
             self.assertEqual(client.get("/servers-manager/instances").status_code, 403)
             self.assertEqual(client.get("/servers-manager/instances/new/container").status_code, 403)
+            self.assertEqual(client.get("/servers-manager/hostings").status_code, 403)
+            self.assertEqual(client.get("/servers-manager/sites").status_code, 403)
 
     def test_writes_require_core_csrf_and_validated_server_data(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -568,6 +698,58 @@ class PluginIntegrationTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertIn("virtualização", response.get_data(as_text=True).lower())
             self.assertEqual(client.post("/servers-manager/instances/new/virtual_machine", data={}).status_code, 400)
+
+    def test_hosting_and_site_pages_create_edit_and_archive_with_core_csrf(self):
+        import re
+        with tempfile.TemporaryDirectory() as tmp:
+            app, _, registry = self._app(tmp)
+            client = app.test_client()
+            response = client.get("/servers-manager/new")
+            token = re.search(r'name="csrf_token" value="([^\"]+)"', response.get_data(as_text=True)).group(1)
+            response = client.post("/servers-manager", data={**form(), "csrf_token": token,
+                                                               "account_ids": "acct_a"})
+            self.assertEqual(response.status_code, 303)
+            server_id = response.headers["Location"].split("?", 1)[0].rstrip("/").split("/")[-1]
+
+            response = client.get("/servers-manager/hostings/new")
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("Synthetic A (acct_a)", response.get_data(as_text=True))
+            token = re.search(r'name="csrf_token" value="([^\"]+)"', response.get_data(as_text=True)).group(1)
+            hosting_data = {"csrf_token": token, "name": "QA Hosting", "hosting_type": "shared",
+                            "status": "active", "environment": "development", "host_ref": f"server:{server_id}",
+                            "account_ids": "acct_a", "description": "test-only"}
+            response = client.post("/servers-manager/hostings", data=hosting_data)
+            self.assertEqual(response.status_code, 303)
+            hosting_url = response.headers["Location"]
+            hosting_id = hosting_url.rstrip("/").split("/")[-1]
+            hosting_detail = client.get(hosting_url)
+            self.assertEqual(hosting_detail.status_code, 200, hosting_url)
+            self.assertIn("QA Hosting", hosting_detail.get_data(as_text=True))
+
+            response = client.get("/servers-manager/sites/new")
+            self.assertEqual(response.status_code, 200)
+            token = re.search(r'name="csrf_token" value="([^\"]+)"', response.get_data(as_text=True)).group(1)
+            site_data = {"csrf_token": token, "name": "QA Site", "application_type": "CMS",
+                         "status": "active", "environment": "development", "hosting_id": hosting_id,
+                         "account_ids": "acct_a", "description": "test-only"}
+            response = client.post("/servers-manager/sites", data=site_data)
+            self.assertEqual(response.status_code, 303)
+            site_url = response.headers["Location"]
+            site_id = site_url.rstrip("/").split("/")[-1]
+            self.assertIn("QA Site", client.get(site_url).get_data(as_text=True))
+            response = client.get(site_url + "/edit")
+            token = re.search(r'name="csrf_token" value="([^\"]+)"', response.get_data(as_text=True)).group(1)
+            site_data.update(csrf_token=token, name="QA Site Updated")
+            response = client.post(f"/servers-manager/sites/{site_id}", data=site_data)
+            self.assertEqual(response.status_code, 303)
+            self.assertIn("QA Site Updated", client.get(response.headers["Location"]).get_data(as_text=True))
+
+            response = client.get(response.headers["Location"] + "/edit")
+            token = re.search(r'name="csrf_token" value="([^\"]+)"', response.get_data(as_text=True)).group(1)
+            response = client.post(f"/servers-manager/sites/{site_id}/archive", data={"csrf_token": token})
+            self.assertEqual(response.status_code, 303)
+            self.assertTrue(any(call[0] == "unrelate" for call in registry.calls))
+            self.assertEqual(client.post(f"/servers-manager/hostings/{hosting_id}/archive", data={}).status_code, 400)
 
     def test_superadmin_can_create_edit_and_archive_vm_through_integrated_pages(self):
         import re
