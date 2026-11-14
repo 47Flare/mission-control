@@ -68,18 +68,33 @@ SHA-256 publicado pelo GitHub (`26f0373e8206cbd9bd9d3ad1bdef4cf25897850e3093c659
 em bootstrap/recovery, o listener HTTP de setup liga a todas as interfaces e a
 consulta à firewall do Windows falhou com acesso CIM indisponível. Sem provar o
 bloqueio de entrada, iniciar esse listener exporia a administração fora do
-loopback. A criação de uma regra temporária de bloqueio, limitada ao executável
-do laboratório e à porta TCP 58823, também recebeu `Acesso negado`; nenhuma
-regra foi criada. Assim, não há ensaio JMAP real nem mudança de rede/serviço.
-Para desbloquear o ensaio, o operador pode executar em PowerShell elevado, a
+loopback. A tentativa de criar uma regra temporária de bloqueio recebeu
+`Acesso negado`; nenhuma regra foi criada. A regra inicialmente proposta para
+a porta TCP 58823 seria insuficiente depois do setup: o servidor pode abrir os
+listeners configurados (por omissão, incluindo HTTP, HTTPS e protocolos de
+email) noutras portas. Assim, não há ensaio JMAP real nem mudança de
+rede/serviço. Para desbloquear o ensaio, o operador deve bloquear toda a entrada
+para o executável do laboratório, não apenas a porta de bootstrap, e confirmar
+que a regra está activa antes de iniciar o processo. Em PowerShell elevado, a
 partir da raiz da worktree:
 
 ```powershell
 $labExe = (Resolve-Path 'devdata\stalwart-1.1.0-lab\bin\stalwart.exe').Path
 New-NetFirewallRule -DisplayName 'Codex Maily Stalwart Lab Inbound Block' `
   -Name 'Codex-Maily-Stalwart-Lab-58823-Block' -Direction Inbound -Action Block `
-  -Protocol TCP -LocalPort 58823 -Program $labExe -Profile Any
+  -Program $labExe -Profile Any
+Get-NetFirewallRule -Name 'Codex-Maily-Stalwart-Lab-58823-Block' |
+  Get-NetFirewallApplicationFilter | Select-Object Program
+Get-NetFirewallRule -Name 'Codex-Maily-Stalwart-Lab-58823-Block' |
+  Get-NetFirewallPortFilter | Select-Object Protocol, LocalPort
 ```
+
+Só iniciar se a regra estiver activa, com acção `Block`, apontar para o
+executável resolvido acima e mostrar `LocalPort: Any`. Confirmar também, após
+cada arranque, que os listeners necessários ao ensaio estão vinculados apenas
+a `127.0.0.1` ou `::1`; se algum estiver em endereço wildcard, parar o servidor
+e não prosseguir. Não contornar um bloqueio local para testar listeners que
+estejam expostos em interfaces externas.
 
 Depois de concluídos os ensaios e parado o processo, remover a regra temporária:
 
