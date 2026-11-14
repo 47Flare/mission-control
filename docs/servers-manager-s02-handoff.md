@@ -2,7 +2,7 @@
 
 Data: 2026-11-14  
 Branch: `feature/servers-manager`  
-Implementação: `3030989` (`feat(servers-manager): add VM and container hierarchy`) e `096d9e3` (`feat(servers-manager): show full infrastructure paths`)
+Implementação: `3030989` (`feat(servers-manager): add VM and container hierarchy`) e `096d9e3` (`feat(servers-manager): show full infrastructure paths`); testes Registry: `8eda994`.
 Base: commit S01 `0ca74c1`, contratos administrativos Atlas `c833ac3` e Resource Registry v1 da referência Atlas.
 
 ## Artefacto
