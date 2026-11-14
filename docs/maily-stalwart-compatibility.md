@@ -230,7 +230,7 @@ e não foram ensaiados num servidor real.
   Stalwart. O wheel reconstruído inclui os oito templates e o manifesto passou
   a declarar apenas `email-domain-catalogue` e `mailbox-catalogue`.
 - Repetição da suite completa do checkout em 14-11-2026 com Python 3.12.14,
-  fixtures e `FLAREBO_LAB=1`: **1142 executados, 17 ignorados, 4 falhas e 1
+  fixtures e `FLAREBO_LAB=1`: **1144 executados, 17 ignorados, 4 falhas e 1
   erro**. Falharam `test_c71_superadmin_form` e
   `test_c71b_browser_roundtrip` porque esperam o antigo formulário de criação
   de teste no dashboard; a interface actual só apresenta operações de escrita
@@ -262,7 +262,9 @@ e não foram ensaiados num servidor real.
 - Após acrescentar o smoke test estritamente loopback e os testes do seu
   validador de URL, os 13 grupos Maily mais `test_stalwart_live_smoke`
   passaram: **221 executados, 7 ignorados, sem falhas**. Só o validador local
-  foi executado; o script não contactou qualquer servidor Stalwart.
+  foi executado; o script não contactou qualquer servidor Stalwart. A suite
+  completa foi repetida depois dessa alteração, incluindo os dois testes novos,
+  e manteve as mesmas quatro falhas e um erro gerais.
 
 ## Core e integração declarativa
 
