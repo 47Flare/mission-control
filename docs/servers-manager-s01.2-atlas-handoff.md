@@ -1,8 +1,8 @@
 # Servers Manager S01.2 — handoff para instalação Atlas DEV
 
-Data: 2026-11-13
+Data: 2026-11-14
 Branch: `feature/servers-manager`
-Commit: `7cddfaa66fa52b19d2568ca6bcaa13a03c14a235` (pushed; igual a origin)
+Commit final: `0839ecb8d00c48cfa42fbc204a20a9c10b122527` (pushed; igual a origin). A implementação está em `servers_manager/__init__.py`; `create_plugin()` é a factory exportada. Não é necessário `servers_manager/plugin.py`.
 Base de contratos: branch `feature/atlas-admin-plugin-contracts`, commit `c833ac3`; release DEV `atlas-admin-plugin-contracts-2870073`, Core API 1.1.0 / Plugin Contract v1.0 / Resource Registry v1.
 
 ## Wheel aprovada para revisão
@@ -10,6 +10,8 @@ Base de contratos: branch `feature/atlas-admin-plugin-contracts`, commit `c833ac
 - Distribuição: `47flare-servers-manager-plugin` versão `1.0.0`.
 - Artefacto: `C:\Users\Montas\Documents\47flare\worktrees\artifacts\servers-manager-s01_2\47flare_servers_manager_plugin-1.0.0-py3-none-any.whl`.
 - SHA-256: `be999fb180784d952295247650d28b2e637dd0dc049a65b9d80dbb0c960a7632`.
+- Verificação do artefacto contra o commit final: bytes de `servers_manager/__init__.py`, `servers_manager/store.py` e `servers_manager/manifest.json` dentro da wheel coincidem com os mesmos ficheiros em `0839ecb8d00c48cfa42fbc204a20a9c10b122527`.
+- Verificação em venv limpa: instalada com `--no-index --no-deps`; Flask 2.2.5 e dependências vieram da wheelhouse local. `importlib.metadata.entry_points(group="47flare.core.plugins")` carregou `servers_manager:create_plugin`; a factory devolveu `ServersManagerPlugin`; manifesto `servers-manager` versão `1.0.0` carregado; `pip check` limpo.
 - Entry point: grupo `47flare.core.plugins`, nome `servers-manager`, valor `servers_manager:create_plugin`.
 - Manifesto: `servers_manager/manifest.json`.
 - Módulo: `servers_manager`.
@@ -59,3 +61,4 @@ No catálogo de serviços Atlas tem de existir um registo ativo com chave declar
 - 23 testes do plugin passaram contra `AdministrationStore`, `SuperadminAccountDirectory`, `SuperadminAccountContextResolver` e `SQLiteResourceRegistry` da revisão oficial Atlas citada. Cobrem ID de associação real, rejeição da chave declarativa, serviço/conta não associados, isolamento entre contas, publicação idempotente/atualização/revogação, seletor autorizado, negação cliente, Superadmin, CSRF e falha fechada sem capability.
 - `git diff --check` passou; build offline com setuptools 84.2.1 e wheel 0.48.0 concluído.
 - Não houve instalação DEV nem smoke test no Dashboard/Registry publicado nesta missão: requer escrita host-owned da wheel e catálogo, ativação e recomposição. Não foi feita alteração ao Core nem ao catálogo. Até estes passos ocorrerem, publicação real permanece não comprovada.
+- A ausência de `servers_manager/plugin.py` não é um defeito: o entry point aponta para o módulo package `servers_manager`, e a wheel contém `servers_manager/__init__.py` com `create_plugin()`.
