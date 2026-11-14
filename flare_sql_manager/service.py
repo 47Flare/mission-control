@@ -69,7 +69,8 @@ class SqlManagerService:
         return {
             "databases": databases,
             "users": users,
-            "server_id": getattr(config, "server_id", "unavailable"),
+            "server_id": getattr(config, "server_id",
+                                  getattr(self._adapter, "server_id", "unavailable")),
             "service_id": service_id,
             "database_limit": getattr(config, "max_databases", None),
             "user_limit": getattr(config, "max_sql_users", None),

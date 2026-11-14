@@ -29,6 +29,7 @@ class MariaDBConfig:
     read_timeout: int = 10
     write_timeout: int = 10
     max_concurrent: int = 4
+    ssh: object | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self):
         if not isinstance(self.server_id, str) or not self.server_id or len(self.server_id) > 128:
@@ -59,20 +60,27 @@ class MariaDBConfig:
                 raise ValueError("sql_timeout_invalid")
         if type(self.max_concurrent) is not int or not 1 <= self.max_concurrent <= 32:
             raise ValueError("sql_concurrency_invalid")
+        if self.ssh is not None:
+            from .ssh_transport import SSHForwardConfig
+            if not isinstance(self.ssh, SSHForwardConfig):
+                raise ValueError("ssh_configuration_invalid")
         object.__setattr__(self, "protected_databases", tuple(self.protected_databases))
 
 
 class MariaDBTransport:
-    """Transport contract; a future SSH transport can implement open()."""
+    """Transport contract for direct TCP/TLS or an authenticated SSH tunnel."""
 
     def open(self, config):
         raise NotImplementedError
 
 
 class PyMySQLTransport(MariaDBTransport):
-    """Direct TCP transport with mandatory CA and server identity validation."""
+    """PyMySQL transport; SSH mode delegates to the isolated forwarder."""
 
     def open(self, config):
+        if config.ssh is not None:
+            from .ssh_transport import SSHForwardingMariaDBTransport
+            return SSHForwardingMariaDBTransport().open(config)
         try:
             import pymysql
         except ImportError as exc:
@@ -223,7 +231,12 @@ class MariaDBAdapter(MariaDBUserOperations):
 
 
 class MariaDBAdapterProvider:
-    """Host-port helper resolving per-account config from trusted server state."""
+    """Host-port helper resolving account/server config from trusted host state.
+
+    A resolver may additionally expose ``server_ids_for_account(account_id)``
+    and ``for_server(account_id, server_id)``. The account ID always comes from
+    Core ClientContext; requested server IDs are checked against that resolver.
+    """
 
     def __init__(self, config_for_account, transport_factory=None):
         if not callable(config_for_account):
@@ -233,11 +246,40 @@ class MariaDBAdapterProvider:
         self._semaphores = {}
         self._lock = threading.Lock()
 
-    def for_account(self, account_id):
-        # account_id is always supplied by Core ClientContext, never HTTP input.
+    def server_ids_for_account(self, account_id):
+        # Account scope is resolved by the host, never accepted from a browser.
+        enumerate_servers = getattr(self._config_for_account,
+                                    "server_ids_for_account", None)
+        if callable(enumerate_servers):
+            ids = tuple(enumerate_servers(account_id))
+            if not ids or any(not isinstance(item, str) or not item for item in ids):
+                raise MariaDBError("sql_service_unavailable")
+            if len(set(ids)) != len(ids):
+                raise MariaDBError("sql_service_unavailable")
+            return ids
         config = self._config_for_account(account_id)
         if not isinstance(config, MariaDBConfig):
             raise MariaDBError("sql_service_unavailable")
+        return (config.server_id,)
+
+    def for_server(self, account_id, server_id):
+        if not isinstance(server_id, str) or server_id not in self.server_ids_for_account(account_id):
+            raise MariaDBError("sql_server_not_authorized")
+        resolver = getattr(self._config_for_account, "for_server", None)
+        config = resolver(account_id, server_id) if callable(resolver) else self._config_for_account(account_id)
+        if not isinstance(config, MariaDBConfig):
+            raise MariaDBError("sql_service_unavailable")
+        if config.server_id != server_id:
+            raise MariaDBError("sql_server_not_authorized")
+        return self._adapter(config, account_id)
+
+    def for_account(self, account_id):
+        ids = self.server_ids_for_account(account_id)
+        if len(ids) != 1:
+            raise MariaDBError("sql_server_selection_required")
+        return self.for_server(account_id, ids[0])
+
+    def _adapter(self, config, account_id):
         with self._lock:
             # The connection cap is shared across every account targeting the
             # same SQL server, not recreated for each HTTP request.

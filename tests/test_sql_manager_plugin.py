@@ -342,6 +342,77 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
         response = app.test_client().get("/sql-manager")
         self.assertEqual(response.status_code, 503)
 
+    def test_multi_server_selection_is_account_scoped_and_resource_bound(self):
+        class MultiProvider:
+            def __init__(self):
+                second = FakeAdapter("server-a2", {"acctadb_second"})
+                second.service_id = "svc-a"
+                self.adapters = {
+                    ("account-a", "server-a"): FakeAdapter("server-a", {"acctadb_demo"}),
+                    ("account-a", "server-a2"): second,
+                    ("account-b", "server-b"): FakeAdapter("server-b", {"acctbdb_demo"}),
+                }
+
+            def server_ids_for_account(self, account_id):
+                return tuple(server for owner, server in self.adapters if owner == account_id)
+
+            def for_server(self, account_id, server_id):
+                if (account_id, server_id) not in self.adapters:
+                    raise PermissionError("sql_server_not_authorized")
+                return self.adapters[(account_id, server_id)]
+
+            def for_account(self, account_id):
+                ids = self.server_ids_for_account(account_id)
+                if len(ids) != 1:
+                    raise RuntimeError("server_selection_required")
+                return self.for_server(account_id, ids[0])
+
+        self.services.plugin_ports["sql-manager.sql"] = MultiProvider()
+        self.authorization.allowed.update({"sql-manager:manage", "sql-manager:delete"})
+        app = self.create_app()
+        client, token = self.client_with_csrf(app)
+        self.assertEqual(client.get("/sql-manager/ui").status_code, 503)
+        second_page = client.get("/sql-manager/ui?server_id=server-a2")
+        self.assertEqual(second_page.status_code, 200)
+        self.assertIn(b"acctadb_second", second_page.data)
+        created = client.post("/sql-manager/databases",
+                              json={"name": "acctadb_new2", "server_id": "server-a2"},
+                              headers={"X-CSRF-Token": token})
+        self.assertEqual(created.status_code, 201)
+        second = self.services.plugin_ports["sql-manager.sql"].adapters[("account-a", "server-a2")]
+        self.assertIn("acctadb_new2", second.databases)
+        denied_privilege = client.get(
+            "/sql-manager/privileges?server_id=server-a2&username=acctadb_user"
+            "&database=acctadb_demo")
+        self.assertEqual(denied_privilege.status_code, 404)
+        denied = client.post("/sql-manager/databases",
+                             json={"name": "acctadb_forged", "server_id": "server-b"},
+                             headers={"X-CSRF-Token": token})
+        self.assertEqual(denied.status_code, 503)
+        self.assertNotIn("acctadb_forged", second.databases)
+
+        foreign_server_resource = client.get(
+            "/sql-manager/api/databases?server_id=server-a", headers={"X-CSRF-Token": token})
+        self.assertEqual(foreign_server_resource.status_code, 200)
+        resource_id = next(item["id"] for item in foreign_server_resource.json["databases"]
+                           if item["name"] == "acctadb_demo")
+        swapped = client.post("/sql-manager/databases/delete",
+                              json={"server_id": "server-a2", "resource_id": resource_id,
+                                    "confirm_name": "acctadb_demo"},
+                              headers={"X-CSRF-Token": token})
+        self.assertEqual(swapped.status_code, 404)
+        self.assertIn("acctadb_demo",
+                      self.services.plugin_ports["sql-manager.sql"]
+                      .adapters[("account-a", "server-a")].databases)
+        second_listing = client.get("/sql-manager/api/databases?server_id=server-a2")
+        self.assertEqual(second_listing.status_code, 200)
+        self.assertEqual({item["name"] for item in second_listing.json["databases"]},
+                         {"acctadb_new2", "acctadb_second"})
+
+        self.identity.account = "account-b"
+        foreign_account = client.get("/sql-manager/ui?server_id=server-a2")
+        self.assertEqual(foreign_account.status_code, 503)
+
 
 if __name__ == "__main__":
     unittest.main()

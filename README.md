@@ -1,5 +1,7 @@
 # 47Flare Mission Control
 
+O estado atual do SQL Manager (versão 0.5.0) está documentado em [`docs/SQL_MANAGER_M7_SSH.md`](docs/SQL_MANAGER_M7_SSH.md).
+
 O 47Flare Mission Control está em desenvolvimento, não em produção comercial. `https://47flare.com/dashboard/` é o ambiente publicado de desenvolvimento usado para testar e evoluir o produto. O estado publicado nesse endereço não representa, por si só, uma produção comercial.
 
 O GitHub privado `47Flare/mission-control` é a referência central do código. O código no ambiente publicado pode diferir das branches: confirmar a referência e o estado do ambiente antes de publicar. Uma publicação de desenvolvimento expressamente autorizada não é equivalente a alterar serviços partilhados do node1.

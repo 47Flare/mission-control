@@ -45,9 +45,13 @@ class DatabaseRegistry:
         return self._view.register(self._account_id, self._service_id, RESOURCE_TYPE,
                                    external_ref, metadata)
 
-    def reconcile(self, records):
+    def reconcile(self, records, *, server_id=None):
         normalized = [self._metadata(record) for record in records]
         current = {(item["server_id"], item["database_name"]) for item in normalized}
+        servers = {item["server_id"] for item in normalized}
+        if server_id is None and len(servers) == 1:
+            server_id = next(iter(servers))
+        stale_servers = {server_id} if isinstance(server_id, str) and server_id else servers
         for item in normalized:
             self.register(item)
         discovered = self._view.discover(RESOURCE_TYPE, permission="sql-manager:view")
@@ -58,7 +62,7 @@ class DatabaseRegistry:
             key = (resource.metadata.get("server_id"),
                    resource.metadata.get("database_name"))
             if key not in current:
-                if resource.status == "active":
+                if key[0] in stale_servers and resource.status == "active":
                     self._view.update(resource.id, expected_revision=resource.revision,
                                       status="stale")
                 continue

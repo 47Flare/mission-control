@@ -2,6 +2,7 @@
   const root = document.querySelector("main[data-csrf]");
   if (!root) return;
   const csrf = root.dataset.csrf || "";
+  const serverId = root.dataset.serverId || "";
   const notice = document.getElementById("notice");
   const show = (text, error = false) => {
     if (!notice) return;
@@ -9,6 +10,13 @@
     notice.className = `notice visible${error ? " error" : ""}`;
   };
   async function call(url, method, payload) {
+    if (method === "GET" && serverId) {
+      const scoped = new URL(url, location.origin);
+      if (scoped.pathname.startsWith("/sql-manager/")) scoped.searchParams.set("server_id", serverId);
+      url = scoped.pathname + scoped.search;
+    } else if (payload && typeof payload === "object" && serverId) {
+      payload = {...payload, server_id:serverId};
+    }
     const response = await fetch(url, {
       method,
       credentials: "same-origin",

@@ -1,5 +1,7 @@
 # Atlas SQL Manager — Missão 4
 
+> Relatório histórico da versão 0.4.0. O estado e a implementação atual da versão 0.5.0, incluindo SSH opcional, seleção de servidor, testes CT 47003 e limitações do host, estão em [SQL_MANAGER_M7_SSH.md](SQL_MANAGER_M7_SSH.md).
+
 ## Implementação
 
 A distribuição independente `47flare-sql-manager-plugin` está na versão 0.4.0 e cumpre Plugin Contract v1.0, Core API 1.1.0 e Resource Registry v1. O plugin inclui dashboard responsivo, vista administrativa, endpoints protegidos para bases, utilizadores e privilégios, e quotas de contagem. Não altera templates nem rotas do Core.

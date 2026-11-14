@@ -20,18 +20,65 @@ class SqlManagerPlugin:
                        template_folder="templates", static_folder="static",
                        static_url_path="/sql-manager/static")
 
-        def service():
+        def host_port():
+            return getattr(context.services, "plugin_ports", {}).get("sql-manager.sql")
+
+        def active_account_id():
+            resolver = getattr(context.services, "client_context", None)
+            client = resolver() if callable(resolver) else None
+            return getattr(client, "access_account_id", None) if client is not None else None
+
+        def server_ids(port=None, account_id=None):
+            port = port or host_port()
+            account_id = account_id or active_account_id()
+            if port is None or not account_id:
+                return ()
+            enumerate_servers = getattr(port, "server_ids_for_account", None)
+            if callable(enumerate_servers):
+                try:
+                    ids = tuple(enumerate_servers(account_id))
+                    if ids and len(ids) == len(set(ids)) and all(
+                            isinstance(item, str) and item for item in ids):
+                        return ids
+                except Exception:
+                    return ()
+                return ()
+            resolver = getattr(port, "for_account", None)
             try:
-                port = getattr(context.services, "plugin_ports", {}).get("sql-manager.sql")
-                resolver = getattr(context.services, "client_context", None)
-                client = resolver() if callable(resolver) else None
-                if client is None:
-                    return None
-                account_id = getattr(client, "access_account_id", None)
+                adapter = resolver(account_id) if callable(resolver) else port
+                config = getattr(adapter, "config", None)
+                server_id = getattr(config, "server_id", getattr(adapter, "server_id", None))
+                return (server_id,) if isinstance(server_id, str) and server_id else ()
+            except Exception:
+                return ()
+
+        def service(server_id=None):
+            try:
+                port = host_port()
+                account_id = active_account_id()
                 if port is None or not account_id:
                     return None
+                available = server_ids(port, account_id)
+                selected = (server_id or request.args.get("server_id")
+                            or body().get("server_id"))
+                if selected is None and len(available) == 1:
+                    selected = available[0]
+                if not isinstance(selected, str) or selected not in available:
+                    return None
+                server_factory = getattr(port, "for_server", None)
                 adapter_factory = getattr(port, "for_account", None)
-                adapter = adapter_factory(account_id) if callable(adapter_factory) else port
+                if callable(server_factory):
+                    adapter = server_factory(account_id, selected)
+                elif len(available) == 1 and callable(adapter_factory):
+                    adapter = adapter_factory(account_id)
+                elif not callable(adapter_factory):
+                    adapter = port
+                else:
+                    return None
+                adapter_server_id = getattr(getattr(adapter, "config", None), "server_id",
+                                             getattr(adapter, "server_id", None))
+                if adapter_server_id is not None and adapter_server_id != selected:
+                    return None
                 settings = getattr(context, "settings", None)
                 if settings is not None and getattr(adapter, "config", None) is not None:
                     overrides = {}
@@ -46,6 +93,21 @@ class SqlManagerPlugin:
             except Exception:
                 return None
 
+        def adapter_server_id(adapter):
+            config = getattr(adapter, "config", None)
+            return getattr(config, "server_id", getattr(adapter, "server_id", None))
+
+        def authorize_database(manager, database):
+            registry = DatabaseRegistry.from_context(
+                context, getattr(manager._adapter, "service_id", None))
+            if registry is None:
+                return False
+            records = registry.reconcile(
+                manager.list_databases(), server_id=adapter_server_id(manager._adapter))
+            return any(record["name"] == database
+                       and record["server_id"] == adapter_server_id(manager._adapter)
+                       for record in records)
+
         @bp.get("/sql-manager")
         def index():
             return dashboard()
@@ -58,12 +120,14 @@ class SqlManagerPlugin:
             if manager is None or registry is None:
                 return jsonify({"error": "sql_adapter_unavailable"}), 503
             try:
-                records = registry.reconcile(manager.list_databases())
+                records = registry.reconcile(manager.list_databases(),
+                                             server_id=adapter_server_id(manager._adapter))
             except Exception:
                 _audit(context, "sql_manager.registry_reconcile", "failed")
                 return jsonify({"error": "resource_registry_unavailable"}), 503
             _audit(context, "sql_manager.database_list", "succeeded")
-            return jsonify({"plugin": "sql-manager", "databases": records})
+            return jsonify({"plugin": "sql-manager", "server_id": adapter_server_id(manager._adapter),
+                            "databases": records})
 
         @bp.get("/sql-manager/ui")
         def dashboard():
@@ -74,7 +138,8 @@ class SqlManagerPlugin:
                 abort(503)
             try:
                 data = manager.overview()
-                records = registry.reconcile(data["databases"])
+                records = registry.reconcile(data["databases"],
+                                             server_id=adapter_server_id(manager._adapter))
                 details = {item["name"]: item for item in data["databases"]}
                 data["databases"] = [
                     {**record, "table_count": details[record["name"]]["table_count"]}
@@ -84,6 +149,8 @@ class SqlManagerPlugin:
                 abort(503)
             return render_template("sql_manager.html", data=data,
             can_admin=_can(context, "sql-manager:admin"),
+                                  available_servers=server_ids(),
+                                  selected_server_id=data["server_id"],
                                   csrf=session.get("_core_csrf_token", ""),
                                   message=request.args.get("message", ""))
 
@@ -93,18 +160,19 @@ class SqlManagerPlugin:
             if manager is None:
                 abort(503)
             return render_template("sql_manager_admin.html",
-                                   server_id=getattr(getattr(manager._adapter, "config", None),
-                                                     "server_id", "unavailable"),
+                                   server_id=adapter_server_id(manager._adapter) or "unavailable",
                                    database_limit=getattr(getattr(manager._adapter, "config", None),
                                                           "max_databases", None),
                                    user_limit=getattr(getattr(manager._adapter, "config", None),
                                                       "max_sql_users", None),
+                                   available_servers=server_ids(),
+                                   selected_server_id=adapter_server_id(manager._adapter) or "unavailable",
                                    diagnostic=None,
                                    csrf=session.get("_core_csrf_token", ""))
 
         @bp.post("/sql-manager/admin/diagnostic")
         def diagnostic():
-            manager = service()
+            manager = service(body().get("server_id"))
             if manager is None:
                 abort(503)
             try:
@@ -121,7 +189,7 @@ class SqlManagerPlugin:
             body_data = body()
             try:
                 name = validate_identifier(body_data.get("name"), kind="database")
-                manager = service()
+                manager = service(body_data.get("server_id"))
                 registry = DatabaseRegistry.from_context(
                     context, getattr(getattr(manager, "_adapter", None), "service_id", None))
                 if manager is None or registry is None:
@@ -153,12 +221,14 @@ class SqlManagerPlugin:
                 resource_id = body_data.get("resource_id")
                 if not isinstance(resource_id, str) or not resource_id:
                     return jsonify({"error": "resource_id_required"}), 400
-                manager = service()
+                manager = service(body_data.get("server_id"))
                 registry = DatabaseRegistry.from_context(
                     context, getattr(getattr(manager, "_adapter", None), "service_id", None))
                 if registry is None or manager is None:
                     raise RuntimeError("SQL adapter unavailable")
                 resource = registry.get(resource_id, permission="sql-manager:delete")
+                if resource.metadata.get("server_id") != adapter_server_id(manager._adapter):
+                    return jsonify({"error": "database_resource_not_authorized"}), 404
                 name = validate_identifier(resource.metadata.get("database_name"), kind="database")
                 if body_data.get("confirm_name") != name:
                     return jsonify({"error": "explicit_name_confirmation_required"}), 400
@@ -182,7 +252,7 @@ class SqlManagerPlugin:
         def create_user():
             data = body()
             try:
-                manager = service()
+                manager = service(data.get("server_id"))
                 if manager is None:
                     raise RuntimeError("SQL adapter unavailable")
                 result = manager.create_user(data.get("username"), data.get("password"))
@@ -196,7 +266,7 @@ class SqlManagerPlugin:
 
         @bp.get("/sql-manager/users")
         def list_users():
-            manager = service()
+            manager = service(request.args.get("server_id"))
             if manager is None:
                 abort(503)
             try:
@@ -208,7 +278,7 @@ class SqlManagerPlugin:
         def rotate_password():
             data = body()
             try:
-                manager = service()
+                manager = service(data.get("server_id"))
                 if manager is None:
                     raise RuntimeError("SQL adapter unavailable")
                 return jsonify(manager.rotate_user_password(
@@ -222,7 +292,7 @@ class SqlManagerPlugin:
         def delete_user():
             data = body()
             try:
-                manager = service()
+                manager = service(data.get("server_id"))
                 if manager is None:
                     raise RuntimeError("SQL adapter unavailable")
                 return jsonify(manager.delete_user(data.get("username")))
@@ -233,9 +303,18 @@ class SqlManagerPlugin:
 
         @bp.route("/sql-manager/privileges", methods=["GET", "POST", "DELETE"])
         def privileges():
-            manager = service()
+            manager = service(request.args.get("server_id") if request.method == "GET"
+                              else body().get("server_id"))
             if manager is None:
                 abort(503)
+            database = (request.args.get("database") if request.method == "GET"
+                        else body().get("database"))
+            try:
+                if not authorize_database(manager, database):
+                    return jsonify({"error": "database_resource_not_authorized"}), 404
+            except Exception:
+                _audit(context, "sql_manager.privileges_authorization", "failed")
+                return jsonify({"error": "resource_registry_unavailable"}), 503
             if request.method == "GET":
                 try:
                     return jsonify(manager.get_database_privileges(
