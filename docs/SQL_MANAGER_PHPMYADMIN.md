@@ -1,5 +1,37 @@
 # SQL Manager — avaliação da integração phpMyAdmin
 
+## Missão 6 — reavaliação no laboratório (14-11-2026)
+
+### Decisão
+
+Não foi ativado `signon` nem adicionada uma ação de abertura ao plugin. Com Plugin Contract v1.0 / Core API 1.1.0, não existe uma forma segura suportada pelo plugin para revalidar, em cada pedido subsequente do phpMyAdmin, a sessão Atlas atual, a conta selecionada, a permissão e o Resource Registry v1. O modo `signon` apenas transfere uma identidade SQL para uma sessão PHP; um ticket de uso único protege a abertura, mas não revoga uma sessão já emitida. Como o utilizador explicitamente requer não fingir revogação imediata, a integração fica bloqueada até existir a capacidade descrita abaixo. Não há código de autenticação parcial nem botão indisponível com aparência funcional.
+
+### Estado real da CT 47003
+
+A inspeção foi apenas de leitura. A CT está ativa e tem o snapshot `pre-atlas-app-gateway-20261113`. O phpMyAdmin 5.2.3, PHP-FPM 8.2.35 e Nginx estão presentes. A rota local `http://127.0.0.1:18772/` respondeu `HTTP/1.1 200 OK`; os módulos PHP `mysqli`, `openssl`, `session` e `sodium` estão instalados. Isto confirma disponibilidade HTTP local, não autenticação SSO nem isolamento Atlas.
+
+Antes de qualquer ação MariaDB, foi observado o processo `mariadbd` PID 255, executável `/usr/sbin/mariadbd`, ativo desde 13-11-2026 às 19:06, escutando em `127.0.0.1:3306`. A unidade `mariadb.service` está marcada como falhada, mas o processo independente continua vivo; por isso não foi reiniciado, substituído nem se tocou no datadir. A CT não tem interface `net0`; o serviço está limitado a loopback. Não foram alterados a CT 47003, o CT 247, o Core ou outros plugins. A configuração phpMyAdmin foi mantida privada e não foi impressa.
+
+### Reprodução mínima do bloqueio
+
+1. `pct exec 47003 -- wget -S -q --spider http://127.0.0.1:18772/` responde `200 OK`, sem qualquer pedido ao Atlas: o endpoint HTTP local não exige sessão Atlas.
+2. Uma sessão emitida pelo modo oficial `signon` permite ao phpMyAdmin continuar pedidos PHP usando a sessão PHP e a credencial SQL fornecida. O phpMyAdmin não chama `context.resources` nem introspecta a sessão Core em cada pedido.
+3. A autorização nas rotas do SQL Manager é middleware do Core; não existe rota/API contratual que um processo PHP externo possa consultar para obter a identidade e a autorização corrente. Colocar o phpMyAdmin atrás de uma rota Flask normal também não é suficiente: os POST e CSRF próprios do phpMyAdmin não carregam o CSRF Core e não podem ser tratados como operações do plugin sem uma extensão de gateway autorizada.
+
+### Capacidade host necessária
+
+É necessária uma extensão host-owned, aprovada e versionada, sem leitura direta da base interna do Core: um gateway/reverse proxy que proteja **todos** os pedidos do phpMyAdmin e faça autorização atual no Core, incluindo identidade/sessão, conta selecionada, serviço ativo, permissão, estado e propriedade do recurso via Resource Registry v1, `server_id` e base de dados. O gateway deve rejeitar acesso direto à origem phpMyAdmin, manter CSRF próprio do phpMyAdmin para as suas operações, vincular a sessão à identidade/conta/servidor/base e invalidá-la após logout, troca de conta, revogação, desativação ou expiração. A credencial de sessão tem de ser não administrativa e limitada à base autorizada. Sem autorização corrente por pedido, TTL e token único não são substitutos de revogação.
+
+O contrato precisa também definir uma passagem de autenticação segura para a sessão PHP `signon` (credenciais exclusivamente server-side), isolamento dos cookies/sessões por contexto de cliente e limpeza/revogação das credenciais temporárias. Só depois da aprovação desta capacidade se pode implementar e testar os cenários de login, duas contas, troca de conta, revogação, expiração, replay, CSRF, acesso direto e isolamento entre servidores.
+
+### Validação executada e limites desta entrega
+
+- Teste HTTP real à instância da CT 47003: `200 OK` em loopback. Não foi possível classificar isto como login autorizado/negado; a instância está fora do Atlas e sem uma via segura de sessão.
+- SQL: o estado do daemon foi diagnosticado, mas não foram executadas novas operações de escrita nem alegados testes reais de sessão/isolation neste trabalho. Os testes destrutivos existentes são para MariaDB descartável e exigem um canal de execução com o código e credenciais de laboratório correspondentes; não validariam por si a integração signon.
+- Nenhuma wheel foi reconstruída, pois não houve alteração de código. A versão permanece 0.4.0.
+- A documentação anterior desta avaliação que descreve a CT como sem PHP/phpMyAdmin está desatualizada; o inventário acima substitui essa informação.
+- Nenhuma alteração foi feita no Core/CT 247/CT 47000/CT 47001. Não foram expostos segredos.
+
 ## Resultado
 
 A Missão 5 **não pode ser considerada concluída** com o Plugin Contract v1.0/Core API 1.1.0 e o ambiente disponível. Não instalei nem publiquei phpMyAdmin, não alterei o Core, o CT 47001, outros plugins ou o CT 247. Mantive intacta a implementação funcional da Missão 4. Não acrescentei um botão que encaminhasse para uma aplicação sem o gateway de autorização exigido.
