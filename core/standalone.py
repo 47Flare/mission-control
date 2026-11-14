@@ -483,6 +483,10 @@ def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state
     if (manager is None or set(manager.trusted_plugins) != approved_source_ids
             or set(manager.sources) != approved_source_ids):
         raise StandaloneConfigurationError("standalone Core did not compose the approved plugin catalog")
+    permission_provider = getattr(services.authorization,
+                                  "_set_plugin_permission_provider", None)
+    if callable(permission_provider):
+        permission_provider(lambda: manager.permissions)
     if set(manager.states) - approved_source_ids:
         raise StandaloneConfigurationError("standalone Core composed an unapproved plugin")
     if plugin_specs and "47flare.plugin_admin.read_only" in app.extensions:

@@ -76,10 +76,17 @@ class AccountDirectoryTests(unittest.TestCase):
                 return identity
 
         authorization = _LocalAuthorization(IdentityService())
+        self.assertFalse(authorization.authorize(AuthorizationRequest(
+            identity=identity, permission="ticker:manage")).allowed)
+        permissions = {"ticker:manage", "servers-manager:inventory:view"}
+        authorization._set_plugin_permission_provider(lambda: permissions)
         self.assertTrue(authorization.authorize(AuthorizationRequest(
             identity=identity, permission="ticker:manage")).allowed)
         self.assertTrue(authorization.authorize(AuthorizationRequest(
             identity=identity, permission="servers-manager:inventory:view")).allowed)
+        permissions.remove("ticker:manage")
+        self.assertFalse(authorization.authorize(AuthorizationRequest(
+            identity=identity, permission="ticker:manage")).allowed)
         self.assertFalse(authorization.authorize(AuthorizationRequest(
             identity=identity, permission="ticker:invalid permission")).allowed)
 
