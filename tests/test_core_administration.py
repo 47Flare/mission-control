@@ -85,12 +85,20 @@ class CoreAdministrationStoreTests(unittest.TestCase):
         association = self.store.associate_catalog_service(self.actor, account, catalog)
         self.assertIsNone(self.store.resource_service_id_for_key(
             account, "domainer.domains", "domainer"))
+        self.assertFalse(self.store.notification_service_active(
+            account, "domainer", "domainer.domains"))
         self.store.update_account_service(self.actor, association, {"status": "active"})
         self.assertEqual(self.store.resource_service_id_for_key(
             account, "domainer.domains", "domainer"), association)
+        self.assertTrue(self.store.notification_service_active(
+            account, "domainer", "domainer.domains"))
+        self.assertFalse(self.store.notification_service_active(
+            account, "domainer", "domainer.other"))
         self.store.update_account_service(self.actor, association, {"status": "suspended"})
         self.assertIsNone(self.store.resource_service_id_for_key(
             account, "domainer.domains", "domainer"))
+        self.assertFalse(self.store.notification_service_active(
+            account, "domainer", "domainer.domains"))
         self.assertIsNone(self.store.resource_service_id_for_key(
             "other-account", "domainer.domains", "domainer"))
 

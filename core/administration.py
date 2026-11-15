@@ -1650,7 +1650,8 @@ class AdministrationStore:
                 JOIN core_accounts a ON a.id=s.account_id
                 WHERE s.account_id=? AND s.plugin_id=? AND c.plugin_id=?
                   AND c.service_key=? AND s.status='active' AND c.status='active'
-                  AND a.status='active' LIMIT 1""", (account_id, plugin_id, service_key)).fetchone() is not None
+                  AND a.status='active' LIMIT 1""",
+                (account_id, plugin_id, plugin_id, service_key)).fetchone() is not None
         finally:
             db.close()
 
