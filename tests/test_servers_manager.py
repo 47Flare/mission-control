@@ -407,7 +407,26 @@ class InventoryStoreTests(unittest.TestCase):
             "server", server["id"], hosting["id"], "acct_a", [site["id"]], [site["id"]])
         db = self.store._connect()
         try:
+            ref_rows = (
+                ("registry_refs", "server_id", server["id"], "res_server", 3),
+                ("instance_registry_refs", "instance_id", instance["id"], "res_instance", 4),
+                ("hosting_registry_refs", "hosting_id", hosting["id"], "res_hosting", 5),
+                ("site_registry_refs", "site_id", site["id"], "res_site", 6),
+                ("directory_registry_refs", "directory_id", directory["id"], "res_directory", 7),
+            )
+            for table, id_column, ident, resource_id, revision in ref_rows:
+                db.execute(f"INSERT INTO {table} VALUES(?,?,?,?)", (ident, "acct_a", resource_id, revision))
+            for table, id_column, values in (
+                ("registry_outbox", "server_id", (server["id"], "acct_a", "active", "before-migration", 8)),
+                ("instance_registry_outbox", "instance_id", (instance["id"], "acct_a", "active", "before-migration", 9)),
+                ("hosting_registry_outbox", "hosting_id", (hosting["id"], "acct_a", "active", "before-migration", 10)),
+                ("site_registry_outbox", "site_id", (site["id"], "acct_a", "active", "before-migration", 11)),
+                ("directory_registry_outbox", "directory_id", (directory["id"], "acct_a", "active", "before-migration", 12)),
+            ):
+                db.execute(f"INSERT INTO {table} VALUES(?,?,?,?,?) ON CONFLICT({id_column},account_id) DO UPDATE "
+                           "SET desired_status=excluded.desired_status,updated_at=excluded.updated_at,generation=excluded.generation", values)
             db.execute("UPDATE inventory_schema SET version=4")
+            db.commit()
         finally:
             db.close()
         reopened = InventoryStore(str(self.store.path))
@@ -418,6 +437,18 @@ class InventoryStoreTests(unittest.TestCase):
         db = reopened._connect()
         try:
             self.assertEqual(db.execute("SELECT version FROM inventory_schema").fetchone()[0], 5)
+            for table, id_column, ident, resource_id, _revision in ref_rows:
+                self.assertEqual(db.execute(f"SELECT resource_id FROM {table} WHERE {id_column}=? AND account_id='acct_a'",
+                                            (ident,)).fetchone()[0], resource_id)
+            for table, id_column, ident, generation in (
+                ("registry_outbox", "server_id", server["id"], 8),
+                ("instance_registry_outbox", "instance_id", instance["id"], 9),
+                ("hosting_registry_outbox", "hosting_id", hosting["id"], 10),
+                ("site_registry_outbox", "site_id", site["id"], 11),
+                ("directory_registry_outbox", "directory_id", directory["id"], 12),
+            ):
+                self.assertEqual(db.execute(f"SELECT generation FROM {table} WHERE {id_column}=? AND account_id='acct_a'",
+                                            (ident,)).fetchone()[0], generation)
         finally:
             db.close()
 
@@ -758,9 +789,63 @@ class PluginIntegrationTests(unittest.TestCase):
             self.assertEqual(set(actual_db_service.metadata), {"name", "environment", "administrative_status", "engine"})
             self.assertEqual(inventory._database_relations("database_service", database_service["id"], account_a)[0]["relation_type"],
                              "servers-manager.virtual_machine.hosts_database_service")
+            server_service = inventory.create_database_service({"name": "Server DB service", "engine": "postgresql",
+                "status": "active", "environment": "development", "ownership": "internal"},
+                "server", host["id"], account_a)
+            inventory.sync_database_resource("database_service", server_service["id"], view, resolver)
+            self.assertEqual(inventory._database_relations("database_service", server_service["id"], account_a)[0]["relation_type"],
+                             "servers-manager.server.hosts_database_service")
+            vm_service = inventory.create_database_service({"name": "VM PostgreSQL service", "engine": "postgresql",
+                "status": "active", "environment": "development", "ownership": "internal"},
+                "virtual_machine", vm["id"], account_a)
+            inventory.sync_database_resource("database_service", vm_service["id"], view, resolver)
+            self.assertEqual(inventory._database_relations("database_service", vm_service["id"], account_a)[0]["relation_type"],
+                             "servers-manager.virtual_machine.hosts_database_service")
+            service_before_move = inventory._database_ref("database_service", database_service["id"], account_a)
+            service_form = {key: database_service[key] for key in ("name", "description", "engine", "engine_version",
+                "status", "environment", "ownership", "endpoint", "port", "protocol")}
+            service_form.update(engine="postgresql", engine_version="17", endpoint="db-v2.internal.test", port=5433)
+            inventory.update_database_service(database_service["id"], service_form, "container", container["id"], account_a)
+            inventory.sync_database_resource("database_service", database_service["id"], view, resolver)
+            service_after_move = inventory._database_ref("database_service", database_service["id"], account_a)
+            self.assertEqual(service_after_move["registry_resource_id"], service_before_move["registry_resource_id"])
+            self.assertEqual(inventory._database_relations("database_service", database_service["id"], account_a)[0]["relation_type"],
+                             "servers-manager.container.hosts_database_service")
+            external_service = inventory.create_database_service({"name": "External shared service", "engine": "postgresql",
+                "status": "active", "environment": "development", "ownership": "external"}, None, None,
+                f"{account_a}\n{account_b}")
+            inventory.sync_database_resource("database_service", external_service["id"], view, resolver)
+            self.assertFalse(inventory._database_relations("database_service", external_service["id"], account_a))
+            external_database = inventory.create_database({"name": "Account A only", "database_name": "account_a_db",
+                "status": "active", "environment": "development"}, external_service["id"], account_a)
+            inventory.sync_database_resource("database", external_database["id"], view, resolver)
+            self.assertIsNotNone(inventory._database_ref("database", external_database["id"], account_a))
+            self.assertIsNone(inventory._database_ref("database", external_database["id"], account_b))
+            external_service_b_ref = inventory._database_ref("database_service", external_service["id"], account_b)
+            inventory.archive_database(external_database["id"])
+            inventory.sync_database_resource("database", external_database["id"], view, resolver)
+            self.assertIsNone(inventory._database_ref("database", external_database["id"], account_a))
+            self.assertEqual(inventory._database_ref("database_service", external_service["id"], account_b),
+                             external_service_b_ref)
             database = inventory.create_database({"name": "Synthetic inventory DB", "database_name": "private_schema",
                 "status": "active", "environment": "development", "description": "private"},
                 database_service["id"], account_a, [site_two["id"]])
+            web_server = inventory.create(form("Synthetic web host"), account_a)
+            inventory.sync_server(web_server["id"], view, resolver)
+            web_hosting = inventory.create_hosting({"name": "Remote web hosting", "hosting_type": "managed",
+                "status": "active", "environment": "development"}, "server", web_server["id"], account_a)
+            inventory.sync_logical("hosting", web_hosting["id"], view, resolver)
+            remote_site = inventory.create_site({"name": "Remote web site", "status": "active",
+                "environment": "development"}, web_hosting["id"], account_a)
+            inventory.sync_logical("site", remote_site["id"], view, resolver)
+            database = inventory.update_database(database["id"], {"name": "Synthetic inventory DB",
+                "database_name": "private_schema", "status": "active", "environment": "development",
+                "description": "private"}, database_service["id"], account_a, [site_two["id"], remote_site["id"]])
+            database_sync = FailRelationOnce("servers-manager.site.uses_database")
+            with self.assertRaisesRegex(RuntimeError, "synthetic relation interruption"):
+                inventory.sync_database_resource("database", database["id"], database_sync, resolver)
+            self.assertIsNotNone(inventory._database_ref("database", database["id"], account_a))
+            self.assertEqual(inventory.get_database(database["id"])["registry_sync"], "pending")
             inventory.sync_database_resource("database", database["id"], view, resolver)
             published_db = view.register(account_a, actual_service_id, "database", database["id"], {
                 "name": "Synthetic inventory DB", "environment": "development", "administrative_status": "active"})
@@ -768,6 +853,16 @@ class PluginIntegrationTests(unittest.TestCase):
             self.assertNotIn("private_schema", repr(published_db.metadata))
             self.assertEqual({row["relation_type"] for row in inventory._database_relations("database", database["id"], account_a)},
                 {"servers-manager.database_service.contains_database", "servers-manager.site.uses_database"})
+            self.assertEqual(len(inventory._database_relations("database", database["id"], account_a)), 3)
+            database_two = inventory.create_database({"name": "Second synthetic DB", "database_name": "second_schema",
+                "status": "active", "environment": "development"}, database_service["id"], account_a,
+                [site_two["id"], remote_site["id"]])
+            inventory.sync_database_resource("database", database_two["id"], view, resolver)
+            self.assertEqual({row["source_local_id"] for row in inventory._database_relations(
+                "database", database_two["id"], account_a) if row["source_kind"] == "site"},
+                {site_two["id"], remote_site["id"]})
+            self.assertEqual({row["source_local_id"] for row in inventory._database_relations(
+                "database", database["id"], account_a) if row["source_kind"] == "site"}, {site_two["id"], remote_site["id"]})
             hosting_b = inventory.create_hosting({"name": "Tenant B hosting", "hosting_type": "shared",
                 "status": "active", "environment": "development"}, "server", host["id"], account_b)
             inventory.sync_logical("hosting", hosting_b["id"], view, resolver)
@@ -793,9 +888,17 @@ class PluginIntegrationTests(unittest.TestCase):
             self.assertFalse(inventory._database_relations("database", database["id"], account_a))
             self.assertEqual(inventory._database_ref("database", database["id"], account_a), None)
             self.assertIsNotNone(inventory._database_ref("database_service", database_service["id"], account_a))
+            self.assertIsNotNone(inventory._database_ref("database", database_two["id"], account_a))
+            inventory.archive_database(database_two["id"])
+            inventory.sync_database_resource("database", database_two["id"], view, resolver)
+            self.assertIsNone(inventory._database_ref("database", database_two["id"], account_a))
             inventory.archive_database_service(database_service["id"])
             inventory.sync_database_resource("database_service", database_service["id"], view, resolver)
             self.assertIsNone(inventory._database_ref("database_service", database_service["id"], account_a))
+            inventory.archive_database_service(vm_service["id"])
+            inventory.sync_database_resource("database_service", vm_service["id"], view, resolver)
+            inventory.archive_database_service(server_service["id"])
+            inventory.sync_database_resource("database_service", server_service["id"], view, resolver)
             inventory.archive_site(site["id"])
             inventory.sync_logical("site", site["id"], view, resolver)
             self.assertIsNone(inventory._logical_relation("site", site["id"], account_a))
