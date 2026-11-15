@@ -70,4 +70,11 @@
       }
     });
   });
+
+  document.querySelectorAll("input[data-notification-language]").forEach((input) => {
+    if (!input.form) return;
+    input.form.addEventListener("submit", () => {
+      input.value = language() === "en" ? "en" : "pt";
+    });
+  });
 })();

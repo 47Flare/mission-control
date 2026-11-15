@@ -7,6 +7,7 @@ creating or sending a delivery.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import hashlib
 import json
 import re
@@ -233,9 +234,13 @@ class NotificationStore:
                 FROM core_notification_deliveries d JOIN core_notifications n ON n.id=d.notification_id
                 ORDER BY d.next_attempt DESC LIMIT ?""", (limit,)).fetchall())
             heartbeat = db.execute("SELECT value,changed_at FROM core_notification_config WHERE key='worker_state'").fetchone()
+            last_seen = heartbeat["changed_at"] if heartbeat else None
             return {"email_enabled": self.email_enabled(), "delivery_counts": counts,
                     "worker_state": heartbeat["value"] if heartbeat else "unknown",
-                    "worker_last_seen": heartbeat["changed_at"] if heartbeat else None,
+                    "worker_last_seen": last_seen,
+                    "worker_last_seen_utc": (datetime.fromtimestamp(
+                        last_seen, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+                        if last_seen is not None else None),
                     "events": events, "deliveries": deliveries,
                     "mutes": self.list_mutes(limit=limit)}
 

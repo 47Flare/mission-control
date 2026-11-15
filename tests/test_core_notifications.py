@@ -292,6 +292,7 @@ class NotificationTests(unittest.TestCase):
         status = self.notifications.admin_status()
         self.assertEqual(status["worker_state"], "ok")
         self.assertEqual(status["worker_last_seen"], timestamp)
+        self.assertTrue(status["worker_last_seen_utc"].endswith(" UTC"))
         self.notifications.record_worker_heartbeat("unexpected-private-value")
         self.assertEqual(self.notifications.admin_status()["worker_state"], "error")
 
