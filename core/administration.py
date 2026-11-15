@@ -1588,6 +1588,48 @@ class AdministrationStore:
         finally:
             db.close()
 
+    def notification_recipients(self, account_id, permission):
+        """Resolve current authorized recipients inside the host, never for plugins.
+
+        Clients must have an active membership and the current effective grant
+        (including package ceilings and explicit denies). Active Superadmins
+        are administrative recipients and remain subject to their preferences.
+        """
+        account_id = _text(account_id, 64)
+        permission = self._capability(permission)
+        db = self._connect()
+        try:
+            if not db.execute("SELECT 1 FROM core_accounts WHERE id=? AND status='active'",
+                              (account_id,)).fetchone():
+                return ()
+            clients = tuple(dict(row) for row in db.execute("""SELECT DISTINCT u.id,
+                u.email,u.status,u.role FROM core_users u JOIN core_memberships m ON m.user_id=u.id
+                WHERE m.account_id=? AND u.role='client' AND u.status='active'
+                ORDER BY u.id""", (account_id,)).fetchall())
+            admins = tuple(dict(row) for row in db.execute("""SELECT id,email,status,role
+                FROM core_users WHERE role='superadmin' AND status='active' ORDER BY id""").fetchall())
+        finally:
+            db.close()
+        authorized = [item for item in clients
+                      if self.has_permission(item["id"], account_id, permission)]
+        return tuple(authorized + list(admins))
+
+    def notification_service_active(self, account_id, plugin_id, service_key):
+        """Confirm an active account association for a plugin-declared service key."""
+        if not all(isinstance(value, str) and value for value in
+                   (account_id, plugin_id, service_key)):
+            return False
+        db = self._connect()
+        try:
+            return db.execute("""SELECT 1 FROM core_account_services s
+                JOIN core_service_catalog c ON c.id=s.catalog_service_id
+                JOIN core_accounts a ON a.id=s.account_id
+                WHERE s.account_id=? AND s.plugin_id=? AND c.plugin_id=?
+                  AND c.service_key=? AND s.status='active' AND c.status='active'
+                  AND a.status='active' LIMIT 1""", (account_id, plugin_id, service_key)).fetchone() is not None
+        finally:
+            db.close()
+
     def create_account_service(self, actor, account_id, name, service_type, *, status="unprovisioned", plugin_id=None, reference=""):
         actor,account_id,name,service_type=_text(actor,200),_text(account_id,64),_text(name),_text(service_type,80)
         if status not in {"linked","unprovisioned"}: raise ValueError("service_state_invalid")

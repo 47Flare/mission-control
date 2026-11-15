@@ -14,7 +14,7 @@ Ao desenvolver ou migrar um plugin:
 - Respeita sempre utilizador, conta selecionada, associação, permissões, pacote, serviço e recurso que o Core resolveu.
 - Se oferecer interface, usa componentes responsivos e acessíveis por toque; evita dependências de APIs exclusivas do browser quando não forem necessárias.
 - Executa operações demoradas por mecanismos cuja vida útil não dependa de manter a página aberta; comunica estado e resultado através de contratos do Core.
-- Usa eventos autorizados como ponto de extensão para futuras notificações push, incluindo som da marca. `events` é atualmente metadata e não há event bus ou push operacional.
+- Usa eventos autorizados e as políticas do [Notification Dispatcher v1.0](NOTIFICATION_DISPATCHER_V1.md) para notificações. A extensão de dispatcher desta branch está em candidata e requer publicação/confirmação DEV. Push, registo de dispositivos e som da marca continuam futuros.
 - Mantém autenticação e autorização no Core e evita escolhas que impeçam no futuro um segundo fator móvel com credenciais criptográficas protegidas pelo dispositivo e biometria. Não acrescentes agora autenticação móvel, passkeys ou APIs nativas.
 - Documenta APIs de browser necessárias, limitações em ecrãs pequenos, tarefas longas e outras limitações relevantes para clientes móveis.
 
@@ -38,6 +38,7 @@ Antes de começar, regista as versões do Plugin Contract, Core API e extensões
 - Migração de módulos BO: [`PLUGIN_MIGRATION_GUIDE_V1.md`](PLUGIN_MIGRATION_GUIDE_V1.md)
 - Instalação, ciclo de vida e testes: [`PLUGIN_INSTALL_UNINSTALL_V1.md`](PLUGIN_INSTALL_UNINSTALL_V1.md)
 - Infraestrutura operacional partilhada (estado e limites): [`PLUGIN_HOST_INFRASTRUCTURE_V1.md`](PLUGIN_HOST_INFRASTRUCTURE_V1.md). As extensões desta branch ainda não estão publicadas no DEV; valida o commit remoto e release antes de as usar.
+- Eventos notificáveis, destinatários, preferências, worker e email: [`NOTIFICATION_DISPATCHER_V1.md`](NOTIFICATION_DISPATCHER_V1.md). Até confirmação da publicação DEV, considera a integração candidata.
 - Capacidades genéricas de armazenamento, contexto Superadmin e resolução de serviço: [`PLUGIN_HOST_CAPABILITIES_V1.md`](PLUGIN_HOST_CAPABILITIES_V1.md). Esta extensão está implementada nesta branch Atlas, mas ainda não publicada no DEV.
 - Referência sem permissões próprias: [`sdk/examples/47flare_core2_reference_plugin/`](../../sdk/examples/47flare_core2_reference_plugin/)
 - Exemplo com permissões próprias, GET/POST e CSRF: [`sdk/examples/47flare_example_plugin/`](../../sdk/examples/47flare_example_plugin/)
@@ -126,7 +127,7 @@ Ainda indisponível ou dependente de integração específica do host:
 - executor de produção para `assistant_actions` (a superfície tipada atual é experimental);
 - sandbox de processo: plugins executam no mesmo processo Python e têm de ser revistos e confiáveis.
 
-`email_integrations`, `email_templates`, `events` e `ai_actions` são declarações, não prometem que existe um serviço operacional. O formulário e armazenamento genéricos de configuração estão implementados no standalone; `email_templates` e `events` ainda não têm renderer nem event bus comuns. `assistant_actions` dispõe de uma superfície tipada experimental, sem API REST, confirmação persistente nem integração da pesquisa/Kiki. Não contornar lacunas lendo tabelas de outro plugin ou acedendo diretamente à SQLite do Core.
+`email_integrations`, `email_templates` e `ai_actions` continuam declarações; `email_templates` ainda não tem renderer comum. `events` só origina notificações quando também está declarada uma política `notification_events` aprovada e a release do dispatcher está ativa. Esta branch candidata inclui a extensão v1.0; não a anuncies como operacional antes de confirmar a release e o worker no DEV. `assistant_actions` dispõe de superfície tipada experimental, sem API REST, confirmação persistente nem integração da pesquisa/Kiki. Não contornar lacunas lendo tabelas de outro plugin ou acedendo diretamente à SQLite do Core.
 
 ## Comunicar uma lacuna genérica ao Atlas
 

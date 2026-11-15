@@ -38,7 +38,7 @@ def _approved_task_declarations(instance_root):
     from .plugin_sources import core_plugin_sources
     specs = _load_plugin_catalog(Path(instance_root).expanduser().absolute())
     return tuple(source for source in core_plugin_sources(additional_plugin_specs=specs)
-                 if source.manifest.periodic_tasks)
+                 if source.manifest.periodic_tasks or source.manifest.notification_events)
 
 
 def _assert_applied_composition(store, catalog_ids, manager_states):
@@ -88,7 +88,7 @@ def run(instance_root: str | Path, *, stop_event=None, poll_seconds=2):
         # composition alongside Gunicorn for the common idle state.
         # The Gunicorn Dashboard owns applied-state acknowledgements. This
         # worker composes an isolated manager solely to execute approved tasks.
-        app = create_standalone_app(root, acknowledge_plugin_state=False)
+        app = create_standalone_app(root, acknowledge_plugin_state=False, worker_mode=True)
         manager = app.extensions["47flare.plugin_manager"]
         state_store = app.extensions["47flare.plugin_state.store"]
         catalog_ids = tuple(app.extensions["47flare.standalone.plugin_catalog"])
@@ -104,9 +104,16 @@ def run(instance_root: str | Path, *, stop_event=None, poll_seconds=2):
             raise
         handlers = _guard_task_handlers(handlers, state_store, catalog_ids,
                                         manager.states)
+        dispatcher = app.extensions.get("47flare.notification_dispatcher")
+        event_store = app.extensions.get("47flare.plugin_event_outbox")
+        if event_store is not None:
+            event_store.recover_interrupted()
+            event_store.recover_notification_deliveries()
     else:
         handlers = {}
         declarations = ()
+        dispatcher = None
+        event_store = None
     state = SQLiteTaskState(root / "plugin-scheduler.sqlite3")
     owner = uuid.uuid4().hex
     import fcntl
@@ -131,6 +138,23 @@ def run(instance_root: str | Path, *, stop_event=None, poll_seconds=2):
                 raise RuntimeError("scheduler_worker_lease_lost")
             for key, result in runner.run_once():
                 log.info("plugin_task_finished", extra={"task": key, "result": result})
+            if dispatcher is not None:
+                try:
+                    _assert_applied_composition(state_store, catalog_ids, manager.states)
+                    result = dispatcher.run_once()
+                    dispatcher.store.record_worker_heartbeat("ok")
+                    if result.events_processed or result.deliveries_attempted:
+                        log.info("notification_dispatch_batch", extra={
+                            "events_processed": result.events_processed,
+                            "deliveries_attempted": result.deliveries_attempted,
+                            "state": result.state})
+                except Exception as exc:
+                    log.error("notification_dispatch_batch_failed", extra={
+                        "error_type": type(exc).__name__, "error_code": "dispatcher_unavailable"})
+                    try:
+                        dispatcher.store.record_worker_heartbeat("error")
+                    except Exception:
+                        pass
             stop_event.wait(poll_seconds)
     finally:
         if manager is not None:

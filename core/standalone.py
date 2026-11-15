@@ -374,7 +374,8 @@ class _StandalonePreferences:
         self.store.update_dashboard_pin(scope, path, action, visible, visible[:4])
 
 
-def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state=True):
+def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state=True,
+                          worker_mode=False):
     """Compose the real Core Dashboard with host-approved installed plugins."""
     root = _absolute_instance_root(instance_root)
     config, key = _load_instance(root)
@@ -417,7 +418,10 @@ def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state
         authorization=auth.services.authorization,
         client_context=client_context,
         account_is_active=administration.account_is_active,
-        audit=auth.services.audit)
+        service_is_active=administration.resource_service_is_active,
+        audit=auth.services.audit, worker_mode=worker_mode)
+    from .notifications import NotificationStore
+    notification_store = NotificationStore(event_outbox, audit=auth.services.audit)
     account_directory = SuperadminAccountDirectory(
         auth.services.identity, auth.services.authorization,
         administration.active_accounts_for_plugin_admin,
@@ -497,11 +501,33 @@ def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state
     app.extensions["47flare.plugin_configuration.store"] = plugin_config
     app.extensions["47flare.resource_registry"] = resource_registry
     app.extensions["47flare.plugin_event_outbox"] = event_outbox
+    app.extensions["47flare.notification_store"] = notification_store
     app.extensions["47flare.standalone.plugin_catalog"] = tuple(
         source.manifest.name for source in approved_sources)
     app.extensions["47flare.local_auth_store"] = auth.store
     from .transactional_mail import CoreTransactionalMailer
-    app.extensions["47flare.core_transactional_mailer"] = CoreTransactionalMailer.from_environment()
+    mailer = CoreTransactionalMailer.from_environment()
+    app.extensions["47flare.core_transactional_mailer"] = mailer
+    from .notifications import NotificationDispatcher
+    notification_policies = {
+        plugin_id: source.manifest.notification_events
+        for plugin_id, source in manager.sources.items()
+        if source.manifest.notification_events
+    }
+    active_notification_plugins = {
+        plugin_id for plugin_id in notification_policies
+        if manager.states.get(plugin_id) == "enabled"
+    }
+    dispatcher = NotificationDispatcher(
+        event_outbox, notification_store, administration, mailer,
+        policies=notification_policies, active_plugins=active_notification_plugins,
+        audit=auth.services.audit)
+    app.extensions["47flare.notification_dispatcher"] = dispatcher
+    from .notification_routes import register_notification_routes
+    register_notification_routes(app, notification_store, dispatcher,
+                                 administration, getattr(auth, "client_access", None),
+                                 auth.services.identity, auth.services.authorization,
+                                 auth.csrf, manager)
     from .administration_routes import register_administration_routes
     register_administration_routes(app, administration, getattr(auth, "client_access", None))
     from .phase_b_routes import register_phase_b_routes

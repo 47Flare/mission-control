@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from email.message import EmailMessage
 from email.utils import formataddr
 import os
+import re
 import smtplib
 import socket
 import ssl
@@ -30,6 +31,12 @@ class MailSubmission:
 
 @dataclass(frozen=True)
 class SMTPAuthCheck:
+    state: str
+    error_code: str | None = None
+
+
+@dataclass(frozen=True)
+class NotificationSubmission:
     state: str
     error_code: str | None = None
 
@@ -80,6 +87,62 @@ class CoreTransactionalMailer:
             "If you were not expecting this invitation, ignore this message.\n"
         )
         return self.submit(message)
+
+    def send_notification(self, *, recipient: str, title: str, summary: str,
+                          notification_id: str) -> NotificationSubmission:
+        """Send a text-only, deterministic-ID notification over validated TLS."""
+        if not self.configured:
+            return NotificationSubmission("temporary", "smtp_not_configured")
+        if (not isinstance(recipient, str) or not recipient or len(recipient) > 254
+                or "\n" in recipient or "\r" in recipient
+                or not isinstance(title, str) or not title.strip() or len(title) > 160
+                or "\n" in title or "\r" in title
+                or not isinstance(summary, str) or len(summary) > 4096
+                or not isinstance(notification_id, str)
+                or not re.fullmatch(r"[a-f0-9]{32}", notification_id)):
+            return NotificationSubmission("permanent", "message_invalid")
+        message = EmailMessage()
+        message["From"] = formataddr(("47Flare Mission Control", SUPPORT_ADDRESS))
+        message["To"] = recipient
+        message["Subject"] = title[:160]
+        message["Date"] = datetime.now(timezone.utc)
+        message["Message-ID"] = f"<atlas-notify-{notification_id}@core.47flare.com>"
+        message.set_content((title.strip() + "\n\n" + summary.strip() +
+                             "\n\n47Flare Mission Control"))
+        factory = self._smtp_factory or smtplib.SMTP_SSL
+        client = None
+        submission_started = False
+        try:
+            client = factory(SMTP_HOST, SMTP_PORT, timeout=self.timeout,
+                             context=ssl.create_default_context())
+            client.ehlo()
+            client.login(self._username, self._password)
+            submission_started = True
+            refused = client.send_message(message, from_addr=SUPPORT_ADDRESS,
+                                          to_addrs=[recipient])
+            if refused:
+                return NotificationSubmission("permanent", "smtp_recipient_rejected")
+            return NotificationSubmission("accepted")
+        except smtplib.SMTPAuthenticationError:
+            return NotificationSubmission("permanent", "smtp_auth_rejected")
+        except smtplib.SMTPRecipientsRefused:
+            return NotificationSubmission("permanent", "smtp_recipient_rejected")
+        except smtplib.SMTPResponseException as exc:
+            state = "temporary" if 400 <= int(getattr(exc, "smtp_code", 0)) < 500 else "permanent"
+            return NotificationSubmission(state, "smtp_temporary" if state == "temporary" else "smtp_rejected")
+        except (smtplib.SMTPServerDisconnected, socket.timeout, TimeoutError,
+                OSError, ssl.SSLError, smtplib.SMTPException):
+            return NotificationSubmission("uncertain" if submission_started else "temporary",
+                                          "smtp_result_uncertain" if submission_started else "smtp_connection_failed")
+        except Exception:
+            return NotificationSubmission("uncertain" if submission_started else "temporary",
+                                          "smtp_result_uncertain" if submission_started else "smtp_connection_failed")
+        finally:
+            if client is not None:
+                try:
+                    client.quit()
+                except Exception:
+                    pass
 
     def verify_authentication(self) -> SMTPAuthCheck:
         """Authenticate to Stalwart over validated TLS without submitting mail."""

@@ -11,8 +11,8 @@ Este documento complementa Plugin Contract v1.0 / Core API 1.1.0. É a referênc
 | Backup consistente | Implementado no provider host e testado | Online Backup SQLite; manter destino privado e fora do Git. Ainda requer procedimento de release para copiar manifestos/hashes. |
 | Diretório de contas | Implementado nesta branch e testado sinteticamente | Superadmin lista metadados mínimos com `admin:accounts:view`; cliente só resolve o contexto selecionado e revalida permissão/associação. Sem enumeração para plugin. |
 | Tarefas periódicas | Implementado nesta branch; integração operacional pendente | Manifesto `periodic_tasks`; handler registado em `context.register_periodic_task`. O worker corre separado do Gunicorn e usa filho Linux com timeout. Falta instalar e validar a unidade worker no CT 47000 antes de declarar execução DEV operacional. |
-| Eventos | Outbox de publicação implementado nesta branch e testado | `context.events.publish(...)` exige evento declarado, permissão do plugin, sessão cliente, conta ativa, payload limitado e chave idempotente. Falta registo de consumidores e dispatcher contínuo. |
-| Preferências e notificações | Ainda indisponíveis | Não existe gestão de preferências nem resolução/entrega comum a destinatários. Email usa o mailer Core apenas para operações existentes de autenticação. Push Android/iOS não está implementado. |
+| Eventos | Outbox de publicação da infraestrutura base; integração de worker documentada abaixo | `context.events.publish(...)` deriva o âmbito da sessão. `publish_from_worker` só fica disponível no processo worker e exige conta e associação de serviço ativa. |
+| Notificações | Implementadas como extensão candidata em `feature/atlas-notification-dispatcher`; validar release DEV antes de anunciar operacionalidade | Política tipada `notification_events`, resolução de destinatários/grants, inbox, preferências, mutes, retries e mailer Core. Email desativado por omissão. Push ainda futuro. |
 | Relações entre plugins | Implementadas e publicadas no Resource Registry v1 | `relate` preserva ownership e exige conta/serviços ativos; a relação não concede leitura nem operação no alvo. |
 
 Não anuncies como operacionais integrações cujo código esteja apenas nesta branch. O Resource Registry publicado é a única linha operacional desta tabela.
@@ -73,9 +73,13 @@ event_id = context.events.publish(
 )
 ```
 
-O Core deriva a conta da sessão, revalida permissão e conta ativa, limita o JSON a 16 KiB, rejeita nomes de campos de credenciais e grava de forma idempotente numa outbox separada. O Core não interpreta a semântica do evento. A vista não aceita account ID nem destinatário fornecido pelo plugin.
+No publisher de sessão, o Core deriva a conta da sessão, revalida permissão e conta ativa, limita o JSON a 16 KiB, rejeita nomes de campos de credenciais e grava de forma idempotente numa outbox privada. A vista não aceita account ID nem destinatário fornecido pelo plugin. Eventos em `events` sem política `notification_events` continuam dados de outbox, sem rendering ou email.
 
-O estado `pending/delivering/delivered` e retry com backoff estão implementados no store. Sem dispatcher/consumidores registados, a publicação fica pendente. Não enviar email/push a partir deste contrato até existir resolução de destinatários e preferências no Core. Os metadados antigos `events` continuam compatíveis.
+Para notificações, consulte [Notification Dispatcher v1.0](NOTIFICATION_DISPATCHER_V1.md). O manifesto declara a permissão dos destinatários, chave de serviço ativa, severidade, título PT/EN, campos escalares permitidos, canais e campos genéricos de supressão/recurso. O publisher aceita apenas eventos declarados; o dispatcher revalida plugin, serviço, membership e grants atuais antes da inbox e do envio. `email_templates` continua sem renderer comum.
+
+Em tarefas periódicas, `context.events.emit(...)` usa o publisher host-owned do worker, disponível apenas na composição worker. O plugin inclui `account_id` e `service_id`; o host valida que a associação de serviço está ativa para o plugin e a conta. O Core não consulta dados operacionais privados do plugin. Uma tarefa não deve inventar uma conta: deve derivar as referências dos próprios dados e revalidar a propriedade antes de emitir.
+
+SMTP usa o mailer comum do Core com TLS validado e remetente oficial. O email global e a preferência do destinatário ficam desligados por omissão. O estado `accepted` significa aceite SMTP; perda de ligação após início da submissão resulta em `uncertain` e não é reenviada automaticamente. SMTP não oferece exatamente-uma-entrega. Push e registo de dispositivos continuam não implementados. Verifique o estado DEV e o serviço worker antes de depender destas capacidades.
 
 ## Relações entre autoridades
 

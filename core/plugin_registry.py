@@ -72,6 +72,48 @@ def manifest_from_mapping(data: Mapping) -> PluginManifest:
     email_integrations = _string_list(data.get("email_integrations", []), "email integrations")
     email_templates = _string_list(data.get("email_templates", []), "email templates")
     events = _string_list(data.get("events", []), "events")
+    raw_notification_events = data.get("notification_events", [])
+    if not isinstance(raw_notification_events, list) or len(raw_notification_events) > 100:
+        raise PluginManifestError("invalid notification events")
+    notification_events = []
+    seen_notification_events = set()
+    for item in raw_notification_events:
+        if (not isinstance(item, Mapping)
+                or set(item) != {"event", "permission", "service_key", "severity", "title", "body_fields",
+                                 "channels", "suppression_field", "resource_field"}
+                or item.get("event") not in events
+                or item.get("event") in seen_notification_events
+                or item.get("permission") not in permissions
+                or not isinstance(item.get("service_key"), str)
+                or item["service_key"] not in services
+                or item.get("severity") not in {"info", "success", "warning", "critical"}
+                or not isinstance(item.get("title"), Mapping)
+                or set(item["title"]) != {"pt", "en"}
+                or any(not isinstance(item["title"][lang], str)
+                       or not item["title"][lang].strip() or len(item["title"][lang]) > 120
+                       for lang in ("pt", "en"))
+                or not isinstance(item.get("body_fields"), list)
+                or len(item["body_fields"]) > 16
+                or any(not isinstance(key, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", key)
+                       for key in item["body_fields"])
+                or not isinstance(item.get("channels"), list)
+                or not item["channels"] or len(item["channels"]) > 2
+                or len(set(item["channels"])) != len(item["channels"])
+                or any(channel not in {"in_app", "email"} for channel in item["channels"])
+                or not isinstance(item.get("suppression_field"), str)
+                or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", item["suppression_field"])
+                or not isinstance(item.get("resource_field"), str)
+                or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", item["resource_field"])):
+            raise PluginManifestError("invalid notification event declaration")
+        notification_events.append({
+            "event": item["event"], "permission": item["permission"],
+            "service_key": item["service_key"],
+            "severity": item["severity"], "title": dict(item["title"]),
+            "body_fields": tuple(item["body_fields"]), "channels": tuple(item["channels"]),
+            "suppression_field": item["suppression_field"],
+            "resource_field": item["resource_field"],
+        })
+        seen_notification_events.add(item["event"])
     raw_tasks = data.get("periodic_tasks", [])
     if not isinstance(raw_tasks, list) or len(raw_tasks) > 50:
         raise PluginManifestError("invalid periodic tasks")
@@ -200,7 +242,8 @@ def manifest_from_mapping(data: Mapping) -> PluginManifest:
         features=features, permissions=permissions, services=services,
         navigation=tuple(normalized_navigation), configuration=configuration,
         email_integrations=email_integrations, email_templates=email_templates,
-        events=events, periodic_tasks=tuple(periodic_tasks), ai_actions=ai_actions,
+        events=events, notification_events=tuple(notification_events),
+        periodic_tasks=tuple(periodic_tasks), ai_actions=ai_actions,
         assistant_actions=tuple(assistant_actions),
         configuration_schema=configuration_schema,
         resource_registry_version=resource_registry_version,
@@ -209,7 +252,7 @@ def manifest_from_mapping(data: Mapping) -> PluginManifest:
         integration_contract=any(key in data for key in (
             "features", "permissions", "services", "navigation", "configuration",
             "configuration_schema", "email_integrations", "email_templates", "events", "periodic_tasks",
-            "ai_actions", "assistant_actions", "resource_registry")))
+            "ai_actions", "assistant_actions", "resource_registry", "notification_events")))
 
 
 class PluginRegistry:
@@ -235,6 +278,11 @@ class PluginRegistry:
                 "email_integrations": list(manifest.email_integrations),
                 "email_templates": list(manifest.email_templates),
                 "events": list(manifest.events),
+                "notification_events": [
+                    {**dict(item), "title": dict(item["title"]),
+                     "body_fields": list(item["body_fields"]),
+                     "channels": list(item["channels"])}
+                    for item in manifest.notification_events],
                 "ai_actions": list(manifest.ai_actions),
                 "assistant_actions": [dict(item) for item in manifest.assistant_actions],
                 "configuration_schema": [dict(item) for item in manifest.configuration_schema],
@@ -265,6 +313,7 @@ class PluginRegistry:
             "email_integrations": manifest.email_integrations,
             "email_templates": manifest.email_templates,
             "events": manifest.events,
+            "notification_events": manifest.notification_events,
             "ai_actions": manifest.ai_actions,
             "assistant_actions": tuple(
                 dict(item) for item in manifest.assistant_actions

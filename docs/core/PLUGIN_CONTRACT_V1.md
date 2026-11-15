@@ -33,6 +33,8 @@ manifest = PluginManifest(
 
 O manifesto pode anunciar `features`, `permissions`, `services`, `navigation`, `configuration`, `email_integrations` e `ai_actions`. Todos estes campos podem estar vazios. `features` descreve produto, `permissions` descreve capabilities próprias e `services` identifica serviços oferecidos; nenhum destes campos, por si, concede grants, cria catálogo operacional, envia email ou executa ações. `navigation` declara entradas PT/EN e a permission opcional; o código tem de registar a entrada equivalente pelo `PluginContext`. No shell Core modular, entradas ativas e autorizadas são apresentadas no menu, pesquisa e cartões.
 
+`notification_events` é uma extensão aditiva versionada no guia [Notification Dispatcher v1.0](NOTIFICATION_DISPATCHER_V1.md). A extensão exige também IDs declarados em `events`; por si só, a declaração não ativa o plugin, não concede grants, não envia email e não torna disponível um canal desligado. Confirma a versão instalada no Core DEV antes de a utilizar.
+
 O campo opcional `resource_registry` é uma extensão aditiva versionada; não altera o contrato base v1.0. A versão 1 e a API `context.resources` estão especificadas e limitadas em [`PLUGIN_RESOURCE_DISCOVERY.md`](PLUGIN_RESOURCE_DISCOVERY.md). Declarar recursos não concede leitura: os scopes são aprovados separadamente pelo host.
 
 As extensões aditivas de capacidades host-approved (storage isolado, contexto de conta Superadmin e resolução do serviço próprio) estão especificadas em [`PLUGIN_HOST_CAPABILITIES_V1.md`](PLUGIN_HOST_CAPABILITIES_V1.md). Não alteram o manifesto v1 nem estão presentes na release DEV `b4f8953`.

@@ -278,6 +278,8 @@ class PluginManifest:
     resource_relations: tuple[Mapping[str, Any], ...] = ()
     email_templates: tuple[str, ...] = ()
     events: tuple[str, ...] = ()
+    # Optional, host-approved notification rendering and recipient policy.
+    notification_events: tuple[Mapping[str, Any], ...] = ()
     periodic_tasks: tuple[Mapping[str, Any], ...] = ()
 
 
