@@ -2,9 +2,11 @@
 
 ## Estado de integração
 
-Implementação na branch `feature/domain-watcher`, candidata à versão `0.2.0`, compatível com Plugin Contract v1.0 / Core API 1.1.0, Resource Registry v1 e APIs SDK v1 observadas na tree DEV `atlas-plugin-worker-composition-c5f0bfc`. Usa lifecycle `create_plugin/register/initialize/shutdown`, ports `core.plugin_storage`, `core.account_context`, `core.account_directory`, `context.resources` e tarefa declarativa `context.register_periodic_task`. A versão instalada no DEV continua a ser 0.1.2 até publicação e aplicação oficial da nova wheel. Não importa módulos privados do Core e não altera a sua base de dados.
+Implementação na branch `feature/domain-watcher`, versão DEV `0.2.1`, compatível com Plugin Contract v1.0 / Core API 1.1.0, Resource Registry v1 e composição DEV `atlas-plugin-worker-composition-c5f0bfc`. Usa lifecycle `create_plugin/register/initialize/shutdown`, `core.plugin_storage`, `core.account_context`, `core.account_directory`, `context.resources` e `context.register_periodic_task`. A wheel `47flare_domain_watcher-0.2.1-py3-none-any.whl` foi instalada no DEV pelo venv de plugins; Plugin Manager confirma Current=Desired=Applied=Active. O Core e os restantes plugins não foram alterados.
 
-O plugin permanece **não operacional para monitorização no Atlas** enquanto a candidata 0.2.0 não estiver instalada, os controlos não forem configurados, e não existirem website com resultados reais persistidos e verificados após restart. A página observada no DEV ainda serve 0.1.2 e mostra o painel anterior. O dispatcher de notificações também não está disponível; eventos continuam no outbox. Ver [requisitos do Core](domain-watcher-core-requirements.md), [proposta de integração](domain-watcher-core-contract-proposal.md) e [migração Servers](domain-watcher-servers-migration.md).
+**Monitorização HTTP real validada no DEV em 15-11-2026:** controlos configurados em 3 destinos; domínio administrativo `example.com` associado à conta sintética `Atlas Admin Audit Account 20261113`; um monitor `https://example.com/`, frequência de 60 segundos. Foram observados três resultados persistidos: HTTP 200 / ONLINE em 101 ms, 96 ms e 105 ms, em intervalos de cerca de 61 s. O worker oficial foi reiniciado entre o segundo e o terceiro resultado; domínio, associação, monitor e histórico mantiveram-se e um novo ciclo ocorreu após o restart. O recurso `domain` aparece publicado no Resource Registry. A prova DNS permanece “Não”, corretamente: o registo administrativo não prova posse do domínio. Não ocorreu incidente real; cenários de incidente/recuperação e outbox foram testados com adaptadores simulados. Não há dispatcher e não foram enviados emails.
+
+A UI só apresenta monitorização ativa depois de confirmar plugin, worker, scheduler, três controlos e um resultado recente. O formulário permite criar domínios sem associação quando não existe uma conta elegível, mas assinala que estes não serão publicados no Registry. Ver [requisitos do Core](domain-watcher-core-requirements.md), [proposta de integração](domain-watcher-core-contract-proposal.md) e [migração Servers](domain-watcher-servers-migration.md).
 
 ## Componentes e modelos
 
@@ -63,9 +65,9 @@ Dependências substituíveis: `DomainRepository`, `MonitorRepository`, `DNSResol
 
 ### Worker e persistência DEV
 
-O ciclo está declarado no manifesto como `probe`, intervalo 60 s/timeout 30 s, e o plugin chama `context.register_periodic_task` com `MonitorEngine.run_once`. O host disponibiliza uma unidade systemd oficial fora do Gunicorn, porém a validação DW-07 confirmou que a unidade falha ao compor a release aprovada e está parada após a tentativa. Portanto, não há ciclos automáticos confirmados. O CLI independente é ferramenta de teste/compatibilidade e não deve abrir store privada do Core.
+O ciclo está declarado no manifesto como `probe`, intervalo 60 s/timeout 30 s, e o plugin chama `context.register_periodic_task` com `MonitorEngine.run_once`. O host executa a tarefa no worker oficial separado do Gunicorn. Na validação DW-08, os ciclos completaram em intervalos de 60–61 s; após restart do worker, a tarefa voltou a correr e o Dashboard mostrou novo heartbeat e resultado. O CLI independente é ferramenta de teste/compatibilidade e não deve abrir store privada do Core.
 
-O adapter de storage oficial usa `core.plugin_storage` com migrações e transações; a store SQLite em ficheiro é apenas fallback opt-in para DEV e não deve coexistir com o storage oficial. Testes simulados confirmam incidentes/outbox após reabertura, migração atómica e lease concorrente, mas a persistência do host não foi validada. A operação requer backup e política de retenção do host. A entrega é at-least-once com chave idempotente: se o sink aceitar e o processo cair antes do ack, o mesmo evento pode ser reenviado; o consumidor tem de deduplicar.
+O adapter de storage oficial usa `core.plugin_storage` com migrações e transações; a store SQLite em ficheiro é apenas fallback opt-in para DEV e não coexistiu com o storage oficial. O domínio, associação, monitor e três resultados reais foram lidos depois de reiniciar o worker; isto valida persistência entre reinícios do worker, sem testar restart do Core. A operação depende das cópias e retenção do host. A entrega do outbox é at-least-once com chave idempotente; sem dispatcher não há ack/entrega externa.
 
 ## Estados, eventos e manutenção
 
@@ -81,7 +83,7 @@ Portas: `domain_repository` e diretório host de contas; `monitor_repository`, `
 
 ## Testes e limites
 
-Testes usam repositório, DNS, HTTP, controlos, relógio, diretório e eventos simulados. Não consultam DNS público, websites, Core real, SMTP, Atlas nem infraestrutura. O resolver Linux tem testes de protocolo com sockets simulados, mas ainda não foi validado num host Linux integrado. Não foram feitas alterações DNS, SSH/SFTP, configuração de servidor, deploy ou alterações ao Core.
+Os testes automatizados usam repositório, DNS, HTTP, controlos, relógio, diretório e eventos simulados; não consultam DNS público, websites, Core real, SMTP, Atlas nem infraestrutura. Separadamente, a validação DW-08 fez três pedidos HTTPS reais a `https://example.com/` pelo worker Atlas. O resolver Linux tem testes de protocolo com sockets simulados. Não foram feitas alterações DNS, SSH/SFTP, configuração de servidor ou alterações ao Core.
 
 Estado da validação DW-07 em 14-11-2026: Plugin Manager confirma `Current=Desired=Applied=Active`, compatível, versão 0.1.1. A UI está montada, mas mostra “Os adapters de monitorização ou o scheduler ainda não estão operacionais” e zero domínios/monitores. O worker systemd falha no arranque, com `StandaloneConfigurationError: an approved plugin distribution is unavailable or invalid`; a unidade executa o módulo Core a partir da release antiga `atlas-ticker-host-allowlist-c5978b5`, diferente da release ativa indicada pelo host. O worker foi parado após a tentativa para impedir reinícios repetidos. Não foram criados domínio/monitor; não há migration confirmada, ciclos, resultados, incidentes, eventos outbox ou publicação Registry observados em runtime. Não houve DNS, pedidos HTTP a terceiros nem emails nesta validação. Ver [requisitos/evidência do Core](domain-watcher-core-requirements.md). O plugin não está operacional.
 
@@ -107,7 +109,7 @@ Assim, o ciclo periódico está integrado e validado; a integração do `core.pl
 
 Testes locais desta versão: 49 focados aprovados; suite aplicável: 1.147 aprovados e 17 ignorados. O harness local carregou a wheel através do verified-wheel loader com rota e Core health 200. A branch publicada é `feature/domain-watcher`, commit `9187ae5`.
 
-## DW-08 — candidata 0.2.0 (15-11-2026)
+## DW-08 — snapshot da candidata antes da instalação (15-11-2026; superado)
 
 ### Funcionalidades implementadas
 
@@ -120,6 +122,17 @@ Testes locais desta versão: 49 focados aprovados; suite aplicável: 1.147 aprov
 
 Wheel candidata `47flare_domain_watcher-0.2.0-py3-none-any.whl`, SHA-256 `600d5bd46f5a7bb614c2663b09541f56bedacbd1e40edccff896ae1dfa8f1d54`; inclui o template nomeado sem colisões. Harness verified-wheel local: estado explicitamente enabled, root do Blueprint correto, rota `/domain-watcher/` 200 e `/core/health` 200.
 
-Em 15-11-2026, **45 testes focados** (`test_domain_watcher*.py`) e **1.151 testes completos** passaram; 17 foram ignorados. A suíte local simula rede, store, Registry e dispatcher; não acede a sistemas externos nem comprova a instalação no Atlas. Durante a implementação os testes revelaram colisão de nome de template e heartbeat omitido no caminho scheduler de compatibilidade; ambos foram corrigidos.
+Em 15-11-2026, **45 testes focados** (`test_domain_watcher*.py`) e **1.151 testes completos** passaram; 17 foram ignorados. A suíte local simula rede, store, Registry e dispatcher. Durante a implementação os testes revelaram colisão de nome de template e heartbeat omitido no caminho scheduler de compatibilidade; ambos foram corrigidos.
 
-A instância Atlas observada nesta missão continua em 0.1.2, sem os formulários DW-08; controlos não configurados e nenhum novo domínio/monitor foi criado. Não se fizeram probes públicos nem se enviaram emails. A missão só pode ser declarada concluída após publicar e instalar 0.2.0, aplicar a configuração, registar `example.com` apenas em conta demo autorizada, confirmar pelo menos um ciclo automático HTTPS, histórico/storage e Resource Registry após restart do worker e exercitar incidente/outbox por endpoint controlado. Não declarar operacional até existir essa evidência real.
+A snapshot acima representa apenas o estado antes da instalação. A validação final e os limites atuais estão no início deste documento e em [requisitos/evidência do Core](domain-watcher-core-requirements.md).
+
+## DW-08 — operação confirmada no Atlas DEV (15-11-2026)
+
+- Wheel `47flare_domain_watcher-0.2.1-py3-none-any.whl`, SHA-256 `06dace55f5cab14d43f0eefff69779d19407d7e81b7b09121efc3b9bd5a86ca2`; versão instalada visível no Plugin Manager como Current=Desired=Applied=Active, compatível.
+- Controlos configurados pelo formulário oficial Superadmin: `https://core.47flare.com/core/health`, `https://www.google.com/generate_204`, `https://www.cloudflare.com/cdn-cgi/trace`; timeout 3 s. O Dashboard mostrou 3/3 configurados durante os ciclos.
+- O domínio `example.com` foi criado pela UI administrativa, associado à conta de auditoria sintética e publicado no Resource Registry. A prova DNS continua Não; não se alterou DNS.
+- Um único monitor `https://example.com/`, frequência de 60 s. Resultados do histórico: 04:37:44 UTC — HTTP 200, ONLINE, 101 ms; 04:38:46 — HTTP 200, ONLINE, 96 ms; 04:39:47 — HTTP 200, ONLINE, 105 ms. A sequência 04:39:47 foi depois de reiniciar o worker e confirma nova execução com os dados preservados.
+- O worker systemd oficial permaneceu `active`, `NRestarts=0`; o callback retomou com heartbeat novo após restart. A tabela do Dashboard mostra domínio, associação, `Resource Registry=Sim`, monitor ONLINE e resultado recente.
+- Falhas HTTP 500, timeout, incidente após duas falhas, recuperação após dois sucessos, idempotência/outbox e `UNKNOWN` foram exercitados pelos testes simulados. Não havia endpoint de falha controlado apropriado no Atlas; não provocámos falhas em `example.com` nem em terceiros. Não foram enviados emails.
+- Testes nesta versão: 45 Domain Watcher focados; suíte completa 1.151 aprovados, 17 ignorados, zero falhas. A suite inclui testes de isolamento por conta; a demonstração runtime usou só a conta sintética.
+- O dispatcher oficial, entrega de notificações, teste de restart do processo Core e restore operacional permanecem fora do que esta integração validou.

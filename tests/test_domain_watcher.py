@@ -331,6 +331,15 @@ class DomainWatcherTests(unittest.TestCase):
         self.assertTrue(status["scheduler_active"])
         self.assertFalse(status["fully_operational"])
         self.assertEqual(status["monitor_count"], 0)
+        # An unassigned admin domain remains monitorable when the host has no
+        # account with the plugin service active; it must not be falsely shown
+        # as publishable in the Resource Registry.
+        accounts.service_map.pop(("acct1", "domain-watcher"), None)
+        unassigned_body = client.get("/domain-watcher/").get_data(as_text=True)
+        self.assertIn('name="account_id"', unassigned_body)
+        self.assertIn('<option value="">Sem associação</option>', unassigned_body)
+        self.assertIn("Nenhuma conta tem um serviço Domain Watcher ativo", unassigned_body)
+        self.assertIn("não será publicado no Resource Registry", unassigned_body)
         # New administrative endpoints remain protected by their declared SDK policies.
         policies = stage.blueprints[0][3]
         self.assertEqual(policies["admin_edit_domain"], {"POST": "domain-watcher:admin"})
