@@ -39,7 +39,7 @@ class SQLitePluginEventOutbox:
 
     def __init__(self, path, *, identity=None, authorization=None, client_context=None,
                  account_is_active=None, service_is_active=None, audit=None,
-                 worker_mode=False):
+                 worker_mode=False, resolve_service_id=None):
         self.path = Path(path).expanduser().absolute()
         if self.path.is_symlink():
             raise PluginEventError("event_store_path_invalid")
@@ -49,6 +49,7 @@ class SQLitePluginEventOutbox:
         self._client_context = client_context
         self._account_is_active = account_is_active
         self._service_is_active = service_is_active
+        self._resolve_service_id = resolve_service_id
         self.worker_mode = worker_mode is True
         self._audit = audit
         self.initialize()
@@ -89,6 +90,7 @@ class SQLitePluginEventOutbox:
                                self._identity, self._authorization, self._client_context,
                                self._account_is_active, self._audit,
                                self.worker_mode, self._service_is_active,
+                               self._resolve_service_id,
                                notification_events)
 
     def pending(self, limit=100, *, event_types=None):
@@ -185,7 +187,8 @@ class SQLitePluginEventOutbox:
 class PluginEventView:
     def __init__(self, store, plugin_id, event_types, permissions, identity,
                  authorization, client_context, account_is_active, audit=None,
-                 worker_mode=False, service_is_active=None, notification_events=()):
+                 worker_mode=False, service_is_active=None, resolve_service_id=None,
+                 notification_events=()):
         self._store = store
         self._plugin_id = plugin_id
         self._event_types = frozenset(event_types)
@@ -197,6 +200,7 @@ class PluginEventView:
         self._audit = audit
         self._worker_mode = worker_mode is True
         self._service_is_active = service_is_active
+        self._resolve_service_id = resolve_service_id
         self._notification_policies = {
             item.get("event"): item for item in notification_events
             if isinstance(item, Mapping) and isinstance(item.get("event"), str)}
@@ -264,7 +268,22 @@ class PluginEventView:
         notification_policy = self._notification_policies.get(event_type)
         if notification_policy is not None and permission != notification_policy.get("permission"):
             raise PermissionError("event_notification_permission_mismatch")
-        if (not isinstance(account_id, str) or not isinstance(service_id, str)
+        # Background tasks have no browser account context. Resolve the
+        # service association from the host-approved event policy instead of
+        # requiring plugins to keep or manufacture an internal service ID.
+        # A supplied concrete ID remains supported for existing SDK clients.
+        if (notification_policy is not None
+                and isinstance(account_id, str)
+                and isinstance(notification_policy.get("service_key"), str)
+                and callable(self._resolve_service_id)):
+            declared_service_id = self._resolve_service_id(
+                account_id, notification_policy["service_key"], self._plugin_id)
+            if service_id is None:
+                service_id = declared_service_id
+            elif service_id != declared_service_id:
+                raise PermissionError("event_service_context_required")
+        if (not isinstance(account_id, str) or not account_id
+                or not isinstance(service_id, str) or not service_id
                 or self._account_is_active(account_id) is not True
                 or not callable(self._service_is_active)
                 or self._service_is_active(account_id, service_id, self._plugin_id) is not True):

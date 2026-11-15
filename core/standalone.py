@@ -419,6 +419,7 @@ def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state
         client_context=client_context,
         account_is_active=administration.account_is_active,
         service_is_active=administration.resource_service_is_active,
+        resolve_service_id=administration.resource_service_id_for_key,
         audit=auth.services.audit, worker_mode=worker_mode)
     from .notifications import NotificationStore
     notification_store = NotificationStore(event_outbox, audit=auth.services.audit)

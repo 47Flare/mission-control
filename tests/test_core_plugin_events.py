@@ -80,5 +80,61 @@ class PluginEventTests(unittest.TestCase):
         self.store.recover_interrupted()
         self.assertEqual(self.store.pending()[0]["event_id"], event_id)
 
+    def test_worker_resolves_declared_service_key_and_is_idempotent(self):
+        class WorkerIdentity:
+            def current_identity(self): return None
+
+        resolved = []
+        active_services = {("acct-a", "service-a", "domainer")}
+        worker_store = SQLitePluginEventOutbox(
+            Path(self.temp.name) / "worker-events.sqlite3",
+            identity=WorkerIdentity(), account_is_active=lambda account: account in self.active,
+            service_is_active=lambda account, service, plugin: (
+                (account, service, plugin) in active_services),
+            resolve_service_id=lambda account, key, plugin: (
+                resolved.append((account, key, plugin)) or
+                ("service-a" if (account, key, plugin) ==
+                 ("acct-a", "domainer.domains", "domainer") else None)),
+            worker_mode=True)
+        view = worker_store.for_plugin(
+            "domainer", ("domain_watcher.incident.opened",), ("domains:monitor",),
+            notification_events=({"event": "domain_watcher.incident.opened",
+                                  "permission": "domains:monitor",
+                                  "service_key": "domainer.domains"},))
+        payload = {"account_id": "acct-a", "service_id": None,
+                   "resource_id": "synthetic-domain"}
+        event_id = view.emit("domain_watcher.incident.opened", payload, "incident-0001")
+        self.assertEqual(view.emit("domain_watcher.incident.opened", payload,
+                                   "incident-0001"), event_id)
+        self.assertEqual(resolved, [("acct-a", "domainer.domains", "domainer")] * 2)
+        self.assertEqual(len(worker_store.pending()), 1)
+        active_services.add(("acct-a", "other-service", "domainer"))
+        with self.assertRaisesRegex(PermissionError, "event_service_context_required"):
+            view.emit("domain_watcher.incident.opened",
+                      {**payload, "service_id": "other-service"}, "incident-0002")
+        self.assertEqual(len(worker_store.pending()), 1)
+
+    def test_worker_service_resolution_fails_closed_for_missing_or_ambiguous_service(self):
+        class WorkerIdentity:
+            def current_identity(self): return None
+
+        for resolved_id in (None, ""):
+            worker_store = SQLitePluginEventOutbox(
+                Path(self.temp.name) / f"worker-{resolved_id!r}.sqlite3",
+                identity=WorkerIdentity(), account_is_active=lambda _account: True,
+                service_is_active=lambda *_args: True,
+                resolve_service_id=lambda *_args, value=resolved_id: value,
+                worker_mode=True)
+            view = worker_store.for_plugin(
+                "domainer", ("domain_watcher.incident.opened",), ("domains:monitor",),
+                notification_events=({"event": "domain_watcher.incident.opened",
+                                      "permission": "domains:monitor",
+                                      "service_key": "domainer.domains"},))
+            with self.assertRaisesRegex(PermissionError, "event_service_context_required"):
+                view.emit("domain_watcher.incident.opened",
+                          {"account_id": "acct-a", "resource_id": "synthetic-domain"},
+                          "incident-0002")
+            self.assertEqual(worker_store.pending(), ())
+
 
 if __name__ == "__main__": unittest.main()

@@ -1541,6 +1541,30 @@ class AdministrationStore:
         finally:
             db.close()
 
+    def resource_service_id_for_key(self, account_id, service_key, plugin_id):
+        """Resolve one active host-owned service association for a plugin event.
+
+        Background plugin events have no browser context from which to resolve
+        an association ID. The service key comes from the validated manifest
+        policy; return an ID only when the active account association is
+        unambiguous. This projection is internal to the host.
+        """
+        if not all(isinstance(value, str) and value for value in
+                   (account_id, plugin_id, service_key)):
+            return None
+        db = self._connect()
+        try:
+            rows = db.execute("""SELECT s.id FROM core_account_services s
+                JOIN core_service_catalog c ON c.id=s.catalog_service_id
+                JOIN core_accounts a ON a.id=s.account_id
+                WHERE s.account_id=? AND s.plugin_id=? AND c.plugin_id=?
+                  AND c.service_key=? AND s.status='active' AND c.status='active'
+                  AND a.status='active' ORDER BY s.id LIMIT 2""",
+                (account_id, plugin_id, plugin_id, service_key)).fetchall()
+            return rows[0][0] if len(rows) == 1 else None
+        finally:
+            db.close()
+
     def account_is_active(self, account_id):
         """Minimal host-side existence check for authorized account context resolution."""
         if not isinstance(account_id, str) or not account_id:

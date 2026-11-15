@@ -33,7 +33,7 @@ Cada campo é obrigatório. `event` tem de constar em `events`; `permission` em 
 
 Em eventos de pedido, use `context.events.emit(event_type, payload, idempotency_key)` ou `context.events.publish(..., permission=...)`. A permissão gravada tem de corresponder à política declarada. O publisher deriva a conta da sessão ativa e revalida a autorização.
 
-Em tarefa periódica, o SDK fornece o mesmo `emit`, mas só no processo worker do host. O payload inclui `account_id` e o `service_id` concreto; o Core verifica que a conta e a associação de serviço desse plugin estão ativas. O worker só executa a composição Desired/Applied confirmada. O plugin continua responsável por obter e validar a propriedade do recurso dentro do seu próprio armazenamento antes de emitir o evento.
+Em tarefa periódica, o SDK fornece o mesmo `emit`, mas só no processo worker do host. O payload inclui `account_id`; o Core resolve a associação através do `service_key` da política de notificação aprovada no manifesto e valida que existe exatamente uma associação ativa para essa conta e plugin. Um `service_id` concreto continua aceite para compatibilidade e é validado pelo host. A resolução falha fechada se não existir uma associação ativa única. O worker só executa a composição Desired/Applied confirmada. O plugin continua responsável por obter e validar a propriedade do recurso dentro do seu próprio armazenamento antes de emitir o evento.
 
 ## Entrega e autorização
 
@@ -80,7 +80,7 @@ Os IDs/payloads observados em `feature/domain-watcher` 0.2.1 incluem:
 - `domain_watcher.monitor.unknown`: `monitor_id`.
 - `domain_watcher.monitor.restored`: `monitor_id`.
 
-O manifesto 0.2.1 consultado nesta missão não declara `events` nem `notification_events`, e os payloads atuais das tarefas periódicas não transportam `account_id`/`service_id`. Por isso esta release não deve ser anunciada como entrega real do Domain Watcher. O Domainer precisa de atualizar a declaração e incluir no evento as referências de conta/serviço resolvidas pelo próprio plugin. Não se deve modificar a base do plugin ou ler a sua SQLite pelo Core.
+Eventos históricos sem `account_id` não podem ser associados retroativamente com segurança e permanecem rejeitados pelo worker. Não se deve inferir uma conta, alterar a outbox do plugin, ou ler a SQLite privada do plugin pelo Core. Novas publicações usam a política do manifesto e a associação ativa resolvida pelo host.
 
 ## Testes e limitações
 

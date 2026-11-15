@@ -77,6 +77,23 @@ class CoreAdministrationStoreTests(unittest.TestCase):
             self.store.mutate(self.actor, "membership_add", values)
         self.assertEqual(len(self.store.snapshot()["memberships"]), 1)
 
+    def test_worker_event_service_resolution_uses_active_declared_service_key(self):
+        account = self.add_account("Synthetic event account")
+        catalog = self.store.create_service_catalog_entry(
+            self.actor, "Synthetic Domain Watcher", "domain_monitoring",
+            plugin_id="domainer", service_key="domainer.domains")
+        association = self.store.associate_catalog_service(self.actor, account, catalog)
+        self.assertIsNone(self.store.resource_service_id_for_key(
+            account, "domainer.domains", "domainer"))
+        self.store.update_account_service(self.actor, association, {"status": "active"})
+        self.assertEqual(self.store.resource_service_id_for_key(
+            account, "domainer.domains", "domainer"), association)
+        self.store.update_account_service(self.actor, association, {"status": "suspended"})
+        self.assertIsNone(self.store.resource_service_id_for_key(
+            account, "domainer.domains", "domainer"))
+        self.assertIsNone(self.store.resource_service_id_for_key(
+            "other-account", "domainer.domains", "domainer"))
+
     def test_email_association_reuses_global_identity_and_adds_no_permissions(self):
         account_a, account_b = self.add_account("Synthetic A"), self.add_account("Synthetic B")
         first = self.store.mutate(self.actor, "membership_add_by_email", {
