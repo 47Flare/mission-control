@@ -6,7 +6,7 @@
 
 | Capacidade | Contrato mínimo | Estado em código/Atlas |
 |---|---|---|
-| Store durável | Handle `core.plugin_storage` scoped ao plugin; transações atómicas, migrações versionadas, recuperação pós-restart, isolamento e erros explícitos | Confirmado em DEV pela criação do domínio/monitor e recuperação do histórico de três resultados após restart do worker. Não foi feito restart do processo Core nesta missão. A SQLite privada não é composta ao mesmo tempo. |
+| Store durável | Handle `core.plugin_storage` scoped ao plugin; transações atómicas, migrações versionadas, recuperação pós-restart, isolamento e erros explícitos | Confirmado em DEV pela criação do domínio/monitor e recuperação do histórico de nove resultados após restart do worker. Não foi feito restart do processo Core nesta missão. A SQLite privada não é composta ao mesmo tempo. |
 | Scheduler supervisionado | `periodic_tasks` + `context.register_periodic_task`, intervalo 60 s, exclusão de sobreposição, timeout, recuperação e shutdown | Worker systemd oficial ativo; callback executou em intervalos observados de 61 s. Após restart do worker, voltou a executar sem duplicação. O SDK não fornece health independente do scheduler; UI usa heartbeat real. |
 | Diretório/contexto de contas | `core.account_directory.list_active/exists` e `core.account_context(account_id)` para confirmar serviço e escopo | Confirmado no runtime: a conta sintética de auditoria com associação ativa `domain-watcher.domains` apareceu no seletor, o domínio foi associado e a associação foi mantida no restart do worker. Não se criou diretório paralelo. |
 | Resource Registry | `context.resources.register/update/invalidate/discover/relate/unrelate` e resolução de serviço autorizada; tipo `domain` e relação allowlisted | Recurso `domain` de `example.com` publicado após associação oficial à conta sintética; Dashboard mostra `Resource Registry: Sim`. Não guardar monitor, incidentes, resultados ou outbox no Registry. |
@@ -65,7 +65,7 @@ O manifesto declara o tipo `domain` (`fqdn:string`) e a relação `domain-watche
 | Área | Implementação | Bloqueio externo |
 |---|---|---|
 | Domínios, contas e DNS TXT | Implementado; domínio `example.com` criado e associado à conta sintética; não verificado por DNS | A prova TXT ainda requer controlo DNS do titular; não foi alterado DNS |
-| HTTP, estados e incidentes | Três probes reais a `https://example.com/`, todos HTTP 200/ONLINE (101, 96, 105 ms); testes simulados exercitam 500/timeouts/incidente/recuperação/UNKNOWN | Nenhum teste de falha real foi feito porque não havia endpoint controlado público disponível |
+| HTTP, estados e incidentes | Nove probes reais a `https://example.com/`, todos HTTP 200/ONLINE (90–107 ms); testes simulados exercitam 500/timeouts/incidente/recuperação/UNKNOWN | Nenhum teste de falha real foi feito porque não havia endpoint controlado público disponível |
 | Storage | `core.plugin_storage`, migração e transações; domínio, monitor e resultados persistiram após restart do worker | Restart do processo Core e procedimento host de restore não testados nesta missão |
 | Account Context/Directory | Conta de auditoria elegível encontrada; associação concluída pela UI oficial e preservada | Nenhum cliente real foi usado; isolamento também coberto em testes |
 | Resource Registry | Recurso `domain` de `example.com` publicado por `context.resources`; Dashboard mostra publicado | Relações com hosting não são necessárias para o monitor e não foram criadas |
