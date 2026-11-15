@@ -24,3 +24,20 @@ Referência observada depois do restart: Core e worker apontam para `/opt/47flar
 ## Testes para integração
 
 Antes de declarar operação: instalar e compor wheel pelo Plugin Manager; validar navegação/permissões/CSRF e isolamento; provar persistência e incidentes após reinício; executar ciclos reais a 60 segundos sob supervisor; exercitar outbox/dispatcher com confirmação idempotente e política de preferências/manutenção; manter só um monitor demo. Nenhum destes critérios pode ser inferido apenas dos testes unitários/adapters simulados.
+
+## Atualização DW-08 — contratos e integração
+
+O candidato `0.2.0` continua a usar as APIs genéricas documentadas: plugin configuration view para URLs de controlo e timeout, `core.plugin_storage`, Account Context/Directory, `context.resources` e tarefa SDK. Nenhuma alteração específica ao Core é requerida para implementar os formulários ou o motor de monitorização.
+
+### Pedido obrigatório ao Core
+
+- Dispatcher oficial do outbox com ack/retry/backoff, idempotency/deduplicação durável, dead-letter/alerta, resolução autorizada de destinatários, enforcement de preferências e supressão de manutenção, e health/lag observável. Até estar disponível, eventos ficam persistidos para entrega futura; não há email.
+- Conta ou contexto demo com serviço `domain-watcher.domains` provisionado pelo host se for necessário publicar `example.com` no Registry sem associar o domínio a cliente. O plugin não pode fabricar serviço/conta, nem registar recurso sem provider autorizado.
+
+### Melhoria futura
+
+- Uma API host-only read-only de health do scheduler (estado da composição, worker, callback recente, último erro e próximo ciclo) para distinguir `scheduler active` de “callback teve sucesso recentemente”. O candidato apresenta o segundo como proxy explícito.
+
+### Verificação pendente
+
+A wheel candidata, formulário novo, controlos públicos, monitor de demonstração, resultados HTTP reais, histórico após restart e recurso Registry devem ser validados em DEV após instalação pelo catálogo/Plugin Manager. A UI atual observada ainda é da 0.1.2. Não alterar Core, catálogo de outros plugins ou dados de cliente para acelerar este percurso.

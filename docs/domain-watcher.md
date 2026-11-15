@@ -2,9 +2,9 @@
 
 ## Estado de integração
 
-Implementação na branch `feature/domain-watcher`, compatível com Plugin Contract v1.0 / Core API 1.1.0, Resource Registry v1 e APIs observadas na tree DEV `atlas-plugin-infrastructure-1fd3e57` (Core e worker após restart). O plugin usa lifecycle `create_plugin/register/initialize/shutdown`, ports `core.plugin_storage`, `core.account_context`, `core.account_directory`, `context.resources` e tarefa declarativa `context.register_periodic_task`. O commit Git completo da release carece de confirmação pela integração. Não importa módulos privados do Core e não altera a sua base de dados.
+Implementação na branch `feature/domain-watcher`, candidata à versão `0.2.0`, compatível com Plugin Contract v1.0 / Core API 1.1.0, Resource Registry v1 e APIs SDK v1 observadas na tree DEV `atlas-plugin-worker-composition-c5f0bfc`. Usa lifecycle `create_plugin/register/initialize/shutdown`, ports `core.plugin_storage`, `core.account_context`, `core.account_directory`, `context.resources` e tarefa declarativa `context.register_periodic_task`. A versão instalada no DEV continua a ser 0.1.2 até publicação e aplicação oficial da nova wheel. Não importa módulos privados do Core e não altera a sua base de dados.
 
-O plugin ainda **não está operacional no Atlas**. A wheel 0.1.1 está instalada e descoberta no catálogo host, com estado `disabled`. O storage oficial e o worker periódico estão disponíveis; faltam ativação e validação da persistência/ciclos no host. O publisher/outbox Core não tem dispatcher nem entrega de notificações. Ver [requisitos do Core](domain-watcher-core-requirements.md), [proposta de integração](domain-watcher-core-contract-proposal.md) e [migração Servers](domain-watcher-servers-migration.md).
+O plugin permanece **não operacional para monitorização no Atlas** enquanto a candidata 0.2.0 não estiver instalada, os controlos não forem configurados, e não existirem website com resultados reais persistidos e verificados após restart. A página observada no DEV ainda serve 0.1.2 e mostra o painel anterior. O dispatcher de notificações também não está disponível; eventos continuam no outbox. Ver [requisitos do Core](domain-watcher-core-requirements.md), [proposta de integração](domain-watcher-core-contract-proposal.md) e [migração Servers](domain-watcher-servers-migration.md).
 
 ## Componentes e modelos
 
@@ -39,9 +39,11 @@ Prefixo `/domain-watcher`; todas as rotas passam pelas políticas Core e CSRF of
 | `POST /domains/<id>/hosting` | `domain-watcher:manage` | Associa domínio verificado a alojamento existente via `domain-watcher.domain.hosted_on` |
 | `DELETE /domains/<id>/hosting` | `domain-watcher:manage` | Revoga a associação armazenando o ID da relação no estado do Domain Repository |
 | `POST /admin/domains` | `domain-watcher:admin` + Superadmin | Registo administrativo |
+| `POST /admin/domains/<id>/edit` | `domain-watcher:admin` + Superadmin | Edita FQDN; limpa prova DNS anterior |
 | `POST /admin/domains/<id>/archive` | `domain-watcher:admin` + Superadmin | Arquivo administrativo |
 | `POST /admin/domains/<id>/association` | `domain-watcher:admin` + Superadmin | Associação/transferência de conta |
 | `POST /domains/<id>/monitors` | `domain-watcher:manage` | Cria monitor HTTP/HTTPS |
+| `POST /monitors/<id>/edit` | `domain-watcher:manage` | Altera URL, intervalo, timeout, gama HTTP e estado ativo |
 | `GET /monitors/<id>/history` | `domain-watcher:view` | Histórico no escopo ativo |
 | `POST /preferences/<scope>` | `domain-watcher:preferences` | Altera preferências próprias; exceções administrativas exigem Superadmin |
 | `POST /admin/maintenance` | `domain-watcher:admin` + Superadmin | Define janela UTC semiaberta `[início, fim)` |
@@ -104,3 +106,20 @@ Não foi criado `example.com`, monitor ou resultado. A UI autenticada não ofere
 Assim, o ciclo periódico está integrado e validado; a integração do `core.plugin_storage` permitiu compor e executar leituras do repositório nos ciclos vazios, mas persistência de domínio/resultados após restart ainda não foi exercitada. Resource Registry, incidentes e outbox permanecem sem dados. Isolamento e revogação continuam cobertos por testes locais, não por validação operacional com duas contas.
 
 Testes locais desta versão: 49 focados aprovados; suite aplicável: 1.147 aprovados e 17 ignorados. O harness local carregou a wheel através do verified-wheel loader com rota e Core health 200. A branch publicada é `feature/domain-watcher`, commit `9187ae5`.
+
+## DW-08 — candidata 0.2.0 (15-11-2026)
+
+### Funcionalidades implementadas
+
+- Dashboard PT/EN responsivo em `domain_watcher/templates/domain_watcher_dashboard.html`; o nome distinto evita colisão com o template administrativo `dashboard.html` do Core. Os formulários Superadmin cobrem adicionar/editar/arquivar domínios, associação a conta, criação/edição/ativação de monitores, intervalo/timeout, preferências e janelas de manutenção. Usam rotas/policies existentes e `core_csrf_token`; as operações exclusivas de Superadmin não são renderizadas para clientes. Alterar o FQDN invalida a prova DNS anterior.
+- Definição de controlos permanece no ecrã oficial de configurações do plugin, gerado pelo Core a partir do schema do manifesto. O manifesto declara três URLs e timeout 1–5 s. O adapter valida HTTPS, três hostnames distintos, resolução para endereços públicos, fixa os IPs, bloqueia SSRF e impõe timeout; uma maioria de 2/3 basta. Sem configuração completa, erro de configuração/maioria, o motor usa `UNKNOWN`.
+- O estado API/HTML apresenta plugin ativo, heartbeat de worker escrito no callback, tarefa declarada/observada, controlos configurados/saudáveis, monitores, última ronda e resultado com código/latência/instante. `fully_operational` requer evidência recente de cada etapa. A composição só consegue inferir atividade do scheduler de um callback recente; não há um sinal de health de scheduler independente.
+- A página inclui indicação de publicação `domain`, derivada da referência persistida pelo plugin. Registo, atualização e invalidação passam por `context.resources`; nunca pelo Resource Registry como store operacional.
+
+### Testes e validação ainda em falta
+
+Wheel candidata `47flare_domain_watcher-0.2.0-py3-none-any.whl`, SHA-256 `600d5bd46f5a7bb614c2663b09541f56bedacbd1e40edccff896ae1dfa8f1d54`; inclui o template nomeado sem colisões. Harness verified-wheel local: estado explicitamente enabled, root do Blueprint correto, rota `/domain-watcher/` 200 e `/core/health` 200.
+
+Em 15-11-2026, **45 testes focados** (`test_domain_watcher*.py`) e **1.151 testes completos** passaram; 17 foram ignorados. A suíte local simula rede, store, Registry e dispatcher; não acede a sistemas externos nem comprova a instalação no Atlas. Durante a implementação os testes revelaram colisão de nome de template e heartbeat omitido no caminho scheduler de compatibilidade; ambos foram corrigidos.
+
+A instância Atlas observada nesta missão continua em 0.1.2, sem os formulários DW-08; controlos não configurados e nenhum novo domínio/monitor foi criado. Não se fizeram probes públicos nem se enviaram emails. A missão só pode ser declarada concluída após publicar e instalar 0.2.0, aplicar a configuração, registar `example.com` apenas em conta demo autorizada, confirmar pelo menos um ciclo automático HTTPS, histórico/storage e Resource Registry após restart do worker e exercitar incidente/outbox por endpoint controlado. Não declarar operacional até existir essa evidência real.

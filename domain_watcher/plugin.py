@@ -3,12 +3,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from importlib.resources import files
-from datetime import datetime
+from datetime import datetime, timezone
 import uuid
-from dataclasses import asdict
-from flask import Blueprint, jsonify, render_template_string, request
+from flask import (Blueprint, current_app, flash, jsonify, redirect, render_template,
+                   request, url_for)
 
-from .domains import DomainService
+from .domains import DomainConflict, DomainService
 from .monitoring import (ControlTargetsObservability, MonitorEngine,
                          SettingsControlTargetsObservability)
 from .monitor_admin import MaintenanceService, MonitorService
@@ -43,6 +43,8 @@ class DomainWatcherPlugin:
         self._resource_revisions = {}
         self._repositories_to_initialize = ()
         self._periodic_task_registered = False
+        self._repository = None
+        self._clock = None
 
     def register(self, context):
         if context.name != "domain-watcher":
@@ -106,7 +108,9 @@ class DomainWatcherPlugin:
             elif getattr(context, "settings", None) is not None:
                 observability = SettingsControlTargetsObservability(
                     dns, transport, context.settings,
-                    timeout_seconds=bundle.get("control_timeout_seconds", 3))
+                    timeout_seconds=context.settings.get(
+                        "domain-watcher.control_timeout_seconds",
+                        bundle.get("control_timeout_seconds", 3)))
         clock = bundle.get("clock") or _SystemClock()
         required = ((repository, ("get_domain", "find_domain", "save_domain", "list_domains",
                     "get_state", "set_state", "transaction")), (clock, ("now",)))
@@ -125,6 +129,8 @@ class DomainWatcherPlugin:
             and callable(getattr(MonitorRepository, name, None))))
         self._services = bundle
         self._resources = resources
+        self._repository = repository
+        self._clock = clock
         self._repositories_to_initialize = tuple({id(repo): repo for repo in
             (repository, monitor_repository) if repo is not None and
             callable(getattr(repo, "initialize_schema", None))}.values())
@@ -145,7 +151,8 @@ class DomainWatcherPlugin:
         # Atlas imports approved wheels with a verified import hook. Flask
         # cannot infer a Blueprint root from that loader, so use the standard
         # package-resource protocol implemented by the SDK's verified loader.
-        bp = Blueprint("domain_watcher", __name__, root_path=str(files(__package__)))
+        bp = Blueprint("domain_watcher", __name__, root_path=str(files(__package__)),
+                       template_folder="templates")
 
         def identity():
             item = context.services.identity.current_identity()
@@ -157,6 +164,31 @@ class DomainWatcherPlugin:
                 events.emit(event_type, payload, key)
             else:
                 context.services.audit.emit(event_type, {**payload, "event_key": key})
+
+        def request_data():
+            data = request.get_json(silent=True)
+            if isinstance(data, Mapping):
+                return dict(data)
+            return request.form.to_dict()
+
+        def form_submission():
+            return bool(request.form) and not request.is_json
+
+        def mutation_response(payload, *, status=200, message=None):
+            if form_submission():
+                if message:
+                    flash(message, "success")
+                return redirect(url_for("domain_watcher.index", lang=request.args.get("lang", "pt")), code=303)
+            return jsonify(payload), status
+
+        def bool_value(value, *, default=False):
+            if type(value) is bool:
+                return value
+            if isinstance(value, str):
+                lowered = value.strip().lower()
+                if lowered in {"true", "1", "yes", "on"}: return True
+                if lowered in {"false", "0", "no", "off"}: return False
+            return default
 
         def active_account(item):
             if item.role == "superadmin": return item.account_id
@@ -190,6 +222,8 @@ class DomainWatcherPlugin:
                     RESOURCE_TYPE_DOMAIN, domain.id, {"fqdn": domain.name})
                 self._resource_ids[key] = resource.id
                 self._resource_revisions[key] = resource.revision
+                repository.set_state("resource-domain:" + key,
+                    {"resource_id": resource.id, "revision": resource.revision})
                 return resource.id
             except Exception as exc:
                 audit_resource_error("domain_watcher.resource.publish_failed", domain.id, exc)
@@ -198,12 +232,17 @@ class DomainWatcherPlugin:
         def invalidate_domain_resource(domain_id):
             resource_id = self._resource_ids.get(domain_id)
             revision = self._resource_revisions.get(domain_id)
+            if resource_id is None or revision is None:
+                saved = repository.get_state("resource-domain:" + domain_id) or {}
+                resource_id, revision = saved.get("resource_id"), saved.get("revision")
             if self._resources is None or resource_id is None or revision is None:
                 return
             try:
                 self._resources.invalidate(resource_id, expected_revision=revision)
                 self._resource_ids.pop(domain_id, None)
                 self._resource_revisions.pop(domain_id, None)
+                repository.set_state("resource-domain:" + domain_id,
+                    {"resource_id": resource_id, "revision": revision + 1, "status": "revoked"})
             except Exception as exc:
                 audit_resource_error("domain_watcher.resource.invalidate_failed", domain_id, exc)
 
@@ -217,54 +256,170 @@ class DomainWatcherPlugin:
             admin = item.role == "superadmin"
             domains = domain_service.list_for(active_account(item), superadmin=admin)
             domain_ids = {d.id for d in domains}
+            resource_publication = {}
+            for domain in domains:
+                saved_resource = repository.get_state("resource-domain:" + domain.id) or {}
+                resource_publication[domain.id] = bool(
+                    saved_resource.get("resource_id") and saved_resource.get("status") != "revoked")
             monitors = ([m for m in monitor_repository.list_monitors() if m.domain_id in domain_ids]
-                        if monitoring_ready else [])
+                        if monitor_store_ready else [])
             rows = []
             for monitor in monitors:
                 history = monitor_repository.results(monitor.id, limit=1)
                 latest = history[-1] if history else None
                 state = monitor_repository.get_state("incident:" + monitor.id) or {}
+                user_preference = monitor_repository.get_state(
+                    f"notify-user:{item.subject_id}:{monitor.id}") or {"enabled": True}
+                admin_preference = monitor_repository.get_state(
+                    "notify-admin:" + monitor.id) or {"suppressed": False}
                 rows.append({"monitor": monitor, "domain": repository.get_domain(monitor.domain_id),
                              "state": state.get("state", "UNKNOWN"),
                              "code": latest.status_code if latest else None,
                              "latency": latest.latency_ms if latest else None,
-                             "checked": latest.checked_at.isoformat() if latest else "—"})
+                             "checked": latest.checked_at.isoformat() if latest else "—",
+                             "user_notifications_enabled": bool(user_preference.get("enabled", True)),
+                             "admin_notifications_enabled": not bool(admin_preference.get("suppressed", False)),
+                             "latest": latest})
+
+            settings = getattr(context, "settings", None)
+            targets = bundle.get("control_targets")
+            if settings is not None and callable(getattr(settings, "get", None)):
+                targets = {suffix: settings.get("domain-watcher.control_target_" + suffix)
+                           for suffix in ("a", "b", "c")}
+            controls_configured = False
+            if isinstance(targets, Mapping) and dns is not None and transport is not None:
+                try:
+                    ControlTargetsObservability(dns, transport, dict(targets),
+                        timeout_seconds=(settings.get("domain-watcher.control_timeout_seconds", 3)
+                                         if settings is not None else
+                                         bundle.get("control_timeout_seconds", 3)))
+                    controls_configured = True
+                except (TypeError, ValueError):
+                    controls_configured = False
+
+            worker = repository.get_state("worker:probe") or {}
+            now = clock.now()
+            last_completed = None
+            try:
+                if worker.get("last_completed_at"):
+                    last_completed = datetime.fromisoformat(worker["last_completed_at"])
+                    if last_completed.tzinfo is None:
+                        last_completed = last_completed.replace(tzinfo=timezone.utc)
+                worker_age = ((now - last_completed).total_seconds()
+                              if last_completed is not None else None)
+            except (TypeError, ValueError):
+                worker_age = None
+            schedule_declared = self._periodic_task_registered or callable(
+                getattr(self._scheduler, "register_periodic", None))
+            worker_available = worker.get("status") == "ok" and worker_age is not None and worker_age <= 150
+            scheduler_active = bool(schedule_declared and worker_available and worker.get("task") == "probe")
+            last_result = max((row["latest"] for row in rows if row["latest"] is not None),
+                              key=lambda result: result.checked_at, default=None)
+            recent_result = False
+            if last_result is not None:
+                monitor_for_result = next((row["monitor"] for row in rows
+                    if row["monitor"].id == last_result.monitor_id), None)
+                if monitor_for_result is not None:
+                    try:
+                        checked_at = last_result.checked_at
+                        if checked_at.tzinfo is None:
+                            checked_at = checked_at.replace(tzinfo=timezone.utc)
+                        recent_result = (now - checked_at).total_seconds() <= (
+                            2 * monitor_for_result.interval_seconds + monitor_for_result.timeout_seconds)
+                    except (TypeError, ValueError):
+                        recent_result = False
+            fully_operational = bool(monitoring_ready and worker_available and scheduler_active
+                and controls_configured and int(worker.get("healthy_controls", 0)) >= 2
+                and len(monitors) > 0 and recent_result
+                and last_result is not None and last_result.state in {"ONLINE", "OFFLINE"})
+            status = {"plugin_active": True, "worker_available": worker_available,
+                "scheduler_active": scheduler_active, "controls_configured": controls_configured,
+                "healthy_controls": int(worker.get("healthy_controls", 0)),
+                "monitor_count": len(monitors), "last_cycle": worker.get("last_completed_at"),
+                "last_result": ({"state": last_result.state, "status_code": last_result.status_code,
+                    "latency_ms": last_result.latency_ms, "checked_at": last_result.checked_at.isoformat(),
+                    "error": last_result.error} if last_result else None),
+                "fully_operational": fully_operational}
+
             if request.args.get("format") == "json" or "application/json" in request.headers.get("Accept", ""):
-                return jsonify({"domains": [d.__dict__ for d in domains],
+                return jsonify({"domains": [{**d.__dict__,
+                    "resource_registry_published": resource_publication.get(d.id, False)} for d in domains],
                     "monitors": [{"id": r["monitor"].id, "domain": r["domain"].name,
                                   "state": r["state"], "status_code": r["code"],
                                   "latency_ms": r["latency"], "last_checked": r["checked"]} for r in rows],
-                    "operational": False})
+                    "status": status, "operational": fully_operational})
             language = "en" if request.args.get("lang") == "en" else "pt"
-            labels = ({"title": "Domains and monitoring", "domains": "Domains", "monitors": "Monitors",
-                       "domain": "Domain", "client": "Account", "state": "State", "url": "URL",
-                       "http": "HTTP", "latency": "Latency", "checked": "Last check",
-                       "history": "History", "verified": "Verified", "unverified": "Unverified",
-                       "unavailable": "Monitoring adapters or scheduler are not operational."}
-                      if language == "en" else
-                      {"title": "Domínios e monitorização", "domains": "Domínios", "monitors": "Monitores",
-                       "domain": "Domínio", "client": "Conta", "state": "Estado", "url": "URL",
-                       "http": "HTTP", "latency": "Latência", "checked": "Última verificação",
-                       "history": "Histórico", "verified": "Verificado", "unverified": "Por verificar",
-                       "unavailable": "Os adapters de monitorização ou o scheduler ainda não estão operacionais."})
-            return render_template_string("""<!doctype html><html lang="{{ lang }}"><head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{{ labels.title }} · 47Flare</title><style>
-body{font:16px system-ui,sans-serif;margin:0;background:#f4f6f8;color:#18212b}main{max-width:1100px;margin:auto;padding:1.25rem}
-h1{font-size:1.6rem}.note{padding:.8rem 1rem;border-left:4px solid #c58a16;background:#fff8e6;border-radius:.4rem}
-section{background:white;margin:1rem 0;padding:1rem;border-radius:.6rem;box-shadow:0 1px 5px #15202b18}
-.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;min-width:650px}th,td{text-align:left;padding:.65rem;border-bottom:1px solid #e6eaee}
-.state{font-weight:700}.ONLINE{color:#147847}.OFFLINE{color:#b42318}.UNKNOWN,.PAUSED{color:#8a6100}
-a{color:#135f9b}@media(max-width:600px){main{padding:.75rem}section{padding:.7rem}}
-</style></head><body><main><header><h1>{{ labels.title }}</h1><nav><a href="?lang=pt">PT</a> · <a href="?lang=en">EN</a></nav></header>
-<p class="note">{{ labels.unavailable }}</p><section><h2>{{ labels.domains }} ({{ domains|length }})</h2>
-<div class="scroll"><table><thead><tr><th>{{ labels.domain }}</th><th>{{ labels.client }}</th><th>{{ labels.verified }}</th></tr></thead><tbody>
-{% for d in domains %}<tr><td>{{ d.name }}</td><td>{{ d.account_id or '—' }}</td><td>{{ labels.verified if d.verified else labels.unverified }}</td></tr>
-{% else %}<tr><td colspan="3">—</td></tr>{% endfor %}</tbody></table></div></section>
-<section><h2>{{ labels.monitors }} ({{ rows|length }})</h2><div class="scroll"><table><thead><tr><th>{{ labels.domain }}</th><th>{{ labels.url }}</th><th>{{ labels.state }}</th><th>{{ labels.http }}</th><th>{{ labels.latency }}</th><th>{{ labels.checked }}</th><th>{{ labels.history }}</th></tr></thead><tbody>
-{% for r in rows %}<tr><td>{{ r.domain.name if r.domain else '—' }}</td><td>{{ r.monitor.url }}</td><td class="state {{ r.state }}">{{ r.state }}</td><td>{{ r.code or '—' }}</td><td>{{ (r.latency|string + ' ms') if r.latency is not none else '—' }}</td><td>{{ r.checked }}</td><td><a href="{{ url_for('domain_watcher.monitor_history', monitor_id=r.monitor.id) }}">{{ labels.history }}</a></td></tr>
-{% else %}<tr><td colspan="7">—</td></tr>{% endfor %}</tbody></table></div></section></main></body></html>""",
-                lang=language, labels=labels, domains=domains, rows=rows)
+            en = {
+                "title":"Domains and monitoring", "operation":"Operational status", "plugin":"Plugin",
+                "active":"Active", "inactive":"Inactive", "worker":"Worker", "available":"Available",
+                "scheduler":"Scheduler", "controls":"Connectivity controls", "configured":"Configured",
+                "not_configured":"Not configured", "monitor_count":"Monitors", "last_result":"Latest check",
+                "partial":"Partial: monitoring is not fully operational until the worker, scheduler, three controls and a recent monitor result are confirmed.",
+                "ready":"Monitoring is operating with a recent result.", "control_settings":"Control settings",
+                "domains":"Domains", "monitors":"Monitors", "domain":"Domain", "account":"Account",
+                "choose_account":"Choose account", "verified":"Verified", "yes":"Yes", "no":"No",
+                "archived":"Archived", "actions":"Actions", "add_domain":"Add demonstration domain",
+                "add":"Add", "admin_domain_note":"Administrative registration does not prove DNS ownership.",
+                "no_domain_service":"No active account service is available for publishing domains.",
+                "edit_domain":"Edit domain", "rename_note":"Changing the name resets DNS verification.",
+                "associate":"Associate account", "unassigned":"Unassigned", "save":"Save", "archive":"Archive",
+                "url":"URL", "state":"State", "latency":"Latency", "checked":"Last check",
+                "history":"History", "disabled":"Disabled", "edit_monitor":"Edit monitor",
+                "interval":"Interval (seconds)", "timeout":"Timeout (seconds)", "http_min":"Accepted HTTP minimum",
+                "http_max":"Accepted HTTP maximum", "monitoring":"Monitoring", "enabled":"Enabled",
+                "notification_preferences":"Notification preferences", "notifications":"Notifications",
+                "create_monitor":"Create monitor", "add_monitor":"Create monitor", "maintenance":"Maintenance windows",
+                "scope":"Scope", "all_monitors":"All monitors", "starts_utc":"Starts (UTC)",
+                "ends_utc":"Ends (UTC)", "suppress_events":"Suppress incident events", "create":"Create",
+                "monitor_label":"monitor", "suppress":"Events suppressed", "notify":"Events allowed",
+                "unknown":"Unknown", "resource_registry":"Registry"}
+            pt = {
+                "title":"Domínios e monitorização", "operation":"Estado operacional", "plugin":"Plugin",
+                "active":"Ativo", "inactive":"Inativo", "worker":"Worker", "available":"Disponível",
+                "scheduler":"Scheduler", "controls":"Controlos de conectividade", "configured":"Configurados",
+                "not_configured":"Por configurar", "monitor_count":"Monitores", "last_result":"Última verificação",
+                "partial":"Parcial: a monitorização só é operacional com worker, scheduler, três controlos e um resultado recente confirmados.",
+                "ready":"Monitorização ativa com um resultado recente.", "control_settings":"Configurar controlos",
+                "domains":"Domínios", "monitors":"Monitores", "domain":"Domínio", "account":"Conta",
+                "choose_account":"Escolher conta", "verified":"Verificado", "yes":"Sim", "no":"Não",
+                "archived":"Arquivado", "actions":"Ações", "add_domain":"Adicionar domínio de demonstração",
+                "add":"Adicionar", "admin_domain_note":"O registo administrativo não comprova a propriedade DNS.",
+                "no_domain_service":"Não há uma associação ativa de serviço de domínio para publicar recursos.",
+                "edit_domain":"Editar domínio", "rename_note":"Alterar o nome repõe a verificação DNS.",
+                "associate":"Associar conta", "unassigned":"Sem associação", "save":"Guardar", "archive":"Arquivar",
+                "url":"URL", "state":"Estado", "latency":"Latência", "checked":"Última verificação",
+                "history":"Histórico", "disabled":"Desativado", "edit_monitor":"Editar monitor",
+                "interval":"Intervalo (segundos)", "timeout":"Timeout (segundos)", "http_min":"HTTP mínimo aceite",
+                "http_max":"HTTP máximo aceite", "monitoring":"Monitorização", "enabled":"Ativo",
+                "notification_preferences":"Preferências de notificações", "notifications":"Notificações",
+                "create_monitor":"Criar monitor", "add_monitor":"Criar monitor", "maintenance":"Janelas de manutenção",
+                "scope":"Âmbito", "all_monitors":"Todos os monitores", "starts_utc":"Início (UTC)",
+                "ends_utc":"Fim (UTC)", "suppress_events":"Suprimir eventos de incidentes", "create":"Criar",
+                "monitor_label":"monitor", "suppress":"Eventos suprimidos", "notify":"Eventos permitidos",
+                "unknown":"Desconhecido", "resource_registry":"Resource Registry"}
+            labels = en if language == "en" else pt
+            csrf_factory = current_app.jinja_env.globals.get("core_csrf_token")
+            csrf_token = csrf_factory() if callable(csrf_factory) else ""
+            accounts = []
+            if admin and account_directory is not None:
+                listing = getattr(account_directory, "list_active", None)
+                if callable(listing):
+                    try:
+                        for account in listing():
+                            account_id = account.get("id") if isinstance(account, Mapping) else getattr(account, "id", None)
+                            account_name = account.get("name") if isinstance(account, Mapping) else getattr(account, "name", None)
+                            if account_id and account_name and provider_service_id(account_id):
+                                accounts.append({"id": account_id, "name": account_name})
+                    except Exception:
+                        accounts = []
+            maintenance_windows = (monitor_repository.get_state("maintenance") or {}).get("windows", [])
+            return render_template("domain_watcher_dashboard.html", lang=language, labels=labels, status=status,
+                admin=admin, settings_url="/dashboard/admin/plugins/domain-watcher/settings",
+                csrf_token=csrf_token, accounts=accounts, domains=domains, monitors=monitors, rows=rows,
+                resource_publication=resource_publication,
+                manageable_domains=[domain for domain in domains if not domain.archived],
+                maintenance_windows=maintenance_windows,
+                notices=__import__("flask").get_flashed_messages(with_categories=True))
 
         @bp.get("/")
         def index():
@@ -316,10 +471,13 @@ a{color:#135f9b}@media(max-width:600px){main{padding:.75rem}section{padding:.7re
             current = repository.get_domain(domain_id)
             if not can_access_domain(item, current): return jsonify(error="domain_unavailable"), 404
             try:
+                if current.account_id:
+                    register_domain_resource(current, provider_service_id(current.account_id))
                 domain_service.archive(domain_id, account_id=active_account(item),
                                        superadmin=item.role == "superadmin")
                 invalidate_domain_resource(domain_id)
-                return jsonify({"domain_id": domain_id, "archived": True}), 200
+                return mutation_response({"domain_id": domain_id, "archived": True},
+                                         message="Domain archived")
             except PermissionError as exc: return jsonify(error=str(exc)), 404
 
         @bp.post("/domains/<domain_id>/hosting")
@@ -426,44 +584,95 @@ a{color:#135f9b}@media(max-width:600px){main{padding:.75rem}section{padding:.7re
             item, failure = authorized("domain-watcher:admin")
             if failure: return failure
             if item.role != "superadmin": return jsonify(error="forbidden"), 403
-            data = request.get_json(silent=True) or {}
+            data = request_data()
             account_id = data.get("account_id")
+            if account_id == "": account_id = None
             if account_id is not None and (not isinstance(account_id, str) or
                     account_directory is None or not account_directory.exists(account_id)):
                 return jsonify(error="account_unavailable"), 400
+            service_id = provider_service_id(account_id) if account_id is not None else None
+            if account_id is not None and not service_id:
+                return jsonify(error="domain_service_unavailable"), 409
             try:
                 domain = domain_service.add_admin(data.get("domain", ""), account_id)
-                register_domain_resource(domain, provider_service_id(account_id))
+                resource_id = register_domain_resource(domain, service_id)
+                if account_id is not None and resource_id is None:
+                    domain_service.archive(domain.id, superadmin=True)
+                    return jsonify(error="domain_resource_unavailable"), 503
                 emit_event("domain_watcher.domain.registered",
                     {"domain_id": domain.id, "account_id": account_id, "method": "admin"},
                     "domain-registered:" + domain.id)
-                return jsonify({"id": domain.id, "domain": domain.name}), 201
-            except ValueError as exc: return jsonify(error=str(exc)), 409
+                return mutation_response({"id": domain.id, "domain": domain.name}, status=201,
+                                         message="Domain registered")
+            except ValueError as exc:
+                if form_submission():
+                    flash("The domain could not be registered. Check its name and whether it already exists.", "error")
+                    return redirect(url_for("domain_watcher.index"), code=303)
+                return jsonify(error=str(exc)), 409
+
+        @bp.post("/admin/domains/<domain_id>/edit")
+        def admin_edit_domain(domain_id):
+            item, failure = authorized("domain-watcher:admin")
+            if failure: return failure
+            if item.role != "superadmin": return jsonify(error="forbidden"), 403
+            data = request_data()
+            domain = repository.get_domain(domain_id)
+            if domain is None or domain.archived: return jsonify(error="domain_unavailable"), 404
+            try:
+                updated = domain_service.rename(domain_id, data.get("domain", ""), superadmin=True)
+                if updated.account_id:
+                    resource_id = register_domain_resource(updated,
+                        provider_service_id(updated.account_id))
+                    if resource_id is None:
+                        return jsonify(error="domain_resource_unavailable"), 503
+                emit_event("domain_watcher.domain.renamed",
+                    {"domain_id": updated.id, "verified": updated.verified},
+                    f"domain-renamed:{updated.id}:{updated.updated_at.isoformat()}")
+                return mutation_response({"id": updated.id, "domain": updated.name,
+                                          "verified": updated.verified}, message="Domain updated")
+            except (DomainConflict, ValueError) as exc:
+                if form_submission():
+                    flash("The domain could not be updated. Check its name and whether it already exists.", "error")
+                    return redirect(url_for("domain_watcher.index"), code=303)
+                return jsonify(error=str(exc)), 409
 
         @bp.post("/admin/domains/<domain_id>/association")
         def admin_associate(domain_id):
             item, failure = authorized("domain-watcher:admin")
             if failure: return failure
             if item.role != "superadmin": return jsonify(error="forbidden"), 403
-            data = request.get_json(silent=True) or {}
+            data = request_data()
             account_id = data.get("account_id")
+            if account_id == "": account_id = None
             if account_id is not None and (not isinstance(account_id, str) or
                     account_directory is None or not account_directory.exists(account_id)):
                 return jsonify(error="account_unavailable"), 400
             previous = repository.get_domain(domain_id)
             try:
+                if account_id is not None and not provider_service_id(account_id):
+                    return jsonify(error="domain_service_unavailable"), 409
+                if previous and previous.account_id:
+                    register_domain_resource(previous,
+                        provider_service_id(previous.account_id))
                 domain = (domain_service.disassociate(domain_id, superadmin=True)
                           if account_id is None else
                           domain_service.associate(domain_id, account_id, superadmin=True))
                 if previous and previous.account_id:
                     invalidate_domain_resource(domain_id)
                 if account_id is not None:
-                    register_domain_resource(domain, provider_service_id(account_id))
+                    resource_id = register_domain_resource(domain, provider_service_id(account_id))
+                    if resource_id is None:
+                        return jsonify(error="domain_resource_unavailable"), 503
                 emit_event("domain_watcher.domain.associated",
                     {"domain_id": domain.id, "account_id": account_id},
                     f"domain-association:{domain.id}:{domain.updated_at.isoformat()}")
-                return jsonify({"domain_id": domain.id, "account_id": domain.account_id}), 200
-            except ValueError as exc: return jsonify(error=str(exc)), 404
+                return mutation_response({"domain_id": domain.id, "account_id": domain.account_id},
+                                         message="Account association updated")
+            except ValueError as exc:
+                if form_submission():
+                    flash("The account association could not be changed.", "error")
+                    return redirect(url_for("domain_watcher.index"), code=303)
+                return jsonify(error=str(exc)), 404
 
         @bp.post("/admin/domains/<domain_id>/archive")
         def admin_archive(domain_id):
@@ -472,12 +681,16 @@ a{color:#135f9b}@media(max-width:600px){main{padding:.75rem}section{padding:.7re
             if item.role != "superadmin": return jsonify(error="forbidden"), 403
             domain = repository.get_domain(domain_id)
             try:
+                if domain is not None and domain.account_id:
+                    register_domain_resource(domain,
+                        provider_service_id(domain.account_id))
                 domain_service.archive(domain_id, superadmin=True)
                 if domain is not None:
                     invalidate_domain_resource(domain.id)
                 emit_event("domain_watcher.domain.archived", {"domain_id": domain_id},
                     "domain-archived:" + domain_id)
-                return jsonify({"domain_id": domain_id, "archived": True}), 200
+                return mutation_response({"domain_id": domain_id, "archived": True},
+                                         message="Domain archived")
             except PermissionError as exc: return jsonify(error=str(exc)), 404
 
         @bp.post("/admin/monitor/run-once")
@@ -495,7 +708,8 @@ a{color:#135f9b}@media(max-width:600px){main{padding:.75rem}section{padding:.7re
             if monitor_service is None: return jsonify(error="monitor_store_unavailable"), 503
             domain = repository.get_domain(domain_id)
             if not can_access_domain(item, domain): return jsonify(error="domain_unavailable"), 404
-            data = request.get_json(silent=True) or {}
+            if domain.archived: return jsonify(error="domain_unavailable"), 404
+            data = request_data()
             try:
                 monitor = monitor_service.create(domain_id, data.get("url", ""),
                     interval_seconds=data.get("interval_seconds", 60),
@@ -504,8 +718,39 @@ a{color:#135f9b}@media(max-width:600px){main{padding:.75rem}section{padding:.7re
                     accepted_status_max=data.get("accepted_status_max", 399))
                 emit_event("domain_watcher.monitor.created", {"monitor_id": monitor.id,
                     "domain_id": domain_id}, "monitor-created:" + monitor.id)
-                return jsonify(monitor.__dict__), 201
-            except ValueError as exc: return jsonify(error=str(exc)), 400
+                return mutation_response(monitor.__dict__, status=201, message="Monitor created")
+            except (TypeError, ValueError) as exc:
+                if form_submission():
+                    flash("The monitor settings are invalid or the URL is not allowed.", "error")
+                    return redirect(url_for("domain_watcher.index"), code=303)
+                return jsonify(error=str(exc)), 400
+
+        @bp.post("/monitors/<monitor_id>/edit")
+        def edit_monitor(monitor_id):
+            item, failure = authorized("domain-watcher:manage")
+            if failure: return failure
+            if monitor_service is None: return jsonify(error="monitor_store_unavailable"), 503
+            current = monitor_repository.get_monitor(monitor_id)
+            domain = repository.get_domain(current.domain_id) if current else None
+            if current is None or not can_access_domain(item, domain) or domain.archived:
+                return jsonify(error="monitor_unavailable"), 404
+            data = request_data()
+            try:
+                updated = monitor_service.update(monitor_id, data.get("url", current.url),
+                    interval_seconds=data.get("interval_seconds", current.interval_seconds),
+                    timeout_seconds=data.get("timeout_seconds", current.timeout_seconds),
+                    accepted_status_min=data.get("accepted_status_min", current.accepted_status_min),
+                    accepted_status_max=data.get("accepted_status_max", current.accepted_status_max),
+                    enabled=bool_value(data.get("enabled"), default=current.enabled))
+                emit_event("domain_watcher.monitor.updated", {"monitor_id": monitor_id,
+                    "domain_id": domain.id, "enabled": updated.enabled},
+                    f"monitor-updated:{monitor_id}:{uuid.uuid4().hex}")
+                return mutation_response(updated.__dict__, message="Monitor updated")
+            except (TypeError, ValueError) as exc:
+                if form_submission():
+                    flash("The monitor settings are invalid or the URL is not allowed.", "error")
+                    return redirect(url_for("domain_watcher.index"), code=303)
+                return jsonify(error=str(exc)), 400
 
         @bp.get("/monitors/<monitor_id>/history")
         def monitor_history(monitor_id):
@@ -524,21 +769,22 @@ a{color:#135f9b}@media(max-width:600px){main{padding:.75rem}section{padding:.7re
             item, failure = authorized("domain-watcher:preferences")
             if failure: return failure
             if preferences is None: return jsonify(error="preferences_store_unavailable"), 503
-            data = request.get_json(silent=True) or {}
-            administrative = data.get("administrative") is True
+            data = request_data()
+            administrative = bool_value(data.get("administrative"), default=False)
             if administrative and item.role != "superadmin": return jsonify(error="forbidden"), 403
             if item.role != "superadmin" or not administrative:
                 monitor = monitor_repository.get_monitor(scope) if monitor_store_ready else None
                 domain = (repository.get_domain(monitor.domain_id) if monitor else repository.get_domain(scope))
                 if not can_access_domain(item, domain): return jsonify(error="scope_unavailable"), 404
-            enabled = data.get("enabled")
+            enabled = bool_value(data.get("enabled"), default=None)
             if not isinstance(enabled, bool): return jsonify(error="enabled_boolean_required"), 400
             if administrative: preferences.set_admin_suppressed(scope, not enabled)
             else: preferences.set_user_enabled(item.subject_id, scope, enabled)
             emit_event("domain_watcher.notification.preference_changed",
                 {"scope": scope, "enabled": enabled, "administrative": administrative},
                 "notification-preference:" + uuid.uuid4().hex)
-            return jsonify({"scope": scope, "enabled": enabled}), 200
+            return mutation_response({"scope": scope, "enabled": enabled},
+                                     message="Notification preferences saved")
 
         @bp.post("/admin/maintenance")
         def create_maintenance():
@@ -546,16 +792,24 @@ a{color:#135f9b}@media(max-width:600px){main{padding:.75rem}section{padding:.7re
             if failure: return failure
             if item.role != "superadmin": return jsonify(error="forbidden"), 403
             if maintenance is None: return jsonify(error="maintenance_store_unavailable"), 503
-            data = request.get_json(silent=True) or {}
+            data = request_data()
             try:
+                starts_at = datetime.fromisoformat(data["starts_at"])
+                ends_at = datetime.fromisoformat(data["ends_at"])
+                if starts_at.tzinfo is None: starts_at = starts_at.replace(tzinfo=timezone.utc)
+                if ends_at.tzinfo is None: ends_at = ends_at.replace(tzinfo=timezone.utc)
                 window = maintenance.create(data.get("scope", ""),
-                    datetime.fromisoformat(data["starts_at"]), datetime.fromisoformat(data["ends_at"]),
-                    suppress_incident_events=data.get("suppress_incident_events", True))
+                    starts_at, ends_at,
+                    suppress_incident_events=bool_value(data.get("suppress_incident_events"), default=True))
                 emit_event("domain_watcher.maintenance.created", {"window_id": window.id,
                     "scope": window.scope, "starts_at": window.starts_at.isoformat(),
                     "ends_at": window.ends_at.isoformat()}, "maintenance-created:" + window.id)
-                return jsonify(window.__dict__), 201
-            except (KeyError, TypeError, ValueError) as exc: return jsonify(error=str(exc)), 400
+                return mutation_response(window.__dict__, status=201, message="Maintenance window created")
+            except (KeyError, TypeError, ValueError) as exc:
+                if form_submission():
+                    flash("The maintenance window has invalid dates or scope.", "error")
+                    return redirect(url_for("domain_watcher.index"), code=303)
+                return jsonify(error=str(exc)), 400
 
         context.add_blueprint(bp, url_prefix="/domain-watcher", policies={
             "index": {"GET": "domain-watcher:view"},
@@ -567,10 +821,12 @@ a{color:#135f9b}@media(max-width:600px){main{padding:.75rem}section{padding:.7re
             "disassociate_hosting": {"DELETE": "domain-watcher:manage"},
             "hosting_resources": {"GET": "domain-watcher:manage"},
             "admin_add": {"POST": "domain-watcher:admin"},
+            "admin_edit_domain": {"POST": "domain-watcher:admin"},
             "admin_associate": {"POST": "domain-watcher:admin"},
             "admin_archive": {"POST": "domain-watcher:admin"},
             "admin_run_once": {"POST": "domain-watcher:admin"},
             "create_monitor": {"POST": "domain-watcher:manage"},
+            "edit_monitor": {"POST": "domain-watcher:manage"},
             "monitor_history": {"GET": "domain-watcher:view"},
             "set_preference": {"POST": "domain-watcher:preferences"},
             "create_maintenance": {"POST": "domain-watcher:admin"},
@@ -591,13 +847,36 @@ a{color:#135f9b}@media(max-width:600px){main{padding:.75rem}section{padding:.7re
             register = getattr(self._scheduler, "register_periodic", None)
             if not callable(register):
                 raise DomainWatcherCompatibilityError("scheduler port is incompatible")
-            register("domain-watcher.probe", interval, self._engine.run_once)
+            register("domain-watcher.probe", interval, self._run_periodic_probe)
         return None
 
     def _run_periodic_probe(self):
         if self._engine is None:
             raise DomainWatcherCompatibilityError("monitor engine unavailable")
-        return self._engine.run_once()
+        if self._repository is None or self._clock is None:
+            raise DomainWatcherCompatibilityError("worker heartbeat storage unavailable")
+        started = self._clock.now()
+        prior = self._repository.get_state("worker:probe") or {}
+        running = {**prior, "task": "probe", "status": "running",
+                   "last_started_at": started.isoformat()}
+        self._repository.set_state("worker:probe", running)
+        try:
+            results = self._engine.run_once()
+        except Exception as exc:
+            failed = {**running, "status": "error", "error_type": type(exc).__name__,
+                      "last_completed_at": self._clock.now().isoformat(),
+                      "controls": dict(self._engine.last_controls)}
+            failed["healthy_controls"] = sum(failed["controls"].values())
+            failed["control_count"] = len(failed["controls"])
+            self._repository.set_state("worker:probe", failed)
+            raise
+        completed = self._clock.now()
+        controls = dict(self._engine.last_controls)
+        self._repository.set_state("worker:probe", {**running, "status": "ok",
+            "last_completed_at": completed.isoformat(), "result_count": len(results),
+            "healthy_controls": sum(controls.values()), "control_count": len(controls),
+            "controls": controls, "error_type": None})
+        return results
 
     def shutdown(self, context):
         self._services = None
@@ -608,5 +887,7 @@ a{color:#135f9b}@media(max-width:600px){main{padding:.75rem}section{padding:.7re
         self._resource_revisions = {}
         self._repositories_to_initialize = ()
         self._periodic_task_registered = False
+        self._repository = None
+        self._clock = None
 
 def create_plugin(): return DomainWatcherPlugin()

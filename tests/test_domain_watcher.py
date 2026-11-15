@@ -2,7 +2,7 @@ import unittest
 import socket
 import ssl
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 from domain_watcher.contracts import Monitor
@@ -54,12 +54,39 @@ class DomainWatcherTests(unittest.TestCase):
         self.assertEqual(len(self.repo.get_state("associations:" + d.id)["history"]), 2)
         with self.assertRaises(PermissionError): self.service.archive(d.id, account_id="acct2")
 
+    def test_admin_rename_resets_dns_proof_and_revokes_pending_challenge(self):
+        domain = self.service.add_admin("old.example", "acct1")
+        challenge = self.service.begin_verification("old.example", "acct1")
+        renamed = self.service.rename(domain.id, "new.example", superadmin=True)
+        self.assertEqual(renamed.name, "new.example")
+        self.assertFalse(renamed.verified)
+        self.assertTrue(self.repo.get_state("challenge:old.example")["used"])
+        with self.assertRaises(VerificationError):
+            self.service.confirm_verification("old.example", "acct1")
+        with self.assertRaises(PermissionError):
+            self.service.rename(domain.id, "other.example")
+
     def test_monitor_configuration_is_bounded(self):
         d = self.service.add_admin("site.example", "acct1")
         monitors = MonitorService(self.repo)
         self.assertEqual(monitors.create(d.id, "https://site.example/").interval_seconds, 60)
         with self.assertRaises(ValueError): monitors.create(d.id, "http://site.example:8080/")
         with self.assertRaises(ValueError): monitors.create(d.id, "https://site.example/", timeout_seconds=60)
+
+    def test_monitor_edit_updates_interval_policy_and_enabled_state(self):
+        domain = self.service.add_admin("site.example", "acct1")
+        service = MonitorService(self.repo)
+        monitor = service.create(domain.id, "https://site.example/")
+        updated = service.update(monitor.id, "https://site.example/status",
+            interval_seconds=120, timeout_seconds=5, accepted_status_min=200,
+            accepted_status_max=204, enabled=False)
+        self.assertEqual(updated.id, monitor.id)
+        self.assertEqual(updated.interval_seconds, 120)
+        self.assertEqual(updated.accepted_status_max, 204)
+        self.assertFalse(updated.enabled)
+        with self.assertRaises(ValueError):
+            service.update(monitor.id, "http://site.example:8080/", interval_seconds=60,
+                timeout_seconds=5, accepted_status_min=200, accepted_status_max=399, enabled=True)
 
     def engine(self, outcomes=(), controls=None):
         self.repo.save_monitor(Monitor("m1", "d1", "https://site.example/"))
@@ -105,6 +132,17 @@ class DomainWatcherTests(unittest.TestCase):
         self.assertFalse(any(e[0] == "domain_watcher.incident.opened" for e in self.events.rows))
         self.assertEqual(self.transport.calls, 0)
 
+    def test_observability_majority_two_of_three_allows_probe(self):
+        engine = self.engine([(200, {}, 1)], Controls({"a": True, "b": True, "c": False}))
+        self.assertEqual(engine.run_once()[0].state, "ONLINE")
+        self.assertEqual(self.transport.calls, 1)
+        self.assertEqual(sum(engine.last_controls.values()), 2)
+
+    def test_observability_below_majority_keeps_target_unknown(self):
+        engine = self.engine([(500, {}, 1)], Controls({"a": True, "b": False, "c": False}))
+        self.assertEqual(engine.run_once()[0].state, "UNKNOWN")
+        self.assertEqual(self.transport.calls, 0)
+
     def test_unknown_recovery_has_no_fabricated_incident_duration(self):
         engine = self.engine([(200, {}, 1), (200, {}, 1)], Controls({"a": False, "b": False, "c": False}))
         self.assertEqual(engine.run_once()[0].state, "UNKNOWN")
@@ -147,18 +185,28 @@ class DomainWatcherTests(unittest.TestCase):
             ControlTargetsObservability(self.dns, Transport(),
                 {"one": "https://same.example/", "two": "https://same.example/x",
                  "three": "https://other.example/"})
+        with self.assertRaises(ValueError):
+            ControlTargetsObservability(self.dns, Transport(),
+                {"one": "http://a.example/", "two": "https://b.example/",
+                 "three": "https://c.example/"})
+        with self.assertRaises(ValueError):
+            ControlTargetsObservability(self.dns, Transport(),
+                {"one": "https://a.example/", "two": "https://b.example/"})
 
     def test_control_targets_load_from_official_plugin_settings_and_fail_closed(self):
         values = {
             "domain-watcher.control_target_a": "https://control-a.example/",
             "domain-watcher.control_target_b": "https://control-b.example/",
             "domain-watcher.control_target_c": "https://control-c.example/",
+            "domain-watcher.control_timeout_seconds": 2,
         }
+        transport = Transport([(204, {}, 0), (200, {}, 0), (503, {}, 0)])
         observability = SettingsControlTargetsObservability(
-            self.dns, Transport([(204, {}, 0), (200, {}, 0), (503, {}, 0)]),
+            self.dns, transport,
             SimpleNamespace(get=values.get))
         self.assertEqual(observability.check_controls(),
                          {"control-a": True, "control-b": True, "control-c": True})
+        self.assertEqual(transport.timeouts, [2, 2, 2])
         del values["domain-watcher.control_target_c"]
         self.assertEqual(observability.check_controls(), {})
 
@@ -235,12 +283,14 @@ class DomainWatcherTests(unittest.TestCase):
             def register_periodic(self, name, interval, callback): self.job = (name, interval, callback)
 
         scheduler = Scheduler()
+        accounts = AccountDirectory()
+        accounts.set_service("acct1", "domain-watcher", "domain-watcher.domains")
         resources = ResourceRegistry()
         resources.allow_service("acct1", "domain-watcher.domains")
         bundle = {"repository": self.repo,
                   "dns": self.dns, "transport": Transport(),
                   "observability": Controls(), "events": Events(), "clock": self.clock,
-                  "scheduler": scheduler, "account_directory": AccountDirectory()}
+                  "scheduler": scheduler, "account_directory": accounts}
         services = type("Services", (), {"plugin_ports": {"domain-watcher": bundle},
             "identity": type("IdentityPort", (), {"current_identity": lambda _self:
                 type("Identity", (), {"authenticated": True, "role": "superadmin",
@@ -256,11 +306,35 @@ class DomainWatcherTests(unittest.TestCase):
         self.assertEqual(stage.menus[0]["label"]["en"], "Domains and monitoring")
         self.assertEqual(scheduler.job[:2], ("domain-watcher.probe", 60))
         app = Flask("domain-watcher-test")
+        app.secret_key = "test-only"
+        app.jinja_env.globals["core_csrf_token"] = lambda: "c" * 43
         blueprint, options, _permission, _policies = stage.blueprints[0]
         app.register_blueprint(blueprint, **options)
-        response = app.test_client().get("/domain-watcher/")
+        client = app.test_client()
+        response = client.get("/domain-watcher/")
         self.assertEqual(response.status_code, 200)
         self.assertIn("Domínios e monitorização", response.get_data(as_text=True))
+        body = response.get_data(as_text=True)
+        self.assertIn("core_csrf_token", app.jinja_env.globals)
+        self.assertIn('name="csrf_token" value="' + "c" * 43, body)
+        self.assertIn("/dashboard/admin/plugins/domain-watcher/settings", body)
+        self.assertIn('name="domain"', body)
+        self.assertIn('name="account_id"', body)
+        self.assertIn("Adicionar domínio de demonstração", body)
+        self.assertIn("Resource Registry", body)
+        self.assertIn('name="csrf_token"', body)
+        self.assertNotIn("Os adapters de monitorização ou o scheduler ainda não estão operacionais.", body)
+        self.clock.value = datetime.now(timezone.utc)
+        self.assertEqual(scheduler.job[2]()[0:], ())
+        status = client.get("/domain-watcher/?format=json").json["status"]
+        self.assertTrue(status["worker_available"], self.repo.get_state("worker:probe"))
+        self.assertTrue(status["scheduler_active"])
+        self.assertFalse(status["fully_operational"])
+        self.assertEqual(status["monitor_count"], 0)
+        # New administrative endpoints remain protected by their declared SDK policies.
+        policies = stage.blueprints[0][3]
+        self.assertEqual(policies["admin_edit_domain"], {"POST": "domain-watcher:admin"})
+        self.assertEqual(policies["edit_monitor"], {"POST": "domain-watcher:manage"})
 
     def test_domain_resource_uses_registry_v1_and_is_independent_of_servers(self):
         from core.contracts import CoreConfig

@@ -1,5 +1,27 @@
 # Domain Watcher — requisitos do Core e do Registry
 
+## Situação atual DW-08 — 15-11-2026
+
+### Contratos obrigatórios e disponibilidade
+
+| Capacidade | Contrato mínimo | Estado em código/Atlas |
+|---|---|---|
+| Store durável | Handle `core.plugin_storage` scoped ao plugin; transações atómicas, migrações versionadas, recuperação pós-restart, isolamento e erros explícitos | Adapter feito e coberto por testes. Contrato existe; ainda por verificar uma escrita DW-08 e respetiva recuperação na instância DEV. A SQLite privada é apenas adapter de compatibilidade explícito, não é composta ao mesmo tempo. |
+| Scheduler supervisionado | `periodic_tasks` + `context.register_periodic_task`, intervalo 60 s, exclusão de sobreposição, timeout, recuperação e shutdown | Contrato e callback existem. DEV reportou oito callbacks de 60–61 s na missão anterior. O novo dashboard usa heartbeat do callback; a versão candidata ainda não está instalada/testada. O SDK não oferece health independente do scheduler. |
+| Diretório/contexto de contas | `core.account_directory.list_active/exists` e `core.account_context(account_id)` para confirmar serviço e escopo | Adapters oficiais existem e têm testes. Uso runtime na nova UI ainda por confirmar; só contas com serviço `domain-watcher` ativo podem ser escolhidas para publicar recursos. Não criar diretório paralelo. |
+| Resource Registry | `context.resources.register/update/invalidate/discover/relate/unrelate` e resolução de serviço autorizada; tipo `domain` e relação allowlisted | Contrato v1 usado pelo plugin; testes cobrem publicação/associação. Publicação de um domínio real em DEV é critério pendente desta missão. Não guardar monitor, incidentes, resultados ou outbox no Registry. |
+| Dispatcher de notificações | Consumir outbox, ack/retry/backoff, idempotency key/deduplicação, dead-letter/alarme, resolução autorizada de destinos e aplicação das preferências/manutenção | Ainda indisponível no Core. O plugin guarda eventos estruturados no outbox; não envia email nem cria SMTP alternativo. Bloqueia a entrega, não a execução do motor. |
+| Definições administrativas | Provider de configuração do plugin; `get()` scoped por plugin; formulário Superadmin com CSRF e gravação durável | Contrato genérico disponível e usado pelas três URLs de controlo e timeout no manifesto 0.2.0. A instância DEV observada ainda tem formulário da versão anterior até upgrade. |
+
+### Pedidos concretos ao responsável Core/integração
+
+1. **Sem alteração de Core pedida para storage, contas, scheduler ou Registry v1** se a composição DEV atual continuar a fornecer os contratos acima. Falta evidência da wheel candidata no host.
+2. **Dispatcher (bloqueio real à entrega):** fornecer consumo do outbox com ack, retry/backoff e deduplicação durável; identificar destinos de utilizador/conta dentro do contexto autorizado; aplicar preferências individuais/conta, revogação e supressão por manutenção; expor health/lag e política de dead-letter. Não enviar mensagens durante DW-08.
+3. **Health do scheduler (melhoria, não bloqueio):** se o Core puder expor estado do processo, tarefa registada, último sucesso/erro e próximo ciclo por API host-only, fornecer interface somente leitura para status admin. Até lá a UI declara claramente que usa heartbeat de execução do próprio callback, não status nativo do scheduler.
+4. **Resource Registry/serviço de domínio:** assegurar associação oficial da conta demo a `domain-watcher.domains` e allowlists necessárias. Se não houver conta demo sem clientes, o Core deve disponibilizar um contexto administrativo de demonstração/conta interna; o plugin não deve inventar associação de serviço nem escolher conta cliente.
+
+Capacidades implementáveis sem contrato novo: máquina de estados, probes HTTP, proteção de observabilidade, UI do plugin, validação SSRF, transições/incidentes, janelas de manutenção, preferências e escrita idempotente de eventos no adapter/outbox. Entrega de notificações, saúde nativa do scheduler e associação provider service/account são dependências host, não APIs privadas a imitar.
+
 ## Referência verificada DW-06
 
 Após o restart de instalação, Core e `47flare-core-plugin-worker.service` apontam ambos para `/opt/47flare-core-standalone/releases/atlas-plugin-infrastructure-1fd3e57/app`. O source define `CORE_API_VERSION = 1.1.0`. O documento normativo instalado descreve armazenamento e scheduler como APIs host e periodic tasks como extensão candidata v1; `feature/atlas-resource-registry` em `b4f8953` não é a tree atual do DEV. O Core não foi alterado nesta missão.
@@ -138,3 +160,15 @@ Não foram criados domínios, monitores ou resultados; não houve requests DNS/H
 ### Verificação de código
 
 49 testes focados aprovados; suite completa aplicável com 1.147 aprovados e 17 ignorados. O harness de wheel instalado localmente verificou verified-wheel composition, root de recursos do Blueprint, rota 200 e Core health 200. A branch `feature/domain-watcher` foi publicada no commit `9187ae5`.
+
+## Atualização DW-08 — 15-11-2026 (sobrepõe o estado histórico DW-06/DW-07)
+
+A versão instalada conhecida no início desta missão é 0.1.2, ativa segundo a evidência DW-07B. A sessão autenticada do Atlas abriu a página plugin settings e mostrou os três campos A/B/C, mas o HTML é da versão instalada anterior e ainda não tem timeout configurável. A página `/domain-watcher/` mostra a mensagem estática anterior, zero domínios e zero monitores. Isto confirma que a wheel candidata DW-08 não está ainda instalada. Não se alteraram definições, dados ou permissões do DEV nesta fase da implementação.
+
+O código candidato 0.2.0 acrescenta a configuração de timeout ao manifesto, ligação para o ecrã oficial settings, UI e heartbeat. A página de definições genérica é fornecida pelo Core; o plugin não cria uma rota de configuração alternativa. Endpoints de incidentes HTTP 500/timeout/recuperação foram verificados por simuladores em testes, não contra website público. Não foi ainda feito probe HTTP real em DEV e não existem dados que comprovem domínio, monitor, latência, incidente, outbox, persistência pós-restart ou publicação `domain` no Registry nesta revisão.
+
+Testes locais nesta revisão: 45 casos específicos de Domain Watcher (`test_domain_watcher*.py`) e 1.151 casos na suite completa, com 17 ignorados e zero falhas. Essa evidência não substitui instalação/integração no host.
+
+Bloqueios operacionais concretos: (a) publicar e aplicar a wheel 0.2.0 pelo catálogo/Plugin Manager; (b) fornecer controlos HTTPS válidos e independentes pela página oficial de settings; (c) identificar um contexto/conta de demonstração, sem clientes, com serviço `domain-watcher.domains` para a publicação Registry; (d) confirmar execução automática e armazenamento depois de restart. Entrega real de notificações permanece bloqueada por dispatcher oficial e não será tentada.
+
+Proposta explícita de health status ao Core: contrato de leitura com `worker_id`, composição aplicada, estado `active/stopped/error`, `last_started_at`, `last_success_at`, `last_error_category`, ciclo atual/duração e `next_run_at`, sem acesso do plugin aos dados privados do worker nem a endpoints administrativos alternativos. É melhoria futura; por agora a UI usa heartbeat salvo pelo callback e mostra o resultado mais recente, marcando o estado parcial quando falta evidência.

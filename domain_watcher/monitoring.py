@@ -5,7 +5,7 @@ from datetime import datetime
 import socket
 import ssl
 from time import monotonic
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 from .contracts import ProbeResult
 from .security import UnsafeTarget, public_addresses, validate_url
@@ -18,6 +18,7 @@ class MonitorEngine:
         self.repo, self.dns, self.transport = repository, dns, transport
         self.observability, self.events, self.clock = observability, events, clock
         self.maintenance = maintenance
+        self.last_controls = {}
         self.fail_threshold, self.recover_threshold = fail_threshold, recover_threshold
         self.max_redirects, self.max_response_bytes = max_redirects, max_response_bytes
 
@@ -56,10 +57,11 @@ class MonitorEngine:
             if not isinstance(controls, dict): controls = {}
         except Exception:
             controls = {}
-        # Require a majority of at least three independent controls. Partial loss
-        # still permits observation; total/majority loss makes all probes UNKNOWN.
-        healthy = sum(v is True for v in controls.values())
-        observable = len(controls) >= 3 and healthy >= (len(controls)//2 + 1)
+        # Three configured independent controls are required. Two healthy
+        # controls permit observation; a tie or smaller set fails closed.
+        self.last_controls = {str(key): value is True for key, value in controls.items()}
+        healthy = sum(self.last_controls.values())
+        observable = len(self.last_controls) == 3 and healthy >= 2
         outcomes = []
         for monitor in self.repo.list_monitors():
             if not monitor.enabled:
@@ -206,13 +208,15 @@ class MonitorEngine:
 class ControlTargetsObservability:
     """Tests configured, distinct external control targets without hard-coded vendors."""
     def __init__(self, dns, transport, targets, *, timeout_seconds=3):
-        if not isinstance(targets, dict) or len(targets) < 3:
-            raise ValueError("at least three configured control targets are required")
+        if not isinstance(targets, dict) or len(targets) != 3:
+            raise ValueError("exactly three configured control targets are required")
         hosts = []
         for key, url in targets.items():
             if not isinstance(key, str) or not key or len(key) > 48:
                 raise ValueError("control target identifiers must be short strings")
             hostname, _port = validate_url(url)
+            if urlsplit(url).scheme != "https":
+                raise ValueError("control targets must use HTTPS")
             if hostname in hosts:
                 raise ValueError("control targets must use distinct hostnames")
             hosts.append(hostname)
@@ -238,7 +242,10 @@ class SettingsControlTargetsObservability:
     """Load the three host-configured independent controls on each cycle."""
     def __init__(self, dns, transport, settings, *, timeout_seconds=3):
         self.dns, self.transport, self.settings = dns, transport, settings
-        self.timeout_seconds = timeout_seconds
+        try:
+            self.timeout_seconds = min(max(int(timeout_seconds), 1), 5)
+        except (TypeError, ValueError):
+            self.timeout_seconds = 3
 
     def check_controls(self):
         if self.settings is None or not callable(getattr(self.settings, "get", None)):
@@ -249,9 +256,11 @@ class SettingsControlTargetsObservability:
         }
         if any(not isinstance(url, str) or not url.strip() for url in targets.values()):
             return {}
+        configured_timeout = self.settings.get("domain-watcher.control_timeout_seconds",
+                                              self.timeout_seconds)
         try:
             return ControlTargetsObservability(self.dns, self.transport, targets,
-                timeout_seconds=self.timeout_seconds).check_controls()
+                timeout_seconds=configured_timeout).check_controls()
         except (TypeError, ValueError):
             return {}
 

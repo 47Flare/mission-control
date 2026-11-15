@@ -42,9 +42,10 @@ class DNS:
 
 
 class Transport:
-    def __init__(self, outcomes=()): self.outcomes = list(outcomes); self.calls = 0
+    def __init__(self, outcomes=()): self.outcomes = list(outcomes); self.calls = 0; self.timeouts = []
     def request(self, url, addresses, timeout, max_bytes):
         self.calls += 1
+        self.timeouts.append(timeout)
         outcome = self.outcomes.pop(0) if self.outcomes else (200, {}, 0)
         if isinstance(outcome, Exception): raise outcome
         return outcome
@@ -65,6 +66,8 @@ class Events:
 class AccountDirectory:
     def __init__(self): self.service_map = {}
     def exists(self, account_id): return account_id in {"acct1", "acct2"}
+    def list_active(self): return ({"id": "acct1", "name": "Demo one"},
+                                  {"id": "acct2", "name": "Demo two"})
     def service_id(self, account_id, provider_id):
         return self.service_map.get((account_id, provider_id))
     def set_service(self, account_id, provider_id, service_id):

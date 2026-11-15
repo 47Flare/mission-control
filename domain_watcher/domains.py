@@ -106,6 +106,27 @@ class DomainService:
         if not superadmin: raise PermissionError("administrator required")
         return self.associate(domain_id, None, superadmin=True)
 
+    def rename(self, domain_id, name, *, superadmin=False):
+        if not superadmin: raise PermissionError("administrator required")
+        name = canonical_domain(name)
+        with self.repo.transaction():
+            domain = self.repo.get_domain(domain_id)
+            if not domain or domain.archived:
+                raise ValueError("domain not found")
+            existing = self.repo.find_domain(name)
+            if existing and existing.id != domain_id:
+                raise DomainConflict("domain already exists")
+            if domain.name == name:
+                return domain
+            now = self.clock.now()
+            challenge = self.repo.get_state("challenge:" + domain.name)
+            if challenge:
+                self.repo.set_state("challenge:" + domain.name,
+                                    {"used": True, "token_hash": ""})
+            updated = replace(domain, name=name, verified=False, updated_at=now)
+            self.repo.save_domain(updated)
+        return updated
+
     def archive(self, domain_id, *, account_id=None, superadmin=False):
         domain = self.repo.get_domain(domain_id)
         if not domain or (not superadmin and domain.account_id != account_id):

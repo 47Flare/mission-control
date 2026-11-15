@@ -1,6 +1,6 @@
 {
   "name": "domain-watcher",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "api_min": "1.1.0",
   "api_max": "1.1.0",
   "dependencies": [],
@@ -14,14 +14,15 @@
   "configuration": [
     "domain-watcher.control_target_a",
     "domain-watcher.control_target_b",
-    "domain-watcher.control_target_c"
+    "domain-watcher.control_target_c",
+    "domain-watcher.control_timeout_seconds"
   ],
   "configuration_schema": [
     {
       "key": "domain-watcher.control_target_a",
       "type": "string",
       "label": {"pt": "URL de controlo A", "en": "Control URL A"},
-      "description": {"pt": "Destino HTTPS independente usado para distinguir falha do observador.", "en": "Independent HTTPS target used to distinguish observer failure."},
+      "description": {"pt": "URL HTTPS pública para health check; use três hostnames distintos. Endereços privados ou redirecionamentos para redes privadas são rejeitados.", "en": "Public HTTPS health-check URL; use three distinct hostnames. Private addresses and redirects into private networks are rejected."},
       "required": false,
       "max_length": 512
     },
@@ -29,7 +30,7 @@
       "key": "domain-watcher.control_target_b",
       "type": "string",
       "label": {"pt": "URL de controlo B", "en": "Control URL B"},
-      "description": {"pt": "Use um hostname diferente do controlo A.", "en": "Use a hostname different from control A."},
+      "description": {"pt": "Segundo health check HTTPS público num hostname independente; SSRF é bloqueado.", "en": "Second public HTTPS health check on an independent hostname; SSRF is blocked."},
       "required": false,
       "max_length": 512
     },
@@ -37,9 +38,19 @@
       "key": "domain-watcher.control_target_c",
       "type": "string",
       "label": {"pt": "URL de controlo C", "en": "Control URL C"},
-      "description": {"pt": "Use um terceiro hostname independente.", "en": "Use a third independent hostname."},
+      "description": {"pt": "Terceiro health check HTTPS público num hostname independente; SSRF é bloqueado.", "en": "Third public HTTPS health check on an independent hostname; SSRF is blocked."},
       "required": false,
       "max_length": 512
+    },
+    {
+      "key": "domain-watcher.control_timeout_seconds",
+      "type": "integer",
+      "label": {"pt": "Timeout dos controlos (segundos)", "en": "Control timeout (seconds)"},
+      "description": {"pt": "Tempo máximo de cada pedido HTTPS de observabilidade.", "en": "Maximum duration for each HTTPS observability request."},
+      "required": false,
+      "minimum": 1,
+      "maximum": 5,
+      "default": 3
     }
   ],
   "permissions": [
