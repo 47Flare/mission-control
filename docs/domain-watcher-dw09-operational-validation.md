@@ -25,9 +25,11 @@ Monitor de teste: `2ce31159b37649ac847a00551d7b5fe4`; intervalo 60 s; timeout co
 | 06:27:29–06:29:31 | `/status/200` | 200, ONLINE; 129/121/132 ms | Recuperação após dois sucessos |
 | 06:42:11 | `/status/200` | 200, ONLINE, 130 ms | Probe após restart usado para recuperar o callback demorado |
 | 06:43:11 | `/status/200` | `UNKNOWN`, `observer_unhealthy`, sem código/latência | Com apenas 1/3 controlos saudáveis, ambos os monitores ficaram UNKNOWN; nenhum incidente novo foi aberto |
-| 06:44:12–06:45:13 | `/status/200` | 200, ONLINE, 138/132 ms | Após repor 3/3 controlos, o segundo sucesso restaurou ONLINE |
+| 06:44:12–06:46:14 | `/status/200` | três 200, ONLINE, 117–138 ms | Após repor 3/3 controlos, o segundo sucesso restaurou ONLINE |
 | 06:47:17 | `/status/503` | 503, resultado de probe OFFLINE, 148 ms; estado agregado permaneceu ONLINE | Uma única falha não abriu incidente |
-| 06:51:01 | `/status/200` | 200, ONLINE, 146 ms | Ciclo retomado depois do restart oficial; monitor regressou ao endpoint de sucesso |
+| 06:51:01–07:04:22 | `/status/200` | 14 resultados 200/ONLINE, 121–229 ms | Ciclos de 60–62 s contínuos após restart do worker |
+
+O histórico oficial apresentou 41 resultados persistidos: 33 HTTP 200, quatro HTTP 500, dois HTTP 404, um HTTP 503 e um `UNKNOWN` (`observer_unhealthy`). O endpoint `/timeout` não gerou resultado, como detalhado abaixo.
 
 O monitor original `https://example.com/` permaneceu ONLINE (200) durante a validação. O recurso de domínio continuou publicado no Resource Registry.
 
