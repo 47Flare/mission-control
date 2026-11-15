@@ -31,7 +31,7 @@
     </div></section>{% endfor %}
   {% endif %}
   <section class="panel"><h2><span data-pt="Relações entre recursos" data-en="Resource relations">Relações entre recursos</span></h2>
-    {% for relation in relations %}<div class="edge"><span>{{ relation.source }}</span><span class="arrow">→ {{ relation.type }} →</span><span>{{ relation.target }}</span><span class="chip">{{ relation.provider }}</span><span class="status-{{ relation.status }}">{{ relation.status_label }}</span></div>
+    {% for relation in relations %}<div class="edge"><span>{{ relation.source }}</span><span class="arrow">→ {{ relation.type }} →</span><span>{{ relation.target }}</span><span class="chip">{{ relation.provider }}</span><span class="status-{{ relation.status }}" data-pt="{{ relation.status_pt }}" data-en="{{ relation.status_en }}">{{ relation.status_label }}</span></div>
     {% else %}<div class="empty"><span data-pt="Não há relações registadas nesta conta." data-en="There are no registered relations for this account.">Não há relações registadas nesta conta.</span></div>{% endfor %}
   </section>
   <section class="panel"><h2><span data-pt="Associações e gestão" data-en="Associations and management">Associações e gestão</span></h2>

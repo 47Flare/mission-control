@@ -205,6 +205,8 @@ class Core2PhaseBTests(unittest.TestCase):
         self.assertIn("Synthetic Domain", html)
         self.assertIn("Synthetic Hosting A", html)
         self.assertIn("Synthetic Hosting B", html)
+        self.assertIn('data-pt="Indisponível"', html)
+        self.assertIn('data-en="Unavailable"', html)
         self.assertEqual(html.count("synthetic.domain.hosted_on"), 2)
         for private_value in ("https://private.invalid", "/private/root", "never-render",
                               "private-domain-reference", "DO NOT SHOW OTHER TENANT"):

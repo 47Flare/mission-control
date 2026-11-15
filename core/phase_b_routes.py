@@ -239,6 +239,8 @@ def register_phase_b_routes(app, store):
             relations.append({"type": row["type"], "provider": row["provider_id"],
                               "source": source["label"], "target": target["label"],
                               "status": effective,
+                              "status_pt": _RESOURCE_STATUS_LABELS[effective][0],
+                              "status_en": _RESOURCE_STATUS_LABELS[effective][1],
                               "status_label": _RESOURCE_STATUS_LABELS[effective][
                                   1 if language == "en" else 0]})
 
