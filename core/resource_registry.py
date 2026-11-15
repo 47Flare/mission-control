@@ -60,6 +60,19 @@ def _metadata(value, schema):
     return encoded
 
 
+def _admin_display_label(resource_type, metadata, resource_id):
+    for key in ("name", "label", "display_name", "fqdn", "domain"):
+        value = metadata.get(key)
+        if not isinstance(value, str):
+            continue
+        value = value.strip()
+        if (value and len(value) <= 160 and "://" not in value
+                and "/" not in value and "\\" not in value
+                and re.search(r"(?i)(password|passwd|secret|token|credential|private.?key)", value) is None):
+            return value
+    return f"{resource_type} · {resource_id[-8:]}"
+
+
 @dataclass(frozen=True)
 class Resource:
     id: str
@@ -362,6 +375,53 @@ class SQLiteResourceRegistry:
             return tuple(dict(row) for row in db.execute(
                 "SELECT occurred_at,actor_plugin,account_id,event,entity_id "
                 "FROM core_resource_audit ORDER BY id"))
+        finally:
+            db.close()
+
+    def admin_account_snapshot(self, account_id):
+        """Return a read-only, account-bounded projection for Core admin routes.
+
+        This is deliberately not part of ``context.resources`` or the plugin
+        SDK. Callers must first authorize the current Core Superadmin and
+        verify the account through the Core account store. External references
+        and raw plugin metadata are never returned by this projection.
+        """
+        account_id = _text(account_id, "account_id", 64)
+        db = self._connect()
+        try:
+            resources = tuple({
+                "id": row["id"], "type": row["resource_type"],
+                "provider_id": row["provider_id"], "service_id": row["service_id"],
+                "status": row["status"],
+                "label": _admin_display_label(row["resource_type"],
+                    json.loads(row["metadata_json"]), row["id"]),
+                "provider_active": bool(row["provider_active"]),
+                "provider_epoch_current": row["provider_epoch"] == row["current_epoch"],
+            } for row in db.execute("""SELECT r.id,r.resource_type,r.provider_id,r.service_id,
+                    r.provider_epoch,r.status,r.metadata_json,p.active AS provider_active,
+                    p.epoch AS current_epoch
+                FROM core_resources r LEFT JOIN resource_registry_providers p
+                  ON p.plugin_id=r.provider_id
+                WHERE r.account_id=? ORDER BY r.resource_type,r.provider_id,r.id""",
+                (account_id,)).fetchall())
+            relations = tuple({
+                "id": row["id"], "type": row["relation_type"],
+                "source_id": row["source_id"], "target_id": row["target_id"],
+                "provider_id": row["provider_id"], "status": row["status"],
+                "provider_active": bool(row["provider_active"]),
+                "provider_epoch_current": row["provider_epoch"] == row["current_epoch"],
+                "source_status": row["source_status"],
+                "target_status": row["target_status"],
+            } for row in db.execute("""SELECT x.id,x.relation_type,x.source_id,x.target_id,
+                    x.provider_id,x.provider_epoch,x.status,p.active AS provider_active,
+                    p.epoch AS current_epoch,s.status AS source_status,t.status AS target_status
+                FROM core_resource_relations x
+                LEFT JOIN resource_registry_providers p ON p.plugin_id=x.provider_id
+                LEFT JOIN core_resources s ON s.id=x.source_id AND s.account_id=x.account_id
+                LEFT JOIN core_resources t ON t.id=x.target_id AND t.account_id=x.account_id
+                WHERE x.account_id=? ORDER BY x.relation_type,x.id""",
+                (account_id,)).fetchall())
+            return {"resources": resources, "relations": relations}
         finally:
             db.close()
 

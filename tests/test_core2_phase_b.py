@@ -10,6 +10,7 @@ from core.administration import AdministrationStore
 from core.local_auth import LocalAuthStore
 from core.contracts import PluginManifest
 from core.plugins import PluginSource
+from core.phase_b_routes import _safe_service_label
 from core.standalone import create_standalone_app, initialize_standalone_instance
 
 
@@ -137,6 +138,109 @@ class Core2PhaseBTests(unittest.TestCase):
                 html = response.get_data(as_text=True)
                 self.assertIn('/dashboard/core-admin-ui.js?', html)
                 self.assertNotIn('<script>', html)
+
+    def test_customer_infrastructure_view_is_superadmin_only_and_has_useful_empty_state(self):
+        account_id = self.store.mutate(self.actor, "account_create",
+                                       {"name": "Synthetic Infrastructure Account"})
+        path = f"/dashboard/admin/core/accounts/{account_id}/infrastructure"
+        self.assertEqual(self.app.test_client().get(path).status_code, 401)
+        response = self.admin.get(path)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertIn(b"Synthetic Infrastructure Account", response.data)
+        self.assertIn("Ainda não há recursos registados para esta conta".encode(), response.data)
+        self.assertEqual(self.admin.get(
+            "/dashboard/admin/core/accounts/unknown-account/infrastructure").status_code, 404)
+
+    def test_customer_infrastructure_view_renders_registry_relations_without_private_metadata(self):
+        account_id = self.store.mutate(self.actor, "account_create",
+                                       {"name": "Synthetic Graph Account"})
+        other_id = self.store.mutate(self.actor, "account_create",
+                                     {"name": "Synthetic Other Graph Account"})
+        registry = self.app.extensions["47flare.resource_registry"]
+        registry.synchronize_lifecycle({"synthetic-provider": True})
+        manager = self.app.extensions["47flare.plugin_manager"]
+        manager.states["synthetic-provider"] = "enabled"
+        db = registry._connect()
+        try:
+            now = "2032-01-01T00:00:00+00:00"
+            resources = (
+                ("res_synthetic_domain", "domain", account_id, "synthetic-provider",
+                 "synthetic.inventory", 1, "private-domain-reference", 1, "active",
+                 '{"name":"Synthetic Domain","endpoint":"https://private.invalid",'
+                 '"path":"/private/root","password":"never-render"}', now, now, now),
+                ("res_synthetic_hosting_a", "hosting", account_id, "synthetic-provider",
+                 "synthetic.inventory", 1, "private-hosting-reference-a", 1, "active",
+                 '{"name":"Synthetic Hosting A"}', now, now, now),
+                ("res_synthetic_hosting_b", "hosting", account_id, "synthetic-provider",
+                 "synthetic.inventory", 1, "private-hosting-reference-b", 1, "active",
+                 '{"name":"Synthetic Hosting B"}', now, now, now),
+                ("res_other_tenant", "domain", other_id, "synthetic-provider",
+                 "synthetic.inventory", 1, "private-other-reference", 1, "active",
+                 '{"name":"DO NOT SHOW OTHER TENANT"}', now, now, now),
+            )
+            db.executemany("""INSERT INTO core_resources
+                (id,resource_type,account_id,provider_id,service_id,provider_epoch,
+                 external_ref,incarnation,status,metadata_json,revision,last_validated_at,
+                 created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?, ?,1,?,?,?)""", resources)
+            db.executemany("""INSERT INTO core_resource_relations
+                (id,account_id,source_id,target_id,relation_type,provider_id,
+                 provider_epoch,status,revision,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,1,'active',1,?,?)""", (
+                    ("rel_synthetic_a", account_id, "res_synthetic_domain",
+                     "res_synthetic_hosting_a", "synthetic.domain.hosted_on",
+                     "synthetic-provider", now, now),
+                    ("rel_synthetic_b", account_id, "res_synthetic_domain",
+                     "res_synthetic_hosting_b", "synthetic.domain.hosted_on",
+                     "synthetic-provider", now, now),
+                ))
+            db.commit()
+        finally:
+            db.close()
+
+        response = self.admin.get(
+            f"/dashboard/admin/core/accounts/{account_id}/infrastructure")
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        self.assertIn("Synthetic Domain", html)
+        self.assertIn("Synthetic Hosting A", html)
+        self.assertIn("Synthetic Hosting B", html)
+        self.assertEqual(html.count("synthetic.domain.hosted_on"), 2)
+        for private_value in ("https://private.invalid", "/private/root", "never-render",
+                              "private-domain-reference", "DO NOT SHOW OTHER TENANT"):
+            self.assertNotIn(private_value, html)
+
+    def test_authenticated_client_cannot_open_account_infrastructure_admin_page(self):
+        result = self.store.create_customer_operation(self.actor, secrets.token_urlsafe(32),
+            self.make_operation(email="infrastructure.client@example.test"),
+            available_capabilities=("servers:view",),
+            available_features=("core.client_services",))
+        token = self.store.issue_activation(result["user_id"], self.actor)
+        self.assertTrue(self.store.activate_client(
+            token, "Synthetic-Infrastructure-Client-Passphrase-2032!"))
+        client = self.app.test_client()
+        client.get("/dashboard/client/login")
+        with client.session_transaction() as session:
+            csrf = session["csrf"]
+        login = client.post("/dashboard/client/login", data={
+            "email": "infrastructure.client@example.test",
+            "password": "Synthetic-Infrastructure-Client-Passphrase-2032!",
+            "csrf": csrf,
+        })
+        self.assertEqual(login.status_code, 303)
+        self.assertEqual(client.get(
+            f"/dashboard/admin/core/accounts/{result['account_id']}/infrastructure").status_code,
+            403)
+        self.assertEqual(client.get(
+            "/dashboard/admin/core/accounts/another-account/infrastructure").status_code,
+            403)
+
+    def test_infrastructure_service_label_does_not_render_endpoints_or_secrets(self):
+        self.assertEqual(_safe_service_label({"name": "Inventory"}), "Inventory")
+        self.assertEqual(_safe_service_label({"name": "https://private.example"}),
+                         "Serviço associado")
+        self.assertEqual(_safe_service_label({"name": "SMTP password=hidden"}),
+                         "Serviço associado")
 
     def test_admin_can_register_only_a_manifest_declared_plugin_service_key(self):
         manager = self.app.extensions["47flare.plugin_manager"]

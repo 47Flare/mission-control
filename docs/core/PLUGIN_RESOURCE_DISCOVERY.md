@@ -77,7 +77,7 @@ As consultas não aceitam uma conta indicada pelo browser/plugin. O `account_id`
 4. Registo e relações são transacionais e auditados. Repetições não duplicam recursos/relações. Atualizações usam `expected_revision`; conflitos concorrentes falham com `ResourceRegistryConflict`.
 5. Recursos `stale`, `revoked` ou `unavailable` deixam de aparecer em descoberta operacional. O fornecedor pode revalidar um `stale`; `revoked` cria uma nova identidade de recurso, evitando reutilizar grants ligados à identidade anterior.
 
-Não há listagem global para plugins. Superadmin continua a usar as páginas administrativas existentes; esta extensão ainda não cria um browser administrativo global para o Registry.
+Não há listagem global para plugins. O Superadmin dispõe da vista administrativa Core por conta em `GET /dashboard/admin/core/accounts/<account_id>/infrastructure`, documentada em `CORE_CUSTOMER_INFRASTRUCTURE_VIEW.md`. Essa página lê apenas o Registry v1 para a conta já validada, omite referências externas e metadata bruta e não altera relações. Não faz parte do SDK e não dá acesso global aos plugins.
 
 ## Lifecycle
 

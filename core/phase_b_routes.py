@@ -7,6 +7,7 @@ they never provision remote resources.
 from __future__ import annotations
 
 import secrets
+import re
 
 from flask import abort, current_app, jsonify, redirect, render_template, request
 
@@ -106,6 +107,37 @@ def _send_invite(store, identity, user_id):
     return result.state
 
 
+_RESOURCE_TYPE_LABELS = {
+    "server": ("Servidor", "Server"),
+    "virtual_machine": ("Máquina virtual", "Virtual machine"),
+    "vm": ("Máquina virtual", "Virtual machine"),
+    "container": ("Container", "Container"),
+    "hosting": ("Alojamento", "Hosting"),
+    "site": ("Site", "Site"),
+    "domain": ("Domínio", "Domain"),
+    "directory": ("Diretório", "Directory"),
+    "database_service": ("Serviço de bases de dados", "Database service"),
+    "database": ("Base de dados", "Database"),
+}
+_RESOURCE_STATUS_LABELS = {
+    "active": ("Ativo", "Active"),
+    "stale": ("Desatualizado", "Stale"),
+    "revoked": ("Revogado", "Revoked"),
+    "unavailable": ("Indisponível", "Unavailable"),
+}
+
+
+def _safe_service_label(service):
+    if service is None:
+        return "Serviço indisponível"
+    value = service.get("name")
+    if (not isinstance(value, str) or not value.strip() or len(value) > 120
+            or "://" in value or "/" in value or "\\" in value
+            or re.search(r"(?i)(password|passwd|secret|token|credential|private.?key)", value)):
+        return "Serviço associado"
+    return value.strip()
+
+
 def register_phase_b_routes(app, store):
     def csrf_required():
         csrf = current_app.extensions.get("47flare.csrf")
@@ -131,6 +163,116 @@ def register_phase_b_routes(app, store):
             mail_available=bool(current_app.extensions.get("47flare.core_transactional_mailer")
                                 and current_app.extensions["47flare.core_transactional_mailer"].configured),
             operation_key=secrets.token_urlsafe(32)))
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+    @app.get("/dashboard/admin/core/accounts/<account_id>/infrastructure")
+    def core_account_infrastructure_page(account_id):
+        identity, manager = _context()
+        accounts = store.snapshot().get("accounts", ())
+        account = next((row for row in accounts if row.get("id") == account_id), None)
+        if account is None:
+            abort(404)
+
+        registry = current_app.extensions.get("47flare.resource_registry")
+        registry_available = registry is not None
+        try:
+            projection = (registry.admin_account_snapshot(account_id) if registry
+                         else {"resources": (), "relations": ()})
+            service_rows = store.resource_services_for_account(account_id)
+        except Exception:
+            current_app.logger.error("Core account infrastructure read failed")
+            return "A infraestrutura da conta não está disponível.", 503
+
+        services = {row["id"]: row for row in service_rows}
+        requested_language = request.args.get("lang")
+        language = requested_language if requested_language in {"pt", "en"} else (
+            request.accept_languages.best_match(["pt", "en"]) or "pt")
+        resources = []
+        by_id = {}
+        for row in projection["resources"]:
+            plugin_id = row["provider_id"]
+            plugin_active = (plugin_id == "core" or manager.states.get(plugin_id) == "enabled")
+            service = services.get(row["service_id"])
+            service_active = (plugin_id == "core" and row["service_id"] == "core.server_inventory") or (
+                service is not None and service.get("status") == "active"
+                and service.get("catalog_status") == "active")
+            provider_active = (row["provider_active"] and row["provider_epoch_current"]
+                               and plugin_active)
+            item = {
+                "id": row["id"], "type": row["type"],
+                "type_pt": _RESOURCE_TYPE_LABELS.get(row["type"], (row["type"], row["type"]))[0],
+                "type_en": _RESOURCE_TYPE_LABELS.get(row["type"], (row["type"], row["type"]))[1],
+                "label": row["label"], "provider": plugin_id,
+                "provider_available": provider_active,
+                "plugin_state": "enabled" if plugin_active else manager.states.get(plugin_id, "missing"),
+                "service": _safe_service_label(service),
+                "service_available": service_active,
+                "status": row["status"],
+                "effective_status": (row["status"] if row["status"] != "active"
+                                     else "active" if provider_active and service_active
+                                     else "unavailable"),
+            }
+            item["status_label"] = _RESOURCE_STATUS_LABELS[item["effective_status"]][
+                1 if language == "en" else 0]
+            resources.append(item)
+            by_id[item["id"]] = item
+
+        relations = []
+        for row in projection["relations"]:
+            source = by_id.get(row["source_id"])
+            target = by_id.get(row["target_id"])
+            if source is None or target is None:
+                # Never render an endpoint outside the selected account view.
+                continue
+            provider_active = (row["provider_active"] and row["provider_epoch_current"]
+                               and (row["provider_id"] == "core"
+                                    or manager.states.get(row["provider_id"]) == "enabled"))
+            effective = row["status"]
+            if effective == "active" and not (
+                    provider_active and source["effective_status"] == "active"
+                    and target["effective_status"] == "active"):
+                effective = "unavailable"
+            relations.append({"type": row["type"], "provider": row["provider_id"],
+                              "source": source["label"], "target": target["label"],
+                              "status": effective,
+                              "status_label": _RESOURCE_STATUS_LABELS[effective][
+                                  1 if language == "en" else 0]})
+
+        plugin_links = {}
+        for plugin_id, state in manager.states.items():
+            source = manager.sources.get(plugin_id)
+            if state != "enabled" or source is None:
+                continue
+            links = []
+            for entry in source.manifest.navigation:
+                if entry.get("roles") and identity.role not in entry["roles"]:
+                    continue
+                path = entry.get("path", "")
+                if not path.startswith("/") or path.startswith("//"):
+                    continue
+                try:
+                    decision = manager.services.authorization.authorize(AuthorizationRequest(
+                        identity=identity, permission=entry.get("permission") or "core:authenticated"))
+                except Exception:
+                    continue
+                if isinstance(decision, AuthorizationDecision) and decision.allowed is True:
+                    links.append({"path": path, "label": entry["label"].get(language, entry["label"]["pt"])})
+            if links:
+                plugin_links[plugin_id] = links
+
+        grouped = []
+        for type_id in sorted({row["type"] for row in resources}):
+            rows = [row for row in resources if row["type"] == type_id]
+            grouped.append({"type": type_id,
+                            "label": rows[0]["type_en"] if language == "en" else rows[0]["type_pt"],
+                            "resources": rows})
+        response = current_app.make_response(render_template(
+            "core_account_infrastructure.html", account=account, language=language,
+            resource_groups=grouped, relations=relations, registry_available=registry_available,
+            plugin_links=plugin_links))
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"

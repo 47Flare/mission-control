@@ -210,6 +210,39 @@ class ResourceRegistryTests(unittest.TestCase):
         self.assertEqual(rel_domain.provider_id, "domainer")
         self.assertEqual(len(self.registry.audit_rows()), 21, self.registry.audit_rows())
 
+    def test_superadmin_projection_is_account_scoped_and_omits_plugin_private_fields(self):
+        hosting_a = self.register("filer", "acct_a", "hosting", "private-path-ref",
+                                  {"label": "/var/www/private/customer-a"})
+        domain_a = self.register("domainer", "acct_a", "domain", "private-domain-ref",
+                                 {"fqdn": "customer-a.example.test"})
+        self.register("domainer", "acct_b", "domain", "other-domain-ref",
+                      {"fqdn": "customer-b.example.test"})
+        self.views["domainer"].relate(
+            domain_a.id, "domainer.domain.hosted_on", hosting_a.id)
+
+        projection = self.registry.admin_account_snapshot("acct_a")
+        self.assertEqual({row["id"] for row in projection["resources"]},
+                         {hosting_a.id, domain_a.id, self.core_servers["acct_a"][0]["id"]})
+        by_id = {row["id"]: row for row in projection["resources"]}
+        self.assertEqual(by_id[domain_a.id]["label"], "customer-a.example.test")
+        self.assertEqual(by_id[hosting_a.id]["label"], f"hosting · {hosting_a.id[-8:]}")
+        self.assertNotIn("external_ref", by_id[domain_a.id])
+        self.assertNotIn("metadata", by_id[domain_a.id])
+        self.assertEqual(len(projection["relations"]), 1)
+        self.assertEqual(projection["relations"][0]["source_id"], domain_a.id)
+        self.assertEqual(projection["relations"][0]["target_id"], hosting_a.id)
+
+    def test_admin_projection_preserves_provider_unavailability(self):
+        resource = self.register("filer", "acct_a", "hosting", "hosting-stale",
+                                 {"label": "Synthetic hosting"})
+        self.registry.synchronize_lifecycle({"filer": False, "domainer": True,
+                                             "sql-eler": True, "maily": True})
+        projection = self.registry.admin_account_snapshot("acct_a")
+        row = next(item for item in projection["resources"] if item["id"] == resource.id)
+        self.assertEqual(row["status"], "unavailable")
+        self.assertFalse(row["provider_active"])
+        self.assertTrue(row["provider_epoch_current"])
+
     def test_registration_idempotence_metadata_contract_and_revocation(self):
         first = self.register("domainer", "acct_a", "domain", "d-a", {"fqdn": "a.example"})
         again = self.register("domainer", "acct_a", "domain", "d-a", {"fqdn": "a.example"})
