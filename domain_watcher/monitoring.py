@@ -16,11 +16,13 @@ from .security import UnsafeTarget, public_addresses, validate_url
 class MonitorEngine:
     def __init__(self, repository, dns, transport, observability, events, clock, maintenance=None,
                  *, fail_threshold=2, recover_threshold=2, max_redirects=3,
-                 max_response_bytes=65536, service_id_for_account=None):
+                 max_response_bytes=65536, service_id_for_account=None,
+                 admin_notifications_suppressed=None):
         self.repo, self.dns, self.transport = repository, dns, transport
         self.observability, self.events, self.clock = observability, events, clock
         self.maintenance = maintenance
         self.service_id_for_account = service_id_for_account
+        self.admin_notifications_suppressed = admin_notifications_suppressed
         self.last_controls = {}
         self.fail_threshold, self.recover_threshold = fail_threshold, recover_threshold
         self.max_redirects, self.max_response_bytes = max_redirects, max_response_bytes
@@ -138,6 +140,13 @@ class MonitorEngine:
         prior = state["state"]
         now = self.clock.now()
         suppress = bool(self.maintenance and self.maintenance.suppresses(monitor_id, domain_id, now))
+        if callable(self.admin_notifications_suppressed):
+            try:
+                admin_suppressed = self.admin_notifications_suppressed(monitor_id, domain_id)
+                suppress = suppress or admin_suppressed is not False
+            except Exception:
+                # A preference-store fault must not stop probes or leak a muted event.
+                suppress = True
         if observed == "PAUSED":
             state.update(state="PAUSED", failures=0, successes=0)
         elif observed == "UNKNOWN":

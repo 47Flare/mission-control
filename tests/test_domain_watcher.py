@@ -143,7 +143,8 @@ class DomainWatcherTests(unittest.TestCase):
     def test_incident_events_include_tenant_resource_times_and_duration(self):
         now = self.clock.now()
         self.repo.save_domain(Domain("d1", "site.example", "acct1", False, True, now, now))
-        self.repo.set_state("resource-domain:d1", {"resource_id": "res-domain-1"})
+        self.repo.set_state("resource-domain:d1", {
+            "resource_id": "res-domain-1", "service_id": "svc-domain-watcher-1"})
         engine = self.engine([(500, {}, 1), (500, {}, 1), (200, {}, 1), (200, {}, 1)])
         engine.run_once()
         self.assertIsNone(self.repo.get_state("incident:m1")["incident_id"])
@@ -153,6 +154,7 @@ class DomainWatcherTests(unittest.TestCase):
         self.assertEqual(opened[0], "domain_watcher.incident.opened")
         self.assertEqual(opened[1]["severity"], "critical")
         self.assertEqual(opened[1]["account_id"], "acct1")
+        self.assertEqual(opened[1]["service_id"], "svc-domain-watcher-1")
         self.assertEqual(opened[1]["domain_id"], "d1")
         self.assertEqual(opened[1]["resource_id"], "res-domain-1")
         self.assertEqual(opened[1]["status_code"], 500)
@@ -308,6 +310,52 @@ class DomainWatcherTests(unittest.TestCase):
         self.assertTrue(incident[1]["notifications_suppressed"])
         self.assertEqual(self.repo.get_state("incident:m1")["state"], "OFFLINE")
 
+    def test_admin_suppression_marks_events_without_stopping_monitoring(self):
+        d = self.service.add_admin("site.example", "acct1")
+        self.repo.save_monitor(Monitor("m1", d.id, "https://site.example/"))
+        prefs = NotificationPreferences(self.repo)
+        prefs.set_admin_suppressed("m1", True)
+        engine = MonitorEngine(self.repo, self.dns,
+            Transport([(500, {}, 1), (500, {}, 1)]), Controls(), Events(), self.clock,
+            admin_notifications_suppressed=lambda monitor_id, domain_id: bool(
+                (self.repo.get_state("notify-admin:" + monitor_id) or {}).get("suppressed")
+                or (self.repo.get_state("notify-admin:" + domain_id) or {}).get("suppressed")))
+        engine.run_once(); engine.run_once()
+        event = next(row for row in engine.events.rows
+                     if row[0] == "domain_watcher.incident.opened")
+        self.assertTrue(event[1]["notifications_suppressed"])
+        self.assertEqual(self.repo.get_state("incident:m1")["state"], "OFFLINE")
+
+    def test_admin_preference_store_failure_suppresses_events_but_keeps_probe(self):
+        d = self.service.add_admin("site.example", "acct1")
+        self.repo.save_monitor(Monitor("m1", d.id, "https://site.example/"))
+        engine = MonitorEngine(self.repo, self.dns,
+            Transport([(500, {}, 1), (500, {}, 1)]), Controls(), Events(), self.clock,
+            admin_notifications_suppressed=lambda *_args: (_ for _ in ()).throw(
+                RuntimeError("synthetic preference store outage")))
+        engine.run_once(); engine.run_once()
+        self.assertEqual(self.repo.get_state("incident:m1")["state"], "OFFLINE")
+        event = next(row for row in engine.events.rows
+                     if row[0] == "domain_watcher.incident.opened")
+        self.assertTrue(event[1]["notifications_suppressed"])
+
+    def test_manifest_declares_only_supported_notification_policies(self):
+        import json
+        from pathlib import Path
+        manifest = json.loads((Path(__file__).parents[1] /
+                               "domain_watcher" / "manifest.json").read_text(encoding="utf-8"))
+        policies = {item["event"]: item for item in manifest["notification_events"]}
+        self.assertEqual(set(policies), set(manifest["events"]))
+        self.assertEqual(set(policies), {
+            "domain_watcher.incident.opened", "domain_watcher.incident.recovered",
+            "domain_watcher.monitor.unknown", "domain_watcher.monitor.restored"})
+        self.assertTrue(all(item["channels"] == ["in_app"] for item in policies.values()))
+        self.assertTrue(all(item["permission"] == "domain-watcher:view"
+                            and item["service_key"] == "domain-watcher.domains"
+                            and item["suppression_field"] == "notifications_suppressed"
+                            and item["resource_field"] == "resource_id"
+                            for item in policies.values()))
+
     def test_event_sink_failure_does_not_lose_incident_and_retries(self):
         class FailOnce(Events):
             def __init__(self): super().__init__(); self.fail = True
@@ -423,10 +471,27 @@ class DomainWatcherTests(unittest.TestCase):
         self.assertEqual(html_history.status_code, 200)
         self.assertIn("Histórico do monitor", html_history.get_data(as_text=True))
         self.assertIn("inc-test-1", html_history.get_data(as_text=True))
+        context.services.identity.current_identity = lambda: type("Identity", (), {
+            "authenticated": True, "role": "client", "account_id": None,
+            "subject_id": "synthetic-client"})()
+        context.services.client_context = lambda: type("ClientContext", (), {
+            "access_account_id": "acct1"})()
+        client_dashboard = client.get("/domain-watcher/")
+        self.assertEqual(client_dashboard.status_code, 200)
+        self.assertIn("/dashboard/notifications/preferences",
+                      client_dashboard.get_data(as_text=True))
+        disabled_by_client = client.post("/domain-watcher/preferences/" + history_monitor.id,
+                                         json={"enabled": False})
+        self.assertEqual(disabled_by_client.status_code, 409)
+        self.assertEqual(disabled_by_client.json["error"],
+                         "use_atlas_notification_preferences")
         self.assertIn("120 s", html_history.get_data(as_text=True))
         json_history = client.get("/domain-watcher/monitors/" + history_monitor.id + "/history?format=json")
         self.assertEqual(json_history.status_code, 200)
         self.assertEqual(json_history.json["incident"]["incident_id"], "inc-test-1")
+        context.services.identity.current_identity = lambda: type("Identity", (), {
+            "authenticated": True, "role": "superadmin", "account_id": None,
+            "subject_id": "admin-test"})()
         # An unassigned admin domain remains monitorable when the host has no
         # account with the plugin service active; it must not be falsely shown
         # as publishable in the Resource Registry.

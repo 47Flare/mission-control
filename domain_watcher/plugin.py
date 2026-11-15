@@ -178,8 +178,13 @@ class DomainWatcherPlugin:
         service_lookup = getattr(account_directory, "service_id", None)
         service_id_for_account = (lambda account_id: service_lookup(account_id, "domain-watcher")
                                   if callable(service_lookup) else None)
+        def admin_notifications_suppressed(monitor_id, domain_id):
+            monitor_pref = monitor_repository.get_state("notify-admin:" + monitor_id) or {}
+            domain_pref = monitor_repository.get_state("notify-admin:" + domain_id) or {}
+            return bool(monitor_pref.get("suppressed") or domain_pref.get("suppressed"))
         engine = (MonitorEngine(monitor_repository, dns, transport, observability, events, clock,
-                                maintenance, service_id_for_account=service_id_for_account)
+                                maintenance, service_id_for_account=service_id_for_account,
+                                admin_notifications_suppressed=admin_notifications_suppressed)
                   if monitoring_ready else None)
         self._engine = engine
         register_task = getattr(context, "register_periodic_task", None)
@@ -854,11 +859,9 @@ class DomainWatcherPlugin:
             if preferences is None: return jsonify(error="preferences_store_unavailable"), 503
             data = request_data()
             administrative = bool_value(data.get("administrative"), default=False)
-            if administrative and item.role != "superadmin": return jsonify(error="forbidden"), 403
-            if item.role != "superadmin" or not administrative:
-                monitor = monitor_repository.get_monitor(scope) if monitor_store_ready else None
-                domain = (repository.get_domain(monitor.domain_id) if monitor else repository.get_domain(scope))
-                if not can_access_domain(item, domain): return jsonify(error="scope_unavailable"), 404
+            if not administrative:
+                return jsonify(error="use_atlas_notification_preferences"), 409
+            if item.role != "superadmin": return jsonify(error="forbidden"), 403
             enabled = bool_value(data.get("enabled"), default=None)
             if not isinstance(enabled, bool): return jsonify(error="enabled_boolean_required"), 400
             if administrative: preferences.set_admin_suppressed(scope, not enabled)

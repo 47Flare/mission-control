@@ -6,6 +6,8 @@ Base: `b431bc82d98e13c11d54a50253c70aa4bdb34da4`
 Candidata: `0.2.3` (a publicar pelo catálogo; rollback `0.2.1`)
 SDK verificado: Core API 1.1.0 / Plugin Contract 1.0.0; worker composition `atlas-plugin-worker-composition-c5f0bfc`; notification dispatcher v1 (`feature/atlas-notification-dispatcher`, `8f471ef`).
 
+**Atualização DW-10 (15-11-2026):** 0.2.4 foi instalada pelo fluxo aprovado; Current=Desired=Applied=Active, worker/scheduler ativos. A sequência real no endpoint controlado persistiu dois timeouts (~10 s), abriu um incidente e dois 200 recuperaram-no. A outbox do plugin contém um `incident.opened` e um `incident.recovered`; N01 mostra zero eventos recebidos e zero entregas. A composição não expõe `core.events` ao worker. O despacho permanece bloqueado pela allowlist oficial da capability; email continua desativado. Ver `domain-watcher-core-contract-proposal.md`.
+
 ## Diagnóstico do timeout
 
 A ausência do resultado não era causada por supressão na store. A cadeia tinha dois limites compostos: o transporte reiniciava o timeout para cada IP resolvido, podendo exceder o timeout configurado; e o runner oficial mata o callback periódico no seu `timeout_seconds=30`. A ronda serializava três controlos de conectividade, DNS e probes, pelo que o callback podia ultrapassar o limite do runner antes da persistência. O endpoint controlado resolve para mais do que um endereço e, numa chamada direta anterior, duas tentativas consumiram 4,156 s apesar do limite de 2 s.

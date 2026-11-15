@@ -10,7 +10,7 @@ Referência observada em DW-08: Core e worker usam a release `atlas-plugin-worke
 2. **Concluído e validado em DEV — contas:** o plugin usa `core.account_context` para contexto autorizado e `core.account_directory.list_active()` para listagem. A conta sintética `Atlas Admin Audit Account 20261113` foi associada pela UI oficial; não foi usada conta de cliente. Não criar diretório paralelo.
 3. **Concluído — Resource Registry:** `context.resources.resolve_service_id` resolve o serviço provider; manter configuração host allowlisted para tipos `domain`/`hosting` e relação `domain-watcher.domain.hosted_on`. O plugin não publica recursos Servers.
 4. **Concluído em runtime — execução periódica:** o Core DEV expõe `periodic_tasks` e `context.register_periodic_task`; o worker systemd está ativo. A wheel 0.2.1 foi composta; os ciclos reais executaram em intervalos de cerca de 61 s e voltaram depois de restart do worker. O estado de execução no Dashboard usa heartbeat do próprio callback, pois não existe health nativo do scheduler.
-5. **Obrigatório — eventos/notificações:** publisher/outbox tipado do Core existe, mas falta dispatcher/consumer e resolução autorizada de destinatários. Fornecer ack, retry/backoff, idempotency key, dead-letter/alerta e destinatários autorizados. Deve respeitar preferências individuais e de conta, domínio/monitor associado, revogação e `notifications_suppressed` durante manutenção. Não criar um SMTP paralelo.
+5. **Concluído no Core, integração bloqueada pela composição:** o dispatcher/outbox N01 está publicado e funcional. A entrada aprovada do Domain Watcher no catálogo não expõe `core.events` ao worker. Requer allowlist pelo fluxo oficial de capabilities; não alterar o Core nem editar manualmente o catálogo.
 6. **Concluído em DEV:** Plugin Manager confirma Current=Desired=Applied=Active em 0.2.1; permissões e navegação estão disponíveis. Um único monitor `https://example.com/` foi criado manualmente e não foi ativada monitorização automática de inventário.
 
 ## Fronteiras
@@ -18,22 +18,22 @@ Referência observada em DW-08: Core e worker usam a release `atlas-plugin-worke
 - `core.plugin_storage` é a única fonte de verdade quando injetado. A SQLite dedicada permanece apenas adapter de compatibilidade explícita DEV; não se compõem simultaneamente.
 - Resource Registry armazena referências compartilhadas de domínios/alojamentos, nunca histórico, incidentes, outbox ou estado operacional.
 - Domainer associa domínio verificado a recurso `hosting` existente via Registry; Servers mantém propriedade do recurso hosting.
-- `events` no manifesto é declarativo e a publicação oficial fica na outbox. Sem dispatcher não existe entrega de email ou notificação operacional; callback periódico não pode publicar eventos que exijam sessão de utilizador.
+- `events` e `notification_events` no manifesto são declarativos. O publisher oficial só aceita eventos com `account_id`/`service_id` válidos via worker autorizado. Nesta composição `context.events` não está presente, pelo que os eventos ficam na outbox local; não são eventos aceites pelo N01.
 - Não alterar o Core, dependências do Core ou os dados privados de outros plugins para fechar esses contratos.
 
 ## Critérios de validação
 
 Para a monitorização periódica, validar composição e permissões pelo Plugin Manager, isolamento, storage durável, Resource Registry, probes HTTP reais a 60 s sob supervisor e persistência após restart do worker. DW-08 confirmou esses critérios com um único monitor demo.
 
-Para declarar a entrega de notificações operacional, falta integrar e validar dispatcher, ack/retry, deduplicação, destinatários autorizados, preferências e supressão por manutenção. Isso não bloqueia o motor de monitorização e não foi declarado operacional nesta missão. Cenários de incidentes foram simulados nos testes; não foi usado website de terceiros para provocar uma falha real.
+Para declarar a entrega de notificações operacional, falta disponibilizar `core.events` no allowlist aprovado para o worker e validar aceitação/ack, deduplicação e destinatários autorizados através da UI/API oficial N01. O dispatcher N01 existe; não falta construir outro. Isto não bloqueia o motor de monitorização.
 
 ## Atualização DW-08 — contratos e integração
 
-O Domain Watcher `0.2.1` usa as APIs genéricas documentadas: plugin configuration view para URLs de controlo e timeout, `core.plugin_storage`, Account Context/Directory, `context.resources` e tarefa SDK. Nenhuma alteração específica ao Core foi requerida para integrar a interface ou motor de monitorização.
+O Domain Watcher usa as APIs genéricas documentadas: plugin configuration view, `core.plugin_storage`, Account Context/Directory, `context.resources` e tarefa SDK. A release N01 acrescentou o publisher oficial `context.events`, mas a capability não está allowlisted na composição atual do worker.
 
 ### Pedido obrigatório ao Core
 
-- Dispatcher oficial do outbox com ack/retry/backoff, idempotency/deduplicação durável, dead-letter/alerta, resolução autorizada de destinatários, enforcement de preferências e supressão de manutenção, e health/lag observável. Até estar disponível, eventos ficam persistidos para entrega futura; não há email.
+- O dispatcher/outbox oficial já está publicado em N01. O pedido obrigatório em aberto é a exposição da capability oficial `core.events` na composição/catalog entry aprovada do Domain Watcher, para worker/web conforme o modelo de confiança, seguida de aplicação pelo Plugin Manager. Eventos permanecem pendentes localmente enquanto o publisher não estiver acessível.
 - Nenhum pedido adicional para conta demo: o catálogo e a associação oficial `domain-watcher.domains` à conta sintética de auditoria foram configurados na UI Core. O plugin não fabricou serviço/conta nem registou o recurso sem provider autorizado.
 
 ### Melhoria futura
@@ -48,9 +48,30 @@ Validação concluída para monitorização periódica: `example.com` associado 
 
 ## DW-09B — integração com SDK atual e limite do worker
 
-A revisão SDK/DEV consultada para esta candidata confirma Core API 1.1.0, Plugin Contract 1.0.0, scheduler do worker e `context.events`/`core.events` do dispatcher v1. Manifesto 0.2.3 declara `incident.opened`, `incident.recovered`, `monitor.unknown` e `monitor.restored`, com canais `in_app`, permissão `domain-watcher:view`, `service_key=domain-watcher.domains` e chave idempotente por transição. A compatibilidade passou nos testes do SDK e no parser do manifesto da wheel isolada. O runtime ainda tem 0.2.1; não se afirma aceitação live dos eventos.
+A revisão SDK/DEV confirma Core API 1.1.0, Plugin Contract 1.0.0, scheduler do worker e publisher `context.events` do dispatcher v1. O manifesto 0.2.4 declara os quatro eventos com canal `in_app`, permissão `domain-watcher:view` e `service_key=domain-watcher.domains`. A wheel passou testes SDK e foi instalada em DEV; no runtime a capability não está exposta ao worker, pelo que não há aceitação live dos eventos.
 
 O diagnóstico do timeout mostra que há um limite rígido de callback de 30 s no runner. A correção do plugin partilha deadline em DNS/HTTP, limita o tempo através dos IPs e executa os três controlos em paralelo. Não se pede API privada nem alteração do Core. Como melhoria operacional, o health/log do scheduler deve expor outcome e duração da task (incluindo timeout/cancelled), para diferenciar falha do website de kill do processo executor.
+
+## DW-10 — integração N01
+
+Contrato confirmado na release `atlas-notification-dispatcher-00eeb25` (`00eeb258`, branch `feature/atlas-notification-dispatcher`, Core API 1.1.0): declarar IDs tanto em `events` como em `notification_events`; cada policy requer `event`, `permission`, `service_key`, `severity`, títulos PT/EN, `body_fields`, `channels`, `suppression_field` e `resource_field`. O canal `in_app` é o único habilitado na candidata 0.2.4.
+
+O plugin publica exclusivamente por `context.events.emit(event_type,payload,idempotency_key)`. Em tarefa periódica, o payload inclui `account_id` e `service_id`; o primeiro vem do domínio persistido, o segundo do estado do recurso registado através de `context.resources`. O Core confirma conta ativa, associação do serviço ao plugin/conta e permissão antes de aceitar. IDs de domínio, monitor, recurso e incidente são incluídos conforme aplicável. Nunca aceitar destinatários ou service IDs do pedido do utilizador.
+
+Chaves idempotentes: `<incident_id>:opened` e `<incident_id>:recovered`; a outbox própria retém falhas até aceitação, e o publisher Core deduplica por plugin/conta/chave. Após aceitação, o dispatcher faz entrega idempotente por `event_id`/destinatário. O Core seleciona destinatários ativos, revalida grants/membership/serviço e aplica preferências individuais e silenciamentos administrativos. O plugin sinaliza manutenção e mute administrativo local pelo campo declarado `notifications_suppressed`. Eventos `UNKNOWN` descrevem perda de observabilidade, nunca indisponibilidade do website. Não se implementa canal SMTP; email está fora da policy.
+
+Preferências individuais passam pelo painel oficial `/dashboard/notifications/preferences`; o formulário de domínio liga a esse painel e o handler do plugin recusa escritas individuais. O silenciamento local de monitor permanece exclusivo do Superadmin; se o seu estado não puder ser lido, o plugin suprime a notificação e continua a monitorizar. O dispatcher também aplica os seus próprios mutes administrativos, inclusive entre aceitação e entrega.
+
+A candidata declara também `monitor.unknown` e `monitor.restored`. O estado `UNKNOWN` não abre incidente de website. A wheel 0.2.4 foi instalada pelo fluxo oficial. Na prova live, `incident.opened` e `incident.recovered` foram persistidos na outbox local, sem registo na vista N01 de eventos recebidos; o dispatcher não aceitou os eventos.
+
+### Verificação DW-10
+
+- Suite completa do repositório/plugin após as alterações: **1.162 testes, 17 ignorados, zero falhas**. Suite focada do Domainer: 58 passaram. Suite oficial Core para eventos, manifesto/registry, scheduler, notificações e rotas: 42 passaram.
+- Harness isolado com `SQLitePluginEventOutbox` e `PluginEventView` oficiais do commit N01 validou manifesto 0.2.4, publicação de abertura e recuperação, deduplicação da abertura repetida e rejeição de conta/serviço inválidos; duas linhas ficaram pendentes no outbox Core. Não foi consultada a base live.
+- Wheel final `47flare_domain_watcher-0.2.4-py3-none-any.whl`, SHA-256 `9818b3bcb451aa4e6c406958dee618dff6385f02144edafbb69c2097b47f3d40`; `pip check` limpo, parser do SDK aceitou quatro policies e harness N01 passou com a wheel instalada.
+- DEV apresenta 0.2.4 Active; worker e scheduler ativos. O ciclo live 17:00:51–17:02:54 UTC realizou dois timeouts (~10,0 s), abriu o incidente `8de82d4dc13e4f398e456717b3398797`, e dois HTTP 200 (~308/299 ms) recuperaram-no. A outbox do plugin mostra uma entrada `incident.opened` e uma `incident.recovered` para esse incidente, juntamente com eventos antigos não enviados. A UI N01 continua “Sem eventos” e “Sem entregas”; email permanece desativado (`0`). Isto demonstra produção/retenção local, não aceitação/entrega N01.
+- A entrada aprovada do catálogo não inclui `core.events`; por isso o plugin não recebe `context.events` no worker. Proposta ao agente Core/integração: adicionar `core.events` à allowlist oficialmente aprovada de `domain-watcher`, reaplicar pelo Plugin Manager e confirmar a aceitação idempotente e as duas entregas `in_app`. Não alterar diretamente catálogo/Core nem reenviar por transporte próprio.
+- A validação automática cobre deduplicação e falha/retry, mas a sequência live não validou deduplicação no N01 porque os eventos não foram aceites. As chaves `<incident_id>:opened`/`:recovered` continuam pendentes na outbox do plugin para reprocessamento depois de autorizada a capability. Não foram enviados emails.
 
 O endpoint controlado respondeu com 200, 404, 500 e 503 por rotas independentes; a rota de timeout esperou 15 s e o `curl --max-time 3` no container DEV terminou com timeout local (HTTP 000). O monitor real persistiu 500 em 06:12:12 e seguintes, mantendo um único incidente; após restart da unidade de worker às 06:15:10, o incidente continuou e foi recuperado com 200 em 06:16:17/06:17:18. Duas respostas 404 em 06:25:27/06:26:28 levaram a OFFLINE; os 200 em 06:27:29–06:29:31 recuperaram. A rota timeout ainda não apareceu de forma verificável no histórico devolvido pela versão 0.2.1 e fica por confirmar no host.
 
