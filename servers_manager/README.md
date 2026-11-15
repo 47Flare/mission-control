@@ -1,4 +1,4 @@
-# Servers Manager — plugin Atlas 1.4.0
+# Servers Manager — plugin Atlas 1.4.1
 
 Package independente para inventário administrativo de servidores, máquinas virtuais e containers. Compatibilidade: Plugin Contract v1.0, Core API 1.1.0, Resource Registry v1 e contratos administrativos Atlas para diretório/contexto de contas e resolução de associações. A implementação acrescenta funcionalidades à S01 sem alterar os modelos ou os tipos de Registry existentes para servidores.
 

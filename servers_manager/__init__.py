@@ -98,7 +98,7 @@ table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:.65rem;b
 <h1>{{ title }}</h1><p class="muted">{{ 'Inventário declarativo; não confirma disponibilidade nem executa operações SQL.' if lang=='pt' else 'Declarative inventory; it does not verify availability or execute SQL operations.' }}</p>
 {% if mode=='list' %}<a class="button" href="{{ new_url }}">{{ add_label }}</a>
 {% if rows %}<div class="card"><table><thead><tr>{% for header in headers %}<th>{{ header }}</th>{% endfor %}</tr></thead><tbody>
-{% for row in rows %}<tr><td><a href="{{ row.url }}">{{ row.name }}</a></td>{% for value in row.values %}<td>{{ value }}</td>{% endfor %}</tr>{% endfor %}
+{% for row in rows %}<tr><td><a href="{{ row.url }}">{{ row.name }}</a></td>{% for value in row["values"] %}<td>{{ value }}</td>{% endfor %}</tr>{% endfor %}
 </tbody></table></div>{% else %}<p class="card">{{ empty }}</p>{% endif %}
 {% elif mode=='form' %}<form class="card" method="post" action="{{ action }}"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}">
 <div class="grid"><div><label>{{ 'Nome administrativo' if lang=='pt' else 'Administrative name' }}</label><input name="name" required maxlength="120" value="{{ item.name if item else '' }}"></div>

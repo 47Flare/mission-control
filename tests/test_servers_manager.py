@@ -1071,6 +1071,7 @@ class PluginIntegrationTests(unittest.TestCase):
         import re
         with tempfile.TemporaryDirectory() as tmp:
             app, _, registry = self._app(tmp)
+            app.config["PROPAGATE_EXCEPTIONS"] = False
             client = app.test_client()
             response = client.get("/servers-manager")
             self.assertIn("database-services", response.get_data(as_text=True))
@@ -1086,6 +1087,9 @@ class PluginIntegrationTests(unittest.TestCase):
             self.assertEqual(response.status_code, 303)
             service_url = response.headers["Location"]
             service_id = service_url.rstrip("/").split("/")[-1]
+            listing = client.get("/servers-manager/database-services")
+            self.assertEqual(listing.status_code, 200)
+            self.assertIn("QA DB service", listing.get_data(as_text=True))
             self.assertIn("QA DB service", client.get(service_url).get_data(as_text=True))
             response = client.get("/servers-manager/databases/new")
             token = re.search(r'name="csrf_token" value="([^"]+)"', response.get_data(as_text=True)).group(1)
@@ -1096,6 +1100,9 @@ class PluginIntegrationTests(unittest.TestCase):
             self.assertEqual(response.status_code, 303)
             db_url = response.headers["Location"]
             db_id = db_url.rstrip("/").split("/")[-1]
+            listing = client.get("/servers-manager/databases")
+            self.assertEqual(listing.status_code, 200)
+            self.assertIn("QA database", listing.get_data(as_text=True))
             detail = client.get(db_url).get_data(as_text=True)
             self.assertIn("private_test_schema", detail)
             self.assertTrue(any(call[0] == "register" and call[3] == "database_service" for call in registry.calls))
