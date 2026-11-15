@@ -1,0 +1,64 @@
+# DW-09 — validação operacional de incidentes e recuperação
+
+Data: 15-11-2026 (UTC)  
+Ambiente: Atlas DEV (`core.47flare.com`, container 47000)  
+Plugin instalado durante a observação: `0.2.1`; candidata local: `0.2.2`  
+Branch: `feature/domain-watcher`
+
+## Âmbito e segurança
+
+Os testes de falha foram feitos contra um Worker temporário, criado especificamente para esta validação: `domain-watcher-dw09-test.47flare.workers.dev`. O worker devolve respostas fixas nos caminhos `/status/200`, `/status/404`, `/status/500` e `/status/503`, e espera 15 segundos em `/timeout`. Não foram alterados registos DNS, rotas da zona, sites de terceiros, servidores ou dados de clientes. O monitor sintético usa o domínio `example.com` e a conta administrativa de auditoria `acc_7258c0d64b0f4b2a8350322daff484cf`.
+
+O worker do Atlas foi reiniciado através da unidade oficial `47flare-core-plugin-worker.service`, sem restart do Core ou de outros serviços. Não foram enviados emails.
+
+## Evidência dos ciclos reais
+
+Monitor de teste: `2ce31159b37649ac847a00551d7b5fe4`; intervalo 60 s; timeout configurado 10 s; sucesso aceite 200–399. O worker oficial registou execuções `plugin_task_finished` nos instantes abaixo. Os resultados lidos no histórico oficial do monitor foram:
+
+| UTC | URL configurada | Resultado persistido | Efeito observado |
+|---|---|---|---|
+| 06:10:10–06:11:11 | `/status/200` | 200, ONLINE, 152/131 ms | Dois sucessos estabeleceram ONLINE |
+| 06:12:12–06:15:16 | `/status/500` | 500, OFFLINE; ~108–147 ms | Incidente depois de falhas consecutivas; sem novos incidentes nas falhas seguintes |
+| 06:15:10 | — | restart limpo do worker oficial | Incidente e histórico mantidos; processo voltou a executar |
+| 06:16:17–06:17:18 | `/status/200` | 200, ONLINE; 134/112 ms | Recuperação após dois sucessos |
+| 06:25:27–06:26:28 | `/status/404` | 404, OFFLINE após a segunda falha; 121/112 ms | 404 é falha para a política 200–399 e abriu novo incidente |
+| 06:27:29–06:29:31 | `/status/200` | 200, ONLINE; 129/121/132 ms | Recuperação após dois sucessos |
+| 06:42:11 | `/status/200` | 200, ONLINE, 130 ms | Probe após restart usado para recuperar o callback demorado |
+| 06:43:11 | `/status/200` | `UNKNOWN`, `observer_unhealthy`, sem código/latência | Com apenas 1/3 controlos saudáveis, ambos os monitores ficaram UNKNOWN; nenhum incidente novo foi aberto |
+| 06:44:12–06:45:13 | `/status/200` | 200, ONLINE, 138/132 ms | Após repor 3/3 controlos, o segundo sucesso restaurou ONLINE |
+| 06:47:17 | `/status/503` | 503, resultado de probe OFFLINE, 148 ms; estado agregado permaneceu ONLINE | Uma única falha não abriu incidente |
+| 06:51:01 | `/status/200` | 200, ONLINE, 146 ms | Ciclo retomado depois do restart oficial; monitor regressou ao endpoint de sucesso |
+
+O monitor original `https://example.com/` permaneceu ONLINE (200) durante a validação. O recurso de domínio continuou publicado no Resource Registry.
+
+O histórico ativo 0.2.1 não expõe `incident_id`, resumo de incidente ou eventos/outbox. A transição persistida e a ausência de uma segunda abertura foram verificadas nas linhas públicas de resultados/Dashboard, mas os IDs/eventos live não foram lidos; não inferimos identificadores. A candidata 0.2.2 disponibiliza esse read model, porém não existe ação de upload/upgrade no Plugin Manager DEV que permita compô-la sem o catálogo/aprovação oficial. Os testes automatizados confirmam `domain_watcher.incident.opened`/`domain_watcher.incident.recovered`, chaves idempotentes `<incident_id>:opened`/`:recovered` e sobrevivência no outbox local ao reabrir a store. Esta evidência simulada não substitui a confirmação live dos eventos.
+
+### Timeout
+
+O endpoint controlado foi confirmado por `curl` executado no container Atlas: `/timeout` não devolveu bytes em 3 s (`curl: (28)`, HTTP 000), enquanto o handler espera 15 s. O timeout do monitor é 10 s. Quando o monitor foi encaminhado para `/timeout`, o histórico oficial não recebeu uma linha nova e o heartbeat ficou preso em `06:47:18`, embora o journal do worker registasse `plugin_task_finished` apenas em `06:48:53`. A seguir repôs-se `/status/200`, reiniciou-se apenas a unidade oficial do worker e foi observado novo resultado 200/ONLINE às `06:51:01`; `NRestarts=0` e serviço ativo. Isto demonstra que o worker/conjunto de tarefas continuou com demora superior ao intervalo, mas não prova que o resultado timeout foi persistido. O caso fica pendente e foi encaminhado ao Core para distinguir timeout/limite de duração do runner da execução do callback. A candidata local testa timeout nos adapters; não altera limites internos do worker.
+
+### Observabilidade e outbox
+
+Pelo formulário oficial Superadmin, A e B foram temporariamente apontados a hostnames reservados `.invalid`; C (Cloudflare health) manteve-se saudável. O ciclo `06:43:11` mostrou 1/3, gravou `UNKNOWN` com `observer_unhealthy` para ambos os monitores e não abriu incidente; depois repuseram-se as três URLs originais e os ciclos `06:44:12`/`06:45:13` restauraram ONLINE. As URLs originais foram confirmadas repostas. Não foi enviado email. A versão instalada não expõe detalhe/outbox no histórico; a candidata 0.2.2 expõe apenas itens ainda pendentes no outbox do plugin e isso não revela eventos já aceites pelo publisher/Core. A confirmação do event ID/persistência após aceitação pelo Core e entrega/ack fica pendente do dispatcher/contrato oficial.
+
+## Alterações na candidata 0.2.2
+
+- Eventos de abertura e recuperação incluem monitor, domínio, conta, recurso, instante, severidade e supressão; recuperação inclui abertura, recuperação e duração quando calculável.
+- O estado retém o último incidente para a interface apresentar ID, abertura, recuperação e duração, além das transições.
+- A rota oficial de histórico mantém resultados e acrescenta resumo do incidente e apenas os eventos de outbox ainda pendentes para esse monitor.
+- Testes cobrem campos de evento, idempotência e persistência do incidente/outbox após reabrir a store.
+
+Esta candidata não foi ainda instalada no DEV; logo a visualização de incidentes e `pending_outbox_events` da 0.2.2 não foi validada contra a interface ativa.
+
+## Testes de código
+
+Antes desta ronda, 47 testes focados `test_domain_watcher*.py` passaram. A suite completa aplicável com `FLAREBO_LAB=1` executou 1.153 testes, com 17 ignorados e zero falhas. Estes testes incluem adaptadores simulados e não substituem o resultado de timeout/observabilidade no Atlas.
+
+## Limites e trabalho restante
+
+1. Confirmar no histórico persistido a execução de `/timeout` e o `error=timeout`; a demora do callback e a ausência do resultado ficam por resolver entre o plugin e os limites de execução do runner.
+2. Publicar a branch/wheel 0.2.2 pelo catálogo oficial, aplicar sem substituir ficheiros do Core, e validar os campos de incidente na página e no histórico JSON.
+3. Consultar o outbox/event publisher apenas através de interfaces oficiais; sem dispatcher não se afirma entrega, nem se envia email.
+4. Permissões entre principals de cliente e revogação não foram exercitadas com sessão sintética de cliente nesta ronda; a autorização é coberta por testes automatizados, mas a verificação live permanece pendente.
+
+O serviço continua parcialmente validado; este documento não declara o Domain Watcher plenamente operacional enquanto os itens pendentes de integração/entrega aplicáveis não forem concluídos.

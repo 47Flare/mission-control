@@ -70,7 +70,9 @@
     <div class="table-wrap"><table><thead><tr><th>{{ labels.domain }}</th><th>{{ labels.url }}</th><th>{{ labels.state }}</th><th>HTTP</th><th>{{ labels.latency }}</th><th>{{ labels.checked }}</th><th>{{ labels.actions }}</th></tr></thead><tbody>
     {% for row in rows %}<tr>
       <td>{{ row.domain.name if row.domain else '—' }}</td><td><a href="{{ row.monitor.url }}" rel="noreferrer">{{ row.monitor.url }}</a></td>
-      <td class="state {{ row.state }}">{{ row.state }}{% if not row.monitor.enabled %} · {{ labels.disabled }}{% endif %}</td>
+      <td class="state {{ row.state }}">{{ row.state }}{% if not row.monitor.enabled %} · {{ labels.disabled }}{% endif %}
+        {% if row.incident.status != 'none' %}<small class="muted incident-summary">{{ labels.incident }} {{ labels.incident_open if row.incident.status == 'open' else labels.incident_closed }}{% if row.incident.incident_id %} · {{ row.incident.incident_id }}{% endif %}{% if row.incident.opened_at %}<br>{{ labels.incident_opened }}: {{ row.incident.opened_at }}{% endif %}{% if row.incident.recovered_at %}<br>{{ labels.incident_recovered }}: {{ row.incident.recovered_at }}{% endif %}{% if row.incident.duration_seconds is not none %}<br>{{ labels.incident_duration }}: {{ row.incident.duration_seconds|round|int }} s{% endif %}</small>{% endif %}
+      </td>
       <td>{{ row.code or '—' }}</td><td>{{ (row.latency|string + ' ms') if row.latency is not none else '—' }}</td><td>{{ row.checked }}</td>
       <td><a href="{{ url_for('domain_watcher.monitor_history', monitor_id=row.monitor.id) }}">{{ labels.history }}</a>
         <details><summary>{{ labels.edit_monitor }}</summary><form action="{{ url_for('domain_watcher.edit_monitor', monitor_id=row.monitor.id) }}" method="post" class="form-grid"><input type="hidden" name="csrf_token" value="{{ csrf_token }}">

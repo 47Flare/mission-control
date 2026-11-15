@@ -33,6 +33,32 @@ def _valid(port, methods):
     return all(callable(getattr(port, name, None)) for name in methods)
 
 
+def _incident_summary(state, now):
+    active_id = state.get("incident_id")
+    last = state.get("last_incident") or {}
+    opened_at = state.get("opened_at") or last.get("opened_at")
+    recovered_at = None if active_id else (last.get("recovered_at") or state.get("recovered_at"))
+    duration = last.get("duration_seconds")
+    if opened_at:
+        try:
+            opened = datetime.fromisoformat(opened_at)
+            if opened.tzinfo is None:
+                opened = opened.replace(tzinfo=timezone.utc)
+            if active_id:
+                duration = max(0.0, (now - opened).total_seconds())
+            elif duration is None and recovered_at:
+                recovered = datetime.fromisoformat(recovered_at)
+                if recovered.tzinfo is None:
+                    recovered = recovered.replace(tzinfo=timezone.utc)
+                duration = max(0.0, (recovered - opened).total_seconds())
+        except (TypeError, ValueError):
+            duration = None
+    return {"status": "open" if active_id else "closed" if opened_at and recovered_at else "none",
+            "incident_id": active_id or last.get("incident_id"), "opened_at": opened_at,
+            "recovered_at": recovered_at, "duration_seconds": duration,
+            "transitions": list(state.get("transitions", []))}
+
+
 class DomainWatcherPlugin:
     def __init__(self):
         self._services = None
@@ -254,6 +280,7 @@ class DomainWatcherPlugin:
 
         def render_index(item):
             admin = item.role == "superadmin"
+            now = clock.now()
             domains = domain_service.list_for(active_account(item), superadmin=admin)
             domain_ids = {d.id for d in domains}
             resource_publication = {}
@@ -274,6 +301,7 @@ class DomainWatcherPlugin:
                     "notify-admin:" + monitor.id) or {"suppressed": False}
                 rows.append({"monitor": monitor, "domain": repository.get_domain(monitor.domain_id),
                              "state": state.get("state", "UNKNOWN"),
+                             "incident": _incident_summary(state, now),
                              "code": latest.status_code if latest else None,
                              "latency": latest.latency_ms if latest else None,
                              "checked": latest.checked_at.isoformat() if latest else "—",
@@ -298,7 +326,6 @@ class DomainWatcherPlugin:
                     controls_configured = False
 
             worker = repository.get_state("worker:probe") or {}
-            now = clock.now()
             last_completed = None
             try:
                 if worker.get("last_completed_at"):
@@ -345,7 +372,8 @@ class DomainWatcherPlugin:
                 return jsonify({"domains": [{**d.__dict__,
                     "resource_registry_published": resource_publication.get(d.id, False)} for d in domains],
                     "monitors": [{"id": r["monitor"].id, "domain": r["domain"].name,
-                                  "state": r["state"], "status_code": r["code"],
+                                  "state": r["state"], "incident": r["incident"],
+                                  "status_code": r["code"],
                                   "latency_ms": r["latency"], "last_checked": r["checked"]} for r in rows],
                     "status": status, "operational": fully_operational})
             language = "en" if request.args.get("lang") == "en" else "pt"
@@ -364,7 +392,9 @@ class DomainWatcherPlugin:
                 "edit_domain":"Edit domain", "rename_note":"Changing the name resets DNS verification.",
                 "associate":"Associate account", "unassigned":"Unassigned", "save":"Save", "archive":"Archive",
                 "url":"URL", "state":"State", "latency":"Latency", "checked":"Last check",
-                "history":"History", "disabled":"Disabled", "edit_monitor":"Edit monitor",
+                "history":"History", "incident":"Incident:", "incident_open":"Open",
+                "incident_closed":"Closed", "incident_opened":"Opened", "incident_recovered":"Recovered",
+                "incident_duration":"Duration", "disabled":"Disabled", "edit_monitor":"Edit monitor",
                 "interval":"Interval (seconds)", "timeout":"Timeout (seconds)", "http_min":"Accepted HTTP minimum",
                 "http_max":"Accepted HTTP maximum", "monitoring":"Monitoring", "enabled":"Enabled",
                 "notification_preferences":"Notification preferences", "notifications":"Notifications",
@@ -388,7 +418,9 @@ class DomainWatcherPlugin:
                 "edit_domain":"Editar domínio", "rename_note":"Alterar o nome repõe a verificação DNS.",
                 "associate":"Associar conta", "unassigned":"Sem associação", "save":"Guardar", "archive":"Arquivar",
                 "url":"URL", "state":"Estado", "latency":"Latência", "checked":"Última verificação",
-                "history":"Histórico", "disabled":"Desativado", "edit_monitor":"Editar monitor",
+                "history":"Histórico", "incident":"Incidente:", "incident_open":"Aberto",
+                "incident_closed":"Encerrado", "incident_opened":"Abertura", "incident_recovered":"Recuperação",
+                "incident_duration":"Duração", "disabled":"Desativado", "edit_monitor":"Editar monitor",
                 "interval":"Intervalo (segundos)", "timeout":"Timeout (segundos)", "http_min":"HTTP mínimo aceite",
                 "http_max":"HTTP máximo aceite", "monitoring":"Monitorização", "enabled":"Ativo",
                 "notification_preferences":"Preferências de notificações", "notifications":"Notificações",
@@ -761,8 +793,44 @@ class DomainWatcherPlugin:
             domain = repository.get_domain(monitor.domain_id) if monitor else None
             if not monitor or not can_access_domain(item, domain):
                 return jsonify(error="monitor_unavailable"), 404
+            incident_state = monitor_repository.get_state("incident:" + monitor_id) or {}
+            incident = _incident_summary(incident_state, clock.now())
+            pending_events = getattr(monitor_repository, "pending_events", None)
+            outbox = []
+            if callable(pending_events):
+                try:
+                    outbox = [{"event_type": event.get("event_type"),
+                        "idempotency_key": event.get("idempotency_key"),
+                        "attempts": event.get("attempts", 0)}
+                        for event in pending_events()
+                        if event.get("payload", {}).get("monitor_id") == monitor_id]
+                except Exception:
+                    outbox = []
+            results = monitor_repository.results(monitor_id)
+            if (request.args.get("format") == "html" or
+                    (request.args.get("format") != "json" and
+                     request.accept_mimetypes.best == "text/html")):
+                language = "en" if request.args.get("lang") == "en" else "pt"
+                labels = ({"title": "Monitor history", "incident": "Incident",
+                           "open": "Open", "closed": "Closed", "none": "No incident",
+                           "opened": "Opened", "recovered": "Recovered", "duration": "Duration",
+                           "checked": "Checked (UTC)", "state": "State", "http": "HTTP",
+                           "latency": "Latency", "error": "Error", "outbox": "Pending outbox",
+                           "event_type": "Event", "key": "Idempotency key", "attempts": "Attempts",
+                           "dashboard": "Dashboard"} if language == "en" else
+                          {"title": "Histórico do monitor", "incident": "Incidente",
+                           "open": "Aberto", "closed": "Encerrado", "none": "Sem incidente",
+                           "opened": "Abertura", "recovered": "Recuperação", "duration": "Duração",
+                           "checked": "Verificado (UTC)", "state": "Estado", "http": "HTTP",
+                           "latency": "Latência", "error": "Erro", "outbox": "Outbox pendente",
+                           "event_type": "Evento", "key": "Chave de idempotência", "attempts": "Tentativas",
+                           "dashboard": "Dashboard"})
+                return render_template("domain_watcher_history.html", lang=language,
+                    labels=labels, monitor=monitor, domain=domain, incident=incident,
+                    results=results, outbox=outbox)
             return jsonify({"monitor_id": monitor_id,
-                            "results": [r.__dict__ for r in monitor_repository.results(monitor_id)]})
+                            "results": [r.__dict__ for r in results],
+                            "incident": incident, "pending_outbox_events": outbox})
 
         @bp.post("/preferences/<scope>")
         def set_preference(scope):

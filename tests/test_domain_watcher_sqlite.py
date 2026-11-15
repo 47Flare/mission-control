@@ -3,7 +3,7 @@ import sqlite3
 from contextlib import contextmanager
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from domain_watcher.contracts import Domain, Monitor, ProbeResult
@@ -152,6 +152,36 @@ class SQLiteStoreTests(unittest.TestCase):
         engine.run_once()
         self.assertEqual(reopened.pending_events(), ())
         self.assertEqual(engine.events.rows[0][0], "domain_watcher.incident.opened")
+
+    def test_incident_lifecycle_and_idempotent_outbox_survive_reopen(self):
+        clock, store = Clock(), SQLiteDomainWatcherStore(self.path)
+        now = clock.now()
+        store.save_domain(Domain("d1", "example.test", "acct1", False, True, now, now))
+        store.save_monitor(Monitor("m1", "d1", "https://site.example/"))
+        engine = MonitorEngine(store, DNS(), Transport([(500, {}, 1), (500, {}, 1)]),
+                               Controls(), None, clock)
+        engine.run_once(); engine.run_once()
+        active = store.get_state("incident:m1")
+        incident_id = active["incident_id"]
+        reopened = SQLiteDomainWatcherStore(self.path)
+        self.assertEqual(reopened.get_state("incident:m1")["incident_id"], incident_id)
+        self.assertEqual([event["idempotency_key"] for event in reopened.pending_events()],
+                         [incident_id + ":opened"])
+
+        clock.value += timedelta(seconds=90)
+        recover = MonitorEngine(reopened, DNS(), Transport([(200, {}, 1), (200, {}, 1)]),
+                                 Controls(), None, clock)
+        recover.run_once(); recover.run_once()
+        recovered = reopened.get_state("incident:m1")
+        self.assertIsNone(recovered["incident_id"])
+        self.assertEqual(recovered["last_incident"]["incident_id"], incident_id)
+        self.assertEqual(recovered["last_incident"]["duration_seconds"], 90)
+        self.assertEqual([event["idempotency_key"] for event in reopened.pending_events()],
+                         [incident_id + ":opened", incident_id + ":recovered"])
+        twice = MonitorEngine(reopened, DNS(), Transport([(200, {}, 1)]),
+                              Controls(), None, clock)
+        twice.run_once()
+        self.assertEqual(len(reopened.pending_events()), 2)
 
     def test_missing_parent_fails_closed_without_creating_database(self):
         missing = Path(self.root.name) / "missing" / "db.sqlite"

@@ -133,28 +133,39 @@ class MonitorEngine:
                 state.update(state="OFFLINE", incident_id=incident_id, opened_at=now.isoformat())
                 if new_incident:
                     self._queue(state, "domain_watcher.incident.opened",
-                        {"monitor_id": monitor_id, "incident_id": incident_id,
-                         "status_code": status, "latency_ms": latency,
-                         "notifications_suppressed": suppress}, incident_id + ":opened")
+                        {**self._incident_event_context(monitor_id, domain_id, incident_id,
+                                                        now, "critical", suppress),
+                         "status_code": status, "latency_ms": latency}, incident_id + ":opened")
         else:
             state["successes"] = int(state.get("successes", 0)) + 1
             state["failures"] = 0
             if prior == "OFFLINE" and state["successes"] >= self.recover_threshold:
                 incident_id = state.get("incident_id")
+                opened_at = state.get("opened_at")
+                duration_seconds = self._duration_seconds(opened_at, now)
                 state.update(state="ONLINE", incident_id=None, recovered_at=now.isoformat())
+                state["last_incident"] = {"incident_id": incident_id, "opened_at": opened_at,
+                    "recovered_at": now.isoformat(), "duration_seconds": duration_seconds}
                 self._queue(state, "domain_watcher.incident.recovered",
-                    {"monitor_id": monitor_id, "incident_id": incident_id,
-                     "notifications_suppressed": suppress},
+                    {**self._incident_event_context(monitor_id, domain_id, incident_id,
+                                                    now, "info", suppress),
+                     "opened_at": opened_at, "recovered_at": now.isoformat(),
+                     "duration_seconds": duration_seconds},
                     str(incident_id) + ":recovered")
             elif prior == "UNKNOWN" and state["successes"] >= self.recover_threshold:
                 incident_id = state.get("incident_id")
                 state["state"] = "ONLINE"
                 if incident_id:
+                    opened_at = state.get("opened_at")
                     state.update(incident_id=None, recovered_at=now.isoformat())
+                    state["last_incident"] = {"incident_id": incident_id, "opened_at": opened_at,
+                        "recovered_at": now.isoformat(), "duration_seconds": None}
                     self._queue(state, "domain_watcher.incident.recovered",
-                        {"monitor_id": monitor_id, "incident_id": incident_id,
-                         "recovered_at": now.isoformat(), "duration_available": False,
-                         "notifications_suppressed": suppress}, str(incident_id) + ":recovered")
+                        {**self._incident_event_context(monitor_id, domain_id, incident_id,
+                                                        now, "info", suppress),
+                         "opened_at": opened_at, "recovered_at": now.isoformat(),
+                         "duration_seconds": None, "duration_available": False},
+                        str(incident_id) + ":recovered")
                 else:
                     self._queue(state, "domain_watcher.monitor.restored", {"monitor_id": monitor_id},
                                 f"{monitor_id}:restored:{now.isoformat()}")
@@ -163,6 +174,29 @@ class MonitorEngine:
             transitions.append({"from": prior, "to": state["state"], "at": now.isoformat()})
         state["transitions"] = transitions
         self.repo.set_state(key, state)
+
+    def _incident_event_context(self, monitor_id, domain_id, incident_id, occurred_at,
+                                severity, notifications_suppressed):
+        domain = self.repo.get_domain(domain_id)
+        resource = self.repo.get_state("resource-domain:" + domain_id) or {}
+        return {"monitor_id": monitor_id, "incident_id": incident_id,
+                "domain_id": domain_id,
+                "account_id": getattr(domain, "account_id", None),
+                "resource_id": resource.get("resource_id"),
+                "occurred_at": occurred_at.isoformat(), "severity": severity,
+                "notifications_suppressed": notifications_suppressed}
+
+    @staticmethod
+    def _duration_seconds(opened_at, recovered_at):
+        if not opened_at:
+            return None
+        try:
+            start = datetime.fromisoformat(opened_at)
+            if start.tzinfo is None:
+                return None
+            return max(0.0, (recovered_at - start).total_seconds())
+        except (TypeError, ValueError):
+            return None
 
     def _queue(self, state, event_type, payload, idempotency_key):
         enqueue = getattr(self.repo, "enqueue_event", None)

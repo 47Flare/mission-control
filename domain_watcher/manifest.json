@@ -1,6 +1,6 @@
 {
   "name": "domain-watcher",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "api_min": "1.1.0",
   "api_max": "1.1.0",
   "dependencies": [],

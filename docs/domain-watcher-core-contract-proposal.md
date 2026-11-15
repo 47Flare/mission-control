@@ -43,3 +43,19 @@ O Domain Watcher `0.2.1` usa as APIs genéricas documentadas: plugin configurati
 ### Verificação DW-08
 
 Validação concluída para monitorização periódica: `example.com` associado à conta sintética, Registry publicado, dez resultados HTTP 200/ONLINE em 90–110 ms, persistidos antes e após restart do worker; core e worker permaneceram ativos e o Plugin Manager reportou 0.2.1 Active. Testes simulados cobrem HTTP 500, timeout, incidente após duas falhas, recuperação após dois sucessos, idempotência e `UNKNOWN`. Não houve endpoint público de falha controlado, por isso essas falhas não foram provocadas no Atlas. Não foram enviados emails. O dispatcher oficial, destinatários e entrega continuam pendentes; nenhuma alteração ao Core ou a dados de cliente ocorreu.
+
+## DW-09 — observação operacional em 15-11-2026
+
+O endpoint controlado respondeu com 200, 404, 500 e 503 por rotas independentes; a rota de timeout esperou 15 s e o `curl --max-time 3` no container DEV terminou com timeout local (HTTP 000). O monitor real persistiu 500 em 06:12:12 e seguintes, mantendo um único incidente; após restart da unidade de worker às 06:15:10, o incidente continuou e foi recuperado com 200 em 06:16:17/06:17:18. Duas respostas 404 em 06:25:27/06:26:28 levaram a OFFLINE; os 200 em 06:27:29–06:29:31 recuperaram. A rota timeout ainda não apareceu de forma verificável no histórico devolvido pela versão 0.2.1 e fica por confirmar no host.
+
+A versão 0.2.2 candidata acrescenta metadados de conta, domínio, recurso, instante/severidade e duração aos eventos, resumo do incidente na página e dados do incidente/outbox pendente ao endpoint de histórico. Foram acrescentados testes de transição e reabertura da store. É necessária publicação/aplicação oficial da wheel para observar a interface melhorada no DEV.
+
+### Achado de execução do worker
+
+Com o endpoint de teste de 15 s e timeout do monitor de 10 s, a evidência disponível não mostra uma linha de resultado `timeout`: heartbeat/histórico ficaram em `06:47:18` enquanto o journal da unidade oficial registou `plugin_task_finished` às `06:48:53`. Depois da alteração do monitor para 200 e restart apenas da unidade oficial, o heartbeat e o resultado 200 reapareceram às `06:51:01`. Isto não basta para atribuir a causa ao Core, mas requer diagnóstico host-side porque a versão de código captura `TimeoutError` e os testes determinísticos passam. Proposta concreta: o logger/health oficial de tasks deve expor `plugin_id`, `task_id`, instante de início, duração e outcome com `timeout/error/cancelled`; documentar o significado de `timeout_seconds` e assegurar que timeout de callback não omite silenciosamente resultado/erro nem impede as execuções seguintes.
+
+### Confirmado live em DW-09
+
+Os probes reais contra endpoint controlado produziram 500, 404 e 503; o 500 e 404 levaram a incidentes após falhas consecutivas e foram recuperados por dois 200. Um período de quorum 1/3 de controlos gerou `UNKNOWN` para ambos os monitores, sem criar incidente falso; depois da reposição dos controlos, o plugin exigiu dois sucessos antes de ONLINE. O histórico ativo 0.2.1 não devolve incident IDs/outbox, pelo que não se pode afirmar a inspeção live dos IDs/eventos sem a versão 0.2.2 e sem endpoint oficial de consulta do Core event publisher. Nenhum email foi enviado.
+
+Sem dispatcher oficial verificável, os eventos não representam notificação entregue; não houve email. A confirmação live de UNKNOWN sob maioria de observabilidade insuficiente e de isolamento com principal de cliente ficam pendentes, apesar da cobertura automatizada. Ver `domain-watcher-dw09-operational-validation.md` para evidência e limites.

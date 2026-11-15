@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-from domain_watcher.contracts import Monitor
+from domain_watcher.contracts import Domain, Monitor, ProbeResult
 from domain_watcher.domains import DomainConflict, DomainService, VerificationError
 from domain_watcher.monitoring import (ControlTargetsObservability, MonitorEngine,
                                        SettingsControlTargetsObservability, in_maintenance)
@@ -118,6 +118,35 @@ class DomainWatcherTests(unittest.TestCase):
         self.assertEqual(states, ["OFFLINE", "OFFLINE", "ONLINE", "ONLINE"])
         self.assertEqual([e[0] for e in self.events.rows],
                          ["domain_watcher.incident.opened", "domain_watcher.incident.recovered"])
+
+    def test_incident_events_include_tenant_resource_times_and_duration(self):
+        now = self.clock.now()
+        self.repo.save_domain(Domain("d1", "site.example", "acct1", False, True, now, now))
+        self.repo.set_state("resource-domain:d1", {"resource_id": "res-domain-1"})
+        engine = self.engine([(500, {}, 1), (500, {}, 1), (200, {}, 1), (200, {}, 1)])
+        engine.run_once()
+        self.assertIsNone(self.repo.get_state("incident:m1")["incident_id"])
+        self.assertFalse(any(event[0] == "domain_watcher.incident.opened" for event in self.events.rows))
+        engine.run_once()
+        opened = self.events.rows[0]
+        self.assertEqual(opened[0], "domain_watcher.incident.opened")
+        self.assertEqual(opened[1]["severity"], "critical")
+        self.assertEqual(opened[1]["account_id"], "acct1")
+        self.assertEqual(opened[1]["domain_id"], "d1")
+        self.assertEqual(opened[1]["resource_id"], "res-domain-1")
+        self.assertEqual(opened[1]["status_code"], 500)
+        self.assertEqual(opened[1]["occurred_at"], now.isoformat())
+        self.clock.value += timedelta(seconds=90)
+        engine.run_once(); engine.run_once()
+        recovered = self.events.rows[1]
+        self.assertEqual(recovered[0], "domain_watcher.incident.recovered")
+        self.assertEqual(recovered[1]["incident_id"], opened[1]["incident_id"])
+        self.assertEqual(recovered[1]["severity"], "info")
+        self.assertEqual(recovered[1]["duration_seconds"], 90)
+        self.assertEqual(recovered[1]["recovered_at"], recovered[1]["occurred_at"])
+        self.assertEqual([row[2] for row in self.events.rows],
+                         [opened[1]["incident_id"] + ":opened",
+                          opened[1]["incident_id"] + ":recovered"])
 
     def test_concurrent_workers_open_one_incident(self):
         engine = self.engine([(500, {}, 1), (500, {}, 1)])
@@ -331,6 +360,26 @@ class DomainWatcherTests(unittest.TestCase):
         self.assertTrue(status["scheduler_active"])
         self.assertFalse(status["fully_operational"])
         self.assertEqual(status["monitor_count"], 0)
+        history_domain = self.service.add_admin("history.example", "acct1")
+        history_monitor = MonitorService(self.repo).create(history_domain.id,
+            "https://site.example/status/200")
+        checked = self.clock.now()
+        self.repo.append_result(ProbeResult(history_monitor.id, checked, "ONLINE", 200, 42))
+        self.repo.set_state("incident:" + history_monitor.id, {
+            "state": "ONLINE", "failures": 0, "successes": 2, "incident_id": None,
+            "opened_at": "2026-11-15T06:00:00+00:00", "recovered_at": "2026-11-15T06:02:00+00:00",
+            "last_incident": {"incident_id": "inc-test-1", "opened_at": "2026-11-15T06:00:00+00:00",
+                "recovered_at": "2026-11-15T06:02:00+00:00", "duration_seconds": 120},
+            "transitions": []})
+        html_history = client.get("/domain-watcher/monitors/" + history_monitor.id + "/history",
+                                  headers={"Accept": "text/html"})
+        self.assertEqual(html_history.status_code, 200)
+        self.assertIn("Histórico do monitor", html_history.get_data(as_text=True))
+        self.assertIn("inc-test-1", html_history.get_data(as_text=True))
+        self.assertIn("120 s", html_history.get_data(as_text=True))
+        json_history = client.get("/domain-watcher/monitors/" + history_monitor.id + "/history?format=json")
+        self.assertEqual(json_history.status_code, 200)
+        self.assertEqual(json_history.json["incident"]["incident_id"], "inc-test-1")
         # An unassigned admin domain remains monitorable when the host has no
         # account with the plugin service active; it must not be falsely shown
         # as publishable in the Resource Registry.
