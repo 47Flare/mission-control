@@ -6,7 +6,7 @@ Base: `b431bc82d98e13c11d54a50253c70aa4bdb34da4`
 Candidata: `0.2.3` (a publicar pelo catálogo; rollback `0.2.1`)
 SDK verificado: Core API 1.1.0 / Plugin Contract 1.0.0; worker composition `atlas-plugin-worker-composition-c5f0bfc`; notification dispatcher v1 (`feature/atlas-notification-dispatcher`, `8f471ef`).
 
-**Atualização DW-10 (15-11-2026):** 0.2.4 foi instalada pelo fluxo aprovado; Current=Desired=Applied=Active, worker/scheduler ativos. A sequência real no endpoint controlado persistiu dois timeouts (~10 s), abriu um incidente e dois 200 recuperaram-no. A outbox do plugin contém um `incident.opened` e um `incident.recovered`; N01 mostra zero eventos recebidos e zero entregas. A composição não expõe `core.events` ao worker. O despacho permanece bloqueado pela allowlist oficial da capability; email continua desativado. Ver `domain-watcher-core-contract-proposal.md`.
+**Atualização DW-10 (15-11-2026):** 0.2.4 foi instalada pelo fluxo aprovado; Current=Desired=Applied=Active, worker/scheduler ativos. A sequência real no endpoint controlado persistiu dois timeouts (~10 s), abriu um incidente e dois 200 recuperaram-no. A outbox do plugin contém um `incident.opened` e um `incident.recovered`; N01 mostra zero eventos recebidos e zero entregas. A composição não expõe `core.events` ao worker. O despacho permanece bloqueado pela allowlist oficial da capability; email continua desativado. Após a prova, o URL público `workers.dev` e os preview URLs do Worker foram desativados no Dashboard Cloudflare; o Worker foi mantido para reutilização controlada e não foi eliminado.
 
 ## Diagnóstico do timeout
 
