@@ -145,6 +145,12 @@
     const value = savedLang === 'en' || savedLang === 'pt' ? savedLang : (navigator.language.toLowerCase().startsWith('en') ? 'en' : 'pt');
     document.documentElement.lang=value === 'pt' ? 'pt-PT' : 'en';
     nodes.forEach(({node,original,prefix,suffix}) => { node.nodeValue=prefix+(value === 'en' ? translations[original] : original)+suffix; });
+    document.querySelectorAll('[data-pt][data-en]').forEach(el => {
+      el.textContent = value === 'en' ? el.dataset.en : el.dataset.pt;
+    });
+    document.querySelectorAll('[data-language-toggle]').forEach(el => {
+      el.textContent = value === 'en' ? 'PT' : 'English';
+    });
     attrNodes.forEach(({el,original}) => {
       let translated = attrs[original];
       const alert = original.match(/^(Ativar|Desativar) alertas para (.+)$/);
@@ -168,9 +174,11 @@
     const t=event.target.closest('[data-theme-choice]');
     const toggle=event.target.closest('[data-theme-toggle]');
     const l=event.target.closest('[data-lang-choice]');
+    const languageToggle=event.target.closest('[data-language-toggle]');
     if(t) { savedTheme=t.dataset.themeChoice === 'auto' ? null : t.dataset.themeChoice; try { if(savedTheme) localStorage.setItem('47flare_theme',savedTheme); else localStorage.removeItem('47flare_theme'); } catch (_) {} theme(); }
     if(toggle) { const current=document.documentElement.dataset.theme; savedTheme=current==='dark'?'light':'dark'; try { localStorage.setItem('47flare_theme',savedTheme); } catch (_) {} theme(); }
     if(l) { savedLang=l.dataset.langChoice; try { localStorage.setItem('47flare_lang',savedLang); } catch (_) {} language(); }
+    if(languageToggle) { savedLang=document.documentElement.lang==='en'?'pt':'en'; try { localStorage.setItem('47flare_lang',savedLang); } catch (_) {} language(); }
     const openAccount=event.target.closest('[data-open-account]');
     if(openAccount) {
       const dock=openAccount.closest('.dock');

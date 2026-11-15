@@ -217,6 +217,7 @@ def register_phase_b_routes(app, store):
             }
             item["status_label"] = _RESOURCE_STATUS_LABELS[item["effective_status"]][
                 1 if language == "en" else 0]
+            item["status_pt"], item["status_en"] = _RESOURCE_STATUS_LABELS[item["effective_status"]]
             resources.append(item)
             by_id[item["id"]] = item
 
@@ -268,6 +269,7 @@ def register_phase_b_routes(app, store):
             rows = [row for row in resources if row["type"] == type_id]
             grouped.append({"type": type_id,
                             "label": rows[0]["type_en"] if language == "en" else rows[0]["type_pt"],
+                            "label_pt": rows[0]["type_pt"], "label_en": rows[0]["type_en"],
                             "resources": rows})
         response = current_app.make_response(render_template(
             "core_account_infrastructure.html", account=account, language=language,
