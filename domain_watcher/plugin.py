@@ -23,6 +23,12 @@ from .security import PinnedHTTPTransport
 class DomainWatcherCompatibilityError(RuntimeError): pass
 
 
+CORE_NOTIFICATION_EVENTS = frozenset({
+    "domain_watcher.incident.opened", "domain_watcher.incident.recovered",
+    "domain_watcher.monitor.unknown", "domain_watcher.monitor.restored",
+})
+
+
 class _SystemClock:
     def now(self):
         from datetime import datetime, timezone
@@ -121,7 +127,11 @@ class DomainWatcherPlugin:
             try: dns = SystemDNSResolver()
             except (DNSResolutionError, ValueError): dns = None
         transport = bundle.get("transport") or PinnedHTTPTransport()
-        observability, events = bundle.get("observability"), bundle.get("events")
+        observability = bundle.get("observability")
+        # Core API's scoped PluginEventPublisher is exposed as context.events.
+        # Without that approved capability, events remain in this plugin's
+        # durable outbox for a later host integration.
+        events = getattr(context, "events", None)
         if observability is None and dns is not None:
             targets = bundle.get("control_targets")
             if targets:
@@ -165,7 +175,11 @@ class DomainWatcherPlugin:
         maintenance = MaintenanceService(monitor_repository) if monitor_store_ready else None
         preferences = NotificationPreferences(monitor_repository) if monitor_store_ready else None
         monitoring_ready = monitor_store_ready and all((dns, transport, observability))
-        engine = (MonitorEngine(monitor_repository, dns, transport, observability, events, clock, maintenance)
+        service_lookup = getattr(account_directory, "service_id", None)
+        service_id_for_account = (lambda account_id: service_lookup(account_id, "domain-watcher")
+                                  if callable(service_lookup) else None)
+        engine = (MonitorEngine(monitor_repository, dns, transport, observability, events, clock,
+                                maintenance, service_id_for_account=service_id_for_account)
                   if monitoring_ready else None)
         self._engine = engine
         register_task = getattr(context, "register_periodic_task", None)
@@ -186,7 +200,7 @@ class DomainWatcherPlugin:
             return item
 
         def emit_event(event_type, payload, key):
-            if events is not None:
+            if events is not None and event_type in CORE_NOTIFICATION_EVENTS:
                 events.emit(event_type, payload, key)
             else:
                 context.services.audit.emit(event_type, {**payload, "event_key": key})
@@ -249,7 +263,8 @@ class DomainWatcherPlugin:
                 self._resource_ids[key] = resource.id
                 self._resource_revisions[key] = resource.revision
                 repository.set_state("resource-domain:" + key,
-                    {"resource_id": resource.id, "revision": resource.revision})
+                    {"resource_id": resource.id, "revision": resource.revision,
+                     "service_id": service_id})
                 return resource.id
             except Exception as exc:
                 audit_resource_error("domain_watcher.resource.publish_failed", domain.id, exc)

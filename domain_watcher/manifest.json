@@ -1,12 +1,64 @@
 {
   "name": "domain-watcher",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "api_min": "1.1.0",
   "api_max": "1.1.0",
   "dependencies": [],
   "entrypoint": "domain_watcher.plugin:create_plugin",
   "services": [
     "domain-watcher.domains"
+  ],
+  "events": [
+    "domain_watcher.incident.opened",
+    "domain_watcher.incident.recovered",
+    "domain_watcher.monitor.unknown",
+    "domain_watcher.monitor.restored"
+  ],
+  "notification_events": [
+    {
+      "event": "domain_watcher.incident.opened",
+      "permission": "domain-watcher:view",
+      "service_key": "domain-watcher.domains",
+      "severity": "critical",
+      "title": {"pt": "Incidente confirmado", "en": "Incident confirmed"},
+      "body_fields": ["domain_name", "monitor_id", "status_code"],
+      "channels": ["in_app"],
+      "suppression_field": "notifications_suppressed",
+      "resource_field": "resource_id"
+    },
+    {
+      "event": "domain_watcher.incident.recovered",
+      "permission": "domain-watcher:view",
+      "service_key": "domain-watcher.domains",
+      "severity": "success",
+      "title": {"pt": "Monitorização recuperada", "en": "Monitoring recovered"},
+      "body_fields": ["domain_name", "monitor_id", "duration_seconds"],
+      "channels": ["in_app"],
+      "suppression_field": "notifications_suppressed",
+      "resource_field": "resource_id"
+    },
+    {
+      "event": "domain_watcher.monitor.unknown",
+      "permission": "domain-watcher:view",
+      "service_key": "domain-watcher.domains",
+      "severity": "warning",
+      "title": {"pt": "Monitor sem observabilidade", "en": "Monitor observability lost"},
+      "body_fields": ["domain_name", "monitor_id"],
+      "channels": ["in_app"],
+      "suppression_field": "notifications_suppressed",
+      "resource_field": "resource_id"
+    },
+    {
+      "event": "domain_watcher.monitor.restored",
+      "permission": "domain-watcher:view",
+      "service_key": "domain-watcher.domains",
+      "severity": "success",
+      "title": {"pt": "Observabilidade restaurada", "en": "Observability restored"},
+      "body_fields": ["domain_name", "monitor_id"],
+      "channels": ["in_app"],
+      "suppression_field": "notifications_suppressed",
+      "resource_field": "resource_id"
+    }
   ],
   "periodic_tasks": [
     {"id": "probe", "interval_seconds": 60, "timeout_seconds": 30}

@@ -5,6 +5,7 @@ import ipaddress
 import secrets
 import socket
 import struct
+from time import monotonic
 from typing import Callable
 
 
@@ -79,12 +80,18 @@ class SystemDNSResolver:
         query += encoded + struct.pack("!HH", self.TYPES[qtype], 1)
         return txid, canonical, query
 
-    def _query(self, name, qtype):
+    def _remaining(self, deadline):
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise socket.timeout("DNS request deadline exceeded")
+        return remaining
+
+    def _query(self, name, qtype, deadline):
         txid, canonical, query = self._packet(name, qtype)
         errors = []
         for resolver in self.nameservers:
             try:
-                response = self._exchange(resolver, query)
+                response = self._exchange(resolver, query, deadline)
                 rcode, answers = self._parse(response, txid, canonical, self.TYPES[qtype])
                 if rcode == 3:
                     raise DNSNXDOMAIN(-2, "DNS name does not exist")
@@ -99,13 +106,14 @@ class SystemDNSResolver:
             raise DNSMalformedResponse(-1, "malformed DNS response")
         raise DNSResolutionError(-1, "DNS resolvers unavailable")
 
-    def _exchange(self, resolver, query):
+    def _exchange(self, resolver, query, deadline):
         address = ipaddress.ip_address(resolver)
         family = socket.AF_INET6 if address.version == 6 else socket.AF_INET
         target = (resolver, 53, 0, 0) if family == socket.AF_INET6 else (resolver, 53)
         with self.socket_factory(family, socket.SOCK_DGRAM) as sock:
-            sock.settimeout(self.timeout)
+            sock.settimeout(self._remaining(deadline))
             sock.sendto(query, target)
+            sock.settimeout(self._remaining(deadline))
             response, source = sock.recvfrom(65535)
         try:
             if ipaddress.ip_address(source[0]) != address:
@@ -116,23 +124,24 @@ class SystemDNSResolver:
             raise DNSMalformedResponse(-1, "short DNS response")
         flags = struct.unpack_from("!H", response, 2)[0]
         if flags & 0x0200:
-            return self._tcp_exchange(family, target, query)
+            return self._tcp_exchange(family, target, query, deadline)
         return response
 
-    def _tcp_exchange(self, family, target, query):
+    def _tcp_exchange(self, family, target, query, deadline):
         with self.socket_factory(family, socket.SOCK_STREAM) as sock:
-            sock.settimeout(self.timeout)
+            sock.settimeout(self._remaining(deadline))
             sock.connect(target)
+            sock.settimeout(self._remaining(deadline))
             sock.sendall(struct.pack("!H", len(query)) + query)
-            size = struct.unpack("!H", self._recv_exact(sock, 2))[0]
+            size = struct.unpack("!H", self._recv_exact(sock, 2, deadline))[0]
             if size < 12:
                 raise DNSMalformedResponse(-1, "short DNS TCP response")
-            return self._recv_exact(sock, size)
+            return self._recv_exact(sock, size, deadline)
 
-    @staticmethod
-    def _recv_exact(sock, size):
+    def _recv_exact(self, sock, size, deadline):
         data = bytearray()
         while len(data) < size:
+            sock.settimeout(self._remaining(deadline))
             chunk = sock.recv(size - len(data))
             if not chunk:
                 raise DNSMalformedResponse(-1, "truncated DNS TCP response")
@@ -233,31 +242,45 @@ class SystemDNSResolver:
         return flags & 0xF, answers
 
     def txt_records(self, fqdn):
-        return tuple(value for kind, value in self._follow(fqdn, "TXT") if kind == "TXT")
+        deadline = monotonic() + self.timeout
+        return tuple(value for kind, value in self._follow(fqdn, "TXT", deadline=deadline)
+                     if kind == "TXT")
 
-    def _follow(self, name, qtype, seen=(), depth=0):
+    def _follow(self, name, qtype, seen=(), depth=0, deadline=None):
         if depth > 8:
             raise DNSMalformedResponse(-1, "DNS alias chain too long")
+        deadline = deadline if deadline is not None else monotonic() + self.timeout
         _encoded, canonical = self._qname(name)
         if canonical in seen:
             raise DNSMalformedResponse(-1, "DNS alias loop")
-        answers = self._query(canonical, qtype)
+        answers = self._query(canonical, qtype, deadline)
         direct = [(kind, value) for kind, value in answers if kind == qtype]
         aliases = [value for kind, value in answers if kind == "CNAME"]
         if aliases and not direct:
-            return self._follow(aliases[0], qtype, (*seen, canonical), depth + 1)
+            return self._follow(aliases[0], qtype, (*seen, canonical), depth + 1, deadline)
         return direct
 
     def resolve(self, hostname, port):
+        return self.resolve_with_timeout(hostname, port, self.timeout)
+
+    def resolve_with_timeout(self, hostname, port, timeout):
         del port
         try:
             return (str(ipaddress.ip_address(hostname.strip("[]"))),)
         except ValueError:
             pass
+        try:
+            budget = min(self.timeout, float(timeout))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("DNS timeout must be numeric") from exc
+        if budget <= 0:
+            raise socket.timeout("DNS request deadline exceeded")
+        deadline = monotonic() + budget
         addresses = []
         for qtype in ("A", "AAAA"):
             try:
-                addresses.extend(value for _kind, value in self._follow(hostname, qtype))
+                addresses.extend(value for _kind, value in
+                                 self._follow(hostname, qtype, deadline=deadline))
             except DNSNXDOMAIN:
                 if not addresses:
                     raise

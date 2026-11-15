@@ -6,6 +6,7 @@ import http.client
 import re
 import socket
 import ssl
+from time import monotonic
 from urllib.parse import urlsplit
 
 
@@ -93,22 +94,54 @@ class PinnedHTTPTransport:
         parts = urlsplit(url)
         hostname, port = validate_url(url)
         candidates = public_addresses(addresses)
+        try:
+            timeout = float(timeout)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("HTTP timeout must be numeric") from exc
+        if timeout <= 0:
+            raise socket.timeout("HTTP request deadline exceeded")
+        deadline = monotonic() + timeout
+
+        def remaining():
+            value = deadline - monotonic()
+            if value <= 0:
+                raise socket.timeout("HTTP request deadline exceeded")
+            return value
+
         last_error = None
         for address in candidates:
+            budget = remaining()
             connection = (_PinnedHTTPSConnection(hostname, address, port, timeout, self.ssl_context)
                           if parts.scheme == "https" else _PinnedHTTPConnection(hostname, address, port, timeout))
             try:
+                # Connect explicitly so the same absolute deadline covers
+                # connection establishment, TLS, request write and response.
+                connection.timeout = budget
+                connection.connect()
+                if connection.sock is not None:
+                    connection.sock.settimeout(remaining())
                 path = parts.path or "/"
                 if parts.query: path += "?" + parts.query
                 connection.request("GET", path, headers={"Host": hostname, "User-Agent": "47Flare-Domain-Watcher/0.1",
                                                            "Accept": "*/*", "Connection": "close"})
+                if connection.sock is not None:
+                    connection.sock.settimeout(remaining())
                 response = connection.getresponse()
-                body = response.read(max_bytes + 1)
-                if len(body) > max_bytes:
-                    raise ValueError("response exceeds configured limit")
-                return response.status, dict(response.getheaders()), len(body)
+                size = 0
+                while True:
+                    if connection.sock is not None:
+                        connection.sock.settimeout(remaining())
+                    chunk = response.read1(min(8192, max_bytes + 1 - size))
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    if size > max_bytes:
+                        raise ValueError("response exceeds configured limit")
+                return response.status, dict(response.getheaders()), size
             except (OSError, http.client.HTTPException, ssl.SSLError) as exc:
                 last_error = exc
+                if monotonic() >= deadline:
+                    raise socket.timeout("HTTP request deadline exceeded") from exc
             finally:
                 connection.close()
         if last_error: raise last_error

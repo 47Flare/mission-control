@@ -1,8 +1,45 @@
+# DW-09B — correção do timeout e conclusão da validação
+
+Data: 15-11-2026
+Branch: `feature/domain-watcher`
+Base: `b431bc82d98e13c11d54a50253c70aa4bdb34da4`
+Candidata: `0.2.3` (a publicar pelo catálogo; rollback `0.2.1`)
+SDK verificado: Core API 1.1.0 / Plugin Contract 1.0.0; worker composition `atlas-plugin-worker-composition-c5f0bfc`; notification dispatcher v1 (`feature/atlas-notification-dispatcher`, `8f471ef`).
+
+## Diagnóstico do timeout
+
+A ausência do resultado não era causada por supressão na store. A cadeia tinha dois limites compostos: o transporte reiniciava o timeout para cada IP resolvido, podendo exceder o timeout configurado; e o runner oficial mata o callback periódico no seu `timeout_seconds=30`. A ronda serializava três controlos de conectividade, DNS e probes, pelo que o callback podia ultrapassar o limite do runner antes da persistência. O endpoint controlado resolve para mais do que um endereço e, numa chamada direta anterior, duas tentativas consumiram 4,156 s apesar do limite de 2 s.
+
+Não foi observado um log host-side `task_timeout` correlacionado com o ciclo anterior; logo a atribuição específica ao kill do runner é inferência sustentada pelo limite rígido documentado, pelo tempo do callback e pela ausência de resultado, não um outcome explícito do journal. A detecção de timeout do endpoint foi confirmada na chamada direta. A versão ativa `0.2.1` não persistiu o resultado, portanto esse ciclo não conta como validação live bem-sucedida do plugin.
+
+## Correção em 0.2.3
+
+- Um deadline monotónico partilhado por resolução DNS, ligação/TLS, envio, cabeçalhos, corpo e todos os IPs; o timeout já não é multiplicado por endereço.
+- A resolução A/AAAA/CNAME e fallback UDP/TCP partilham deadline e expiram com erro explícito.
+- Falhas de transporte/adapter convertem-se em resultado `transport_error` ou timeout persistível, em vez de abortarem o ciclo.
+- Os três controlos de observabilidade correm em paralelo, mantendo quorum/UNKNOWN sem alongar o período por serialização.
+- A task do worker continua um único ciclo por vez; outros monitores recebem ciclo próprio, e as falhas do site não são confundidas com timeout do worker.
+- Eventos enviados por `context.events` usam metadados requeridos pelo SDK atual (`account_id`, `service_id`) e a policy `in_app`; nunca se envia email. Erros de publicação mantêm o item no outbox do plugin para retry; a aceitação oficial é idempotente pela chave do incidente.
+
+## Testes
+
+Suíte completa local: **1.159 testes, 17 ignorados, 0 falhas** (15-11-2026; `FLAREBO_LAB=1`). Testes focados Domain Watcher: **59 passaram**. 20 testes oficiais do SDK atual (events, registry e scheduler) passaram. A wheel isolada 0.2.3 passou `pip check` e parsing de manifesto contra Core API 1.1.0; SHA-256 `87c6af4cd6146d9481aaaae672e2e20b624321ca0a2a0e74790dc69018fd3583`.
+
+Teste real não destrutivo local contra `domain-watcher-dw09-test.47flare.workers.dev` e SQLite temporária, com transporte e DNS reais: 200→timeout→timeout→200→200. Observado HTTP 200 ONLINE (125 ms), dois `timeout` OFFLINE (~10.015 ms cada), incidente durável após a segunda falha, dois HTTP 200 persistidos e recuperação; outbox local persistiu exatamente `incident.opened` e `incident.recovered`, uma chave por transição. Isto confirma o motor/adapters e a persistência SQLite de teste, mas não substitui o ciclo no worker Atlas nem a aceitação/consulta no Core publisher.
+
+## Validação ainda pendente no Atlas DEV
+
+O histórico atualmente visível é da versão ativa 0.2.1 e contém 41 resultados anteriores; não há resultado de timeout. O Core atual oferece `context.events` / `core.events` por dispatcher v1, ao contrário dos snapshots SDK antigos; o manifesto 0.2.3 declara os quatro tipos de evento, canal `in_app`, sem email. O publisher tem idempotência, mas a integração/runtime ainda precisa de ser executada pela composição e confirmada na interface oficial. A conta sintética de cliente, revogação e permissões live também não foram exercitadas nesta ronda.
+
+O upgrade de 0.2.3, sequência automática 200→timeout→timeout→incidente→200→200→recuperação, reinício do worker, outbox oficial e testes runtime de permissões continuam pendentes do catálogo/Plugin Manager autenticado. Não substituir ficheiros na instalação, não editar Core/store, não enviar email. O Worker temporário da Cloudflare deve permanecer disponível durante a validação e, terminado o teste, ser desativado/protegido de forma reversível sem apagar o recurso.
+
+---
+
 # DW-09 — validação operacional de incidentes e recuperação
 
-Data: 15-11-2026 (UTC)  
-Ambiente: Atlas DEV (`core.47flare.com`, container 47000)  
-Plugin instalado durante a observação: `0.2.1`; candidata local: `0.2.2`  
+Data: 15-11-2026 (UTC)
+Ambiente: Atlas DEV (`core.47flare.com`, container 47000)
+Plugin instalado durante a observação: `0.2.1`; candidata local: `0.2.2`
 Branch: `feature/domain-watcher`
 
 ## Âmbito e segurança

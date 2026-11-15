@@ -183,6 +183,35 @@ class SQLiteStoreTests(unittest.TestCase):
         twice.run_once()
         self.assertEqual(len(reopened.pending_events()), 2)
 
+    def test_timeout_results_persist_and_drive_incident_recovery(self):
+        clock, store = Clock(), SQLiteDomainWatcherStore(self.path)
+        now = clock.now()
+        store.save_domain(Domain("d1", "example.test", "acct1", False, True, now, now))
+        store.save_monitor(Monitor("m1", "d1", "https://site.example/", timeout_seconds=2))
+        engine = MonitorEngine(store, DNS(), Transport([
+            (200, {}, 1), TimeoutError(), TimeoutError(),
+            (200, {}, 1), (200, {}, 1)]), Controls(), None, clock)
+
+        sequence = [engine.run_once()[0] for _ in range(3)]
+        self.assertEqual([row.state for row in sequence], ["ONLINE", "OFFLINE", "OFFLINE"])
+        self.assertEqual([row.error for row in sequence], [None, "timeout", "timeout"])
+        self.assertEqual([row.error for row in store.results("m1")], [None, "timeout", "timeout"])
+        incident = store.get_state("incident:m1")
+        incident_id = incident["incident_id"]
+        opened_key = incident_id + ":opened"
+        self.assertEqual([row["idempotency_key"] for row in store.pending_events()], [opened_key])
+
+        reopened = SQLiteDomainWatcherStore(self.path)
+        recover = MonitorEngine(reopened, DNS(), Transport([(200, {}, 1), (200, {}, 1)]),
+                                Controls(), None, clock)
+        recovered = [recover.run_once()[0] for _ in range(2)]
+        self.assertEqual([row.state for row in recovered], ["ONLINE", "ONLINE"])
+        self.assertEqual(reopened.get_state("incident:m1")["state"], "ONLINE")
+        pending = reopened.pending_events()
+        self.assertEqual([row["idempotency_key"] for row in pending],
+                         [opened_key, incident_id + ":recovered"])
+        self.assertEqual(len({row["idempotency_key"] for row in pending}), 2)
+
     def test_missing_parent_fails_closed_without_creating_database(self):
         missing = Path(self.root.name) / "missing" / "db.sqlite"
         with self.assertRaises(ValueError):

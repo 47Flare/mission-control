@@ -1,7 +1,9 @@
 """HTTP probe runner and incident state machine, independent of any scheduler."""
 from __future__ import annotations
 
-from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+import http.client
 import socket
 import ssl
 from time import monotonic
@@ -14,10 +16,11 @@ from .security import UnsafeTarget, public_addresses, validate_url
 class MonitorEngine:
     def __init__(self, repository, dns, transport, observability, events, clock, maintenance=None,
                  *, fail_threshold=2, recover_threshold=2, max_redirects=3,
-                 max_response_bytes=65536):
+                 max_response_bytes=65536, service_id_for_account=None):
         self.repo, self.dns, self.transport = repository, dns, transport
         self.observability, self.events, self.clock = observability, events, clock
         self.maintenance = maintenance
+        self.service_id_for_account = service_id_for_account
         self.last_controls = {}
         self.fail_threshold, self.recover_threshold = fail_threshold, recover_threshold
         self.max_redirects, self.max_response_bytes = max_redirects, max_response_bytes
@@ -32,15 +35,34 @@ class MonitorEngine:
                 return None, int((monotonic()-start)*1000), "timeout"
             host, port = validate_url(url)
             try:
-                addresses = public_addresses(self.dns.resolve(host, port))
+                resolve_bounded = getattr(self.dns, "resolve_with_timeout", None)
+                if callable(resolve_bounded):
+                    resolved = resolve_bounded(host, port, remaining)
+                else:
+                    resolved = self.dns.resolve(host, port)
+                addresses = public_addresses(resolved)
+            except UnsafeTarget:
+                raise
+            except (TimeoutError, socket.timeout):
+                return None, int((monotonic()-start)*1000), "dns_timeout"
+            except socket.gaierror:
+                return None, int((monotonic()-start)*1000), "dns_error"
+            except Exception:
+                return None, int((monotonic()-start)*1000), "dns_error"
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                return None, int((monotonic()-start)*1000), "timeout"
+            try:
                 code, headers, _size = self.transport.request(
                     url, addresses, remaining, self.max_response_bytes)
             except UnsafeTarget: raise
             except (TimeoutError, socket.timeout): return None, int((monotonic()-start)*1000), "timeout"
-            except socket.gaierror: return None, int((monotonic()-start)*1000), "dns_error"
             except ssl.SSLError: return None, int((monotonic()-start)*1000), "tls_error"
+            except socket.gaierror: return None, int((monotonic()-start)*1000), "dns_error"
             except OSError as exc: return None, int((monotonic()-start)*1000), "connection_error"
+            except http.client.HTTPException: return None, int((monotonic()-start)*1000), "connection_error"
             except ValueError: return None, int((monotonic()-start)*1000), "response_too_large"
+            except Exception: return None, int((monotonic()-start)*1000), "transport_error"
             if code not in (301, 302, 303, 307, 308):
                 return code, int((monotonic()-start)*1000), None
             location = next((v for k, v in headers.items() if k.lower() == "location"), None)
@@ -121,8 +143,10 @@ class MonitorEngine:
         elif observed == "UNKNOWN":
             state.update(state="UNKNOWN", failures=0, successes=0)
             if prior != "UNKNOWN":
+                context = self._incident_event_context(
+                    monitor_id, domain_id, None, now, "warning", suppress)
                 self._queue(state, "domain_watcher.monitor.unknown",
-                            {"monitor_id": monitor_id}, f"{monitor_id}:unknown:{now.isoformat()}")
+                            context, f"{monitor_id}:unknown:{self._event_timestamp(now)}")
         elif observed == "OFFLINE":
             state["failures"] = int(state.get("failures", 0)) + 1
             state["successes"] = 0
@@ -167,8 +191,10 @@ class MonitorEngine:
                          "duration_seconds": None, "duration_available": False},
                         str(incident_id) + ":recovered")
                 else:
-                    self._queue(state, "domain_watcher.monitor.restored", {"monitor_id": monitor_id},
-                                f"{monitor_id}:restored:{now.isoformat()}")
+                    context = self._incident_event_context(
+                        monitor_id, domain_id, None, now, "success", suppress)
+                    self._queue(state, "domain_watcher.monitor.restored", context,
+                                f"{monitor_id}:restored:{self._event_timestamp(now)}")
         transitions = list(state.get("transitions", []))
         if prior != state["state"]:
             transitions.append({"from": prior, "to": state["state"], "at": now.isoformat()})
@@ -179,12 +205,25 @@ class MonitorEngine:
                                 severity, notifications_suppressed):
         domain = self.repo.get_domain(domain_id)
         resource = self.repo.get_state("resource-domain:" + domain_id) or {}
+        account_id = getattr(domain, "account_id", None)
+        service_id = resource.get("service_id")
+        if account_id and callable(self.service_id_for_account):
+            try:
+                service_id = service_id or self.service_id_for_account(account_id)
+            except Exception:
+                pass
         return {"monitor_id": monitor_id, "incident_id": incident_id,
-                "domain_id": domain_id,
-                "account_id": getattr(domain, "account_id", None),
+                "domain_id": domain_id, "domain_name": getattr(domain, "name", None),
+                "account_id": account_id, "service_id": service_id,
                 "resource_id": resource.get("resource_id"),
                 "occurred_at": occurred_at.isoformat(), "severity": severity,
                 "notifications_suppressed": notifications_suppressed}
+
+    @staticmethod
+    def _event_timestamp(value):
+        if value.tzinfo is None:
+            raise ValueError("event timestamp must be timezone-aware")
+        return value.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
 
     @staticmethod
     def _duration_seconds(opened_at, recovered_at):
@@ -258,18 +297,32 @@ class ControlTargetsObservability:
         self.timeout_seconds = min(max(float(timeout_seconds), 1.0), 5.0)
 
     def check_controls(self):
-        results = {}
-        for key, url in self.targets.items():
-            try:
-                hostname, port = validate_url(url)
-                addresses = public_addresses(self.dns.resolve(hostname, port))
-                # Receiving any valid HTTP response proves DNS, TCP and (for
-                # HTTPS) TLS path; the app's own status is irrelevant here.
-                self.transport.request(url, addresses, self.timeout_seconds, 1024)
-                results[key] = True
-            except Exception:
-                results[key] = False
-        return results
+        with ThreadPoolExecutor(max_workers=3, thread_name_prefix="dw-observer") as workers:
+            futures = {workers.submit(self._check_one, key, url): key
+                       for key, url in self.targets.items()}
+            results = {}
+            for future, key in futures.items():
+                try:
+                    results[key] = future.result()
+                except Exception:
+                    results[key] = False
+            return results
+
+    def _check_one(self, key, url):
+        try:
+            hostname, port = validate_url(url)
+            resolve_bounded = getattr(self.dns, "resolve_with_timeout", None)
+            if callable(resolve_bounded):
+                resolved = resolve_bounded(hostname, port, self.timeout_seconds)
+            else:
+                resolved = self.dns.resolve(hostname, port)
+            addresses = public_addresses(resolved)
+            # Receiving any valid HTTP response proves DNS, TCP and (for
+            # HTTPS) TLS path; the app's own status is irrelevant here.
+            self.transport.request(url, addresses, self.timeout_seconds, 1024)
+            return True
+        except Exception:
+            return False
 
 
 class SettingsControlTargetsObservability:

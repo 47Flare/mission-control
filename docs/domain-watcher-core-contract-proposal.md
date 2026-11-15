@@ -46,6 +46,12 @@ Validação concluída para monitorização periódica: `example.com` associado 
 
 ## DW-09 — observação operacional em 15-11-2026
 
+## DW-09B — integração com SDK atual e limite do worker
+
+A revisão SDK/DEV consultada para esta candidata confirma Core API 1.1.0, Plugin Contract 1.0.0, scheduler do worker e `context.events`/`core.events` do dispatcher v1. Manifesto 0.2.3 declara `incident.opened`, `incident.recovered`, `monitor.unknown` e `monitor.restored`, com canais `in_app`, permissão `domain-watcher:view`, `service_key=domain-watcher.domains` e chave idempotente por transição. A compatibilidade passou nos testes do SDK e no parser do manifesto da wheel isolada. O runtime ainda tem 0.2.1; não se afirma aceitação live dos eventos.
+
+O diagnóstico do timeout mostra que há um limite rígido de callback de 30 s no runner. A correção do plugin partilha deadline em DNS/HTTP, limita o tempo através dos IPs e executa os três controlos em paralelo. Não se pede API privada nem alteração do Core. Como melhoria operacional, o health/log do scheduler deve expor outcome e duração da task (incluindo timeout/cancelled), para diferenciar falha do website de kill do processo executor.
+
 O endpoint controlado respondeu com 200, 404, 500 e 503 por rotas independentes; a rota de timeout esperou 15 s e o `curl --max-time 3` no container DEV terminou com timeout local (HTTP 000). O monitor real persistiu 500 em 06:12:12 e seguintes, mantendo um único incidente; após restart da unidade de worker às 06:15:10, o incidente continuou e foi recuperado com 200 em 06:16:17/06:17:18. Duas respostas 404 em 06:25:27/06:26:28 levaram a OFFLINE; os 200 em 06:27:29–06:29:31 recuperaram. A rota timeout ainda não apareceu de forma verificável no histórico devolvido pela versão 0.2.1 e fica por confirmar no host.
 
 A versão 0.2.2 candidata acrescenta metadados de conta, domínio, recurso, instante/severidade e duração aos eventos, resumo do incidente na página e dados do incidente/outbox pendente ao endpoint de histórico. Foram acrescentados testes de transição e reabertura da store. É necessária publicação/aplicação oficial da wheel para observar a interface melhorada no DEV.

@@ -1,4 +1,5 @@
 import unittest
+from threading import Barrier
 import socket
 import ssl
 from concurrent.futures import ThreadPoolExecutor
@@ -103,6 +104,26 @@ class DomainWatcherTests(unittest.TestCase):
         self.repo = Repository(); self.dns.addresses["site.example"] = []
         engine = self.engine(); self.assertEqual(engine.run_once()[0].state, "UNKNOWN")
 
+    def test_unexpected_transport_failure_is_persisted_as_diagnostic_probe_result(self):
+        engine = self.engine([RuntimeError("synthetic transport adapter failure")])
+        result = engine.run_once()[0]
+        self.assertEqual((result.state, result.error), ("OFFLINE", "transport_error"))
+        self.assertEqual(self.repo.results("m1")[-1], result)
+
+    def test_observability_controls_resolve_concurrently(self):
+        barrier = Barrier(3)
+
+        class ConcurrentDNS:
+            def resolve_with_timeout(self, _host, _port, _timeout):
+                barrier.wait(timeout=1)
+                return ("93.184.216.34",)
+            def resolve(self, host, port): return self.resolve_with_timeout(host, port, 3)
+
+        targets = {"a": "https://a.example/health", "b": "https://b.example/health",
+                   "c": "https://c.example/health"}
+        result = ControlTargetsObservability(ConcurrentDNS(), Transport(), targets).check_controls()
+        self.assertEqual(result, {"a": True, "b": True, "c": True})
+
     def test_dns_tls_errors_and_redirect_ssrf(self):
         engine = self.engine([socket.gaierror("dns")])
         self.assertEqual(engine.run_once()[0].error, "dns_error")
@@ -160,6 +181,19 @@ class DomainWatcherTests(unittest.TestCase):
         self.assertEqual(engine.run_once()[0].state, "UNKNOWN")
         self.assertFalse(any(e[0] == "domain_watcher.incident.opened" for e in self.events.rows))
         self.assertEqual(self.transport.calls, 0)
+
+    def test_unknown_event_has_idempotency_key_valid_for_core_publisher(self):
+        self.repo.save_domain(Domain("d1", "site.example", "acct1", False, True,
+                                     self.clock.now(), self.clock.now()))
+        self.repo.save_monitor(Monitor("m1", "d1", "https://site.example/"))
+        self.repo.set_state("incident:m1", {"state": "ONLINE", "failures": 0,
+                                             "successes": 2, "incident_id": None})
+        engine = self.engine([], Controls({"a": False, "b": False, "c": False}))
+        engine.run_once()
+        event = self.events.rows[0]
+        self.assertEqual(event[0], "domain_watcher.monitor.unknown")
+        self.assertNotIn("+", event[2])
+        self.assertIn("account_id", event[1])
 
     def test_observability_majority_two_of_three_allows_probe(self):
         engine = self.engine([(200, {}, 1)], Controls({"a": True, "b": True, "c": False}))
@@ -316,9 +350,10 @@ class DomainWatcherTests(unittest.TestCase):
         accounts.set_service("acct1", "domain-watcher", "domain-watcher.domains")
         resources = ResourceRegistry()
         resources.allow_service("acct1", "domain-watcher.domains")
+        core_events = Events()
         bundle = {"repository": self.repo,
-                  "dns": self.dns, "transport": Transport(),
-                  "observability": Controls(), "events": Events(), "clock": self.clock,
+                  "dns": self.dns, "transport": Transport([(500, {}, 1), (500, {}, 1), (500, {}, 1)]),
+                  "observability": Controls(), "clock": self.clock,
                   "scheduler": scheduler, "account_directory": accounts}
         services = type("Services", (), {"plugin_ports": {"domain-watcher": bundle},
             "identity": type("IdentityPort", (), {"current_identity": lambda _self:
@@ -329,6 +364,9 @@ class DomainWatcherTests(unittest.TestCase):
         services.audit = type("Audit", (), {"emit": staticmethod(lambda *_a, **_kw: None)})()
         stage = type("Stage", (), {"blueprints": [], "menus": [], "permissions": []})()
         context = PluginContext("domain-watcher", services, CoreConfig(), stage)
+        # Current notification-dispatcher SDK scopes this official publisher
+        # on PluginContext. The local base-v1 fixture predates that extension.
+        context.events = core_events
         plugin = DomainWatcherPlugin(); plugin.register(context); plugin.initialize(context)
         self.assertIn("domain-watcher:admin", stage.permissions)
         self.assertFalse(any("hosting" in permission for permission in stage.permissions))
@@ -360,6 +398,15 @@ class DomainWatcherTests(unittest.TestCase):
         self.assertTrue(status["scheduler_active"])
         self.assertFalse(status["fully_operational"])
         self.assertEqual(status["monitor_count"], 0)
+        event_domain = self.service.add_admin("events.example", "acct1")
+        MonitorService(self.repo).create(event_domain.id, "https://site.example/")
+        scheduler.job[2](); scheduler.job[2](); scheduler.job[2]()
+        incident_events = [row for row in core_events.rows
+                           if row[0] == "domain_watcher.incident.opened"]
+        self.assertEqual(len(incident_events), 1)
+        self.assertEqual(incident_events[0][1]["account_id"], "acct1")
+        self.assertEqual(incident_events[0][1]["service_id"], "domain-watcher.domains")
+        self.assertEqual(incident_events[0][2], incident_events[0][1]["incident_id"] + ":opened")
         history_domain = self.service.add_admin("history.example", "acct1")
         history_monitor = MonitorService(self.repo).create(history_domain.id,
             "https://site.example/status/200")
@@ -406,7 +453,7 @@ class DomainWatcherTests(unittest.TestCase):
             "plugin_ports": {"domain-watcher": {"domain_repository": self.repo,
                 "account_directory": accounts,
                 "dns": self.dns, "monitor_repository": self.repo,
-                "transport": Transport(), "observability": Controls(), "events": Events(),
+                "transport": Transport(), "observability": Controls(),
                 "clock": self.clock}},
             "resources": resources,
             "identity": type("IdentityPort", (), {"current_identity": lambda _self:
@@ -465,7 +512,7 @@ class DomainWatcherTests(unittest.TestCase):
         services = type("Services", (), {
             "plugin_ports": {"domain-watcher": {"domain_repository": self.repo,
                 "account_directory": accounts, "dns": self.dns, "monitor_repository": self.repo,
-                "transport": Transport(), "observability": Controls(), "events": Events(),
+                "transport": Transport(), "observability": Controls(),
                 "clock": self.clock}}, "resources": resources,
             "identity": type("IdentityPort", (), {"current_identity": lambda _self:
                 type("Identity", (), {"authenticated": True, "role": "superadmin",
@@ -567,7 +614,7 @@ class DomainWatcherTests(unittest.TestCase):
             services = type("Services", (), {"plugin_ports": {"domain-watcher": {
                 "domain_repository": self.repo, "monitor_repository": self.repo,
                 "account_directory": accounts, "dns": self.dns, "transport": Transport(),
-                "observability": Controls(), "events": Events(), "clock": self.clock}},
+                "observability": Controls(), "clock": self.clock}},
                 "resources": domain_view, "identity": identity, "authorization": fixture.auth,
                 "client_context": fixture.client_context,
                 "audit": type("Audit", (), {"emit": staticmethod(lambda *_a, **_kw: None)})()})()

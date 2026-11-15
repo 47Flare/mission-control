@@ -1,6 +1,7 @@
 import socket
 import struct
 import unittest
+import time
 
 from domain_watcher.dns_resolver import DNSMalformedResponse, DNSNXDOMAIN, DNSResolutionError, SystemDNSResolver
 
@@ -84,6 +85,23 @@ class DNSResolverTests(unittest.TestCase):
             socket_factory=lambda *_args: TimeoutSocket(lambda q: q), timeout=0.2)
         with self.assertRaises(DNSResolutionError):
             response.txt_records("example.test")
+
+    def test_timeout_budget_is_shared_across_resolvers_and_address_families(self):
+        class SlowTimeoutSocket(FakeSocket):
+            def __init__(self, response_factory):
+                super().__init__(response_factory)
+                self.timeout = 0
+            def settimeout(self, timeout): self.timeout = timeout
+            def recvfrom(self, _size):
+                time.sleep(self.timeout + 0.01)
+                raise socket.timeout("resolver unavailable")
+
+        resolver = SystemDNSResolver(nameservers=["192.0.2.53", "192.0.2.54", "192.0.2.55"],
+            socket_factory=lambda *_args: SlowTimeoutSocket(lambda q: q), timeout=0.15)
+        started = time.monotonic()
+        with self.assertRaises(DNSResolutionError):
+            resolver.resolve_with_timeout("example.test", 443, 0.15)
+        self.assertLess(time.monotonic() - started, 0.35)
 
     def test_literal_address_resolution_does_not_query_external_dns(self):
         resolver = SystemDNSResolver(nameservers=["192.0.2.53"])

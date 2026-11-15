@@ -1,6 +1,6 @@
 # Domain Watcher — requisitos do Core e do Registry
 
-## Situação atual DW-08 — 15-11-2026
+## Situação atual DW-09B — 15-11-2026
 
 ### Contratos obrigatórios e disponibilidade
 
@@ -10,17 +10,17 @@
 | Scheduler supervisionado | `periodic_tasks` + `context.register_periodic_task`, intervalo 60 s, exclusão de sobreposição, timeout, recuperação e shutdown | Ciclos periódicos persistidos em DEV; o restart oficial retomou o callback. Com endpoint que excede o timeout, heartbeat/history ficaram sem avançar apesar de `plugin_task_finished` tardio; ver DW-09. Confirmar no Core os limites/semântica de timeout por tarefa e garantir falha observável, sem perda de resultado nem starvation do ciclo seguinte. |
 | Diretório/contexto de contas | `core.account_directory.list_active/exists` e `core.account_context(account_id)` para confirmar serviço e escopo | Confirmado no runtime: a conta sintética de auditoria com associação ativa `domain-watcher.domains` apareceu no seletor, o domínio foi associado e a associação foi mantida no restart do worker. Não se criou diretório paralelo. |
 | Resource Registry | `context.resources.register/update/invalidate/discover/relate/unrelate` e resolução de serviço autorizada; tipo `domain` e relação allowlisted | Recurso `domain` de `example.com` publicado após associação oficial à conta sintética; Dashboard mostra `Resource Registry: Sim`. Não guardar monitor, incidentes, resultados ou outbox no Registry. |
-| Dispatcher de notificações | Consumir outbox, ack/retry/backoff, idempotency key/deduplicação, dead-letter/alarme, resolução autorizada de destinos e aplicação das preferências/manutenção | Ainda indisponível no Core. O plugin guarda eventos estruturados no outbox; não envia email nem cria SMTP alternativo. Bloqueia a entrega, não a execução do motor. |
+| Event publisher/dispatcher | `context.events.emit` oficial, outbox/aceitação durável, chave idempotente; para entrega: consumo, ack/retry/backoff, dead-letter/alarme, resolução autorizada de destinos e enforcement de preferências/manutenção | Event publisher v1 disponível no SDK/Core DEV atual; wheel 0.2.3 usa `context.events` e declara policies `in_app`. Testes SDK e adaptados passaram. A validação de aceitação live dos eventos pelo dispatcher após upgrade 0.2.3 permanece pendente. Email não é emitido pelo plugin. |
 | Definições administrativas | Provider de configuração do plugin; `get()` scoped por plugin; formulário Superadmin com CSRF e gravação durável | Configuração das três URLs e timeout guardada pelo formulário oficial Superadmin; os três controlos ficaram saudáveis durante os ciclos HTTP confirmados. |
 
 ### Pedidos concretos ao responsável Core/integração
 
 1. **Sem alteração de Core pedida para storage, contas, scheduler ou Registry v1.** Wheel 0.2.1, armazenamento, tarefa periódica, associação à conta sintética e publicação `domain` foram exercitados no DEV.
-2. **Dispatcher (bloqueio real à entrega):** fornecer consumo do outbox com ack, retry/backoff e deduplicação durável; identificar destinos de utilizador/conta dentro do contexto autorizado; aplicar preferências individuais/conta, revogação e supressão por manutenção; expor health/lag e política de dead-letter. Não enviar mensagens durante DW-08.
+2. **Entrega de notificações (bloqueio remanescente):** o publisher/event outbox v1 agora existe e é usado pelo candidato 0.2.3. Confirmar no runtime DEV que os eventos são aceites e persistidos sem duplicação. Para entrega a destinatários, fornecer/confirmar consumers com ack, retry/backoff, dead-letter e resolução autorizada; aplicar preferências individuais/conta, revogação e supressão de manutenção; expor health/lag. O plugin não tem SMTP paralelo e não envia email.
 3. **Health do scheduler (melhoria, não bloqueio):** se o Core puder expor estado do processo, tarefa registada, último sucesso/erro e próximo ciclo por API host-only, fornecer interface somente leitura para status admin. Até lá a UI declara claramente que usa heartbeat de execução do próprio callback, não status nativo do scheduler.
 4. **Resource Registry/serviço de domínio:** resolvido para esta demonstração através do catálogo e da associação oficial à conta sintética de auditoria; não foi usada conta de cliente nem associação de Servers Manager. Nenhuma alteração ao Core foi necessária.
 
-Capacidades implementáveis sem contrato novo: máquina de estados, probes HTTP, proteção de observabilidade, UI do plugin, validação SSRF, transições/incidentes, janelas de manutenção, preferências e escrita idempotente de eventos no adapter/outbox. A associação provider service/account foi validada para a conta sintética de demonstração; outras associações dependem dos vínculos oficiais do host. Entrega de notificações e health nativo do scheduler continuam fora do SDK disponível, não são APIs privadas a imitar.
+Capacidades implementáveis sem contrato novo: máquina de estados, probes HTTP com deadlines totais, proteção de observabilidade, UI do plugin, validação SSRF, transições/incidentes, janelas de manutenção, preferências e publicação idempotente via `context.events`. A associação provider service/account foi validada para a conta sintética de demonstração; outras associações dependem dos vínculos oficiais do host. A entrega de emails/canais ao utilizador e health nativo do scheduler continuam limitados por contratos/observabilidade do host; não criar APIs privadas.
 
 ## Referência verificada DW-06
 
