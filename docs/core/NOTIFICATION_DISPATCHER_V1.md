@@ -1,6 +1,6 @@
 # Atlas Core — Notification Dispatcher v1.0
 
-**Extensão aditiva ao Plugin Contract v1.0 / Core API 1.1.0.** Não altera os contratos base. Na branch `feature/atlas-notification-dispatcher`, o código encontra-se implementado e em validação DEV; só deve ser tratado como operacional no host depois da instalação desta release e confirmação da unidade worker.
+**Extensão aditiva ao Plugin Contract v1.0 / Core API 1.1.0.** Não altera os contratos base. Implementada e publicada no standalone DEV como `atlas-notification-dispatcher-00eeb25`; release record: [`atlas-notification-dispatcher-00eeb25.md`](releases/atlas-notification-dispatcher-00eeb25.md). A unidade worker e o heartbeat foram confirmados no host. Plugins continuam a precisar de declarar uma política aprovada `notification_events` para produzir notificações.
 
 ## Fronteira
 

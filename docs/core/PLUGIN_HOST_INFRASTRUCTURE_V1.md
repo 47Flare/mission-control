@@ -12,10 +12,10 @@ Este documento complementa Plugin Contract v1.0 / Core API 1.1.0. É a referênc
 | Diretório de contas | Implementado nesta branch e testado sinteticamente | Superadmin lista metadados mínimos com `admin:accounts:view`; cliente só resolve o contexto selecionado e revalida permissão/associação. Sem enumeração para plugin. |
 | Tarefas periódicas | Implementado nesta branch; integração operacional pendente | Manifesto `periodic_tasks`; handler registado em `context.register_periodic_task`. O worker corre separado do Gunicorn e usa filho Linux com timeout. Falta instalar e validar a unidade worker no CT 47000 antes de declarar execução DEV operacional. |
 | Eventos | Outbox de publicação da infraestrutura base; integração de worker documentada abaixo | `context.events.publish(...)` deriva o âmbito da sessão. `publish_from_worker` só fica disponível no processo worker e exige conta e associação de serviço ativa. |
-| Notificações | Implementadas como extensão candidata em `feature/atlas-notification-dispatcher`; validar release DEV antes de anunciar operacionalidade | Política tipada `notification_events`, resolução de destinatários/grants, inbox, preferências, mutes, retries e mailer Core. Email desativado por omissão. Push ainda futuro. |
+| Notificações | Implementadas e publicadas no standalone DEV como `atlas-notification-dispatcher-00eeb25` | Política tipada `notification_events`, resolução de destinatários/grants, inbox, preferências, mutes, retries, heartbeat do worker e mailer Core. Email desativado por omissão. Push ainda futuro. Consulte o [registo da release](releases/atlas-notification-dispatcher-00eeb25.md). |
 | Relações entre plugins | Implementadas e publicadas no Resource Registry v1 | `relate` preserva ownership e exige conta/serviços ativos; a relação não concede leitura nem operação no alvo. |
 
-Não anuncies como operacionais integrações cujo código esteja apenas nesta branch. O Resource Registry publicado é a única linha operacional desta tabela.
+Não anuncies como operacionais integrações cujo código esteja apenas nesta branch. O Resource Registry e o Notification Dispatcher têm releases DEV identificadas nas respetivas linhas.
 
 ## Armazenamento
 

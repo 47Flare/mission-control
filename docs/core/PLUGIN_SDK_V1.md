@@ -130,7 +130,7 @@ O contrato de configuração tipada está disponível no Core API 1.1 e mantém 
 
 O plugin recebe uma vista imutável, limitada ao próprio ID e ao schema ativo: `context.settings.get(key)` lê valores normais e `context.settings.get_secret(key)` lê campos `secret: true`. A página Core administra os valores; o plugin não recebe método de escrita. Os segredos não admitem defaults, não são renderizados de volta, e ficam cifrados por AES-GCM em `plugin-config.sqlite3`, com chave separada `plugin-config.key` na raiz privada da instância. O plugin valida regras próprias e testa ligações através das suas operações protegidas.
 
-O formulário e a leitura isolada estão implementados no standalone DEV e cobertos pelo fixture sintético em `tests/test_plugin_configuration.py`. `email_templates` continua metadata e não existe renderer comum. O dispatcher de notificações é uma extensão aditiva documentada em [NOTIFICATION_DISPATCHER_V1.md](NOTIFICATION_DISPATCHER_V1.md); a candidata desta branch ainda exige publicação e confirmação do worker no DEV antes de utilização por plugins. As declarações `events` sem uma política `notification_events` continuam sem renderização de notificações.
+O formulário e a leitura isolada estão implementados no standalone DEV e cobertos pelo fixture sintético em `tests/test_plugin_configuration.py`. `email_templates` continua metadata e não existe renderer comum. O dispatcher de notificações é uma extensão aditiva documentada em [NOTIFICATION_DISPATCHER_V1.md](NOTIFICATION_DISPATCHER_V1.md), publicada como `atlas-notification-dispatcher-00eeb25`; as declarações `events` sem uma política `notification_events` continuam sem renderização de notificações. Email mantém-se desligado por omissão.
 
 ## Resource Registry v1 — extensão aditiva
 

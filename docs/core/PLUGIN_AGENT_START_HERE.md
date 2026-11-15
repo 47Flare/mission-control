@@ -14,7 +14,7 @@ Ao desenvolver ou migrar um plugin:
 - Respeita sempre utilizador, conta selecionada, associação, permissões, pacote, serviço e recurso que o Core resolveu.
 - Se oferecer interface, usa componentes responsivos e acessíveis por toque; evita dependências de APIs exclusivas do browser quando não forem necessárias.
 - Executa operações demoradas por mecanismos cuja vida útil não dependa de manter a página aberta; comunica estado e resultado através de contratos do Core.
-- Usa eventos autorizados e as políticas do [Notification Dispatcher v1.0](NOTIFICATION_DISPATCHER_V1.md) para notificações. A extensão de dispatcher desta branch está em candidata e requer publicação/confirmação DEV. Push, registo de dispositivos e som da marca continuam futuros.
+- Usa eventos autorizados e as políticas do [Notification Dispatcher v1.0](NOTIFICATION_DISPATCHER_V1.md) para notificações. A extensão está publicada no standalone DEV (`atlas-notification-dispatcher-00eeb25`). Um plugin só gera notificações ao declarar `notification_events` válidos e aprovados pelo host. Push, registo de dispositivos e som da marca continuam futuros.
 - Mantém autenticação e autorização no Core e evita escolhas que impeçam no futuro um segundo fator móvel com credenciais criptográficas protegidas pelo dispositivo e biometria. Não acrescentes agora autenticação móvel, passkeys ou APIs nativas.
 - Documenta APIs de browser necessárias, limitações em ecrãs pequenos, tarefas longas e outras limitações relevantes para clientes móveis.
 
@@ -127,7 +127,7 @@ Ainda indisponível ou dependente de integração específica do host:
 - executor de produção para `assistant_actions` (a superfície tipada atual é experimental);
 - sandbox de processo: plugins executam no mesmo processo Python e têm de ser revistos e confiáveis.
 
-`email_integrations`, `email_templates` e `ai_actions` continuam declarações; `email_templates` ainda não tem renderer comum. `events` só origina notificações quando também está declarada uma política `notification_events` aprovada e a release do dispatcher está ativa. Esta branch candidata inclui a extensão v1.0; não a anuncies como operacional antes de confirmar a release e o worker no DEV. `assistant_actions` dispõe de superfície tipada experimental, sem API REST, confirmação persistente nem integração da pesquisa/Kiki. Não contornar lacunas lendo tabelas de outro plugin ou acedendo diretamente à SQLite do Core.
+`email_integrations`, `email_templates` e `ai_actions` continuam declarações; `email_templates` ainda não tem renderer comum. `events` só origina notificações quando também está declarada uma política `notification_events` aprovada. O Notification Dispatcher v1 está publicado no standalone DEV como `atlas-notification-dispatcher-00eeb25`; email continua desligado por omissão. `assistant_actions` dispõe de superfície tipada experimental, sem API REST, confirmação persistente nem integração da pesquisa/Kiki. Não contornar lacunas lendo tabelas de outro plugin ou acedendo diretamente à SQLite do Core.
 
 ## Comunicar uma lacuna genérica ao Atlas
 
