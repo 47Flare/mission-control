@@ -1,4 +1,4 @@
-# Servers Manager — plugin Atlas 1.4.1
+# Servers Manager — plugin Atlas 1.5.0
 
 Package independente para inventário administrativo de servidores, máquinas virtuais e containers. Compatibilidade: Plugin Contract v1.0, Core API 1.1.0, Resource Registry v1 e contratos administrativos Atlas para diretório/contexto de contas e resolução de associações. A implementação acrescenta funcionalidades à S01 sem alterar os modelos ou os tipos de Registry existentes para servidores.
 
@@ -54,3 +54,11 @@ A interface administrativa PT/EN permite listar, registar, editar, associar a ho
 Interoperabilidade futura com SQL Manager continua sem contrato de provider/importação aprovado: requer ingestão autorizada e idempotente, mapeamento de IDs, origem, confirmação de operações/tombstones e reconciliação de renomeações/migrações. Esta versão não depende do SQL Manager nem altera o seu plugin.
 
 `tests/test_servers_manager.py`: 40 testes passam contra os contratos Atlas e o `SQLiteResourceRegistry` real. Incluem migração schema 4→5, isolamento e associação explícita, metadados allowlisted, publicação/update/revogação das relações, integração HTTP Superadmin com CSRF e bloqueio de utilizadores sem privilégios. A instalação DEV não faz parte da S04B.
+
+## S05 — Consolidação e interoperabilidade
+
+A versão 1.5.0 mantém schema 5 e os tipos/relações Registry existentes. O resumo administrativo apresenta totais por categoria, estados e outboxes pendentes; as listagens permitem pesquisa e filtros locais por estado, ambiente, conta e anfitrião quando aplicável. Os detalhes ligam recursos relacionados, erros 400/404 têm mensagens PT/EN sem traceback, e a seleção de contas usa `core.account_directory`. Superadmin, autorização backend, CSRF, outboxes e auditoria existentes são preservados.
+
+Os contratos e lacunas de descoberta/integração para SQL Manager, Filer, SFTP Manager e Domainer estão documentados em [`docs/servers-manager-interoperability-s05.md`](../docs/servers-manager-interoperability-s05.md). O plano e os limites de validação estão em [`docs/servers-manager-s05-plan.md`](../docs/servers-manager-s05-plan.md). Não existem operações operacionais nos plugins especialistas nem migrações S05.
+
+A suite da S05 contém 42 testes, incluindo descoberta através do Registry real do Core com isolamento entre duas contas, UI e filtros, mensagens de erro PT/EN, CSRF, persistência e publicação/revogação. A instalação DEV continua reservada ao fluxo host-owned do Atlas.

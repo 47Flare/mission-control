@@ -4,8 +4,8 @@ import unittest
 from pathlib import Path
 
 from core import create_core_app
-from core.contracts import (AuthorizationDecision, CoreConfig, Identity,
-                            PluginManifest)
+from core.contracts import (AuthorizationDecision, ClientContext, CoreConfig,
+                            Identity, PluginManifest)
 from core.plugin_registry import manifest_from_mapping
 from core.plugins import PluginSource
 from core.resource_registry import (ResourceRegistryDenied,
@@ -949,6 +949,107 @@ class PluginIntegrationTests(unittest.TestCase):
             self.assertGreaterEqual(len(registry.audit_rows()), 4)
             del view, resolver, directory, account_context, account_context_b, registry, admin
 
+    def test_external_consumer_discovers_only_account_scoped_authorized_resources(self):
+        """Exercise Registry v1 as a limited client plugin, not as its provider."""
+        provider_raw = json.loads((Path(__file__).parents[1] / "servers_manager" / "manifest.json").read_text(encoding="utf-8"))
+        provider_manifest = manifest_from_mapping(provider_raw)
+        consumer_manifest = manifest_from_mapping({
+            "name": "synthetic-consumer", "version": "1.0.0",
+            "entrypoint": "synthetic_consumer:create_plugin", "api_min": "1.1.0", "api_max": "1.1.0",
+            "permissions": ["synthetic-consumer:read"], "services": [], "navigation": [],
+            "resource_registry": {"version": 1, "types": [], "relations": []}})
+        with tempfile.TemporaryDirectory() as tmp:
+            admin_db = Path(tmp) / "admin.sqlite3"
+            admin_db.touch()
+            admin = AdministrationStore(admin_db)
+            admin.initialize_schema()
+            account_a = admin.mutate("fixture-admin", "account_create", {"name": "Synthetic A"})
+            account_b = admin.mutate("fixture-admin", "account_create", {"name": "Synthetic B"})
+            catalog = "sc_servers_manager"
+            db = admin._connect()
+            try:
+                db.execute("INSERT INTO core_service_catalog VALUES(?,?,?,?,?,'active',?,?,?,?)",
+                    (catalog, "servers-manager.inventory", "Servers Manager", "inventory", "servers-manager",
+                     "test fixture", "fixture-admin", "now", "now"))
+                db.commit()
+            finally:
+                db.close()
+            association_a = admin.associate_catalog_service("fixture-admin", account_a, catalog)
+            association_b = admin.associate_catalog_service("fixture-admin", account_b, catalog)
+            admin.update_account_service("fixture-admin", association_a, {"status": "active"})
+            admin.update_account_service("fixture-admin", association_b, {"status": "active"})
+
+            identity_state = {"value": Identity("consumer-user", account_a, "client", True)}
+            identity = type("IdentityService", (), {
+                "current_identity": lambda self: identity_state["value"]})()
+            client_state = {"value": ClientContext(account_a, account_a, False)}
+            authorization_state = {"allowed": False, "permissions": set()}
+            class Authorization:
+                def authorize(self, request):
+                    ok = (authorization_state["allowed"] and request.permission == "synthetic-consumer:read"
+                          and request.permission in authorization_state["permissions"]
+                          and request.client is not None
+                          and request.client.access_account_id == identity_state["value"].account_id)
+                    return AuthorizationDecision(ok, "synthetic_account_permission")
+            authorization = Authorization()
+            active = {"servers-manager": True, "synthetic-consumer": True}
+            registry = SQLiteResourceRegistry(Path(tmp) / "registry.sqlite3",
+                service_is_active=admin.resource_service_is_active,
+                services_for_account=admin.resource_services_for_account)
+            registry.initialize_schema()
+            registry.synchronize_lifecycle(active)
+            provider_identity_state = {"value": Identity("fixture-admin", None, "superadmin", True)}
+            provider_identity = type("ProviderIdentity", (), {
+                "current_identity": lambda self: provider_identity_state["value"]})()
+            provider = registry.for_plugin("servers-manager", provider_manifest,
+                readable_types=(), readable_relations=(), identity=provider_identity, client_context=lambda: None,
+                authorization=type("Allow", (), {"authorize": lambda *args: AuthorizationDecision(True)})(),
+                account_context_resolver=SuperadminAccountContextResolver(
+                    provider_identity,
+                    type("Allow", (), {"authorize": lambda *args: AuthorizationDecision(True)})(),
+                    admin.account_is_active), active_plugin=lambda plugin: active.get(plugin) is True)
+            store = InventoryStore(str(Path(tmp) / "inventory.sqlite3"))
+            shared = store.create(form("Shared host"), f"{account_a}\n{account_b}")
+            private_a = store.create_hosting({"name":"Hosting A", "hosting_type":"shared", "status":"active", "environment":"development"},
+                                             "server", shared["id"], account_a)
+            private_b = store.create_hosting({"name":"Hosting B", "hosting_type":"shared", "status":"active", "environment":"development"},
+                                             "server", shared["id"], account_b)
+            account_context = lambda account: ClientContext(account, account, False)
+            resolver = SuperadminAccountContextResolver(provider_identity,
+                type("Allow", (), {"authorize": lambda *args: AuthorizationDecision(True)})(), admin.account_is_active)
+            store.retry_pending(provider, resolver)
+            store.sync_logical("hosting", private_a["id"], provider, resolver)
+            store.sync_logical("hosting", private_b["id"], provider, resolver)
+
+            consumer = registry.for_plugin("synthetic-consumer", consumer_manifest,
+                readable_types=("server", "hosting"),
+                readable_relations=("servers-manager.server.hosts_hosting",), identity=identity,
+                client_context=lambda: client_state["value"], authorization=authorization,
+                active_plugin=lambda plugin: active.get(plugin) is True)
+            self.assertEqual(consumer.discover("server", permission="synthetic-consumer:read"), ())
+            with self.assertRaises(ResourceRegistryDenied):
+                consumer.discover("server", permission="not-declared:read")
+            authorization_state["permissions"].add("synthetic-consumer:read")
+            authorization_state["allowed"] = True
+            servers = consumer.discover("server", permission="synthetic-consumer:read")
+            self.assertEqual(len(servers), 1)
+            self.assertEqual(servers[0].metadata["name"], "Shared host")
+            hostings = consumer.related(servers[0].id, "servers-manager.server.hosts_hosting",
+                                       permission="synthetic-consumer:read")
+            self.assertEqual({row.metadata["name"] for row in hostings}, {"Hosting A"})
+            self.assertIsNone(consumer.get(store._logical_ref("hosting", private_b["id"], account_b)["resource_id"],
+                                           permission="synthetic-consumer:read"))
+            client_state["value"] = ClientContext(account_b, account_b, False)
+            identity_state["value"] = Identity("consumer-user", account_b, "client", True)
+            hostings_b = consumer.discover("hosting", permission="synthetic-consumer:read")
+            self.assertEqual({row.metadata["name"] for row in hostings_b}, {"Hosting B"})
+            self.assertNotIn("198.51.100.20", repr(servers[0].metadata))
+
+            with self.assertRaises(ResourceRegistryDenied):
+                consumer.discover("database", permission="synthetic-consumer:read")
+            authorization_state["allowed"] = False
+            self.assertEqual(consumer.discover("hosting", permission="synthetic-consumer:read"), ())
+
     def test_reactivation_republishes_resources_in_new_registry_epoch(self):
         raw = json.loads((Path(__file__).parents[1] / "servers_manager" / "manifest.json").read_text(encoding="utf-8"))
         manifest = manifest_from_mapping(raw)
@@ -1129,6 +1230,37 @@ class PluginIntegrationTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertIn("edge-01", response.get_data(as_text=True))
             self.assertEqual(len(registry.calls), 0)
+
+    def test_overview_filters_and_safe_bilingual_errors(self):
+        import re
+        with tempfile.TemporaryDirectory() as tmp:
+            app, _, _ = self._app(tmp)
+            client = app.test_client()
+            response = client.get("/servers-manager/new")
+            token = re.search(r'name="csrf_token" value="([^"]+)"', response.get_data(as_text=True)).group(1)
+            data = form()
+            data.update(csrf_token=token, account_ids=["acct_a"], name="QA edge inventory")
+            response = client.post("/servers-manager", data=data)
+            self.assertEqual(response.status_code, 303)
+
+            overview = client.get("/servers-manager?q=QA+edge&status=active&environment=production&account_id=acct_a")
+            body = overview.get_data(as_text=True)
+            self.assertEqual(overview.status_code, 200)
+            self.assertIn("QA edge inventory", body)
+            self.assertIn("Servidores", body)
+            self.assertIn("Sincronizações pendentes", body)
+            self.assertNotIn("QA edge inventory", client.get("/servers-manager?q=missing").get_data(as_text=True))
+            self.assertNotIn("QA edge inventory", client.get("/servers-manager?account_id=acct_b").get_data(as_text=True))
+
+            missing_pt = client.get("/servers-manager/missing-resource")
+            self.assertEqual(missing_pt.status_code, 404)
+            self.assertIn("não existe", missing_pt.get_data(as_text=True))
+            missing_en = client.get("/servers-manager/missing-resource", headers={"Accept-Language":"en"})
+            self.assertEqual(missing_en.status_code, 404)
+            self.assertIn("requested resource does not exist", missing_en.get_data(as_text=True))
+            invalid = client.post("/servers-manager", data={"name":""}, headers={"Accept-Language":"en"})
+            self.assertEqual(invalid.status_code, 400)
+            self.assertIn("association is invalid", invalid.get_data(as_text=True))
 
     def test_instance_pages_are_integrated_and_mutations_require_csrf(self):
         with tempfile.TemporaryDirectory() as tmp:
