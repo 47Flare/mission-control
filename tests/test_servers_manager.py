@@ -12,7 +12,6 @@ from core.resource_registry import (ResourceRegistryDenied,
                                     SQLiteResourceRegistry)
 from core.administration import AdministrationStore
 from core.account_context import SuperadminAccountContextResolver
-from core.account_directory import SuperadminAccountDirectory
 from servers_manager import create_plugin
 from servers_manager.store import InventoryStore, InventoryValidationError
 
@@ -617,8 +616,8 @@ class PluginIntegrationTests(unittest.TestCase):
                 service_is_active=admin.resource_service_is_active,
                 services_for_account=admin.resource_services_for_account)
             registry.initialize_schema()
-            directory = SuperadminAccountDirectory(identity_service, auth, admin.active_accounts_for_plugin_admin).for_plugin("servers-manager")
-            self.assertEqual({entry["id"] for entry in directory.list_active()}, {account_a, account_b})
+            # The directory provider's constructor is Core-internal. Its permissions and
+            # port injection are tested by Core; plugins consume only the injected port.
             account_context = resolver(account_a)
             account_context_b = resolver(account_b)
             active = {"servers-manager": True}
@@ -943,11 +942,9 @@ class PluginIntegrationTests(unittest.TestCase):
                 view.register(account_a, "servers-manager.inventory", "server", "wrong_service_key",
                               {"name": "edge", "server_type": "physical", "environment": "production"})
             identity_state["value"] = Identity("synthetic-client", account_a, "client", True)
-            with self.assertRaises(PermissionError):
-                directory.list_active()
             self.assertIsNone(resolver(account_a))
             self.assertGreaterEqual(len(registry.audit_rows()), 4)
-            del view, resolver, directory, account_context, account_context_b, registry, admin
+            del view, resolver, account_context, account_context_b, registry, admin
 
     def test_external_consumer_discovers_only_account_scoped_authorized_resources(self):
         """Exercise Registry v1 as a limited client plugin, not as its provider."""
@@ -1261,6 +1258,52 @@ class PluginIntegrationTests(unittest.TestCase):
             invalid = client.post("/servers-manager", data={"name":""}, headers={"Accept-Language":"en"})
             self.assertEqual(invalid.status_code, 400)
             self.assertIn("association is invalid", invalid.get_data(as_text=True))
+
+    def test_type_filter_uses_model_values_and_preserves_combined_filters(self):
+        import re
+        with tempfile.TemporaryDirectory() as tmp:
+            app, _, registry = self._app(tmp)
+            client = app.test_client()
+            server_ids = {}
+            for name, kind in (("QA physical", "physical"), ("QA virtual", "virtual")):
+                page = client.get("/servers-manager/new")
+                token = re.search(r'name="csrf_token" value="([^"]+)"', page.get_data(as_text=True)).group(1)
+                data = form(name=name, server_type=kind)
+                data.update(csrf_token=token, account_ids=["acct_a"])
+                response = client.post("/servers-manager", data=data)
+                self.assertEqual(response.status_code, 303)
+                server_ids[kind] = response.headers["Location"].split("?", 1)[0].rstrip("/").split("/")[-1]
+
+            calls_before_read = list(registry.calls)
+            response = client.get("/servers-manager?type=physical&q=QA&status=active&environment=production&account_id=acct_a")
+            body = response.get_data(as_text=True)
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("QA physical", body)
+            self.assertNotIn("QA virtual", body)
+            self.assertIn('value="physical" selected', body)
+            self.assertEqual(registry.calls, calls_before_read)
+            self.assertEqual(client.get(f"/servers-manager/{server_ids['physical']}").status_code, 200)
+            self.assertEqual(client.get(f"/servers-manager/{server_ids['virtual']}").status_code, 200)
+
+            invalid_type = client.get("/servers-manager?type=not-a-server-type")
+            self.assertEqual(invalid_type.status_code, 400)
+            self.assertEqual(registry.calls, calls_before_read)
+
+            for kind, name in (("virtual_machine", "QA VM"), ("container", "QA container")):
+                page = client.get(f"/servers-manager/instances/new/{kind}")
+                token = re.search(r'name="csrf_token" value="([^"]+)"', page.get_data(as_text=True)).group(1)
+                response = client.post(f"/servers-manager/instances/new/{kind}", data={
+                    "csrf_token": token, "name": name, "status": "active", "environment": "production",
+                    "host_ref": f"server:{server_ids['physical']}", "account_ids": ["acct_a"]})
+                self.assertEqual(response.status_code, 303)
+            calls_before_instance_read = list(registry.calls)
+            instances = client.get("/servers-manager/instances?type=virtual_machine&q=QA&status=active&environment=production&account_id=acct_a")
+            instance_body = instances.get_data(as_text=True)
+            self.assertEqual(instances.status_code, 200)
+            self.assertIn("QA VM", instance_body)
+            self.assertNotIn("QA container", instance_body)
+            self.assertIn('value="virtual_machine" selected', instance_body)
+            self.assertEqual(registry.calls, calls_before_instance_read)
 
     def test_instance_pages_are_integrated_and_mutations_require_csrf(self):
         with tempfile.TemporaryDirectory() as tmp:
