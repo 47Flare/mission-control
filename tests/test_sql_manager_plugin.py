@@ -22,11 +22,12 @@ class IdentityStub:
     def __init__(self):
         self.account = "account-a"
         self.authenticated = True
+        self.role = "client"
 
     def current_identity(self):
         if not self.authenticated:
             return None
-        return Identity("test-user", self.account, "client")
+        return Identity("test-user", self.account, self.role)
 
 
 class AuthorizationStub:
@@ -53,9 +54,18 @@ class FakeEntitlements:
         self.limits = limits
         self.calls = []
 
-    def limits_for_service(self, service_key, *, permission):
-        self.calls.append((service_key, permission))
+    def limits_for_service(self, service_key, *, permission, context=None):
+        self.calls.append((service_key, permission, context))
         return dict(self.limits)
+
+
+class FakeAccountDirectory:
+    def for_plugin(self, _plugin_id, _permissions=()):
+        return self
+
+    def list_active(self):
+        return ({"id": "account-a", "name": "Synthetic A"},
+                {"id": "account-b", "name": "Synthetic B"})
 
 
 class FakeAdapter:
@@ -134,7 +144,8 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
         self.temp = Path(tempfile.mkdtemp(prefix="sql-manager-registry-", dir=ROOT))
         self.identity = IdentityStub()
         self.authorization = AuthorizationStub()
-        self.authorization.allowed = {"sql-manager:view", "sql-manager:admin"}
+        self.authorization.allowed = {"sql-manager:view", "sql-manager:admin",
+                                      "admin:accounts:view"}
         self.audit = FakeAudit()
         self.provider = AdapterProvider()
         self.server_rows = {
@@ -167,7 +178,8 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
         self.manifest = replace(self.manifest, services=("sql-manager.sql",))
         self.source = PluginSource(
             self.manifest, create_plugin,
-            port_keys=("sql-manager.sql", "core.service_entitlements"),
+            port_keys=("sql-manager.sql", "core.service_entitlements",
+                       "core.account_context", "core.account_directory"),
             resource_read_types=("database",),
         )
         self.services = type("Services", (), {})()
@@ -175,21 +187,29 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
         self.services.authorization = self.authorization
         self.services.audit = self.audit
         self.services.client_context = lambda: ClientContext(self.identity.account, self.identity.account)
+        self.services.plugin_ports = {
+            "sql-manager.sql": self.provider,
+            "core.service_entitlements": None,
+            "core.account_context": lambda account_id: (
+                ClientContext(account_id, account_id)
+                if account_id in {"account-a", "account-b"} else None),
+            "core.account_directory": FakeAccountDirectory(),
+        }
         self.services.hosting_context = None
         self.services.secrets = None
         self.entitlements = FakeEntitlements({
             "databases": {"value": 8, "unit": "count"},
             "sql_users": {"value": 8, "unit": "count"},
         })
-        self.services.plugin_ports = {"sql-manager.sql": self.provider,
-                                      "core.service_entitlements": self.entitlements}
+        self.services.plugin_ports["core.service_entitlements"] = self.entitlements
         self.services.resource_registry = self.registry_store
         self.services.resources = self.registry_store.for_plugin(
             "sql-manager", self.manifest,
             readable_types=("database",), identity=self.identity,
             client_context=self.services.client_context,
             authorization=self.authorization,
-            active_plugin=lambda _plugin: True)
+            active_plugin=lambda _plugin: True,
+            account_context_resolver=self.services.plugin_ports["core.account_context"])
         self.csrf = SessionCSRF()
 
     def tearDown(self):
@@ -301,7 +321,7 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
         self.assertEqual(created.status_code, 201, created.get_json())
         self.assertEqual(self.provider.adapters["account-a"].config.max_databases, 2)
         self.assertEqual(self.entitlements.calls[-1],
-                         ("sql-manager.sql", "sql-manager:manage"))
+                         ("sql-manager.sql", "sql-manager:manage", None))
 
     def test_bad_entitlement_unit_or_type_fails_closed(self):
         app = self.create_app()
@@ -382,8 +402,12 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
         app = self.create_app()
         client, token = self.client_with_csrf(app)
         self.assertEqual(client.get("/sql-manager").status_code, 503)
-        self.services.plugin_ports = {"sql-manager.sql": self.provider,
-                                      "core.service_entitlements": self.entitlements}
+        self.services.plugin_ports = {
+            "sql-manager.sql": self.provider,
+            "core.service_entitlements": self.entitlements,
+            "core.account_context": lambda account_id: ClientContext(account_id, account_id),
+            "core.account_directory": FakeAccountDirectory(),
+        }
         app_disabled = self.create_app(enabled=False)
         self.assertEqual(app_disabled.test_client().get("/sql-manager").status_code, 404)
 
@@ -398,6 +422,63 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
         )
         response = app.test_client().get("/sql-manager")
         self.assertEqual(response.status_code, 503)
+
+    def test_superadmin_gets_explicit_account_picker_and_no_database_bypass(self):
+        app = self.create_app()
+        self.identity.role = "superadmin"
+        client, _token = self.client_with_csrf(app)
+
+        landing = client.get("/sql-manager")
+        self.assertEqual(landing.status_code, 200)
+        self.assertIn(b"Selecionar conta", landing.data)
+        self.assertIn(b"Synthetic A", landing.data)
+        self.assertIn(b"Synthetic B", landing.data)
+
+        selected = client.get("/sql-manager?account_id=account-a")
+        self.assertEqual(selected.status_code, 200)
+        self.assertIn(b"client_session_required_for_database_resources", selected.data)
+        self.assertIn(b"Associa\xc3\xa7\xc3\xa3o ativa ao servi\xc3\xa7o SQL Manager", selected.data)
+        self.assertEqual(client.get("/sql-manager?account_id=account-customer").status_code, 404)
+
+        before_a = set(self.provider.adapters["account-a"].databases)
+        before_b = set(self.provider.adapters["account-b"].databases)
+        denied = client.get("/sql-manager/api/databases?account_id=account-a")
+        self.assertEqual(denied.status_code, 409)
+        self.assertEqual(denied.json["error"], "superadmin_client_resource_context_unavailable")
+        self.assertEqual(set(self.provider.adapters["account-a"].databases), before_a)
+        self.assertEqual(set(self.provider.adapters["account-b"].databases), before_b)
+
+    def test_superadmin_context_capabilities_fail_closed_when_missing(self):
+        self.identity.role = "superadmin"
+        self.services.plugin_ports.pop("core.account_context")
+        app = self.create_app()
+        client, _token = self.client_with_csrf(app)
+        response = client.get("/sql-manager")
+        self.assertEqual(response.status_code, 503)
+        self.assertIn(b"account_context_unavailable", response.data)
+
+    def test_superadmin_context_revocation_is_rechecked(self):
+        class DirectoryWithRevokedAccount:
+            def for_plugin(self, _plugin_id, _permissions=()):
+                return self
+
+            def list_active(self):
+                return ({"id": "account-revoked", "name": "Recently active"},)
+
+        self.identity.role = "superadmin"
+        self.services.plugin_ports["core.account_directory"] = DirectoryWithRevokedAccount()
+        app = self.create_app()
+        client, _token = self.client_with_csrf(app)
+        response = client.get("/sql-manager?account_id=account-revoked")
+        self.assertEqual(response.status_code, 404)
+
+    def test_client_cannot_select_another_account_through_picker_parameter(self):
+        app = self.create_app()
+        client, _token = self.client_with_csrf(app)
+        response = client.get("/sql-manager?account_id=account-b")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"acctadb_demo", response.data)
+        self.assertNotIn(b"acctbdb_demo", response.data)
 
     def test_multi_server_selection_is_account_scoped_and_resource_bound(self):
         class MultiProvider:

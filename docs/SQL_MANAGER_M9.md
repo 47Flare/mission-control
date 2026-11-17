@@ -47,6 +47,14 @@ Esta missão não instala nem ativa no CT 47000. A instalação depende da aprov
 
 Wheel reconstruída: `47flare_sql_manager_plugin-0.6.0-py3-none-any.whl`, SHA-256 `27ed52eb6e8b4975217948ef3da3135ed39b1bac67389db2f2b224e6b5dc911c`.
 
+## Correção de contexto Superadmin (0.6.1)
+
+O caminho do cliente continua vinculado ao contexto selecionado pelo Core. Superadmins recebem um seletor explícito baseado em `core.account_directory` e `core.account_context`; a conta selecionada e a associação SQL são revalidadas, mas a seleção não se torna uma sessão cliente. As rotas de dados SQL recusam essa sessão com HTTP 409 porque Resource Registry v1 ainda limita `discover/get/related` ao contexto cliente. Ver [SQL_MANAGER_SUPERADMIN_CONTEXT.md](SQL_MANAGER_SUPERADMIN_CONTEXT.md) para a fronteira e os scopes host-owned necessários. Nenhuma operação SQL é executada pelo seletor.
+
+A wheel 0.6.1 foi produzida com `setuptools==84.2.1` e `wheel==0.48.0`: `47flare_sql_manager_plugin-0.6.1-py3-none-any.whl`, SHA-256 `e37438ca251ba7655af9fe54a14477fa164eaf86f3ed266998bc36369cdda561`. O resolver oficial aceitou a distribuição instalada, verificou a rota fail-closed sem provider e o lifecycle desativado.
+
 ## Testes
+
+Na alteração 0.6.1 passaram 42 testes SQL Manager (incluindo autorização/CSRF/isolamento, adaptador, políticas, SSH e utilizadores); a suite de laboratório MariaDB foi ignorada porque não havia laboratório descartável explicitamente configurado. O smoke da wheel pelo resolver oficial passou. Não houve ligação a MariaDB nem operação SQL nesta correção.
 
 O smoke `tests/plugin_manager_distribution_smoke.py <wheel-target>` validou a wheel efetivamente instalada com o resolver oficial, ativou-a e verificou rota/health, execução fail-closed sem provider e lifecycle desativado. Passaram 38 testes SQL Manager (um teste MariaDB real ignorado por ausência de credenciais configuradas) e 57 testes Core/Registry/Entitlements/Plugin Distribution/Lifecycle. O harness real de laboratório da Missão 7 permanece preservado; não foi repetido nesta missão e não foi contactado CT 247 nem CT 47000.

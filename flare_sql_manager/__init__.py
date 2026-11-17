@@ -25,6 +25,81 @@ class SqlManagerPlugin:
         def host_port():
             return getattr(context.services, "plugin_ports", {}).get("sql-manager.sql")
 
+        def identity():
+            resolver = getattr(context.services, "identity", None)
+            current = getattr(resolver, "current_identity", None)
+            try:
+                return current() if callable(current) else None
+            except Exception:
+                return None
+
+        def superadmin_account_page():
+            """Show an explicit account picker, never infer a tenant for admins."""
+            ports = getattr(context.services, "plugin_ports", {})
+            directory = ports.get("core.account_directory")
+            resolver = ports.get("core.account_context")
+            list_active = getattr(directory, "list_active", None)
+            if not callable(list_active) or not callable(resolver):
+                return render_template(
+                    "sql_manager_account_selection.html", accounts=(),
+                    selected_account=None, error="account_context_unavailable",
+                    service_associated=False), 503
+            try:
+                accounts = tuple(list_active())
+            except Exception:
+                return render_template(
+                    "sql_manager_account_selection.html", accounts=(),
+                    selected_account=None, error="account_directory_unavailable",
+                    service_associated=False), 503
+            requested_id = request.args.get("account_id")
+            selected = None
+            associated = False
+            error = None
+            if requested_id:
+                selected = next((row for row in accounts
+                                 if isinstance(row, Mapping)
+                                 and row.get("id") == requested_id), None)
+                if selected is None:
+                    abort(404)
+                try:
+                    resolved = resolver(requested_id)
+                except Exception:
+                    resolved = None
+                if resolved is None or getattr(resolved, "access_account_id", None) != requested_id:
+                    abort(404)
+                resources = getattr(context.services, "resources", None)
+                own_services = getattr(resources, "own_services", None)
+                if not callable(own_services):
+                    error = "resource_registry_context_selection_unavailable"
+                else:
+                    try:
+                        associated = any(
+                            item.get("service_key") == "sql-manager.sql"
+                            and item.get("status") == "active"
+                            for item in own_services(context=resolved))
+                    except Exception:
+                        error = "resource_registry_context_selection_unavailable"
+                if not error:
+                    # Resource Registry v1 currently accepts the explicit context
+                    # only for own_services/resolve_service_id. Its discover/get
+                    # calls remain bound to the active client session.
+                    error = "client_session_required_for_database_resources"
+            return render_template(
+                "sql_manager_account_selection.html", accounts=accounts,
+                selected_account=selected, error=error,
+                service_associated=associated)
+
+        @bp.before_request
+        def reject_unscoped_superadmin_operations():
+            current = identity()
+            if current is None or getattr(current, "role", None) != "superadmin":
+                return None
+            if request.endpoint in {
+                    "flare_sql_manager.index", "flare_sql_manager.dashboard",
+                    "flare_sql_manager.admin", "flare_sql_manager.static"}:
+                return None
+            return jsonify({"error": "superadmin_client_resource_context_unavailable"}), 409
+
         def active_account_id():
             resolver = getattr(context.services, "client_context", None)
             client = resolver() if callable(resolver) else None
@@ -132,6 +207,8 @@ class SqlManagerPlugin:
 
         @bp.get("/sql-manager")
         def index():
+            if getattr(identity(), "role", None) == "superadmin":
+                return superadmin_account_page()
             return dashboard()
 
         @bp.get("/sql-manager/api/databases")
@@ -154,6 +231,8 @@ class SqlManagerPlugin:
 
         @bp.get("/sql-manager/ui")
         def dashboard():
+            if getattr(identity(), "role", None) == "superadmin":
+                return superadmin_account_page()
             manager = service(permission="sql-manager:view", show_quotas=True)
             registry = DatabaseRegistry.from_context(
                 context, permission="sql-manager:view")
@@ -180,6 +259,8 @@ class SqlManagerPlugin:
 
         @bp.get("/sql-manager/admin")
         def admin():
+            if getattr(identity(), "role", None) == "superadmin":
+                return superadmin_account_page()
             manager = service(permission="sql-manager:admin", show_quotas=True)
             if manager is None:
                 abort(503)
