@@ -472,6 +472,23 @@ class Core2PhaseBTests(unittest.TestCase):
             "capabilities":["servers:view"]},headers={"X-CSRF-Token":token})
         self.assertEqual(created.status_code,201,created.get_data(as_text=True))
 
+    def test_package_limit_controls_survive_language_script(self):
+        self.store.create_package(
+            self.actor, "Synthetic SQL limits package", "", ["sql-manager:view"],
+            service_limits={"sql-manager.sql": {
+                "databases": {"value": 3, "unit": "count"},
+                "sql_users": {"value": 3, "unit": "count"},
+            }},
+            available_capabilities=["sql-manager:view"],
+        )
+        response = self.admin.get("/dashboard/admin/core/packages")
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        self.assertEqual(html.count('data-pt="Limites quantitativos por service_key (JSON)"'), 2)
+        self.assertEqual(html.count('name="service_limits"'), 2)
+        self.assertEqual(html.count('<span data-pt="Limites quantitativos por service_key (JSON)"'), 2)
+        self.assertNotIn('<label data-pt="Limites quantitativos por service_key (JSON)"', html)
+
     def test_customer_form_can_send_one_activation_invite_after_commit(self):
         mailer=FakeMailer()
         self.app.extensions["47flare.core_transactional_mailer"]=mailer
