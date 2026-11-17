@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import inspect
+import uuid
 
 from .services import mail_lab_engine, remote_mail_operations
 
@@ -76,6 +77,69 @@ def _apply_script(connection, script):
 
 
 MIGRATIONS = {1: _create_schema}
+
+
+def _create_explicit_mailbox_links(connection):
+    """Add explicit, revocable mappings without changing any mail resources."""
+    columns = {row[1] for row in connection.execute(
+        "PRAGMA table_info(maily_domain_service_links)")}
+    if "association_id" not in columns:
+        connection.execute(
+            "ALTER TABLE maily_domain_service_links "
+            "ADD COLUMN association_id TEXT NOT NULL DEFAULT ''")
+    if "resource_revision" not in columns:
+        connection.execute(
+            "ALTER TABLE maily_domain_service_links "
+            "ADD COLUMN resource_revision INTEGER NOT NULL DEFAULT 1")
+    if "state" not in columns:
+        connection.execute(
+            "ALTER TABLE maily_domain_service_links "
+            "ADD COLUMN state TEXT NOT NULL DEFAULT 'active'")
+    if "revoked_at" not in columns:
+        connection.execute(
+            "ALTER TABLE maily_domain_service_links ADD COLUMN revoked_at TEXT")
+    if "registry_state" not in columns:
+        connection.execute(
+            "ALTER TABLE maily_domain_service_links "
+            "ADD COLUMN registry_state TEXT NOT NULL DEFAULT 'active'")
+    for row in connection.execute(
+            "SELECT domain FROM maily_domain_service_links WHERE association_id=''"
+    ).fetchall():
+        connection.execute(
+            "UPDATE maily_domain_service_links SET association_id=? WHERE domain=?",
+            (uuid.uuid4().hex, row[0]))
+    connection.execute("""CREATE TABLE IF NOT EXISTS maily_mailbox_service_links (
+        association_id TEXT PRIMARY KEY,
+        domain TEXT NOT NULL COLLATE NOCASE,
+        remote_id TEXT NOT NULL,
+        address TEXT NOT NULL COLLATE NOCASE,
+        account_id TEXT NOT NULL,
+        service_id TEXT NOT NULL,
+        resource_id TEXT,
+        resource_revision INTEGER NOT NULL DEFAULT 1 CHECK(resource_revision>=1),
+        registry_state TEXT NOT NULL DEFAULT 'active'
+            CHECK(registry_state IN ('active','revoked')),
+        state TEXT NOT NULL CHECK(state IN ('active','revoked')),
+        created_at TEXT NOT NULL,
+        revoked_at TEXT
+    )""")
+    connection.execute("""CREATE UNIQUE INDEX IF NOT EXISTS
+        maily_active_mailbox_remote ON maily_mailbox_service_links(domain,remote_id)
+        WHERE state='active'""")
+    connection.execute("""CREATE TABLE IF NOT EXISTS maily_association_audit (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        at TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        action TEXT NOT NULL,
+        resource_type TEXT NOT NULL,
+        association_id TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        service_id TEXT NOT NULL,
+        resource_ref TEXT NOT NULL
+    )""")
+
+
+MIGRATIONS[2] = _create_explicit_mailbox_links
 MIGRATION_HASHES = {
     version: hashlib.sha256(inspect.getsource(migration).encode("utf-8")).hexdigest()
     for version, migration in MIGRATIONS.items()

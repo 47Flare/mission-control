@@ -21,6 +21,7 @@ New-Item -ItemType Directory -Force $work | Out-Null
 $coreHarness = Join-Path $work 'core-harness'
 New-Item -ItemType Directory -Force $coreHarness | Out-Null
 Copy-Item -LiteralPath (Join-Path $CoreSource 'core') -Destination $coreHarness -Recurse
+Copy-Item -LiteralPath (Join-Path $CoreSource 'templates') -Destination $coreHarness -Recurse
 $oldNoIndex = $env:PIP_NO_INDEX
 $oldPipVersion = $env:PIP_DISABLE_PIP_VERSION_CHECK
 $oldTemp = $env:TEMP
@@ -93,6 +94,7 @@ import json
 import pathlib
 import sys
 import requests
+from jinja2 import ChoiceLoader, FileSystemLoader
 sys.dont_write_bytecode = True
 
 attempts = []
@@ -158,6 +160,10 @@ app = create_core_app(
     trusted_plugins={"maily"},
 )
 manager = app.extensions["47flare.plugin_manager"]
+app.jinja_loader = ChoiceLoader([
+    FileSystemLoader(pathlib.Path(__file__).resolve().parent / "templates"),
+    app.jinja_loader,
+])
 assert manager.states["maily"] == "enabled"
 import maily
 assert pathlib.Path(maily.__spec__.origin).resolve().is_relative_to(pathlib.Path(sys.prefix).resolve())
@@ -166,7 +172,7 @@ assert {"email:view", "email:manage", "settings:infrastructure-view",
         "settings:infrastructure-manage"}.issubset(manager.permissions)
 assert "maily_email_read.admin_list" in app.view_functions
 assert "maily_email_manage.create_account_request" in app.view_functions
-for template in ("maily/client_base.html", "maily/email.html", "maily/email_domain.html",
+for template in ("client_base.html", "maily/email.html", "maily/email_domain.html",
                  "maily/email_error.html", "maily/email_lab.html", "maily/client_email.html",
                  "maily/settings.html", "maily/settings_mail.html"):
     app.jinja_env.get_template(template)

@@ -2,6 +2,7 @@
 import re
 import sqlite3
 import secrets
+import uuid
 from datetime import datetime, timezone
 from importlib.resources import files
 
@@ -41,6 +42,9 @@ def create_plugin_blueprints():
     )
     manage_routes = (
         ('/dashboard/email/associations', 'associate_remote_domain', ['POST']),
+        ('/dashboard/email/associations/revoke', 'revoke_remote_domain', ['POST']),
+        ('/dashboard/email/associations/mailbox', 'associate_remote_mailbox', ['POST']),
+        ('/dashboard/email/associations/mailbox/revoke', 'revoke_remote_mailbox', ['POST']),
         ('/dashboard/email/create-account', 'create_account_request', ['POST']),
         ('/dashboard/email/domains', 'create_domain', ['POST']),
         ('/dashboard/email/<domain>/operations', 'domain_operation', ['POST']),
@@ -101,13 +105,14 @@ def inventory(adapter_instance=None):
         domains = provider.list_principals('domain')
         principals = provider.list_principals('individual')
     observed = {}
+    accounts = []
     for principal in principals:
         principal_domains = sorted({address.rsplit('@', 1)[1].lower() for address in principal.get('emails', []) if '@' in address})
         address = principal.get('name')
         if not isinstance(address,str) or '@' not in address:
             continue
         domain = address.rsplit('@', 1)[1].lower()
-        observed.setdefault(domain, []).append({
+        projected = {
             'principal_id': principal.get('id'), 'address': address,
             'quota': principal.get('quota'), 'used': principal.get('usedQuota'),
             'state': principal.get('suspension_state',
@@ -115,8 +120,19 @@ def inventory(adapter_instance=None):
                 if 'suspended' in principal else None),
             'alias_candidate': len(principal.get('emails', [])) > 1,
             'principal_domains': principal_domains, 'principal_emails': list(principal.get('emails', [])),
+        }
+        observed.setdefault(domain, []).append(projected)
+        accounts.append({
+            'id': principal.get('id'), 'name': address, 'domain': domain,
+            'address': address, 'principal_id': principal.get('id'),
+            'quota': projected['quota'], 'usedQuota': projected['used'],
+            'used': projected['used'], 'alias_candidate': projected['alias_candidate'],
+            'suspension_state': projected['state'],
+            'emails': projected['principal_emails'],
         })
-    return {'domains': domains, 'accounts_by_domain': observed, 'synced_at': stamp(), 'source': getattr(provider,'source','stalwart')}
+    return {'domains': domains, 'accounts': accounts,
+            'accounts_by_domain': observed, 'synced_at': stamp(),
+            'source': getattr(provider,'source','stalwart')}
 
 def safe_dns_snapshot(provider, domain):
     """Return only allowlisted public DNS fields; errors stay generic in the UI."""
@@ -247,7 +263,7 @@ def _resolved_mail_service(*, permission, account_id=None, client_context=None):
 def _mail_service_live_usage(provider, *, context):
     """Project only resources on the resolved association; never infer a client."""
     service = service_snapshot(core, permission=MAILBOX_PERMISSION, context=context)
-    observed = provider.read_only_inventory()
+    observed = inventory(provider)
     allowed_domains = set()
     registry = getattr(core, "resource_context", None)
     if context is None or registry is None:
@@ -258,20 +274,32 @@ def _mail_service_live_usage(provider, *, context):
     with core.plugin_storage.transaction() as db:
         rows = db.execute(
             "SELECT domain FROM maily_domain_service_links "
-            "WHERE account_id=? AND service_id=?",
+            "WHERE account_id=? AND service_id=? AND state='active'",
             (context.access_account_id, service.service_id)).fetchall()
     allowed_domains = {str(row["domain"]).casefold() for row in rows}
     domains = [item for item in observed["domains"]
                if item.get("name", "").casefold() in allowed_domains]
     domain_names = {item["name"].casefold() for item in domains}
+    with core.plugin_storage.transaction() as db:
+        mailbox_rows = db.execute(
+            "SELECT association_id,domain,remote_id,address FROM "
+            "maily_mailbox_service_links WHERE account_id=? AND service_id=? "
+            "AND state='active'",
+            (context.access_account_id, service.service_id)).fetchall()
+    mailbox_links = {(str(row["domain"]).casefold(), str(row["remote_id"]),
+                      str(row["address"]).casefold()) for row in mailbox_rows}
     accounts = [item for item in observed["accounts"]
-                if item.get("domain", "").casefold() in domain_names]
+                if (item.get("domain", "").casefold() in domain_names
+                    and (item.get("domain", "").casefold(), item.get("id"),
+                         item.get("name", "").casefold()) in mailbox_links)]
     return service, {"domains": domains, "accounts": accounts,
                      "linked_domains": allowed_domains,
+                     "linked_mailboxes": mailbox_links,
                      "counts": {"domains": len(domains), "accounts": len(accounts)}}
 
 
-def _assert_core_mail_scope(context, service_id, expected_domains):
+def _assert_core_mail_scope(context, service_id, expected_domains,
+                            expected_mailboxes=None):
     """Revalidate service ownership after additional remote read calls."""
     current = service_snapshot(core, permission=MAILBOX_PERMISSION, context=context)
     if current.service_id != service_id:
@@ -282,11 +310,23 @@ def _assert_core_mail_scope(context, service_id, expected_domains):
         raise MailyServiceUnavailable("email_service_association_changed")
     with core.plugin_storage.transaction() as db:
         rows = db.execute(
-            "SELECT domain FROM maily_domain_service_links WHERE account_id=? AND service_id=?",
+            "SELECT domain FROM maily_domain_service_links WHERE account_id=? "
+            "AND service_id=? AND state='active'",
             (context.access_account_id, service_id)).fetchall()
     current_domains = {str(row["domain"]).casefold() for row in rows}
     if current_domains != set(expected_domains):
         raise MailyServiceUnavailable("email_service_association_changed")
+    if expected_mailboxes is not None:
+        with core.plugin_storage.transaction() as db:
+            rows = db.execute(
+                "SELECT association_id,domain,remote_id,address "
+                "FROM maily_mailbox_service_links WHERE account_id=? "
+                "AND service_id=? AND state='active'",
+                (context.access_account_id, service_id)).fetchall()
+        current_mailboxes = {(str(row["domain"]).casefold(), str(row["remote_id"]),
+                              str(row["address"]).casefold()) for row in rows}
+        if current_mailboxes != set(expected_mailboxes):
+            raise MailyServiceUnavailable("email_service_association_changed")
 
 
 def _authorized_mail_context():
@@ -565,8 +605,16 @@ def _core_admin_list(query, owner_filter):
     try:
         configured = bool(core.configuration.get_secret('STALWART_API_KEY'))
         stage = "stalwart_inventory"
-        snapshot = (adapter().read_only_inventory() if configured else
+        snapshot = (inventory(adapter()) if configured else
                     {"domains": [], "accounts": []})
+        quota_values = [item.get("quota") for item in snapshot["accounts"]]
+        usage_values = [item.get("usedQuota") for item in snapshot["accounts"]]
+        observed_allocated = (sum(quota_values)
+                              if all(type(value) is int and value >= 0
+                                     for value in quota_values) else None)
+        observed_used = (sum(usage_values)
+                         if all(type(value) is int and value >= 0
+                                for value in usage_values) else None)
         stage = "core_account_directory"
         accounts = core.account_directory.list_active()
         service_choices = []
@@ -578,10 +626,17 @@ def _core_admin_list(query, owner_filter):
             stage = "core_owned_services"
             for service in core.resource_context.own_services(context=account_context):
                 if service.get("service_key") == "maily.email":
-                    stage = "core_service_entitlements"
-                    limits = core.entitlements.limits_for_service(
-                        "maily.email", permission=MAILBOX_PERMISSION,
-                        context=account_context)
+                    limits = {}
+                    try:
+                        stage = "core_service_entitlements"
+                        limits = core.entitlements.limits_for_service(
+                            "maily.email", permission=MAILBOX_PERMISSION,
+                            context=account_context)
+                    except (PermissionError, RuntimeError):
+                        # Missing package ceilings should block future writes,
+                        # not prevent the Superadmin from seeing/associating a
+                        # service that Core already considers active.
+                        limits = {}
                     service_choices.append({
                         "account_id": account["id"], "account_name": account["name"],
                         "service_id": service["id"], "service_name": service["name"],
@@ -591,7 +646,8 @@ def _core_admin_list(query, owner_filter):
         stage = "maily_private_storage"
         with core.plugin_storage.transaction() as db:
             links = {row["domain"].casefold(): dict(row) for row in db.execute(
-                "SELECT domain,account_id,service_id,resource_id,created_at "
+                "SELECT domain,account_id,service_id,resource_id,created_at,"
+                "association_id,resource_revision,state "
                 "FROM maily_domain_service_links")}
         names = {account["id"]: account["name"] for account in accounts}
         services_by_domain = {choice["service_id"]: choice for choice in service_choices}
@@ -602,7 +658,14 @@ def _core_admin_list(query, owner_filter):
                 continue
             link = links.get(domain)
             choice = services_by_domain.get(link["service_id"]) if link else None
-            active_link = bool(choice and choice["account_id"] == link["account_id"])
+            active_link = bool(link and link["state"] == "active" and choice
+                               and choice["account_id"] == link["account_id"])
+            with core.plugin_storage.transaction() as db:
+                mailbox_count = db.execute(
+                    "SELECT COUNT(*) FROM maily_mailbox_service_links "
+                    "WHERE domain=? AND state='active' AND account_id=? AND service_id=?",
+                    (domain, link["account_id"], link["service_id"])
+                ).fetchone()[0] if link else 0
             assigned = active_link
             if owner_filter == "assigned" and not assigned or owner_filter == "unassigned" and assigned:
                 continue
@@ -614,10 +677,17 @@ def _core_admin_list(query, owner_filter):
                     item for item in snapshot["accounts"]
                     if item.get("domain", "").casefold() == domain],
                 "association_stale": bool(link and not active_link),
+                "association_id": link.get("association_id") if link else None,
+                "association_state": link.get("state") if link else None,
+                "mailbox_associations": mailbox_count,
             })
         return render_template(
             'maily/email.html', domains=rows, customers=[], service_choices=service_choices,
             q=query, owner=owner_filter, csrf=core.identity.csrf_token(),
+            observed_domain_count=len(snapshot["domains"]),
+            observed_mailbox_count=len(snapshot["accounts"]),
+            observed_allocated_bytes=observed_allocated,
+            observed_used_bytes=observed_used,
             configured=configured,
             sync_status='available' if configured else 'Não configurado',
             association_missing=bool(configured and not service_choices),
@@ -690,11 +760,12 @@ def associate_remote_domain():
     if not DOMAIN.fullmatch(domain) or not account_id or not service_id:
         abort(400)
     try:
-        observed = adapter().read_only_inventory()
+        observed = inventory(adapter())
         if domain not in {item.get("name", "").casefold() for item in observed["domains"]}:
             abort(409)
         account_context = core.account_context(account_id)
-        if account_context is None:
+        if (account_context is None
+                or account_context.access_account_id != account_id):
             abort(403)
         services = core.resource_context.own_services(context=account_context)
         selected = next((item for item in services
@@ -702,22 +773,246 @@ def associate_remote_domain():
                          and item.get("service_key") == "maily.email"), None)
         if selected is None:
             abort(403)
+        with core.plugin_storage.transaction() as db:
+            existing = db.execute(
+                "SELECT account_id,service_id,state FROM maily_domain_service_links "
+                "WHERE domain=?", (domain,)).fetchone()
+        if existing and existing["state"] == "active":
+            if existing["account_id"] == account_id and existing["service_id"] == service_id:
+                return redirect('/dashboard/email?operation=association_saved', code=303)
+            abort(409)
+        association_id = uuid.uuid4().hex
         resource = core.resource_context.register(
-            account_context.access_account_id, service_id, "maily.domain", domain,
+            account_context.access_account_id, service_id, "maily.domain", association_id,
             {"domain": domain})
         resource_id = getattr(resource, "id", None)
         with core.plugin_storage.transaction() as db:
             db.execute("""INSERT INTO maily_domain_service_links
-                (domain,account_id,service_id,resource_id,created_at) VALUES(?,?,?,?,?)
+                (domain,account_id,service_id,resource_id,created_at,association_id,
+                 resource_revision,state,revoked_at,registry_state)
+                VALUES(?,?,?,?,?,?,?,?,NULL,'active')
                 ON CONFLICT(domain) DO UPDATE SET account_id=excluded.account_id,
                 service_id=excluded.service_id,resource_id=excluded.resource_id,
-                created_at=excluded.created_at""",
-                (domain, account_context.access_account_id, service_id, resource_id, stamp()))
+                created_at=excluded.created_at,association_id=excluded.association_id,
+                resource_revision=excluded.resource_revision,state='active',revoked_at=NULL,
+                registry_state='active'""",
+                (domain, account_context.access_account_id, service_id, resource_id, stamp(),
+                 association_id, max(1, int(getattr(resource, "revision", 1))), "active"))
+            db.execute("""INSERT INTO maily_association_audit
+                (at,actor,action,resource_type,association_id,account_id,service_id,resource_ref)
+                VALUES(?,?,?,?,?,?,?,?)""",
+                (stamp(), str(core.identity.admin_subject()), "associate", "domain",
+                 association_id, account_id, service_id, domain))
         return redirect('/dashboard/email?operation=association_saved', code=303)
     except HTTPException:
         raise
     except (MailyServiceUnavailable, EmailProviderError, PermissionError, RuntimeError):
         abort(503)
+
+
+
+
+def _invalidate_resource(resource_id, revision):
+    """Invalidate only Maily-owned resources through the public registry port."""
+    if not resource_id:
+        return
+    core.resource_context.invalidate(resource_id, expected_revision=revision)
+
+
+def revoke_remote_domain():
+    core.authorization.require_superadmin()
+    core.authorization.require_csrf()
+    domain = request.form.get("domain", "").strip().casefold()
+    if not DOMAIN.fullmatch(domain):
+        abort(400)
+    with core.plugin_storage.transaction() as db:
+        link = db.execute(
+            "SELECT * FROM maily_domain_service_links WHERE domain=?", (domain,)
+        ).fetchone()
+        if link is None:
+            abort(404)
+        mailbox_links = [dict(row) for row in db.execute(
+            "SELECT * FROM maily_mailbox_service_links WHERE domain=? AND service_id=? "
+            "AND registry_state!='revoked'",
+            (domain, link["service_id"]))]
+        if link["state"] == "active":
+            db.execute("""UPDATE maily_domain_service_links SET state='revoked',revoked_at=?
+                WHERE domain=? AND state='active'""", (stamp(), domain))
+            db.execute("""UPDATE maily_mailbox_service_links SET state='revoked',revoked_at=?
+                WHERE domain=? AND service_id=? AND state='active'""",
+                (stamp(), domain, link["service_id"]))
+            db.execute("""INSERT INTO maily_association_audit
+                (at,actor,action,resource_type,association_id,account_id,service_id,resource_ref)
+                VALUES(?,?,?,?,?,?,?,?)""",
+                (stamp(), str(core.identity.admin_subject()), "revoke", "domain",
+                 link["association_id"], link["account_id"], link["service_id"], domain))
+            for mailbox_link in mailbox_links:
+                if mailbox_link["state"] == "active":
+                    db.execute("""INSERT INTO maily_association_audit
+                        (at,actor,action,resource_type,association_id,account_id,service_id,resource_ref)
+                        VALUES(?,?,?,?,?,?,?,?)""",
+                        (stamp(), str(core.identity.admin_subject()), "revoke", "mailbox",
+                         mailbox_link["association_id"], mailbox_link["account_id"],
+                         mailbox_link["service_id"], mailbox_link["address"]))
+    try:
+        _invalidate_resource(link["resource_id"], link["resource_revision"])
+        for mailbox_link in mailbox_links:
+            _invalidate_resource(mailbox_link["resource_id"],
+                                 mailbox_link["resource_revision"])
+            with core.plugin_storage.transaction() as db:
+                db.execute("UPDATE maily_mailbox_service_links SET registry_state='revoked' "
+                           "WHERE association_id=?",
+                           (mailbox_link["association_id"],))
+        with core.plugin_storage.transaction() as db:
+            db.execute("UPDATE maily_domain_service_links SET registry_state='revoked' "
+                       "WHERE domain=? AND association_id=?",
+                       (domain, link["association_id"]))
+    except Exception:
+        current_app.logger.warning("maily_domain_resource_invalidation_failed")
+        return redirect('/dashboard/email?operation=association_revoked_registry_pending', code=303)
+    return redirect('/dashboard/email?operation=association_revoked', code=303)
+
+
+def associate_remote_mailbox():
+    core.authorization.require_superadmin()
+    core.authorization.require_csrf()
+    domain = request.form.get("domain", "").strip().casefold()
+    remote_id = request.form.get("remote_id", "")
+    address = request.form.get("address", "").strip().casefold()
+    if (not DOMAIN.fullmatch(domain) or not isinstance(remote_id, str)
+            or not 1 <= len(remote_id) <= 256
+            or any(ord(char) < 32 for char in remote_id)
+            or not EMAIL.fullmatch(address) or address.rsplit("@", 1)[1] != domain):
+        abort(400)
+    try:
+        observed = inventory(adapter())
+        if not any(item.get("id") == remote_id
+                   and item.get("name", "").casefold() == address
+                   and item.get("domain", "").casefold() == domain
+                   for item in observed["accounts"]):
+            abort(409)
+        with core.plugin_storage.transaction() as db:
+            domain_link = db.execute(
+                "SELECT * FROM maily_domain_service_links WHERE domain=? AND state='active'",
+                (domain,)).fetchone()
+        if domain_link is None:
+            abort(409)
+        account_context = core.account_context(domain_link["account_id"])
+        if (account_context is None
+                or account_context.access_account_id != domain_link["account_id"]):
+            abort(403)
+        service = service_snapshot(core, permission=MAILBOX_PERMISSION, context=account_context)
+        if (service.service_id != domain_link["service_id"]
+                or not any(item.get("id") == service.service_id
+                           and item.get("service_key") == "maily.email"
+                           for item in core.resource_context.own_services(
+                               context=account_context))):
+            abort(409)
+        with core.plugin_storage.transaction() as db:
+            existing = db.execute(
+                "SELECT * FROM maily_mailbox_service_links WHERE domain=? AND remote_id=? "
+                "AND state='active'", (domain, remote_id)).fetchone()
+            if existing:
+                if (existing["account_id"] == domain_link["account_id"]
+                        and existing["service_id"] == domain_link["service_id"]
+                        and existing["address"].casefold() == address):
+                    return redirect('/dashboard/email/' + domain +
+                                    '?operation=mailbox_association_saved', code=303)
+                abort(409)
+            active_links = [dict(row) for row in db.execute(
+                "SELECT domain,remote_id,address FROM maily_mailbox_service_links "
+                "WHERE account_id=? AND service_id=? AND state='active'",
+                (domain_link["account_id"], service.service_id))]
+            observed_by_key = {
+                (item.get("domain", "").casefold(), item.get("id"),
+                 item.get("name", "").casefold()): item
+                for item in observed["accounts"]
+            }
+            linked_accounts = []
+            for link in active_links:
+                key = (link["domain"].casefold(), link["remote_id"],
+                       link["address"].casefold())
+                account = observed_by_key.get(key)
+                if account is None:
+                    raise MailyServiceUnavailable("email_usage_unknown")
+                linked_accounts.append(account)
+            target = observed_by_key[(domain, remote_id, address)]
+            quota_values = [item.get("quota") for item in linked_accounts]
+            usage_values = [item.get("usedQuota") for item in linked_accounts]
+            quota = target.get("quota")
+            used = target.get("usedQuota")
+            if (type(quota) is not int or quota < 0
+                    or type(used) is not int or used < 0
+                    or any(type(value) is not int or value < 0
+                           for value in quota_values + usage_values)):
+                raise MailyServiceUnavailable("email_usage_unknown")
+            service = service_snapshot(
+                core, permission=MAILBOX_PERMISSION, context=account_context)
+            if (service.service_id != domain_link["service_id"]
+                    or not any(item.get("id") == service.service_id
+                               and item.get("service_key") == "maily.email"
+                               for item in core.resource_context.own_services(
+                                   context=account_context))):
+                raise MailyServiceUnavailable("email_service_association_changed")
+            enforce_account_quota(
+                service, mailbox_count=len(linked_accounts),
+                allocated_bytes=sum(quota_values),
+                used_bytes=sum(usage_values) + used,
+                requested_bytes=quota, creating=True)
+            association_id = uuid.uuid4().hex
+            resource = core.resource_context.register(
+                account_context.access_account_id, service.service_id, "maily.mailbox",
+                association_id, {"domain": domain})
+            resource_id = getattr(resource, "id", None)
+            db.execute("""INSERT INTO maily_mailbox_service_links
+                (association_id,domain,remote_id,address,account_id,service_id,resource_id,
+                 resource_revision,registry_state,state,created_at,revoked_at)
+                VALUES(?,?,?,?,?,?,?,?, 'active','active',?,NULL)""",
+                (association_id, domain, remote_id, address, domain_link["account_id"],
+                 domain_link["service_id"], resource_id,
+                 max(1, int(getattr(resource, "revision", 1))), stamp()))
+            db.execute("""INSERT INTO maily_association_audit
+                (at,actor,action,resource_type,association_id,account_id,service_id,resource_ref)
+                VALUES(?,?,?,?,?,?,?,?)""",
+                (stamp(), str(core.identity.admin_subject()), "associate", "mailbox",
+                 association_id, domain_link["account_id"], domain_link["service_id"], address))
+    except HTTPException:
+        raise
+    except (MailyServiceUnavailable, EmailProviderError, PermissionError, RuntimeError):
+        abort(503)
+    return redirect('/dashboard/email/' + domain + '?operation=mailbox_association_saved', code=303)
+
+
+def revoke_remote_mailbox():
+    core.authorization.require_superadmin()
+    core.authorization.require_csrf()
+    association_id = request.form.get("association_id", "")
+    if not re.fullmatch(r"[0-9a-f]{32}", association_id):
+        abort(400)
+    with core.plugin_storage.transaction() as db:
+        link = db.execute(
+            "SELECT * FROM maily_mailbox_service_links WHERE association_id=?",
+            (association_id,)).fetchone()
+        if link is None:
+            abort(404)
+        if link["state"] == "active":
+            db.execute("""UPDATE maily_mailbox_service_links SET state='revoked',revoked_at=?
+                WHERE association_id=? AND state='active'""", (stamp(), association_id))
+            db.execute("""INSERT INTO maily_association_audit
+                (at,actor,action,resource_type,association_id,account_id,service_id,resource_ref)
+                VALUES(?,?,?,?,?,?,?,?)""",
+                (stamp(), str(core.identity.admin_subject()), "revoke", "mailbox",
+                 association_id, link["account_id"], link["service_id"], link["address"]))
+    try:
+        _invalidate_resource(link["resource_id"], link["resource_revision"])
+        with core.plugin_storage.transaction() as db:
+            db.execute("UPDATE maily_mailbox_service_links SET registry_state='revoked' "
+                       "WHERE association_id=?", (association_id,))
+    except Exception:
+        current_app.logger.warning("maily_mailbox_resource_invalidation_failed")
+        return redirect('/dashboard/email/' + link["domain"] +
+                        '?operation=association_revoked_registry_pending', code=303)
+    return redirect('/dashboard/email/' + link["domain"] + '?operation=association_revoked', code=303)
 
 
 @bp.post('/dashboard/email/create-account')
@@ -894,9 +1189,11 @@ def _core_admin_domain(domain):
     # active. own_services() revalidates it against the selected Core account.
     with core.plugin_storage.transaction() as db:
         link = db.execute(
-            "SELECT account_id,service_id FROM maily_domain_service_links WHERE domain=?",
+            "SELECT account_id,service_id,association_id,resource_id,resource_revision,state "
+            "FROM maily_domain_service_links WHERE domain=?",
             (domain,)).fetchone()
-    if link:
+    domain_association_active = False
+    if link and link["state"] == "active":
         account_context = core.account_context(link['account_id'])
         if account_context is not None:
             services = core.resource_context.own_services(context=account_context)
@@ -904,23 +1201,56 @@ def _core_admin_domain(domain):
                            if item.get('id') == link['service_id']
                            and item.get('service_key') == 'maily.email'), None)
             if active:
+                domain_association_active = True
                 account = next((item for item in core.account_directory.list_active()
                                 if item.get('id') == link['account_id']), None)
                 client_name = account.get('name') if account else None
                 service_label = active.get('name') or active.get('service_key')
-                limits = core.entitlements.limits_for_service(
-                    'maily.email', permission=MAILBOX_PERMISSION, context=account_context)
+                try:
+                    limits = core.entitlements.limits_for_service(
+                        'maily.email', permission=MAILBOX_PERMISSION, context=account_context)
+                except (PermissionError, RuntimeError):
+                    limits = {}
 
-    allocated = sum(item['quota'] for item in live_accounts
-                    if type(item.get('quota')) is int and item['quota'] >= 0)
-    used = sum(item['used'] for item in live_accounts
-               if type(item.get('used')) is int and item['used'] >= 0)
+    with core.plugin_storage.transaction() as db:
+        mailbox_rows = db.execute(
+            "SELECT association_id,remote_id,address,account_id,service_id,resource_id,"
+            "resource_revision,registry_state,state FROM maily_mailbox_service_links "
+            "WHERE domain=? AND (state='active' OR registry_state!='revoked')",
+            (domain,)).fetchall()
+        audit_rows = [dict(row) for row in db.execute(
+            "SELECT at,action,resource_type,resource_ref FROM maily_association_audit "
+            "WHERE resource_ref=? ORDER BY id DESC LIMIT 30", (domain,))]
+    link_by_remote = {str(row["remote_id"]): dict(row) for row in mailbox_rows
+                      if domain_association_active
+                      and row["state"] == "active"
+                      and row["account_id"] == link["account_id"]
+                      and row["service_id"] == link["service_id"]}
+    pending_by_remote = {str(row["remote_id"]): dict(row) for row in mailbox_rows
+                         if row["state"] == "revoked" and row["registry_state"] != "revoked"}
+    mailbox_rows = [link_by_remote.get(str(item.get("id"))) for item in live_accounts]
+    mailbox_rows = [active or pending_by_remote.get(str(item.get("id")))
+                    for item, active in zip(live_accounts, mailbox_rows)]
+    assigned_live_accounts = [item for item, item_link in zip(live_accounts, mailbox_rows)
+                              if item_link is not None
+                              and item_link["address"].casefold() == item.get("name", "").casefold()]
+
+    allocated = (sum(item['quota'] for item in assigned_live_accounts)
+                 if all(type(item.get('quota')) is int and item['quota'] >= 0
+                        for item in assigned_live_accounts) else None)
+    used = (sum(item['used'] for item in assigned_live_accounts)
+            if all(type(item.get('used')) is int and item['used'] >= 0
+                   for item in assigned_live_accounts) else None)
     row = {'domain': domain, 'state': 'available' if remote_domain else 'unknown',
            'client_name': client_name, 'service_name': service_label,
            'quota_bytes': limits.get('storage', {}).get('value') if hasattr(limits, 'get') else None,
            'mailbox_limit': limits.get('mailboxes', {}).get('value') if hasattr(limits, 'get') else None,
-           'used_bytes': used if live_accounts else None, 'observed_at': stamp(),
-           'contract_limits': True}
+           'used_bytes': used if assigned_live_accounts or domain_association_active else None, 'observed_at': stamp(),
+           'assigned_mailboxes': len(assigned_live_accounts),
+           'contract_limits': bool(domain_association_active),
+           'account_id': link['account_id'] if domain_association_active else None,
+           'service_id': link['service_id'] if domain_association_active else None,
+           'association_state': link['state'] if link else None}
     if row['quota_bytes'] is not None:
         row['allocated_bytes'] = allocated
     return render_template('maily/email_domain.html', row=row, remote_domain=remote_domain,
@@ -928,9 +1258,11 @@ def _core_admin_domain(domain):
         mailing_lists_status=mailing_lists_status, live_dkim=live_dkim, dkim_status=dkim_status,
         dns_checks=dns_checks, dns_diagnostic_status=dns_diagnostic_status,
         live_dns=live_dns, dns_status=dns_status, sync_status=sync_status, synced_at=stamp() if configured else None,
-        inventory_source='stalwart', audit_rows=[], stale=False, csrf=core.identity.csrf_token(),
+        inventory_source='stalwart', audit_rows=audit_rows, stale=False, csrf=core.identity.csrf_token(),
         write_enabled=False, operation_keys={}, new_account_key='', mailing_list_create_key='',
-        domain_operation_key='', domain_delete_key='')
+        domain_operation_key='', domain_delete_key='',
+        mailbox_associations=mailbox_rows, domain_association_active=domain_association_active,
+        assigned_live_accounts=assigned_live_accounts)
 
 
 def domain_operation(domain):
@@ -1202,26 +1534,43 @@ def client_list():
             context = _authorized_mail_context()
             provider = adapter()
             service, live = _mail_service_live_usage(provider, context=context)
-            if any(type(item.get('quota')) is not int or type(item.get('used')) is not int
-                   for item in live['accounts']):
-                raise MailyServiceUnavailable("email_usage_unknown")
-            allocated = sum(item['quota'] for item in live['accounts'])
-            used = sum(item['used'] for item in live['accounts'])
-            quota = enforce_account_quota(
-                service, mailbox_count=live['counts']['accounts'],
-                allocated_bytes=allocated, used_bytes=used)
+            quota_values = [(item.get('quota'), item.get('used'))
+                            for item in live['accounts']]
+            allocated = (sum(item[0] for item in quota_values)
+                         if all(type(item[0]) is int and item[0] >= 0
+                                for item in quota_values) else None)
+            used = (sum(item[1] for item in quota_values)
+                    if all(type(item[1]) is int and item[1] >= 0
+                           for item in quota_values) else None)
+            quota = {
+                "mailbox_count": live['counts']['accounts'],
+                "max_mailboxes": service.value('mailboxes', unit='count'),
+                "allocated_bytes": allocated,
+                "used_bytes": used,
+                "max_storage_bytes": service.value('storage', unit='bytes'),
+                "limits_configured": (
+                    service.value('mailboxes', unit='count') is not None
+                    and service.value('storage', unit='bytes') is not None),
+            }
+            visible_domains = [item for item in live['domains']
+                               if item.get('name', '').casefold()
+                               in live['linked_domains']]
             domains = [{'domain': item['name'], 'status': 'available'}
-                       for item in live['domains']]
-            dns_by_domain={}; dkim_by_domain={}; dns_checks_by_domain={}
-            for item in live['domains']:
+                       for item in visible_domains]
+            dns_by_domain={}; dkim_by_domain={}; dns_checks_by_domain={}; dns_status_by_domain={}
+            dns_statuses = []
+            for item in visible_domains:
                 domain=item['name'].casefold()
                 zone=([{'type':'ZONE','name':domain,'content':item['dnsZoneFile']}]
                       if isinstance(item.get('dnsZoneFile'),str) else [])
                 dns_by_domain[domain]=zone
+                dns_status_by_domain[domain] = 'available' if zone else 'unavailable'
                 signatures, _dkim_status=safe_dkim_snapshot(provider,item.get('id'))
                 dkim_by_domain[domain]=signatures
                 dns_checks_by_domain[domain], _status=safe_dns_diagnostics(domain,zone,signatures)
-            _assert_core_mail_scope(context,service.service_id,live['linked_domains'])
+                dns_statuses.append(_status)
+            _assert_core_mail_scope(context, service.service_id,
+                                    live['linked_domains'], live['linked_mailboxes'])
             accounts = [{
                 'address': item['name'],
                 'domain': item['name'].rsplit('@', 1)[-1].casefold(),
@@ -1230,14 +1579,33 @@ def client_list():
             } for item in live['accounts']]
             return render_template('maily/client_email.html', domains=domains,
                 accounts=accounts, observed_accounts=accounts, aliases=[], quota=quota,
-                dns_by_domain=dns_by_domain, dns_status_by_domain={key:'available' for key in dns_by_domain},
+                dns_by_domain=dns_by_domain, dns_status_by_domain=dns_status_by_domain,
                 dkim_by_domain=dkim_by_domain, dns_checks_by_domain=dns_checks_by_domain,
-                dns_diagnostic_status='not verified', sync_status='available',
+                dns_diagnostic_status=('available' if dns_statuses
+                                       and all(item == 'available' for item in dns_statuses)
+                                       else dns_statuses[0] if dns_statuses else 'not verified'),
+                sync_status='available', service_notice=None,
                 synced_at=datetime.now(timezone.utc).isoformat(),
                 csrf=core.identity.csrf_token(), lab_ui_enabled=False,
                 can_manage=core.authorization.has_current_permission('email','manage'),
                 write_enabled=False, new_account_keys={})
-        except (MailyServiceUnavailable, EmailProviderError):
+        except MailyServiceUnavailable as exc:
+            if str(exc) == "email_service_not_associated":
+                return render_template('maily/client_email.html', domains=[], accounts=[],
+                    observed_accounts=[], aliases=[], quota={
+                        "mailbox_count": 0, "max_mailboxes": None,
+                        "allocated_bytes": None, "used_bytes": None,
+                        "max_storage_bytes": None, "limits_configured": False},
+                    dns_by_domain={}, dns_status_by_domain={}, dkim_by_domain={},
+                    dns_checks_by_domain={}, dns_diagnostic_status='not verified',
+                    sync_status='Não configurado', synced_at=None,
+                    service_notice='Não existe um serviço de email associado à tua conta Atlas.',
+                    csrf=core.identity.csrf_token(), lab_ui_enabled=False,
+                    can_manage=False, write_enabled=False, new_account_keys={})
+            return render_template('maily/email_error.html',
+                message='Os limites ou as associações de email ainda não permitem consultar o inventário autorizado.',
+                csrf=core.identity.csrf_token()), 503
+        except EmailProviderError:
             return render_template('maily/email_error.html',
                 message='Não foi possível validar o serviço e os limites de email associados.',
                 csrf=core.identity.csrf_token()), 503

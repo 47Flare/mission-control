@@ -1,6 +1,6 @@
-{% extends 'maily/client_base.html' %}
+{% extends 'client_base.html' %}
 {% block title %}{% if lang=='en' %}Email lab{% else %}Laboratório Email{% endif %}{% endblock %}
-{% block content %}
+{% block content %}{% include 'maily/_language.html' %}
 <p><a href="{% if admin %}/dashboard/email{% else %}/dashboard/client/email{% endif %}">← {% if lang=='en' %}Email{% else %}Email{% endif %}</a></p>
 <h1>{% if lang=='en' %}Email management lab{% else %}Laboratório de gestão de Email{% endif %}</h1>
 <section class="group"><p><strong>{% if lang=='en' %}Synthetic provider only{% else %}Apenas fornecedor sintético{% endif %}</strong></p><p>{% if lang=='en' %}Operations below use the SQLite test catalogue and an in-memory simulator. They cannot contact Stalwart. The operational email routes remain locked.{% else %}As operações abaixo usam o catálogo SQLite de teste e um simulador em memória. Não contactam o Stalwart. As rotas operacionais de email continuam bloqueadas.{% endif %}</p>

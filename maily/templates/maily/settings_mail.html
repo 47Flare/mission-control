@@ -1,4 +1,4 @@
-{% extends 'maily/client_base.html' %}{% block title %}{{ maily_text('Servidor de email', 'Mail server') }}{% endblock %}{% block content %}
+{% extends 'client_base.html' %}{% block title %}{{ maily_text('Servidor de email', 'Mail server') }}{% endblock %}{% block content %}{% include 'maily/_language.html' %}
 <p><a href="/dashboard/settings">← {{ maily_text('Definições', 'Settings') }}</a></p><h1>{{ maily_text('Servidor de email', 'Mail server') }}</h1>
 {% if message %}<p role="status">{{ maily_message(message) }}</p>{% endif %}
 <section class="group"><p>{{ maily_text('Endpoint configurado:', 'Configured endpoint:') }} {{ maily_status(endpoint) }}</p><p>{{ maily_text('Credencial administrativa:', 'Administrative credential:') }} {{ maily_text('Configurada', 'Configured') if credential_available else maily_text('Não configurado', 'Not configured') }}</p>

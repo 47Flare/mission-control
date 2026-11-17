@@ -1,6 +1,6 @@
 {
   "name": "maily",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "api_min": "1.1.0",
   "api_max": "1.1.0",
   "dependencies": [],
@@ -10,7 +10,8 @@
   "resource_registry": {
     "version": 1,
     "types": [
-      {"id": "maily.domain", "version": "1.0.0", "metadata": {"domain": "string"}}
+      {"id": "maily.domain", "version": "1.0.0", "metadata": {"domain": "string"}},
+      {"id": "maily.mailbox", "version": "1.0.0", "metadata": {"domain": "string"}}
     ],
     "relations": []
   },

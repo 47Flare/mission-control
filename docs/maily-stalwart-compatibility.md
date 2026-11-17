@@ -355,13 +355,9 @@ Atlas `feature/atlas-generic-plugin-host-capabilities` (commit
 DEV. Sem storage privado no host, Maily não pode ser activado com segurança no
 standalone DEV.
 
-As páginas Maily ainda não herdam o shell visual global: `maily/client_base.html`
-é um documento HTML completo e não inclui a dock global. Embora use o mesmo
-`/dashboard/preferences.js` e as mesmas preferências locais de idioma/tema, isso
-não equivale a integrar a navegação global. O Core expõe actualmente a página
-completa `dashboard_modular.html`, sem template-base ou API de composição para
-conteúdo de rotas de plugins. Não se deve duplicar a dock no Maily. A integração
-visual end-to-end no host DEV permanece por validar.
+As páginas Maily herdam `client_base.html` do Core e usam a navegação global
+incluída por esse shell. A validação visual autenticada em DEV continua pendente
+até existir uma sessão Superadmin legítima disponível para o teste.
 
 O catálogo `core.plugin_sources._CATALOG` é uma allowlist fixa em código Core.
 O Maily já consta dela e `test_plugin_source_catalog` confirma a versão 1.3.0

@@ -1,9 +1,10 @@
-{% extends 'maily/client_base.html' %}
+{% extends 'client_base.html' %}
 {% block title %}{{ maily_text('Email', 'Email') }}{% endblock %}
-{% block content %}
+{% block content %}{% include 'maily/_language.html' %}
 <section class="maily-page">
 <h1>{{ maily_text('Gestor de email', 'Email manager') }}</h1>
 <p>{{ maily_text('As escritas reais estão disponíveis apenas quando o fornecedor e as autorizações operacionais estão ativos.', 'Real writes are available only when the provider and operational authorizations are active.') }}</p>
+<section class="group"><h2>{{ maily_text('Visão geral Stalwart', 'Stalwart overview') }}</h2><p>{{ maily_text('Estado do servidor:', 'Server status:') }} {{ maily_status(sync_status) }}</p><p>{{ observed_domain_count|default(0) }} {{ maily_text('domínios', 'domains') }} · {{ observed_mailbox_count|default(0) }} {{ maily_text('caixas observadas', 'observed mailboxes') }}</p><p>{{ observed_allocated_bytes if observed_allocated_bytes|default(none) is not none else maily_text('desconhecido', 'unknown') }} B {{ maily_text('de quotas atribuídas', 'of allocated quotas') }} · {{ observed_used_bytes if observed_used_bytes|default(none) is not none else maily_text('desconhecido', 'unknown') }} B {{ maily_text('utilizados', 'used') }}</p></section>
 {% if association_missing %}<p role="status">{{ maily_text('Não existe um serviço de email ativo associado no Core. Os domínios remotos permanecem sem associação; nenhuma associação foi criada.', 'There is no active email service associated in Core. Remote domains remain unassigned; no association was created.') }}</p>{% endif %}
 <section class="group">
   <p><span>{{ maily_text('Fonte de dados:', 'Data source:') }}</span> <span>{{ maily_status(sync_status) }}</span>{% if synced_at %} · <span>{{ maily_text('Consultado em', 'Queried at') }}</span> {{ synced_at|maily_local_time }}{% endif %}</p>
@@ -13,6 +14,8 @@
 {% if request.args.get('operation') == 'domain_created' %}<p role="status">{{ maily_text('Domínio criado e ainda sem cliente associado. Associe-o ao cliente através da gestão de atribuições do Core.', 'Domain created with no client assigned. Assign it to a client through Core assignment management.') }}</p>{% endif %}
 {% if request.args.get('operation') == 'domain_deleted' %}<p role="status">{{ maily_text('O domínio foi removido e a ausência foi confirmada por leitura.', 'The domain was deleted and its absence was confirmed by readback.') }}</p>{% endif %}
 {% if request.args.get('operation') == 'association_saved' %}<p role="status">{{ maily_text('Associação guardada. A autorização é revalidada em cada consulta.', 'Association saved. Authorization is revalidated on every query.') }}</p>{% endif %}
+{% if request.args.get('operation') == 'association_revoked' %}<p role="status">{{ maily_text('Associação de domínio revogada. As caixas associadas também deixaram de estar autorizadas.', 'Domain association revoked. Its mailbox links are no longer authorised.') }}</p>{% endif %}
+{% if request.args.get('operation') == 'association_revoked_registry_pending' %}<p role="status">{{ maily_text('O acesso Maily foi revogado localmente, mas o Resource Registry não confirmou a invalidação. Reabra o domínio para reconciliar.', 'Maily access was revoked locally, but Resource Registry invalidation is pending. Reopen the domain to reconcile.') }}</p>{% endif %}
 {% if lab_ui_enabled %}<p><a href="/dashboard/email/lab">{{ maily_text('Abrir demonstração sintética de gestão de email', 'Open synthetic email management lab') }}</a></p>{% endif %}
 {% if write_enabled %}<section class="group" aria-labelledby="create-domain-title"><h2 id="create-domain-title">{{ maily_text('Criar domínio de email', 'Create email domain') }}</h2><p>{{ maily_text('O domínio ficará sem cliente associado. A associação e o serviço de email são geridos pelo Core.', 'The domain will remain unassigned. Domain ownership and the email service are managed by Core.') }}</p><form method="post" action="/dashboard/email/domains"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="idempotency_key" value="{{ new_domain_key }}"><label>{{ maily_text('Domínio', 'Domain') }}<input name="domain" type="text" required maxlength="253" autocomplete="off" placeholder="example.pt"></label><button type="submit">{{ maily_text('Criar domínio', 'Create domain') }}</button></form></section>{% endif %}
 <form class="group" method="get">
@@ -27,7 +30,13 @@
   <a class="client-row" href="/dashboard/email/{{ row.domain }}"><span><strong>{{ row.domain }}</strong><small>{{ row.client_name or maily_text('Sem cliente associado', 'No client assigned') }} · {{ row.accounts }} {{ maily_text('contas', 'accounts') }}</small>
   {% if row.observed %}{% for account in row.observed %}<small>{{ account.address }} · {{ maily_text('quota', 'quota') }}: {{ account.quota if account.quota is not none else maily_text('desconhecida', 'unknown') }} B · {{ maily_text('utilização', 'usage') }}: {{ account.used if account.used is not none else maily_text('desconhecida', 'unknown') }} B{% if account.alias_candidate %} · {{ maily_text('endereços adicionais no principal', 'additional addresses on principal') }}{% endif %}</small>{% endfor %}{% endif %}</span>
   <span>{% if row.remote %}{{ maily_text('Observado no Stalwart →', 'Observed in Stalwart →') }}{% else %}{{ maily_text('Só no catálogo local →', 'Local catalogue only →') }}{% endif %}</span></a>
-  {% if service_choices is defined and row.remote %}
+  {% if service_choices is defined and row.remote and row.association_state == 'active' %}
+  <form class="group" method="post" action="/dashboard/email/associations/revoke">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="domain" value="{{ row.domain }}">
+    <p>{{ row.client_name or maily_text('Associação desatualizada', 'Stale association') }} · {{ row.mailbox_associations }} {{ maily_text('caixas associadas', 'mailboxes linked') }}</p>
+    <button type="submit">{{ maily_text('Revogar associação', 'Revoke association') }}</button>
+  </form>
+  {% elif service_choices is defined and row.remote %}
   <form class="group" method="post" action="/dashboard/email/associations">
     <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="domain" value="{{ row.domain }}">
     <label>{{ maily_text('Conta Atlas', 'Atlas account') }}

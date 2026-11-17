@@ -240,14 +240,19 @@ class MailyPluginTests(unittest.TestCase):
     def test_real_blueprint_factories_partition_http_methods_without_collisions(self):
         import email_manager
         import settings
+        from jinja2 import ChoiceLoader, FileSystemLoader
         email_read,email_manage=email_manager.create_plugin_blueprints()
         settings_read,settings_manage=settings.create_plugin_blueprints()
         app=Flask(__name__)
+        app.jinja_loader = ChoiceLoader([
+            FileSystemLoader(str(Path(__file__).resolve().parents[1] / 'templates')),
+            app.jinja_loader,
+        ])
         blueprints=(email_read,email_manage,settings_read,settings_manage)
         for blueprint in blueprints:
             app.register_blueprint(blueprint)
         for template in (
-            'maily/client_base.html','maily/email.html','maily/email_domain.html',
+            'client_base.html','maily/email.html','maily/email_domain.html',
             'maily/email_error.html','maily/email_lab.html','maily/client_email.html',
             'maily/settings.html','maily/settings_mail.html',
         ):
@@ -291,6 +296,9 @@ class MailyPluginTests(unittest.TestCase):
                              or item[0].startswith('/dashboard/client/email')}
         self.assertEqual(plugin_email_routes - public_route_surface(legacy_email), {
             ('/dashboard/email/associations','POST','associate_remote_domain'),
+            ('/dashboard/email/associations/revoke','POST','revoke_remote_domain'),
+            ('/dashboard/email/associations/mailbox','POST','associate_remote_mailbox'),
+            ('/dashboard/email/associations/mailbox/revoke','POST','revoke_remote_mailbox'),
             ('/dashboard/email/<domain>/operations','POST','domain_operation'),
             ('/dashboard/email/<domain>/accounts/operations','POST','remote_account_operation'),
             ('/dashboard/email/<domain>/mailing-lists','POST','mailing_list_operation')})
@@ -356,6 +364,11 @@ class MailyPluginTests(unittest.TestCase):
         settings_read, _ = settings_blueprints()
         app = Flask("maily_localized_views")
         app.testing = True
+        from jinja2 import ChoiceLoader, FileSystemLoader
+        app.jinja_loader = ChoiceLoader([
+            FileSystemLoader(str(Path(__file__).resolve().parents[1] / 'templates')),
+            app.jinja_loader,
+        ])
         for blueprint in (email_read, settings_read):
             app.register_blueprint(blueprint)
 
@@ -404,10 +417,12 @@ class MailyPluginTests(unittest.TestCase):
         for view, english, portuguese in cases:
             with self.subTest(view=view):
                 response = client.get(f"/__maily_localized_fixture/{view}?lang=en")
-                self.assertIn(b'<html lang="en">', response.data)
+                self.assertIn(b'document.documentElement.lang="en"', response.data)
+                self.assertIn(b'<nav class="dock"', response.data)
                 self.assertIn(english.encode(), response.data)
                 response = app.test_client().get(f"/__maily_localized_fixture/{view}?lang=pt")
-                self.assertIn(b'<html lang="pt-PT">', response.data)
+                self.assertIn(b'document.documentElement.lang="pt-PT"', response.data)
+                self.assertIn(b'<nav class="dock"', response.data)
                 self.assertIn(portuguese.encode(), response.data)
                 if view == "lab":
                     self.assertIn(b"Nova password", response.data)
@@ -648,12 +663,12 @@ class MailyPluginTests(unittest.TestCase):
         from maily.migrations import MIGRATIONS
         from maily_core_test_host import MemoryPluginStorage
         storage = MemoryPluginStorage()
-        self.assertEqual(storage.migrate(MIGRATIONS), 1)
+        self.assertEqual(storage.migrate(MIGRATIONS), 2)
         with storage.transaction() as db:
             db.execute("INSERT INTO maily_domain_service_links "
                        "(domain,account_id,service_id,created_at) VALUES(?,?,?,?)",
                        ("example.test", "acct-a", "svc-a", "now"))
-        self.assertEqual(storage.migrate(MIGRATIONS), 1)
+        self.assertEqual(storage.migrate(MIGRATIONS), 2)
         with storage.transaction() as db:
             row = db.execute("SELECT account_id,service_id FROM maily_domain_service_links "
                              "WHERE domain=?", ("example.test",)).fetchone()
@@ -662,7 +677,7 @@ class MailyPluginTests(unittest.TestCase):
         self.assertEqual(tuple(row), ("acct-a", "svc-a"))
         self.assertIn("maily_domain_service_links", tables)
         self.assertNotIn("core_resources", tables)
-        self.assertEqual(storage.db.execute("PRAGMA user_version").fetchone()[0], 1)
+        self.assertEqual(storage.db.execute("PRAGMA user_version").fetchone()[0], 2)
 
     def test_contract_limits_fail_closed_at_boundary_and_when_unknown(self):
         from maily.core_limits import (MailServiceSnapshot, MailyServiceUnavailable,

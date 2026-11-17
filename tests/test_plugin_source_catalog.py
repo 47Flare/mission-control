@@ -40,13 +40,14 @@ class PluginSourceCatalogTests(unittest.TestCase):
     def test_current_package_manifests_supply_all_specialized_versions(self):
         with patch("core.plugins.importlib.import_module",
                    side_effect=AssertionError("discovery imported plugin code")):
-            sources = core_plugin_sources(allow_source_tree=True)
+            sources = core_plugin_sources(
+                package_root=str(Path(__file__).resolve().parents[1]))
         by_name = {source.manifest.name: source.manifest for source in sources}
         self.assertTrue({"filer", "maily", "sql-eler", "ticker"} <= set(by_name))
         self.assertLessEqual(set(by_name), set(TRUSTED_CORE_PLUGINS))
         self.assertIn("hosting", TRUSTED_CORE_PLUGINS)
         self.assertEqual(by_name["ticker"].version, "1.0.1")
-        self.assertEqual(by_name["maily"].version, "1.5.0")
+        self.assertEqual(by_name["maily"].version, "1.6.0")
 
     def test_hosting_source_is_allowlisted_scoped_and_lazy(self):
         with tempfile.TemporaryDirectory(prefix="hosting-plugin-source-") as root:

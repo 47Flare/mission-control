@@ -20,7 +20,15 @@ class _Resources:
         return self.service_id
 
     def own_services(self, *, permission=None, context=None):
-        return ({"id": self.service_id},) if self.service_id else ()
+        return ({"id": self.service_id, "service_key": "maily.email",
+                 "name": "Email"},) if self.service_id else ()
+
+    def register(self, _account_id, service_id, resource_type, external_ref, metadata):
+        self.last_registration = (service_id, resource_type, external_ref, metadata)
+        return SimpleNamespace(id="resource-" + external_ref[:8], revision=1)
+
+    def invalidate(self, resource_id, *, expected_revision):
+        self.last_invalidation = (resource_id, expected_revision)
 
 
 class _Entitlements:
@@ -46,6 +54,14 @@ class _Inventory:
 
 
 class _DomainProvider:
+    def read_only_inventory(self):
+        return {
+            "domains": [{"id": "domain-a", "name": "a.example"}],
+            "accounts": [{"id": "mail-a", "name": "user@a.example",
+                          "domain": "a.example", "quota": 100, "usedQuota": 30,
+                          "emails": ["user@a.example"]}],
+        }
+
     def list_principals(self, kind):
         if kind == 'domain':
             return [{'id': 'domain-a', 'name': 'a.example'}]
@@ -75,6 +91,11 @@ class MailyCoreM3Tests(unittest.TestCase):
                 (domain,account_id,service_id,created_at) VALUES(?,?,?,?)""",
                 [("a.example", "account-a", "svc-a", "now"),
                  ("b.example", "account-b", "svc-b", "now")])
+            db.execute("""INSERT INTO maily_mailbox_service_links
+                (association_id,domain,remote_id,address,account_id,service_id,state,created_at)
+                VALUES(?,?,?,?,?,?,?,?)""",
+                ("1" * 32, "a.example", "mail-a", "user@a.example",
+                 "account-a", "svc-a", "active", "now"))
         self.resources = _Resources()
         self.services = SimpleNamespace(
             resource_context=self.resources, entitlements=_Entitlements(),
@@ -88,6 +109,14 @@ class MailyCoreM3Tests(unittest.TestCase):
             _snapshot, view = _mail_service_live_usage(_Inventory(), context=self.context)
         self.assertEqual([item["name"] for item in view["domains"]], ["a.example"])
         self.assertEqual([item["name"] for item in view["accounts"]], ["user@a.example"])
+
+    def test_client_inventory_excludes_mailboxes_without_explicit_link(self):
+        with self.storage.transaction() as db:
+            db.execute("UPDATE maily_mailbox_service_links SET state='revoked'")
+        with self.app.app_context():
+            _snapshot, view = _mail_service_live_usage(_Inventory(), context=self.context)
+        self.assertEqual([item["name"] for item in view["domains"]], ["a.example"])
+        self.assertEqual(view["accounts"], [])
 
     def test_recreated_service_association_does_not_reactivate_old_domain_link(self):
         self.resources.service_id = "svc-new"
@@ -122,6 +151,8 @@ class MailyCoreM3Tests(unittest.TestCase):
         snapshot = inventory(Provider())
         self.assertEqual([row['name'] for row in snapshot['domains']], ['a.example'])
         self.assertEqual(snapshot['accounts_by_domain']['a.example'][0]['quota'], 100)
+        self.assertEqual(snapshot['accounts'][0]['id'], 'mail-a')
+        self.assertEqual(snapshot['accounts'][0]['domain'], 'a.example')
 
     def test_provider_errors_map_to_safe_diagnostic_codes(self):
         self.assertEqual(safe_provider_error_code(
@@ -169,4 +200,144 @@ class MailyCoreM3Tests(unittest.TestCase):
         self.assertNotIn(b'privateKey', response.data)
         self.assertIn(b'command-search', response.data)
         self.assertNotIn(b'synthetic-secret', response.data)
+
+    def _association_app(self, storage, resources, entitlements=None):
+        from maily.handlers import email_manager
+        services = SimpleNamespace(
+            resource_context=resources, entitlements=entitlements or _Entitlements(),
+            plugin_storage=storage,
+            account_context=lambda account_id: ClientContext(account_id, account_id, False),
+            identity=SimpleNamespace(admin_subject=lambda: 'admin-fixture'),
+            authorization=SimpleNamespace(require_superadmin=lambda: None,
+                                           require_csrf=lambda: None),
+        )
+        app = Flask(__name__)
+        app.testing = True
+        app.extensions['maily.core'] = services
+        read, manage = email_manager.create_plugin_blueprints()
+        app.register_blueprint(read)
+        app.register_blueprint(manage)
+        return app, email_manager
+
+    def test_domain_association_is_explicit_revocable_and_immutable(self):
+        from unittest.mock import patch
+        storage = MemoryPluginStorage()
+        storage.migrate(MIGRATIONS)
+        resources = _Resources()
+        app, handlers = self._association_app(storage, resources)
+        fields = {'domain': 'a.example', 'account_id': 'account-a',
+                  'service_id': 'svc-a'}
+        with patch.object(handlers, 'adapter', return_value=_DomainProvider()):
+            response = app.test_client().post('/dashboard/email/associations', data=fields)
+        self.assertEqual(response.status_code, 303)
+        with storage.transaction() as db:
+            first = dict(db.execute(
+                'SELECT * FROM maily_domain_service_links WHERE domain=?',
+                ('a.example',)).fetchone())
+        self.assertEqual(first['state'], 'active')
+        self.assertEqual(resources.last_registration[1], 'maily.domain')
+
+        resources.service_id = 'svc-next'
+        fields['service_id'] = 'svc-next'
+        with patch.object(handlers, 'adapter', return_value=_DomainProvider()):
+            conflict = app.test_client().post('/dashboard/email/associations', data=fields)
+        self.assertEqual(conflict.status_code, 409)
+
+        with patch.object(handlers, 'adapter', return_value=_DomainProvider()):
+            revoked = app.test_client().post(
+                '/dashboard/email/associations/revoke', data={'domain': 'a.example'})
+        self.assertEqual(revoked.status_code, 303)
+        with storage.transaction() as db:
+            prior = db.execute(
+                'SELECT state FROM maily_domain_service_links WHERE domain=?',
+                ('a.example',)).fetchone()
+            audit = db.execute(
+                "SELECT COUNT(*) FROM maily_association_audit WHERE action='revoke'"
+            ).fetchone()[0]
+        self.assertEqual(prior['state'], 'revoked')
+        self.assertEqual(audit, 1)
+        self.assertEqual(resources.last_invalidation[1], 1)
+
+        with patch.object(handlers, 'adapter', return_value=_DomainProvider()):
+            replacement = app.test_client().post(
+                '/dashboard/email/associations', data=fields)
+        self.assertEqual(replacement.status_code, 303)
+        with storage.transaction() as db:
+            current = db.execute(
+                'SELECT association_id FROM maily_domain_service_links WHERE domain=?',
+                ('a.example',)).fetchone()[0]
+        self.assertNotEqual(first['association_id'], current)
+
+    def test_mailbox_association_and_revocation_never_mutate_stalwart(self):
+        from unittest.mock import patch
+        storage = MemoryPluginStorage()
+        storage.migrate(MIGRATIONS)
+        with storage.transaction() as db:
+            db.execute("""INSERT INTO maily_domain_service_links
+                (domain,account_id,service_id,created_at,association_id,state)
+                VALUES(?,?,?,?,?,'active')""",
+                ('a.example', 'account-a', 'svc-a', 'now', 'a' * 32))
+        resources = _Resources()
+        app, handlers = self._association_app(storage, resources)
+        with patch.object(handlers, 'adapter', return_value=_DomainProvider()) as adapter_mock:
+            response = app.test_client().post('/dashboard/email/associations/mailbox', data={
+                'domain': 'a.example', 'remote_id': 'mail-a',
+                'address': 'user@a.example'})
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(resources.last_registration[1], 'maily.mailbox')
+        self.assertTrue(adapter_mock.return_value.read_only_inventory())
+        with storage.transaction() as db:
+            link = dict(db.execute(
+                'SELECT * FROM maily_mailbox_service_links').fetchone())
+        self.assertEqual(link['state'], 'active')
+
+        with patch.object(handlers, 'adapter', return_value=_DomainProvider()):
+            response = app.test_client().post(
+                '/dashboard/email/associations/mailbox/revoke',
+                data={'association_id': link['association_id']})
+        self.assertEqual(response.status_code, 303)
+        with storage.transaction() as db:
+            state = db.execute(
+                'SELECT state FROM maily_mailbox_service_links WHERE association_id=?',
+                (link['association_id'],)).fetchone()[0]
+        self.assertEqual(state, 'revoked')
+
+    def test_mailbox_association_respects_contractual_mailbox_and_storage_limits(self):
+        from unittest.mock import patch
+
+        class TightEntitlements:
+            def __init__(self, mailbox_limit, storage_limit):
+                self.mailbox_limit = mailbox_limit
+                self.storage_limit = storage_limit
+
+            def limits_for_service(self, _key, *, permission, context=None):
+                return {
+                    'mailboxes': {'value': self.mailbox_limit, 'unit': 'count'},
+                    'storage': {'value': self.storage_limit, 'unit': 'bytes'},
+                }
+
+        for mailbox_limit, storage_limit in ((0, 1000), (2, 99)):
+            with self.subTest(mailbox_limit=mailbox_limit, storage_limit=storage_limit):
+                storage = MemoryPluginStorage()
+                storage.migrate(MIGRATIONS)
+                with storage.transaction() as db:
+                    db.execute("""INSERT INTO maily_domain_service_links
+                        (domain,account_id,service_id,created_at,association_id,state)
+                        VALUES(?,?,?,?,?,'active')""",
+                        ('a.example', 'account-a', 'svc-a', 'now', 'a' * 32))
+                resources = _Resources()
+                app, handlers = self._association_app(
+                    storage, resources,
+                    TightEntitlements(mailbox_limit, storage_limit))
+                with patch.object(handlers, 'adapter', return_value=_DomainProvider()):
+                    response = app.test_client().post(
+                        '/dashboard/email/associations/mailbox', data={
+                            'domain': 'a.example', 'remote_id': 'mail-a',
+                            'address': 'user@a.example'})
+                self.assertEqual(response.status_code, 503)
+                self.assertFalse(hasattr(resources, 'last_registration'))
+                with storage.transaction() as db:
+                    self.assertEqual(db.execute(
+                        'SELECT COUNT(*) FROM maily_mailbox_service_links'
+                    ).fetchone()[0], 0)
 

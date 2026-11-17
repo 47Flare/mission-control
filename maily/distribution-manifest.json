@@ -1,6 +1,6 @@
 {
   "distribution": "47flare-maily-plugin",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "core_api": {
     "minimum": "1.1.0",
     "maximum": "1.1.0"
@@ -10,6 +10,8 @@
   "included": [
     "maily plugin lifecycle and contracts",
     "Email and Settings handlers",
+    "Explicit revocable domain and mailbox associations",
+    "Contract mailbox and storage limits",
     "transactional engine and use cases",
     "Stalwart adapters",
     "plugin-manifest.json",

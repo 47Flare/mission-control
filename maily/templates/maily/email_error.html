@@ -1,6 +1,6 @@
-{% extends 'maily/client_base.html' %}
+{% extends 'client_base.html' %}
 {% block title %}{{ maily_text('Email', 'Email') }}{% endblock %}
-{% block content %}
+{% block content %}{% include 'maily/_language.html' %}
 <h1>{{ maily_text('Operação de email não concluída', 'Email operation did not complete') }}</h1>
 <section class="group">
   <p>{{ maily_message(message) }}</p>
