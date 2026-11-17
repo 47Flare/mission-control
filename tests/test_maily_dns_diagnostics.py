@@ -27,6 +27,12 @@ class FixtureResolver:
         return result
 
 
+class SanitizedDNSError(RuntimeError):
+    def __init__(self, code):
+        self.code = code
+        super().__init__("private resolver details must not escape")
+
+
 class MailyDnsDiagnosticsTests(unittest.TestCase):
     def test_reports_expected_zone_and_only_uses_supplied_resolver(self):
         checks = diagnose_domain_dns('example.test', ZONE)
@@ -53,6 +59,42 @@ class MailyDnsDiagnosticsTests(unittest.TestCase):
         resolver = FixtureResolver({})
         checks = diagnose_domain_dns('example.test', ZONE, resolver=resolver)
         self.assertEqual([item['status'] for item in checks], ['missing'] * 4)
+
+    def test_preserves_sanitized_core_dns_error_codes(self):
+        scenarios = {
+            'dns_name_not_found': 'dns_name_not_found',
+            'dns_lookup_timeout': 'dns_lookup_timeout',
+            'dns_resolver_unavailable': 'dns_resolver_unavailable',
+            'dns_lookup_unavailable': 'dns_lookup_unavailable',
+            'dns_name_invalid': 'dns_name_invalid',
+            'dns_record_type_not_allowed': 'dns_record_type_not_allowed',
+        }
+        for code, expected_status in scenarios.items():
+            with self.subTest(code=code):
+                checks = diagnose_domain_dns('example.test', ZONE,
+                    resolver=FixtureResolver({
+                        ('example.test', 'MX'): SanitizedDNSError(code)}))
+                self.assertEqual(checks[0]['status'], expected_status)
+                self.assertNotIn('private resolver details', str(checks))
+
+    def test_unknown_dns_exceptions_are_sanitized_as_communication_failure(self):
+        checks = diagnose_domain_dns('example.test', ZONE,
+            resolver=FixtureResolver({
+                ('example.test', 'MX'): RuntimeError('internal hostname and resolver') }))
+        self.assertEqual(checks[0]['status'], 'dns_lookup_unavailable')
+        self.assertNotIn('internal hostname', str(checks))
+
+    def test_empty_answer_differs_from_nxdomain_and_valid_response(self):
+        empty = diagnose_domain_dns('example.test', ZONE,
+            resolver=FixtureResolver({}))
+        valid = diagnose_domain_dns('example.test', ZONE,
+            resolver=FixtureResolver({('example.test', 'MX'): ['10 mx.example.test.']}))
+        nxdomain = diagnose_domain_dns('example.test', ZONE,
+            resolver=FixtureResolver({('example.test', 'MX'):
+                SanitizedDNSError('dns_name_not_found')}))
+        self.assertEqual(empty[0]['status'], 'missing')
+        self.assertEqual(valid[0]['status'], 'match')
+        self.assertEqual(nxdomain[0]['status'], 'dns_name_not_found')
 
     def test_private_key_fields_from_jmap_are_never_projected(self):
         signature = {

@@ -52,6 +52,19 @@ _STATUS_TRANSLATIONS = {
     "delete_account": ("Eliminação de caixa", "Mailbox deletion"),
     "ready": ("Pronto", "Ready"), "not_configured": ("Não configurado", "Not configured"),
     "api de gestão jmap não anunciada": ("API de gestão JMAP não anunciada", "JMAP management API not advertised"),
+    "dns_name_not_found": ("Nome DNS inexistente (NXDOMAIN)", "DNS name does not exist (NXDOMAIN)"),
+    "missing": ("Registo DNS ausente", "DNS record absent"),
+    "dns_lookup_timeout": ("Tempo limite da consulta DNS", "DNS lookup timed out"),
+    "dns_resolver_unavailable": ("Resolver DNS indisponível", "DNS resolver unavailable"),
+    "dns_lookup_unavailable": ("Falha de comunicação DNS", "DNS communication failure"),
+    "dns_name_invalid": ("Nome DNS inválido", "Invalid DNS name"),
+    "dns_name_not_public": ("Nome não público não consultável", "Non-public name cannot be queried"),
+    "dns_record_type_not_allowed": ("Tipo de registo não autorizado", "Record type not allowed"),
+    "dns_response_invalid": ("Resposta DNS inválida", "Invalid DNS response"),
+    "dns_response_limit_exceeded": ("Resposta DNS excede o limite", "DNS response exceeds limit"),
+    "match": ("Corresponde", "Match"),
+    "mismatch": ("Divergente", "Mismatch"),
+    "not_verified": ("Não verificado", "Not verified"),
 }
 
 

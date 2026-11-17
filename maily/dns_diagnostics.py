@@ -18,6 +18,14 @@ from .domain import DOMAIN
 MAX_DNS_CHECKS = 32
 MAX_RECORD_LENGTH = 4096
 
+# Only these sanitized host codes may cross the plugin boundary. Unknown
+# exceptions are deliberately collapsed to a generic communication failure.
+_DNS_ERROR_CODES = frozenset({
+    "dns_name_not_found", "dns_lookup_timeout", "dns_resolver_unavailable",
+    "dns_lookup_unavailable", "dns_record_type_not_allowed", "dns_response_invalid",
+    "dns_response_limit_exceeded", "dns_name_invalid", "dns_name_not_public",
+})
+
 
 def diagnose_domain_dns(domain, zone_text, *, dkim_signatures=(), resolver=None):
     """Compare expected Stalwart zone values with an optional read-only resolver.
@@ -65,12 +73,15 @@ def diagnose_domain_dns(domain, zone_text, *, dkim_signatures=(), resolver=None)
                     else:
                         lookup_error = "invalid_resolver_result"
                 except Exception as exc:
-                    lookup_error = type(exc).__name__[:64]
+                    code = getattr(exc, "code", None)
+                    lookup_error = (code if isinstance(code, str)
+                                    and code in _DNS_ERROR_CODES
+                                    else "dns_lookup_unavailable")
             else:
                 lookup_error = "resolver_unavailable"
 
         if lookup_error:
-            status = "lookup_unavailable"
+            status = lookup_error
         elif published is None:
             status = "not_verified"
         elif not wanted:

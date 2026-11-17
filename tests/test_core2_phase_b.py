@@ -261,6 +261,19 @@ class Core2PhaseBTests(unittest.TestCase):
         service = self.store.snapshot()["service_catalog"][0]
         self.assertEqual(service["service_key"], "synthetic-plugin.inventory")
         self.assertEqual(service["plugin_id"], "synthetic-plugin")
+        audit = [row for row in self.store.snapshot()["audit"]
+                 if row["event"] == "service.catalog_created"]
+        self.assertEqual(len(audit), 1)
+
+        token = self.csrf(self.admin, "/dashboard/admin/core/services")
+        duplicate = self.admin.post("/dashboard/admin/core/services", data={
+            "csrf": token, "action": "create_catalog", "name": "Duplicate Inventory",
+            "service_type": "other", "plugin_id": "synthetic-plugin",
+            "service_key": "synthetic-plugin.inventory", "description": "duplicate",
+        })
+        self.assertEqual(duplicate.status_code, 303)
+        self.assertIn(b"service_catalog_conflict", duplicate.data)
+        self.assertEqual(len(self.store.snapshot()["service_catalog"]), 1)
 
         token = self.csrf(self.admin, "/dashboard/admin/core/services")
         response = self.admin.post("/dashboard/admin/core/services", data={
