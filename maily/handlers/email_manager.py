@@ -63,7 +63,7 @@ def _log_create_form_rejection(stage):
     current_app.logger.warning('request_rejected correlation_id=%s method=%s route=%s status=403 stage=%s',
         correlation,request.method,request.endpoint or 'unmatched',stage)
 from maily.domain import DOMAIN, LOCAL, EMAIL, MAX_QUOTA, source_state, normalize_domain, validate_quota_value
-from maily.errors import EmailProviderError
+from maily.errors import EmailProviderError, safe_provider_error_code
 from maily.adapters.stalwart import (
     OPERATIONS, StalwartAdapter, SimulatedStalwartAdapter, create_read_adapter,
 )
@@ -565,7 +565,8 @@ def _core_admin_list(query, owner_filter):
     except (MailyServiceUnavailable, EmailProviderError, PermissionError, RuntimeError) as exc:
         # Log only the bounded exception class and safe service-state code. Never
         # include request data, endpoint values, or provider response bodies.
-        code = str(exc)
+        code = (safe_provider_error_code(exc) if isinstance(exc, EmailProviderError)
+                else str(exc))
         if not re.fullmatch(r"[a-z][a-z0-9_]{0,79}", code):
             code = "unspecified"
         current_app.logger.warning("maily_inventory_unavailable stage=%s error_type=%s code=%s",

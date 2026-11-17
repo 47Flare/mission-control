@@ -7,7 +7,7 @@ from flask import Flask
 from core.contracts import ClientContext
 from maily.core_limits import MailyServiceUnavailable
 from maily.handlers.email_manager import _mail_service_live_usage, adapter
-from maily.errors import EmailProviderError
+from maily.errors import EmailProviderError, safe_provider_error_code
 from maily.migrations import MIGRATIONS
 from maily_core_test_host import MemoryPluginStorage
 
@@ -85,4 +85,15 @@ class MailyCoreM3Tests(unittest.TestCase):
             get_secret=lambda _key, *_: "", get=lambda _key, default=None: default)
         with self.app.app_context(), self.assertRaisesRegex(EmailProviderError, "Não configurado"):
             adapter()
+
+    def test_provider_errors_map_to_safe_diagnostic_codes(self):
+        self.assertEqual(safe_provider_error_code(
+            EmailProviderError("Autenticação ou autorização Stalwart recusada")),
+            "authentication_or_authorization_denied")
+        self.assertEqual(safe_provider_error_code(
+            EmailProviderError("Tempo limite ao consultar Stalwart")),
+            "stalwart_timeout")
+        self.assertEqual(safe_provider_error_code(
+            EmailProviderError("sensitive or unknown response")),
+            "provider_error_unspecified")
 

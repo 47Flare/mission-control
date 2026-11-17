@@ -1,6 +1,6 @@
 {
   "distribution": "47flare-maily-plugin",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "core_api": {
     "minimum": "1.1.0",
     "maximum": "1.1.0"

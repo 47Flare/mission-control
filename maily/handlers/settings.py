@@ -1,9 +1,9 @@
 """Superadmin infrastructure settings, with server-side Stalwart checks."""
 from datetime import datetime, timezone
 from importlib.resources import files
-from flask import Blueprint, render_template, redirect
+from flask import Blueprint, current_app, render_template, redirect
 from maily.core_adapter import core
-from maily.errors import EmailProviderError
+from maily.errors import EmailProviderError, safe_provider_error_code
 from maily.adapters.stalwart import create_read_adapter, canonical_stalwart_endpoint
 from maily.handlers.template_filters import install_template_filters
 
@@ -102,18 +102,23 @@ def test_mail_server():
             'Teste de ligação desativado por segurança. Nenhuma consulta externa foi executada.'))
     result='unavailable'
     capabilities=[]
+    stage='readiness'
     try:
         provider=stalwart_read_adapter()
         if not provider.health().get('ready'):
             raise EmailProviderError('Stalwart não está pronto')
+        stage='jmap_session'
         capabilities=provider.capabilities()
+        stage='domain_inventory'
         provider.list_principals('domain')
         if (not isinstance(capabilities,list) or len(capabilities)>128
                 or not all(isinstance(item,str) and len(item)<=128 for item in capabilities)):
             raise EmailProviderError('Capacidades Stalwart inválidas')
         result='ok'
-    except EmailProviderError:
-        pass
+    except EmailProviderError as exc:
+        current_app.logger.warning(
+            "maily_stalwart_diagnostic stage=%s code=%s",
+            stage, safe_provider_error_code(exc))
     with _settings_transaction() as db:
         db.execute('INSERT INTO settings_connection_audit(tested_at,actor,result,capabilities) VALUES(?,?,?,?)',
             (datetime.now(timezone.utc).isoformat(),core.identity.admin_subject(),result,
