@@ -416,6 +416,10 @@ class PluginManager:
                 elif callable(scope) and key == "core.service_entitlements":
                     allowed[key] = scope(source.manifest.name,
                                          source.manifest.permissions)
+                elif callable(scope) and key == "sql-manager.sql":
+                    allowed[key] = scope(source.manifest.name,
+                                         source.manifest.permissions,
+                                         source.manifest.services)
                 else:
                     allowed[key] = scope(source.manifest.name) if callable(scope) else capability
         configuration = getattr(self.services, "plugin_configuration", None)

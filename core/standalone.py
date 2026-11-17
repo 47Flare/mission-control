@@ -417,6 +417,16 @@ def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state
         administration, auth.services.identity, auth.services.authorization,
         client_context, account_context, administration.resource_service_id_for_key,
         audit=auth.services.audit)
+    from .sql_manager_port import SqlManagerHostPort
+    sql_manager_port = SqlManagerHostPort(
+        root, identity=auth.services.identity,
+        authorization=auth.services.authorization,
+        client_context=client_context,
+        account_context_resolver=account_context,
+        service_id_resolver=administration.resource_service_id_for_key,
+        service_is_active=administration.resource_service_is_active,
+        service_entitlements=service_entitlements,
+        audit=auth.services.audit)
     from .plugin_events import SQLitePluginEventOutbox
     event_outbox = SQLitePluginEventOutbox(
         root / "plugin-events.sqlite3", identity=auth.services.identity,
@@ -455,6 +465,7 @@ def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state
             "core.account_directory": account_directory,
             "core.events": event_outbox,
             "core.service_entitlements": service_entitlements,
+            "sql-manager.sql": sql_manager_port,
         })
     try:
         auth = replace(auth, services=services)
