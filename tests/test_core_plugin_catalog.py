@@ -57,6 +57,9 @@ def _services(*, filer_adapter=None, maily=False, sql_catalog=None,
     if maily:
         from maily_core_test_host import plugin_ports, ResourceRegistryProvider
         ports.update(plugin_ports())
+        # Maily's approved feature adapter is distinct from Core capabilities.
+        # Composition tests must inject it explicitly just like the host does.
+        ports["maily"] = _maily_ports()
         resource_registry = ResourceRegistryProvider()
     else:
         resource_registry = None

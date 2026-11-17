@@ -54,8 +54,30 @@ recovery while resolving a forward fix.
 - Core service is active with no restart loop. Public `https://core.47flare.com/core/health` returned HTTP 200 with TLS verification successful (`ssl_verify_result=0`). Unauthenticated requests to `/dashboard/email` and `/dashboard/admin/plugins` returned HTTP 401.
 - The worker service remains inactive (it was not started or changed).
 
-One broader local selection of modular dashboard tests had two errors in old
-fixtures that compose Maily without supplying its separate feature-service
-bundle. The package-collision tests and no-plugin/disabled-plugin regressions
-passed; those fixture errors were not changed because this task did not add or
-alter Maily business adapters.
+### Follow-up test reconciliation — 2026-11-17
+
+The two modular dashboard fixture errors were corrected in the Atlas test
+suite. Maily-enabled synthetic compositions now explicitly inject the separate
+Maily feature-service adapter, matching the host composition contract; this
+does not alter loader trust checks or Maily runtime code.
+
+- Relevant regression set (plugin catalog/composition, service entitlements,
+  Resource Registry, Core administration): **60 passed**.
+- Packaging contract tests, run separately from the sandboxed legacy runner:
+  **3 passed**.
+- Entitlement, Resource Registry and Maily Core M3 regression set:
+  **27 passed**.
+- Full legacy/Core unittest discovery: **1,295 run, 18 skipped, 9 failures,
+  7 errors**. The packaging tests' two subprocess errors were runner guards and
+  passed separately. Remaining legacy failures/errors are outside the
+  modular-composition change: old tests expect Maily's pre-injection adapter or
+  a configured Stalwart write path, expect older email/dashboard copy or
+  package version metadata, or exercise legacy domain fixtures that return
+  503. No real Stalwart request or write was made. The full suite is therefore
+  not green and those legacy mismatches remain explicitly open.
+
+Current read-only public check: `/core/health` returned HTTP 200 with TLS
+verification successful; anonymous `/dashboard/email` and
+`/dashboard/admin/plugins` returned HTTP 401. The prior live applied snapshot
+and isolated synthetic Superadmin page check are recorded above; this
+follow-up did not use or fabricate a published session.
