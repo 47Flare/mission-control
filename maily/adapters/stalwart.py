@@ -181,7 +181,13 @@ class StalwartAdapter:
         """Discover advertised API capabilities and effective service endpoints."""
         data = self._get('/jmap/session')
         capabilities = data.get('capabilities')
-        if not isinstance(capabilities, dict) or 'urn:stalwart:jmap' not in capabilities:
+        accounts=data.get('accounts')
+        account_capability_present=(isinstance(accounts,dict) and any(
+            isinstance(account,dict) and isinstance(account.get('accountCapabilities'),dict)
+            and 'urn:stalwart:jmap' in account['accountCapabilities']
+            for account in accounts.values()))
+        if (not isinstance(capabilities, dict)
+                or ('urn:stalwart:jmap' not in capabilities and not account_capability_present)):
             raise EmailProviderError('API de gestão JMAP não anunciada pelo servidor')
         return data
 
@@ -232,6 +238,7 @@ class StalwartAdapter:
             'account_capabilities_types': sorted(account_capability_types),
             'account_capability_entries': account_capability_count,
             'management_in_account_capabilities': account_management_advertised,
+            'management_available': ('urn:stalwart:jmap' in global_names or account_management_advertised),
             'top_level_account_capabilities_type': ('object' if isinstance(top_level_account_caps,dict)
                 else 'missing' if top_level_account_caps is None else type(top_level_account_caps).__name__),
             'api_url_present': isinstance(api_url,str) and bool(api_url),
@@ -261,9 +268,14 @@ class StalwartAdapter:
             raise EmailProviderError('Falha de ligação ao Stalwart') from exc
 
     def capabilities(self):
-        """Return advertised standard/management capabilities only."""
+        """Return global and account-advertised capability names, without account IDs."""
         session = self.get_session()
-        return sorted(key for key in session['capabilities'] if isinstance(key, str))
+        names={key for key in session['capabilities'] if isinstance(key,str)}
+        for account in session.get('accounts',{}).values():
+            account_caps=account.get('accountCapabilities') if isinstance(account,dict) else None
+            if isinstance(account_caps,dict):
+                names.update(key for key in account_caps if isinstance(key,str))
+        return sorted(names)
 
     def list_principals(self, resource_type):
         if resource_type not in ('domain', 'individual'):

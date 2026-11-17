@@ -40,6 +40,7 @@ class SettingsMailTests(unittest.TestCase):
             'global_capability_names':['urn:stalwart:jmap'],'management_global':True,
             'accounts_type':'object','account_count':1,'account_capabilities_types':['object'],
             'account_capability_entries':1,'management_in_account_capabilities':True,
+            'management_available':True,
             'top_level_account_capabilities_type':'missing',
             'api_url_present':True,'api_url_valid':True,
             'api_url_matches_configured_endpoint':True,
@@ -122,6 +123,7 @@ class SettingsMailTests(unittest.TestCase):
             'global_capability_names':['urn:stalwart:jmap'],'management_global':True,
             'accounts_type':'object','account_count':1,'account_capabilities_types':['object'],
             'account_capability_entries':1,'management_in_account_capabilities':True,
+            'management_available':True,
             'top_level_account_capabilities_type':'missing',
             'api_url_present':True,'api_url_valid':True,
             'api_url_matches_configured_endpoint':True,
@@ -151,7 +153,8 @@ class SettingsMailTests(unittest.TestCase):
             'global_capabilities_type':'object',
             'global_capability_names':['urn:ietf:params:jmap:core'],'management_global':False,
             'accounts_type':'object','account_count':1,'account_capabilities_types':['object'],
-            'account_capability_entries':1,'management_in_account_capabilities':True,
+            'account_capability_entries':1,'management_in_account_capabilities':False,
+            'management_available':False,
             'top_level_account_capabilities_type':'missing',
             'api_url_present':True,'api_url_valid':True,
             'api_url_matches_configured_endpoint':True,
@@ -167,3 +170,26 @@ class SettingsMailTests(unittest.TestCase):
         self.assertEqual(tuple(row),('unavailable','error:jmap_management_capability_missing'))
         page=self.admin.get('/dashboard/settings/infrastructure/mail',headers=f.H)
         self.assertIn(b'jmap_management_capability_missing',page.data)
+
+    def test_account_scoped_management_capability_allows_separate_read_queries(self):
+        fake=Mock()
+        fake.health.return_value={'ready':True}
+        fake.diagnose_session.return_value={
+            'http_status':200,'body_type':'object','root_fields':['accounts','apiUrl','capabilities'],
+            'global_capabilities_type':'object','global_capability_names':['urn:ietf:params:jmap:core'],
+            'management_global':False,'accounts_type':'object','account_count':1,
+            'account_capabilities_types':['object'],'account_capability_entries':19,
+            'management_in_account_capabilities':True,'management_available':True,
+            'top_level_account_capabilities_type':'missing','api_url_present':True,
+            'api_url_valid':True,'api_url_matches_configured_endpoint':True,
+        }
+        fake.list_principals.side_effect=lambda kind: ([{'id':'opaque'}] if kind=='domain' else [])
+        with patch.object(settings,'MAIL_CONNECTION_TEST_ENABLED',True),\
+                patch.object(settings,'stalwart_read_adapter',return_value=fake):
+            response=self.admin.post('/dashboard/settings/infrastructure/mail/test',
+                headers=f.H,data={'csrf':'admin-csrf'})
+        self.assertEqual(response.status_code,303)
+        fake.list_principals.assert_has_calls([call('domain'),call('individual')])
+        with f.app.app_context(),f.clients.connect() as db:
+            row=db.execute('SELECT result,capabilities FROM settings_connection_audit').fetchone()
+        self.assertEqual(tuple(row),('ok','urn:ietf:params:jmap:core'))

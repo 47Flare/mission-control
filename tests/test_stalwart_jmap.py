@@ -109,6 +109,7 @@ class StalwartJmapTests(unittest.TestCase):
         self.assertEqual(summary['http_status'],200)
         self.assertTrue(summary['management_global'])
         self.assertTrue(summary['management_in_account_capabilities'])
+        self.assertTrue(summary['management_available'])
         self.assertEqual(summary['account_count'],1)
         self.assertEqual(summary['account_capabilities_types'],['object'])
         self.assertEqual(summary['top_level_account_capabilities_type'],'missing')
@@ -120,13 +121,39 @@ class StalwartJmapTests(unittest.TestCase):
         self.assertEqual(session.calls[0][1],'https://mx.47flare.com/jmap/session')
 
     def test_management_only_in_account_capabilities_is_not_misread_as_global(self):
-        adapter, _ = self.adapter([Response({
+        session=Response({
             'capabilities': {'urn:ietf:params:jmap:core':{}},
             'accounts': {'private-account-id': {'accountCapabilities': {'urn:stalwart:jmap':{}}}},
-        })])
+        })
+        adapter, _ = self.adapter([session,session])
         summary=adapter.diagnose_session()
         self.assertFalse(summary['management_global'])
         self.assertTrue(summary['management_in_account_capabilities'])
+        self.assertTrue(summary['management_available'])
+        self.assertEqual(adapter.capabilities(),['urn:ietf:params:jmap:core','urn:stalwart:jmap'])
+
+    def test_management_capability_in_account_scope_is_accepted_by_session_validator(self):
+        session=Response({
+            'capabilities': {'urn:ietf:params:jmap:core':{}},
+            'accounts': {'private-account-id': {'accountCapabilities': {
+                'urn:ietf:params:jmap:core':{},'urn:stalwart:jmap':{}}}},
+        })
+        adapter, _ = self.adapter([session,session])
+        session=adapter.get_session()
+        self.assertIn('private-account-id',session['accounts'])
+        self.assertIn('urn:stalwart:jmap',adapter.capabilities())
+
+    def test_read_inventory_runs_with_management_capability_advertised_per_account(self):
+        session=Response({'capabilities': {'urn:ietf:params:jmap:core':{}},
+            'accounts': {'private-account-id': {'accountCapabilities': {'urn:stalwart:jmap':{}}}}})
+        query_domain=Response(method_response('x:Domain/query',{'ids':[],'total':0}))
+        query_domains_for_accounts=Response(method_response('x:Domain/query',{'ids':[],'total':0}))
+        query_accounts=Response(method_response('x:Account/query',{'ids':[],'total':0}))
+        adapter, transport=self.adapter([session,query_domain,query_domains_for_accounts,query_accounts])
+        inventory=adapter.read_only_inventory()
+        self.assertEqual(inventory['counts'],{'domains':0,'accounts':0})
+        methods=[call[2]['json']['methodCalls'][0][0] for call in transport.calls if call[0]=='POST']
+        self.assertEqual(methods,['x:Domain/query','x:Domain/query','x:Account/query'])
 
     def test_session_diagnostic_preserves_http_status_without_body(self):
         adapter, _ = self.adapter([Response({'private':'response'},status=403)])
