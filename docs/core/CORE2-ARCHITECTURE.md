@@ -50,6 +50,8 @@ O Core versiona pacotes e associa cada conta a uma versão concreta. Uma ediçã
 
 O catálogo de serviços e as associações de conta mantêm registos administrativos. Associar um serviço não executa provisionamento remoto. O manifesto pode anunciar IDs, mas a sincronização automática do manifesto com o catálogo de serviços ainda não é um contrato operacional geral.
 
+O Resource Registry v1 oferece um índice Core genérico de recursos e relações para fornecedores e consumidores autorizados. A fonte administrativa existente continua a governar contas, serviços e `core_servers`; os servidores são projetados com ID/nome apenas. O store dedicado do Registry não contém endpoints, credenciais nem tabelas operacionais de plugins. Scopes de descoberta pertencem à allowlist do host; consultar o Registry não dá autorização para executar operações.
+
 Ver `PLUGIN_PACKAGES_SERVICES_V1.md` e `docs/core/CORE2-PHASE-B.md`.
 
 ## Estado de implementação
@@ -61,16 +63,33 @@ Ver `PLUGIN_PACKAGES_SERVICES_V1.md` e `docs/core/CORE2-PHASE-B.md`.
 | Autorização e CSRF de rotas plugin | Guard por pedido, política explícita por rota/método | Implementado e coberto por testes sintéticos |
 | Navegação para shell Core | `add_menu_item`; shell usa entradas autorizadas para menu, pesquisa, cartões e pins | Implementado na composição modular; depende de plugin ativo no host |
 | Pacotes e associação de serviços | Catálogos, versões, associações administrativas e validação de capacidades/features | Implementado no Core 2.0 Phase B; não executa provisioning |
-| Integração manifesto → pacotes | Features/permissões ativas são consultáveis pelo host para validação de pacote | Implementada na rota Phase B da composição modular; a standalone atual não carrega plugins |
+| Integração manifesto → pacotes | Features/permissões ativas são consultáveis pelo host para validação de pacote | Implementada na rota Phase B; o standalone usa catálogo aprovado pelo host |
 | Integração manifesto → catálogo de serviços | O manifesto anuncia serviços; criação/associação permanece configuração Core | Parcial; não há sincronização automática de catálogo |
 | Ciclo de estado no Plugin Manager | Estado pretendido/aplicado e revogação antes de composição nova | Implementado em harness/laboratório; não existe hot-unload |
 | Instalação/remoção de artefactos | Journal e worker offline com catálogo aprovado | Demonstrado em laboratório; não é instalador operacional publicado |
-| Plugins na instância standalone publicada | `create_standalone_app` exige fontes/allowlist/plugins vazios | **Desativado por desenho**; não activar plugins nesta instância através deste guia |
+| Plugins na instância standalone publicada | `create_standalone_app` carrega apenas distribuições e IDs explicitamente aprovados pelo host; estado Plugin Manager persiste separado | Implementado; o plugin de referência foi instalado, ativado, removido e reinstalado no DEV. Não implica que outros plugins estejam aprovados ou instalados |
 | Templates de email comuns | Convite Core usa mailer transacional do host | Não existe API plugin reutilizável nem catálogo central de templates |
 | Armazenamento próprio de plugin | `plugin_ports` permite adapter host-owned isolado | Não existe storage port genérica implementada |
-| Ações IA | Campo descritivo `ai_actions` no manifesto | Apenas metadata; não executa IA nem ações |
+| Resource Registry e administração por conta | Extensão opcional `resource_registry` v1; `context.resources` com registo, relações, descoberta por conta/permissão e lifecycle por época; vista Superadmin de leitura na administração da conta | Registry v1 publicado no standalone DEV; vista administrativa desta branch é host-owned, account-scoped e somente de leitura. Não é storage operacional de plugins nem API REST |
+| Ações de assistente | `ai_actions` v1 e extensão separada `assistant_actions` | `ai_actions` continua metadata; ações tipadas/broker são experimentais, sem endpoint, confirmação persistente ou handoff; ver `PLUGIN_ASSISTANT_ACTIONS_EXPERIMENTAL.md` |
 
-O Plugin Manager visível no standalone é read-only e apresenta catálogo vazio. A prova de SDK ou uma wheel presente não altera essa política.
+O Plugin Manager standalone é limitado pelo catálogo privado e aprovado pelo host. Uma wheel presente não é suficiente para a carregar; o host tem de autorizar a distribuição e a sua chave.
+
+## Compatibilidade futura com Android e iOS
+
+O Atlas prevê aplicações oficiais Android e iOS para administradores e clientes, ligadas ao mesmo Core, serviços e plugins usados pelo Atlas Web. A interface Web deverá ser reutilizada tanto quanto possível, com Capacitor ou tecnologia equivalente a escolher mais tarde. Esta é uma direção permanente de compatibilidade; não significa que exista hoje uma API REST completa, cliente móvel ou transporte push operacional.
+
+No desenvolvimento atual:
+
+- Mantém lógica de negócio, autenticação, autorização e validação no Core ou no plugin, atrás de contratos reutilizáveis; não deixes a interface Web ser a única forma de executar uma operação.
+- Plugins devem expor operações através das APIs/serviços autorizados do Core e receber do Core a identidade e o contexto de conta. Não criem autenticação web ou móvel paralela.
+- Interfaces novas devem ser responsivas e utilizáveis por rato, teclado e ecrãs táteis, sem carregar assets ou dependências desnecessários.
+- Tarefas demoradas devem ter execução e estado independentes do ciclo de vida da página. Fechar ou suspender o navegador não pode cancelar silenciosamente backups, restauros ou outros trabalhos aceites.
+- Preserva contratos de eventos autorizados como possível base para notificações futuras, incluindo push e som personalizado. `events` continua metadata até existir um event bus operacional; não implementar push nesta fase.
+- Não feches a arquitetura de autenticação à futura possibilidade de a app funcionar como segundo fator, com credenciais criptográficas protegidas pelo dispositivo e confirmação biométrica. Não implementar agora autenticação móvel, passkeys ou APIs nativas.
+- Evita dependências exclusivas de APIs do browser quando uma operação de domínio puder ser fornecida por um serviço. Não migres Flask/Python nem escolhas agora a tecnologia de app.
+
+Estas regras orientam trabalho novo. Não exigem reescrever plugins existentes nem interromper missões em curso.
 
 ## Referências permanentes
 
@@ -81,3 +100,4 @@ O Plugin Manager visível no standalone é read-only e apresenta catálogo vazio
 - `PLUGIN_INSTALL_UNINSTALL_V1.md` — ciclo de distribuição e operação.
 - `PLUGIN_SDK_V1.md` e `sdk/README.md` — SDK mínimo e exemplos executáveis.
 - `CORE2-FOUNDATION.md` e `CORE2-PHASE-B.md` — base de dados, administração e publicação DEV.
+- `PLUGIN_AGENT_START_HERE.md` — requisitos atuais para plugins compatíveis com a futura integração móvel.

@@ -1,8 +1,22 @@
 # SDK mínimo de plugins 47Flare — v1
 
-Estado desta base: **PARCIAL, com primeiro ciclo standalone real demonstrado**. O contrato documental é v1.0 e o contrato de execução é Core API `1.1.0`; manifesto, rotas, políticas, CSRF, loader verificado e estados SQLite estão implementados. O standalone DEV usa uma allowlist JSON privada do host e instala wheels apenas por operação do host. O Dashboard controla ativação pretendida; uma composição/reinício aplica-a. Não há descoberta automática, hot-unload, sandbox de processo ou instalação pelo processo Web. Ver o relatório real `releases/atlas-reference-plugin-standalone.md`.
+Para o fluxo ponta a ponta e os estados de implementação, consulta [`PLUGIN_INTEGRATION_FLOW.md`](PLUGIN_INTEGRATION_FLOW.md).
+
+Extensões genéricas para armazenamento isolado, contexto Superadmin, diretório de contas, resolução de serviços declarativos e navegação por papel estão documentadas em [`PLUGIN_HOST_CAPABILITIES_V1.md`](PLUGIN_HOST_CAPABILITIES_V1.md). A extensão base está em `feature/atlas-generic-plugin-host-capabilities` (59f77b6); as adições administrativas estão nesta branch Atlas e só ficam disponíveis no DEV após a sua publicação e allowlist do host.
+
+Estado desta referência: **Plugin Contract v1.0 / Core API `1.1.0` disponível no standalone DEV**, incluindo manifesto, rotas, políticas, CSRF, loader verificado, lifecycle, configurações declarativas e Resource Registry v1. A prova de ciclo de vida do plugin de referência está em `releases/atlas-reference-plugin-standalone.md`; a publicação do Registry está em `releases/atlas-resource-registry-798cde5.md`. Wheels e catálogo são geridos pelo host. Não há descoberta automática, hot-unload, sandbox de processo ou instalação pelo processo Web. O Registry é uma API Python in-process, não uma API REST.
 
 Consulte `PLUGIN_DOCUMENTATION_INDEX.md` para a matriz completa do que está implementado ou apenas especificado e `PLUGIN_MIGRATION_GUIDE_V1.md` para adaptação de módulos BO.
+
+## Capacidades host-approved adicionais
+
+O `PluginSource.port_keys` é a autorização do host para capacidades fora do manifesto. O host injeta `core.plugin_storage`, `core.account_context` e `core.account_directory` apenas às fontes que os declarem na respetiva allowlist. O PluginManager vincula automaticamente o provider de storage ao ID da fonte; o plugin recebe a sua store isolada, nunca o provider global.
+
+O Resource Registry fornece `context.resources.own_services(...)` e `resolve_service_id(service_key, ...)`, que lista/resolvê a associação ativa declarada do próprio provider, na conta autorizada. Para uma operação Superadmin, primeiro obtenha `ClientContext` através de `core.account_context`; nunca construa o contexto a partir de dados do browser. Exemplos completos, limitações e testes sintéticos: [`PLUGIN_HOST_CAPABILITIES_V1.md`](PLUGIN_HOST_CAPABILITIES_V1.md).
+
+### Direção de compatibilidade móvel
+
+Plugins Atlas devem manter lógica de domínio independente da interface Web e expor operações por contratos autorizados do Core, respeitando identidade e contexto da conta. Interfaces devem ser responsivas e tarefas demoradas não podem depender de uma página aberta. Android/iOS, Capacitor, APIs nativas, push e autenticação móvel são decisões futuras; não fazem parte do SDK atual. Consulte `PLUGIN_AGENT_START_HERE.md` e a secção “Compatibilidade futura com Android e iOS” em `CORE2-ARCHITECTURE.md`.
 
 ## Estrutura mínima
 
@@ -101,3 +115,27 @@ O plugin `core2-reference` demonstra a API sem permissões próprias e foi insta
 ## Exemplo
 
 `/example` devolve `{"plugin":"example","status":"ok"}` e exige `example:view`; não expõe dados de identidade. `POST /example/action` exige `example:manage` e o guard CSRF central. A rota aparece no menu só porque o manager publicou a entrada; o menu nunca é controlo de autorização.
+
+## Ações invocáveis por assistentes (experimental)
+
+O campo histórico `ai_actions` continua a ser uma lista de identificadores descritivos. Para o novo contrato tipado opcional, consulte [Ações para assistentes — contrato experimental](PLUGIN_ASSISTANT_ACTIONS_EXPERIMENTAL.md). Um manifesto v1 sem `assistant_actions` mantém compatibilidade integral.
+
+Uma ação declara schema de parâmetros estrito, capability, scope, resource type, risco, efeito, confirmação e resultado esperado PT/EN. A capability tem de existir em `permissions`; declarar uma ação não a concede. O host aprova IDs de ações em `PluginSource.approved_assistant_actions`. O plugin regista o handler através de `context.register_assistant_action(...)`; ações não aprovadas não aparecem. O Core/broker revalida identidade, conta, autorização e recurso em cada execução.
+
+Este contrato ainda é experimental: não há endpoint REST, confirmação persistente, ledger idempotente, integração operacional de pacote/serviço nem handoff da pesquisa. O store em memória só serve a testes. Não adicionar IA ou chamada externa ao Core e não assumir que a declaração torna a ação operacional.
+
+## Configuração declarativa administrada pelo Core
+
+O contrato de configuração tipada está disponível no Core API 1.1 e mantém compatibilidade com manifestos v1 antigos. Consulte [PLUGIN_CONFIGURATION_V1.md](PLUGIN_CONFIGURATION_V1.md) para schema, limites, segurança e testes. O plugin declara `configuration_schema` e mantém os identificadores em `configuration`. O Core gera `/dashboard/admin/plugins/<plugin_id>/settings`, protegido por autenticação Superadmin, autorização `admin:plugins` e CSRF; só está disponível enquanto a fonte do plugin está ativa.
+
+O plugin recebe uma vista imutável, limitada ao próprio ID e ao schema ativo: `context.settings.get(key)` lê valores normais e `context.settings.get_secret(key)` lê campos `secret: true`. A página Core administra os valores; o plugin não recebe método de escrita. Os segredos não admitem defaults, não são renderizados de volta, e ficam cifrados por AES-GCM em `plugin-config.sqlite3`, com chave separada `plugin-config.key` na raiz privada da instância. O plugin valida regras próprias e testa ligações através das suas operações protegidas.
+
+O formulário e a leitura isolada estão implementados no standalone DEV e cobertos pelo fixture sintético em `tests/test_plugin_configuration.py`. `email_templates` continua metadata e não existe renderer comum. O dispatcher de notificações é uma extensão aditiva documentada em [NOTIFICATION_DISPATCHER_V1.md](NOTIFICATION_DISPATCHER_V1.md), publicada como `atlas-notification-dispatcher-00eeb25`; as declarações `events` sem uma política `notification_events` continuam sem renderização de notificações. Email mantém-se desligado por omissão.
+
+## Resource Registry v1 — extensão aditiva
+
+O manifesto pode declarar `resource_registry: {version: 1, types: [...], relations: [...]}`. O plugin regista os seus recursos com `context.resources.register(...)` e consulta dados apenas através de `discover`, `get`, `related` e `discover_services`. Consulte [PLUGIN_RESOURCE_DISCOVERY.md](PLUGIN_RESOURCE_DISCOVERY.md) para schemas, ownership, allowlists do host e exemplos.
+
+Esta extensão não altera o significado do contrato de manifesto v1.0 nem o Core API `1.1.0`: campos ausentes continuam válidos. O host injeta a vista somente a fontes aprovadas e configura scopes de leitura explicitamente em `PluginSource.resource_read_types`/`resource_read_relations` ou no catálogo privado de distribuição. Declaração de tipo não é aprovação de leitura.
+
+O Resource Registry usa uma SQLite privada separada para referências e metadados allowlisted; a SQLite administrativa existente continua a ser fonte de verdade para contas, serviços associados e servidores Core. O plugin não recebe conexão SQLite. As operações Python in-process estão implementadas e publicadas no standalone DEV `atlas-resource-registry-798cde5`, com testes sintéticos. Ainda não foram adotadas por plugins especializados. Não há endpoints REST ou API para processos remotos nesta extensão.

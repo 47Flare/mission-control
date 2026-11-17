@@ -70,8 +70,24 @@ def _tool_route_authorized(app, manager, identity, tool, route_policies):
 def _authorized_dashboard_tools(app, manager, identity, tools):
     route_policies = {endpoint: permission for (endpoint, method), permission
                       in manager._route_policies.items() if method == "GET"}
-    return [tool for tool in tools if _tool_route_authorized(
+    authorized = [tool for tool in tools if _tool_route_authorized(
         app, manager, identity, tool, route_policies)]
+    # Core and host catalogs may supply localized pairs as either lists or
+    # tuples. Jinja's groupby sorts keys before grouping, and Python cannot
+    # compare those two container types even when their labels are identical.
+    # Normalize at the composition boundary so every Dashboard surface gets
+    # the same stable shape for grouping and search.
+    normalized = []
+    for tool in authorized:
+        localized = {}
+        for field in ("name", "description", "category"):
+            value = tool.get(field)
+            if isinstance(value, list):
+                localized[field] = tuple(value)
+        if localized:
+            tool = {**tool, **localized}
+        normalized.append(tool)
+    return normalized
 
 
 def _dashboard_preferences(identity, tools):
@@ -122,6 +138,8 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
         tools = _authorized_dashboard_tools(
             current_app, manager, identity, tools)
         for item in manager.menus:
+            if item.get("roles") and identity.role not in item["roles"]:
+                continue
             if item["endpoint"] not in current_app.view_functions:
                 continue
             try:
@@ -164,6 +182,8 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
         plugin_route_paths = set()
         authorized_plugin_tools = {}
         for item in manager.menus:
+            if item.get("roles") and identity.role not in item["roles"]:
+                continue
             if item["endpoint"] not in current_app.view_functions:
                 continue
             from flask import url_for
@@ -345,6 +365,20 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
         if not current_app.extensions["47flare.plugin_manager"].services.identity.current_identity():
             abort(401)
         return send_from_directory(static_root, "preferences.js",
+                                   mimetype="application/javascript")
+
+    @app.get("/dashboard/core-customers.js", endpoint="core_dashboard_customers_js")
+    def modular_core_customers_js():
+        if not current_app.extensions["47flare.plugin_manager"].services.identity.current_identity():
+            abort(401)
+        return send_from_directory(static_root, "core_customers.js",
+                                   mimetype="application/javascript")
+
+    @app.get("/dashboard/core-admin-ui.js", endpoint="core_dashboard_admin_ui_js")
+    def modular_core_admin_ui_js():
+        if not current_app.extensions["47flare.plugin_manager"].services.identity.current_identity():
+            abort(401)
+        return send_from_directory(static_root, "core_admin_ui.js",
                                    mimetype="application/javascript")
 
     @app.get("/dashboard/superadmin-autofill-guard.js",

@@ -49,6 +49,7 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
                                  dashboard_preferences_port=None,
                                  dashboard_preferences_store=None,
                                  plugin_state_store=None,
+                                 acknowledge_plugin_state=True,
                                   standalone_root=None,
                                   local_auth_components=None,
                                  plugin_lifecycle_store=None,
@@ -97,7 +98,10 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
         if not include_core_dashboard_shell:
             raise ValueError("standalone composition requires the Core Dashboard shell")
         sources = core_plugin_sources(additional_plugin_specs=additional_plugin_specs)
-        trusted = {spec.name for spec in additional_plugin_specs}
+        # The fixed Core catalog is also a host-owned approval boundary. In a
+        # standalone deployment, trust only sources returned by that catalog
+        # (plus the host-supplied external specs), never arbitrary metadata.
+        trusted = {source.manifest.name for source in sources}
     else:
         sources = core_plugin_sources(
             allow_source_tree=allow_source_tree,
@@ -256,7 +260,11 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
             app.extensions["47flare.identity.oauth_flow"] = oauth_flow
         register_core_plugin_admin_routes(app, plugin_state_store)
         register_core_plugin_lifecycle_admin_routes(app)
-        finalize_core_plugin_state(app)
+        if acknowledge_plugin_state:
+            finalize_core_plugin_state(app)
+        else:
+            from .app import discard_pending_core_plugin_state
+            discard_pending_core_plugin_state(app)
         return app
     app = create_core_app(
         secret_key=secret_key,
@@ -277,7 +285,7 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
     )
     if standalone:
         app.extensions["47flare.standalone.plugin_catalog"] = tuple(
-            spec.name for spec in additional_plugin_specs)
+            source.manifest.name for source in sources)
     if auth_blueprint is not None:
         if standalone:
             _register_standalone_auth_blueprint(app, auth_blueprint)
@@ -303,7 +311,11 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
     if oauth_flow is not None:
         app.extensions["47flare.identity.oauth_flow"] = oauth_flow
     register_core_plugin_admin_routes(app, plugin_state_store)
-    finalize_core_plugin_state(app)
+    if acknowledge_plugin_state:
+        finalize_core_plugin_state(app)
+    else:
+        from .app import discard_pending_core_plugin_state
+        discard_pending_core_plugin_state(app)
     return app
 
 

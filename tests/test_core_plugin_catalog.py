@@ -86,6 +86,9 @@ class CorePluginCatalogTests(unittest.TestCase):
         sources = core_plugin_sources(allow_source_tree=True)
         self.assertEqual({source.manifest.name for source in sources},
                          {"filer", "maily", "sql-eler", "ticker", "hosting"})
+        ticker = next(source for source in sources if source.manifest.name == "ticker")
+        self.assertEqual(ticker.port_keys,
+                         ("core.plugin_storage", "core.account_context"))
         self.assertEqual(TRUSTED_CORE_PLUGINS,
                          frozenset({"filer", "maily", "sql-eler", "ticker", "hosting"}))
         # Discovery with no activation must never invoke a package importer.

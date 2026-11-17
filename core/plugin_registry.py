@@ -10,12 +10,16 @@ import re
 
 from .contracts import PluginManifest
 from .plugins import PluginSource
+from .assistant_actions import parse_assistant_action
+from .plugin_configuration import validate_configuration_schema
 
 
 _ID = re.compile(r"[a-z][a-z0-9-]{0,62}\Z")
 _VERSION = re.compile(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}\Z")
 _CAPABILITY = re.compile(r"[a-z][a-z0-9_-]*:[a-z][a-z0-9_.-]*\Z")
 _KEY = re.compile(r"[a-z][a-z0-9_.-]{0,79}\Z")
+_METADATA_KEY = re.compile(r"[a-z][a-z0-9_.-]{0,63}\Z")
+_RESOURCE_SCALARS = frozenset({"string", "integer", "boolean"})
 
 
 class PluginManifestError(ValueError):
@@ -59,17 +63,161 @@ def manifest_from_mapping(data: Mapping) -> PluginManifest:
         # advertises only safe key names; values remain host-only metadata.
         raw_configuration = list(raw_configuration)
     configuration = _string_list(raw_configuration, "configuration")
+    try:
+        configuration_schema = validate_configuration_schema(
+            data.get("configuration_schema", []), legacy_keys=configuration,
+            plugin_id=name)
+    except (TypeError, ValueError) as exc:
+        raise PluginManifestError("invalid plugin configuration schema") from exc
     email_integrations = _string_list(data.get("email_integrations", []), "email integrations")
+    email_templates = _string_list(data.get("email_templates", []), "email templates")
+    events = _string_list(data.get("events", []), "events")
+    raw_notification_events = data.get("notification_events", [])
+    if not isinstance(raw_notification_events, list) or len(raw_notification_events) > 100:
+        raise PluginManifestError("invalid notification events")
+    notification_events = []
+    seen_notification_events = set()
+    for item in raw_notification_events:
+        if (not isinstance(item, Mapping)
+                or set(item) != {"event", "permission", "service_key", "severity", "title", "body_fields",
+                                 "channels", "suppression_field", "resource_field"}
+                or item.get("event") not in events
+                or item.get("event") in seen_notification_events
+                or item.get("permission") not in permissions
+                or not isinstance(item.get("service_key"), str)
+                or item["service_key"] not in services
+                or item.get("severity") not in {"info", "success", "warning", "critical"}
+                or not isinstance(item.get("title"), Mapping)
+                or set(item["title"]) != {"pt", "en"}
+                or any(not isinstance(item["title"][lang], str)
+                       or not item["title"][lang].strip() or len(item["title"][lang]) > 120
+                       for lang in ("pt", "en"))
+                or not isinstance(item.get("body_fields"), list)
+                or len(item["body_fields"]) > 16
+                or any(not isinstance(key, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", key)
+                       for key in item["body_fields"])
+                or not isinstance(item.get("channels"), list)
+                or not item["channels"] or len(item["channels"]) > 2
+                or len(set(item["channels"])) != len(item["channels"])
+                or any(channel not in {"in_app", "email"} for channel in item["channels"])
+                or not isinstance(item.get("suppression_field"), str)
+                or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", item["suppression_field"])
+                or not isinstance(item.get("resource_field"), str)
+                or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", item["resource_field"])):
+            raise PluginManifestError("invalid notification event declaration")
+        notification_events.append({
+            "event": item["event"], "permission": item["permission"],
+            "service_key": item["service_key"],
+            "severity": item["severity"], "title": dict(item["title"]),
+            "body_fields": tuple(item["body_fields"]), "channels": tuple(item["channels"]),
+            "suppression_field": item["suppression_field"],
+            "resource_field": item["resource_field"],
+        })
+        seen_notification_events.add(item["event"])
+    raw_tasks = data.get("periodic_tasks", [])
+    if not isinstance(raw_tasks, list) or len(raw_tasks) > 50:
+        raise PluginManifestError("invalid periodic tasks")
+    periodic_tasks = []
+    seen_tasks = set()
+    for item in raw_tasks:
+        if (not isinstance(item, Mapping)
+                or set(item) != {"id", "interval_seconds", "timeout_seconds"}
+                or not isinstance(item.get("id"), str)
+                or _KEY.fullmatch(item["id"]) is None or item["id"] in seen_tasks
+                or type(item.get("interval_seconds")) is not int
+                or not 10 <= item["interval_seconds"] <= 86400
+                or type(item.get("timeout_seconds")) is not int
+                or not 1 <= item["timeout_seconds"] <= min(3600, item["interval_seconds"])):
+            raise PluginManifestError("invalid periodic task declaration")
+        seen_tasks.add(item["id"])
+        periodic_tasks.append(dict(item))
     ai_actions = _string_list(data.get("ai_actions", []), "AI actions")
+    raw_assistant_actions = data.get("assistant_actions", [])
+    if not isinstance(raw_assistant_actions, list) or len(raw_assistant_actions) > 100:
+        raise PluginManifestError("invalid assistant actions")
+    assistant_actions = []
+    seen_action_ids = set()
+    for action in raw_assistant_actions:
+        try:
+            parsed_action = parse_assistant_action(
+                action, plugin_id=name, plugin_permissions=permissions)
+        except (TypeError, ValueError) as exc:
+            raise PluginManifestError("invalid assistant action") from exc
+        local_id = parsed_action.id.split(".", 1)[1]
+        if local_id in seen_action_ids:
+            raise PluginManifestError("duplicate assistant action ID")
+        seen_action_ids.add(local_id)
+        assistant_actions.append(dict(action))
+    raw_resource_registry = data.get("resource_registry")
+    if raw_resource_registry is None:
+        resource_registry_version = None
+        raw_resource_types, raw_resource_relations = [], []
+    elif (not isinstance(raw_resource_registry, Mapping)
+          or set(raw_resource_registry) != {"version", "types", "relations"}
+          or type(raw_resource_registry.get("version")) is not int
+          or raw_resource_registry["version"] != 1):
+        raise PluginManifestError("invalid resource registry contract version")
+    else:
+        resource_registry_version = raw_resource_registry["version"]
+        raw_resource_types = raw_resource_registry["types"]
+        raw_resource_relations = raw_resource_registry["relations"]
+    if not isinstance(raw_resource_types, list) or len(raw_resource_types) > 100:
+        raise PluginManifestError("invalid resource types")
+    resource_types = []
+    seen_resource_types = set()
+    for item in raw_resource_types:
+        if (not isinstance(item, Mapping) or set(item) != {"id", "version", "metadata"}
+                or not isinstance(item.get("id"), str)
+                or _KEY.fullmatch(item["id"]) is None
+                or item["id"] in seen_resource_types
+                or not isinstance(item.get("version"), str)
+                or _VERSION.fullmatch(item["version"]) is None
+                or not isinstance(item.get("metadata"), Mapping)
+                or len(item["metadata"]) > 64):
+            raise PluginManifestError("invalid resource type declaration")
+        metadata = {}
+        for key, field_type in item["metadata"].items():
+            if (not isinstance(key, str) or _METADATA_KEY.fullmatch(key) is None
+                    or re.search(r"password|secret|token|credential|private.?key|api.?key", key, re.I)
+                    or not isinstance(field_type, str)
+                    or field_type not in _RESOURCE_SCALARS):
+                raise PluginManifestError("invalid resource metadata schema")
+            metadata[key] = field_type
+        seen_resource_types.add(item["id"])
+        resource_types.append({"id": item["id"], "version": item["version"],
+                               "metadata": metadata})
+    if not isinstance(raw_resource_relations, list) or len(raw_resource_relations) > 200:
+        raise PluginManifestError("invalid resource relations")
+    resource_relations = []
+    seen_relation_ids = set()
+    for item in raw_resource_relations:
+        if (not isinstance(item, Mapping)
+                or set(item) != {"id", "source_type", "target_type"}
+                or not isinstance(item.get("id"), str)
+                or _KEY.fullmatch(item["id"]) is None
+                or not item["id"].startswith(name + ".")
+                or item["id"] in seen_relation_ids
+                or not isinstance(item.get("source_type"), str)
+                or item.get("source_type") not in seen_resource_types
+                or not isinstance(item.get("target_type"), str)
+                or _KEY.fullmatch(item["target_type"]) is None):
+            raise PluginManifestError("invalid resource relation declaration")
+        seen_relation_ids.add(item["id"])
+        resource_relations.append({"id": item["id"],
+                                   "source_type": item["source_type"],
+                                   "target_type": item["target_type"]})
     navigation = data.get("navigation", [])
     if not isinstance(navigation, list) or len(navigation) > 100:
         raise PluginManifestError("invalid navigation")
     normalized_navigation = []
     seen = set()
     for item in navigation:
-        if not isinstance(item, Mapping) or set(item) != {"key", "path", "label", "permission"}:
+        if (not isinstance(item, Mapping)
+                or set(item) - {"key", "path", "label", "permission", "roles"}
+                or not {"key", "path", "label", "permission"}.issubset(item)):
             raise PluginManifestError("invalid navigation entry")
         key, path, label, permission = item["key"], item["path"], item["label"], item["permission"]
+        roles = item.get("roles", [])
         if (not isinstance(key, str) or _KEY.fullmatch(key) is None or key in seen
                 or not isinstance(path, str) or not path.startswith("/") or ".." in path.split("/")
                 or not isinstance(label, Mapping) or set(label) != {"pt", "en"}
@@ -79,19 +227,32 @@ def manifest_from_mapping(data: Mapping) -> PluginManifest:
                                                 or _CAPABILITY.fullmatch(permission) is None)
                 or permission is not None and permission not in permissions):
             raise PluginManifestError("invalid navigation entry")
+        if (not isinstance(roles, list) or len(roles) > 2
+                or any(not isinstance(role, str) for role in roles)
+                or len(set(roles)) != len(roles)
+                or any(role not in {"client", "superadmin"} for role in roles)):
+            raise PluginManifestError("invalid navigation roles")
         seen.add(key)
         normalized_navigation.append({"key": key, "path": path,
                                       "label": {"pt": label["pt"], "en": label["en"]},
-                                      "permission": permission})
+                                      "permission": permission, "roles": list(roles)})
     return PluginManifest(
         name=name, version=version, entrypoint=entrypoint,
         api_min=api_min, api_max=api_max, dependencies=dependencies,
         features=features, permissions=permissions, services=services,
         navigation=tuple(normalized_navigation), configuration=configuration,
-        email_integrations=email_integrations, ai_actions=ai_actions,
+        email_integrations=email_integrations, email_templates=email_templates,
+        events=events, notification_events=tuple(notification_events),
+        periodic_tasks=tuple(periodic_tasks), ai_actions=ai_actions,
+        assistant_actions=tuple(assistant_actions),
+        configuration_schema=configuration_schema,
+        resource_registry_version=resource_registry_version,
+        resource_types=tuple(resource_types),
+        resource_relations=tuple(resource_relations),
         integration_contract=any(key in data for key in (
             "features", "permissions", "services", "navigation", "configuration",
-            "email_integrations", "ai_actions")))
+            "configuration_schema", "email_integrations", "email_templates", "events", "periodic_tasks",
+            "ai_actions", "assistant_actions", "resource_registry", "notification_events")))
 
 
 class PluginRegistry:
@@ -115,7 +276,21 @@ class PluginRegistry:
                 "navigation": list(manifest.navigation),
                 "configuration": list(manifest.configuration),
                 "email_integrations": list(manifest.email_integrations),
+                "email_templates": list(manifest.email_templates),
+                "events": list(manifest.events),
+                "notification_events": [
+                    {**dict(item), "title": dict(item["title"]),
+                     "body_fields": list(item["body_fields"]),
+                     "channels": list(item["channels"])}
+                    for item in manifest.notification_events],
                 "ai_actions": list(manifest.ai_actions),
+                "assistant_actions": [dict(item) for item in manifest.assistant_actions],
+                "configuration_schema": [dict(item) for item in manifest.configuration_schema],
+                "resource_registry": (None if manifest.resource_registry_version is None else {
+                    "version": manifest.resource_registry_version,
+                    "types": [dict(item) for item in manifest.resource_types],
+                    "relations": [dict(item) for item in manifest.resource_relations],
+                }),
             "integration_contract": manifest.integration_contract,
             })
             if parsed.name in self._sources:
@@ -127,14 +302,25 @@ class PluginRegistry:
         if source is None:
             return None
         manifest = source.manifest
+        approved_actions = set(source.approved_assistant_actions)
         return {
             "id": manifest.name, "version": manifest.version,
             "compatibility": {"api_min": manifest.api_min, "api_max": manifest.api_max},
             "features": manifest.features, "permissions": manifest.permissions,
             "services": manifest.services, "navigation": manifest.navigation,
             "configuration": manifest.configuration,
+            "configuration_schema": manifest.configuration_schema,
             "email_integrations": manifest.email_integrations,
+            "email_templates": manifest.email_templates,
+            "events": manifest.events,
+            "notification_events": manifest.notification_events,
             "ai_actions": manifest.ai_actions,
+            "assistant_actions": tuple(
+                dict(item) for item in manifest.assistant_actions
+                if item.get("id") in approved_actions),
+            "resource_types": tuple(dict(item) for item in manifest.resource_types),
+            "resource_relations": tuple(dict(item) for item in manifest.resource_relations),
+            "resource_registry_version": manifest.resource_registry_version,
             "state": state,
         }
 

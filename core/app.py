@@ -118,6 +118,12 @@ def mount_core_plugins(app, *, services, sources=(), enabled_plugins=(), trusted
     manager.discover(sources)
     manager.activate(enabled_plugins)
     app.extensions["47flare.plugin_manager"] = manager
+    resource_registry = getattr(services, "resource_registry", None)
+    if resource_registry is not None:
+        resource_registry.synchronize_lifecycle({
+            plugin_id: state == "enabled" for plugin_id, state in manager.states.items()
+        })
+        app.extensions["47flare.resource_registry"] = resource_registry
     if snapshot is not None:
         actual_states = {}
         for plugin_id in catalog_ids:
@@ -144,6 +150,15 @@ def finalize_core_plugin_state(app):
         raise RuntimeError("plugin state changed during composition; discard this app")
     app.extensions["47flare.plugin_state.composition_id"] = composition_id
     return True
+
+
+def discard_pending_core_plugin_state(app):
+    """Drop a non-serving composition's pending applied-state acknowledgement.
+
+    Background workers may compose plugins to obtain approved task handlers,
+    but only the serving Dashboard owns the applied-state record.
+    """
+    return app.extensions.pop("47flare.plugin_state.pending", None) is not None
 
 
 def register_core_plugin_admin_routes(app, plugin_state_store):

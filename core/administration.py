@@ -317,6 +317,7 @@ class AdministrationStore:
                     definition = {}
                 package["latest_capabilities"] = definition.get("capabilities", [])
                 package["latest_features"] = definition.get("features", [])
+                package["latest_service_limits"] = definition.get("service_limits", {})
             result["grants"].extend(dict(row) for row in db.execute("""SELECT g.*,u.display_name,a.name AS account_name
                 FROM core_plugin_permission_grants g JOIN core_users u ON u.id=g.user_id
                 JOIN core_accounts a ON a.id=g.account_id WHERE g.revoked_at IS NULL
@@ -949,7 +950,9 @@ class AdministrationStore:
             raise ValueError("capability_invalid")
         return value
 
-    def create_package(self, actor, name, description, capabilities, *, features=(), available_capabilities=None, available_features=None):
+    def create_package(self, actor, name, description, capabilities, *, features=(),
+                       service_limits=None, available_capabilities=None,
+                       available_features=None):
         """Create package v1; definitions are immutable and contain no secrets."""
         import json
         actor, name = _text(actor, 200), _text(name)
@@ -958,7 +961,9 @@ class AdministrationStore:
             raise ValueError("package_definition_invalid")
         normalized = self._available_capabilities(capabilities, available_capabilities)
         normalized_features = self._available_features(features, available_features)
-        definition = {"capabilities": normalized, "features": normalized_features}
+        from .service_entitlements import normalize_service_limits
+        definition = {"capabilities": normalized, "features": normalized_features,
+                      "service_limits": normalize_service_limits(service_limits)}
         package_id, now = "pkg_" + uuid4().hex, _now()
         db = self._connect()
         try:
@@ -974,6 +979,7 @@ class AdministrationStore:
         finally: db.close()
 
     def create_package_version(self, actor, package_id, capabilities, *, features=None,
+                               service_limits=None,
                                available_capabilities=None, available_features=None):
         """Publish a new immutable package definition without changing existing assignments."""
         import json
@@ -989,14 +995,19 @@ class AdministrationStore:
                 raise ValueError("record_not_available")
             previous = db.execute("SELECT definition_json FROM core_package_versions WHERE package_id=? ORDER BY version DESC LIMIT 1",
                                   (package_id,)).fetchone()
+            try:
+                previous_definition = json.loads(previous[0]) if previous else {}
+            except (TypeError, ValueError):
+                previous_definition = {}
             if features is None:
-                try:
-                    features = json.loads(previous[0]).get("features", []) if previous else []
-                except (TypeError, ValueError):
-                    features = []
+                features = previous_definition.get("features", [])
             normalized_features = self._available_features(features, available_features)
+            if service_limits is None:
+                service_limits = previous_definition.get("service_limits", {})
+            from .service_entitlements import normalize_service_limits
+            normalized_limits = normalize_service_limits(service_limits)
             version = db.execute("SELECT COALESCE(MAX(version),0)+1 FROM core_package_versions WHERE package_id=?",(package_id,)).fetchone()[0]
-            db.execute("INSERT INTO core_package_versions VALUES(?,?,?,?,?)",(package_id,version,json.dumps({"capabilities":normalized,"features":normalized_features},sort_keys=True,separators=(",",":")),actor,now))
+            db.execute("INSERT INTO core_package_versions VALUES(?,?,?,?,?)",(package_id,version,json.dumps({"capabilities":normalized,"features":normalized_features,"service_limits":normalized_limits},sort_keys=True,separators=(",",":")),actor,now))
             db.executemany("INSERT INTO core_package_entitlements VALUES(?,?,?,?,?)",[(package_id,version,cap,"*",now) for cap in normalized])
             db.execute("UPDATE core_packages SET updated_at=? WHERE id=?",(now,package_id))
             db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?, 'package.version_created','package',?)",(now,actor,package_id+":"+str(version)))
@@ -1253,13 +1264,21 @@ class AdministrationStore:
         finally:
             db.close()
 
-    def create_service_catalog_entry(self, actor, name, service_type, *, plugin_id=None, description=""):
+    def create_service_catalog_entry(self, actor, name, service_type, *, plugin_id=None,
+                                     description="", service_key=None):
         actor, name, service_type = _text(actor,200), _text(name), _text(service_type,80)
         plugin_id = _optional_text(plugin_id or "", 80) or None
         if plugin_id and not re.fullmatch(r"[a-z][a-z0-9-]{0,62}", plugin_id):
             raise ValueError("plugin_id_invalid")
         description = _optional_text(description, 1000, multiline=True)
-        now, service_id, key = _now(), "sc_" + uuid4().hex, "custom-" + uuid4().hex
+        if service_key is not None:
+            service_key = _text(service_key, 128)
+            if not re.fullmatch(r"[a-z][a-z0-9-]{0,62}\.[a-z][a-z0-9_.-]{0,63}", service_key):
+                raise ValueError("service_key_invalid")
+            key = service_key
+        else:
+            key = "custom-" + uuid4().hex
+        now, service_id = _now(), "sc_" + uuid4().hex
         db = self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
@@ -1455,7 +1474,9 @@ class AdministrationStore:
         finally:
             db.close()
 
-    def update_package(self, actor, package_id, name, description, capabilities, *, features=(), available_capabilities=None, available_features=None):
+    def update_package(self, actor, package_id, name, description, capabilities, *,
+                       features=(), service_limits=None,
+                       available_capabilities=None, available_features=None):
         actor, package_id, name = _text(actor,200), _text(package_id,64), _text(name)
         description = _optional_text(description,1000,multiline=True)
         capabilities = self._available_capabilities(capabilities,available_capabilities)
@@ -1470,9 +1491,19 @@ class AdministrationStore:
                                  (package_id,)).fetchone()[0]
             if current is None:
                 raise ValueError("record_not_found")
-            definition = __import__("json").dumps({"capabilities":capabilities,"features":features},sort_keys=True,separators=(",",":"))
             latest = db.execute("SELECT definition_json FROM core_package_versions WHERE package_id=? AND version=?",
                                 (package_id,current)).fetchone()[0]
+            try:
+                latest_definition = __import__("json").loads(latest)
+            except (TypeError, ValueError):
+                latest_definition = {}
+            if service_limits is None:
+                service_limits = latest_definition.get("service_limits", {})
+            from .service_entitlements import normalize_service_limits
+            definition = __import__("json").dumps({
+                "capabilities":capabilities,"features":features,
+                "service_limits":normalize_service_limits(service_limits)},
+                sort_keys=True,separators=(",",":"))
             db.execute("UPDATE core_packages SET name=?,description=?,updated_at=? WHERE id=?",
                        (name,description,now,package_id))
             if latest != definition:
@@ -1506,6 +1537,178 @@ class AdministrationStore:
                 s.plugin_id,s.reference,c.status AS catalog_status,c.description
                 FROM core_account_services s LEFT JOIN core_service_catalog c ON c.id=s.catalog_service_id
                 WHERE s.account_id=? ORDER BY s.name COLLATE NOCASE""",(account_id,))]
+        finally:
+            db.close()
+
+    def resource_service_is_active(self, account_id, service_id, plugin_id):
+        """Bind a resource write to an active account service owned by its plugin."""
+        if plugin_id == "core" and service_id == "core.server_inventory":
+            db = self._connect()
+            try:
+                return db.execute("""SELECT 1 FROM core_servers s JOIN core_accounts a
+                    ON a.id=s.account_id WHERE s.account_id=? AND a.status='active' LIMIT 1""",
+                    (account_id,)).fetchone() is not None
+            finally:
+                db.close()
+        if not all(isinstance(value, str) and value for value in
+                   (account_id, service_id, plugin_id)):
+            return False
+        db = self._connect()
+        try:
+            return db.execute("""SELECT 1 FROM core_account_services s
+                JOIN core_service_catalog c ON c.id=s.catalog_service_id
+                JOIN core_accounts a ON a.id=s.account_id
+                WHERE s.id=? AND s.account_id=? AND s.plugin_id=? AND s.status='active'
+                  AND c.plugin_id=? AND c.status='active' AND a.status='active'""",
+                (service_id, account_id, plugin_id, plugin_id)).fetchone() is not None
+        finally:
+            db.close()
+
+    def resource_service_id_for_key(self, account_id, service_key, plugin_id):
+        """Resolve one active host-owned service association for a plugin event.
+
+        Background plugin events have no browser context from which to resolve
+        an association ID. The service key comes from the validated manifest
+        policy; return an ID only when the active account association is
+        unambiguous. This projection is internal to the host.
+        """
+        if not all(isinstance(value, str) and value for value in
+                   (account_id, plugin_id, service_key)):
+            return None
+        db = self._connect()
+        try:
+            rows = db.execute("""SELECT s.id FROM core_account_services s
+                JOIN core_service_catalog c ON c.id=s.catalog_service_id
+                JOIN core_accounts a ON a.id=s.account_id
+                WHERE s.account_id=? AND s.plugin_id=? AND c.plugin_id=?
+                  AND c.service_key=? AND s.status='active' AND c.status='active'
+                  AND a.status='active' ORDER BY s.id LIMIT 2""",
+                (account_id, plugin_id, plugin_id, service_key)).fetchall()
+            return rows[0][0] if len(rows) == 1 else None
+        finally:
+            db.close()
+
+    def service_limits_for_account(self, account_id, service_key):
+        """Return conservative numeric ceilings from active assigned package versions."""
+        import json
+        from .service_entitlements import normalize_service_limits
+        account_id, service_key = _text(account_id, 64), _text(service_key, 128)
+        now, db = _now(), self._connect()
+        try:
+            rows = db.execute("""SELECT v.definition_json
+                FROM core_account_packages ap
+                JOIN core_packages p ON p.id=ap.package_id
+                JOIN core_package_versions v
+                  ON v.package_id=ap.package_id AND v.version=ap.package_version
+                JOIN core_accounts a ON a.id=ap.account_id
+                WHERE ap.account_id=? AND ap.status='active' AND p.status='active'
+                  AND a.status='active' AND ap.starts_at<=?
+                  AND (ap.ends_at IS NULL OR ap.ends_at>?)""",
+                (account_id, now, now)).fetchall()
+            result = {}
+            for row in rows:
+                try:
+                    definition = json.loads(row["definition_json"])
+                except (TypeError, ValueError):
+                    raise ValueError("package_definition_invalid")
+                limits = normalize_service_limits(definition.get("service_limits", {}))
+                for key, candidate in limits.get(service_key, {}).items():
+                    current = result.get(key)
+                    if current is not None and current["unit"] != candidate["unit"]:
+                        raise ValueError("package_limit_unit_conflict")
+                    if current is None or candidate["value"] < current["value"]:
+                        result[key] = candidate
+            return result
+        finally:
+            db.close()
+
+    def account_is_active(self, account_id):
+        """Minimal host-side existence check for authorized account context resolution."""
+        if not isinstance(account_id, str) or not account_id:
+            return False
+        db = self._connect()
+        try:
+            return db.execute("SELECT 1 FROM core_accounts WHERE id=? AND status='active'",
+                              (account_id,)).fetchone() is not None
+        finally:
+            db.close()
+
+    def resource_registry_servers_for_account(self, account_id):
+        """Read-only source-of-truth projection; deliberately omits endpoints and notes."""
+        db = self._connect()
+        try:
+            return tuple(dict(row) for row in db.execute("""SELECT s.id,s.account_id,s.name
+                FROM core_servers s JOIN core_accounts a ON a.id=s.account_id
+                WHERE s.account_id=? AND a.status='active' ORDER BY s.id""",
+                (account_id,)).fetchall())
+        finally:
+            db.close()
+
+    def resource_services_for_account(self, account_id):
+        """Safe service projection for the server-derived active account."""
+        db = self._connect()
+        try:
+            return tuple(dict(row) for row in db.execute("""SELECT s.id,s.name,s.service_type,
+                s.status,s.plugin_id,s.catalog_service_id,c.service_key,c.status AS catalog_status,
+                c.description FROM core_account_services s
+                JOIN core_service_catalog c ON c.id=s.catalog_service_id
+                JOIN core_accounts a ON a.id=s.account_id
+                WHERE s.account_id=? AND s.status='active' AND c.status='active'
+                  AND a.status='active' ORDER BY s.name COLLATE NOCASE""",
+                (account_id,)).fetchall())
+        finally:
+            db.close()
+
+    def active_accounts_for_plugin_admin(self):
+        """Minimal account projection; caller must enforce Superadmin authorization."""
+        db = self._connect()
+        try:
+            return tuple(dict(row) for row in db.execute(
+                "SELECT id,name FROM core_accounts WHERE status='active' ORDER BY name COLLATE NOCASE,id"
+            ).fetchall())
+        finally:
+            db.close()
+
+    def notification_recipients(self, account_id, permission):
+        """Resolve current authorized recipients inside the host, never for plugins.
+
+        Clients must have an active membership and the current effective grant
+        (including package ceilings and explicit denies). Active Superadmins
+        are administrative recipients and remain subject to their preferences.
+        """
+        account_id = _text(account_id, 64)
+        permission = self._capability(permission)
+        db = self._connect()
+        try:
+            if not db.execute("SELECT 1 FROM core_accounts WHERE id=? AND status='active'",
+                              (account_id,)).fetchone():
+                return ()
+            clients = tuple(dict(row) for row in db.execute("""SELECT DISTINCT u.id,
+                u.email,u.status,u.role FROM core_users u JOIN core_memberships m ON m.user_id=u.id
+                WHERE m.account_id=? AND u.role='client' AND u.status='active'
+                ORDER BY u.id""", (account_id,)).fetchall())
+            admins = tuple(dict(row) for row in db.execute("""SELECT id,email,status,role
+                FROM core_users WHERE role='superadmin' AND status='active' ORDER BY id""").fetchall())
+        finally:
+            db.close()
+        authorized = [item for item in clients
+                      if self.has_permission(item["id"], account_id, permission)]
+        return tuple(authorized + list(admins))
+
+    def notification_service_active(self, account_id, plugin_id, service_key):
+        """Confirm an active account association for a plugin-declared service key."""
+        if not all(isinstance(value, str) and value for value in
+                   (account_id, plugin_id, service_key)):
+            return False
+        db = self._connect()
+        try:
+            return db.execute("""SELECT 1 FROM core_account_services s
+                JOIN core_service_catalog c ON c.id=s.catalog_service_id
+                JOIN core_accounts a ON a.id=s.account_id
+                WHERE s.account_id=? AND s.plugin_id=? AND c.plugin_id=?
+                  AND c.service_key=? AND s.status='active' AND c.status='active'
+                  AND a.status='active' LIMIT 1""",
+                (account_id, plugin_id, plugin_id, service_key)).fetchone() is not None
         finally:
             db.close()
 

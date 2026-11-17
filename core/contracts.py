@@ -33,6 +33,8 @@ class AuthorizationRequest:
     client: ClientContext | None = None
     hosting: HostingContext | None = None
     resource_id: str | None = None
+    # Optional extension for resource-scoped plugin actions; default preserves v1 callers.
+    resource_type: str | None = None
 
 
 @dataclass(frozen=True)
@@ -68,6 +70,30 @@ class DelegationService(Protocol):
 
 class ClientContextResolver(Protocol):
     def __call__(self) -> ClientContext | None: ...
+
+
+class AccountContextResolver(Protocol):
+    """Resolve an active account for the currently authenticated Superadmin."""
+    def __call__(self, account_id: str) -> ClientContext | None: ...
+
+
+class PluginStorage(Protocol):
+    """Private SQLite storage bound by the host to one approved plugin."""
+    def connect(self) -> Any: ...
+    def transaction(self, mode: str = "IMMEDIATE") -> Any: ...
+    def migrate(self, migrations: Mapping[int, Callable], *,
+                target_version: int | None = None) -> int: ...
+
+
+class PluginStorageProvider(Protocol):
+    """Host-only factory; PluginManager scopes it before plugin access."""
+    def for_plugin(self, plugin_id: str) -> PluginStorage: ...
+
+
+class ServiceEntitlementsView(Protocol):
+    """Read the active package's numeric ceilings for an authorized service."""
+    def limits_for_service(self, service_key: str, *, permission: str,
+                           context: ClientContext | None = None) -> Mapping[str, Mapping[str, Any]]: ...
 
 
 class HostingContextResolver(Protocol):
@@ -154,6 +180,60 @@ class PluginPermissionLifecycle(Protocol):
     def revoke_plugin_permissions(self, plugin_id: str, actor_ref: str) -> None: ...
 
 
+class PluginConfigurationView(Protocol):
+    """Read-only settings for the plugin that received this view."""
+    def get(self, key: str, default: Any = None) -> Any: ...
+    def get_secret(self, key: str) -> str | None: ...
+
+
+class PluginConfigurationProvider(Protocol):
+    """Host provider; PluginManager scopes it before exposing it to a plugin."""
+    def for_plugin(self, plugin_id: str, fields: Sequence[Mapping[str, Any]]) -> PluginConfigurationView: ...
+
+
+class PluginAccountDirectory(Protocol):
+    """Plugin-scoped account resolution without client account enumeration."""
+    def list_active(self) -> Sequence[Mapping[str, str]]: ...
+    def selected(self, *, permission: str) -> ClientContext | None: ...
+    def resolve(self, account_id: str, *, permission: str | None = None,
+                context: ClientContext | None = None) -> ClientContext | None: ...
+    def exists(self, account_id: str, *, permission: str | None = None,
+               context: ClientContext | None = None) -> bool: ...
+
+
+class PluginEventPublisher(Protocol):
+    """Publish one declared event for the currently authorized account."""
+    def publish(self, event_type: str, *, idempotency_key: str,
+                permission: str, payload: Mapping[str, Any]) -> str: ...
+
+
+class PeriodicTaskRegistration(Protocol):
+    """Register only a manifest-declared callback for the host worker."""
+    def register_periodic_task(self, task_id: str, handler: Callable[[], Any]) -> None: ...
+
+
+class ResourceRegistryView(Protocol):
+    """Plugin-scoped access to resources in the active Core account context."""
+    def register(self, account_id: str, service_id: str, resource_type: str,
+                 external_ref: str, metadata: Mapping[str, Any]) -> Any: ...
+    def update(self, resource_id: str, *, expected_revision: int,
+               metadata: Mapping[str, Any] | None = None,
+               status: str | None = None, service_id: str | None = None) -> Any: ...
+    def invalidate(self, resource_id: str, *, expected_revision: int) -> Any: ...
+    def relate(self, source_id: str, relation_type: str, target_id: str) -> Any: ...
+    def unrelate(self, relation_id: str) -> None: ...
+    def discover(self, resource_type: str, *, permission: str) -> Sequence[Any]: ...
+    def get(self, resource_id: str, *, permission: str) -> Any | None: ...
+    def related(self, resource_id: str, relation_type: str,
+                *, permission: str) -> Sequence[Any]: ...
+    def discover_services(self, resource_type: str,
+                          *, permission: str) -> Sequence[Mapping[str, Any]]: ...
+    def own_services(self, *, permission: str | None = None,
+                     context: ClientContext | None = None) -> Sequence[Mapping[str, Any]]: ...
+    def resolve_service_id(self, service_key: str, *, permission: str | None = None,
+                           context: ClientContext | None = None) -> str | None: ...
+
+
 @dataclass(frozen=True)
 class CoreServices:
     identity: IdentityService
@@ -169,6 +249,10 @@ class CoreServices:
     # Optional transitional adapter; it never owns login or OAuth callbacks.
     sessions: SessionLifecycleService | None = None
     plugin_permission_lifecycle: PluginPermissionLifecycle | None = None
+    plugin_configuration: PluginConfigurationProvider | None = None
+    # Optional generic cross-plugin resource index. PluginManager exposes only
+    # a provider-scoped view to explicitly approved sources.
+    resource_registry: Any | None = None
 
 
 @dataclass(frozen=True)
@@ -189,6 +273,20 @@ class PluginManifest:
     email_integrations: tuple[str, ...] = ()
     ai_actions: tuple[str, ...] = ()
     integration_contract: bool = False
+    # Experimental typed action metadata; legacy ai_actions remains unchanged.
+    assistant_actions: tuple[Mapping[str, Any], ...] = ()
+    # Declarative form fields, separate from legacy key-only configuration.
+    configuration_schema: tuple[Mapping[str, Any], ...] = ()
+    # Optional Resource Registry v1 additive extension. These declarations
+    # describe ownership/relation shapes; they do not grant consumer read access.
+    resource_registry_version: int | None = None
+    resource_types: tuple[Mapping[str, Any], ...] = ()
+    resource_relations: tuple[Mapping[str, Any], ...] = ()
+    email_templates: tuple[str, ...] = ()
+    events: tuple[str, ...] = ()
+    # Optional, host-approved notification rendering and recipient policy.
+    notification_events: tuple[Mapping[str, Any], ...] = ()
+    periodic_tasks: tuple[Mapping[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)

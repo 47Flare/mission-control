@@ -2,6 +2,8 @@
 
 O SDK mínimo é composto pelo contrato tipado do host, o manifesto JSON v1, exemplos independentes, um builder de wheel offline e harnesses de conformidade. Não existe um segundo pacote de identidade/autorização para instalar dentro do plugin.
 
+Para persistência plugin-owned, contexto Superadmin e lookup do próprio serviço, consultar [capacidades host genéricas](../docs/core/PLUGIN_HOST_CAPABILITIES_V1.md). A implementação está na branch Atlas `feature/atlas-generic-plugin-host-capabilities` e aguarda integração; não presumir que já existe no standalone DEV `b4f8953`.
+
 ## Referências
 
 - [Contrato v1.0](../docs/core/PLUGIN_CONTRACT_V1.md)

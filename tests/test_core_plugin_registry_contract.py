@@ -11,6 +11,18 @@ from core.plugins import PluginSource
 
 
 class PluginRegistryContractTests(unittest.TestCase):
+    def test_manifest_periodic_tasks_are_bounded_and_additive(self):
+        base = {"name": "sample", "version": "1.0.0",
+                "entrypoint": "sample_plugin:create_plugin", "api_min": "1.1.0",
+                "api_max": "1.1.0", "permissions": []}
+        parsed = manifest_from_mapping({**base, "periodic_tasks": [
+            {"id": "refresh", "interval_seconds": 60, "timeout_seconds": 20}]})
+        self.assertEqual(parsed.periodic_tasks[0]["id"], "refresh")
+        self.assertEqual(manifest_from_mapping(base).periodic_tasks, ())
+        with self.assertRaises(PluginManifestError):
+            manifest_from_mapping({**base, "periodic_tasks": [
+                {"id": "refresh", "interval_seconds": 60, "timeout_seconds": 61}]})
+
     def test_manifest_supports_permissions_as_optional_and_describes_integrations(self):
         data = {
             "name": "sample", "version": "1.2.3",
@@ -18,7 +30,8 @@ class PluginRegistryContractTests(unittest.TestCase):
             "api_max": "1.1.0", "dependencies": [],
             "features": ["sample.read"], "services": ["sample.records"],
             "navigation": [{"key": "sample.home", "path": "/sample",
-                "label": {"pt": "Amostra", "en": "Sample"}, "permission": None}],
+                "label": {"pt": "Amostra", "en": "Sample"}, "permission": None,
+                "roles": ["superadmin"]}],
             "configuration": ["sample.region"], "email_integrations": ["sample.notice"],
             "ai_actions": ["sample.lookup"],
         }
@@ -31,6 +44,7 @@ class PluginRegistryContractTests(unittest.TestCase):
         self.assertEqual(item["id"], "sample")
         self.assertEqual(item["ai_actions"], ("sample.lookup",))
         self.assertIsNone(item["navigation"][0]["permission"])
+        self.assertEqual(item["navigation"][0]["roles"], ["superadmin"])
         self.assertEqual(registry.active(SimpleNamespace(states={"sample": "missing"})), ())
 
     def test_invalid_or_unowned_manifest_routes_are_rejected(self):

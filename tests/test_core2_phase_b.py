@@ -8,6 +8,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 from core.administration import AdministrationStore
 from core.local_auth import LocalAuthStore
+from core.contracts import PluginManifest
+from core.plugins import PluginSource
+from core.phase_b_routes import _safe_service_label
 from core.standalone import create_standalone_app, initialize_standalone_instance
 
 
@@ -103,6 +106,171 @@ class Core2PhaseBTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "operation_key_conflict"):
             self.store.create_customer_operation(self.actor, key, modified,
                 available_capabilities=("servers:view",), available_features=("core.client_services",))
+
+    def test_customer_form_disables_custom_package_validation_for_existing_package(self):
+        package = self.store.create_package(
+            self.actor, "Synthetic Existing Package", "", ["servers:view"],
+            features=["core.client_services"])
+        response = self.admin.get("/dashboard/admin/core/customers")
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        self.assertIn('/dashboard/core-customers.js?', html)
+        script = self.admin.get('/dashboard/core-customers.js')
+        self.assertEqual(script.status_code, 200)
+        javascript = script.get_data(as_text=True)
+        self.assertIn('input.required = isCustom && input.name === "custom_package_name"', javascript)
+        self.assertIn('input.disabled = !isCustom', javascript)
+        self.assertLess(javascript.index('const choice ='), javascript.index('const savedLanguage ='))
+        self.assertEqual(self.app.test_client().get('/dashboard/core-customers.js').status_code, 401)
+        self.assertIn(f'value="{package}"', html)
+
+    def test_core_admin_interactions_use_csp_allowed_authenticated_asset(self):
+        anonymous = self.app.test_client()
+        self.assertEqual(anonymous.get('/dashboard/core-admin-ui.js').status_code, 401)
+        asset = self.admin.get('/dashboard/core-admin-ui.js')
+        self.assertEqual(asset.status_code, 200)
+        self.assertIn(b'window.confirm', asset.data)
+        for path in ('/dashboard/admin/core/accounts', '/dashboard/admin/core/packages',
+                     '/dashboard/admin/core/services'):
+            with self.subTest(path=path):
+                response = self.admin.get(path)
+                self.assertEqual(response.status_code, 200)
+                html = response.get_data(as_text=True)
+                self.assertIn('/dashboard/core-admin-ui.js?', html)
+                self.assertNotIn('<script>', html)
+
+    def test_customer_infrastructure_view_is_superadmin_only_and_has_useful_empty_state(self):
+        account_id = self.store.mutate(self.actor, "account_create",
+                                       {"name": "Synthetic Infrastructure Account"})
+        path = f"/dashboard/admin/core/accounts/{account_id}/infrastructure"
+        self.assertEqual(self.app.test_client().get(path).status_code, 401)
+        response = self.admin.get(path)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertIn(b"Synthetic Infrastructure Account", response.data)
+        self.assertIn("Ainda não há recursos registados para esta conta".encode(), response.data)
+        self.assertEqual(self.admin.get(
+            "/dashboard/admin/core/accounts/unknown-account/infrastructure").status_code, 404)
+
+    def test_customer_infrastructure_view_renders_registry_relations_without_private_metadata(self):
+        account_id = self.store.mutate(self.actor, "account_create",
+                                       {"name": "Synthetic Graph Account"})
+        other_id = self.store.mutate(self.actor, "account_create",
+                                     {"name": "Synthetic Other Graph Account"})
+        registry = self.app.extensions["47flare.resource_registry"]
+        registry.synchronize_lifecycle({"synthetic-provider": True})
+        manager = self.app.extensions["47flare.plugin_manager"]
+        manager.states["synthetic-provider"] = "enabled"
+        db = registry._connect()
+        try:
+            now = "2032-01-01T00:00:00+00:00"
+            resources = (
+                ("res_synthetic_domain", "domain", account_id, "synthetic-provider",
+                 "synthetic.inventory", 1, "private-domain-reference", 1, "active",
+                 '{"name":"Synthetic Domain","endpoint":"https://private.invalid",'
+                 '"path":"/private/root","password":"never-render"}', now, now, now),
+                ("res_synthetic_hosting_a", "hosting", account_id, "synthetic-provider",
+                 "synthetic.inventory", 1, "private-hosting-reference-a", 1, "active",
+                 '{"name":"Synthetic Hosting A"}', now, now, now),
+                ("res_synthetic_hosting_b", "hosting", account_id, "synthetic-provider",
+                 "synthetic.inventory", 1, "private-hosting-reference-b", 1, "active",
+                 '{"name":"Synthetic Hosting B"}', now, now, now),
+                ("res_other_tenant", "domain", other_id, "synthetic-provider",
+                 "synthetic.inventory", 1, "private-other-reference", 1, "active",
+                 '{"name":"DO NOT SHOW OTHER TENANT"}', now, now, now),
+            )
+            db.executemany("""INSERT INTO core_resources
+                (id,resource_type,account_id,provider_id,service_id,provider_epoch,
+                 external_ref,incarnation,status,metadata_json,revision,last_validated_at,
+                 created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?, ?,1,?,?,?)""", resources)
+            db.executemany("""INSERT INTO core_resource_relations
+                (id,account_id,source_id,target_id,relation_type,provider_id,
+                 provider_epoch,status,revision,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,1,'active',1,?,?)""", (
+                    ("rel_synthetic_a", account_id, "res_synthetic_domain",
+                     "res_synthetic_hosting_a", "synthetic.domain.hosted_on",
+                     "synthetic-provider", now, now),
+                    ("rel_synthetic_b", account_id, "res_synthetic_domain",
+                     "res_synthetic_hosting_b", "synthetic.domain.hosted_on",
+                     "synthetic-provider", now, now),
+                ))
+            db.commit()
+        finally:
+            db.close()
+
+        response = self.admin.get(
+            f"/dashboard/admin/core/accounts/{account_id}/infrastructure")
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        self.assertIn("Synthetic Domain", html)
+        self.assertIn("Synthetic Hosting A", html)
+        self.assertIn("Synthetic Hosting B", html)
+        self.assertIn('data-pt="Indisponível"', html)
+        self.assertIn('data-en="Unavailable"', html)
+        self.assertEqual(html.count("synthetic.domain.hosted_on"), 2)
+        for private_value in ("https://private.invalid", "/private/root", "never-render",
+                              "private-domain-reference", "DO NOT SHOW OTHER TENANT"):
+            self.assertNotIn(private_value, html)
+
+    def test_authenticated_client_cannot_open_account_infrastructure_admin_page(self):
+        result = self.store.create_customer_operation(self.actor, secrets.token_urlsafe(32),
+            self.make_operation(email="infrastructure.client@example.test"),
+            available_capabilities=("servers:view",),
+            available_features=("core.client_services",))
+        token = self.store.issue_activation(result["user_id"], self.actor)
+        self.assertTrue(self.store.activate_client(
+            token, "Synthetic-Infrastructure-Client-Passphrase-2032!"))
+        client = self.app.test_client()
+        client.get("/dashboard/client/login")
+        with client.session_transaction() as session:
+            csrf = session["csrf"]
+        login = client.post("/dashboard/client/login", data={
+            "email": "infrastructure.client@example.test",
+            "password": "Synthetic-Infrastructure-Client-Passphrase-2032!",
+            "csrf": csrf,
+        })
+        self.assertEqual(login.status_code, 303)
+        self.assertEqual(client.get(
+            f"/dashboard/admin/core/accounts/{result['account_id']}/infrastructure").status_code,
+            403)
+        self.assertEqual(client.get(
+            "/dashboard/admin/core/accounts/another-account/infrastructure").status_code,
+            403)
+
+    def test_infrastructure_service_label_does_not_render_endpoints_or_secrets(self):
+        self.assertEqual(_safe_service_label({"name": "Inventory"}), "Inventory")
+        self.assertEqual(_safe_service_label({"name": "https://private.example"}),
+                         "Serviço associado")
+        self.assertEqual(_safe_service_label({"name": "SMTP password=hidden"}),
+                         "Serviço associado")
+
+    def test_admin_can_register_only_a_manifest_declared_plugin_service_key(self):
+        manager = self.app.extensions["47flare.plugin_manager"]
+        manifest = PluginManifest(
+            "synthetic-plugin", "1.0.0", "synthetic:create_plugin",
+            services=("synthetic-plugin.inventory",))
+        manager.sources["synthetic-plugin"] = PluginSource(manifest, object())
+        manager.states["synthetic-plugin"] = "enabled"
+        token = self.csrf(self.admin, "/dashboard/admin/core/services")
+        response = self.admin.post("/dashboard/admin/core/services", data={
+            "csrf": token, "action": "create_catalog", "name": "Synthetic Inventory",
+            "service_type": "other", "plugin_id": "synthetic-plugin",
+            "service_key": "synthetic-plugin.inventory", "description": "Synthetic only",
+        })
+        self.assertEqual(response.status_code, 303)
+        service = self.store.snapshot()["service_catalog"][0]
+        self.assertEqual(service["service_key"], "synthetic-plugin.inventory")
+        self.assertEqual(service["plugin_id"], "synthetic-plugin")
+
+        token = self.csrf(self.admin, "/dashboard/admin/core/services")
+        response = self.admin.post("/dashboard/admin/core/services", data={
+            "csrf": token, "action": "create_catalog", "name": "Forged Service",
+            "service_type": "other", "plugin_id": "synthetic-plugin",
+            "service_key": "other-plugin.inventory", "description": "",
+        })
+        self.assertEqual(response.status_code, 303)
+        self.assertIn(b"service_declaration_unavailable", response.data)
+        self.assertEqual(len(self.store.snapshot()["service_catalog"]), 1)
 
     def test_new_client_identity_can_join_multiple_accounts_and_custom_service_is_not_provisioned(self):
         first = self.store.create_customer_operation(self.actor, secrets.token_urlsafe(32),

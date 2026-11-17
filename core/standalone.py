@@ -20,7 +20,12 @@ import stat
 import sys
 
 from .contracts import DashboardPreferencesSnapshot, DashboardReadData
+from .account_context import SuperadminAccountContextResolver
+from .account_directory import SuperadminAccountDirectory
 from .plugin_state import SQLitePluginStateStore
+from .plugin_configuration import SQLitePluginConfigurationStore
+from .plugin_storage import SQLitePluginStorageProvider
+from .resource_registry import SQLiteResourceRegistry
 
 
 _INSTANCE_FORMAT = "47flare-standalone-v1"
@@ -35,6 +40,41 @@ _OPTIONAL_PLUGIN_ROOTS = frozenset({
     "activity_plugin", "plugins",
 })
 _PLUGIN_CATALOG_FILE = "plugins.json"
+_PLUGIN_CONFIG_DATABASE = "plugin-config.sqlite3"
+_PLUGIN_CONFIG_KEY = "plugin-config.key"
+
+
+def _validate_standalone_imports(imported_modules, approved_sources):
+    """Reject legacy imports and optional packages outside the host allowlist.
+
+    A host-approved plugin is expected to import its entrypoint package when it
+    is composed. The distribution resolver has already verified that package's
+    installed files and import origin; this check protects the standalone from
+    legacy modules and optional roots that have no corresponding approved
+    source.
+    """
+    imported_roots = {name.split(".", 1)[0] for name in imported_modules
+                      if isinstance(name, str) and name}
+    if imported_roots.intersection({"auth", "legacy_dashboard_composition"}):
+        raise StandaloneConfigurationError(
+            "standalone composition imported legacy code")
+    approved_roots = set()
+    for source in approved_sources:
+        entrypoint = getattr(getattr(source, "manifest", None), "entrypoint", None)
+        if isinstance(entrypoint, str) and ":" in entrypoint:
+            module_name = entrypoint.split(":", 1)[0]
+            approved_roots.add(module_name.split(".", 1)[0])
+    unapproved = imported_roots.intersection(_OPTIONAL_PLUGIN_ROOTS) - approved_roots
+    if unapproved:
+        raise StandaloneConfigurationError(
+            "standalone composition imported unapproved optional code")
+    optional_imports = imported_roots.intersection(_OPTIONAL_PLUGIN_ROOTS)
+    if optional_imports:
+        from .plugin_distributions import is_verified_plugin_module
+        for root in optional_imports:
+            if not is_verified_plugin_module(root):
+                raise StandaloneConfigurationError(
+                    "standalone composition imported optional code outside a verified distribution")
 
 
 class StandaloneConfigurationError(RuntimeError):
@@ -119,19 +159,27 @@ def _load_plugin_catalog(root: Path):
         raise StandaloneConfigurationError("standalone plugin catalog has invalid entries")
     specs = []
     for item in entries:
-        if not isinstance(item, dict) or set(item) != {
-                "name", "distribution_name", "entry_point_name", "entry_point_value",
-                "module_name", "manifest_path", "port_keys", "initialize_on_startup"}:
+        required = {"name", "distribution_name", "entry_point_name", "entry_point_value",
+                    "module_name", "manifest_path", "port_keys", "initialize_on_startup"}
+        optional = {"resource_read_types", "resource_read_relations"}
+        if (not isinstance(item, dict) or not required.issubset(item)
+                or set(item) - required - optional):
             raise StandaloneConfigurationError("standalone plugin catalog entry is invalid")
         if not isinstance(item["port_keys"], list):
             raise StandaloneConfigurationError("standalone plugin catalog capabilities are invalid")
+        read_types = item.get("resource_read_types", [])
+        read_relations = item.get("resource_read_relations", [])
+        if not isinstance(read_types, list) or not isinstance(read_relations, list):
+            raise StandaloneConfigurationError("standalone plugin resource scopes are invalid")
         try:
             specs.append(PluginDistributionSpec(
                 name=item["name"], distribution_name=item["distribution_name"],
                 entry_point_name=item["entry_point_name"],
                 entry_point_value=item["entry_point_value"], module_name=item["module_name"],
                 manifest_path=item["manifest_path"], port_keys=tuple(item["port_keys"]),
-                initialize_on_startup=item["initialize_on_startup"]))
+                initialize_on_startup=item["initialize_on_startup"],
+                resource_read_types=tuple(read_types),
+                resource_read_relations=tuple(read_relations)))
         except (TypeError, ValueError) as exc:
             raise StandaloneConfigurationError("standalone plugin catalog entry is invalid") from exc
     if len({spec.name for spec in specs}) != len(specs):
@@ -192,6 +240,9 @@ def initialize_standalone_instance(instance_root: str | Path) -> Path:
         plugin_state.initialize_schema()
         if os.name != "nt":
             os.chmod(plugin_state_path, 0o600)
+        plugin_config = SQLitePluginConfigurationStore(
+            root / _PLUGIN_CONFIG_DATABASE, root / _PLUGIN_CONFIG_KEY)
+        plugin_config.initialize_schema(create_key=True)
     finally:
         if old_umask is not None:
             os.umask(old_umask)
@@ -323,7 +374,8 @@ class _StandalonePreferences:
         self.store.update_dashboard_pin(scope, path, action, visible, visible[:4])
 
 
-def create_standalone_app(instance_root: str | Path):
+def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state=True,
+                          worker_mode=False):
     """Compose the real Core Dashboard with host-approved installed plugins."""
     root = _absolute_instance_root(instance_root)
     config, key = _load_instance(root)
@@ -346,14 +398,64 @@ def create_standalone_app(instance_root: str | Path):
         raise StandaloneConfigurationError("standalone Core session lifecycle is unavailable")
 
     plugin_state = SQLitePluginStateStore(plugin_state_path)
+    plugin_config = SQLitePluginConfigurationStore(
+        root / _PLUGIN_CONFIG_DATABASE, root / _PLUGIN_CONFIG_KEY)
+    plugin_config.initialize_schema(create_key=True)
+    resource_registry = SQLiteResourceRegistry(
+        root / "resource-registry.sqlite3",
+        service_is_active=administration.resource_service_is_active,
+        services_for_account=administration.resource_services_for_account,
+        core_servers_for_account=administration.resource_registry_servers_for_account)
+    resource_registry.initialize_schema()
+    plugin_storage = SQLitePluginStorageProvider(root / "plugin-data")
+    account_context = SuperadminAccountContextResolver(
+        auth.services.identity, auth.services.authorization,
+        administration.account_is_active)
+    client_context = getattr(auth.services, "client_context", None) or (lambda: None)
+    from .service_entitlements import AccountServiceEntitlements
+    service_entitlements = AccountServiceEntitlements(
+        administration, auth.services.identity, auth.services.authorization,
+        client_context, account_context, administration.resource_service_id_for_key,
+        audit=auth.services.audit)
+    from .plugin_events import SQLitePluginEventOutbox
+    event_outbox = SQLitePluginEventOutbox(
+        root / "plugin-events.sqlite3", identity=auth.services.identity,
+        authorization=auth.services.authorization,
+        client_context=client_context,
+        account_is_active=administration.account_is_active,
+        service_is_active=administration.resource_service_is_active,
+        resolve_service_id=administration.resource_service_id_for_key,
+        audit=auth.services.audit, worker_mode=worker_mode)
+    from .notifications import NotificationStore
+    notification_store = NotificationStore(event_outbox, audit=auth.services.audit)
+    account_directory = SuperadminAccountDirectory(
+        auth.services.identity, auth.services.authorization,
+        administration.active_accounts_for_plugin_admin,
+        resolve_admin_context=account_context,
+        client_context=client_context,
+        account_is_active=administration.account_is_active,
+        audit=auth.services.audit)
     plugin_specs = _load_plugin_catalog(root)
     from .plugin_sources import core_plugin_sources
     from .plugin_permissions import SQLitePluginPermissionLifecycle
     approved_sources = core_plugin_sources(additional_plugin_specs=plugin_specs)
-    if {source.manifest.name for source in approved_sources} != {spec.name for spec in plugin_specs}:
+    approved_source_ids = {source.manifest.name for source in approved_sources}
+    catalog_ids = {spec.name for spec in plugin_specs}
+    if not catalog_ids.issubset(approved_source_ids):
         raise StandaloneConfigurationError("an approved plugin distribution is unavailable or invalid")
-    services = replace(auth.services, plugin_permission_lifecycle=
-                       SQLitePluginPermissionLifecycle(administration, approved_sources))
+    services = replace(
+        auth.services,
+        plugin_permission_lifecycle=SQLitePluginPermissionLifecycle(administration, approved_sources),
+        plugin_configuration=plugin_config,
+        resource_registry=resource_registry,
+        plugin_ports={
+            **dict(auth.services.plugin_ports),
+            "core.plugin_storage": plugin_storage,
+            "core.account_context": account_context,
+            "core.account_directory": account_directory,
+            "core.events": event_outbox,
+            "core.service_entitlements": service_entitlements,
+        })
     try:
         auth = replace(auth, services=services)
     except TypeError:
@@ -372,6 +474,7 @@ def create_standalone_app(instance_root: str | Path):
             administration, getattr(auth, "client_access", None)),
         dashboard_preferences_port=_StandalonePreferences(administration),
         plugin_state_store=plugin_state,
+        acknowledge_plugin_state=acknowledge_plugin_state,
         standalone_root=root,
         local_auth_components=auth,
         csrf_protector=auth.csrf,
@@ -388,21 +491,50 @@ def create_standalone_app(instance_root: str | Path):
 
     manager = app.extensions.get("47flare.plugin_manager")
     expected_ids = {spec.name for spec in plugin_specs}
-    if (manager is None or set(manager.trusted_plugins) != expected_ids
-            or set(manager.sources) != expected_ids):
+    if (manager is None or set(manager.trusted_plugins) != approved_source_ids
+            or set(manager.sources) != approved_source_ids):
         raise StandaloneConfigurationError("standalone Core did not compose the approved plugin catalog")
-    if set(manager.states) - expected_ids:
+    permission_provider = getattr(services.authorization,
+                                  "_set_plugin_permission_provider", None)
+    if callable(permission_provider):
+        permission_provider(lambda: manager.permissions)
+    if set(manager.states) - approved_source_ids:
         raise StandaloneConfigurationError("standalone Core composed an unapproved plugin")
     if plugin_specs and "47flare.plugin_admin.read_only" in app.extensions:
         raise StandaloneConfigurationError("standalone Plugin Manager is unexpectedly read-only")
-    if any(module in set(sys.modules) - before_modules
-           for module in {"auth", "legacy_dashboard_composition", *_OPTIONAL_PLUGIN_ROOTS}):
-        raise StandaloneConfigurationError("standalone composition imported legacy or optional code")
+    _validate_standalone_imports(set(sys.modules) - before_modules,
+                                 manager.sources.values())
     app.extensions["47flare.standalone.config"] = config
-    app.extensions["47flare.standalone.plugin_catalog"] = tuple(spec.name for spec in plugin_specs)
+    app.extensions["47flare.plugin_configuration.store"] = plugin_config
+    app.extensions["47flare.resource_registry"] = resource_registry
+    app.extensions["47flare.plugin_event_outbox"] = event_outbox
+    app.extensions["47flare.notification_store"] = notification_store
+    app.extensions["47flare.standalone.plugin_catalog"] = tuple(
+        source.manifest.name for source in approved_sources)
     app.extensions["47flare.local_auth_store"] = auth.store
     from .transactional_mail import CoreTransactionalMailer
-    app.extensions["47flare.core_transactional_mailer"] = CoreTransactionalMailer.from_environment()
+    mailer = CoreTransactionalMailer.from_environment()
+    app.extensions["47flare.core_transactional_mailer"] = mailer
+    from .notifications import NotificationDispatcher
+    notification_policies = {
+        plugin_id: source.manifest.notification_events
+        for plugin_id, source in manager.sources.items()
+        if source.manifest.notification_events
+    }
+    active_notification_plugins = {
+        plugin_id for plugin_id in notification_policies
+        if manager.states.get(plugin_id) == "enabled"
+    }
+    dispatcher = NotificationDispatcher(
+        event_outbox, notification_store, administration, mailer,
+        policies=notification_policies, active_plugins=active_notification_plugins,
+        audit=auth.services.audit)
+    app.extensions["47flare.notification_dispatcher"] = dispatcher
+    from .notification_routes import register_notification_routes
+    register_notification_routes(app, notification_store, dispatcher,
+                                 administration, getattr(auth, "client_access", None),
+                                 auth.services.identity, auth.services.authorization,
+                                 auth.csrf, manager)
     from .administration_routes import register_administration_routes
     register_administration_routes(app, administration, getattr(auth, "client_access", None))
     from .phase_b_routes import register_phase_b_routes

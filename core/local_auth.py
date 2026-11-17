@@ -604,6 +604,13 @@ class _LocalAuthorization:
     def __init__(self, identity_service, client_access=None):
         self.identity_service = identity_service
         self.client_access = client_access
+        self._plugin_permission_provider = lambda: ()
+
+    def _set_plugin_permission_provider(self, provider):
+        """Bind the host's live permission registry after plugin composition."""
+        if not callable(provider):
+            raise ValueError("standalone_plugin_permission_provider_required")
+        self._plugin_permission_provider = provider
 
     def authorize(self, request: AuthorizationRequest) -> AuthorizationDecision:
         current = self.identity_service.current_identity()
@@ -618,9 +625,21 @@ class _LocalAuthorization:
             return AuthorizationDecision(True, "authenticated")
         if current.role != "superadmin":
             return AuthorizationDecision(False, "identity_not_authorized")
-        if (not isinstance(request.permission, str)
-                or not re.fullmatch(r"admin:[a-z][a-z0-9_-]*", request.permission)):
+        permission = request.permission
+        if not isinstance(permission, str):
             return AuthorizationDecision(False, "permission_not_available_in_standalone")
+        if re.fullmatch(r"admin:[a-z][a-z0-9_-]*(?::[a-z][a-z0-9_-]*)*", permission):
+            return AuthorizationDecision(True)
+        try:
+            available_plugin_permissions = self._plugin_permission_provider()
+        except Exception:
+            return AuthorizationDecision(False, "plugin_permissions_unavailable")
+        # Only capabilities contributed by currently composed, host-approved
+        # plugins are available to Superadmin. Client identities still use the
+        # live account-grant path above.
+        if permission in available_plugin_permissions:
+            return AuthorizationDecision(True)
+        return AuthorizationDecision(False, "permission_not_available_in_standalone")
         return AuthorizationDecision(True)
 
 

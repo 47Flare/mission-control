@@ -11,7 +11,11 @@ from flask import Blueprint, abort, session
 
 from core.contracts import AuthorizationDecision, CoreServices, Identity
 from core.csrf import SessionCSRF
+from core.plugin_registry import manifest_from_mapping
+from core.plugins import PluginSource
+from core.plugin_state import SQLitePluginStateStore
 from core.standalone import (StandaloneConfigurationError,
+                             _validate_standalone_imports,
                              create_standalone_app,
                              initialize_standalone_instance)
 
@@ -134,6 +138,88 @@ def _fake_local_auth_module():
 
 
 class StandaloneCompositionTests(unittest.TestCase):
+    def test_verified_optional_entrypoint_import_is_allowed(self):
+        source = types.SimpleNamespace(manifest=types.SimpleNamespace(
+            entrypoint="ticker_gateway:create_plugin"))
+        with patch("core.plugin_distributions.is_verified_plugin_module",
+                   return_value=True):
+            _validate_standalone_imports(
+                {"ticker_gateway", "ticker_gateway.plugin"}, (source,))
+
+    def test_host_approval_without_verified_import_is_rejected(self):
+        source = types.SimpleNamespace(manifest=types.SimpleNamespace(
+            entrypoint="ticker_gateway:create_plugin"))
+        with patch("core.plugin_distributions.is_verified_plugin_module",
+                   return_value=False):
+            with self.assertRaisesRegex(StandaloneConfigurationError,
+                                        "outside a verified distribution"):
+                _validate_standalone_imports({"ticker_gateway"}, (source,))
+
+    def test_unapproved_optional_import_and_legacy_import_are_rejected(self):
+        with self.assertRaisesRegex(StandaloneConfigurationError,
+                                    "unapproved optional code"):
+            _validate_standalone_imports({"ticker_gateway"}, ())
+        with self.assertRaisesRegex(StandaloneConfigurationError,
+                                    "legacy code"):
+            _validate_standalone_imports({"auth"}, ())
+
+    def test_standalone_composes_enabled_host_approved_ticker_entrypoint(self):
+        initialize_standalone_instance(self.root)
+        _LocalAuthStore(self.root / "standalone.sqlite3").bootstrap_admin(
+            "synthetic-admin", "synthetic-test-password")
+        state_store = SQLitePluginStateStore(self.root / "plugin-state.sqlite")
+        state_store.initialize_schema()
+        state_store.request_state(
+            plugin_id="ticker", enabled=True, expected_revision=0,
+            idempotency_key="synthetic-ticker-enable",
+            actor_id="synthetic-admin", request_id="synthetic-ticker-request",
+            dependencies={"ticker": ()}, plugin_version="1.4.0")
+        manifest = manifest_from_mapping({
+            "name": "ticker", "version": "1.4.0",
+            "entrypoint": "ticker_gateway:create_plugin",
+            "api_min": "1.1.0", "api_max": "1.1.0",
+            "dependencies": [], "permissions": [],
+        })
+
+        class _Plugin:
+            def register(self, _context):
+                return None
+
+            def initialize(self, _context):
+                return None
+
+            def shutdown(self, _context):
+                return None
+
+        def load_approved_entrypoint():
+            sys.modules["ticker_gateway"] = types.ModuleType("ticker_gateway")
+            return _Plugin()
+
+        saved_modules = {name: module for name, module in tuple(sys.modules.items())
+                         if name == "ticker_gateway" or name.startswith("ticker_gateway.")}
+        for name in saved_modules:
+            sys.modules.pop(name, None)
+
+        def restore_modules():
+            for name in tuple(sys.modules):
+                if name == "ticker_gateway" or name.startswith("ticker_gateway."):
+                    sys.modules.pop(name, None)
+            sys.modules.update(saved_modules)
+
+        self.addCleanup(restore_modules)
+        source = PluginSource(manifest=manifest, loader=load_approved_entrypoint,
+                              port_keys=("core.plugin_storage", "core.account_context"))
+        with patch("core.plugin_sources.core_plugin_sources", return_value=(source,)), \
+             patch("core.dashboard.core_plugin_sources", return_value=(source,)), \
+             patch("core.plugin_distributions.is_verified_plugin_module",
+                   return_value=True):
+            app = create_standalone_app(self.root)
+
+        manager = app.extensions["47flare.plugin_manager"]
+        self.assertEqual(manager.states["ticker"], "enabled")
+        self.assertEqual(app.test_client().get("/core/health").status_code, 200)
+        self.assertTrue(state_store.applied("ticker")["enabled"])
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(
             prefix="standalone-core-", dir=tempfile.gettempdir())
@@ -182,6 +268,14 @@ class StandaloneCompositionTests(unittest.TestCase):
         self.assertEqual(manager.trusted_plugins, frozenset())
         self.assertEqual(manager._instances, {})
         self.assertEqual(manager.states, {})
+        self.assertIn("core.plugin_storage", manager.services.plugin_ports)
+        self.assertIn("core.account_context", manager.services.plugin_ports)
+        store = manager.services.plugin_ports["core.plugin_storage"].for_plugin(
+            "synthetic-plugin")
+        with store.transaction() as db:
+            db.execute("CREATE TABLE probe(value TEXT)")
+        self.assertTrue((self.root / "plugin-data" / "synthetic-plugin" /
+                         "plugin.sqlite3").is_file())
         self.assertTrue(app.extensions["47flare.plugin_admin.read_only"])
         self.assertNotIn("FLAREBO_LAB", app.config)
         rules = {(rule.rule, method) for rule in app.url_map.iter_rules()
@@ -308,6 +402,31 @@ class StandaloneCompositionTests(unittest.TestCase):
             self.assertEqual(app.extensions["47flare.plugin_manager"].states[
                 "core2-reference"], "disabled")
             self.assertEqual(app.test_client().get("/reference/status").status_code, 404)
+
+    def test_standalone_allows_static_host_approved_source_alongside_external_catalog(self):
+        initialize_standalone_instance(self.root)
+        _LocalAuthStore(self.root / "standalone.sqlite3").bootstrap_admin(
+            "synthetic-admin", "synthetic-test-password")
+        static_manifest = manifest_from_mapping({
+            "name": "ticker", "version": "1.4.0",
+            "entrypoint": "ticker_gateway:create_plugin",
+            "api_min": "1.1.0", "api_max": "1.1.0",
+            "dependencies": [], "permissions": [],
+        })
+        static_source = PluginSource(
+            manifest=static_manifest, loader=lambda: None,
+            port_keys=("core.plugin_storage", "core.account_context"),
+        )
+        with patch("core.plugin_sources.core_plugin_sources",
+                   return_value=(static_source,)), \
+             patch("core.dashboard.core_plugin_sources",
+                   return_value=(static_source,)):
+            app = create_standalone_app(self.root)
+        manager = app.extensions["47flare.plugin_manager"]
+        self.assertEqual(set(manager.sources), {"ticker"})
+        self.assertEqual(manager.trusted_plugins, frozenset({"ticker"}))
+        self.assertEqual(manager.states["ticker"], "disabled")
+        self.assertEqual(app.test_client().get("/core/health").status_code, 200)
 
     def test_dashboard_manager_and_logout_are_superadmin_only_and_csrf_protected(self):
         app = self._initialized_app()
