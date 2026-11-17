@@ -26,6 +26,7 @@ from .plugin_state import SQLitePluginStateStore
 from .plugin_configuration import SQLitePluginConfigurationStore
 from .plugin_storage import SQLitePluginStorageProvider
 from .resource_registry import SQLiteResourceRegistry
+from .dns_resolver import DNSResolver
 
 
 _INSTANCE_FORMAT = "47flare-standalone-v1"
@@ -465,6 +466,7 @@ def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state
             "core.account_directory": account_directory,
             "core.events": event_outbox,
             "core.service_entitlements": service_entitlements,
+            "core.dns_resolver": DNSResolver(),
             "sql-manager.sql": sql_manager_port,
         })
     try:

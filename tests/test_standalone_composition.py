@@ -270,6 +270,9 @@ class StandaloneCompositionTests(unittest.TestCase):
         self.assertEqual(manager.states, {})
         self.assertIn("core.plugin_storage", manager.services.plugin_ports)
         self.assertIn("core.account_context", manager.services.plugin_ports)
+        self.assertIn("core.dns_resolver", manager.services.plugin_ports)
+        self.assertEqual(type(manager.services.plugin_ports["core.dns_resolver"]).__name__,
+                         "DNSResolver")
         store = manager.services.plugin_ports["core.plugin_storage"].for_plugin(
             "synthetic-plugin")
         with store.transaction() as db:

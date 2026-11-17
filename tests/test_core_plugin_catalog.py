@@ -93,8 +93,10 @@ class CorePluginCatalogTests(unittest.TestCase):
         self.assertEqual({source.manifest.name for source in sources},
                          {"filer", "maily", "sql-eler", "ticker", "hosting"})
         ticker = next(source for source in sources if source.manifest.name == "ticker")
+        maily = next(source for source in sources if source.manifest.name == "maily")
         self.assertEqual(ticker.port_keys,
                          ("core.plugin_storage", "core.account_context"))
+        self.assertIn("core.dns_resolver", maily.port_keys)
         self.assertEqual(TRUSTED_CORE_PLUGINS,
                          frozenset({"filer", "maily", "sql-eler", "ticker", "hosting"}))
         # Discovery with no activation must never invoke a package importer.
@@ -195,6 +197,19 @@ class CorePluginCatalogTests(unittest.TestCase):
                 self.assertEqual(set(manager._instances), {plugin_name})
                 omitted = self.make_app(set(TRUSTED_CORE_PLUGINS) - {plugin_name})
                 self.assertNotIn(plugin_name, omitted.extensions["47flare.plugin_manager"]._instances)
+
+    def test_dns_resolver_is_visible_only_to_host_allowlisted_plugin(self):
+        services = _services(maily=True)
+        resolver = object()
+        services.plugin_ports["core.dns_resolver"] = resolver
+        app = self.make_app({"maily", "ticker"}, services=services)
+        manager = app.extensions["47flare.plugin_manager"]
+        self.assertIs(
+            manager._scoped_services(manager.sources["maily"])
+            .plugin_ports["core.dns_resolver"], resolver)
+        self.assertNotIn(
+            "core.dns_resolver",
+            manager._scoped_services(manager.sources["ticker"]).plugin_ports)
 
     def test_one_plugin_manifest_can_be_updated_without_replacing_peer_sources(self):
         from dataclasses import replace

@@ -34,7 +34,7 @@ _CATALOG = (
      "maily/plugin-manifest.json", "maily", "maily.plugin:create_plugin",
      "maily.plugin", "maily.plugin",
      ("core.plugin_storage", "core.account_context", "core.account_directory",
-      "core.service_entitlements"), True),
+      "core.service_entitlements", "core.dns_resolver"), True),
     ("sql-eler", "47flare-database-manager", "sql_eler/manifest.json",
      "plugins/sql_eler/manifest.json", "sql-eler", "sql_eler:create_plugin",
      "sql_eler", "plugins.sql_eler", ("sql-eler",), True),
