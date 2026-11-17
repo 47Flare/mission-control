@@ -246,6 +246,11 @@ class ResourceRegistryTests(unittest.TestCase):
                 resource.id, permission="domainer:read", context=forged)
         self.assertTrue(any(row["event"] == "resource.admin_denied"
                             for row in self.registry.audit_rows()))
+        unknown_context = ClientContext("acct_unknown", "acct_unknown", delegated=True)
+        self.assertIsNone(self.account_context_resolver("acct_unknown"))
+        with self.assertRaises(ResourceRegistryDenied):
+            self.views["domainer"].discover(
+                "domain", permission="domainer:read", context=unknown_context)
         self.active_accounts.remove("acct_a")
         with self.assertRaises(ResourceRegistryDenied):
             self.views["domainer"].discover(
