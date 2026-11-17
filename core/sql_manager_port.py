@@ -57,8 +57,13 @@ class SqlManagerHostPort:
         scoped_host = copy.copy(self)
         scoped_host._entitlements = self._entitlements.for_plugin(
             plugin_id, permissions)
-        provider_factory = self._adapter_provider_factory or self._verified_adapter_provider
-        adapter_provider = provider_factory(_SqlManagerConfigResolver(scoped_host))
+        # PluginManager scopes host capabilities before calling the verified
+        # distribution loader. Importing the adapter here would load plugin
+        # code outside its RECORD-verified importer and make the loader reject
+        # the package as pre-imported. Defer it until an authorized request.
+        adapter_provider = _LazyAdapterProvider(
+            _SqlManagerConfigResolver(scoped_host),
+            self._adapter_provider_factory or self._verified_adapter_provider)
         return _ScopedSqlManagerPort(scoped_host, adapter_provider,
                                      frozenset(permissions))
 
@@ -352,6 +357,26 @@ class _ScopedSqlManagerPort:
         if len(ids) != 1:
             raise SqlManagerPortDenied("sql_server_selection_required")
         return self.for_server(account_id, ids[0])
+
+
+class _LazyAdapterProvider:
+    """Load the plugin-owned adapter only after verified plugin composition."""
+
+    def __init__(self, resolver, factory):
+        self._resolver = resolver
+        self._factory = factory
+        self._provider = None
+
+    def _get(self):
+        if self._provider is None:
+            self._provider = self._factory(self._resolver)
+        return self._provider
+
+    def for_server(self, account_id, server_id):
+        return self._get().for_server(account_id, server_id)
+
+    def for_account(self, account_id):
+        return self._get().for_account(account_id)
 
 
 class _SqlManagerConfigResolver:

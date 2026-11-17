@@ -128,6 +128,12 @@ class SqlManagerHostPortTests(unittest.TestCase):
         self.entitlements = _Entitlements()
         self.active = True
         self.audit = _Audit()
+        self.provider_factories = []
+
+        def make_provider(resolver):
+            self.provider_factories.append(resolver)
+            return _AdapterProvider(resolver)
+
         self.context = ClientContext("acct-test-a", "acct-test-a")
         self.port = SqlManagerHostPort(
             self.root, identity=self.identity,
@@ -140,13 +146,21 @@ class SqlManagerHostPortTests(unittest.TestCase):
             service_is_active=lambda account_id, service_id, plugin_id: self.active,
             service_entitlements=self.entitlements,
             audit=self.audit,
-            adapter_provider_factory=_AdapterProvider,
+            adapter_provider_factory=make_provider,
             mariadb_config_factory=_MariaDBConfig)
         self.scoped = self.port.for_plugin(
             "sql-manager",
             ("sql-manager:view", "sql-manager:manage", "sql-manager:delete",
              "sql-manager:admin"),
             ("sql-manager.sql",))
+
+    def test_plugin_scoping_defers_adapter_import_until_first_authorized_use(self):
+        self.assertEqual(self.provider_factories, [])
+        self.assertEqual(self.scoped.server_ids_for_account("acct-test-a"),
+                         ("lab-mariadb",))
+        self.assertEqual(self.provider_factories, [])
+        self.scoped.for_server("acct-test-a", "lab-mariadb")
+        self.assertEqual(len(self.provider_factories), 1)
 
     def tearDown(self):
         self.temp.cleanup()
