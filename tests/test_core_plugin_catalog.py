@@ -244,6 +244,14 @@ class CorePluginCatalogTests(unittest.TestCase):
         self.assertEqual(stopped.extensions["47flare.plugin_manager"]._instances, {})
         self.assertEqual(len(list(stopped.url_map.iter_rules())), 2)  # Flask static + Core health
 
+    def test_maily_admin_inventory_renders_unconfigured_without_remote_contact(self):
+        app = self.make_app({"maily"}, services=_services(maily=True))
+        with patch("maily.handlers.email_manager.create_read_adapter",
+                   side_effect=AssertionError("Stalwart must remain offline")):
+            response = app.test_client().get("/dashboard/email")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Não configurado".encode(), response.data)
+
     def test_host_csrf_guard_precedes_maily_authorization(self):
         app = self.make_app({"maily"}, services=_services(maily=True))
         client = app.test_client()

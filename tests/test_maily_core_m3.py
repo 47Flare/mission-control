@@ -6,7 +6,8 @@ from flask import Flask
 
 from core.contracts import ClientContext
 from maily.core_limits import MailyServiceUnavailable
-from maily.handlers.email_manager import _mail_service_live_usage
+from maily.handlers.email_manager import _mail_service_live_usage, adapter
+from maily.errors import EmailProviderError
 from maily.migrations import MIGRATIONS
 from maily_core_test_host import MemoryPluginStorage
 
@@ -78,4 +79,10 @@ class MailyCoreM3Tests(unittest.TestCase):
         self.resources.service_id = None
         with self.app.app_context(), self.assertRaises(MailyServiceUnavailable):
             _mail_service_live_usage(_Inventory(), context=self.context)
+
+    def test_missing_stalwart_key_keeps_reads_offline(self):
+        self.services.configuration = SimpleNamespace(
+            get_secret=lambda _key, *_: "", get=lambda _key, default=None: default)
+        with self.app.app_context(), self.assertRaisesRegex(EmailProviderError, "Não configurado"):
+            adapter()
 

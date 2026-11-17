@@ -80,6 +80,11 @@ def stamp(): return datetime.now(timezone.utc).isoformat()
 def adapter():
     if _lab_ui_enabled():
         return SimulatedCatalogueAdapter()
+    # An installed plugin remains useful before Stalwart credentials are
+    # configured. Fail closed before constructing a network adapter so every
+    # read route stays offline in that state.
+    if not core.configuration.get_secret('STALWART_API_KEY'):
+        raise EmailProviderError('Não configurado')
     return create_read_adapter()
 
 
@@ -494,7 +499,9 @@ def admin_list():
 def _core_admin_list(query, owner_filter):
     """Core-native read view plus explicit account/service association choices."""
     try:
-        snapshot = adapter().read_only_inventory()
+        configured = bool(core.configuration.get_secret('STALWART_API_KEY'))
+        snapshot = (adapter().read_only_inventory() if configured else
+                    {"domains": [], "accounts": []})
         accounts = core.account_directory.list_active()
         service_choices = []
         for account in accounts:
@@ -541,7 +548,9 @@ def _core_admin_list(query, owner_filter):
         return render_template(
             'maily/email.html', domains=rows, customers=[], service_choices=service_choices,
             q=query, owner=owner_filter, csrf=core.identity.csrf_token(),
-            configured=True, sync_status='available', synced_at=stamp(),
+            configured=configured,
+            sync_status='available' if configured else 'Não configurado',
+            synced_at=stamp() if configured else None,
             creation_domains=[], lab_ui_enabled=False, write_enabled=False,
             new_domain_key='',
         )
