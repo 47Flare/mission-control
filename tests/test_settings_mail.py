@@ -35,10 +35,12 @@ class SettingsMailTests(unittest.TestCase):
         fake=Mock()
         fake.health.return_value={'ready':True}
         fake.diagnose_session.return_value={
-            'http_status':200,'body_type':'object','global_capabilities_type':'object',
+            'http_status':200,'body_type':'object','root_fields':['accounts','apiUrl','capabilities'],
+            'global_capabilities_type':'object',
             'global_capability_names':['urn:stalwart:jmap'],'management_global':True,
-            'account_capabilities_type':'object','account_count':1,
+            'accounts_type':'object','account_count':1,'account_capabilities_types':['object'],
             'account_capability_entries':1,'management_in_account_capabilities':True,
+            'top_level_account_capabilities_type':'missing',
             'api_url_present':True,'api_url_valid':True,
             'api_url_matches_configured_endpoint':True,
         }
@@ -115,10 +117,12 @@ class SettingsMailTests(unittest.TestCase):
         fake=Mock()
         fake.health.return_value={'ready':True}
         fake.diagnose_session.return_value={
-            'http_status':200,'body_type':'object','global_capabilities_type':'object',
+            'http_status':200,'body_type':'object','root_fields':['accounts','apiUrl','capabilities'],
+            'global_capabilities_type':'object',
             'global_capability_names':['urn:stalwart:jmap'],'management_global':True,
-            'account_capabilities_type':'object','account_count':1,
+            'accounts_type':'object','account_count':1,'account_capabilities_types':['object'],
             'account_capability_entries':1,'management_in_account_capabilities':True,
+            'top_level_account_capabilities_type':'missing',
             'api_url_present':True,'api_url_valid':True,
             'api_url_matches_configured_endpoint':True,
         }
@@ -143,10 +147,12 @@ class SettingsMailTests(unittest.TestCase):
         fake=Mock()
         fake.health.return_value={'ready':True}
         fake.diagnose_session.return_value={
-            'http_status':200,'body_type':'object','global_capabilities_type':'object',
+            'http_status':200,'body_type':'object','root_fields':['accounts','apiUrl','capabilities'],
+            'global_capabilities_type':'object',
             'global_capability_names':['urn:ietf:params:jmap:core'],'management_global':False,
-            'account_capabilities_type':'object','account_count':1,
+            'accounts_type':'object','account_count':1,'account_capabilities_types':['object'],
             'account_capability_entries':1,'management_in_account_capabilities':True,
+            'top_level_account_capabilities_type':'missing',
             'api_url_present':True,'api_url_valid':True,
             'api_url_matches_configured_endpoint':True,
         }

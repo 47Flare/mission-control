@@ -192,14 +192,19 @@ class StalwartAdapter:
         accounts=data.get('accounts')
         global_names=sorted(key for key in global_caps if isinstance(key,str)) if isinstance(global_caps,dict) else []
         account_capability_count=0
+        account_capability_types=set()
         account_management_advertised=False
         if isinstance(accounts,dict):
             for account in accounts.values():
                 account_caps=account.get('accountCapabilities') if isinstance(account,dict) else None
+                account_capability_types.add('object' if isinstance(account_caps,dict)
+                                             else 'missing' if account_caps is None
+                                             else type(account_caps).__name__)
                 if isinstance(account_caps,dict):
                     names=[key for key in account_caps if isinstance(key,str)]
                     account_capability_count += len(names)
                     account_management_advertised |= 'urn:stalwart:jmap' in names
+        top_level_account_caps=data.get('accountCapabilities')
         api_url=data.get('apiUrl')
         valid_api_url=False
         matches_configured_endpoint=False
@@ -216,13 +221,19 @@ class StalwartAdapter:
         return {
             'http_status': status_code,
             'body_type': 'object',
+            'root_fields': sorted(key for key in data if key in {
+                'apiUrl','downloadUrl','uploadUrl','eventSourceUrl','accounts',
+                'capabilities','primaryAccounts','username','state','accountCapabilities'}),
             'global_capabilities_type': 'object' if isinstance(global_caps,dict) else type(global_caps).__name__,
             'global_capability_names': global_names,
             'management_global': 'urn:stalwart:jmap' in global_names,
-            'account_capabilities_type': 'object' if isinstance(accounts,dict) else type(accounts).__name__,
+            'accounts_type': 'object' if isinstance(accounts,dict) else type(accounts).__name__,
             'account_count': len(accounts) if isinstance(accounts,dict) else 0,
+            'account_capabilities_types': sorted(account_capability_types),
             'account_capability_entries': account_capability_count,
             'management_in_account_capabilities': account_management_advertised,
+            'top_level_account_capabilities_type': ('object' if isinstance(top_level_account_caps,dict)
+                else 'missing' if top_level_account_caps is None else type(top_level_account_caps).__name__),
             'api_url_present': isinstance(api_url,str) and bool(api_url),
             'api_url_valid': valid_api_url,
             'api_url_matches_configured_endpoint': matches_configured_endpoint,

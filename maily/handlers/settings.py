@@ -117,16 +117,20 @@ def test_mail_server():
         session=provider.diagnose_session()
         http_status=session['http_status']
         capabilities=session['global_capability_names']
-        current_app.logger.info(
-            "maily_stalwart_session http_status=%s body_type=%s global_capabilities_type=%s "
-            "global_capabilities=%s management_global=%s account_capabilities_type=%s "
-            "account_count=%s account_capability_entries=%s management_in_account_capabilities=%s "
-            "api_url_present=%s api_url_valid=%s api_url_matches_configured_endpoint=%s",
-            session['http_status'], session['body_type'], session['global_capabilities_type'],
-            ','.join(capabilities), session['management_global'], session['account_capabilities_type'],
-            session['account_count'], session['account_capability_entries'],
-            session['management_in_account_capabilities'], session['api_url_present'],
-            session['api_url_valid'], session['api_url_matches_configured_endpoint'])
+        current_app.logger.warning(
+            "maily_stalwart_session http_status=%s body_type=%s root_fields=%s "
+            "global_capabilities_type=%s global_capabilities=%s management_global=%s "
+            "accounts_type=%s account_count=%s account_capabilities_types=%s "
+            "account_capability_entries=%s management_in_account_capabilities=%s "
+            "top_level_account_capabilities_type=%s api_url_present=%s api_url_valid=%s "
+            "api_url_matches_configured_endpoint=%s",
+            session['http_status'], session['body_type'], ','.join(session['root_fields']),
+            session['global_capabilities_type'], ','.join(capabilities),
+            session['management_global'], session['accounts_type'], session['account_count'],
+            ','.join(session['account_capabilities_types']), session['account_capability_entries'],
+            session['management_in_account_capabilities'], session['top_level_account_capabilities_type'],
+            session['api_url_present'], session['api_url_valid'],
+            session['api_url_matches_configured_endpoint'])
         if not session['management_global']:
             raise EmailProviderError('API de gestão JMAP não anunciada pelo servidor')
         stage='domain_inventory'
