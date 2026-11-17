@@ -98,6 +98,40 @@ class StalwartJmapTests(unittest.TestCase):
         self.assertEqual(session.calls[0][1], 'https://mx.47flare.com/jmap/session')
         self.assertEqual(session.calls[0][2]['headers']['Authorization'], 'Bearer fixture-key')
 
+    def test_session_diagnostic_separates_global_and_account_capabilities(self):
+        adapter, session = self.adapter([Response({
+            'apiUrl':'https://mx.47flare.com/jmap/',
+            'capabilities': {'urn:ietf:params:jmap:core':{}, 'urn:stalwart:jmap':{}},
+            'accounts': {'private-account-id': {'accountCapabilities': {
+                'urn:ietf:params:jmap:core':{}, 'urn:stalwart:jmap':{}}}},
+        })])
+        summary=adapter.diagnose_session()
+        self.assertEqual(summary['http_status'],200)
+        self.assertTrue(summary['management_global'])
+        self.assertTrue(summary['management_in_account_capabilities'])
+        self.assertEqual(summary['account_count'],1)
+        self.assertTrue(summary['api_url_valid'])
+        self.assertTrue(summary['api_url_matches_configured_endpoint'])
+        self.assertNotIn('private-account-id',str(summary))
+        self.assertNotIn('fixture-key',str(summary))
+        self.assertEqual(session.calls[0][1],'https://mx.47flare.com/jmap/session')
+
+    def test_management_only_in_account_capabilities_is_not_misread_as_global(self):
+        adapter, _ = self.adapter([Response({
+            'capabilities': {'urn:ietf:params:jmap:core':{}},
+            'accounts': {'private-account-id': {'accountCapabilities': {'urn:stalwart:jmap':{}}}},
+        })])
+        summary=adapter.diagnose_session()
+        self.assertFalse(summary['management_global'])
+        self.assertTrue(summary['management_in_account_capabilities'])
+
+    def test_session_diagnostic_preserves_http_status_without_body(self):
+        adapter, _ = self.adapter([Response({'private':'response'},status=403)])
+        with self.assertRaises(EmailProviderError) as caught:
+            adapter.diagnose_session()
+        self.assertEqual(caught.exception.http_status,403)
+        self.assertNotIn('private',str(caught.exception))
+
     def test_inventory_stops_before_queries_when_management_capability_is_missing(self):
         adapter, session = self.adapter([Response({'capabilities': {
             'urn:ietf:params:jmap:core': {}

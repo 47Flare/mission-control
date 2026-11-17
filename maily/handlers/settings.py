@@ -108,23 +108,42 @@ def test_mail_server():
     capabilities=[]
     error_code=''
     stage='readiness'
+    http_status=None
     try:
         provider=stalwart_read_adapter()
         if not provider.health().get('ready'):
             raise EmailProviderError('Stalwart não está pronto')
         stage='jmap_session'
-        capabilities=provider.capabilities()
+        session=provider.diagnose_session()
+        http_status=session['http_status']
+        capabilities=session['global_capability_names']
+        current_app.logger.info(
+            "maily_stalwart_session http_status=%s body_type=%s global_capabilities_type=%s "
+            "global_capabilities=%s management_global=%s account_capabilities_type=%s "
+            "account_count=%s account_capability_entries=%s management_in_account_capabilities=%s "
+            "api_url_present=%s api_url_valid=%s api_url_matches_configured_endpoint=%s",
+            session['http_status'], session['body_type'], session['global_capabilities_type'],
+            ','.join(capabilities), session['management_global'], session['account_capabilities_type'],
+            session['account_count'], session['account_capability_entries'],
+            session['management_in_account_capabilities'], session['api_url_present'],
+            session['api_url_valid'], session['api_url_matches_configured_endpoint'])
+        if not session['management_global']:
+            raise EmailProviderError('API de gestão JMAP não anunciada pelo servidor')
         stage='domain_inventory'
-        provider.list_principals('domain')
-        if (not isinstance(capabilities,list) or len(capabilities)>128
+        domains=provider.list_principals('domain')
+        stage='account_inventory'
+        accounts=provider.list_principals('individual')
+        if (len(domains)>10000 or len(accounts)>10000 or len(capabilities)>128
                 or not all(isinstance(item,str) and len(item)<=128 for item in capabilities)):
-            raise EmailProviderError('Capacidades Stalwart inválidas')
+            raise EmailProviderError('Inventário JMAP Stalwart inválido')
+        current_app.logger.info("maily_stalwart_inventory domains=%s accounts=%s",len(domains),len(accounts))
         result='ok'
     except EmailProviderError as exc:
         error_code=safe_provider_error_code(exc)
+        http_status=getattr(exc,'http_status',http_status)
         current_app.logger.warning(
-            "maily_stalwart_diagnostic stage=%s code=%s",
-            stage, error_code)
+            "maily_stalwart_diagnostic stage=%s http_status=%s code=%s",
+            stage, http_status, error_code)
     with _settings_transaction() as db:
         db.execute('INSERT INTO settings_connection_audit(tested_at,actor,result,capabilities) VALUES(?,?,?,?)',
             (datetime.now(timezone.utc).isoformat(),core.identity.admin_subject(),result,

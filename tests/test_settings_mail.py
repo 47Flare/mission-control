@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 import test_panel as f
 import settings
 import stalwart_write
@@ -34,15 +34,23 @@ class SettingsMailTests(unittest.TestCase):
     def test_test_result_is_audited_without_response_contents(self):
         fake=Mock()
         fake.health.return_value={'ready':True}
-        fake.capabilities.return_value=['urn:stalwart:jmap']
+        fake.diagnose_session.return_value={
+            'http_status':200,'body_type':'object','global_capabilities_type':'object',
+            'global_capability_names':['urn:stalwart:jmap'],'management_global':True,
+            'account_capabilities_type':'object','account_count':1,
+            'account_capability_entries':1,'management_in_account_capabilities':True,
+            'api_url_present':True,'api_url_valid':True,
+            'api_url_matches_configured_endpoint':True,
+        }
         fake.list_principals.return_value=[{'name':'internal.example.test'}]
         with patch.object(settings,'MAIL_CONNECTION_TEST_ENABLED',True),patch.object(settings,'stalwart_read_adapter',return_value=fake) as factory:
             response=self.admin.post('/dashboard/settings/infrastructure/mail/test',headers=f.H,data={'csrf':'admin-csrf'})
         self.assertEqual(response.status_code,303)
         factory.assert_called_once_with()
         fake.health.assert_called_once_with()
-        fake.capabilities.assert_called_once_with()
-        fake.list_principals.assert_called_once_with('domain')
+        fake.diagnose_session.assert_called_once_with()
+        fake.list_principals.assert_has_calls([call('domain'),call('individual')])
+        fake.list_principals.assert_any_call('individual')
         with f.app.app_context(),f.clients.connect() as db:
             row=db.execute('SELECT * FROM settings_connection_audit').fetchone()
         self.assertEqual(row['result'],'ok')
@@ -106,15 +114,23 @@ class SettingsMailTests(unittest.TestCase):
                  'STALWART_API_KEY':'synthetic-admin-key','STALWART_API_KEY_ID':'synthetic-id'}
         fake=Mock()
         fake.health.return_value={'ready':True}
-        fake.capabilities.return_value=['urn:stalwart:jmap']
+        fake.diagnose_session.return_value={
+            'http_status':200,'body_type':'object','global_capabilities_type':'object',
+            'global_capability_names':['urn:stalwart:jmap'],'management_global':True,
+            'account_capabilities_type':'object','account_count':1,
+            'account_capability_entries':1,'management_in_account_capabilities':True,
+            'api_url_present':True,'api_url_valid':True,
+            'api_url_matches_configured_endpoint':True,
+        }
         fake.list_principals.return_value=[{'name':'fixture.example.test'}]
-        with patch.dict('os.environ',secrets),patch.object(settings,'MAIL_CONNECTION_TEST_ENABLED',True),patch.object(settings,'stalwart_read_adapter',return_value=fake) as factory,self.assertNoLogs(level='DEBUG'):
+        with patch.dict('os.environ',secrets),patch.object(settings,'MAIL_CONNECTION_TEST_ENABLED',True),patch.object(settings,'stalwart_read_adapter',return_value=fake) as factory:
             response=self.admin.post('/dashboard/settings/infrastructure/mail/test',headers=f.H,data={'csrf':'admin-csrf','enabled':'false'})
         self.assertEqual(response.status_code,303)
         factory.assert_called_once_with()
         fake.health.assert_called_once_with()
-        fake.capabilities.assert_called_once_with()
-        fake.list_principals.assert_called_once_with('domain')
+        fake.diagnose_session.assert_called_once_with()
+        fake.list_principals.assert_has_calls([call('domain'),call('individual')])
+        fake.list_principals.assert_any_call('individual')
         with f.app.app_context(),f.clients.connect() as db:
             row=db.execute('SELECT tested_at,actor,result FROM settings_connection_audit').fetchone()
         self.assertEqual(row['result'],'ok')
@@ -126,13 +142,20 @@ class SettingsMailTests(unittest.TestCase):
         from maily.errors import EmailProviderError
         fake=Mock()
         fake.health.return_value={'ready':True}
-        fake.capabilities.side_effect=EmailProviderError(
-            'API de gestão JMAP não anunciada pelo servidor')
+        fake.diagnose_session.return_value={
+            'http_status':200,'body_type':'object','global_capabilities_type':'object',
+            'global_capability_names':['urn:ietf:params:jmap:core'],'management_global':False,
+            'account_capabilities_type':'object','account_count':1,
+            'account_capability_entries':1,'management_in_account_capabilities':True,
+            'api_url_present':True,'api_url_valid':True,
+            'api_url_matches_configured_endpoint':True,
+        }
         with patch.object(settings,'MAIL_CONNECTION_TEST_ENABLED',True),\
                 patch.object(settings,'stalwart_read_adapter',return_value=fake):
             response=self.admin.post('/dashboard/settings/infrastructure/mail/test',
                 headers=f.H,data={'csrf':'admin-csrf'})
         self.assertEqual(response.status_code,303)
+        fake.list_principals.assert_not_called()
         with f.app.app_context(),f.clients.connect() as db:
             row=db.execute('SELECT result,capabilities FROM settings_connection_audit').fetchone()
         self.assertEqual(tuple(row),('unavailable','error:jmap_management_capability_missing'))

@@ -67,7 +67,7 @@ class StalwartAdapter:
         if self.base_url:
             self.session.mount('https://', _SNIAdapter(API_HOSTNAME))
 
-    def _request(self, method, path, payload=None):
+    def _request(self, method, path, payload=None, *, include_status=False):
         if not self.base_url or not self.api_key:
             raise EmailProviderError('Fornecedor de email indisponível')
         url = self.base_url + path
@@ -79,14 +79,21 @@ class StalwartAdapter:
                 **({'Content-Type': 'application/json'} if payload is not None else {}),
             }, json=payload, timeout=self.timeout, verify=True, allow_redirects=False, stream=True)
             if 300 <= response.status_code < 400:
+                status_code = response.status_code
                 response.close()
-                raise EmailProviderError('Redirecionamento rejeitado')
+                error=EmailProviderError('Redirecionamento rejeitado');error.http_status=status_code
+                raise error
             if response.status_code in (401, 403):
+                status_code = response.status_code
                 response.close()
-                raise EmailProviderError('Autenticação ou autorização Stalwart recusada')
+                error=EmailProviderError('Autenticação ou autorização Stalwart recusada');error.http_status=status_code
+                raise error
             if response.status_code != 200:
+                status_code = response.status_code
                 response.close()
-                raise EmailProviderError('Stalwart indisponível')
+                error=EmailProviderError('Stalwart indisponível');error.http_status=status_code
+                raise error
+            status_code = response.status_code
             chunks=[];size=0
             for chunk in response.iter_content(65536):
                 size += len(chunk)
@@ -99,14 +106,20 @@ class StalwartAdapter:
         except EmailProviderError:
             raise
         except requests.Timeout as exc:
-            raise EmailProviderError('Tempo limite ao consultar Stalwart') from exc
+            error=EmailProviderError('Tempo limite ao consultar Stalwart')
+            error.http_status=None
+            raise error from exc
         except requests.RequestException as exc:
-            raise EmailProviderError('Falha de ligação ao Stalwart') from exc
+            error=EmailProviderError('Falha de ligação ao Stalwart')
+            error.http_status=None
+            raise error from exc
         except (ValueError, TypeError) as exc:
-            raise EmailProviderError('Resposta Stalwart inválida') from exc
+            error=EmailProviderError('Resposta Stalwart inválida')
+            error.http_status=locals().get('status_code')
+            raise error from exc
         if not isinstance(data, dict):
             raise EmailProviderError('Resposta Stalwart inválida')
-        return data
+        return (data, status_code) if include_status else data
 
     def _get(self, path):
         return self._request('GET', path)
@@ -171,6 +184,49 @@ class StalwartAdapter:
         if not isinstance(capabilities, dict) or 'urn:stalwart:jmap' not in capabilities:
             raise EmailProviderError('API de gestão JMAP não anunciada pelo servidor')
         return data
+
+    def diagnose_session(self):
+        """Return bounded JMAP session metadata without exposing account data."""
+        data, status_code = self._request('GET', '/jmap/session', include_status=True)
+        global_caps=data.get('capabilities')
+        accounts=data.get('accounts')
+        global_names=sorted(key for key in global_caps if isinstance(key,str)) if isinstance(global_caps,dict) else []
+        account_capability_count=0
+        account_management_advertised=False
+        if isinstance(accounts,dict):
+            for account in accounts.values():
+                account_caps=account.get('accountCapabilities') if isinstance(account,dict) else None
+                if isinstance(account_caps,dict):
+                    names=[key for key in account_caps if isinstance(key,str)]
+                    account_capability_count += len(names)
+                    account_management_advertised |= 'urn:stalwart:jmap' in names
+        api_url=data.get('apiUrl')
+        valid_api_url=False
+        matches_configured_endpoint=False
+        if isinstance(api_url,str):
+            try:
+                parsed=urlsplit(api_url)
+                valid_api_url=(parsed.scheme.lower()=='https' and parsed.hostname is not None
+                    and parsed.username is None and parsed.password is None
+                    and parsed.port in (None,443) and parsed.path in ('/jmap','/jmap/'))
+                matches_configured_endpoint=(valid_api_url and parsed.hostname.lower() in ALLOWED_ENDPOINT_HOSTS
+                    and self.base_url in ('https://'+parsed.hostname.lower(),))
+            except ValueError:
+                pass
+        return {
+            'http_status': status_code,
+            'body_type': 'object',
+            'global_capabilities_type': 'object' if isinstance(global_caps,dict) else type(global_caps).__name__,
+            'global_capability_names': global_names,
+            'management_global': 'urn:stalwart:jmap' in global_names,
+            'account_capabilities_type': 'object' if isinstance(accounts,dict) else type(accounts).__name__,
+            'account_count': len(accounts) if isinstance(accounts,dict) else 0,
+            'account_capability_entries': account_capability_count,
+            'management_in_account_capabilities': account_management_advertised,
+            'api_url_present': isinstance(api_url,str) and bool(api_url),
+            'api_url_valid': valid_api_url,
+            'api_url_matches_configured_endpoint': matches_configured_endpoint,
+        }
 
     def health(self):
         """Check the documented HTTP readiness status; the body is unspecified."""
