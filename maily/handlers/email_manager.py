@@ -498,18 +498,24 @@ def admin_list():
 
 def _core_admin_list(query, owner_filter):
     """Core-native read view plus explicit account/service association choices."""
+    stage = "configuration"
     try:
         configured = bool(core.configuration.get_secret('STALWART_API_KEY'))
+        stage = "stalwart_inventory"
         snapshot = (adapter().read_only_inventory() if configured else
                     {"domains": [], "accounts": []})
+        stage = "core_account_directory"
         accounts = core.account_directory.list_active()
         service_choices = []
         for account in accounts:
+            stage = "core_account_context"
             account_context = core.account_context(account["id"])
             if account_context is None:
                 continue
+            stage = "core_owned_services"
             for service in core.resource_context.own_services(context=account_context):
                 if service.get("service_key") == "maily.email":
+                    stage = "core_service_entitlements"
                     limits = core.entitlements.limits_for_service(
                         "maily.email", permission=MAILBOX_PERMISSION,
                         context=account_context)
@@ -519,6 +525,7 @@ def _core_admin_list(query, owner_filter):
                         "mailbox_limit": limits.get("mailboxes", {}).get("value"),
                         "storage_limit": limits.get("storage", {}).get("value"),
                     })
+        stage = "maily_private_storage"
         with core.plugin_storage.transaction() as db:
             links = {row["domain"].casefold(): dict(row) for row in db.execute(
                 "SELECT domain,account_id,service_id,resource_id,created_at "
@@ -550,14 +557,48 @@ def _core_admin_list(query, owner_filter):
             q=query, owner=owner_filter, csrf=core.identity.csrf_token(),
             configured=configured,
             sync_status='available' if configured else 'Não configurado',
+            association_missing=bool(configured and not service_choices),
             synced_at=stamp() if configured else None,
             creation_domains=[], lab_ui_enabled=False, write_enabled=False,
             new_domain_key='',
         )
-    except (MailyServiceUnavailable, EmailProviderError, PermissionError, RuntimeError):
+    except (MailyServiceUnavailable, EmailProviderError, PermissionError, RuntimeError) as exc:
+        # Log only the bounded exception class and safe service-state code. Never
+        # include request data, endpoint values, or provider response bodies.
+        code = str(exc)
+        if not re.fullmatch(r"[a-z][a-z0-9_]{0,79}", code):
+            code = "unspecified"
+        current_app.logger.warning("maily_inventory_unavailable stage=%s error_type=%s code=%s",
+                                  stage, type(exc).__name__, code)
+        if isinstance(exc, MailyServiceUnavailable):
+            message = _service_unavailable_message(exc)
+        elif isinstance(exc, EmailProviderError):
+            message = 'Não foi possível descobrir, autenticar ou consultar o inventário remoto de email.'
+        elif isinstance(exc, PermissionError):
+            message = 'O Core recusou o acesso ao contexto, serviço ou limites contratuais de email.'
+        else:
+            message = 'Não foi possível consultar serviços de email no Core.'
         return render_template('maily/email_error.html',
-            message='Não foi possível validar os serviços e consultar o inventário de email.',
+            message=message,
             csrf=core.identity.csrf_token()), 503
+
+
+def _service_unavailable_message(exc):
+    """Translate known Core/account states without exposing contract details."""
+    messages = {
+        "email_service_not_associated": (
+            "Não existe um serviço de email ativo associado a esta conta no Core. "
+            "Peça ao Superadmin para configurar o serviço e associar os domínios explicitamente."
+        ),
+        "email_limits_unavailable": "Os limites contratuais do serviço de email não estão disponíveis no Core.",
+        "email_limits_invalid": "O Core devolveu limites contratuais de email inválidos.",
+        "email_entitlement_unknown": "O serviço de email ainda não tem limites contratuais completos configurados.",
+        "email_service_contract_unavailable": "O Core não disponibiliza os contratos necessários para consultar o serviço de email.",
+        "account_context_unavailable": "Não foi possível obter um contexto de conta autorizado.",
+        "account_context_denied": "A conta selecionada não está ativa ou não está autorizada.",
+    }
+    reason = str(exc)
+    return messages.get(reason, "Não foi possível validar o serviço de email no Core.")
 
 
 def associate_remote_domain():

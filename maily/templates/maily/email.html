@@ -1,8 +1,10 @@
 {% extends 'maily/client_base.html' %}
 {% block title %}{{ maily_text('Email', 'Email') }}{% endblock %}
 {% block content %}
+<section class="maily-page">
 <h1>{{ maily_text('Gestor de email', 'Email manager') }}</h1>
 <p>{{ maily_text('As escritas reais estão disponíveis apenas quando o fornecedor e as autorizações operacionais estão ativos.', 'Real writes are available only when the provider and operational authorizations are active.') }}</p>
+{% if association_missing %}<p role="status">{{ maily_text('Não existe um serviço de email ativo associado no Core. Os domínios remotos permanecem sem associação; nenhuma associação foi criada.', 'There is no active email service associated in Core. Remote domains remain unassigned; no association was created.') }}</p>{% endif %}
 <section class="group">
   <p><span>{{ maily_text('Fonte de dados:', 'Data source:') }}</span> <span>{{ maily_status(sync_status) }}</span>{% if synced_at %} · <span>{{ maily_text('Consultado em', 'Queried at') }}</span> {{ synced_at|maily_local_time }}{% endif %}</p>
   <p>{{ maily_text('As associações de clientes vêm do catálogo local e das permissões do BO; os recursos remotos sem associação não são atribuídos automaticamente.', 'Client assignments come from the local catalogue and Core permissions; unassigned remote resources are never assigned automatically.') }}</p>
@@ -40,4 +42,5 @@
   {% endif %}
 {% else %}<p>{{ maily_text('Não há domínios de email para apresentar.', 'There are no email domains to display.') }}</p>{% endfor %}
 </div>
+</section>
 {% endblock %}
