@@ -121,3 +121,20 @@ class SettingsMailTests(unittest.TestCase):
         for secret in secrets.values():
             self.assertNotIn(secret,str(tuple(row)))
             self.assertNotIn(secret.encode(),response.data)
+
+    def test_missing_management_capability_is_audited_as_safe_code(self):
+        from maily.errors import EmailProviderError
+        fake=Mock()
+        fake.health.return_value={'ready':True}
+        fake.capabilities.side_effect=EmailProviderError(
+            'API de gestão JMAP não anunciada pelo servidor')
+        with patch.object(settings,'MAIL_CONNECTION_TEST_ENABLED',True),\
+                patch.object(settings,'stalwart_read_adapter',return_value=fake):
+            response=self.admin.post('/dashboard/settings/infrastructure/mail/test',
+                headers=f.H,data={'csrf':'admin-csrf'})
+        self.assertEqual(response.status_code,303)
+        with f.app.app_context(),f.clients.connect() as db:
+            row=db.execute('SELECT result,error_code FROM settings_connection_audit').fetchone()
+        self.assertEqual(tuple(row),('unavailable','jmap_management_capability_missing'))
+        page=self.admin.get('/dashboard/settings/infrastructure/mail',headers=f.H)
+        self.assertIn(b'jmap_management_capability_missing',page.data)

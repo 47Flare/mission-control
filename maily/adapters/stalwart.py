@@ -215,13 +215,16 @@ class StalwartAdapter:
 
     def read_only_inventory(self):
         """Bounded privacy-conscious inventory; only read JMAP methods are used."""
+        # Do not attempt configuration-object queries unless the session has
+        # advertised the management API for this credential.
+        capabilities = self.capabilities()
         domains = self.list_principals('domain')
         accounts = self.list_principals('individual')
         return {
             "domains": domains,
             "accounts": accounts,
             "counts": {"domains": len(domains), "accounts": len(accounts)},
-            "capabilities": self.capabilities(),
+            "capabilities": capabilities,
         }
 
     def list_mailing_lists(self, domain_id=None, include_recipients=False):

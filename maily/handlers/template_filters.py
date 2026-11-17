@@ -51,6 +51,7 @@ _STATUS_TRANSLATIONS = {
     "alias_delete": ("Remoção de alias", "Alias removal"),
     "delete_account": ("Eliminação de caixa", "Mailbox deletion"),
     "ready": ("Pronto", "Ready"), "not_configured": ("Não configurado", "Not configured"),
+    "api de gestão jmap não anunciada": ("API de gestão JMAP não anunciada", "JMAP management API not advertised"),
 }
 
 

@@ -574,6 +574,21 @@ def _core_admin_list(query, owner_filter):
         if isinstance(exc, MailyServiceUnavailable):
             message = _service_unavailable_message(exc)
         elif isinstance(exc, EmailProviderError):
+            if code == "jmap_management_capability_missing":
+                return render_template(
+                    'maily/email.html', domains=[], customers=[], service_choices=[],
+                    q=query, owner=owner_filter, csrf=core.identity.csrf_token(),
+                    configured=True,
+                    sync_status='API de gestão JMAP não anunciada', synced_at=None,
+                    provider_notice=(
+                        'O endpoint respondeu à descoberta JMAP, mas não anunciou '
+                        'a capacidade de gestão necessária para consultar o inventário '
+                        'com esta credencial. Verifique no Stalwart a autorização '
+                        'desta credencial para a API de gestão. Nenhuma associação '
+                        'foi criada e nenhuma escrita remota foi enviada.'),
+                    association_missing=False, creation_domains=[],
+                    lab_ui_enabled=False, write_enabled=False, new_domain_key='',
+                )
             message = 'Não foi possível descobrir, autenticar ou consultar o inventário remoto de email.'
         elif isinstance(exc, PermissionError):
             message = 'O Core recusou o acesso ao contexto, serviço ou limites contratuais de email.'

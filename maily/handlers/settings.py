@@ -62,7 +62,7 @@ def _mail_server_context(message=None):
     except EmailProviderError:
         pass
     with _settings_transaction() as db:
-        last=db.execute('SELECT tested_at,result,capabilities FROM settings_connection_audit ORDER BY id DESC LIMIT 1').fetchone()
+        last=db.execute('SELECT tested_at,result,capabilities,error_code FROM settings_connection_audit ORDER BY id DESC LIMIT 1').fetchone()
     if last:
         last=dict(last)
         last['capability_list']=[value for value in last.get('capabilities','').split('\n') if value]
@@ -76,10 +76,12 @@ def initialise():
         db.execute('''CREATE TABLE IF NOT EXISTS settings_connection_audit (
             id INTEGER PRIMARY KEY, tested_at TEXT NOT NULL, actor TEXT NOT NULL,
             result TEXT NOT NULL CHECK(result IN ('ok','unavailable')),
-            capabilities TEXT NOT NULL DEFAULT '')''')
+            capabilities TEXT NOT NULL DEFAULT '', error_code TEXT NOT NULL DEFAULT '')''')
         columns={row['name'] for row in db.execute('PRAGMA table_info(settings_connection_audit)')}
         if 'capabilities' not in columns:
             db.execute("ALTER TABLE settings_connection_audit ADD COLUMN capabilities TEXT NOT NULL DEFAULT ''")
+        if 'error_code' not in columns:
+            db.execute("ALTER TABLE settings_connection_audit ADD COLUMN error_code TEXT NOT NULL DEFAULT ''")
 
 
 @bp.get('/dashboard/settings')
@@ -102,6 +104,7 @@ def test_mail_server():
             'Teste de ligação desativado por segurança. Nenhuma consulta externa foi executada.'))
     result='unavailable'
     capabilities=[]
+    error_code=''
     stage='readiness'
     try:
         provider=stalwart_read_adapter()
@@ -116,13 +119,14 @@ def test_mail_server():
             raise EmailProviderError('Capacidades Stalwart inválidas')
         result='ok'
     except EmailProviderError as exc:
+        error_code=safe_provider_error_code(exc)
         current_app.logger.warning(
             "maily_stalwart_diagnostic stage=%s code=%s",
-            stage, safe_provider_error_code(exc))
+            stage, error_code)
     with _settings_transaction() as db:
-        db.execute('INSERT INTO settings_connection_audit(tested_at,actor,result,capabilities) VALUES(?,?,?,?)',
+        db.execute('INSERT INTO settings_connection_audit(tested_at,actor,result,capabilities,error_code) VALUES(?,?,?,?,?)',
             (datetime.now(timezone.utc).isoformat(),core.identity.admin_subject(),result,
-             '\n'.join(sorted(set(capabilities))[:32]) if result=='ok' else ''))
+             '\n'.join(sorted(set(capabilities))[:32]) if result=='ok' else '', error_code))
     core.audit.record(core.identity.admin_subject(),'stalwart_diagnostic','provider:stalwart',
                       'ready; capabilities=' + ','.join(sorted(set(capabilities))[:32]) if result=='ok' else 'unavailable')
     return redirect('/dashboard/settings/infrastructure/mail',code=303)

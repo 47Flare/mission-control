@@ -98,6 +98,14 @@ class StalwartJmapTests(unittest.TestCase):
         self.assertEqual(session.calls[0][1], 'https://mx.47flare.com/jmap/session')
         self.assertEqual(session.calls[0][2]['headers']['Authorization'], 'Bearer fixture-key')
 
+    def test_inventory_stops_before_queries_when_management_capability_is_missing(self):
+        adapter, session = self.adapter([Response({'capabilities': {
+            'urn:ietf:params:jmap:core': {}
+        }})])
+        with self.assertRaisesRegex(EmailProviderError, 'não anunciada'):
+            adapter.read_only_inventory()
+        self.assertEqual([call[0] for call in session.calls], ['GET'])
+
     def test_health_uses_http_status_and_does_not_send_bearer_key(self):
         adapter, session = self.adapter([Response({}, status=200)])
         self.assertEqual(adapter.health(), {'ready': True})
