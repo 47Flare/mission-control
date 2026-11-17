@@ -90,6 +90,12 @@ class PluginStorageProvider(Protocol):
     def for_plugin(self, plugin_id: str) -> PluginStorage: ...
 
 
+class ServiceEntitlementsView(Protocol):
+    """Read the active package's numeric ceilings for an authorized service."""
+    def limits_for_service(self, service_key: str, *, permission: str,
+                           context: ClientContext | None = None) -> Mapping[str, Mapping[str, Any]]: ...
+
+
 class HostingContextResolver(Protocol):
     def __call__(self, hosting_id: str) -> HostingContext | None: ...
 

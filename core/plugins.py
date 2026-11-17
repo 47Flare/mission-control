@@ -413,6 +413,9 @@ class PluginManager:
                                          source.manifest.events,
                                          source.manifest.permissions,
                                          source.manifest.notification_events)
+                elif callable(scope) and key == "core.service_entitlements":
+                    allowed[key] = scope(source.manifest.name,
+                                         source.manifest.permissions)
                 else:
                     allowed[key] = scope(source.manifest.name) if callable(scope) else capability
         configuration = getattr(self.services, "plugin_configuration", None)

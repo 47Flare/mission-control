@@ -317,6 +317,7 @@ class AdministrationStore:
                     definition = {}
                 package["latest_capabilities"] = definition.get("capabilities", [])
                 package["latest_features"] = definition.get("features", [])
+                package["latest_service_limits"] = definition.get("service_limits", {})
             result["grants"].extend(dict(row) for row in db.execute("""SELECT g.*,u.display_name,a.name AS account_name
                 FROM core_plugin_permission_grants g JOIN core_users u ON u.id=g.user_id
                 JOIN core_accounts a ON a.id=g.account_id WHERE g.revoked_at IS NULL
@@ -949,7 +950,9 @@ class AdministrationStore:
             raise ValueError("capability_invalid")
         return value
 
-    def create_package(self, actor, name, description, capabilities, *, features=(), available_capabilities=None, available_features=None):
+    def create_package(self, actor, name, description, capabilities, *, features=(),
+                       service_limits=None, available_capabilities=None,
+                       available_features=None):
         """Create package v1; definitions are immutable and contain no secrets."""
         import json
         actor, name = _text(actor, 200), _text(name)
@@ -958,7 +961,9 @@ class AdministrationStore:
             raise ValueError("package_definition_invalid")
         normalized = self._available_capabilities(capabilities, available_capabilities)
         normalized_features = self._available_features(features, available_features)
-        definition = {"capabilities": normalized, "features": normalized_features}
+        from .service_entitlements import normalize_service_limits
+        definition = {"capabilities": normalized, "features": normalized_features,
+                      "service_limits": normalize_service_limits(service_limits)}
         package_id, now = "pkg_" + uuid4().hex, _now()
         db = self._connect()
         try:
@@ -974,6 +979,7 @@ class AdministrationStore:
         finally: db.close()
 
     def create_package_version(self, actor, package_id, capabilities, *, features=None,
+                               service_limits=None,
                                available_capabilities=None, available_features=None):
         """Publish a new immutable package definition without changing existing assignments."""
         import json
@@ -989,14 +995,19 @@ class AdministrationStore:
                 raise ValueError("record_not_available")
             previous = db.execute("SELECT definition_json FROM core_package_versions WHERE package_id=? ORDER BY version DESC LIMIT 1",
                                   (package_id,)).fetchone()
+            try:
+                previous_definition = json.loads(previous[0]) if previous else {}
+            except (TypeError, ValueError):
+                previous_definition = {}
             if features is None:
-                try:
-                    features = json.loads(previous[0]).get("features", []) if previous else []
-                except (TypeError, ValueError):
-                    features = []
+                features = previous_definition.get("features", [])
             normalized_features = self._available_features(features, available_features)
+            if service_limits is None:
+                service_limits = previous_definition.get("service_limits", {})
+            from .service_entitlements import normalize_service_limits
+            normalized_limits = normalize_service_limits(service_limits)
             version = db.execute("SELECT COALESCE(MAX(version),0)+1 FROM core_package_versions WHERE package_id=?",(package_id,)).fetchone()[0]
-            db.execute("INSERT INTO core_package_versions VALUES(?,?,?,?,?)",(package_id,version,json.dumps({"capabilities":normalized,"features":normalized_features},sort_keys=True,separators=(",",":")),actor,now))
+            db.execute("INSERT INTO core_package_versions VALUES(?,?,?,?,?)",(package_id,version,json.dumps({"capabilities":normalized,"features":normalized_features,"service_limits":normalized_limits},sort_keys=True,separators=(",",":")),actor,now))
             db.executemany("INSERT INTO core_package_entitlements VALUES(?,?,?,?,?)",[(package_id,version,cap,"*",now) for cap in normalized])
             db.execute("UPDATE core_packages SET updated_at=? WHERE id=?",(now,package_id))
             db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?, 'package.version_created','package',?)",(now,actor,package_id+":"+str(version)))
@@ -1463,7 +1474,9 @@ class AdministrationStore:
         finally:
             db.close()
 
-    def update_package(self, actor, package_id, name, description, capabilities, *, features=(), available_capabilities=None, available_features=None):
+    def update_package(self, actor, package_id, name, description, capabilities, *,
+                       features=(), service_limits=None,
+                       available_capabilities=None, available_features=None):
         actor, package_id, name = _text(actor,200), _text(package_id,64), _text(name)
         description = _optional_text(description,1000,multiline=True)
         capabilities = self._available_capabilities(capabilities,available_capabilities)
@@ -1478,9 +1491,19 @@ class AdministrationStore:
                                  (package_id,)).fetchone()[0]
             if current is None:
                 raise ValueError("record_not_found")
-            definition = __import__("json").dumps({"capabilities":capabilities,"features":features},sort_keys=True,separators=(",",":"))
             latest = db.execute("SELECT definition_json FROM core_package_versions WHERE package_id=? AND version=?",
                                 (package_id,current)).fetchone()[0]
+            try:
+                latest_definition = __import__("json").loads(latest)
+            except (TypeError, ValueError):
+                latest_definition = {}
+            if service_limits is None:
+                service_limits = latest_definition.get("service_limits", {})
+            from .service_entitlements import normalize_service_limits
+            definition = __import__("json").dumps({
+                "capabilities":capabilities,"features":features,
+                "service_limits":normalize_service_limits(service_limits)},
+                sort_keys=True,separators=(",",":"))
             db.execute("UPDATE core_packages SET name=?,description=?,updated_at=? WHERE id=?",
                        (name,description,now,package_id))
             if latest != definition:
@@ -1562,6 +1585,40 @@ class AdministrationStore:
                   AND a.status='active' ORDER BY s.id LIMIT 2""",
                 (account_id, plugin_id, plugin_id, service_key)).fetchall()
             return rows[0][0] if len(rows) == 1 else None
+        finally:
+            db.close()
+
+    def service_limits_for_account(self, account_id, service_key):
+        """Return conservative numeric ceilings from active assigned package versions."""
+        import json
+        from .service_entitlements import normalize_service_limits
+        account_id, service_key = _text(account_id, 64), _text(service_key, 128)
+        now, db = _now(), self._connect()
+        try:
+            rows = db.execute("""SELECT v.definition_json
+                FROM core_account_packages ap
+                JOIN core_packages p ON p.id=ap.package_id
+                JOIN core_package_versions v
+                  ON v.package_id=ap.package_id AND v.version=ap.package_version
+                JOIN core_accounts a ON a.id=ap.account_id
+                WHERE ap.account_id=? AND ap.status='active' AND p.status='active'
+                  AND a.status='active' AND ap.starts_at<=?
+                  AND (ap.ends_at IS NULL OR ap.ends_at>?)""",
+                (account_id, now, now)).fetchall()
+            result = {}
+            for row in rows:
+                try:
+                    definition = json.loads(row["definition_json"])
+                except (TypeError, ValueError):
+                    raise ValueError("package_definition_invalid")
+                limits = normalize_service_limits(definition.get("service_limits", {}))
+                for key, candidate in limits.get(service_key, {}).items():
+                    current = result.get(key)
+                    if current is not None and current["unit"] != candidate["unit"]:
+                        raise ValueError("package_limit_unit_conflict")
+                    if current is None or candidate["value"] < current["value"]:
+                        result[key] = candidate
+            return result
         finally:
             db.close()
 

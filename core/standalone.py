@@ -412,6 +412,11 @@ def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state
         auth.services.identity, auth.services.authorization,
         administration.account_is_active)
     client_context = getattr(auth.services, "client_context", None) or (lambda: None)
+    from .service_entitlements import AccountServiceEntitlements
+    service_entitlements = AccountServiceEntitlements(
+        administration, auth.services.identity, auth.services.authorization,
+        client_context, account_context, administration.resource_service_id_for_key,
+        audit=auth.services.audit)
     from .plugin_events import SQLitePluginEventOutbox
     event_outbox = SQLitePluginEventOutbox(
         root / "plugin-events.sqlite3", identity=auth.services.identity,
@@ -449,6 +454,7 @@ def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state
             "core.account_context": account_context,
             "core.account_directory": account_directory,
             "core.events": event_outbox,
+            "core.service_entitlements": service_entitlements,
         })
     try:
         auth = replace(auth, services=services)

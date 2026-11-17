@@ -2,11 +2,12 @@
 
 from .app import create_core_app
 from .contracts import (CORE_API_VERSION, AccountContextResolver, PluginStorage,
-                        PluginStorageProvider, ResourceRegistryView)
+                        PluginStorageProvider, ResourceRegistryView,
+                        ServiceEntitlementsView)
 from .plugins import PluginManager
 from .plugin_sources import PluginDistributionSpec
 
 __all__ = ["CORE_API_VERSION", "AccountContextResolver", "PluginStorage",
            "PluginStorageProvider", "PluginManager", "PluginDistributionSpec",
-           "ResourceRegistryView",
+           "ResourceRegistryView", "ServiceEntitlementsView",
            "create_core_app"]

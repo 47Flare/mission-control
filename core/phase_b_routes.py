@@ -6,6 +6,7 @@ they never provision remote resources.
 """
 from __future__ import annotations
 
+import json
 import secrets
 import re
 
@@ -364,11 +365,15 @@ def register_phase_b_routes(app, store):
                 result=store.create_package(identity.subject_id,request.form.get("name",""),
                     request.form.get("description",""),request.form.getlist("capabilities"),
                     features=request.form.getlist("features"),
+                    service_limits=(json.loads(request.form["service_limits"])
+                                    if "service_limits" in request.form else None),
                     available_capabilities=tuple(capabilities),available_features=tuple(features))
             elif action=="update":
                 result=store.update_package(identity.subject_id,request.form.get("package_id",""),
                     request.form.get("name",""),request.form.get("description",""),
                     request.form.getlist("capabilities"),features=request.form.getlist("features"),
+                    service_limits=(json.loads(request.form["service_limits"])
+                                    if "service_limits" in request.form else None),
                     available_capabilities=tuple(capabilities),available_features=tuple(features))
             elif action=="duplicate":
                 result=store.duplicate_package(identity.subject_id,request.form.get("package_id",""),request.form.get("name",""))
@@ -490,7 +495,9 @@ def register_phase_b_routes(app, store):
         try:
             package_id = store.create_package(identity.subject_id, payload.get("name", ""),
                 payload.get("description", ""), payload.get("capabilities", []),
-                features=payload.get("features", []), available_capabilities=tuple(capabilities),
+                features=payload.get("features", []),
+                service_limits=payload.get("service_limits"),
+                available_capabilities=tuple(capabilities),
                 available_features=tuple(features))
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
@@ -505,6 +512,7 @@ def register_phase_b_routes(app, store):
             version = store.update_package(identity.subject_id, package_id,
                 payload.get("name", ""), payload.get("description", ""),
                 payload.get("capabilities", []), features=payload.get("features", []),
+                service_limits=payload.get("service_limits"),
                 available_capabilities=tuple(capabilities), available_features=tuple(features))
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
