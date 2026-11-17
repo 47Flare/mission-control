@@ -1,24 +1,43 @@
-# SQL Manager — contexto explícito do Superadmin
+# SQL Manager — contexto Superadmin (0.6.2)
 
-## Contratos considerados
+## Contratos utilizados
 
-Esta adaptação mantém Plugin Contract v1.0 e Core API 1.1.0, com Resource Registry v1. Usa as capacidades host-owned `core.account_directory` e `core.account_context` e o contrato de Service Entitlements quando aplicável. Não altera o Core.
+- Plugin Contract v1.0 / Core API 1.1.0.
+- Resource Registry v1 e Administrative Read Context v1.
+- Plugin Host Capabilities v1: `core.account_context` e `core.account_directory`.
+- Service Entitlements com contexto administrativo.
+
+As assinaturas do Registry usadas são `discover(resource_type, *, permission, context=None)`,
+`get(resource_id, *, permission, context=None)`, `related(resource_id, relation_type, *, permission, context=None)` e
+`discover_services(resource_type, *, permission, context=None)`. `own_services` e `resolve_service_id` recebem
+`permission` e `context` opcionais; a consulta a entitlements usa
+`limits_for_service(service_key, *, permission, context=None)`. O contexto é resolvido de novo através de
+`core.account_context(account_id)` para cada pedido e nunca é guardado pelo plugin.
 
 ## Comportamento
 
-`/sql-manager` continua a obter a conta de uma sessão cliente autenticada através do `client_context` do Core. Um parâmetro `account_id` enviado por um cliente é ignorado como fonte de identidade: a conta continua a ser a da sessão selecionada.
+Clientes mantêm o caminho existente sem `context=`. Para Superadmin, o seletor lista contas ativas através de
+`core.account_directory.list_active()`, resolve a conta escolhida pelo Core, confirma a associação ativa
+`sql-manager.sql`, e usa o contexto validado em consultas de serviço, entitlements e leituras do Registry.
+O identificador recebido do browser é só uma chave de resolução; nunca prova autorização. A conta e o contexto
+são validados novamente a cada pedido e a seleção A/B não é persistida.
 
-Uma sessão Superadmin recebe uma página de seleção que lista apenas contas ativas via `core.account_directory.list_active()`. A conta escolhida é resolvida novamente em cada pedido por `core.account_context(account_id)`. O plugin confirma a associação ativa SQL Manager através de `context.resources.own_services(context=...)`. Não constrói nem persiste `ClientContext` e não trata essa seleção como uma sessão cliente.
+O Superadmin pode consultar recursos `database` em `/sql-manager/api/admin/databases?account_id=<id>`.
+Cada linha fica limitada à conta escolhida pelo Core e aos scopes que o host aprovou. Antes de uma operação SQL,
+o plugin continua a validar a pertença ao serviço, servidor e recurso.
 
-## Limite do Resource Registry v1
+## Limite de autorização
 
-No contrato atualmente implementado, `own_services` e `resolve_service_id` aceitam o contexto administrativo explícito. As operações de recurso `discover`, `get` e `related` não aceitam esse argumento e continuam vinculadas ao `client_context` atual. Consequentemente, a página Superadmin pode validar a conta/associação, mas as rotas de operações SQL devolvem `409 superadmin_client_resource_context_unavailable`. Nenhuma ligação MariaDB ou operação SQL é executada nesse fluxo.
+Administrative Read Context v1 só permite `discover`, `get`, `related` e `discover_services`; não permite
+`register`, `update`, `invalidate`, `relate` ou `unrelate`. Por isso, o SQL Manager não reconcilia metadados
+nem executa escrita SQL em nome de Superadmin através deste caminho. Rotas de mutação devolvem 403 antes de
+aceder à porta SQL. A gestão operacional continua a exigir uma sessão cliente com as permissões SQL normais.
 
-Não se substitui `discover/get` por acesso a SQLite, nem se usa `register` como mecanismo de leitura ou autorização. A gestão dos dados exige uma sessão de membro cliente até existir uma extensão aprovada do Registry que suporte operações de leitura com `ClientContext` explícito e revalide autorização, propriedade, serviço e recurso em cada pedido. Se essa extensão for criada, as chamadas administrativas a `core.service_entitlements.limits_for_service` terão também de receber o mesmo contexto explícito.
+Não se infere acesso ao SQL a partir de `admin:accounts:view`, nem se substitui o modelo de autorização SQL.
 
 ## Aprovação do host
 
-Para publicar a página de seleção, a fonte `sql-manager` precisa de allowlist host-owned para:
+Adicionar, na allowlist privada da fonte `sql-manager`, sem alterar o manifesto para tentar autoaprovar:
 
 ```json
 {
@@ -33,12 +52,19 @@ Para publicar a página de seleção, a fonte `sql-manager` precisa de allowlist
 }
 ```
 
-Esta alteração não aprova as capacidades por si. Se faltar qualquer uma das duas capacidades de conta, a página falha fechadamente com HTTP 503. A seleção administrativa exige a autorização Core `admin:accounts:view`; a seleção não concede `sql-manager:view/manage/delete/admin` nem substitui grants individuais para o cliente.
+Sem `core.account_context`, `core.account_directory`, o scope `database`, o serviço ativo ou autorização
+`admin:accounts:view`, a consulta administrativa falha fechadamente. A extensão administrativa de leitura não
+concede autorização de escrita no Registry nem operações MariaDB.
 
-## Reprodução mínima
+## Validação da versão 0.6.2
 
-Em sessão Superadmin autenticada, `GET /sql-manager` renderiza o seletor explícito de conta. `GET /sql-manager?account_id=<conta-ativa>` resolve o contexto e associação, mas informa `client_session_required_for_database_resources`. Um pedido a `GET /sql-manager/api/databases?account_id=<conta-ativa>` devolve `409 superadmin_client_resource_context_unavailable`, sem chamar a porta SQL. Uma conta que não conste do diretório ativo recebe 404. Uma sessão cliente continua limitada ao contexto selecionado, mesmo que envie outro `account_id` na query.
-
-## Validação
-
-Os testes sintéticos verificam o seletor e seleção de conta ativa, recusa de conta não listada, ausência de chamadas SQL no modo Superadmin, falha fechada sem capacidades, e isolamento da sessão cliente perante `account_id` forjado. Não foi executado teste operacional no Atlas DEV nem ligação ao MariaDB nesta alteração.
+- Suite SQL Manager: 43 testes passaram, incluindo rotas, autorização, CSRF, lifecycle, isolamento, seleção de servidor,
+  entitlements, MariaDB sintético e transporte SSH.
+- Core da branch `feature/atlas-resource-registry-admin-context`: 26 testes de Resource Registry, contexto de conta e
+  Service Entitlements passaram.
+- A wheel foi instalada no ambiente virtual de teste e aceite pelo resolver oficial (`core_plugin_sources` e
+  `resolve_installed_plugin`), com ID, versão, entry point e manifesto verificados.
+- Artefacto: `47flare_sql_manager_plugin-0.6.2-py3-none-any.whl`; SHA-256
+  `4607601e1d02e16489384e543caf81a8bf50fffef881d9e2dd7529cdf415ae94`.
+- A validação Superadmin cobre contas A/B, troca de seleção, entitlement contextual e revogação do contexto.
+- Nenhuma instalação ou ativação foi feita no Atlas DEV.

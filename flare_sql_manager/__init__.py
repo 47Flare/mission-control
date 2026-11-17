@@ -25,6 +25,36 @@ class SqlManagerPlugin:
         def host_port():
             return getattr(context.services, "plugin_ports", {}).get("sql-manager.sql")
 
+        def selected_admin_context():
+            """Resolve the selected account afresh for each superadmin request."""
+            current = identity()
+            if current is None or getattr(current, "role", None) != "superadmin":
+                return None
+            requested_id = request.args.get("account_id")
+            if request.method != "GET":
+                requested_id = body().get("account_id") or requested_id
+            if not isinstance(requested_id, str) or not requested_id:
+                return None
+            return resolve_admin_context(requested_id)
+
+        def resolve_admin_context(requested_id):
+            ports = getattr(context.services, "plugin_ports", {})
+            directory = ports.get("core.account_directory")
+            resolver = ports.get("core.account_context")
+            list_active = getattr(directory, "list_active", None)
+            if not callable(list_active) or not callable(resolver):
+                return None
+            try:
+                active = any(isinstance(row, Mapping) and row.get("id") == requested_id
+                             for row in list_active())
+                resolved = resolver(requested_id) if active else None
+            except Exception:
+                return None
+            if (resolved is None
+                    or getattr(resolved, "access_account_id", None) != requested_id):
+                return None
+            return resolved
+
         def identity():
             resolver = getattr(context.services, "identity", None)
             current = getattr(resolver, "current_identity", None)
@@ -76,14 +106,12 @@ class SqlManagerPlugin:
                         associated = any(
                             item.get("service_key") == "sql-manager.sql"
                             and item.get("status") == "active"
-                            for item in own_services(context=resolved))
+                            for item in own_services(context=resolved,
+                                                     permission="sql-manager:view"))
                     except Exception:
                         error = "resource_registry_context_selection_unavailable"
-                if not error:
-                    # Resource Registry v1 currently accepts the explicit context
-                    # only for own_services/resolve_service_id. Its discover/get
-                    # calls remain bound to the active client session.
-                    error = "client_session_required_for_database_resources"
+                if not error and not associated:
+                    error = "sql_manager_service_not_active"
             return render_template(
                 "sql_manager_account_selection.html", accounts=accounts,
                 selected_account=selected, error=error,
@@ -96,11 +124,21 @@ class SqlManagerPlugin:
                 return None
             if request.endpoint in {
                     "flare_sql_manager.index", "flare_sql_manager.dashboard",
-                    "flare_sql_manager.admin", "flare_sql_manager.static"}:
+                    "flare_sql_manager.admin", "flare_sql_manager.static",
+                    "flare_sql_manager.superadmin_database_list"}:
                 return None
-            return jsonify({"error": "superadmin_client_resource_context_unavailable"}), 409
+            if selected_admin_context() is None:
+                return jsonify({"error": "superadmin_account_context_required"}), 403
+            if request.method != "GET":
+                return jsonify({"error": "superadmin_registry_write_not_supported"}), 403
+            return None
 
         def active_account_id():
+            admin_context = selected_admin_context()
+            if admin_context is not None:
+                return getattr(admin_context, "access_account_id", None)
+            if getattr(identity(), "role", None) == "superadmin":
+                return None
             resolver = getattr(context.services, "client_context", None)
             client = resolver() if callable(resolver) else None
             return getattr(client, "access_account_id", None) if client is not None else None
@@ -133,9 +171,28 @@ class SqlManagerPlugin:
                     show_quotas=False):
             try:
                 port = host_port()
-                account_id = active_account_id()
+                admin_context = selected_admin_context()
+                account_id = (getattr(admin_context, "access_account_id", None)
+                              if admin_context is not None else active_account_id())
                 if port is None or not account_id:
                     return None
+                if getattr(identity(), "role", None) == "superadmin":
+                    if admin_context is None:
+                        return None
+                    registry_view = getattr(context.services, "resources", None)
+                    own_services = getattr(registry_view, "own_services", None)
+                    if not callable(own_services):
+                        return None
+                    try:
+                        associated = any(
+                            item.get("service_key") == "sql-manager.sql"
+                            and item.get("status") == "active"
+                            for item in own_services(context=admin_context,
+                                                     permission=permission))
+                    except Exception:
+                        return None
+                    if not associated:
+                        return None
                 available = server_ids(port, account_id)
                 selected = (server_id or request.args.get("server_id")
                             or body().get("server_id"))
@@ -165,8 +222,10 @@ class SqlManagerPlugin:
                     read_limits = getattr(entitlements, "limits_for_service", None)
                     if callable(read_limits):
                         try:
-                            limits = read_limits(
-                                "sql-manager.sql", permission=permission)
+                            kwargs = {"permission": permission}
+                            if admin_context is not None:
+                                kwargs["context"] = admin_context
+                            limits = read_limits("sql-manager.sql", **kwargs)
                         except Exception:
                             limits = None
                     database_limit = _effective_quota(
@@ -193,7 +252,8 @@ class SqlManagerPlugin:
         def authorize_database(manager, database):
             registry = DatabaseRegistry.from_context(
                 context, permission=("sql-manager:view" if request.method == "GET"
-                                     else "sql-manager:manage"))
+                                     else "sql-manager:manage"),
+                admin_context=selected_admin_context())
             if registry is None:
                 return False
             records = registry.reconcile(
@@ -211,11 +271,32 @@ class SqlManagerPlugin:
                 return superadmin_account_page()
             return dashboard()
 
+        @bp.get("/sql-manager/api/admin/databases")
+        def superadmin_database_list():
+            if getattr(identity(), "role", None) != "superadmin":
+                abort(404)
+            admin_context = selected_admin_context()
+            if admin_context is None:
+                return jsonify({"error": "admin_account_context_required"}), 403
+            registry = DatabaseRegistry.from_context(
+                context, permission="sql-manager:view", admin_context=admin_context)
+            if registry is None:
+                return jsonify({"error": "resource_registry_unavailable"}), 503
+            try:
+                records = registry.discover(permission="sql-manager:view")
+            except Exception:
+                return jsonify({"error": "resource_registry_unavailable"}), 503
+            return jsonify({"account_id": admin_context.access_account_id,
+                            "databases": records})
+
         @bp.get("/sql-manager/api/databases")
         def database_list():
+            if getattr(identity(), "role", None) == "superadmin" and selected_admin_context() is None:
+                return jsonify({"error": "admin_account_context_required"}), 403
             manager = service()
             registry = DatabaseRegistry.from_context(
-                context, permission="sql-manager:view")
+                context, permission="sql-manager:view",
+                admin_context=selected_admin_context())
             if manager is None or registry is None:
                 return jsonify({"error": "sql_adapter_unavailable"}), 503
             try:
@@ -231,11 +312,12 @@ class SqlManagerPlugin:
 
         @bp.get("/sql-manager/ui")
         def dashboard():
-            if getattr(identity(), "role", None) == "superadmin":
+            if getattr(identity(), "role", None) == "superadmin" and selected_admin_context() is None:
                 return superadmin_account_page()
             manager = service(permission="sql-manager:view", show_quotas=True)
             registry = DatabaseRegistry.from_context(
-                context, permission="sql-manager:view")
+                context, permission="sql-manager:view",
+                admin_context=selected_admin_context())
             if manager is None or registry is None:
                 abort(503)
             try:
@@ -251,15 +333,16 @@ class SqlManagerPlugin:
             except Exception:
                 abort(503)
             return render_template("sql_manager.html", data=data,
-            can_admin=_can(context, "sql-manager:admin"),
+                                  can_admin=_can(context, "sql-manager:admin"),
                                   available_servers=server_ids(),
                                   selected_server_id=data["server_id"],
+                                  selected_account=request.args.get("account_id"),
                                   csrf=session.get("_core_csrf_token", ""),
                                   message=request.args.get("message", ""))
 
         @bp.get("/sql-manager/admin")
         def admin():
-            if getattr(identity(), "role", None) == "superadmin":
+            if getattr(identity(), "role", None) == "superadmin" and selected_admin_context() is None:
                 return superadmin_account_page()
             manager = service(permission="sql-manager:admin", show_quotas=True)
             if manager is None:
@@ -272,11 +355,16 @@ class SqlManagerPlugin:
                                                       "max_sql_users", None),
                                    available_servers=server_ids(),
                                    selected_server_id=adapter_server_id(manager._adapter) or "unavailable",
+                                   selected_account=request.args.get("account_id"),
                                    diagnostic=None,
                                    csrf=session.get("_core_csrf_token", ""))
 
         @bp.post("/sql-manager/admin/diagnostic")
         def diagnostic():
+            if getattr(identity(), "role", None) == "superadmin" and selected_admin_context() is None:
+                return jsonify({"error": "admin_account_context_required"}), 403
+            if getattr(identity(), "role", None) == "superadmin":
+                return jsonify({"error": "superadmin_sql_operation_not_authorized_by_registry_v1"}), 403
             manager = service(body().get("server_id"),
                               permission="sql-manager:admin")
             if manager is None:
@@ -293,13 +381,18 @@ class SqlManagerPlugin:
         @bp.post("/sql-manager/databases")
         def create_database():
             body_data = body()
+            if getattr(identity(), "role", None) == "superadmin" and selected_admin_context() is None:
+                return jsonify({"error": "admin_account_context_required"}), 403
+            if getattr(identity(), "role", None) == "superadmin":
+                return jsonify({"error": "superadmin_registry_write_not_supported"}), 403
             try:
                 name = validate_identifier(body_data.get("name"), kind="database")
                 manager = service(body_data.get("server_id"),
                                   permission="sql-manager:manage",
                                   quota_kind="databases")
                 registry = DatabaseRegistry.from_context(
-                    context, permission="sql-manager:manage")
+                    context, permission="sql-manager:manage",
+                    admin_context=selected_admin_context())
                 if manager is None or registry is None:
                     raise RuntimeError("SQL adapter unavailable")
                 if not _audit(context, "sql_manager.database_create", "requested"):
@@ -327,6 +420,10 @@ class SqlManagerPlugin:
         @bp.post("/sql-manager/databases/delete")
         def delete_database():
             body_data = body()
+            if getattr(identity(), "role", None) == "superadmin" and selected_admin_context() is None:
+                return jsonify({"error": "admin_account_context_required"}), 403
+            if getattr(identity(), "role", None) == "superadmin":
+                return jsonify({"error": "superadmin_registry_write_not_supported"}), 403
             try:
                 resource_id = body_data.get("resource_id")
                 if not isinstance(resource_id, str) or not resource_id:
@@ -334,7 +431,8 @@ class SqlManagerPlugin:
                 manager = service(body_data.get("server_id"),
                                   permission="sql-manager:delete")
                 registry = DatabaseRegistry.from_context(
-                    context, permission="sql-manager:delete")
+                    context, permission="sql-manager:delete",
+                    admin_context=selected_admin_context())
                 if registry is None or manager is None:
                     raise RuntimeError("SQL adapter unavailable")
                 resource = registry.get(resource_id, permission="sql-manager:delete")
@@ -362,6 +460,10 @@ class SqlManagerPlugin:
         @bp.post("/sql-manager/users")
         def create_user():
             data = body()
+            if getattr(identity(), "role", None) == "superadmin" and selected_admin_context() is None:
+                return jsonify({"error": "admin_account_context_required"}), 403
+            if getattr(identity(), "role", None) == "superadmin":
+                return jsonify({"error": "superadmin_sql_operation_not_authorized_by_registry_v1"}), 403
             try:
                 manager = service(data.get("server_id"),
                                   permission="sql-manager:manage",
@@ -381,6 +483,8 @@ class SqlManagerPlugin:
 
         @bp.get("/sql-manager/users")
         def list_users():
+            if getattr(identity(), "role", None) == "superadmin" and selected_admin_context() is None:
+                abort(403)
             manager = service(request.args.get("server_id"),
                               permission="sql-manager:view")
             if manager is None:
@@ -393,6 +497,10 @@ class SqlManagerPlugin:
         @bp.post("/sql-manager/users/password")
         def rotate_password():
             data = body()
+            if getattr(identity(), "role", None) == "superadmin" and selected_admin_context() is None:
+                return jsonify({"error": "admin_account_context_required"}), 403
+            if getattr(identity(), "role", None) == "superadmin":
+                return jsonify({"error": "superadmin_sql_operation_not_authorized_by_registry_v1"}), 403
             try:
                 manager = service(data.get("server_id"),
                                   permission="sql-manager:manage")
@@ -408,6 +516,10 @@ class SqlManagerPlugin:
         @bp.post("/sql-manager/users/delete")
         def delete_user():
             data = body()
+            if getattr(identity(), "role", None) == "superadmin" and selected_admin_context() is None:
+                return jsonify({"error": "admin_account_context_required"}), 403
+            if getattr(identity(), "role", None) == "superadmin":
+                return jsonify({"error": "superadmin_sql_operation_not_authorized_by_registry_v1"}), 403
             try:
                 manager = service(data.get("server_id"),
                                   permission="sql-manager:delete")
@@ -421,6 +533,10 @@ class SqlManagerPlugin:
 
         @bp.route("/sql-manager/privileges", methods=["GET", "POST", "DELETE"])
         def privileges():
+            if getattr(identity(), "role", None) == "superadmin" and selected_admin_context() is None:
+                return jsonify({"error": "admin_account_context_required"}), 403
+            if getattr(identity(), "role", None) == "superadmin" and request.method != "GET":
+                return jsonify({"error": "superadmin_sql_operation_not_authorized_by_registry_v1"}), 403
             permission = ("sql-manager:view" if request.method == "GET"
                           else "sql-manager:manage")
             manager = service(request.args.get("server_id") if request.method == "GET"
@@ -463,6 +579,7 @@ class SqlManagerPlugin:
                        "OPTIONS": "sql-manager:view"},
             "index": {"GET": "sql-manager:view"},
             "database_list": {"GET": "sql-manager:view"},
+            "superadmin_database_list": {"GET": "sql-manager:view"},
             "dashboard": {"GET": "sql-manager:view"},
             "admin": {"GET": "sql-manager:admin"},
             "diagnostic": {"POST": "sql-manager:admin"},

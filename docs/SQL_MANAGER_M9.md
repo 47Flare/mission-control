@@ -47,9 +47,12 @@ Esta missão não instala nem ativa no CT 47000. A instalação depende da aprov
 
 Wheel reconstruída: `47flare_sql_manager_plugin-0.6.0-py3-none-any.whl`, SHA-256 `27ed52eb6e8b4975217948ef3da3135ed39b1bac67389db2f2b224e6b5dc911c`.
 
-## Correção de contexto Superadmin (0.6.1)
+## Correção de contexto Superadmin (0.6.1 — estado histórico)
 
-O caminho do cliente continua vinculado ao contexto selecionado pelo Core. Superadmins recebem um seletor explícito baseado em `core.account_directory` e `core.account_context`; a conta selecionada e a associação SQL são revalidadas, mas a seleção não se torna uma sessão cliente. As rotas de dados SQL recusam essa sessão com HTTP 409 porque Resource Registry v1 ainda limita `discover/get/related` ao contexto cliente. Ver [SQL_MANAGER_SUPERADMIN_CONTEXT.md](SQL_MANAGER_SUPERADMIN_CONTEXT.md) para a fronteira e os scopes host-owned necessários. Nenhuma operação SQL é executada pelo seletor.
+O comportamento desta secção foi atualizado na 0.6.2 para usar Resource Registry Administrative Read Context v1.
+Ver [SQL_MANAGER_SUPERADMIN_CONTEXT.md](SQL_MANAGER_SUPERADMIN_CONTEXT.md) para o fluxo e os testes atuais.
+
+Na versão 0.6.1, o caminho do cliente continuava vinculado ao contexto selecionado pelo Core. Superadmins recebiam um seletor explícito baseado em `core.account_directory` e `core.account_context`; a seleção não se tornava uma sessão cliente. As rotas de dados recusavam essa sessão com HTTP 409 porque o Resource Registry ainda limitava as leituras ao contexto cliente. Esse bloqueio de leitura foi substituído na 0.6.2; as mutações SQL continuam recusadas no contexto Superadmin.
 
 A wheel 0.6.1 foi produzida com `setuptools==84.2.1` e `wheel==0.48.0`: `47flare_sql_manager_plugin-0.6.1-py3-none-any.whl`, SHA-256 `e37438ca251ba7655af9fe54a14477fa164eaf86f3ed266998bc36369cdda561`. O resolver oficial aceitou a distribuição instalada, verificou a rota fail-closed sem provider e o lifecycle desativado.
 

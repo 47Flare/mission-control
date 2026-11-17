@@ -23,7 +23,10 @@
       </form>
       {% if selected_account %}
       <p>Associação ativa ao serviço SQL Manager: <strong>{{ 'Sim' if service_associated else 'Não' }}</strong>.</p>
-      <p>O Registry atual só permite descobrir e revalidar bases de dados no contexto da sessão cliente. Esta seleção valida a conta, mas não concede acesso de cliente nem executa operações SQL.</p>
+      {% if service_associated and not error %}
+      <p>Contexto administrativo validado. A descoberta do Registry está disponível; a gestão SQL permanece reservada a uma sessão cliente, pois o Core só autoriza leituras administrativas.</p>
+      <p><a class="button" href="{{ url_for('flare_sql_manager.superadmin_database_list', account_id=selected_account.id) }}">Consultar bases no Registry</a></p>
+      {% endif %}
       {% endif %}
     </section>
     <footer>Para gerir bases de dados, utilize uma sessão Atlas autenticada como membro da conta selecionada.</footer>

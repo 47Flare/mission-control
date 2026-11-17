@@ -191,7 +191,7 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
             "sql-manager.sql": self.provider,
             "core.service_entitlements": None,
             "core.account_context": lambda account_id: (
-                ClientContext(account_id, account_id)
+                ClientContext(account_id, account_id, delegated=True)
                 if account_id in {"account-a", "account-b"} else None),
             "core.account_directory": FakeAccountDirectory(),
         }
@@ -201,7 +201,12 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
             "databases": {"value": 8, "unit": "count"},
             "sql_users": {"value": 8, "unit": "count"},
         })
+        self.account_context_enabled = True
         self.services.plugin_ports["core.service_entitlements"] = self.entitlements
+        self.services.plugin_ports["core.account_context"] = lambda account_id: (
+            ClientContext(account_id, account_id, delegated=True)
+            if self.account_context_enabled and account_id in {"account-a", "account-b"}
+            else None)
         self.services.resource_registry = self.registry_store
         self.services.resources = self.registry_store.for_plugin(
             "sql-manager", self.manifest,
@@ -436,17 +441,55 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
 
         selected = client.get("/sql-manager?account_id=account-a")
         self.assertEqual(selected.status_code, 200)
-        self.assertIn(b"client_session_required_for_database_resources", selected.data)
+        self.assertIn(b"descoberta do Registry est\xc3\xa1 dispon\xc3\xadvel", selected.data)
         self.assertIn(b"Associa\xc3\xa7\xc3\xa3o ativa ao servi\xc3\xa7o SQL Manager", selected.data)
         self.assertEqual(client.get("/sql-manager?account_id=account-customer").status_code, 404)
 
         before_a = set(self.provider.adapters["account-a"].databases)
         before_b = set(self.provider.adapters["account-b"].databases)
         denied = client.get("/sql-manager/api/databases?account_id=account-a")
-        self.assertEqual(denied.status_code, 409)
-        self.assertEqual(denied.json["error"], "superadmin_client_resource_context_unavailable")
+        self.assertEqual(denied.status_code, 200)
+        self.assertEqual(denied.json["databases"], [])
         self.assertEqual(set(self.provider.adapters["account-a"].databases), before_a)
         self.assertEqual(set(self.provider.adapters["account-b"].databases), before_b)
+
+    def test_superadmin_registry_reads_are_account_scoped_and_revalidated(self):
+        app = self.create_app()
+        client, token = self.client_with_csrf(app)
+        self.authorization.allowed.add("sql-manager:manage")
+        created_a = client.post("/sql-manager/databases", json={"name": "acctadb_admin_a"},
+                                headers={"X-CSRF-Token": token})
+        self.assertEqual(created_a.status_code, 201, created_a.get_json())
+        self.identity.account = "account-b"
+        created_b = client.post("/sql-manager/databases", json={"name": "acctbdb_admin_b"},
+                                headers={"X-CSRF-Token": token})
+        self.assertEqual(created_b.status_code, 201, created_b.get_json())
+
+        self.identity.role = "superadmin"
+        self.identity.account = "superadmin"
+        self.entitlements.calls.clear()
+        a = client.get("/sql-manager/api/admin/databases?account_id=account-a")
+        self.assertEqual(a.status_code, 200, a.get_data(as_text=True))
+        self.assertEqual(a.json["account_id"], "account-a")
+        self.assertIn("acctadb_admin_a", {row["name"] for row in a.json["databases"]})
+        self.assertNotIn("acctbdb_admin_b", {row["name"] for row in a.json["databases"]})
+
+        b = client.get("/sql-manager/api/admin/databases?account_id=account-b")
+        self.assertEqual(b.status_code, 200, b.get_data(as_text=True))
+        self.assertEqual(b.json["account_id"], "account-b")
+        self.assertIn("acctbdb_admin_b", {row["name"] for row in b.json["databases"]})
+        self.assertNotIn("acctadb_admin_a", {row["name"] for row in b.json["databases"]})
+
+        admin_dashboard = client.get("/sql-manager/ui?account_id=account-b")
+        self.assertEqual(admin_dashboard.status_code, 200, admin_dashboard.get_data(as_text=True))
+        self.assertEqual(self.entitlements.calls[-1][2], ClientContext(
+            "account-b", "account-b", delegated=True))
+        self.assertEqual(self.entitlements.calls[-1][0:2],
+                         ("sql-manager.sql", "sql-manager:view"))
+
+        self.account_context_enabled = False
+        revoked = client.get("/sql-manager/api/admin/databases?account_id=account-b")
+        self.assertEqual(revoked.status_code, 403)
 
     def test_superadmin_context_capabilities_fail_closed_when_missing(self):
         self.identity.role = "superadmin"

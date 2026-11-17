@@ -3,6 +3,7 @@
   if (!root) return;
   const csrf = root.dataset.csrf || "";
   const serverId = root.dataset.serverId || "";
+  const accountId = root.dataset.accountId || "";
   const notice = document.getElementById("notice");
   const show = (text, error = false) => {
     if (!notice) return;
@@ -13,9 +14,10 @@
     if (method === "GET" && serverId) {
       const scoped = new URL(url, location.origin);
       if (scoped.pathname.startsWith("/sql-manager/")) scoped.searchParams.set("server_id", serverId);
+      if (accountId) scoped.searchParams.set("account_id", accountId);
       url = scoped.pathname + scoped.search;
     } else if (payload && typeof payload === "object" && serverId) {
-      payload = {...payload, server_id:serverId};
+      payload = {...payload, server_id:serverId, ...(accountId ? {account_id:accountId} : {})};
     }
     const response = await fetch(url, {
       method,
