@@ -134,7 +134,7 @@ class SettingsMailTests(unittest.TestCase):
                 headers=f.H,data={'csrf':'admin-csrf'})
         self.assertEqual(response.status_code,303)
         with f.app.app_context(),f.clients.connect() as db:
-            row=db.execute('SELECT result,error_code FROM settings_connection_audit').fetchone()
-        self.assertEqual(tuple(row),('unavailable','jmap_management_capability_missing'))
+            row=db.execute('SELECT result,capabilities FROM settings_connection_audit').fetchone()
+        self.assertEqual(tuple(row),('unavailable','error:jmap_management_capability_missing'))
         page=self.admin.get('/dashboard/settings/infrastructure/mail',headers=f.H)
         self.assertIn(b'jmap_management_capability_missing',page.data)
