@@ -4,8 +4,8 @@ import tempfile
 from pathlib import Path
 import unittest
 
-from core.contracts import (AuthorizationDecision, ClientContext, CoreServices,
-                            Identity)
+from core.contracts import (AuthorizationDecision, AuthorizationRequest,
+                            ClientContext, CoreServices, Identity)
 from core.plugin_registry import (PluginManifestError, manifest_from_mapping)
 from core.plugins import PluginContext, PluginManager, PluginSource
 from core.resource_registry import (ResourceRegistryConflict,
@@ -42,8 +42,10 @@ class AuthorizationStub:
     def __init__(self):
         self.grants = set()
         self.deny_accounts = set()
+        self.requests = []
 
     def authorize(self, request):
+        self.requests.append(request)
         account = request.client.access_account_id if request.client else None
         key = (account, request.permission, request.resource_id)
         allowed = (account not in self.deny_accounts
@@ -60,10 +62,9 @@ class ResourceRegistryTests(unittest.TestCase):
         self.identity = IdentityStub()
         self.auth = AuthorizationStub()
         self.active = {name: True for name in ("core", "filer", "domainer", "sql-eler", "maily")}
+        self.active_accounts = {"acct_a", "acct_b"}
         self.service_map = {}
-        self.account_context_resolver = lambda account_id: (
-            ClientContext(account_id, account_id, delegated=True)
-            if self.identity.role == "superadmin" and account_id in self.services else None)
+        self.account_context_resolver = self.resolve_admin_context
         self.services = {"acct_a": [], "acct_b": []}
         self.core_servers = {
             "acct_a": [{"id": "srv_a", "account_id": "acct_a", "name": "server-a"}],
@@ -138,6 +139,16 @@ class ResourceRegistryTests(unittest.TestCase):
         for resource in resources or ("*",):
             self.auth.grants.add((account, permission, resource))
 
+    def resolve_admin_context(self, account_id):
+        identity = self.identity.current_identity()
+        if (identity.role != "superadmin" or account_id not in self.active_accounts):
+            return None
+        context = ClientContext(account_id, account_id, delegated=True)
+        decision = self.auth.authorize(AuthorizationRequest(
+            identity=identity, permission="admin:accounts:view", client=context,
+            resource_id=account_id, resource_type="account"))
+        return context if decision.allowed is True else None
+
     def test_own_service_resolution_is_scoped_to_selected_client_account(self):
         self.allow("acct_a", "maily:read")
         services = self.views["maily"].own_services(permission="maily:read")
@@ -166,6 +177,136 @@ class ResourceRegistryTests(unittest.TestCase):
         with self.assertRaises(ResourceRegistryDenied):
             self.views["maily"].own_services(
                 permission="not-used", context=ClientContext("acct_a", "acct_a", True))
+
+    def test_superadmin_resource_reads_are_account_context_scoped_for_all_read_methods(self):
+        domain_a = self.register("domainer", "acct_a", "domain", "domain-a",
+                                 {"fqdn": "a.example"})
+        domain_b = self.register("domainer", "acct_b", "domain", "domain-b",
+                                 {"fqdn": "b.example"})
+        hosting_a = self.register("filer", "acct_a", "hosting", "hosting-a",
+                                  {"label": "hosting-a"})
+        hosting_b = self.register("filer", "acct_b", "hosting", "hosting-b",
+                                  {"label": "hosting-b"})
+        relation_a = self.views["domainer"].relate(
+            domain_a.id, "domainer.domain.hosted_on", hosting_a.id)
+        self.views["domainer"].relate(
+            domain_b.id, "domainer.domain.hosted_on", hosting_b.id)
+        self.identity.role = "superadmin"
+        self.allow("acct_a", "admin:accounts:view")
+        self.allow("acct_b", "admin:accounts:view")
+        context_a = self.account_context_resolver("acct_a")
+        context_b = self.account_context_resolver("acct_b")
+
+        self.assertEqual([row.id for row in self.views["domainer"].discover(
+            "domain", permission="domainer:read", context=context_a)], [domain_a.id])
+        self.assertEqual(self.views["domainer"].get(
+            domain_a.id, permission="domainer:read", context=context_a).id,
+            domain_a.id)
+        self.assertIsNone(self.views["domainer"].get(
+            domain_b.id, permission="domainer:read", context=context_a))
+        self.assertEqual([row.id for row in self.views["domainer"].related(
+            domain_a.id, "domainer.domain.hosted_on", permission="domainer:read",
+            context=context_a)], [hosting_a.id])
+        self.assertEqual(self.views["domainer"].related(
+            domain_b.id, "domainer.domain.hosted_on", permission="domainer:read",
+            context=context_a), ())
+        self.assertEqual({row["id"] for row in self.views["maily"].discover_services(
+            "domain", permission="maily:read", context=context_a)},
+            {"domainer-acct_a"})
+
+        # Each call can select another independently authorized active account.
+        self.assertEqual([row.id for row in self.views["domainer"].discover(
+            "domain", permission="domainer:read", context=context_b)], [domain_b.id])
+        self.assertEqual(self.views["domainer"].get(
+            domain_b.id, permission="domainer:read", context=context_b).id,
+            domain_b.id)
+        self.assertEqual(self.views["domainer"].related(
+            domain_b.id, "domainer.domain.hosted_on", permission="domainer:read",
+            context=context_b)[0].id, hosting_b.id)
+
+        audit = self.registry.audit_rows()
+        admin_reads = [row for row in audit if row["event"] == "resource.admin_discovered"]
+        self.assertGreaterEqual(len(admin_reads), 8)
+        self.assertTrue(all(request.permission == "admin:accounts:view"
+                            for request in self.auth.requests))
+        self.assertEqual(relation_a.account_id, "acct_a")
+
+    def test_admin_context_is_revalidated_and_rejects_forged_client_or_inactive_account(self):
+        resource = self.register("domainer", "acct_a", "domain", "domain-a",
+                                 {"fqdn": "a.example"})
+        self.identity.role = "superadmin"
+        self.allow("acct_a", "admin:accounts:view")
+        context = self.account_context_resolver("acct_a")
+        self.assertEqual([row.id for row in self.views["maily"].discover(
+            "domain", permission="maily:read", context=context)], [resource.id])
+
+        forged = ClientContext("acct_a", "acct_a", delegated=False)
+        with self.assertRaises(ResourceRegistryDenied):
+            self.views["domainer"].get(
+                resource.id, permission="domainer:read", context=forged)
+        self.assertTrue(any(row["event"] == "resource.admin_denied"
+                            for row in self.registry.audit_rows()))
+        self.active_accounts.remove("acct_a")
+        with self.assertRaises(ResourceRegistryDenied):
+            self.views["domainer"].discover(
+                "domain", permission="domainer:read", context=context)
+        self.active_accounts.add("acct_a")
+        self.auth.grants.clear()
+        with self.assertRaises(ResourceRegistryDenied):
+            self.views["domainer"].get(
+                resource.id, permission="domainer:read", context=context)
+
+    def test_admin_context_expiring_during_read_hides_resources(self):
+        resource = self.register("domainer", "acct_a", "domain", "domain-a",
+                                 {"fqdn": "a.example"})
+        self.identity.role = "superadmin"
+        self.allow("acct_a", "admin:accounts:view")
+        resolved_context = self.account_context_resolver("acct_a")
+        calls = 0
+
+        def expires_after_selection(account_id):
+            nonlocal calls
+            calls += 1
+            return resolved_context if calls == 1 and account_id == "acct_a" else None
+
+        self.views["domainer"]._account_context_resolver = expires_after_selection
+        self.assertEqual(self.views["domainer"].discover(
+            "domain", permission="domainer:read", context=resolved_context), ())
+        self.assertEqual(calls, 2)
+        with self.assertRaises(ResourceRegistryDenied):
+            self.views["domainer"].get(
+                resource.id, permission="domainer:read", context=resolved_context)
+
+        self.identity.role = "client"
+        self.auth.grants.add(("acct_a", "domainer:read", "*"))
+        with self.assertRaises(ResourceRegistryDenied):
+            self.views["domainer"].get(
+                resource.id, permission="domainer:read", context=resolved_context)
+
+    def test_admin_reads_fail_closed_for_unapproved_scope_disabled_service_resource_or_plugin(self):
+        resource = self.register("domainer", "acct_a", "domain", "domain-a",
+                                 {"fqdn": "a.example"})
+        self.identity.role = "superadmin"
+        self.allow("acct_a", "admin:accounts:view")
+        context = self.account_context_resolver("acct_a")
+        with self.assertRaises(ResourceRegistryDenied):
+            self.views["maily"].discover(
+                "server", permission="maily:read", context=context)
+
+        self.service_map.pop(("acct_a", "domainer-acct_a"))
+        self.assertEqual(self.views["domainer"].discover(
+            "domain", permission="domainer:read", context=context), ())
+        self.service_map[("acct_a", "domainer-acct_a")] = "domainer"
+
+        revoked = self.views["domainer"].invalidate(
+            resource.id, expected_revision=resource.revision)
+        self.assertIsNone(self.views["domainer"].get(
+            revoked.id, permission="domainer:read", context=context))
+
+        self.active["domainer"] = False
+        with self.assertRaises(ResourceRegistryDenied):
+            self.views["domainer"].discover(
+                "domain", permission="domainer:read", context=context)
 
     def test_registry_links_two_accounts_without_cross_account_discovery(self):
         hosting_a = self.register("filer", "acct_a", "hosting", "h-a", {"label": "hosting-a"})

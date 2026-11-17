@@ -45,6 +45,8 @@ if account_context is None:
 
 Do not build a `ClientContext` from a query/form field or from a plugin database. A resolved context is an operation-scoped authorization input; it does not grant the Superadmin a client session and must not be persisted.
 
+For the additive Resource Registry read-context extension, pass this exact returned object as `context=` to `discover`, `get`, `related`, or `discover_services`. The Registry re-resolves it and checks account-scoped admin authority and host resource scopes on every operation. See [`PLUGIN_RESOURCE_ADMIN_CONTEXT_V1.md`](PLUGIN_RESOURCE_ADMIN_CONTEXT_V1.md); this does not broaden writes or client behavior.
+
 ## Resolve this plugin's service association
 
 Resource Registry v1 provides `context.resources.own_services(...)` and `resolve_service_id(service_key, ...)`. Both resolve only active service associations owned by this provider, with a safe projection including the public association `id` needed as `service_id`, and declarative `service_key`. Neither returns service references, secrets, nor other plugins' services. `resolve_service_id` accepts only a service key declared in this plugin's manifest, returns the concrete association ID or `None` if the declared service is not associated, and fails closed on ambiguous matches.

@@ -2,7 +2,7 @@
 
 **Contrato:** Resource Registry v1, extensão declarativa opcional ao Plugin Contract v1.0 / Core API 1.1.0.
 **Código:** `core/resource_registry.py`, `core/contracts.py`, `core/plugin_registry.py`, `core/plugins.py`.
-**Estado:** implementação publicada no standalone DEV `atlas-resource-registry-798cde5`, com testes sintéticos. Nenhum plugin especializado foi instalado ou integrado nesta entrega; a adoção por Domainer, Filer, SQL-eler ou Maily continua a cargo dos respetivos agentes.
+**Estado:** Resource Registry v1 está publicado no standalone DEV `atlas-resource-registry-798cde5`. A extensão opcional de leitura com contexto administrativo está implementada nesta branch e aguarda publicação DEV. Nenhum plugin especializado é alterado por esta extensão; a adoção cabe aos respetivos agentes.
 
 ## Modelo existente e decisão
 
@@ -55,16 +55,28 @@ domain = context.resources.get(domains[0].id, permission="maily:read")
 services = context.resources.discover_services("domain", permission="maily:read")
 ```
 
+Para uma operação Superadmin, o plugin pede primeiro um contexto por chamada ao port host-approved `core.account_context` e passa esse objeto às leituras. A extensão aditiva de leituras administrativas está definida em [`PLUGIN_RESOURCE_ADMIN_CONTEXT_V1.md`](PLUGIN_RESOURCE_ADMIN_CONTEXT_V1.md). Os métodos não aceitam `account_id` como prova de autorização.
+
+```python
+account = context.services.plugin_ports["core.account_context"](selected_account_id)
+if account is None:
+    raise PermissionError("account_context_unavailable")
+databases = context.resources.discover(
+    "database", permission="sql-manager:view", context=account)
+database = context.resources.get(
+    database_id, permission="sql-manager:view", context=account)
+```
+
 Métodos do contrato `ResourceRegistryView` (`core.contracts`):
 
 - `register(account_id, service_id, resource_type, external_ref, metadata)` — só tipos declarados pelo plugin. A associação Core tem de estar ativa, pertencer à conta e apontar para catálogo ativo do mesmo plugin. A chamada é idempotente por conta/fornecedor/tipo/época/referência. Devolve ID estável durante essa época.
 - `update(resource_id, expected_revision=..., metadata=..., status=..., service_id=...)` — apenas recurso próprio e com revisão esperada. Estado pode ser `active`, `stale` ou `revoked`.
 - `invalidate(resource_id, expected_revision=...)` — revoga a referência e mantém histórico.
 - `relate(source_id, relation_type, target_id)` / `unrelate(relation_id)` — só relação declarada pelo fornecedor da origem; alvo tem de existir, estar ativo, pertencer à mesma conta e ser servido por fornecedor/serviço ativo.
-- `discover(resource_type, permission=...)` — scope de tipo do host, conta derivada de `ClientContext`, apenas recursos ativos e autorização Core reavaliada para cada ID.
-- `get(resource_id, permission=...)` — revalida conta, estado, fornecedor, serviço e permissão imediatamente antes de uma operação consumidora.
-- `related(resource_id, relation_type, permission=...)` — scope de relação do host, e autorização verificada para origem e cada destino.
-- `discover_services(resource_type, permission=...)` — serviços ativos associados aos recursos desse tipo que o utilizador já pode descobrir; não lista todo o catálogo da conta.
+- `discover(resource_type, permission=..., context=None)` — scope de tipo do host, conta da sessão cliente ou contexto Superadmin validado; apenas recursos ativos e autorização Core reavaliada por recurso.
+- `get(resource_id, permission=..., context=None)` — revalida conta, estado, fornecedor, serviço e autorização imediatamente antes de devolver o recurso. Recursos fora da conta devolvem `None`.
+- `related(resource_id, relation_type, permission=..., context=None)` — scope de relação do host, e autorização verificada para origem e cada destino. Uma origem fora da conta devolve resultado vazio.
+- `discover_services(resource_type, permission=..., context=None)` — serviços ativos associados aos recursos autorizados desse tipo; não lista todo o catálogo da conta.
 - `own_services(permission=..., context=...)` — associação de serviço ativa do próprio plugin para a conta selecionada. Clientes têm de fornecer uma permission declarada; Superadmins têm de passar um contexto devolvido pela capacidade host `core.account_context`. Só devolve ID/nome/tipo/estado/provider do próprio plugin. Ver [`PLUGIN_HOST_CAPABILITIES_V1.md`](PLUGIN_HOST_CAPABILITIES_V1.md).
 
 As consultas não aceitam uma conta indicada pelo browser/plugin. O `account_id` explícito de registo é validado pela associação ativa ao serviço do fornecedor. A autorização de leitura usa a identidade, contexto da conta e `AuthorizationService` Core, incluindo pacote, grants, estado e `deny`. Cada plugin deve continuar a validar propriedade, limites e estado do seu próprio recurso antes de efeitos externos.
@@ -77,7 +89,7 @@ As consultas não aceitam uma conta indicada pelo browser/plugin. O `account_id`
 4. Registo e relações são transacionais e auditados. Repetições não duplicam recursos/relações. Atualizações usam `expected_revision`; conflitos concorrentes falham com `ResourceRegistryConflict`.
 5. Recursos `stale`, `revoked` ou `unavailable` deixam de aparecer em descoberta operacional. O fornecedor pode revalidar um `stale`; `revoked` cria uma nova identidade de recurso, evitando reutilizar grants ligados à identidade anterior.
 
-Não há listagem global para plugins. O Superadmin dispõe da vista administrativa Core por conta em `GET /dashboard/admin/core/accounts/<account_id>/infrastructure`, documentada em `CORE_CUSTOMER_INFRASTRUCTURE_VIEW.md`. Essa página lê apenas o Registry v1 para a conta já validada, omite referências externas e metadata bruta e não altera relações. Não faz parte do SDK e não dá acesso global aos plugins.
+Não há listagem global para plugins. O Superadmin dispõe da vista administrativa Core por conta em `GET /dashboard/admin/core/accounts/<account_id>/infrastructure`, documentada em `CORE_CUSTOMER_INFRASTRUCTURE_VIEW.md`. Essa página lê apenas o Registry v1 para a conta já validada, omite referências externas e metadata bruta e não altera relações. Além dessa página Core, a extensão [`PLUGIN_RESOURCE_ADMIN_CONTEXT_V1.md`](PLUGIN_RESOURCE_ADMIN_CONTEXT_V1.md) permite a um plugin autorizado fazer leituras delimitadas por conta através do SDK. Não dá acesso global nem autoriza operações de escrita.
 
 ## Lifecycle
 

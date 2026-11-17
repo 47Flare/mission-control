@@ -624,19 +624,59 @@ class PluginResourceRegistryView:
         finally:
             db.close()
 
-    def _authorized_context(self, permission):
+    def _authorized_context(self, permission, context=None):
         if not isinstance(permission, str) or permission not in self._permissions:
             raise ResourceRegistryDenied("permission_not_declared")
         if not self._active_plugin(self.plugin_id):
             raise ResourceRegistryDenied("plugin_unavailable")
         identity = self._identity.current_identity()
-        client = self._client_context()
-        if (identity is None or identity.authenticated is not True or client is None
-                or not isinstance(client.access_account_id, str) or not client.access_account_id):
+        if identity is None or identity.authenticated is not True:
             raise ResourceRegistryDenied("client_context_required")
-        return identity, client, client.access_account_id
 
-    def _authorize(self, identity, client, permission, resource_id, resource_type):
+        if identity.role == "superadmin":
+            if (not isinstance(context, ClientContext)
+                    or not isinstance(context.access_account_id, str)
+                    or not callable(self._account_context_resolver)):
+                self._read_audit(None, "account_context", "admin:accounts:view", 0,
+                                 event="resource.admin_denied")
+                raise ResourceRegistryDenied("superadmin_account_context_required")
+            try:
+                resolved = self._account_context_resolver(context.access_account_id)
+            except Exception:
+                resolved = None
+            if resolved != context:
+                self._read_audit(None, "account_context", "admin:accounts:view", 0,
+                                 event="resource.admin_denied")
+                raise ResourceRegistryDenied("superadmin_account_context_invalid")
+            # The plugin permission must still be declared, and host read scopes
+            # are checked by each operation. Core account-view authority is the
+            # effective Superadmin permission for this account-scoped read.
+            return (identity, resolved, resolved.access_account_id,
+                    "admin:accounts:view", True)
+
+        if identity.role != "client":
+            raise ResourceRegistryDenied("client_context_required")
+        if context is not None and not isinstance(context, ClientContext):
+            raise ResourceRegistryDenied("client_context_invalid")
+        client = self._client_context()
+        if (client is None or not isinstance(client.access_account_id, str)
+                or not client.access_account_id or context is not None and context != client):
+            raise ResourceRegistryDenied("client_context_mismatch")
+        return identity, client, client.access_account_id, permission, False
+
+    def _authorize(self, identity, client, permission, resource_id, resource_type,
+                   *, administrative=False):
+        if administrative:
+            if (identity.role != "superadmin"
+                    or not isinstance(client, ClientContext)
+                    or not callable(self._account_context_resolver)):
+                return False
+            try:
+                resolved = self._account_context_resolver(client.access_account_id)
+            except Exception:
+                resolved = None
+            if resolved != client:
+                return False
         try:
             decision = self._authorization.authorize(AuthorizationRequest(
                 identity=identity, permission=permission, client=client,
@@ -645,10 +685,11 @@ class PluginResourceRegistryView:
         except Exception:
             return False
 
-    def discover(self, resource_type, *, permission):
+    def discover(self, resource_type, *, permission, context=None):
         if resource_type not in self._readable_types:
             raise ResourceRegistryDenied("resource_type_not_approved_for_discovery")
-        identity, client, account_id = self._authorized_context(permission)
+        identity, client, account_id, authorized_permission, administrative = (
+            self._authorized_context(permission, context))
         self._store._sync_core_servers(account_id)
         epoch_by_provider = {}
         db = self._store._connect()
@@ -667,15 +708,19 @@ class PluginResourceRegistryView:
             if self._store._service_is_active(account_id, row["service_id"],
                                               row["provider_id"]) is not True:
                 continue
-            if self._authorize(identity, client, permission, row["id"], resource_type):
+            if self._authorize(identity, client, authorized_permission,
+                               row["id"], resource_type,
+                               administrative=administrative):
                 visible.append(self._store._resource(row))
-        self._read_audit(account_id, resource_type, permission, len(visible))
+        self._read_audit(account_id, resource_type, authorized_permission,
+                         len(visible), administrative=administrative)
         return tuple(visible)
 
-    def get(self, resource_id, *, permission):
+    def get(self, resource_id, *, permission, context=None):
         """Re-resolve one resource immediately before a consumer operation."""
         resource_id = _text(resource_id, "resource_id", 64)
-        identity, client, account_id = self._authorized_context(permission)
+        identity, client, account_id, authorized_permission, administrative = (
+            self._authorized_context(permission, context))
         self._store._sync_core_servers(account_id)
         db = self._store._connect()
         try:
@@ -690,16 +735,20 @@ class PluginResourceRegistryView:
                 or not self._active_plugin(row["provider_id"])
                 or self._store._service_is_active(account_id, row["service_id"],
                                                   row["provider_id"]) is not True
-                or not self._authorize(identity, client, permission, resource_id,
-                                       row["resource_type"])):
-            self._read_audit(account_id, "resource", permission, 0)
+                or not self._authorize(identity, client, authorized_permission, resource_id,
+                                       row["resource_type"],
+                                       administrative=administrative)):
+            self._read_audit(account_id, "resource", authorized_permission, 0,
+                             administrative=administrative)
             return None
-        self._read_audit(account_id, row["resource_type"], permission, 1)
+        self._read_audit(account_id, row["resource_type"], authorized_permission, 1,
+                         administrative=administrative)
         return self._store._resource(row)
 
-    def related(self, resource_id, relation_type, *, permission):
+    def related(self, resource_id, relation_type, *, permission, context=None):
         resource_id = _text(resource_id, "resource_id", 64)
-        identity, client, account_id = self._authorized_context(permission)
+        identity, client, account_id, authorized_permission, administrative = (
+            self._authorized_context(permission, context))
         if relation_type not in self._readable_relations:
             raise ResourceRegistryDenied("relation_type_not_approved_for_discovery")
         self._store._sync_core_servers(account_id)
@@ -708,7 +757,8 @@ class PluginResourceRegistryView:
             source = db.execute("SELECT * FROM core_resources WHERE id=? AND account_id=? AND status='active'",
                                 (resource_id, account_id)).fetchone()
             if source is None:
-                self._read_audit(account_id, relation_type, permission, 0)
+                self._read_audit(account_id, relation_type, authorized_permission, 0,
+                                 administrative=administrative)
                 return ()
             provider = db.execute("SELECT active,epoch FROM resource_registry_providers WHERE plugin_id=?",
                                   (source["provider_id"],)).fetchone()
@@ -718,9 +768,14 @@ class PluginResourceRegistryView:
                     or source["resource_type"] not in self._readable_types
                     or self._store._service_is_active(account_id, source["service_id"],
                                                       source["provider_id"]) is not True):
-                self._read_audit(account_id, relation_type, permission, 0)
+                self._read_audit(account_id, relation_type, authorized_permission, 0,
+                                 administrative=administrative)
                 return ()
-            if not self._authorize(identity, client, permission, source["id"], source["resource_type"]):
+            if not self._authorize(identity, client, authorized_permission,
+                                   source["id"], source["resource_type"],
+                                   administrative=administrative):
+                self._read_audit(account_id, relation_type, authorized_permission, 0,
+                                 administrative=administrative)
                 return ()
             rows = db.execute("SELECT t.*,p.epoch,p.active FROM core_resource_relations x "
                               "JOIN core_resources t ON t.id=x.target_id "
@@ -737,16 +792,20 @@ class PluginResourceRegistryView:
                     or not self._active_plugin(row["provider_id"])
                     or self._store._service_is_active(account_id, row["service_id"], row["provider_id"]) is not True):
                 continue
-            if self._authorize(identity, client, permission, row["id"], row["resource_type"]):
+            if self._authorize(identity, client, authorized_permission,
+                               row["id"], row["resource_type"],
+                               administrative=administrative):
                 visible.append(self._store._resource(row))
-        self._read_audit(account_id, relation_type, permission, len(visible))
+        self._read_audit(account_id, relation_type, authorized_permission,
+                         len(visible), administrative=administrative)
         return tuple(visible)
 
-    def discover_services(self, resource_type, *, permission):
+    def discover_services(self, resource_type, *, permission, context=None):
         if resource_type not in self._readable_types:
             raise ResourceRegistryDenied("resource_type_not_approved_for_discovery")
-        identity, client, account_id = self._authorized_context(permission)
-        resources = self.discover(resource_type, permission=permission)
+        identity, client, account_id, authorized_permission, administrative = (
+            self._authorized_context(permission, context))
+        resources = self.discover(resource_type, permission=permission, context=context)
         service_ids = {resource.service_id for resource in resources}
         services = [service for service in self._store._services_for_account(account_id)
                     if service.get("id") in service_ids]
@@ -760,9 +819,11 @@ class PluginResourceRegistryView:
             if (not isinstance(service_id, str) or service.get("status") != "active"
                     or service.get("catalog_status") != "active"):
                 continue
-            if self._authorize(identity, client, permission, service_id, "service"):
+            if self._authorize(identity, client, authorized_permission, service_id,
+                               "service", administrative=administrative):
                 visible.append(MappingProxyType(dict(service)))
-        self._read_audit(account_id, "service", permission, len(visible))
+        self._read_audit(account_id, "service", authorized_permission,
+                         len(visible), administrative=administrative)
         return tuple(visible)
 
     def own_services(self, *, permission=None, context=None):
@@ -801,7 +862,8 @@ class PluginResourceRegistryView:
             account_id = context.access_account_id
             authorized_permission = permission
         decision = self._authorize(identity, context, authorized_permission,
-                                    account_id, "account")
+                                    account_id, "account",
+                                    administrative=identity.role == "superadmin")
         if not decision:
             raise ResourceRegistryDenied("service_lookup_not_authorized")
         rows = self._store._services_for_account(account_id)
@@ -826,12 +888,15 @@ class PluginResourceRegistryView:
             raise ResourceRegistryDenied("service_association_ambiguous")
         return matches[0]["id"] if matches else None
 
-    def _read_audit(self, account_id, resource_type, permission, result_count):
+    def _read_audit(self, account_id, resource_type, permission, result_count,
+                    *, administrative=False, event=None):
         db = self._store._connect()
         try:
             db.execute("INSERT INTO core_resource_audit(occurred_at,actor_plugin,account_id,event,entity_id,permission,result_count) "
                        "VALUES(?,?,?,?,?,?,?)", (_now(), self.plugin_id, account_id,
-                                             "resource.discovered", resource_type,
+                                             event or ("resource.admin_discovered"
+                                                       if administrative else "resource.discovered"),
+                                             resource_type,
                                              permission, result_count))
             db.commit()
         finally:
