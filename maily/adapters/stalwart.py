@@ -209,6 +209,17 @@ class StalwartAdapter:
             return [self._account_projection(item, domains) for item in raw_items
                     if isinstance(item, dict) and item.get('@type') == 'User']
 
+    def read_only_inventory(self):
+        """Bounded privacy-conscious inventory; only read JMAP methods are used."""
+        domains = self.list_principals('domain')
+        accounts = self.list_principals('individual')
+        return {
+            "domains": domains,
+            "accounts": accounts,
+            "counts": {"domains": len(domains), "accounts": len(accounts)},
+            "capabilities": self.capabilities(),
+        }
+
     def list_mailing_lists(self, domain_id=None, include_recipients=False):
         """List free-edition MailingList objects, omitting members by default."""
         if domain_id is not None and (not isinstance(domain_id, str) or not domain_id):

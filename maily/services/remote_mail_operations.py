@@ -153,6 +153,21 @@ def initialise():
         """)
 
 
+def schema_statements():
+    """Return this package's DDL for the private migration runner."""
+    # Kept separate from initialize so importing/lifecycle never reaches a DB.
+    import inspect
+    import ast
+    source = inspect.getsource(initialise)
+    tree = ast.parse(source)
+    literals = [node.value for node in ast.walk(tree)
+                if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                and "CREATE TABLE IF NOT EXISTS maily_remote_operations" in node.value]
+    if len(literals) != 1:
+        raise RuntimeError("maily_remote_schema_unavailable")
+    return tuple(item.strip() for item in literals[0].split(";") if item.strip())
+
+
 def _now():
     return datetime.now(timezone.utc).isoformat()
 

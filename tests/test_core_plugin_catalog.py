@@ -1,5 +1,6 @@
 """End-to-end composition checks for the real Core plugin packages."""
 import unittest
+from unittest.mock import patch
 
 from core import create_core_app
 from core.contracts import (AuthorizationDecision, ClientContext, CoreConfig,
@@ -54,7 +55,11 @@ def _services(*, filer_adapter=None, maily=False, sql_catalog=None,
     if filer_adapter is not None:
         ports["filer"] = {"read_adapter": filer_adapter, "protocol_version": 2}
     if maily:
-        ports["maily"] = _maily_ports()
+        from maily_core_test_host import plugin_ports, ResourceRegistryProvider
+        ports.update(plugin_ports())
+        resource_registry = ResourceRegistryProvider()
+    else:
+        resource_registry = None
     if sql_catalog is not None:
         ports["sql-eler"] = {"catalog_resolver": sql_catalog,
                               "synthetic_factory": sql_synthetic_factory}
@@ -67,6 +72,7 @@ def _services(*, filer_adapter=None, maily=False, sql_catalog=None,
             "synthetic-account", "synthetic-account", False),
         hosting_context=lambda hosting_id: HostingContext(hosting_id, "synthetic-account"),
         plugin_ports=ports,
+        resource_registry=resource_registry,
     )
 
 
@@ -297,8 +303,7 @@ class CorePluginCatalogTests(unittest.TestCase):
         from maily_test_host import make_legacy_test_services
         from test_panel import app as synthetic_dashboard
 
-        services = _services()
-        services.plugin_ports["maily"] = make_legacy_test_services()
+        services = _services(maily=True)
         app = self.make_app({"maily"}, services=services)
         # Core is framework-neutral; the embedding Flask host supplies its
         # existing template directory. Keep this probe on repository templates.
@@ -317,8 +322,21 @@ class CorePluginCatalogTests(unittest.TestCase):
         with client.session_transaction() as session:
             session["admin_sub"] = "synthetic-admin"
             session["csrf"] = "synthetic-csrf-token"
-        response = client.get("/dashboard/email")
+        from types import SimpleNamespace
+        with patch("maily.handlers.email_manager.adapter", return_value=SimpleNamespace(
+                read_only_inventory=lambda: {"domains": [], "accounts": [],
+                                             "counts": {"domains": 0, "accounts": 0}})):
+            response = client.get("/dashboard/email")
         self.assertEqual(response.status_code, 200)
+        with client.session_transaction() as session:
+            session["_core_csrf_token"] = "synthetic-core-csrf-token-1234567890"
+        denied_write = client.post("/dashboard/email/domains",
+            headers={"X-CSRF-Token": "synthetic-core-csrf-token-1234567890"},
+            data={"domain": "write-disabled.example"})
+        self.assertEqual(denied_write.status_code, 503)
+        from maily.adapters import stalwart_write
+        self.assertFalse(stalwart_write.OPERATIONAL_WRITES_ENABLED)
+        self.assertFalse(stalwart_write.JMAP_WRITE_ENABLED)
         endpoint = app.extensions["47flare.plugin_manager"].menus[0]["endpoint"]
         self.assertTrue(endpoint.startswith("maily_email_"))
         self.assertIn(endpoint, app.view_functions)
@@ -352,12 +370,11 @@ class CorePluginCatalogTests(unittest.TestCase):
         self.assertEqual(app.extensions["47flare.plugin_manager"].states["ticker"], "incompatible")
         self.assertEqual(app.test_client().get("/core/health").status_code, 200)
 
-        # Maily schema preparation is deliberately deferred by the host and
-        # must not run as a side effect of composing the application.
+        # Maily runs its versioned private schema migration during activation.
         app = self.make_app({"maily", "ticker"}, services=_services(maily=True))
         manager = app.extensions["47flare.plugin_manager"]
         self.assertEqual(manager.states["maily"], "enabled")
-        self.assertEqual(manager.diagnostics["maily"]["initialization"], "deferred")
+        self.assertEqual(manager.diagnostics["maily"]["initialization"], "complete")
         self.assertEqual(manager.states["ticker"], "enabled")
         self.assertEqual(app.test_client().get("/core/health").status_code, 200)
 

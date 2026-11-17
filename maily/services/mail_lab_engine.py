@@ -208,6 +208,24 @@ def initialise_operations():
             WHERE action IN ('alias_create','alias_delete') AND state IN ('pending','uncertain')""")
 
 
+def schema_statements():
+    """Return the package-owned synthetic journal DDL for private migration."""
+    import ast
+    import inspect
+    source = inspect.getsource(initialise_operations)
+    tree = ast.parse(source)
+    literals = [node.value for node in ast.walk(tree)
+                if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                and "CREATE TABLE IF NOT EXISTS lab_mail_limits" in node.value]
+    if len(literals) != 1:
+        raise RuntimeError("maily_lab_schema_unavailable")
+    statements = [item.strip() for item in literals[0].split(";") if item.strip()]
+    # Initialization historically supported upgrades from a schema that was
+    # never shipped to Core DEV. New private stores have a fresh v1 schema.
+    return tuple(item for item in statements if not item.upper().startswith(
+        ("ALTER TABLE", "DROP INDEX")))
+
+
 def initialise():
     lab_only()
     initialise_operations()

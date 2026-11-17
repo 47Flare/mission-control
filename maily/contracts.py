@@ -97,6 +97,13 @@ class MailyServices:
     audit: AuditPort
     configuration: ConfigurationPort
     repository: EmailRepositoryPort
+    resource_context: Any = None
+    account_context: Any = None
+    entitlements: Any = None
+    plugin_context: Any = None
+    account_directory: Any = None
+    plugin_storage: Any = None
+    client_context: Any = None
 
 
 @runtime_checkable

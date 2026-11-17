@@ -9,6 +9,7 @@
 </section>
 {% if request.args.get('operation') == 'domain_created' %}<p role="status">{{ maily_text('Domínio criado e ainda sem cliente associado. Associe-o ao cliente através da gestão de atribuições do Core.', 'Domain created with no client assigned. Assign it to a client through Core assignment management.') }}</p>{% endif %}
 {% if request.args.get('operation') == 'domain_deleted' %}<p role="status">{{ maily_text('O domínio foi removido e a ausência foi confirmada por leitura.', 'The domain was deleted and its absence was confirmed by readback.') }}</p>{% endif %}
+{% if request.args.get('operation') == 'association_saved' %}<p role="status">{{ maily_text('Associação guardada. A autorização é revalidada em cada consulta.', 'Association saved. Authorization is revalidated on every query.') }}</p>{% endif %}
 {% if lab_ui_enabled %}<p><a href="/dashboard/email/lab">{{ maily_text('Abrir demonstração sintética de gestão de email', 'Open synthetic email management lab') }}</a></p>{% endif %}
 {% if write_enabled %}<section class="group" aria-labelledby="create-domain-title"><h2 id="create-domain-title">{{ maily_text('Criar domínio de email', 'Create email domain') }}</h2><p>{{ maily_text('O domínio ficará sem cliente associado. A associação e o serviço de email são geridos pelo Core.', 'The domain will remain unassigned. Domain ownership and the email service are managed by Core.') }}</p><form method="post" action="/dashboard/email/domains"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="idempotency_key" value="{{ new_domain_key }}"><label>{{ maily_text('Domínio', 'Domain') }}<input name="domain" type="text" required maxlength="253" autocomplete="off" placeholder="example.pt"></label><button type="submit">{{ maily_text('Criar domínio', 'Create domain') }}</button></form></section>{% endif %}
 <form class="group" method="get">
@@ -23,6 +24,20 @@
   <a class="client-row" href="/dashboard/email/{{ row.domain }}"><span><strong>{{ row.domain }}</strong><small>{{ row.client_name or maily_text('Sem cliente associado', 'No client assigned') }} · {{ row.accounts }} {{ maily_text('contas', 'accounts') }}</small>
   {% if row.observed %}{% for account in row.observed %}<small>{{ account.address }} · {{ maily_text('quota', 'quota') }}: {{ account.quota if account.quota is not none else maily_text('desconhecida', 'unknown') }} B · {{ maily_text('utilização', 'usage') }}: {{ account.used if account.used is not none else maily_text('desconhecida', 'unknown') }} B{% if account.alias_candidate %} · {{ maily_text('endereços adicionais no principal', 'additional addresses on principal') }}{% endif %}</small>{% endfor %}{% endif %}</span>
   <span>{% if row.remote %}{{ maily_text('Observado no Stalwart →', 'Observed in Stalwart →') }}{% else %}{{ maily_text('Só no catálogo local →', 'Local catalogue only →') }}{% endif %}</span></a>
+  {% if service_choices is defined and row.remote %}
+  <form class="group" method="post" action="/dashboard/email/associations">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="domain" value="{{ row.domain }}">
+    <label>{{ maily_text('Conta Atlas', 'Atlas account') }}
+      <select name="account_id" required><option value="">{{ maily_text('Selecionar conta', 'Select account') }}</option>
+      {% for service in service_choices %}<option value="{{ service.account_id }}">{{ service.account_name }}</option>{% endfor %}</select>
+    </label>
+    <label>{{ maily_text('Associar ao serviço', 'Associate with service') }}
+      <select name="service_id" required><option value="">{{ maily_text('Selecionar serviço', 'Select service') }}</option>
+      {% for service in service_choices %}<option value="{{ service.service_id }}">{{ service.account_name }} · {{ service.service_name }} · {{ service.mailbox_limit if service.mailbox_limit is not none else maily_text('limite desconhecido', 'unknown limit') }} {{ maily_text('caixas', 'mailboxes') }} · {{ service.storage_limit if service.storage_limit is not none else maily_text('armazenamento desconhecido', 'storage unknown') }} B</option>{% endfor %}</select>
+    </label><button type="submit">{{ maily_text('Guardar associação explícita', 'Save explicit association') }}</button>
+    {% if row.association_stale %}<small>{{ maily_text('Associação anterior revogada ou desatualizada; escolha novamente.', 'Previous association was revoked or is stale; select again.') }}</small>{% endif %}
+  </form>
+  {% endif %}
 {% else %}<p>{{ maily_text('Não há domínios de email para apresentar.', 'There are no email domains to display.') }}</p>{% endfor %}
 </div>
 {% endblock %}

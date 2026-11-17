@@ -40,6 +40,7 @@ def create_plugin_blueprints():
         ('/dashboard/client/email', 'client_list', ['GET']),
     )
     manage_routes = (
+        ('/dashboard/email/associations', 'associate_remote_domain', ['POST']),
         ('/dashboard/email/create-account', 'create_account_request', ['POST']),
         ('/dashboard/email/domains', 'create_domain', ['POST']),
         ('/dashboard/email/<domain>/operations', 'domain_operation', ['POST']),
@@ -67,6 +68,9 @@ from maily.adapters.stalwart import (
     OPERATIONS, StalwartAdapter, SimulatedStalwartAdapter, create_read_adapter,
 )
 from maily.adapters.catalogue import SimulatedCatalogueAdapter
+from maily.core_limits import (MAILBOX_PERMISSION, LIMIT_PERMISSION,
+                               MailyServiceUnavailable, enforce_account_quota,
+                               service_snapshot)
 
 C7_ALLOWED_DOMAIN = 'maily-test.47flare.com'
 C7_ALLOWED_ADDRESS = 'c7-smoke@maily-test.47flare.com'
@@ -112,6 +116,10 @@ def safe_dns_snapshot(provider, domain):
 
 def writes_disabled():
     return render_template('maily/email_error.html', message='Operações de email desativadas: falta confirmação e reconciliação do fornecedor.', csrf=core.identity.csrf_token()), 503
+
+
+def _atlas_core_mode():
+    return getattr(core, "resource_context", None) is not None
 
 
 def _lab_ui_enabled():
@@ -170,6 +178,61 @@ def _email_owner_index():
         for domain in core.hosting.explicit_email_domains(client_id):
             owners.setdefault(domain,[]).append(client)
     return owners
+
+
+def _resolved_mail_service(*, permission, account_id=None, client_context=None):
+    """Bind account identity only through the Core-issued authorization port."""
+    from maily.core_adapter import get_core
+    if client_context is not None:
+        context = client_context
+    elif account_id is not None:
+        resolver = getattr(get_core(), "account_context", None)
+        if not callable(resolver):
+            raise MailyServiceUnavailable("account_context_unavailable")
+        context = resolver(account_id)
+        if context is None:
+            raise MailyServiceUnavailable("account_context_denied")
+    else:
+        context = None
+    return service_snapshot(get_core(), permission=permission, context=context), context
+
+
+def _mail_service_live_usage(provider, *, context):
+    """Project only resources on the resolved association; never infer a client."""
+    service = service_snapshot(core, permission=MAILBOX_PERMISSION, context=context)
+    observed = provider.read_only_inventory()
+    allowed_domains = set()
+    registry = getattr(core, "resource_context", None)
+    if context is None or registry is None:
+        raise MailyServiceUnavailable("mail_resource_scope_unavailable")
+    services = registry.own_services(permission=MAILBOX_PERMISSION, context=context)
+    if not any(item.get("id") == service.service_id for item in services):
+        raise MailyServiceUnavailable("email_service_association_changed")
+    with core.plugin_storage.transaction() as db:
+        rows = db.execute(
+            "SELECT domain FROM maily_domain_service_links "
+            "WHERE account_id=? AND service_id=?",
+            (context.access_account_id, service.service_id)).fetchall()
+    allowed_domains = {str(row["domain"]).casefold() for row in rows}
+    domains = [item for item in observed["domains"]
+               if item.get("name", "").casefold() in allowed_domains]
+    domain_names = {item["name"].casefold() for item in domains}
+    accounts = [item for item in observed["accounts"]
+                if item.get("domain", "").casefold() in domain_names]
+    return service, {"domains": domains, "accounts": accounts,
+                     "counts": {"domains": len(domains), "accounts": len(accounts)}}
+
+
+def _authorized_mail_context():
+    from maily.core_adapter import get_core
+    identity = get_core().identity.current_identity()
+    if identity is None or identity.authenticated is not True or identity.role == "superadmin":
+        raise MailyServiceUnavailable("account_context_unavailable")
+    resolver = getattr(get_core(), "client_context", None)
+    context = resolver() if callable(resolver) else None
+    if context is None:
+        raise MailyServiceUnavailable("account_context_unavailable")
+    return context
 
 
 def _unique_email_owner(domain, owners=None):
@@ -264,6 +327,7 @@ def _write_adapter():
 
 
 def remote_account_operation(domain):
+    if _atlas_core_mode(): return writes_disabled()
     """Apply an explicit superadmin action to the exact JMAP account identity."""
     core.authorization.require_superadmin();core.authorization.require_csrf()
     from maily.adapters import stalwart_write
@@ -397,6 +461,8 @@ def all_domains(q='', owner='', owner_index=None):
 def admin_list():
     core.authorization.require_superadmin();q=request.args.get('q','').strip().lower();owner=request.args.get('owner','')
     if len(q)>100 or owner not in ('','assigned','unassigned'): abort(400)
+    if getattr(core, "resource_context", None) is not None:
+        return _core_admin_list(q, owner)
     customer_rows=[dict(row) for row in core.clients.active_clients()]
     owners=_email_owner_index()
     all_local_rows = {row['domain']: row for row in all_domains(q, '', owners)}
@@ -424,8 +490,110 @@ def admin_list():
     write_enabled=bool(status=='available' and stalwart_write.OPERATIONAL_WRITES_ENABLED and stalwart_write.JMAP_WRITE_ENABLED)
     return render_template('maily/email.html',domains=list(local_rows.values()),customers=customer_rows,q=q,owner=owner,csrf=core.identity.csrf_token(),configured=status=='available',sync_status=status, synced_at=live['synced_at'] if live else None,creation_domains=[C7_ALLOWED_DOMAIN],lab_ui_enabled=_lab_ui_enabled(),write_enabled=write_enabled,new_domain_key=secrets.token_hex(16))
 
+
+def _core_admin_list(query, owner_filter):
+    """Core-native read view plus explicit account/service association choices."""
+    try:
+        snapshot = adapter().read_only_inventory()
+        accounts = core.account_directory.list_active()
+        service_choices = []
+        for account in accounts:
+            account_context = core.account_context(account["id"])
+            if account_context is None:
+                continue
+            for service in core.resource_context.own_services(context=account_context):
+                if service.get("service_key") == "maily.email":
+                    limits = core.entitlements.limits_for_service(
+                        "maily.email", permission=MAILBOX_PERMISSION,
+                        context=account_context)
+                    service_choices.append({
+                        "account_id": account["id"], "account_name": account["name"],
+                        "service_id": service["id"], "service_name": service["name"],
+                        "mailbox_limit": limits.get("mailboxes", {}).get("value"),
+                        "storage_limit": limits.get("storage", {}).get("value"),
+                    })
+        with core.plugin_storage.transaction() as db:
+            links = {row["domain"].casefold(): dict(row) for row in db.execute(
+                "SELECT domain,account_id,service_id,resource_id,created_at "
+                "FROM maily_domain_service_links")}
+        names = {account["id"]: account["name"] for account in accounts}
+        services_by_domain = {choice["service_id"]: choice for choice in service_choices}
+        rows = []
+        for remote in snapshot["domains"]:
+            domain = remote["name"].casefold()
+            if query and query not in domain:
+                continue
+            link = links.get(domain)
+            choice = services_by_domain.get(link["service_id"]) if link else None
+            active_link = bool(choice and choice["account_id"] == link["account_id"])
+            assigned = active_link
+            if owner_filter == "assigned" and not assigned or owner_filter == "unassigned" and assigned:
+                continue
+            rows.append({
+                "domain": domain, "client_name": names.get(link["account_id"]) if active_link else None,
+                "accounts": sum(1 for item in snapshot["accounts"]
+                                if item.get("domain", "").casefold() == domain),
+                "remote": True, "observed": [
+                    item for item in snapshot["accounts"]
+                    if item.get("domain", "").casefold() == domain],
+                "association_stale": bool(link and not active_link),
+            })
+        return render_template(
+            'maily/email.html', domains=rows, customers=[], service_choices=service_choices,
+            q=query, owner=owner_filter, csrf=core.identity.csrf_token(),
+            configured=True, sync_status='available', synced_at=stamp(),
+            creation_domains=[], lab_ui_enabled=False, write_enabled=False,
+            new_domain_key='',
+        )
+    except (MailyServiceUnavailable, EmailProviderError, PermissionError, RuntimeError):
+        return render_template('maily/email_error.html',
+            message='Não foi possível validar os serviços e consultar o inventário de email.',
+            csrf=core.identity.csrf_token()), 503
+
+
+def associate_remote_domain():
+    """Explicitly attach one observed Stalwart domain to an active Core service."""
+    core.authorization.require_superadmin()
+    core.authorization.require_csrf()
+    domain = request.form.get("domain", "").strip().casefold()
+    account_id = request.form.get("account_id", "")
+    service_id = request.form.get("service_id", "")
+    if not DOMAIN.fullmatch(domain) or not account_id or not service_id:
+        abort(400)
+    try:
+        observed = adapter().read_only_inventory()
+        if domain not in {item.get("name", "").casefold() for item in observed["domains"]}:
+            abort(409)
+        account_context = core.account_context(account_id)
+        if account_context is None:
+            abort(403)
+        services = core.resource_context.own_services(context=account_context)
+        selected = next((item for item in services
+                         if item.get("id") == service_id
+                         and item.get("service_key") == "maily.email"), None)
+        if selected is None:
+            abort(403)
+        resource = core.resource_context.register(
+            account_context.access_account_id, service_id, "maily.domain", domain,
+            {"domain": domain})
+        resource_id = getattr(resource, "id", None)
+        with core.plugin_storage.transaction() as db:
+            db.execute("""INSERT INTO maily_domain_service_links
+                (domain,account_id,service_id,resource_id,created_at) VALUES(?,?,?,?,?)
+                ON CONFLICT(domain) DO UPDATE SET account_id=excluded.account_id,
+                service_id=excluded.service_id,resource_id=excluded.resource_id,
+                created_at=excluded.created_at""",
+                (domain, account_context.access_account_id, service_id, resource_id, stamp()))
+        return redirect('/dashboard/email?operation=association_saved', code=303)
+    except HTTPException:
+        raise
+    except (MailyServiceUnavailable, EmailProviderError, PermissionError, RuntimeError):
+        abort(503)
+
+
 @bp.post('/dashboard/email/create-account')
 def create_account_request():
+    if _atlas_core_mode(): return writes_disabled()
     # This route validates the Superadmin form only. Execution is deliberately
     # unavailable until a separately reviewed engine integration is enabled.
     try:
@@ -477,6 +645,7 @@ def create_account_request():
 
 @bp.post('/dashboard/email/domains')
 def create_domain():
+    if _atlas_core_mode(): return writes_disabled()
     core.authorization.require_superadmin();core.authorization.require_csrf()
     from maily.adapters import stalwart_write
     from maily.services import remote_mail_operations
@@ -498,7 +667,14 @@ def create_domain():
 
 @bp.get('/dashboard/email/<domain>')
 def admin_domain(domain):
-    core.authorization.require_superadmin();domain=validate_domain(domain)
+    core.authorization.require_superadmin()
+    if getattr(core, "resource_context", None) is not None:
+        observed = adapter().read_only_inventory()
+        if domain.casefold() not in {item.get("name", "").casefold()
+                                     for item in observed["domains"]}:
+            abort(404)
+        return redirect('/dashboard/email?q=' + domain)
+    domain=validate_domain(domain)
     assigned_owner=_unique_email_owner(domain)
     with core.repository.transaction() as db:
         row=db.execute('''SELECT domain,state,quota_bytes,used_bytes,observed_at
@@ -554,6 +730,7 @@ def admin_domain(domain):
 
 
 def domain_operation(domain):
+    if _atlas_core_mode(): return writes_disabled()
     core.authorization.require_superadmin();core.authorization.require_csrf()
     from maily.adapters import stalwart_write
     from maily.services import remote_mail_operations
@@ -603,6 +780,7 @@ def domain_operation(domain):
 
 
 def mailing_list_operation(domain):
+    if _atlas_core_mode(): return writes_disabled()
     core.authorization.require_superadmin();core.authorization.require_csrf()
     from maily.adapters import stalwart_write
     from maily.services import remote_mail_operations
@@ -669,6 +847,7 @@ def mailing_list_operation(domain):
 
 @bp.post('/dashboard/email/<domain>/accounts')
 def create_account(domain):
+    if _atlas_core_mode(): return writes_disabled()
     core.authorization.require_superadmin();core.authorization.require_csrf()
     from maily.adapters import stalwart_write
     domain=validate_domain(domain)
@@ -685,10 +864,12 @@ def create_account(domain):
 
 @bp.post('/dashboard/email/accounts/<ident>')
 def account_operation(ident):
+    if _atlas_core_mode(): return writes_disabled()
     core.authorization.require_superadmin();core.authorization.require_csrf();return writes_disabled()
 
 @bp.post('/dashboard/email/accounts/<ident>/aliases')
 def add_alias(ident):
+    if _atlas_core_mode(): return writes_disabled()
     core.authorization.require_superadmin();core.authorization.require_csrf();return writes_disabled()
 
 
@@ -713,6 +894,7 @@ def client_lab():
 @bp.post('/dashboard/email/lab/operations')
 @bp.post('/dashboard/client/email/lab/operations')
 def lab_operation():
+    if _atlas_core_mode(): return writes_disabled()
     from maily.services import mail_lab_engine as engine
     from maily.services import domains, mailboxes, quotas, aliases, credentials
     if not _lab_ui_enabled(): abort(404)
@@ -806,6 +988,38 @@ def require_unchanged_client_scope(client_id, initial_domains, initial_accounts)
 @bp.get('/dashboard/client/email')
 def client_list():
     core.authorization.require_module('email','view')
+    if getattr(core, "resource_context", None) is not None:
+        try:
+            context = _authorized_mail_context()
+            provider = adapter()
+            service, live = _mail_service_live_usage(provider, context=context)
+            if any(type(item.get('quota')) is not int or type(item.get('used')) is not int
+                   for item in live['accounts']):
+                raise MailyServiceUnavailable("email_usage_unknown")
+            allocated = sum(item['quota'] for item in live['accounts'])
+            used = sum(item['used'] for item in live['accounts'])
+            quota = enforce_account_quota(
+                service, mailbox_count=live['counts']['accounts'],
+                allocated_bytes=allocated, used_bytes=used)
+            domains = [{'domain': item['name'], 'status': 'available'}
+                       for item in live['domains']]
+            accounts = [{
+                'address': item['name'],
+                'domain': item['name'].rsplit('@', 1)[-1].casefold(),
+                'quota_bytes': item.get('quota'), 'used_bytes': item.get('used'),
+                'state': item.get('suspension_state') or 'unknown',
+            } for item in live['accounts']]
+            return render_template('maily/client_email.html', domains=domains,
+                accounts=accounts, observed_accounts=accounts, aliases=[], quota=quota,
+                dns_by_domain={}, dns_status_by_domain={}, sync_status='available',
+                synced_at=datetime.now(timezone.utc).isoformat(),
+                csrf=core.identity.csrf_token(), lab_ui_enabled=False,
+                can_manage=core.authorization.has_current_permission('email','manage'),
+                write_enabled=False, new_account_keys={})
+        except (MailyServiceUnavailable, EmailProviderError):
+            return render_template('maily/email_error.html',
+                message='Não foi possível validar o serviço e os limites de email associados.',
+                csrf=core.identity.csrf_token()), 503
     client=core.clients.current_client(); domains,accounts=client_domains(client['id'])
     initial_domains={(x['domain'],x.get('scope','local')) for x in domains}
     initial_accounts={(x['id'],x['address'],x['domain']) for x in accounts}
@@ -845,6 +1059,7 @@ def client_list():
 
 @bp.post('/dashboard/client/email/<domain>/accounts')
 def client_create_account(domain):
+    if _atlas_core_mode(): return writes_disabled()
     core.authorization.require_module('email','manage')
     client=core.clients.current_client();core.authorization.require_csrf()
     from maily.adapters import stalwart_write

@@ -24,11 +24,26 @@ class _CoreContext:
     def __init__(self, services=None, config=None):
         if services is None:
             services=SimpleNamespace(plugin_ports={})
+        if services.plugin_ports:
+            from maily_core_test_host import plugin_ports, ResourceView
+            ports = plugin_ports()
+            ports["core.plugin_storage"] = ports["core.plugin_storage"].for_plugin("maily")
+            ports["core.account_directory"] = ports["core.account_directory"].for_plugin(
+                "maily", ("email:view", "email:manage"))
+            ports["core.service_entitlements"] = ports["core.service_entitlements"].for_plugin(
+                "maily", ("email:view", "email:manage"))
+            services.plugin_ports = {**ports, **services.plugin_ports}
+            services.identity = SimpleNamespace(current_identity=lambda: SimpleNamespace(
+                subject_id="synthetic-admin", authenticated=True, role="superadmin"))
+            services.authorization = SimpleNamespace(authorize=lambda _request:
+                SimpleNamespace(allowed=True))
+            services.resources = ResourceView()
         if not hasattr(services, 'audit'):
             services.audit=SimpleNamespace(emit=lambda *_:None)
         if not hasattr(services, 'secrets'):
             services.secrets=None
         self.services=services
+        self.resources=getattr(services, 'resources', None)
         self.secrets=getattr(services,'secrets',None)
         self.config=config or {}
         self.blueprints=[]
@@ -72,11 +87,11 @@ class MailyPluginTests(unittest.TestCase):
             "settings:infrastructure-manage",
         })
         self.assertEqual({item["key"] for item in manifest["navigation"]},
-                         {"maily.email", "maily.settings.mail"})
+                         {"maily.email", "maily.client-email", "maily.settings.mail"})
         self.assertEqual(manifest["ai_actions"], [
             "maily.domains.list", "maily.mailboxes.list", "maily.diagnostics.read",
         ])
-        self.assertEqual(manifest["services"], ["email"])
+        self.assertEqual(manifest["services"], ["maily.email"])
         self.assertEqual(manifest["configuration"], [
             "maily.stalwart.api_url", "maily.stalwart.api_key",
             "maily.mail.connection_test_enabled"
@@ -193,7 +208,7 @@ class MailyPluginTests(unittest.TestCase):
             plugin_ports={}),config={})
         plugin=create_plugin()
         with patch('maily.plugin.create_email_blueprints',side_effect=AssertionError('route imports before compatibility')):
-            with self.assertRaisesRegex(MailyCompatibilityError,'plugin_ports'):
+            with self.assertRaisesRegex(MailyCompatibilityError,'core.plugin_storage'):
                 plugin.register(context)
         self.assertEqual(context.blueprints,[])
 
@@ -217,9 +232,10 @@ class MailyPluginTests(unittest.TestCase):
         self.assertEqual([x[1]['permission'] for x in context.blueprints],
                          ['email:view','email:manage','settings:infrastructure-view',
                           'settings:infrastructure-manage'])
-        self.assertEqual({x['key'] for x in context.menus},{'maily.email','maily.settings.mail'})
+        self.assertEqual({x['key'] for x in context.menus},{'maily.email','maily.client-email','maily.settings.mail'})
         self.assertEqual({x['endpoint'] for x in context.menus},
-                         {'maily_email_read.admin_list','maily_settings_read.mail_server'})
+                         {'maily_email_read.admin_list','maily_email_read.client_list',
+                          'maily_settings_read.mail_server'})
 
     def test_real_blueprint_factories_partition_http_methods_without_collisions(self):
         import email_manager
@@ -274,6 +290,7 @@ class MailyPluginTests(unittest.TestCase):
         plugin_email_routes={item for item in public_route_surface(app) if item[0].startswith('/dashboard/email')
                              or item[0].startswith('/dashboard/client/email')}
         self.assertEqual(plugin_email_routes - public_route_surface(legacy_email), {
+            ('/dashboard/email/associations','POST','associate_remote_domain'),
             ('/dashboard/email/<domain>/operations','POST','domain_operation'),
             ('/dashboard/email/<domain>/accounts/operations','POST','remote_account_operation'),
             ('/dashboard/email/<domain>/mailing-lists','POST','mailing_list_operation')})
@@ -626,6 +643,43 @@ class MailyPluginTests(unittest.TestCase):
             'PRAGMA foreign_key_list(email_domains)').fetchall())
         self.assertEqual({row['name'] for row in database.execute(
             "SELECT name FROM sqlite_master WHERE type='trigger'")},set())
+
+    def test_core_private_migration_is_versioned_idempotent_and_preserves_rows(self):
+        from maily.migrations import MIGRATIONS
+        from maily_core_test_host import MemoryPluginStorage
+        storage = MemoryPluginStorage()
+        self.assertEqual(storage.migrate(MIGRATIONS), 1)
+        with storage.transaction() as db:
+            db.execute("INSERT INTO maily_domain_service_links "
+                       "(domain,account_id,service_id,created_at) VALUES(?,?,?,?)",
+                       ("example.test", "acct-a", "svc-a", "now"))
+        self.assertEqual(storage.migrate(MIGRATIONS), 1)
+        with storage.transaction() as db:
+            row = db.execute("SELECT account_id,service_id FROM maily_domain_service_links "
+                             "WHERE domain=?", ("example.test",)).fetchone()
+            tables = {item[0] for item in db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+        self.assertEqual(tuple(row), ("acct-a", "svc-a"))
+        self.assertIn("maily_domain_service_links", tables)
+        self.assertNotIn("core_resources", tables)
+        self.assertEqual(storage.db.execute("PRAGMA user_version").fetchone()[0], 1)
+
+    def test_contract_limits_fail_closed_at_boundary_and_when_unknown(self):
+        from maily.core_limits import (MailServiceSnapshot, MailyServiceUnavailable,
+                                       enforce_account_quota)
+        snapshot = MailServiceSnapshot("svc", {
+            "mailboxes": {"value": 2, "unit": "count"},
+            "storage": {"value": 1000, "unit": "bytes"},
+        })
+        view = enforce_account_quota(snapshot, mailbox_count=1,
+                                     allocated_bytes=800, used_bytes=400)
+        self.assertEqual(view["max_mailboxes"], 2)
+        with self.assertRaises(MailyServiceUnavailable):
+            enforce_account_quota(snapshot, mailbox_count=2,
+                                  allocated_bytes=800, used_bytes=400, creating=True)
+        with self.assertRaises(MailyServiceUnavailable):
+            enforce_account_quota(MailServiceSnapshot("svc", {}), mailbox_count=0,
+                                  allocated_bytes=0, used_bytes=0)
 
     def test_runtime_has_no_legacy_core_fallback_or_direct_app_blueprint_registration(self):
         from pathlib import Path

@@ -1,16 +1,23 @@
 {
   "name": "maily",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "api_min": "1.1.0",
   "api_max": "1.1.0",
   "dependencies": [],
   "features": ["email-domain-catalogue", "mailbox-catalogue"],
   "permissions": ["email:view", "email:manage", "settings:infrastructure-view", "settings:infrastructure-manage"],
-  "services": ["email"],
-  "service_entitlements": {},
+  "services": ["maily.email"],
+  "resource_registry": {
+    "version": 1,
+    "types": [
+      {"id": "maily.domain", "version": "1.0.0", "metadata": {"domain": "string"}}
+    ],
+    "relations": []
+  },
   "navigation": [
-    {"key": "maily.email", "path": "/dashboard/email", "label": {"pt": "Email", "en": "Email"}, "permission": "email:view"},
-    {"key": "maily.settings.mail", "path": "/dashboard/settings/infrastructure/mail", "label": {"pt": "Servidor de email", "en": "Mail server"}, "permission": "settings:infrastructure-view"}
+    {"key": "maily.email", "path": "/dashboard/email", "label": {"pt": "Email", "en": "Email"}, "permission": "email:view", "roles": ["superadmin"]},
+    {"key": "maily.client-email", "path": "/dashboard/client/email", "label": {"pt": "O meu email", "en": "My email"}, "permission": "email:view", "roles": ["client"]},
+    {"key": "maily.settings.mail", "path": "/dashboard/settings/infrastructure/mail", "label": {"pt": "Servidor de email", "en": "Mail server"}, "permission": "settings:infrastructure-view", "roles": ["superadmin"]}
   ],
   "configuration": ["maily.stalwart.api_url", "maily.stalwart.api_key", "maily.mail.connection_test_enabled"],
   "configuration_schema": [
@@ -24,7 +31,8 @@
   "lifecycle": ["register", "initialize", "shutdown"],
   "resources": {
     "templates": "maily/templates/maily/*.html",
-    "migrations_on_initialize": false
+    "migrations_on_initialize": true,
+    "migrations_on_import": false
   },
   "optional_integrations": ["stalwart.read"],
   "forbidden_dependencies": ["ticker", "support"],

@@ -4,11 +4,13 @@ from __future__ import annotations
 import json
 from importlib.resources import files
 from typing import Any
+from flask import abort, current_app
 
 from collections.abc import Mapping
 
 from .core_adapter import bind_request_services
 from .contracts import MailyServices
+from .migrations import migrate as migrate_private_schema
 from .compatibility import create_email_blueprints, create_settings_blueprints
 
 
@@ -79,6 +81,77 @@ class _CoreAuditAdapter:
         })
 
 
+class _CoreIdentityAdapter:
+    def __init__(self, identity, client_context=None):
+        self._identity, self._client_context = identity, client_context
+
+    def current_identity(self):
+        return self._identity.current_identity()
+
+    def is_superadmin(self):
+        identity = self.current_identity()
+        return bool(identity and identity.authenticated and identity.role == "superadmin")
+
+    def admin_subject(self):
+        identity = self.current_identity()
+        return identity.subject_id if identity and identity.authenticated else None
+
+    def csrf_token(self):
+        token = current_app.jinja_env.globals.get("core_csrf_token")
+        return token() if callable(token) else ""
+
+    def current_user(self):
+        identity = self.current_identity()
+        return {"id": identity.subject_id, "role": identity.role} if identity else {}
+
+    def current_account_context(self, required=True):
+        context = self._identity_context()
+        if required and context is None:
+            abort(403)
+        return context
+
+    def current_client(self):
+        context = self._identity_context()
+        return {"id": context.access_account_id} if context else {}
+
+    def value(self, key, default=None):
+        return self.current_user().get(key, default)
+
+    def _identity_context(self):
+        return self._client_context() if callable(self._client_context) else None
+
+
+class _CoreAuthorizationAdapter:
+    def __init__(self, authorization, identity, client_context):
+        self._authorization, self._identity, self._client_context = authorization, identity, client_context
+
+    def _allowed(self, permission):
+        from core.contracts import AuthorizationRequest
+        identity = self._identity.current_identity()
+        if identity is None or identity.authenticated is not True:
+            return False
+        decision = self._authorization.authorize(AuthorizationRequest(
+            identity=identity, permission=permission,
+            client=self._client_context() if self._client_context else None))
+        return getattr(decision, "allowed", False) is True
+
+    def require_superadmin(self):
+        identity = self._identity.current_identity()
+        if not identity or identity.authenticated is not True or identity.role != "superadmin":
+            abort(403)
+
+    def require_module(self, module, operation="view"):
+        if not self._allowed(f"{module}:{operation}"):
+            abort(403)
+
+    def has_current_permission(self, module, operation="view"):
+        return self._allowed(f"{module}:{operation}")
+
+    def require_csrf(self):
+        # Core's plugin route guard validates the active request before dispatch.
+        return None
+
+
 class CoreMailyPlugin:
     """Lifecycle object loaded only by Core's explicitly enabled PluginManager.
 
@@ -90,11 +163,40 @@ class CoreMailyPlugin:
 
     def __init__(self):
         self._services = None
+        self._plugin_storage = None
+        self._core_context = None
 
     def register(self, context) -> None:
         plugin_ports = getattr(context.services, "plugin_ports", None)
         feature_services = plugin_ports.get("maily") if isinstance(plugin_ports, Mapping) else None
-        _validate_services(feature_services)
+        storage_provider = (plugin_ports.get("core.plugin_storage")
+                            if isinstance(plugin_ports, Mapping) else None)
+        storage_factory = getattr(storage_provider, "for_plugin", None)
+        storage = storage_factory("maily") if callable(storage_factory) else storage_provider
+        if not callable(getattr(storage, "migrate", None)):
+            raise MailyCompatibilityError(
+                "Core capability core.plugin_storage não autorizada")
+        resources = getattr(context, "resources", None)
+        entitlements = (plugin_ports.get("core.service_entitlements")
+                        if isinstance(plugin_ports, Mapping) else None)
+        account_context = (plugin_ports.get("core.account_context")
+                           if isinstance(plugin_ports, Mapping) else None)
+        account_directory_provider = (plugin_ports.get("core.account_directory")
+                                      if isinstance(plugin_ports, Mapping) else None)
+        account_directory_factory = getattr(account_directory_provider, "for_plugin", None)
+        account_directory = (account_directory_factory("maily")
+                             if callable(account_directory_factory) else account_directory_provider)
+        if (resources is None or not callable(getattr(resources, "own_services", None))
+                or not callable(getattr(resources, "resolve_service_id", None))):
+            raise MailyCompatibilityError("Core Resource Registry service lookup unavailable")
+        if not callable(getattr(entitlements, "limits_for_service", None)):
+            raise MailyCompatibilityError("Core capability core.service_entitlements unavailable")
+        if not callable(account_context):
+            raise MailyCompatibilityError("Core capability core.account_context unavailable")
+        if not callable(getattr(account_directory, "list_active", None)):
+            raise MailyCompatibilityError("Core capability core.account_directory unavailable")
+        self._plugin_storage = storage
+        self._core_context = context
         core_audit = getattr(context.services, "audit", None)
         if not callable(getattr(core_audit, "emit", None)):
             raise MailyCompatibilityError("Core AuditSink incompatível")
@@ -103,14 +205,24 @@ class CoreMailyPlugin:
         else:
             core_secrets = context.secrets
         services = MailyServices(
-            identity=feature_services.identity,
-            authorization=feature_services.authorization,
-            clients=feature_services.clients,
-            hosting=feature_services.hosting,
-            repository=feature_services.repository,
+            identity=_CoreIdentityAdapter(
+                context.services.identity, getattr(context.services, "client_context", None)),
+            authorization=_CoreAuthorizationAdapter(
+                context.services.authorization, context.services.identity,
+                getattr(context.services, "client_context", None)),
+            clients=getattr(feature_services, "clients", None),
+            hosting=getattr(feature_services, "hosting", None),
+            repository=getattr(feature_services, "repository", None),
             audit=_CoreAuditAdapter(core_audit),
             configuration=_CoreConfigurationAdapter(
                 context.config, core_secrets, getattr(context, "settings", None)),
+            resource_context=resources,
+            account_context=account_context,
+            entitlements=entitlements,
+            plugin_context=context,
+            account_directory=account_directory,
+            plugin_storage=storage,
+            client_context=getattr(context.services, "client_context", None),
         )
         self._services = services
 
@@ -129,21 +241,32 @@ class CoreMailyPlugin:
         context.add_menu_item({
             "key": "maily.email", "label": {"pt": "Email", "en": "Email"},
             "endpoint": "maily_email_read.admin_list", "permission": "email:view",
+            "roles": ["superadmin"],
+        })
+        context.add_menu_item({
+            "key": "maily.client-email",
+            "label": {"pt": "O meu email", "en": "My email"},
+            "endpoint": "maily_email_read.client_list", "permission": "email:view",
+            "roles": ["client"],
         })
         context.add_menu_item({
             "key": "maily.settings.mail",
             "label": {"pt": "Servidor de email", "en": "Mail server"},
             "endpoint": "maily_settings_read.mail_server",
             "permission": "settings:infrastructure-view",
+            "roles": ["superadmin"],
         })
 
     def initialize(self, context) -> None:
-        # No schema, network, worker or operational side effects at initialize.
-        # Schema lifecycle is explicitly owned by the host composition root.
-        return None
+        # Explicit, transactional schema evolution; never connect to Stalwart.
+        if context is not self._core_context:
+            raise MailyCompatibilityError("Core lifecycle context mismatch")
+        migrate_private_schema(self._plugin_storage)
 
     def shutdown(self, context) -> None:
         self._services = None
+        self._plugin_storage = None
+        self._core_context = None
 
 
 def create_plugin() -> CoreMailyPlugin:
@@ -153,7 +276,7 @@ def create_plugin() -> CoreMailyPlugin:
 
 def _validate_services(services: Any) -> None:
     if services is None:
-        raise MailyCompatibilityError("CoreServices.plugin_ports['maily'] não fornecido")
+        return
     for field in ("identity", "authorization", "clients", "hosting", "repository"):
         if getattr(services, field, None) is None:
             raise MailyCompatibilityError(f"Contratos Maily ausentes: {field}")

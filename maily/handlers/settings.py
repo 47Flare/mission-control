@@ -43,6 +43,16 @@ def mail_connection_test_enabled():
     return configured is True
 
 
+def _settings_transaction():
+    storage = getattr(core, "plugin_storage", None)
+    repository = getattr(core, "repository", None)
+    if storage is not None:
+        return storage.transaction()
+    if repository is not None:
+        return repository.transaction()
+    raise RuntimeError("maily_private_storage_unavailable")
+
+
 def _mail_server_context(message=None):
     # Never render raw environment input: credentials or URL userinfo could be present.
     endpoint='indisponível'
@@ -51,7 +61,7 @@ def _mail_server_context(message=None):
         endpoint=canonical_stalwart_endpoint(core.configuration.get('STALWART_API_URL','')) or endpoint
     except EmailProviderError:
         pass
-    with core.repository.transaction() as db:
+    with _settings_transaction() as db:
         last=db.execute('SELECT tested_at,result,capabilities FROM settings_connection_audit ORDER BY id DESC LIMIT 1').fetchone()
     if last:
         last=dict(last)
@@ -104,7 +114,7 @@ def test_mail_server():
         result='ok'
     except EmailProviderError:
         pass
-    with core.repository.transaction() as db:
+    with _settings_transaction() as db:
         db.execute('INSERT INTO settings_connection_audit(tested_at,actor,result,capabilities) VALUES(?,?,?,?)',
             (datetime.now(timezone.utc).isoformat(),core.identity.admin_subject(),result,
              '\n'.join(sorted(set(capabilities))[:32]) if result=='ok' else ''))
