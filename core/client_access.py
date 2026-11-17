@@ -78,6 +78,11 @@ class StandaloneClientAccess:
         session["standalone_client_account_id"] = item["account_id"]
         return dict(item)
 
+    def password_change_required(self):
+        identity = self.current_identity()
+        return bool(identity and identity.role == "client"
+                    and self.store.client_password_change_required(identity.subject_id))
+
     def authorize(self, request_: AuthorizationRequest):
         identity = self.current_identity()
         supplied = request_.identity
@@ -104,6 +109,13 @@ class StandaloneClientAccess:
 
     def blueprint(self, csrf):
         bp = Blueprint("standalone_client_access", __name__)
+
+        @bp.before_app_request
+        def require_temporary_password_rotation():
+            if (self.password_change_required()
+                    and request.path not in {"/dashboard/client/password", "/dashboard/client/login",
+                                             "/dashboard/logout", "/dashboard/client-activation.js"}):
+                return redirect("/dashboard/client/password", code=303)
 
         @bp.get("/dashboard/activate")
         def activate_page():
@@ -142,6 +154,8 @@ class StandaloneClientAccess:
         def client_login_page():
             identity = self.current_identity()
             if identity and identity.role == "client":
+                if self.password_change_required():
+                    return redirect("/dashboard/client/password", code=303)
                 return redirect("/dashboard/select-account", code=303)
             response = current_app.make_response(render_template(
                 "standalone_client_login.html", csrf=csrf.token(), error=None,
@@ -173,6 +187,8 @@ class StandaloneClientAccess:
             session["standalone_client_id"], session["standalone_client_version"] = authenticated
             self.auth_store.emit("auth.client_login", {
                 "actor_hash": authenticated[0], "result": "authenticated"})
+            if self.password_change_required():
+                return redirect("/dashboard/client/password", code=303)
             contexts = self.store.client_contexts(authenticated[0])
             if not contexts:
                 session.clear()
@@ -187,6 +203,8 @@ class StandaloneClientAccess:
             identity = self.current_identity()
             if identity is None or identity.role != "client":
                 abort(401)
+            if self.password_change_required():
+                return redirect("/dashboard/client/password", code=303)
             contexts = self.contexts()
             if not contexts:
                 abort(403)
@@ -201,8 +219,47 @@ class StandaloneClientAccess:
         def account_select_submit():
             if csrf.validate_current_request() is not True:
                 abort(400)
+            if self.password_change_required():
+                return redirect("/dashboard/client/password", code=303)
             self.select(request.form.get("context_client_id", ""))
             return redirect("/dashboard/client/", code=303)
+
+        @bp.get("/dashboard/client/password")
+        def client_password_page():
+            identity = self.current_identity()
+            if identity is None or identity.role != "client":
+                return redirect("/dashboard/client/login", code=303)
+            if not self.password_change_required():
+                return redirect("/dashboard/select-account", code=303)
+            response = current_app.make_response(render_template(
+                "standalone_client_password_change.html", csrf=csrf.token(), error=None))
+            response.headers["Cache-Control"] = "no-store"
+            return response
+
+        @bp.post("/dashboard/client/password")
+        def client_password_submit():
+            if csrf.validate_current_request() is not True:
+                abort(400)
+            identity = self.current_identity()
+            if identity is None or identity.role != "client" or not self.password_change_required():
+                abort(403)
+            current_password = request.form.get("current_password", "")
+            password = request.form.get("password", "")
+            confirmation = request.form.get("password_confirm", "")
+            if password != confirmation:
+                return render_template("standalone_client_password_change.html",
+                                       csrf=csrf.token(), error="password_mismatch"), 400
+            try:
+                self.store.change_client_password(identity.subject_id, current_password, password)
+            except ValueError as exc:
+                code = str(exc) if str(exc) in {"password_invalid", "password_change_unavailable"} else "password_change_unavailable"
+                return render_template("standalone_client_password_change.html",
+                                       csrf=csrf.token(), error=code), 400
+            except Exception:
+                current_app.logger.error("standalone client password rotation failed")
+                return "A alteração da password não está disponível.", 503
+            session.clear()
+            return redirect("/dashboard/client/login?password_changed=1", code=303)
 
         @bp.get("/dashboard/client/resources")
         def client_resources():

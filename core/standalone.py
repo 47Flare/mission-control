@@ -385,12 +385,17 @@ def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state
     for path in (database_path, plugin_state_path):
         _check_private_path(path)
 
-    from .local_auth import create_local_auth_components
     from .administration import AdministrationStore
     session_key = bytes.fromhex(key)
     rate_limit_key = hmac.digest(session_key, b"47flare-standalone-rate-limit-v1", "sha256")
-    auth = create_local_auth_components(database_path, rate_limit_key=rate_limit_key)
-    administration = AdministrationStore(database_path)
+    from .local_auth import create_local_auth_components
+    dev_environment = os.environ.get("CORE_ENVIRONMENT", "").strip().casefold() == "development"
+    explicitly_noncommercial = os.environ.get("CORE_COMMERCIAL_PRODUCTION", "").strip() == "0"
+    dev_test_users_host_enabled = dev_environment and explicitly_noncommercial
+    administration = AdministrationStore(
+        database_path, dev_test_users_host_enabled=dev_test_users_host_enabled)
+    auth = create_local_auth_components(database_path, rate_limit_key=rate_limit_key,
+                                        administration_store=administration)
     administration.require_schema()
     administration.synchronize_local_admins()
     if auth.store.admin_exists() is not True:
@@ -518,6 +523,7 @@ def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state
     _validate_standalone_imports(set(sys.modules) - before_modules,
                                  manager.sources.values())
     app.extensions["47flare.standalone.config"] = config
+    app.extensions["47flare.dev_test_users.host_enabled"] = dev_test_users_host_enabled
     app.extensions["47flare.plugin_configuration.store"] = plugin_config
     app.extensions["47flare.resource_registry"] = resource_registry
     app.extensions["47flare.plugin_event_outbox"] = event_outbox

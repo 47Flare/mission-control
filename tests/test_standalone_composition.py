@@ -100,7 +100,7 @@ def _fake_local_auth_module():
     module = types.ModuleType("core.local_auth")
     module.LocalAuthStore = _LocalAuthStore
 
-    def create_local_auth_components(database_path, *, rate_limit_key, csrf=None):
+    def create_local_auth_components(database_path, *, rate_limit_key, csrf=None, administration_store=None):
         csrf = csrf or SessionCSRF()
         store = _LocalAuthStore(database_path, rate_limit_key=rate_limit_key)
         identity = _TestIdentity()

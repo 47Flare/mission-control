@@ -68,8 +68,9 @@ def _email(value, *, required=True):
 class AdministrationStore:
     """SQLite records colocated with standalone authentication state."""
 
-    def __init__(self, database_path):
+    def __init__(self, database_path, *, dev_test_users_host_enabled=False):
         self.path = database_path
+        self.dev_test_users_host_enabled = dev_test_users_host_enabled is True
 
     def _connect(self):
         if self.path.is_symlink() or not self.path.is_file():
@@ -84,7 +85,7 @@ class AdministrationStore:
         db = self._connect()
         try:
             row = db.execute("SELECT version FROM core_admin_schema LIMIT 1").fetchone()
-            if row is None or row[0] != 6:
+            if row is None or row[0] != 7:
                 raise RuntimeError("core_admin_schema_not_initialized")
         except sqlite3.OperationalError as exc:
             raise RuntimeError("core_admin_schema_not_initialized") from exc
@@ -123,13 +124,276 @@ class AdministrationStore:
         finally:
             db.close()
 
+    @staticmethod
+    def _dev_test_users_enabled_db(db):
+        row = db.execute("SELECT setting_value FROM core_admin_settings WHERE setting_key='dev_test_users_enabled'").fetchone()
+        return bool(row and row[0] == "1")
+
+    def dev_test_users_enabled(self):
+        if not self.dev_test_users_host_enabled:
+            return False
+        db = self._connect()
+        try:
+            return self._dev_test_users_enabled_db(db)
+        finally:
+            db.close()
+
+    def set_dev_test_users_enabled(self, actor, enabled):
+        actor = _text(actor, 200)
+        if not self.dev_test_users_host_enabled or type(enabled) is not bool:
+            raise ValueError("dev_test_users_unavailable")
+        now = _now()
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            previous = self._dev_test_users_enabled_db(db)
+            db.execute("""INSERT INTO core_admin_settings(setting_key,setting_value,updated_by,updated_at)
+                VALUES('dev_test_users_enabled',?,?,?) ON CONFLICT(setting_key) DO UPDATE SET
+                setting_value=excluded.setting_value,updated_by=excluded.updated_by,updated_at=excluded.updated_at""",
+                ("1" if enabled else "0", actor, now))
+            if previous and not enabled:
+                user_ids = [row[0] for row in db.execute(
+                    "SELECT id FROM core_users WHERE is_test=1 AND status='active'")]
+                db.execute("UPDATE core_users SET status='disabled',updated_at=? WHERE is_test=1 AND status='active'", (now,))
+                db.execute("UPDATE core_client_credentials SET session_version=session_version+1,updated_at=? WHERE user_id IN (SELECT id FROM core_users WHERE is_test=1)", (now,))
+                db.execute("UPDATE core_user_permission_grants SET revoked_at=? WHERE revoked_at IS NULL AND user_id IN (SELECT id FROM core_users WHERE is_test=1)", (now,))
+                db.execute("UPDATE core_plugin_permission_grants SET revoked_at=? WHERE revoked_at IS NULL AND user_id IN (SELECT id FROM core_users WHERE is_test=1)", (now,))
+                for user_id in user_ids:
+                    db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,'dev_test_user.disabled','user',?)", (now, actor, user_id))
+            event = "dev_test_users.enabled" if enabled else "dev_test_users.disabled"
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,?,'configuration','dev_test_users_enabled')", (now, actor, event))
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def _require_dev_test_users(self, db):
+        if not self.dev_test_users_host_enabled or not self._dev_test_users_enabled_db(db):
+            raise ValueError("dev_test_users_unavailable")
+
+    def test_account_mark_eligible(self, account_id):
+        db = self._connect()
+        try:
+            account = db.execute("SELECT status,is_test FROM core_accounts WHERE id=?", (account_id,)).fetchone()
+            if account is None or account["status"] != "active" or account["is_test"]:
+                raise ValueError("record_not_available")
+            unsafe = db.execute("""SELECT 1 FROM core_memberships m JOIN core_users u ON u.id=m.user_id
+                WHERE m.account_id=? AND (u.role!='client' OR u.status!='pending' OR
+                EXISTS(SELECT 1 FROM core_client_credentials c WHERE c.user_id=u.id) OR
+                EXISTS(SELECT 1 FROM core_authentication_methods a WHERE a.user_id=u.id) OR
+                EXISTS(SELECT 1 FROM core_user_permission_grants g WHERE g.user_id=u.id AND g.revoked_at IS NULL) OR
+                EXISTS(SELECT 1 FROM core_plugin_permission_grants g WHERE g.user_id=u.id AND g.revoked_at IS NULL) OR
+                EXISTS(SELECT 1 FROM core_activation_deliveries d WHERE d.user_id=u.id) OR
+                EXISTS(SELECT 1 FROM core_activation_tokens t WHERE t.user_id=u.id AND t.consumed_at IS NULL)) LIMIT 1""", (account_id,)).fetchone()
+            if unsafe:
+                raise ValueError("account_test_mark_conflict")
+            return True
+        finally:
+            db.close()
+
+    def test_user_pending_eligible(self, user_id):
+        db = self._connect()
+        try:
+            row = db.execute("""SELECT u.id,u.role,u.status,u.email,u.is_test,u.local_admin_id,
+                (SELECT COUNT(*) FROM core_memberships m WHERE m.user_id=u.id) AS membership_count,
+                EXISTS(SELECT 1 FROM core_client_credentials c WHERE c.user_id=u.id) AS has_credentials,
+                EXISTS(SELECT 1 FROM core_authentication_methods a WHERE a.user_id=u.id) AS has_auth,
+                EXISTS(SELECT 1 FROM core_user_permission_grants g WHERE g.user_id=u.id AND g.revoked_at IS NULL) AS has_core_grants,
+                EXISTS(SELECT 1 FROM core_plugin_permission_grants g WHERE g.user_id=u.id AND g.revoked_at IS NULL) AS has_plugin_grants,
+                EXISTS(SELECT 1 FROM core_activation_deliveries d WHERE d.user_id=u.id) AS has_delivery,
+                EXISTS(SELECT 1 FROM core_activation_tokens t WHERE t.user_id=u.id AND t.consumed_at IS NULL) AS has_token
+                FROM core_users u WHERE u.id=?""", (user_id,)).fetchone()
+            if (row is None or row["role"] != "client" or row["status"] != "pending"
+                    or not row["email"] or row["is_test"] or row["local_admin_id"] is not None
+                    or row["membership_count"] != 1 or row["has_credentials"] or row["has_auth"]
+                    or row["has_core_grants"] or row["has_plugin_grants"] or row["has_delivery"]
+                    or row["has_token"]):
+                raise ValueError("test_user_not_eligible")
+            membership = db.execute("SELECT a.status,a.is_test FROM core_memberships m JOIN core_accounts a ON a.id=m.account_id WHERE m.user_id=?", (user_id,)).fetchone()
+            if membership is None or membership["status"] != "active":
+                raise ValueError("test_user_membership_invalid")
+            return True
+        finally:
+            db.close()
+
+    def provision_dev_test_user(self, actor, *, account_id, display_name, email, password,
+                                user_id=None):
+        """Create or activate one Core client identity on a marked test account.
+
+        Only the password hash is persisted. The temporary password is never
+        included in audit data or returned from this method.
+        """
+        from .local_auth import _hash_password
+        actor, account_id = _text(actor, 200), _text(account_id, 64)
+        display_name, email = _text(display_name), _email(email, required=True)
+        if not isinstance(password, str) or not 14 <= len(password) <= 1024 or "\x00" in password:
+            raise ValueError("password_invalid")
+        if user_id is not None:
+            user_id = _text(user_id, 64)
+        password_hash = _hash_password(password)
+        now = _now()
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            self._require_dev_test_users(db)
+            account = db.execute("SELECT status,is_test FROM core_accounts WHERE id=?", (account_id,)).fetchone()
+            if account is None or account["status"] != "active" or account["is_test"] != 1:
+                raise ValueError("test_account_required")
+            if user_id is None:
+                user_id = "usr_" + uuid4().hex
+                db.execute("""INSERT INTO core_users
+                    (id,username,display_name,email,role,local_admin_id,status,created_at,updated_at,is_test)
+                    VALUES(?,NULL,?,?, 'client',NULL,'active',?,?,1)""",
+                    (user_id, display_name, email, now, now))
+                db.execute("INSERT INTO core_memberships(user_id,account_id,role,created_at) VALUES(?,?,'member',?)",
+                           (user_id, account_id, now))
+                event = "dev_test_user.created"
+            else:
+                user = db.execute("SELECT role,status,is_test,local_admin_id,email FROM core_users WHERE id=?", (user_id,)).fetchone()
+                if (user is None or user["role"] != "client" or user["status"] not in {"pending", "disabled"}
+                        or (user["is_test"] == 1 and user["status"] != "disabled") or user["local_admin_id"] is not None
+                        or user["email"] != email):
+                    raise ValueError("test_user_not_eligible")
+                memberships = db.execute("SELECT account_id,role FROM core_memberships WHERE user_id=?", (user_id,)).fetchall()
+                if len(memberships) != 1 or memberships[0]["account_id"] != account_id:
+                    raise ValueError("test_user_membership_invalid")
+                existing_test_credential = user["status"] == "disabled" and user["is_test"] == 1
+                if ((db.execute("SELECT 1 FROM core_client_credentials WHERE user_id=?", (user_id,)).fetchone()
+                        and not existing_test_credential)
+                        or (db.execute("SELECT 1 FROM core_authentication_methods WHERE user_id=?", (user_id,)).fetchone()
+                            and not existing_test_credential)
+                        or db.execute("SELECT 1 FROM core_user_permission_grants WHERE user_id=? AND revoked_at IS NULL", (user_id,)).fetchone()
+                        or db.execute("SELECT 1 FROM core_plugin_permission_grants WHERE user_id=? AND revoked_at IS NULL", (user_id,)).fetchone()
+                        or db.execute("SELECT 1 FROM core_activation_deliveries WHERE user_id=?", (user_id,)).fetchone()
+                        or db.execute("SELECT 1 FROM core_activation_tokens WHERE user_id=? AND consumed_at IS NULL", (user_id,)).fetchone()):
+                    raise ValueError("test_user_not_eligible")
+                db.execute("UPDATE core_users SET display_name=?,status='active',is_test=1,updated_at=? WHERE id=?",
+                           (display_name, now, user_id))
+                db.execute("UPDATE core_memberships SET role='member' WHERE user_id=? AND account_id=?",
+                           (user_id, account_id))
+                event = "dev_test_user.reactivated" if existing_test_credential else "dev_test_user.activated"
+            db.execute("""INSERT INTO core_client_credentials(user_id,password_hash,session_version,updated_at,must_change_password)
+                VALUES(?,?,1,?,1) ON CONFLICT(user_id) DO UPDATE SET password_hash=excluded.password_hash,
+                session_version=core_client_credentials.session_version+1,updated_at=excluded.updated_at,must_change_password=1""",
+                (user_id, password_hash, now))
+            db.execute("INSERT OR IGNORE INTO core_authentication_methods(id,user_id,provider,provider_subject,created_at) VALUES(?,?,'local_password',?,?)",
+                       ("auth_" + user_id, user_id, user_id, now))
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,?,?,?)",
+                       (now, actor, event, "user", user_id))
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,'dev_test_user.membership_created','membership',?)",
+                       (now, actor, user_id + ":" + account_id))
+            db.commit()
+            return user_id
+        except sqlite3.IntegrityError as exc:
+            db.rollback()
+            raise ValueError("email_already_registered") from exc
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def mark_test_account(self, actor, account_id):
+        actor, account_id = _text(actor, 200), _text(account_id, 64)
+        now, db = _now(), self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            self._require_dev_test_users(db)
+            account = db.execute("SELECT status,is_test FROM core_accounts WHERE id=?", (account_id,)).fetchone()
+            if account is None or account["status"] != "active":
+                raise ValueError("record_not_available")
+            if account["is_test"] == 1:
+                raise ValueError("account_already_test")
+            unsafe_member = db.execute("""SELECT 1 FROM core_memberships m JOIN core_users u ON u.id=m.user_id
+                WHERE m.account_id=? AND (u.role!='client' OR u.status!='pending' OR
+                EXISTS(SELECT 1 FROM core_client_credentials c WHERE c.user_id=u.id) OR
+                EXISTS(SELECT 1 FROM core_authentication_methods a WHERE a.user_id=u.id) OR
+                EXISTS(SELECT 1 FROM core_user_permission_grants g WHERE g.user_id=u.id AND g.revoked_at IS NULL) OR
+                EXISTS(SELECT 1 FROM core_plugin_permission_grants g WHERE g.user_id=u.id AND g.revoked_at IS NULL) OR
+                EXISTS(SELECT 1 FROM core_activation_deliveries d WHERE d.user_id=u.id) OR
+                EXISTS(SELECT 1 FROM core_activation_tokens t WHERE t.user_id=u.id AND t.consumed_at IS NULL)) LIMIT 1""", (account_id,)).fetchone()
+            if unsafe_member:
+                raise ValueError("account_test_mark_conflict")
+            db.execute("UPDATE core_accounts SET is_test=1,updated_at=? WHERE id=?", (now, account_id))
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,'account.marked_test','account',?)",
+                       (now, actor, account_id))
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def disable_dev_test_user(self, actor, user_id):
+        actor, user_id = _text(actor, 200), _text(user_id, 64)
+        now, db = _now(), self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT role,is_test,status FROM core_users WHERE id=?", (user_id,)).fetchone()
+            if row is None or row["role"] != "client" or row["is_test"] != 1:
+                raise ValueError("test_user_not_found")
+            if row["status"] == "disabled":
+                raise ValueError("test_user_not_active")
+            db.execute("UPDATE core_users SET status='disabled',updated_at=? WHERE id=?", (now, user_id))
+            db.execute("UPDATE core_client_credentials SET session_version=session_version+1,updated_at=? WHERE user_id=?", (now, user_id))
+            db.execute("UPDATE core_user_permission_grants SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL", (now, user_id))
+            db.execute("UPDATE core_plugin_permission_grants SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL", (now, user_id))
+            self._revoke_unconsumed_activation_tokens(db, user_id, actor, now)
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,'dev_test_user.disabled','user',?)",
+                       (now, actor, user_id))
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def client_password_change_required(self, user_id):
+        db = self._connect()
+        try:
+            row = db.execute("SELECT c.must_change_password,u.is_test FROM core_client_credentials c JOIN core_users u ON u.id=c.user_id WHERE c.user_id=? AND u.status='active'", (user_id,)).fetchone()
+            return bool(row and row["must_change_password"] and (not row["is_test"] or self.dev_test_users_enabled()))
+        finally:
+            db.close()
+
+    def change_client_password(self, user_id, current_password, new_password):
+        from .local_auth import _hash_password, _verify_password
+        if not isinstance(new_password, str) or not 14 <= len(new_password) <= 1024 or "\x00" in new_password:
+            raise ValueError("password_invalid")
+        now, db = _now(), self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("""SELECT c.password_hash,c.must_change_password,u.is_test,u.status
+                FROM core_client_credentials c JOIN core_users u ON u.id=c.user_id WHERE c.user_id=? AND u.role='client'""", (user_id,)).fetchone()
+            if (row is None or row["status"] != "active"
+                    or (row["is_test"] and not self._dev_test_users_enabled_db(db))
+                    or not _verify_password(current_password, row["password_hash"])):
+                raise ValueError("password_change_unavailable")
+            if row["must_change_password"] != 1:
+                raise ValueError("password_change_unavailable")
+            changed = db.execute("UPDATE core_client_credentials SET password_hash=?,must_change_password=0,session_version=session_version+1,updated_at=? WHERE user_id=? AND must_change_password=1",
+                                 (_hash_password(new_password), now, user_id)).rowcount
+            if changed != 1:
+                raise ValueError("password_change_unavailable")
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,'auth.client_test_password_rotated','user',?)",
+                       (now, user_id, user_id))
+            db.commit()
+            return True
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
     def initialize_schema(self):
         db = self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
             db.execute("CREATE TABLE IF NOT EXISTS core_admin_schema (version INTEGER NOT NULL)")
             version = db.execute("SELECT version FROM core_admin_schema LIMIT 1").fetchone()
-            if version and version[0] > 6:
+            if version and version[0] > 7:
                 raise RuntimeError("core_admin_schema_newer_than_code")
             statements = ("""
             CREATE TABLE IF NOT EXISTS core_accounts (
@@ -195,6 +459,18 @@ class AdministrationStore:
               issued_at REAL NOT NULL, expires_at REAL NOT NULL)""")
             for statement in statements:
                 db.execute(statement)
+            account_columns = {row[1] for row in db.execute("PRAGMA table_info(core_accounts)")}
+            if "is_test" not in account_columns:
+                db.execute("ALTER TABLE core_accounts ADD COLUMN is_test INTEGER NOT NULL DEFAULT 0 CHECK(is_test IN (0,1))")
+            user_columns = {row[1] for row in db.execute("PRAGMA table_info(core_users)")}
+            if "is_test" not in user_columns:
+                db.execute("ALTER TABLE core_users ADD COLUMN is_test INTEGER NOT NULL DEFAULT 0 CHECK(is_test IN (0,1))")
+            credential_columns = {row[1] for row in db.execute("PRAGMA table_info(core_client_credentials)")}
+            if "must_change_password" not in credential_columns:
+                db.execute("ALTER TABLE core_client_credentials ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0 CHECK(must_change_password IN (0,1))")
+            db.execute("""CREATE TABLE IF NOT EXISTS core_admin_settings (
+                setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL, updated_by TEXT NOT NULL,
+                updated_at TEXT NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS core_superadmin_state (
               user_id TEXT PRIMARY KEY REFERENCES core_users(id), origin TEXT NOT NULL
                 CHECK(origin IN ('bootstrap','promoted','invited')),
@@ -268,9 +544,9 @@ class AdministrationStore:
               request_hash TEXT NOT NULL, result_json TEXT NOT NULL,
               created_at TEXT NOT NULL)""")
             if not version:
-                db.execute("INSERT INTO core_admin_schema(version) VALUES(6)")
-            elif version[0] < 6:
-                db.execute("UPDATE core_admin_schema SET version=6")
+                db.execute("INSERT INTO core_admin_schema(version) VALUES(7)")
+            elif version[0] < 7:
+                db.execute("UPDATE core_admin_schema SET version=7")
             db.commit()
             try:
                 self.path.chmod(0o600)
@@ -598,14 +874,16 @@ class AdministrationStore:
         db = self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
-            user = db.execute("SELECT id,display_name,email,status,role FROM core_users WHERE id=?",
+            user = db.execute("SELECT id,display_name,email,status,role,is_test FROM core_users WHERE id=?",
                               (user_id,)).fetchone()
             if not user or user["role"] != "client" or user["status"] != "pending":
                 raise ValueError("user_not_pending")
+            if user["is_test"]:
+                raise ValueError("dev_test_user_invite_forbidden")
             if not user["email"]:
                 raise ValueError("email_required")
             if not db.execute("""SELECT 1 FROM core_memberships m JOIN core_accounts a ON a.id=m.account_id
-                WHERE m.user_id=? AND a.status='active' LIMIT 1""", (user_id,)).fetchone():
+                WHERE m.user_id=? AND a.status='active' AND a.is_test=0 LIMIT 1""", (user_id,)).fetchone():
                 raise ValueError("active_membership_required")
 
             latest = db.execute("""SELECT d.id,d.status,d.created_at,t.expires_at,t.consumed_at
@@ -759,11 +1037,13 @@ class AdministrationStore:
         db = self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
-            user = db.execute("SELECT status,role,email FROM core_users WHERE id=?", (user_id,)).fetchone()
+            user = db.execute("SELECT status,role,email,is_test FROM core_users WHERE id=?", (user_id,)).fetchone()
             if not user or user["role"] != "client" or user["status"] != "pending" or not user["email"]:
                 raise ValueError("user_not_pending")
+            if user["is_test"]:
+                raise ValueError("dev_test_user_invite_forbidden")
             if not db.execute("""SELECT 1 FROM core_memberships m JOIN core_accounts a ON a.id=m.account_id
-                WHERE m.user_id=? AND a.status='active' LIMIT 1""", (user_id,)).fetchone():
+                WHERE m.user_id=? AND a.status='active' AND a.is_test=0 LIMIT 1""", (user_id,)).fetchone():
                 raise ValueError("active_membership_required")
             db.execute("UPDATE core_activation_tokens SET consumed_at=? WHERE user_id=? AND consumed_at IS NULL", (now,user_id))
             db.execute("INSERT INTO core_activation_tokens VALUES(?,?,?,NULL,?)", (digest,user_id,expires,now))
@@ -795,7 +1075,7 @@ class AdministrationStore:
             row = db.execute("""SELECT t.user_id FROM core_activation_tokens t
                 JOIN core_users u ON u.id=t.user_id AND u.role='client' AND u.status='pending'
                 JOIN core_memberships m ON m.user_id=u.id
-                JOIN core_accounts a ON a.id=m.account_id AND a.status='active'
+                JOIN core_accounts a ON a.id=m.account_id AND a.status='active' AND a.is_test=0
                 WHERE t.token_hash=? AND t.consumed_at IS NULL AND t.expires_at>?""", (digest,now)).fetchone()
             if row is None:
                 db.rollback()
@@ -827,8 +1107,10 @@ class AdministrationStore:
         admitted, keys = auth_store._reserve_auth_attempt(normalized, remote_addr)
         db=self._connect()
         try:
+            test_enabled = 1 if self.dev_test_users_enabled() else 0
             row=db.execute("""SELECT u.id,u.status,c.password_hash,c.session_version FROM core_users u
-                JOIN core_client_credentials c ON c.user_id=u.id WHERE u.email=? COLLATE NOCASE AND u.role='client'""",(normalized,)).fetchone()
+                JOIN core_client_credentials c ON c.user_id=u.id WHERE u.email=? COLLATE NOCASE AND u.role='client'
+                AND (u.is_test=0 OR ?=1)""",(normalized,test_enabled)).fetchone()
         finally:
             db.close()
         if not admitted or row is None:
@@ -846,8 +1128,9 @@ class AdministrationStore:
     def client_identity(self, user_id, session_version, account_id=None):
         db=self._connect()
         try:
+            test_enabled = 1 if self.dev_test_users_enabled() else 0
             row=db.execute("""SELECT u.id,c.session_version FROM core_users u JOIN core_client_credentials c ON c.user_id=u.id
-                WHERE u.id=? AND u.role='client' AND u.status='active'""",(user_id,)).fetchone()
+                WHERE u.id=? AND u.role='client' AND u.status='active' AND (u.is_test=0 OR ?=1)""",(user_id,test_enabled)).fetchone()
             if row is None or row["session_version"] != session_version: return None
             return row["id"]
         finally: db.close()
@@ -855,15 +1138,19 @@ class AdministrationStore:
     def client_contexts(self,user_id):
         db=self._connect()
         try:
+            test_enabled = 1 if self.dev_test_users_enabled() else 0
             return [dict(r) for r in db.execute("""SELECT a.id AS account_id,a.name FROM core_memberships m JOIN core_accounts a ON a.id=m.account_id
-                JOIN core_users u ON u.id=m.user_id WHERE m.user_id=? AND u.status='active' AND a.status='active' ORDER BY a.name""",(user_id,))]
+                JOIN core_users u ON u.id=m.user_id WHERE m.user_id=? AND u.status='active' AND a.status='active'
+                AND u.is_test=a.is_test AND (u.is_test=0 OR ?=1) AND (a.is_test=0 OR ?=1) ORDER BY a.name""",(user_id,test_enabled,test_enabled))]
         finally: db.close()
 
     def select_client_account(self,user_id,account_id):
         db=self._connect()
         try:
+            test_enabled = 1 if self.dev_test_users_enabled() else 0
             return db.execute("""SELECT a.id AS account_id,a.name FROM core_memberships m JOIN core_accounts a ON a.id=m.account_id
-                JOIN core_users u ON u.id=m.user_id WHERE m.user_id=? AND m.account_id=? AND u.status='active' AND a.status='active'""",(user_id,account_id)).fetchone()
+                JOIN core_users u ON u.id=m.user_id WHERE m.user_id=? AND m.account_id=? AND u.status='active' AND a.status='active'
+                AND u.is_test=a.is_test AND (u.is_test=0 OR ?=1) AND (a.is_test=0 OR ?=1)""",(user_id,account_id,test_enabled,test_enabled)).fetchone()
         finally: db.close()
 
     def grant_permission(self,actor,user_id,account_id,capability,*,resource_id="*"):
@@ -1121,7 +1408,7 @@ class AdministrationStore:
                 return result
 
             account_id = "acc_" + uuid4().hex
-            db.execute("INSERT INTO core_accounts VALUES(?,?,'active',?,?)",
+            db.execute("INSERT INTO core_accounts(id,name,status,created_at,updated_at) VALUES(?,?,'active',?,?)",
                        (account_id, account_name, now, now))
             user = db.execute("SELECT id,role,status FROM core_users WHERE email=? COLLATE NOCASE",
                               (email,)).fetchone()
@@ -1821,10 +2108,23 @@ class AdministrationStore:
                                    not (user and row["status"] == "pending")):
                     raise ValueError("record_not_available")
 
+            def require_test_scope(user_id, account_id):
+                pair = db.execute("""SELECT u.is_test AS user_test,a.is_test AS account_test
+                    FROM core_users u CROSS JOIN core_accounts a WHERE u.id=? AND a.id=?""",
+                    (user_id, account_id)).fetchone()
+                if pair is None:
+                    raise ValueError("membership_required")
+                if pair["user_test"] and (not pair["account_test"] or not self.dev_test_users_host_enabled
+                                           or not self._dev_test_users_enabled_db(db)):
+                    raise ValueError("test_identity_account_restricted")
+                if pair["account_test"] and (not pair["user_test"] or not self.dev_test_users_host_enabled
+                                              or not self._dev_test_users_enabled_db(db)):
+                    raise ValueError("test_account_identity_restricted")
+
             entity_id = ""
             if action == "account_create":
                 entity_id, name = "acc_"+uuid4().hex, _text(values.get("name"))
-                db.execute("INSERT INTO core_accounts VALUES(?,?,'active',?,?)", (entity_id,name,now,now))
+                db.execute("INSERT INTO core_accounts(id,name,status,created_at,updated_at) VALUES(?,?,'active',?,?)", (entity_id,name,now,now))
                 entity, event = "account", "account.created"
             elif action in ("account_update", "account_disable"):
                 entity_id = _text(values.get("id"), 64)
@@ -1854,10 +2154,12 @@ class AdministrationStore:
                         (display,email,now,entity_id))
                     event = "user.updated"
                 else:
-                    user = db.execute("SELECT status,role FROM core_users WHERE id=?",
+                    user = db.execute("SELECT status,role,is_test FROM core_users WHERE id=?",
                                       (entity_id,)).fetchone()
                     if user is None or user["role"] != "client":
                         raise ValueError("record_not_found")
+                    if user["is_test"]:
+                        raise ValueError("dev_test_user_management_required")
                     if user["status"] == "active":
                         managed_accounts = db.execute("""SELECT m.account_id FROM core_memberships m
                             JOIN core_accounts a ON a.id=m.account_id
@@ -1929,6 +2231,9 @@ class AdministrationStore:
                     if user["status"] == "disabled":
                         raise ValueError("user_recovery_required")
                     user_id = user["id"]
+                require_test_scope(user_id, account_id)
+                if role == "manager" and db.execute("SELECT is_test FROM core_users WHERE id=?", (user_id,)).fetchone()[0]:
+                    raise ValueError("test_user_manager_role_forbidden")
                 if db.execute("SELECT 1 FROM core_memberships WHERE user_id=? AND account_id=?",
                               (user_id, account_id)).fetchone():
                     raise ValueError("membership_already_exists")
@@ -1940,8 +2245,11 @@ class AdministrationStore:
                 entity_id, account_id, user_id = uuid4().hex, _text(values.get("account_id"),64), _text(values.get("user_id"),64)
                 require_active("core_accounts", account_id)
                 require_active("core_users", user_id, user=True)
+                require_test_scope(user_id, account_id)
                 role = values.get("role")
                 if role not in ("member","manager"): raise ValueError("role_invalid")
+                if role == "manager" and db.execute("SELECT is_test FROM core_users WHERE id=?", (user_id,)).fetchone()[0]:
+                    raise ValueError("test_user_manager_role_forbidden")
                 if db.execute("SELECT 1 FROM core_memberships WHERE user_id=? AND account_id=?",
                               (user_id,account_id)).fetchone():
                     raise ValueError("membership_already_exists")
@@ -1969,12 +2277,15 @@ class AdministrationStore:
                 role = values.get("role")
                 if role not in ("member", "manager"):
                     raise ValueError("role_invalid")
-                member = db.execute("""SELECT m.role,u.status FROM core_memberships m
+                member = db.execute("""SELECT m.role,u.status,u.is_test,a.is_test AS account_test FROM core_memberships m
                     JOIN core_users u ON u.id=m.user_id JOIN core_accounts a ON a.id=m.account_id
                     WHERE m.user_id=? AND m.account_id=? AND a.status='active'""",
                     (user_id,account_id)).fetchone()
                 if member is None:
                     raise ValueError("record_not_found")
+                require_test_scope(user_id, account_id)
+                if member["is_test"] and role == "manager":
+                    raise ValueError("test_user_manager_role_forbidden")
                 if member["role"] == "manager" and role != "manager" and member["status"] == "active":
                     others = db.execute("""SELECT COUNT(*) FROM core_memberships m
                         JOIN core_users u ON u.id=m.user_id WHERE m.account_id=?
@@ -1991,6 +2302,7 @@ class AdministrationStore:
                 if not db.execute("""SELECT 1 FROM core_users u JOIN core_memberships m ON m.user_id=u.id JOIN core_accounts a ON a.id=m.account_id
                     WHERE u.id=? AND u.role='client' AND u.status='active' AND m.account_id=? AND a.status='active'""",(user_id,account_id)).fetchone():
                     raise ValueError("membership_required")
+                require_test_scope(user_id, account_id)
                 table = "core_user_permission_grants" if capability == "servers:view" else "core_plugin_permission_grants"
                 db.execute(f"""INSERT INTO {table}(user_id,account_id,capability,resource_id,granted_by,granted_at,revoked_at)
                     VALUES(?,?,?,'*',?,?,NULL) ON CONFLICT(user_id,account_id,capability,resource_id) DO UPDATE SET granted_by=excluded.granted_by,granted_at=excluded.granted_at,revoked_at=NULL""",(user_id,account_id,capability,actor,now))

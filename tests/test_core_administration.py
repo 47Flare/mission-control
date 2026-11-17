@@ -181,7 +181,7 @@ class CoreAdministrationStoreTests(unittest.TestCase):
             "display_name": "Credential client", "email": "credential@example.test"})
         db = sqlite3.connect(self.path)
         try:
-            db.execute("INSERT INTO core_client_credentials VALUES(?,?,?,?)",
+            db.execute("INSERT INTO core_client_credentials(user_id,password_hash,session_version,updated_at) VALUES(?,?,?,?)",
                        (with_credentials, "synthetic-hash", 1, "now"))
             db.commit()
         finally:

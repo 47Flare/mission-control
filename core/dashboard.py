@@ -389,6 +389,8 @@ def _register_standalone_auth_blueprint(app, blueprint):
         ("/dashboard/client-activation.js", "GET"),
         ("/dashboard/select-account", "GET"),
         ("/dashboard/select-account", "POST"),
+        ("/dashboard/client/password", "GET"),
+        ("/dashboard/client/password", "POST"),
         ("/dashboard/client/resources", "GET"),
         ("/dashboard/client/resources/<resource_id>", "GET"),
         ("/dashboard/logout", "POST"),

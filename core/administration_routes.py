@@ -84,6 +84,106 @@ def register_administration_routes(app, store, client_access):
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
 
+    def dev_test_users_host_enabled():
+        return current_app.extensions.get("47flare.dev_test_users.host_enabled") is True
+
+    @app.get("/dashboard/admin/core/test-users")
+    def dev_test_users_page():
+        require_admin()
+        if not dev_test_users_host_enabled():
+            abort(404)
+        try:
+            data = store.snapshot()
+            data["dev_test_users_enabled"] = store.dev_test_users_enabled()
+        except Exception:
+            current_app.logger.error("DEV test user administration read failed")
+            return "Test user administration is unavailable.", 503
+        eligible_accounts = []
+        for account in data["accounts"]:
+            if account["status"] == "active" and not account["is_test"]:
+                try:
+                    store.test_account_mark_eligible(account["id"])
+                    eligible_accounts.append(account)
+                except ValueError:
+                    pass
+        pending = []
+        disabled_test_users = []
+        for user in data["users"]:
+            if user["is_test"] and user["status"] == "disabled" and user["membership_count"] == 1:
+                disabled_test_users.append(user)
+            if user["status"] == "pending":
+                try:
+                    store.test_user_pending_eligible(user["id"])
+                    membership = next(m for m in data["memberships"] if m["user_id"] == user["id"])
+                    account = next(a for a in data["accounts"] if a["id"] == membership["account_id"])
+                    if account["is_test"]:
+                        user = dict(user)
+                        user["test_account_id"] = account["id"]
+                        pending.append(user)
+                except (ValueError, StopIteration):
+                    continue
+        return no_store(render_template("core_test_users.html", data=data,
+            csrf=current_app.extensions["47flare.csrf"].token(),
+            eligible_accounts=eligible_accounts, pending_users=pending,
+            disabled_test_users=disabled_test_users,
+            language=request.accept_languages.best_match(["pt", "en"]) or "pt"))
+
+    @app.post("/dashboard/admin/core/test-users")
+    def dev_test_users_mutate():
+        identity = require_admin()
+        if not dev_test_users_host_enabled():
+            abort(404)
+        csrf = current_app.extensions.get("47flare.csrf")
+        if csrf is None or csrf.validate_current_request() is not True:
+            abort(400)
+        action = request.form.get("action", "")
+        try:
+            if action == "enable":
+                store.set_dev_test_users_enabled(identity.subject_id, True)
+                return no_store(redirect("/dashboard/admin/core/test-users?success=enabled", code=303))
+            if action == "disable":
+                store.set_dev_test_users_enabled(identity.subject_id, False)
+                return no_store(redirect("/dashboard/admin/core/test-users?success=disabled", code=303))
+            if action == "mark_account":
+                account_id = request.form.get("account_id", "")
+                store.mark_test_account(identity.subject_id, account_id)
+                return no_store(redirect("/dashboard/admin/core/test-users?success=account_marked", code=303))
+            if action == "provision":
+                if request.form.get("password") != request.form.get("password_confirm"):
+                    return no_store(redirect("/dashboard/admin/core/test-users?error=password_mismatch", code=303))
+                account_id = request.form.get("account_id", "")
+                user_id = request.form.get("user_id", "").strip() or None
+                if user_id:
+                    db = store._connect()
+                    try:
+                        row = db.execute("SELECT email FROM core_users WHERE id=? AND role='client'", (user_id,)).fetchone()
+                    finally:
+                        db.close()
+                    if row is None:
+                        raise ValueError("test_user_not_eligible")
+                    email = row["email"]
+                else:
+                    email = request.form.get("email", "")
+                store.provision_dev_test_user(identity.subject_id,
+                    account_id=account_id, user_id=user_id,
+                    display_name=request.form.get("display_name", ""),
+                    email=email, password=request.form.get("password", ""))
+                return no_store(redirect("/dashboard/admin/core/test-users?success=provisioned", code=303))
+            if action == "user_disable":
+                store.disable_dev_test_user(identity.subject_id, request.form.get("user_id", ""))
+                return no_store(redirect("/dashboard/admin/core/test-users?success=user_disabled", code=303))
+        except ValueError as exc:
+            code = str(exc) if str(exc) in {"password_invalid", "password_mismatch", "test_account_required",
+                "test_account_mark_conflict", "account_already_test", "test_user_not_eligible",
+                "test_user_membership_invalid", "test_user_not_found", "test_user_not_active",
+                "dev_test_users_unavailable", "email_already_registered",
+                "dev_test_user_management_required"} else "invalid_input"
+            return no_store(redirect("/dashboard/admin/core/test-users?error=" + code, code=303))
+        except Exception:
+            current_app.logger.error("DEV test user administration change failed")
+            return "Test user administration change failed.", 503
+        abort(400)
+
     @app.get("/dashboard/admin/core", defaults={"section": "overview"})
     @app.get("/dashboard/admin/core/<section>")
     def core_administration_page(section):
@@ -108,6 +208,7 @@ def register_administration_routes(app, store, client_access):
                                         csrf=csrf,
                                         error=_feedback(_ADMIN_MESSAGES, request.args.get("error"), language),
                                         success=_feedback(_ADMIN_SUCCESSES, request.args.get("success"), language),
+                                        test_user_admin_available=dev_test_users_host_enabled(),
                                         mail_available=bool(current_app.extensions.get(
                                             "47flare.core_transactional_mailer")
                                             and current_app.extensions["47flare.core_transactional_mailer"].configured),
