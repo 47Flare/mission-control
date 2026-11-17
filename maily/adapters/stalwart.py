@@ -199,6 +199,7 @@ class StalwartAdapter:
         global_names=sorted(key for key in global_caps if isinstance(key,str)) if isinstance(global_caps,dict) else []
         account_capability_count=0
         account_capability_types=set()
+        account_capability_names=set()
         account_management_advertised=False
         if isinstance(accounts,dict):
             for account in accounts.values():
@@ -209,6 +210,7 @@ class StalwartAdapter:
                 if isinstance(account_caps,dict):
                     names=[key for key in account_caps if isinstance(key,str)]
                     account_capability_count += len(names)
+                    account_capability_names.update(names)
                     account_management_advertised |= 'urn:stalwart:jmap' in names
         top_level_account_caps=data.get('accountCapabilities')
         api_url=data.get('apiUrl')
@@ -237,6 +239,7 @@ class StalwartAdapter:
             'account_count': len(accounts) if isinstance(accounts,dict) else 0,
             'account_capabilities_types': sorted(account_capability_types),
             'account_capability_entries': account_capability_count,
+            'account_capability_names': sorted(account_capability_names),
             'management_in_account_capabilities': account_management_advertised,
             'management_available': ('urn:stalwart:jmap' in global_names or account_management_advertised),
             'top_level_account_capabilities_type': ('object' if isinstance(top_level_account_caps,dict)

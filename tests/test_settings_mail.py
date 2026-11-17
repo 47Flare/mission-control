@@ -39,7 +39,8 @@ class SettingsMailTests(unittest.TestCase):
             'global_capabilities_type':'object',
             'global_capability_names':['urn:stalwart:jmap'],'management_global':True,
             'accounts_type':'object','account_count':1,'account_capabilities_types':['object'],
-            'account_capability_entries':1,'management_in_account_capabilities':True,
+            'account_capability_entries':1,'account_capability_names':['urn:stalwart:jmap'],
+            'management_in_account_capabilities':True,
             'management_available':True,
             'top_level_account_capabilities_type':'missing',
             'api_url_present':True,'api_url_valid':True,
@@ -57,7 +58,7 @@ class SettingsMailTests(unittest.TestCase):
         with f.app.app_context(),f.clients.connect() as db:
             row=db.execute('SELECT * FROM settings_connection_audit').fetchone()
         self.assertEqual(row['result'],'ok')
-        self.assertEqual(row['capabilities'],'urn:stalwart:jmap')
+        self.assertEqual(row['capabilities'],'account:urn:stalwart:jmap\nglobal:urn:stalwart:jmap')
         self.assertNotIn('internal.example.test',str(tuple(row)))
         page=self.admin.get('/dashboard/settings/infrastructure/mail',headers=f.H)
         self.assertIn(b'urn:stalwart:jmap',page.data)
@@ -122,7 +123,8 @@ class SettingsMailTests(unittest.TestCase):
             'global_capabilities_type':'object',
             'global_capability_names':['urn:stalwart:jmap'],'management_global':True,
             'accounts_type':'object','account_count':1,'account_capabilities_types':['object'],
-            'account_capability_entries':1,'management_in_account_capabilities':True,
+            'account_capability_entries':1,'account_capability_names':['urn:stalwart:jmap'],
+            'management_in_account_capabilities':True,
             'management_available':True,
             'top_level_account_capabilities_type':'missing',
             'api_url_present':True,'api_url_valid':True,
@@ -153,7 +155,8 @@ class SettingsMailTests(unittest.TestCase):
             'global_capabilities_type':'object',
             'global_capability_names':['urn:ietf:params:jmap:core'],'management_global':False,
             'accounts_type':'object','account_count':1,'account_capabilities_types':['object'],
-            'account_capability_entries':1,'management_in_account_capabilities':False,
+            'account_capability_entries':1,'account_capability_names':[],
+            'management_in_account_capabilities':False,
             'management_available':False,
             'top_level_account_capabilities_type':'missing',
             'api_url_present':True,'api_url_valid':True,
@@ -179,6 +182,7 @@ class SettingsMailTests(unittest.TestCase):
             'global_capabilities_type':'object','global_capability_names':['urn:ietf:params:jmap:core'],
             'management_global':False,'accounts_type':'object','account_count':1,
             'account_capabilities_types':['object'],'account_capability_entries':19,
+            'account_capability_names':['urn:stalwart:jmap'],
             'management_in_account_capabilities':True,'management_available':True,
             'top_level_account_capabilities_type':'missing','api_url_present':True,
             'api_url_valid':True,'api_url_matches_configured_endpoint':True,
@@ -192,4 +196,5 @@ class SettingsMailTests(unittest.TestCase):
         fake.list_principals.assert_has_calls([call('domain'),call('individual')])
         with f.app.app_context(),f.clients.connect() as db:
             row=db.execute('SELECT result,capabilities FROM settings_connection_audit').fetchone()
-        self.assertEqual(tuple(row),('ok','urn:ietf:params:jmap:core'))
+        self.assertEqual(tuple(row),(
+            'ok','account:urn:stalwart:jmap\nglobal:urn:ietf:params:jmap:core'))
