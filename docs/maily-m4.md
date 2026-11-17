@@ -2,26 +2,43 @@
 
 Data: 2026-11-17
 Branch: `agent/maily-plugin`
-Base sincronizada: `981c794` (merge não forçado da branch remota).
+Commit local e publicado na branch: `e4b96ff` (push normal a partir de `981c794`).
 
 ## Alterações
 
-- Inventário JMAP consulta a capacidade administrativa anunciada e inclui assinaturas DKIM com projeção pública, sem solicitar nem expor `privateKey`.
-- Diagnóstico DNS compara os valores esperados da zona com um resolver fornecido pelo Core. Sem `core.dns_resolver`, apresenta `not verified`; o plugin não contorna a fronteira do Core com sockets DNS ou DoH próprios.
-- Página de detalhe de domínio acessível na composição Core, com contas, limites, DKIM, estado DNS e a navegação oficial modular quando o shell é fornecido.
-- Leitura JMAP e create/update/delete possuem gates separados; todos permanecem fechados por omissão. A ativação, inicialização e as consultas de inventário não escrevem remotamente.
+- O inventário JMAP consulta a capacidade administrativa anunciada e inclui assinaturas DKIM com projeção pública; nunca solicita nem expõe `privateKey`.
+- O diagnóstico DNS compara valores esperados da zona com um resolver fornecido pelo Core. Sem `core.dns_resolver`, apresenta `not verified`; o plugin não contorna a fronteira do Core com sockets DNS ou DoH próprios.
+- A página de detalhe de domínio é suportada na composição Core, com contas, limites, DKIM, estado DNS e navegação oficial modular quando o shell é fornecido.
+- Leitura JMAP e create/update/delete possuem gates separados, todos fechados por omissão. A ativação, inicialização e consultas do inventário não escrevem remotamente.
 - Versão dos manifests e distribuição: 1.5.0. Dependência runtime: `dnspython>=2.9.2,<3`.
 
 ## Validação local
 
-- Integração Maily: `unittest` — 144 testes, 7 skipped, todos os restantes passaram.
-- Wheel: `47flare_maily_plugin-1.5.0-py3-none-any.whl`; SHA-256 `4af6723580ab7256a56561f619480670cc6472a2752be957c9d6b91c04efecf2`.
+- Integração Maily: 144 testes, 7 skipped; os restantes passaram.
+- Wheel: `47flare_maily_plugin-1.5.0-py3-none-any.whl`.
+- SHA-256: `4af6723580ab7256a56561f619480670cc6472a2752be957c9d6b91c04efecf2`.
+- Metadados da wheel incluem Flask, requests e dnspython.
 - `git diff --check`: passou.
-- `unittest discover` integral não produziu sumário e terminou anormalmente ao fim de cerca de 30 segundos no executor; não é declarado como aprovado.
+- `unittest discover` integral não produziu sumário e terminou anormalmente após cerca de 30 segundos no executor; não é declarado como aprovado.
 
-## Limites operacionais
+## Verificação do Atlas DEV (CT 47000)
 
-- Escritas reais ao Stalwart não foram executadas; as três categorias permanecem bloqueadas. Não foi criado domínio de teste, mailbox, alias, lista, DKIM ou registo DNS.
-- A consulta pública DNS permanece `not verified` porque a composição Core 1.1.0 não publica `core.dns_resolver`.
-- A publicação no Atlas DEV exige aprovação host-owned da wheel e revisão do catálogo privado do Plugin Manager. O código desta branch, por si só, não autoriza instalação nem ativação no CT.
-- A sincronização Git da base M3 (`981c794`) já ocorreu sem force push. O commit M4 local ainda carece de push.
+Leituras executadas em 2026-11-17:
+
+- `47flare-core-standalone.service`: `active/running`.
+- Release ativa: `atlas-sql-manager-f7a5cfe`.
+- Distribuição já instalada: Maily 1.4.9.
+- O catálogo privado não tem entrada Maily; nenhuma wheel 1.5.0 foi encontrada no diretório de release.
+- O catálogo atual autoriza `core.plugin_storage`, `core.account_context` e `core.account_directory` a outros plugins. `core.service_entitlements` está aprovado para `sql-manager`, não para Maily.
+- Não foi encontrada a porta `core.dns_resolver` no código da release ativa.
+
+A publicação DEV não foi efetuada: falta aprovação host-owned de uma nova fonte Maily/wheel e dos port keys no catálogo privado. A autorização desta missão para publicar o plugin não autoriza contornar a allowlist de capacidades do host. Também não foram criados backups operacionais, pois nenhuma instalação foi iniciada. A release 1.4.9 permanece inalterada.
+
+## Continuação necessária no host
+
+1. Rever e aprovar a wheel e a compatibilidade/migration 1.5.0 pelo procedimento de instalação de plugins do Core.
+2. Aprovar para `maily` os port keys efetivamente usados pelo manifesto: `core.plugin_storage`, `core.account_context`, `core.account_directory`, `core.service_entitlements` e quaisquer outros requeridos após auditoria do factory/runtime. Não adicionar `core.dns_resolver` sem implementar e rever a porta no Core.
+3. Tirar e verificar backups consistentes das SQLite operacional e de estado, preservar release e rollback, instalar offline sem dependências/scripts, atualizar o catálogo privado, ativar pelo Plugin Manager e reiniciar somente o Core.
+4. Validar sessão autenticada, health, shell/nav, rotas, estado de lifecycle, migrações e isolamento; confirmar as operações remotas de escrita continuam desativadas.
+
+Escritas reais ao Stalwart não foram executadas. Não foram criados domínios, mailboxes, aliases, listas, chaves DKIM ou registos DNS reais.
