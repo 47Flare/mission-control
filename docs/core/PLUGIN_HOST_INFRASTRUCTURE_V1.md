@@ -14,7 +14,7 @@ Este documento complementa Plugin Contract v1.0 / Core API 1.1.0. É a referênc
 | Eventos | Outbox de publicação da infraestrutura base; integração de worker documentada abaixo | `context.events.publish(...)` deriva o âmbito da sessão. `publish_from_worker` só fica disponível no processo worker e exige conta e associação de serviço ativa. |
 | Notificações | Implementadas e publicadas no standalone DEV como `atlas-notification-dispatcher-00eeb25` | Política tipada `notification_events`, resolução de destinatários/grants, inbox, preferências, mutes, retries, heartbeat do worker e mailer Core. Email desativado por omissão. Push ainda futuro. Consulte o [registo da release](releases/atlas-notification-dispatcher-00eeb25.md). |
 | Relações entre plugins | Implementadas e publicadas no Resource Registry v1 | `relate` preserva ownership e exige conta/serviços ativos; a relação não concede leitura nem operação no alvo. |
-| DNS público | `core.dns_resolver` publicado no standalone DEV `atlas-maily-package-collision-f55c445` | Capacidade opcional allowlisted; consulta apenas MX/TXT/CNAME com timeout e limites. A interpretação de erros sanitizados pertence ao plugin consumidor. Consulte [DNS Resolver Port v1](DNS_RESOLVER_PORT_V1.md). |
+| DNS público | `core.dns_resolver` publicado no standalone DEV `atlas-core-maily-service-catalog-4bf5107` | Capacidade opcional allowlisted; consulta apenas MX/TXT/CNAME com timeout e limites. A interpretação de erros sanitizados pertence ao plugin consumidor. Consulte [DNS Resolver Port v1](DNS_RESOLVER_PORT_V1.md). |
 
 Não anuncies como operacionais integrações cujo código esteja apenas nesta branch. O Resource Registry e o Notification Dispatcher têm releases DEV identificadas nas respetivas linhas.
 

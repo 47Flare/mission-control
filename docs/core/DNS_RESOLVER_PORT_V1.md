@@ -1,6 +1,6 @@
 # DNS Resolver Port v1
 
-**Estado:** publicado no standalone DEV em `atlas-maily-package-collision-f55c445`; o provider `core.dns_resolver` está ativo na allowlist do Maily.
+**Estado:** publicado no standalone DEV em `atlas-core-maily-service-catalog-4bf5107`; o provider `core.dns_resolver` continua ativo na allowlist do Maily.
 
 `core.dns_resolver` é uma capacidade host-owned opcional para plugins aprovados. Não altera Plugin Contract v1.0 nem Core API 1.1.0. O host injeta o resolver apenas às distribuições cuja allowlist declare este port key. O Plugin Manager não entrega a porta a plugins sem aprovação.
 
@@ -41,6 +41,6 @@ Não trate uma resposta DNS como prova de autorização, propriedade, entrega de
 
 ## Testes e publicação
 
-Os testes `tests/test_core_dns_resolver.py` verificam consultas, tipos, validação de nomes/IDNA, limites e sanitização. `tests/test_core_plugin_catalog.py` confirma que o resolver só cruza a fronteira para uma fonte com allowlist explícita. A publicação e os resultados operacionais verificados constam do registo de release `atlas-maily-package-collision-f55c445`.
+Os testes `tests/test_core_dns_resolver.py` verificam consultas, tipos, validação de nomes/IDNA, limites e sanitização. `tests/test_core_plugin_catalog.py` confirma que o resolver só cruza a fronteira para uma fonte com allowlist explícita. A publicação e os resultados operacionais verificados constam do registo de release `atlas-core-maily-service-catalog-4bf5107`.
 
 Validação operacional de 2026-11-17: a partir do CT 47000, o resolver do venv ativo obteve respostas MX/TXT/DMARC para `47flare.com`. Para o domínio de teste usado no Maily, o Core devolveu `dns_name_not_found` (NXDOMAIN), que é um resultado DNS válido, não falha do provider. A classificação apresentada pela interface depende do consumidor preservar esse código sanitizado.
