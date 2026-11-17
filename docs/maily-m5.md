@@ -28,9 +28,11 @@ A wheel 1.6.0 foi construída offline e a suite focada passou. A publicação fo
 
 Artefacto final local: `C:\Users\Montas\Documents\47flare\release-lab\maily-1.6.0\47flare_maily_plugin-1.6.0-py3-none-any.whl`, SHA-256 `5e6390f9cd0a7aa35a3cc8d405df60979c8dc2eb9e5f70569a6cb66d5e1ffd8f`.
 
+A mesma wheel final está preservada no CT em `/opt/47flare-core-standalone/private-backups/maily-m5-20261117T1748Z/47flare_maily_plugin-1.6.0-m5-final-py3-none-any.whl`, com o mesmo SHA-256. A wheel `47flare_maily_plugin-1.6.0-py3-none-any.whl` no diretório de backup é apenas a primeira candidata do preflight, anterior à revisão adicional dos limites; não foi aplicada nem executada.
+
 A release que passou a ativa durante a operação é `atlas-resource-registry-admin-context-ffcb0ea`. O seu `app/maily` contém a versão 1.4.9; o venv continha a distribuição 1.5.0. São duas raízes importáveis chamadas `maily` (`app/maily` e `venv/lib/python3.11/site-packages/maily`). O loader verifica ambas por segurança, pelo que a distribuição aprovada não pode ser carregada a partir desta composição.
 
-Para preservar o estado, foi restaurada a wheel 1.5.0 no venv, sem reiniciar o Core nem executar a migração v2. A cópia de segurança consistente da store privada ficou em `/opt/47flare-core-standalone/private-backups/maily-m5-20261117T1748Z/`; integridade `ok`, esquema pré-migração v1. A wheel anterior 1.5.0 e a candidata 1.6.0 ficaram preservadas nesse diretório. Nenhum pedido foi enviado ao Stalwart.
+Para preservar o estado, foi restaurada a wheel 1.5.0 no venv, sem reiniciar o Core nem executar a migração v2. A cópia de segurança consistente da store privada ficou em `/opt/47flare-core-standalone/private-backups/maily-m5-20261117T1748Z/`; integridade `ok`, esquema pré-migração v1. A wheel anterior 1.5.0 e as duas candidatas 1.6.0 ficaram preservadas nesse diretório. Nenhum pedido foi enviado ao Stalwart.
 
 A correção necessária pertence à composição/empacotamento do Core: retirar a raiz legacy `app/maily` do caminho importável da aplicação modular e adaptar os shims legacy que dependam dela, ou publicar uma composição de fonte Maily com um módulo top-level exclusivo e correspondente allowlist. Não enfraquecer `_check_no_shadowing()` nem ignorar RECORD/allowlist. A mudança tem de ser testada no Core antes de voltar a instalar a 1.6.0. A alteração não foi feita nesta branch de plugin.
 
