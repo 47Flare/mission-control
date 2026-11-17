@@ -1,0 +1,394 @@
+"""Core v1 write authorization stays scoped and uses Maily private storage."""
+import json
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from flask import Flask
+from jinja2 import ChoiceLoader, DictLoader
+from core.contracts import ClientContext
+from maily.handlers import email_manager
+from maily.migrations import MIGRATIONS
+from maily.services.core_write_authorization import (
+    WriteAuthorizationDenied, authorize_mailbox_operation,
+)
+from maily_core_test_host import MemoryPluginStorage
+
+
+class Resources:
+    def __init__(self):
+        self.service_id = "svc-lab"
+        self.revoked = set()
+
+    def resolve_service_id(self, _key, *, permission, context=None):
+        return self.service_id
+
+    def own_services(self, *, permission=None, context=None):
+        return ({"id": self.service_id, "service_key": "maily.email"},)
+
+    def get(self, resource_id, *, permission):
+        return None if resource_id in self.revoked else {"id": resource_id}
+
+    def register(self, _account_id, _service_id, _kind, external_ref, _metadata):
+        return SimpleNamespace(id="new-resource-" + external_ref, revision=1)
+
+    def invalidate(self, _resource_id, *, expected_revision):
+        self.revoked.add(_resource_id)
+
+
+class CoreWriteTests(unittest.TestCase):
+    def setUp(self):
+        self.storage = MemoryPluginStorage()
+        self.storage.migrate(MIGRATIONS)
+        self.resources = Resources()
+        self.context = ClientContext("account-lab", "account-lab", False)
+        self.config = {"STALWART_WRITE_SCOPE": json.dumps({
+            "account_id": "account-lab", "service_id": "svc-lab",
+            "domain": "lab.example.test",
+            "operations": ["mailbox.update"],
+        })}
+        self.provider = Mock()
+        self.provider.read_individual_identity.return_value = {
+            "id": "remote-box", "emails": ["box@lab.example.test"],
+            "quota": 100, "usedQuota": 10,
+        }
+        self.provider.read_only_inventory.return_value = {
+            "domains": [{"id": "domain-remote", "name": "lab.example.test"}],
+            "accounts": [{"id": "remote-box", "name": "box@lab.example.test",
+                          "emails": ["box@lab.example.test"], "quota": 100,
+                          "usedQuota": 10}],
+        }
+        self.provider.set_quota.return_value = {"state": "confirmed"}
+        self.limits = {
+            "mailboxes": {"value": 3, "unit": "count"},
+            "storage": {"value": 3 * 1024**3, "unit": "bytes"},
+        }
+        self.services = SimpleNamespace(
+            resource_context=self.resources,
+            entitlements=SimpleNamespace(limits_for_service=lambda *_a, **_k: {
+                **self.limits,
+            }),
+            plugin_storage=self.storage,
+            account_context=lambda _account: self.context,
+            identity=SimpleNamespace(
+                current_identity=lambda: SimpleNamespace(
+                    authenticated=True, role="superadmin"),
+                is_superadmin=lambda: True,
+                admin_subject=lambda: "synthetic-admin",
+                csrf_token=lambda: "csrf",
+            ),
+            authorization=SimpleNamespace(
+                require_superadmin=lambda: None, require_csrf=lambda: None,
+                has_current_permission=lambda *_a: True,
+            ),
+            configuration=SimpleNamespace(
+                get=lambda key, default=None: self.config.get(key, default),
+            ),
+            audit=SimpleNamespace(record=Mock()),
+        )
+        self.app = Flask(__name__, template_folder="../maily/templates")
+        self.app.testing = True
+        self.app.jinja_loader = ChoiceLoader([self.app.jinja_loader, DictLoader({
+            "client_base.html": "{% block content %}{% endblock %}",
+            "admin_base.html": "{% block content %}{% endblock %}",
+        })])
+        self.app.extensions["maily.core"] = self.services
+        read, manage = email_manager.create_plugin_blueprints()
+        self.app.register_blueprint(read)
+        self.app.register_blueprint(manage)
+        with self.storage.transaction() as db:
+            db.execute("""INSERT INTO maily_domain_service_links
+                (domain,account_id,service_id,resource_id,created_at,association_id,
+                 resource_revision,state,registry_state)
+                VALUES(?,?,?,?,?,? ,1,'active','active')""",
+                ("lab.example.test", "account-lab", "svc-lab", "domain-resource",
+                 "now", "domain-assoc"))
+            db.execute("""INSERT INTO maily_mailbox_service_links
+                (association_id,domain,remote_id,address,account_id,service_id,
+                 resource_id,resource_revision,registry_state,state,created_at)
+                VALUES(?,?,?,?,?,?,?,1,'active','active','now')""",
+                ("mailbox-assoc", "lab.example.test", "remote-box",
+                 "box@lab.example.test", "account-lab", "svc-lab",
+                 "mailbox-resource"))
+
+    def test_authorized_scoped_operation_reaches_jmap_adapter(self):
+        from maily.adapters import stalwart_write
+
+        with patch.object(stalwart_write, "OPERATIONAL_WRITES_ENABLED", True), \
+             patch.object(stalwart_write, "JMAP_WRITE_ENABLED", True), \
+             patch.object(stalwart_write, "JMAP_UPDATE_ENABLED", True), \
+             patch.object(email_manager, "_write_adapter", return_value=self.provider):
+            response = self.app.test_client().post(
+                "/dashboard/email/lab.example.test/accounts/operations",
+                data={"action": "quota", "remote_id": "remote-box",
+                      "address": "box@lab.example.test", "quota_bytes": "200",
+                      "idempotency_key": "a" * 32})
+        self.assertEqual(response.status_code, 303)
+        self.provider.set_quota.assert_called_once_with(
+            "box@lab.example.test", "remote-box", 200)
+        with self.storage.transaction() as db:
+            row = db.execute("SELECT state FROM maily_remote_operations").fetchone()
+        self.assertEqual(row["state"], "confirmed")
+
+    def test_missing_scope_and_revoked_registry_resource_never_reach_provider(self):
+        from maily.adapters import stalwart_write
+
+        self.config["STALWART_WRITE_SCOPE"] = ""
+        with patch.object(stalwart_write, "OPERATIONAL_WRITES_ENABLED", True), \
+             patch.object(stalwart_write, "JMAP_WRITE_ENABLED", True), \
+             patch.object(stalwart_write, "JMAP_UPDATE_ENABLED", True), \
+             patch.object(email_manager, "_write_adapter", return_value=self.provider):
+            response = self.app.test_client().post(
+                "/dashboard/email/lab.example.test/accounts/operations",
+                data={"action": "quota", "remote_id": "remote-box",
+                      "address": "box@lab.example.test", "quota_bytes": "200",
+                      "idempotency_key": "b" * 32})
+        self.assertEqual(response.status_code, 503)
+        self.provider.set_quota.assert_not_called()
+
+        self.config["STALWART_WRITE_SCOPE"] = json.dumps({
+            "account_id": "account-lab", "service_id": "svc-lab",
+            "domain": "lab.example.test", "operations": ["mailbox.update"],
+        })
+        self.resources.revoked.add("mailbox-resource")
+        with self.app.app_context(), self.assertRaises(WriteAuthorizationDenied):
+            authorize_mailbox_operation("lab.example.test", "remote-box",
+                                        "box@lab.example.test", "mailbox.update")
+
+    def test_authorized_create_uses_private_journal_and_registers_new_mailbox(self):
+        from maily.adapters import stalwart_write
+
+        self.config["STALWART_WRITE_SCOPE"] = json.dumps({
+            "account_id": "account-lab", "service_id": "svc-lab",
+            "domain": "lab.example.test", "operations": ["mailbox.create"],
+        })
+        self.provider.create_individual.return_value = {"id": "new-remote-box"}
+        self.provider.read_individual_identity.side_effect = lambda address: {
+            "id": "new-remote-box" if address == "new@lab.example.test" else "remote-box",
+            "type": "individual", "emails": [address], "quota": 200, "usedQuota": 0,
+        }
+        secret = "Synthetic-Only-Password-Example-876!"
+        with patch.object(stalwart_write, "OPERATIONAL_WRITES_ENABLED", True), \
+             patch.object(stalwart_write, "JMAP_WRITE_ENABLED", True), \
+             patch.object(stalwart_write, "JMAP_CREATE_ENABLED", True), \
+             patch.object(email_manager, "_write_adapter", return_value=self.provider):
+            response = self.app.test_client().post(
+                "/dashboard/email/lab.example.test/accounts",
+                data={"address": "new@lab.example.test", "quota_bytes": "200",
+                      "password": secret, "password_confirmation": secret,
+                      "idempotency_key": "c" * 32})
+        self.assertEqual(response.status_code, 303)
+        self.provider.create_individual.assert_called_once_with(
+            "new@lab.example.test", 200, password=secret)
+        with self.storage.transaction() as db:
+            operation = db.execute(
+                "SELECT state FROM maily_remote_account_creates").fetchone()
+            mailbox = db.execute(
+                "SELECT association_id,remote_id,address,account_id,service_id,state "
+                "FROM maily_mailbox_service_links WHERE remote_id='new-remote-box'").fetchone()
+            scope = db.execute(
+                "SELECT operation_kind,account_id,service_id,domain_association_id "
+                "FROM maily_remote_operation_scopes WHERE operation_kind='account_create'").fetchone()
+            persisted = str(db.execute(
+                "SELECT * FROM maily_remote_account_creates").fetchall())
+        self.assertEqual(operation["state"], "confirmed")
+        self.assertEqual((mailbox["address"], mailbox["account_id"], mailbox["service_id"], mailbox["state"]),
+                         ("new@lab.example.test", "account-lab", "svc-lab", "active"))
+        self.assertEqual((scope["operation_kind"], scope["account_id"],
+                          scope["service_id"], scope["domain_association_id"]),
+                         ("account_create", "account-lab", "svc-lab", "domain-assoc"))
+        self.assertNotIn(secret, persisted)
+
+    def test_domain_create_records_the_core_service_and_registers_resource(self):
+        from maily.adapters import stalwart_write
+
+        self.config["STALWART_WRITE_SCOPE"] = json.dumps({
+            "account_id": "account-lab", "service_id": "svc-lab",
+            "domain": "new.lab.example.test", "operations": ["domain.create"],
+        })
+        self.provider.create_domain.return_value = {"id": "new-domain-remote"}
+        self.provider.list_principals.return_value = [{
+            "id": "new-domain-remote", "name": "new.lab.example.test",
+        }]
+        with patch.object(stalwart_write, "OPERATIONAL_WRITES_ENABLED", True), \
+             patch.object(stalwart_write, "JMAP_WRITE_ENABLED", True), \
+             patch.object(stalwart_write, "JMAP_CREATE_ENABLED", True), \
+             patch.object(email_manager, "_write_adapter", return_value=self.provider):
+            response = self.app.test_client().post(
+                "/dashboard/email/domains",
+                data={"domain": "new.lab.example.test", "idempotency_key": "d" * 32})
+        self.assertEqual(response.status_code, 303)
+        self.provider.create_domain.assert_called_once_with("new.lab.example.test")
+        with self.storage.transaction() as db:
+            link = db.execute(
+                "SELECT account_id,service_id,resource_id,state FROM maily_domain_service_links "
+                "WHERE domain='new.lab.example.test'").fetchone()
+            row = db.execute(
+                "SELECT operation_kind,account_id,service_id,domain_association_id "
+                "FROM maily_remote_operation_scopes").fetchone()
+        self.assertEqual((link["account_id"], link["service_id"], link["state"]),
+                         ("account-lab", "svc-lab", "active"))
+        self.assertEqual((row["operation_kind"], row["account_id"], row["service_id"]),
+                         ("domain_create", "account-lab", "svc-lab"))
+        self.assertNotEqual(row["domain_association_id"], "pending")
+        with patch.object(stalwart_write, "OPERATIONAL_WRITES_ENABLED", True), \
+             patch.object(stalwart_write, "JMAP_WRITE_ENABLED", True), \
+             patch.object(stalwart_write, "JMAP_CREATE_ENABLED", True), \
+             patch.object(email_manager, "_write_adapter", return_value=self.provider):
+            replay = self.app.test_client().post(
+                "/dashboard/email/domains",
+                data={"domain": "new.lab.example.test", "idempotency_key": "d" * 32})
+        self.assertEqual(replay.status_code, 303)
+        self.provider.create_domain.assert_called_once_with("new.lab.example.test")
+
+    def test_create_reservation_is_not_double_counted_and_storage_ceiling_is_enforced(self):
+        from maily.adapters import stalwart_write
+
+        self.limits["mailboxes"] = {"value": 2, "unit": "count"}
+        self.limits["storage"] = {"value": 500, "unit": "bytes"}
+        self.config["STALWART_WRITE_SCOPE"] = json.dumps({
+            "account_id": "account-lab", "service_id": "svc-lab",
+            "domain": "lab.example.test", "operations": ["mailbox.create"],
+        })
+        secret = "Synthetic-Only-Password-Example-987!"
+        self.provider.create_individual.return_value = {"id": "new-remote-box"}
+        self.provider.read_individual_identity.side_effect = lambda address: {
+            "id": "new-remote-box" if address == "new@lab.example.test" else "remote-box",
+            "type": "individual", "emails": [address], "quota": 400, "usedQuota": 0,
+        }
+        with patch.object(stalwart_write, "OPERATIONAL_WRITES_ENABLED", True), \
+             patch.object(stalwart_write, "JMAP_WRITE_ENABLED", True), \
+             patch.object(stalwart_write, "JMAP_CREATE_ENABLED", True), \
+             patch.object(email_manager, "_write_adapter", return_value=self.provider):
+            response = self.app.test_client().post(
+                "/dashboard/email/lab.example.test/accounts",
+                data={"address": "new@lab.example.test", "quota_bytes": "400",
+                      "password": secret, "password_confirmation": secret,
+                      "idempotency_key": "e" * 32})
+        self.assertEqual(response.status_code, 303)
+        self.provider.create_individual.assert_called_once()
+
+    def test_storage_ceiling_rejects_before_jmap_create(self):
+        from maily.adapters import stalwart_write
+
+        self.limits["mailboxes"] = {"value": 2, "unit": "count"}
+        self.limits["storage"] = {"value": 500, "unit": "bytes"}
+        self.config["STALWART_WRITE_SCOPE"] = json.dumps({
+            "account_id": "account-lab", "service_id": "svc-lab",
+            "domain": "lab.example.test", "operations": ["mailbox.create"],
+        })
+        secret = "Synthetic-Only-Password-Example-987!"
+        with patch.object(stalwart_write, "OPERATIONAL_WRITES_ENABLED", True), \
+             patch.object(stalwart_write, "JMAP_WRITE_ENABLED", True), \
+             patch.object(stalwart_write, "JMAP_CREATE_ENABLED", True), \
+             patch.object(email_manager, "_write_adapter", return_value=self.provider):
+            response = self.app.test_client().post(
+                "/dashboard/email/lab.example.test/accounts",
+                data={"address": "too-large@lab.example.test", "quota_bytes": "401",
+                      "password": secret, "password_confirmation": secret,
+                      "idempotency_key": "f" * 32})
+        self.assertEqual(response.status_code, 409)
+        self.provider.create_individual.assert_not_called()
+
+    def test_authorized_list_create_rechecks_domain_scope_before_jmap(self):
+        from maily.adapters import stalwart_write
+
+        self.config["STALWART_WRITE_SCOPE"] = json.dumps({
+            "account_id": "account-lab", "service_id": "svc-lab",
+            "domain": "lab.example.test", "operations": ["list.create"],
+        })
+        self.provider.list_principals.return_value = [{
+            "id": "domain-remote", "name": "lab.example.test",
+        }]
+        self.provider.create_mailing_list.return_value = {"id": "new-list"}
+        self.provider.read_mailing_list.return_value = {
+            "id": "new-list", "emailAddress": "list@lab.example.test",
+            "domainId": "domain-remote", "description": "Team list", "recipients": [],
+        }
+        with patch.object(stalwart_write, "OPERATIONAL_WRITES_ENABLED", True), \
+             patch.object(stalwart_write, "JMAP_WRITE_ENABLED", True), \
+             patch.object(stalwart_write, "JMAP_CREATE_ENABLED", True), \
+             patch.object(email_manager, "_write_adapter", return_value=self.provider):
+            response = self.app.test_client().post(
+                "/dashboard/email/lab.example.test/mailing-lists",
+                data={"action": "create", "address": "list@lab.example.test",
+                      "description": "Team list", "recipients": "",
+                      "idempotency_key": "9" * 32})
+        self.assertEqual(response.status_code, 303)
+        self.provider.create_mailing_list.assert_called_once_with(
+            "list@lab.example.test", [], "Team list")
+        with self.storage.transaction() as db:
+            scope = db.execute(
+                "SELECT operation_kind,account_id,service_id FROM maily_remote_operation_scopes"
+            ).fetchone()
+        self.assertEqual((scope["operation_kind"], scope["account_id"], scope["service_id"]),
+                         ("list.create", "account-lab", "svc-lab"))
+
+    def test_confirmed_mailbox_delete_revokes_only_its_private_association(self):
+        from maily.adapters import stalwart_write
+
+        self.config["STALWART_WRITE_SCOPE"] = json.dumps({
+            "account_id": "account-lab", "service_id": "svc-lab",
+            "domain": "lab.example.test", "operations": ["mailbox.delete"],
+        })
+        self.provider.read_individual_identity.return_value = None
+        self.provider.delete_account.return_value = {"state": "confirmed"}
+        with patch.object(stalwart_write, "OPERATIONAL_WRITES_ENABLED", True), \
+             patch.object(stalwart_write, "JMAP_WRITE_ENABLED", True), \
+             patch.object(stalwart_write, "JMAP_DELETE_ENABLED", True), \
+             patch.object(email_manager, "_write_adapter", return_value=self.provider):
+            response = self.app.test_client().post(
+                "/dashboard/email/lab.example.test/accounts/operations",
+                data={"action": "delete", "remote_id": "remote-box",
+                      "address": "box@lab.example.test",
+                      "confirm_address": "box@lab.example.test",
+                      "idempotency_key": "8" * 32})
+        self.assertEqual(response.status_code, 303)
+        self.provider.delete_account.assert_called_once_with(
+            "box@lab.example.test", "remote-box", "box@lab.example.test")
+        with self.storage.transaction() as db:
+            link = db.execute(
+                "SELECT state,registry_state FROM maily_mailbox_service_links "
+                "WHERE association_id='mailbox-assoc'").fetchone()
+        self.assertEqual((link["state"], link["registry_state"]), ("revoked", "revoked"))
+        self.assertIn("mailbox-resource", self.resources.revoked)
+
+    def test_confirmed_domain_delete_revokes_matching_resource_and_catalog_row(self):
+        from maily.adapters import stalwart_write
+
+        self.config["STALWART_WRITE_SCOPE"] = json.dumps({
+            "account_id": "account-lab", "service_id": "svc-lab",
+            "domain": "lab.example.test", "operations": ["domain.delete"],
+        })
+        self.provider.list_principals.side_effect = [
+            [{"id": "domain-remote", "name": "lab.example.test"}], []]
+        with self.storage.transaction() as db:
+            db.execute("DELETE FROM maily_mailbox_service_links WHERE association_id='mailbox-assoc'")
+            db.execute("""INSERT INTO email_domains
+                (domain,client_id,state,quota_bytes,used_bytes,observed_at)
+                VALUES('lab.example.test','account-lab','active',1000,0,'synthetic')""")
+        with patch.object(stalwart_write, "OPERATIONAL_WRITES_ENABLED", True), \
+             patch.object(stalwart_write, "JMAP_WRITE_ENABLED", True), \
+             patch.object(stalwart_write, "JMAP_DELETE_ENABLED", True), \
+             patch.object(email_manager, "_write_adapter", return_value=self.provider):
+            response = self.app.test_client().post(
+                "/dashboard/email/lab.example.test/operations",
+                data={"action": "delete", "remote_id": "domain-remote",
+                      "confirmation": "lab.example.test", "idempotency_key": "7" * 32})
+        self.assertEqual(response.status_code, 303)
+        self.provider.delete_domain.assert_called_once_with(
+            "lab.example.test", "domain-remote", "lab.example.test")
+        with self.storage.transaction() as db:
+            domain_link = db.execute(
+                "SELECT state,registry_state FROM maily_domain_service_links "
+                "WHERE domain='lab.example.test'").fetchone()
+            local_domain = db.execute(
+                "SELECT 1 FROM email_domains WHERE domain='lab.example.test'").fetchone()
+        self.assertEqual((domain_link["state"], domain_link["registry_state"]),
+                         ("revoked", "revoked"))
+        self.assertIsNone(local_domain)
+        self.assertIn("domain-resource", self.resources.revoked)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -57,6 +57,8 @@ def _services(*, filer_adapter=None, maily=False, sql_catalog=None,
     if maily:
         from maily_core_test_host import plugin_ports, ResourceRegistryProvider
         ports.update(plugin_ports())
+        from maily_test_host import make_legacy_test_services
+        ports["maily"] = make_legacy_test_services()
         resource_registry = ResourceRegistryProvider()
     else:
         resource_registry = None
@@ -245,7 +247,14 @@ class CorePluginCatalogTests(unittest.TestCase):
         self.assertEqual(len(list(stopped.url_map.iter_rules())), 2)  # Flask static + Core health
 
     def test_maily_admin_inventory_renders_unconfigured_without_remote_contact(self):
+        from jinja2 import ChoiceLoader, DictLoader
         app = self.make_app({"maily"}, services=_services(maily=True))
+        # The modular Core host owns the shared navigation templates. Keep the
+        # lifecycle probe focused on Maily by providing their minimal blocks.
+        app.jinja_loader = ChoiceLoader([app.jinja_loader, DictLoader({
+            "client_base.html": "{% block content %}{% endblock %}",
+            "admin_base.html": "{% block content %}{% endblock %}",
+        })])
         with patch("maily.handlers.email_manager.create_read_adapter",
                    side_effect=AssertionError("Stalwart must remain offline")):
             response = app.test_client().get("/dashboard/email")

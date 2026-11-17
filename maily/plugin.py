@@ -24,6 +24,7 @@ class _CoreConfigurationAdapter:
         "STALWART_API_URL": ("maily.stalwart.api_url", "stalwart.api_url"),
         "MAIL_CONNECTION_TEST_ENABLED": (
             "maily.mail.connection_test_enabled", "mail.connection_test_enabled"),
+        "STALWART_WRITE_SCOPE": ("maily.stalwart.write_scope",),
     }
     _secret_aliases = {"STALWART_API_KEY": ("maily.stalwart.api_key", "stalwart.api_key")}
 

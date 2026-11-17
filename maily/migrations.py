@@ -140,6 +140,29 @@ def _create_explicit_mailbox_links(connection):
 
 
 MIGRATIONS[2] = _create_explicit_mailbox_links
+
+
+def _create_operation_resource_scopes(connection):
+    """Persist the immutable Core associations used by each remote operation."""
+    connection.execute("""CREATE TABLE IF NOT EXISTS maily_remote_operation_scopes (
+        operation_id TEXT PRIMARY KEY,
+        operation_kind TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        service_id TEXT NOT NULL,
+        domain TEXT NOT NULL COLLATE NOCASE,
+        domain_association_id TEXT NOT NULL,
+        domain_resource_id TEXT NOT NULL,
+        mailbox_association_id TEXT,
+        mailbox_resource_id TEXT,
+        mailbox_remote_id TEXT,
+        mailbox_address TEXT,
+        created_at TEXT NOT NULL
+    )""")
+    connection.execute("""CREATE INDEX IF NOT EXISTS maily_operation_scope_account
+        ON maily_remote_operation_scopes(account_id,service_id,domain)""")
+
+
+MIGRATIONS[3] = _create_operation_resource_scopes
 MIGRATION_HASHES = {
     version: hashlib.sha256(inspect.getsource(migration).encode("utf-8")).hexdigest()
     for version, migration in MIGRATIONS.items()

@@ -141,6 +141,7 @@ class EmailLabRoutesTests(unittest.TestCase):
              patch.object(email.core.authorization,'require_csrf'), \
              patch.object(email.core.identity,'admin_subject',return_value='test-superadmin'), \
              patch.object(email.core.identity,'csrf_token',return_value='csrf'), \
+             patch.object(email,'_atlas_core_mode',return_value=False), \
              patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True), \
              patch.object(stalwart_write,'JMAP_WRITE_ENABLED',False), \
              patch.object(email,'_write_adapter',side_effect=AssertionError('locked route must not build provider')):
@@ -154,8 +155,10 @@ class EmailLabRoutesTests(unittest.TestCase):
              patch.object(email.core.authorization,'require_csrf'), \
              patch.object(email.core.identity,'admin_subject',return_value='test-superadmin'), \
              patch.object(email.core.identity,'csrf_token',return_value='csrf'), \
+             patch.object(email,'_atlas_core_mode',return_value=False), \
              patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True), \
              patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True), \
+             patch.object(stalwart_write,'JMAP_UPDATE_ENABLED',True), \
              patch.object(email,'_write_adapter',return_value=provider):
             response=email.remote_account_operation(self.DOMAIN)
         self.assertEqual(response.status_code,303)

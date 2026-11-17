@@ -94,7 +94,7 @@ class MailyPluginTests(unittest.TestCase):
         self.assertEqual(manifest["services"], ["maily.email"])
         self.assertEqual(manifest["configuration"], [
             "maily.stalwart.api_url", "maily.stalwart.api_key",
-            "maily.mail.connection_test_enabled"
+            "maily.mail.connection_test_enabled", "maily.stalwart.write_scope"
         ])
         self.assertEqual([field["key"] for field in manifest["configuration_schema"]],
                          manifest["configuration"])
@@ -663,12 +663,12 @@ class MailyPluginTests(unittest.TestCase):
         from maily.migrations import MIGRATIONS
         from maily_core_test_host import MemoryPluginStorage
         storage = MemoryPluginStorage()
-        self.assertEqual(storage.migrate(MIGRATIONS), 2)
+        self.assertEqual(storage.migrate(MIGRATIONS), 3)
         with storage.transaction() as db:
             db.execute("INSERT INTO maily_domain_service_links "
                        "(domain,account_id,service_id,created_at) VALUES(?,?,?,?)",
                        ("example.test", "acct-a", "svc-a", "now"))
-        self.assertEqual(storage.migrate(MIGRATIONS), 2)
+        self.assertEqual(storage.migrate(MIGRATIONS), 3)
         with storage.transaction() as db:
             row = db.execute("SELECT account_id,service_id FROM maily_domain_service_links "
                              "WHERE domain=?", ("example.test",)).fetchone()
@@ -677,7 +677,7 @@ class MailyPluginTests(unittest.TestCase):
         self.assertEqual(tuple(row), ("acct-a", "svc-a"))
         self.assertIn("maily_domain_service_links", tables)
         self.assertNotIn("core_resources", tables)
-        self.assertEqual(storage.db.execute("PRAGMA user_version").fetchone()[0], 2)
+        self.assertEqual(storage.db.execute("PRAGMA user_version").fetchone()[0], 3)
 
     def test_contract_limits_fail_closed_at_boundary_and_when_unknown(self):
         from maily.core_limits import (MailServiceSnapshot, MailyServiceUnavailable,

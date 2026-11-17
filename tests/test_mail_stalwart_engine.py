@@ -247,7 +247,7 @@ class StalwartMailboxEngineTests(unittest.TestCase):
             'id':'account-opaque-9','type':'individual','emails':['newbox@'+self.DOMAIN],
             'quota':104857600,'usedQuota':0}
         secret='Synthetic-Only-Account-Password-456!'
-        with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True),patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True):
+        with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True),patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True),patch.object(stalwart_write,'JMAP_CREATE_ENABLED',True):
             result=remote_mail_operations.execute_account_create(provider,'client:'+f.CA,'f1'*16,
                 f.CA,self.DOMAIN,'newbox@'+self.DOMAIN,104857600,secret)
             replay=remote_mail_operations.reconcile_account_create(provider,'client:'+f.CA,'f1'*16,
@@ -573,7 +573,7 @@ class StalwartMailboxEngineTests(unittest.TestCase):
             'id':'acct-opaque-route','type':'individual','emails':[self.ADDRESS],'quota':100,'usedQuota':0}
         f.set_client_permission(f.CA,'email',True,True)
         client=f.session_client(f.CA,'subject-a')
-        with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True),patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True):
+        with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True),patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True),patch.object(stalwart_write,'JMAP_CREATE_ENABLED',True):
             response=client.post('/dashboard/client/email/'+self.DOMAIN+'/accounts',headers=f.H,
                 data={'csrf':'client-csrf','address':self.ADDRESS,'quota_bytes':'100','idempotency_key':'1'*32,'password':'route-temporary-password','password_confirmation':'route-temporary-password'})
         self.assertEqual(response.status_code,303)

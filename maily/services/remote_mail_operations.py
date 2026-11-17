@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from maily.core_adapter import core
 from maily.domain import EMAIL, MAX_QUOTA, normalize_domain
 from maily.errors import EmailProviderError
+from maily.services import operation_storage
 
 
 class OperationConflict(EmailProviderError):
@@ -24,8 +25,95 @@ _KEY = re.compile(r"^[0-9a-f]{32}$")
 _ACTIONS = {"quota", "suspend", "reactivate", "alias_add", "alias_remove", "delete"}
 
 
+def _transaction():
+    return operation_storage.transaction()
+
+
+def _core_mailbox_scope(action, domain, address, remote_id):
+    if getattr(core, "resource_context", None) is None:
+        return None
+    from maily.services.core_write_authorization import authorize_mailbox_operation
+    operation = ("mailbox.delete" if action == "delete" else
+                 "alias.manage" if action in ("alias_add", "alias_remove") else
+                 "mailbox.update")
+    return authorize_mailbox_operation(domain, remote_id, address, operation)
+
+
+def _core_domain_scope(domain, action):
+    if getattr(core, "resource_context", None) is None:
+        return None
+    from maily.services.core_write_authorization import authorize_domain_operation
+    return authorize_domain_operation(domain, action)
+
+
+def _core_domain_creation_scope(domain, *, connection=None):
+    if getattr(core, "resource_context", None) is None:
+        return None
+    from maily.services.core_write_authorization import authorize_domain_creation
+    return authorize_domain_creation(domain, connection=connection, allow_linked=True)
+
+
+def _record_operation_scope(db, operation_id, action, scope, *, kind=None):
+    if scope is None:
+        return
+    db.execute("""INSERT INTO maily_remote_operation_scopes
+        (operation_id,operation_kind,account_id,service_id,domain,
+         domain_association_id,domain_resource_id,mailbox_association_id,
+         mailbox_resource_id,mailbox_remote_id,mailbox_address,created_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (operation_id, kind or ("mailbox_" + action), scope.account_id, scope.service_id,
+         scope.domain, scope.domain_association_id, scope.domain_resource_id,
+         scope.mailbox_association_id, scope.mailbox_resource_id,
+         scope.mailbox_remote_id, scope.mailbox_address, _now()))
+
+
+def _assert_same_scope(expected, action, domain, address, remote_id):
+    if expected is None:
+        return
+    current = _core_mailbox_scope(action, domain, address, remote_id)
+    if (current.account_id, current.service_id, current.domain_association_id,
+            current.mailbox_association_id, current.domain_resource_id,
+            current.mailbox_resource_id) != (
+            expected.account_id, expected.service_id, expected.domain_association_id,
+            expected.mailbox_association_id, expected.domain_resource_id,
+            expected.mailbox_resource_id):
+        raise OperationConflict("authorization_changed")
+
+
+def _assert_same_domain_scope(expected, domain, action):
+    if expected is None:
+        return
+    current = _core_domain_scope(domain, action)
+    if (current.account_id, current.service_id, current.domain_association_id,
+            current.domain_resource_id) != (
+            expected.account_id, expected.service_id, expected.domain_association_id,
+            expected.domain_resource_id):
+        raise OperationConflict("authorization_changed")
+
+
+def _stored_operation_scope(db, operation_id, fallback):
+    if getattr(core, "resource_context", None) is None:
+        return fallback
+    row = db.execute(
+        "SELECT * FROM maily_remote_operation_scopes WHERE operation_id=?",
+        (operation_id,),
+    ).fetchone()
+    if row is None:
+        raise OperationConflict("operation_scope_missing")
+    from maily.services.core_write_authorization import AuthorizedMailScope
+    return AuthorizedMailScope(
+        context=fallback.context, account_id=row["account_id"], service_id=row["service_id"],
+        domain=row["domain"], domain_association_id=row["domain_association_id"],
+        domain_resource_id=row["domain_resource_id"],
+        mailbox_association_id=row["mailbox_association_id"],
+        mailbox_resource_id=row["mailbox_resource_id"],
+        mailbox_remote_id=row["mailbox_remote_id"],
+        mailbox_address=row["mailbox_address"],
+    )
+
+
 def initialise():
-    with core.repository.transaction() as db:
+    with _transaction() as db:
         db.executescript("""
         CREATE TABLE IF NOT EXISTS maily_remote_operations (
             id TEXT PRIMARY KEY,
@@ -221,8 +309,7 @@ def _apply(provider, row, value):
 
 
 def _transition(operation_id, state):
-    with core.repository.transaction() as db:
-        db.execute("BEGIN IMMEDIATE")
+    with _transaction() as db:
         row = db.execute("SELECT state FROM maily_remote_operations WHERE id=?", (operation_id,)).fetchone()
         if not row:
             raise OperationConflict("operation_missing")
@@ -242,13 +329,51 @@ def _reconcile(provider, row):
     except Exception:
         matched = False
     state = "confirmed" if matched else "uncertain"
+    if state == "confirmed" and row["action"] == "delete" and getattr(core, "resource_context", None) is not None:
+        _revoke_deleted_mailbox(row)
     _transition(row["id"], state)
     if state != "confirmed":
         raise OperationUncertain("operation_uncertain")
     return {"id": row["id"], "state": state, "reconciled": True}
 
 
-def execute(provider, actor, key, action, domain, address, remote_id, value):
+def _revoke_deleted_mailbox(operation):
+    """Revoke only the Maily association confirmed deleted by a remote read."""
+    with _transaction() as db:
+        scope = db.execute(
+            "SELECT * FROM maily_remote_operation_scopes WHERE operation_id=?",
+            (operation["id"],),
+        ).fetchone()
+        if scope is None or not scope["mailbox_resource_id"]:
+            raise OperationConflict("mailbox_delete_scope_missing")
+        link = db.execute(
+            "SELECT association_id,resource_id,resource_revision,account_id,service_id,state "
+            "FROM maily_mailbox_service_links WHERE domain=? COLLATE NOCASE AND remote_id=? "
+            "AND address=? COLLATE NOCASE AND state='active'",
+            (operation["domain"], operation["remote_id"], operation["address"]),
+        ).fetchone()
+        if (link is None or link["association_id"] != scope["mailbox_association_id"]
+                or link["resource_id"] != scope["mailbox_resource_id"]
+                or link["account_id"] != scope["account_id"]
+                or link["service_id"] != scope["service_id"]):
+            raise OperationConflict("mailbox_delete_association_changed")
+        core.resource_context.invalidate(link["resource_id"],
+                                         expected_revision=link["resource_revision"])
+        db.execute(
+            "UPDATE maily_mailbox_service_links SET state='revoked',registry_state='revoked',revoked_at=? "
+            "WHERE association_id=? AND state='active'",
+            (_now(), link["association_id"]),
+        )
+        db.execute("DELETE FROM email_accounts WHERE address=? COLLATE NOCASE",
+                   (operation["address"],))
+        db.execute("""INSERT INTO maily_association_audit
+            (at,actor,action,resource_type,association_id,account_id,service_id,resource_ref)
+            VALUES(?,?,?,?,?,?,?,?)""",
+            (_now(), operation["actor"], "revoke", "mailbox", link["association_id"],
+             link["account_id"], link["service_id"], operation["address"]))
+
+
+def execute(provider, actor, key, action, domain, address, remote_id, value, *, pre_write=None):
     """Journal intent, apply once, then confirm or reconcile on key replay."""
     if not isinstance(actor, str) or not actor or len(actor) > 256:
         raise OperationConflict("actor_missing")
@@ -268,10 +393,10 @@ def execute(provider, actor, key, action, domain, address, remote_id, value):
         raise ValueError("deletion confirmation mismatch")
     if action in ("alias_add", "alias_remove") and value.casefold().rsplit("@", 1)[-1] != domain.casefold():
         raise ValueError("alias domain mismatch")
+    live_scope = _core_mailbox_scope(action, domain, address, remote_id)
     fingerprint = (action, domain.casefold(), address, remote_id, desired)
     replay = False
-    with core.repository.transaction() as db:
-        db.execute("BEGIN IMMEDIATE")
+    with _transaction() as db:
         prior = db.execute("SELECT * FROM maily_remote_operations WHERE actor=? AND idempotency_key=?",
                            (actor, key)).fetchone()
         if prior:
@@ -294,7 +419,9 @@ def execute(provider, actor, key, action, domain, address, remote_id, value):
                        (operation_id, actor, key, action, domain.casefold(), address, remote_id, desired, now, now))
             db.execute("INSERT INTO maily_remote_operation_events(operation_id,state,at) VALUES(?,?,?)",
                        (operation_id, "pending", now))
+            _record_operation_scope(db, operation_id, action, live_scope)
             row = dict(db.execute("SELECT * FROM maily_remote_operations WHERE id=?", (operation_id,)).fetchone())
+        scope_for_write = _stored_operation_scope(db, row["id"], live_scope)
 
     if row["state"] == "confirmed":
         return {"id": row["id"], "state": "confirmed", "replayed": True}
@@ -303,9 +430,21 @@ def execute(provider, actor, key, action, domain, address, remote_id, value):
     if row["state"] == "failed":
         raise OperationConflict("operation_failed")
 
+    if getattr(core, "resource_context", None) is not None and not callable(pre_write):
+        raise OperationConflict("core_pre_write_authorization_required")
+    if callable(pre_write):
+        try:
+            _assert_same_scope(scope_for_write, action, domain, address, remote_id)
+            pre_write(row["id"])
+        except Exception:
+            _transition(row["id"], "failed")
+            raise
+
     try:
         result = _apply(provider, row, value)
         if isinstance(result, dict) and result.get("state") == "confirmed":
+            if row["action"] == "delete":
+                return _reconcile(provider, row)
             _transition(row["id"], "confirmed")
             return {"id": row["id"], "state": "confirmed"}
         return _reconcile(provider, row)
@@ -324,7 +463,7 @@ def execute(provider, actor, key, action, domain, address, remote_id, value):
         raise OperationUncertain("operation_uncertain") from None
 
 
-def execute_password_reset(provider, actor, key, domain, address, remote_id, password):
+def execute_password_reset(provider, actor, key, domain, address, remote_id, password, *, pre_write=None):
     """Send one credential reset without persisting the secret or replaying it."""
     if not isinstance(actor, str) or not actor or len(actor) > 256:
         raise OperationConflict("actor_missing")
@@ -338,9 +477,9 @@ def execute_password_reset(provider, actor, key, domain, address, remote_id, pas
         raise ValueError("invalid remote id")
     if not isinstance(password, str) or not 12 <= len(password) <= 1024:
         raise ValueError("invalid credential")
+    live_scope = _core_mailbox_scope("password_reset", domain, address, remote_id)
 
-    with core.repository.transaction() as db:
-        db.execute("BEGIN IMMEDIATE")
+    with _transaction() as db:
         prior = db.execute("SELECT * FROM maily_remote_operations WHERE actor=? AND idempotency_key=?",
                            (actor, key)).fetchone()
         if prior:
@@ -366,7 +505,22 @@ def execute_password_reset(provider, actor, key, domain, address, remote_id, pas
                    (operation_id, actor, key, domain.casefold(), address.casefold(), remote_id, created, created))
         db.execute("INSERT INTO maily_remote_operation_events(operation_id,state,at) VALUES(?,?,?)",
                    (operation_id, "pending", created))
+        _record_operation_scope(db, operation_id, "password_reset", live_scope,
+                                kind="mailbox.password_reset")
         row = dict(db.execute("SELECT * FROM maily_remote_operations WHERE id=?", (operation_id,)).fetchone())
+
+    if getattr(core, "resource_context", None) is not None and not callable(pre_write):
+        _transition(operation_id, "failed")
+        raise OperationConflict("core_pre_write_authorization_required")
+    if callable(pre_write):
+        try:
+            with _transaction() as db:
+                scope_for_write = _stored_operation_scope(db, operation_id, live_scope)
+            _assert_same_scope(scope_for_write, "password_reset", domain, address, remote_id)
+            pre_write(row["id"])
+        except Exception:
+            _transition(operation_id, "failed")
+            raise
 
     try:
         identity = provider.read_individual_identity(address)
@@ -394,8 +548,7 @@ def execute_password_reset(provider, actor, key, domain, address, remote_id, pas
 
 
 def _domain_transition(operation_id, state, remote_id=None):
-    with core.repository.transaction() as db:
-        db.execute("BEGIN IMMEDIATE")
+    with _transaction() as db:
         row=db.execute("SELECT state,remote_id FROM maily_remote_domain_operations WHERE id=?",(operation_id,)).fetchone()
         if not row:
             raise OperationConflict("domain_operation_missing")
@@ -409,11 +562,71 @@ def _domain_transition(operation_id, state, remote_id=None):
 
 
 def _bind_created_domain(operation_id, domain, remote_id):
-    with core.repository.transaction() as db:
-        db.execute("BEGIN IMMEDIATE")
+    with _transaction() as db:
         operation=db.execute("SELECT * FROM maily_remote_domain_operations WHERE id=?",(operation_id,)).fetchone()
         if not operation or operation["domain"]!=domain or operation["remote_id"]!=remote_id:
             raise OperationConflict("domain_identity_conflict")
+        if getattr(core, "resource_context", None) is not None:
+            scope_row = db.execute(
+                "SELECT * FROM maily_remote_operation_scopes WHERE operation_id=? "
+                "AND operation_kind='domain_create'", (operation_id,)).fetchone()
+            if scope_row is None:
+                raise OperationConflict("domain_operation_scope_missing")
+            scope = _core_domain_creation_scope(domain, connection=db)
+            if (scope.account_id != scope_row["account_id"]
+                    or scope.service_id != scope_row["service_id"]):
+                raise OperationConflict("domain_creation_authorization_changed")
+            from maily.core_limits import LIMIT_PERMISSION, service_snapshot
+            service = service_snapshot(core, permission=LIMIT_PERMISSION,
+                                       context=scope.context)
+            storage_limit = service.value("storage", unit="bytes")
+            if storage_limit is None:
+                raise OperationConflict("email_entitlement_unknown")
+            resource = core.resource_context.register(
+                scope.account_id, scope.service_id, "maily.domain", remote_id,
+                {"domain": domain})
+            resource_id = getattr(resource, "id", None)
+            if not isinstance(resource_id, str) or not resource_id:
+                raise OperationConflict("domain_resource_registration_failed")
+            association_id = uuid.uuid4().hex
+            revision = max(1, int(getattr(resource, "revision", 1)))
+            existing_link = db.execute(
+                "SELECT 1 FROM maily_domain_service_links WHERE domain=? COLLATE NOCASE",
+                (domain,)).fetchone()
+            if existing_link:
+                core.resource_context.invalidate(resource_id, expected_revision=revision)
+                raise OperationConflict("domain_already_linked")
+            db.execute("""INSERT INTO maily_domain_service_links
+                (domain,account_id,service_id,resource_id,created_at,association_id,
+                 resource_revision,state,registry_state)
+                VALUES(?,?,?,?,?,?,?,'active','active')""",
+                (domain, scope.account_id, scope.service_id, resource_id, _now(),
+                 association_id, revision))
+            db.execute("""INSERT INTO maily_association_audit
+                (at,actor,action,resource_type,association_id,account_id,service_id,resource_ref)
+                VALUES(?,?,?,?,?,?,?,?)""",
+                (_now(), str(core.identity.admin_subject()), "associate", "domain",
+                 association_id, scope.account_id, scope.service_id, domain))
+            db.execute("UPDATE maily_remote_operation_scopes SET domain_association_id=?,domain_resource_id=? WHERE operation_id=?",
+                       (association_id, resource_id, operation_id))
+            existing = db.execute("SELECT client_id FROM email_domains WHERE domain=? COLLATE NOCASE",
+                                  (domain,)).fetchone()
+            if existing and existing["client_id"] not in (None, scope.account_id):
+                raise OperationConflict("domain_catalog_conflict")
+            if existing is None:
+                db.execute("""INSERT INTO email_domains
+                    (domain,client_id,state,quota_bytes,used_bytes,observed_at)
+                    VALUES(?,?,'active',?,0,?)""",
+                    (domain, scope.account_id, storage_limit, _now()))
+            elif existing["client_id"] is None:
+                db.execute("UPDATE email_domains SET client_id=?,state='active',observed_at=? "
+                           "WHERE domain=? COLLATE NOCASE AND client_id IS NULL",
+                           (scope.account_id, _now(), domain))
+            db.execute("UPDATE maily_remote_domain_operations SET state='confirmed',updated_at=? WHERE id=?",
+                       (_now(), operation_id))
+            db.execute("INSERT INTO maily_remote_domain_operation_events(operation_id,state,at) VALUES(?,?,?)",
+                       (operation_id, "confirmed", _now()))
+            return
         existing=db.execute("SELECT * FROM email_domains WHERE domain=?",(domain,)).fetchone()
         if existing is None:
             db.execute("INSERT INTO email_domains(domain,client_id,state,quota_bytes,used_bytes,observed_at) VALUES(?,NULL,'active',0,0,?)",
@@ -445,7 +658,7 @@ def _reconcile_domain_create(provider, row):
     return {"id":row["id"],"remote_id":remote_id,"state":"confirmed","reconciled":True}
 
 
-def execute_domain_create(provider, actor, key, domain):
+def execute_domain_create(provider, actor, key, domain, *, pre_write=None):
     """Create one Stalwart domain, journal it, and leave Core ownership empty."""
     try:
         domain=normalize_domain(domain)
@@ -455,9 +668,11 @@ def execute_domain_create(provider, actor, key, domain):
         raise OperationConflict("actor_missing")
     if not isinstance(key,str) or not _KEY.fullmatch(key):
         raise ValueError("invalid idempotency key")
+    live_scope = _core_domain_creation_scope(domain)
+    if getattr(core, "resource_context", None) is not None and not callable(pre_write):
+        raise OperationConflict("core_pre_write_authorization_required")
     replay=False
-    with core.repository.transaction() as db:
-        db.execute("BEGIN IMMEDIATE")
+    with _transaction() as db:
         prior=db.execute("SELECT * FROM maily_remote_domain_operations WHERE actor=? AND idempotency_key=?",
                          (actor,key)).fetchone()
         if prior:
@@ -466,7 +681,7 @@ def execute_domain_create(provider, actor, key, domain):
             row=dict(prior);replay=True
         else:
             if (db.execute("SELECT 1 FROM email_domains WHERE domain=? LIMIT 1",(domain,)).fetchone()
-                    or core.hosting.domain_has_any_assignment(domain)):
+                    or operation_storage.domain_has_any_assignment(domain, connection=db)):
                 raise OperationConflict("domain_already_catalogued")
             lifecycle_pending=db.execute("""SELECT 1 FROM maily_remote_domain_operations
                 WHERE domain=? AND state IN ('pending','uncertain')
@@ -484,7 +699,10 @@ def execute_domain_create(provider, actor, key, domain):
                 VALUES(?,?,?,'create',?,'pending',?,?)""",(operation_id,actor,key,domain,created,created))
             db.execute("INSERT INTO maily_remote_domain_operation_events(operation_id,state,at) VALUES(?,?,?)",
                        (operation_id,"pending",created))
+            _record_operation_scope(db, operation_id, "create", live_scope,
+                                    kind="domain_create")
             row=dict(db.execute("SELECT * FROM maily_remote_domain_operations WHERE id=?",(operation_id,)).fetchone())
+        scope_for_write = _stored_operation_scope(db, row["id"], live_scope) if live_scope else None
     if replay:
         if row["state"]=="confirmed":
             return {"id":row["id"],"remote_id":row["remote_id"],"state":"confirmed","replayed":True}
@@ -492,6 +710,12 @@ def execute_domain_create(provider, actor, key, domain):
             raise OperationConflict("domain_create_failed")
         return _reconcile_domain_create(provider,row)
     try:
+        if scope_for_write is not None:
+            current_scope = _core_domain_creation_scope(domain)
+            if (current_scope.account_id != scope_for_write.account_id
+                    or current_scope.service_id != scope_for_write.service_id):
+                raise OperationConflict("domain_creation_authorization_changed")
+            pre_write(row["id"])
         result=provider.create_domain(domain)
         remote_id=result.get("id") if isinstance(result,dict) else None
         if not isinstance(remote_id,str) or not 1<=len(remote_id)<=256 or any(ord(c)<32 for c in remote_id):
@@ -515,8 +739,7 @@ def execute_domain_create(provider, actor, key, domain):
 
 
 def _domain_mutation_transition(operation_id, state):
-    with core.repository.transaction() as db:
-        db.execute("BEGIN IMMEDIATE")
+    with _transaction() as db:
         row=db.execute("SELECT state FROM maily_remote_domain_mutations WHERE id=?",(operation_id,)).fetchone()
         if not row:
             raise OperationConflict("domain_mutation_missing")
@@ -539,8 +762,9 @@ def execute_domain_update(provider, actor, key, domain, remote_id, enabled):
             or any(ord(char)<32 for char in remote_id) or type(enabled) is not bool):
         raise ValueError("invalid domain mutation")
     action="enable" if enabled else "disable"
-    with core.repository.transaction() as db:
-        db.execute("BEGIN IMMEDIATE")
+    core_action = "domain.enable" if enabled else "domain.disable"
+    live_scope = _core_domain_scope(domain, core_action)
+    with _transaction() as db:
         prior=db.execute("SELECT * FROM maily_remote_domain_mutations WHERE actor=? AND idempotency_key=?",
                          (actor,key)).fetchone()
         if prior:
@@ -568,8 +792,11 @@ def execute_domain_update(provider, actor, key, domain, remote_id, enabled):
                 (operation_id,actor,key,action,domain,remote_id,now,now))
             db.execute("INSERT INTO maily_remote_domain_mutation_events(operation_id,state,at) VALUES(?,?,?)",
                        (operation_id,"pending",now))
+            _record_operation_scope(db, operation_id, action, live_scope,
+                                    kind=core_action)
             row=dict(db.execute("SELECT * FROM maily_remote_domain_mutations WHERE id=?",(operation_id,)).fetchone())
             replay=False
+        scope_for_write = _stored_operation_scope(db, row["id"], live_scope) if live_scope else None
     if replay and row["state"] == "confirmed":
         return {"id":row["id"],"remote_id":remote_id,"state":"confirmed","replayed":True}
     if replay and row["state"] == "failed":
@@ -590,6 +817,7 @@ def execute_domain_update(provider, actor, key, domain, remote_id, enabled):
         if replay:
             _domain_mutation_transition(row["id"],"uncertain")
             raise OperationUncertain("domain_mutation_uncertain")
+        _assert_same_domain_scope(scope_for_write, domain, core_action)
         provider.update_domain(remote_id,enabled)
         after=[item for item in provider.list_principals("domain")
                if item.get("id")==remote_id and item.get("name","").casefold()==domain.casefold()]
@@ -613,8 +841,7 @@ def execute_domain_update(provider, actor, key, domain, remote_id, enabled):
 
 
 def _domain_deletion_transition(operation_id, state):
-    with core.repository.transaction() as db:
-        db.execute("BEGIN IMMEDIATE")
+    with _transaction() as db:
         row=db.execute("SELECT state FROM maily_remote_domain_deletions WHERE id=?",(operation_id,)).fetchone()
         if not row:
             raise OperationConflict("domain_deletion_missing")
@@ -627,7 +854,22 @@ def _domain_deletion_transition(operation_id, state):
 
 
 def _assert_domain_unassigned(db, domain):
-    if core.hosting.domain_has_any_assignment(domain):
+    if getattr(core, "resource_context", None) is not None:
+        assigned = db.execute(
+            "SELECT 1 FROM maily_domain_service_links WHERE domain=? COLLATE NOCASE "
+            "AND state='active' LIMIT 1", (domain,)).fetchone()
+        if assigned is None:
+            raise OperationConflict("domain_service_association_missing")
+        if db.execute(
+                "SELECT 1 FROM maily_mailbox_service_links WHERE domain=? COLLATE NOCASE "
+                "AND state='active' LIMIT 1", (domain,)).fetchone():
+            raise OperationConflict("domain_has_local_accounts")
+        if db.execute(
+                "SELECT 1 FROM email_accounts WHERE domain=? COLLATE NOCASE LIMIT 1",
+                (domain,)).fetchone():
+            raise OperationConflict("domain_has_local_accounts")
+        return
+    if operation_storage.domain_has_any_assignment(domain):
         raise OperationConflict("domain_assigned")
     if db.execute("SELECT 1 FROM email_domains WHERE domain=? AND client_id IS NOT NULL LIMIT 1",(domain,)).fetchone():
         raise OperationConflict("domain_assigned")
@@ -636,13 +878,47 @@ def _assert_domain_unassigned(db, domain):
 
 
 def _confirm_domain_deletion(operation_id, domain, remote_id):
-    with core.repository.transaction() as db:
-        db.execute("BEGIN IMMEDIATE")
+    with _transaction() as db:
         row=db.execute("SELECT * FROM maily_remote_domain_deletions WHERE id=?",(operation_id,)).fetchone()
         if not row or (row["domain"].casefold(),row["remote_id"]) != (domain.casefold(),remote_id):
             raise OperationConflict("domain_deletion_identity_conflict")
         _assert_domain_unassigned(db,domain)
-        db.execute("DELETE FROM email_domains WHERE domain=? AND client_id IS NULL",(domain,))
+        if getattr(core, "resource_context", None) is not None:
+            link = db.execute(
+                "SELECT association_id,account_id,service_id,resource_id,resource_revision "
+                "FROM maily_domain_service_links WHERE domain=? COLLATE NOCASE "
+                "AND state='active'", (domain,)).fetchone()
+            if not link:
+                raise OperationConflict("domain_service_association_missing")
+            operation_scope = db.execute(
+                "SELECT account_id,service_id,domain_association_id,domain_resource_id "
+                "FROM maily_remote_operation_scopes WHERE operation_id=? "
+                "AND operation_kind='domain.delete'", (operation_id,)).fetchone()
+            if (operation_scope is None
+                    or operation_scope["account_id"] != link["account_id"]
+                    or operation_scope["service_id"] != link["service_id"]
+                    or operation_scope["domain_association_id"] != link["association_id"]
+                    or operation_scope["domain_resource_id"] != link["resource_id"]):
+                raise OperationConflict("domain_delete_association_changed")
+            local_domain = db.execute(
+                "SELECT client_id FROM email_domains WHERE domain=? COLLATE NOCASE",
+                (domain,)).fetchone()
+            if local_domain and local_domain["client_id"] not in (None, link["account_id"]):
+                raise OperationConflict("domain_catalog_owner_changed")
+            core.resource_context.invalidate(
+                link["resource_id"], expected_revision=link["resource_revision"])
+            db.execute("UPDATE maily_domain_service_links SET state='revoked',registry_state='revoked',revoked_at=? "
+                       "WHERE domain=? COLLATE NOCASE AND state='active'", (_now(), domain))
+            db.execute("""INSERT INTO maily_association_audit
+                (at,actor,action,resource_type,association_id,account_id,service_id,resource_ref)
+                VALUES(?,?,?,?,?,?,?,?)""",
+                (_now(), str(core.identity.admin_subject()), "revoke", "domain",
+                 link["association_id"], link["account_id"], link["service_id"], domain))
+        if getattr(core, "resource_context", None) is not None:
+            db.execute("DELETE FROM email_domains WHERE domain=? COLLATE NOCASE "
+                       "AND (client_id IS NULL OR client_id=?)", (domain, link["account_id"]))
+        else:
+            db.execute("DELETE FROM email_domains WHERE domain=? AND client_id IS NULL",(domain,))
         db.execute("UPDATE maily_remote_domain_deletions SET state='confirmed',updated_at=? WHERE id=?",
                    (_now(),operation_id))
         db.execute("INSERT INTO maily_remote_domain_deletion_events(operation_id,state,at) VALUES(?,?,?)",
@@ -679,8 +955,8 @@ def execute_domain_delete(provider, actor, key, domain, remote_id, confirmation)
     if (not isinstance(remote_id,str) or not 1<=len(remote_id)<=256
             or any(ord(char)<32 for char in remote_id) or confirmation!=domain):
         raise ValueError("invalid domain deletion")
-    with core.repository.transaction() as db:
-        db.execute("BEGIN IMMEDIATE")
+    live_scope = _core_domain_scope(domain, "domain.delete")
+    with _transaction() as db:
         _assert_domain_unassigned(db,domain)
         prior=db.execute("SELECT * FROM maily_remote_domain_deletions WHERE actor=? AND idempotency_key=?",
                          (actor,key)).fetchone()
@@ -708,8 +984,11 @@ def execute_domain_delete(provider, actor, key, domain, remote_id, confirmation)
                 (operation_id,actor,key,domain,remote_id,now,now))
             db.execute("INSERT INTO maily_remote_domain_deletion_events(operation_id,state,at) VALUES(?,?,?)",
                        (operation_id,"pending",now))
+            _record_operation_scope(db, operation_id, "delete", live_scope,
+                                    kind="domain.delete")
             row=dict(db.execute("SELECT * FROM maily_remote_domain_deletions WHERE id=?",(operation_id,)).fetchone())
             replay=False
+        scope_for_write = _stored_operation_scope(db, row["id"], live_scope) if live_scope else None
     if replay and row["state"]=="confirmed":
         return {"id":row["id"],"remote_id":remote_id,"state":"confirmed","replayed":True}
     if replay and row["state"]=="failed":
@@ -722,6 +1001,7 @@ def execute_domain_delete(provider, actor, key, domain, remote_id, confirmation)
         if len(matches)!=1:
             _domain_deletion_transition(row["id"],"failed")
             raise OperationConflict("domain_identity_unconfirmed")
+        _assert_same_domain_scope(scope_for_write, domain, "domain.delete")
         provider.delete_domain(domain,remote_id,confirmation)
         domains=provider.list_principals("domain")
         remaining=[item for item in domains if item.get("id")==remote_id
@@ -746,8 +1026,7 @@ def execute_domain_delete(provider, actor, key, domain, remote_id, confirmation)
 
 
 def _account_create_transition(operation_id, state, remote_id=None):
-    with core.repository.transaction() as db:
-        db.execute("BEGIN IMMEDIATE")
+    with _transaction() as db:
         row=db.execute("SELECT state,remote_id FROM maily_remote_account_creates WHERE id=?",(operation_id,)).fetchone()
         if not row:
             raise OperationConflict("account_create_missing")
@@ -760,18 +1039,25 @@ def _account_create_transition(operation_id, state, remote_id=None):
                    (operation_id,state,_now()))
 
 
-def _account_create_authorised(db, client_id, domain):
+def _account_create_authorised(db, client_id, domain, expected_association_id=None):
     from maily.services.mail_authorization import authorised
-    return authorised(db,client_id,domain)
+    return authorised(db,client_id,domain,
+                      expected_association_id=expected_association_id)
 
 
 def _bind_created_account(operation_id, remote_id):
-    with core.repository.transaction() as db:
-        db.execute("BEGIN IMMEDIATE")
+    with _transaction() as db:
         operation=db.execute("SELECT * FROM maily_remote_account_creates WHERE id=?",(operation_id,)).fetchone()
         if not operation or operation["remote_id"]!=remote_id:
             raise OperationConflict("account_create_identity_conflict")
-        if not _account_create_authorised(db,operation["client_id"],operation["domain"]):
+        operation_scope = (db.execute(
+            "SELECT domain_association_id FROM maily_remote_operation_scopes "
+            "WHERE operation_id=? AND operation_kind='account_create'",
+            (operation_id,)).fetchone() if getattr(core, "resource_context", None) is not None else None)
+        expected_association = (operation_scope["domain_association_id"]
+                                if operation_scope else None)
+        if (getattr(core, "resource_context", None) is not None and operation_scope is None) or not _account_create_authorised(
+                db,operation["client_id"],operation["domain"],expected_association):
             db.execute("UPDATE maily_remote_account_creates SET state='uncertain',updated_at=? WHERE id=?",
                        (_now(),operation_id))
             if not db.execute("SELECT 1 FROM maily_remote_account_create_events WHERE operation_id=? AND state='authorization_revoked'",
@@ -789,12 +1075,38 @@ def _bind_created_account(operation_id, remote_id):
                     operation["client_id"],operation["domain"],operation["quota_bytes"]):
                 raise OperationConflict("account_catalog_conflict")
         else:
+            if getattr(core, "resource_context", None) is not None:
+                from maily.core_limits import LIMIT_PERMISSION, service_snapshot
+                context = core.account_context(operation["client_id"])
+                service = service_snapshot(core, permission=LIMIT_PERMISSION,
+                                           context=context)
+                domain_limit = service.value("storage", unit="bytes")
+                if domain_limit is None:
+                    raise OperationConflict("email_entitlement_unknown")
+                domain_row = db.execute(
+                    "SELECT client_id FROM email_domains WHERE domain=? COLLATE NOCASE",
+                    (operation["domain"],)).fetchone()
+                if domain_row and domain_row["client_id"] not in (None, operation["client_id"]):
+                    raise OperationConflict("domain_catalog_conflict")
+                if domain_row is None:
+                    db.execute("""INSERT INTO email_domains
+                        (domain,client_id,state,quota_bytes,used_bytes,observed_at)
+                        VALUES(?,?,'active',?,0,?)""",
+                        (operation["domain"], operation["client_id"], domain_limit, _now()))
+                elif domain_row["client_id"] is None:
+                    db.execute("UPDATE email_domains SET client_id=?,state='active',observed_at=? "
+                               "WHERE domain=? COLLATE NOCASE AND client_id IS NULL",
+                               (operation["client_id"], _now(), operation["domain"]))
             db.execute("INSERT INTO email_accounts(id,address,domain,client_id,state,quota_bytes,used_bytes,observed_at) VALUES(?,?,?,?,'active',?,0,?)",
                        (uuid.uuid4().hex,operation["address"],operation["domain"],operation["client_id"],
                         operation["quota_bytes"],_now()))
             from maily.handlers.email_manager import bind_account_service
-            bind_account_service(db, db.execute('SELECT id FROM email_accounts WHERE address=? COLLATE NOCASE',
-                (operation['address'],)).fetchone()['id'], operation['client_id'], operation['domain'])
+            bound = bind_account_service(db, db.execute(
+                'SELECT id FROM email_accounts WHERE address=? COLLATE NOCASE',
+                (operation['address'],)).fetchone()['id'], operation['client_id'],
+                operation['domain'], remote_id=remote_id)
+            if not bound:
+                raise OperationConflict("mailbox_service_binding_failed")
         db.execute("UPDATE maily_remote_account_creates SET state='confirmed',updated_at=? WHERE id=?",
                    (_now(),operation_id))
         db.execute("INSERT INTO maily_remote_account_create_events(operation_id,state,at) VALUES(?,?,?)",
@@ -809,11 +1121,19 @@ def _reconcile_account_create(provider, row):
     remote_id=row.get("remote_id")
     if not remote_id:
         raise OperationUncertain("account_create_identity_unknown")
-    with core.repository.transaction() as db:
-        currently_authorised=_account_create_authorised(db,row["client_id"],row["domain"])
+    with _transaction() as db:
+        operation_scope = (db.execute(
+            "SELECT domain_association_id FROM maily_remote_operation_scopes "
+            "WHERE operation_id=? AND operation_kind='account_create'",
+            (row["id"],)).fetchone() if getattr(core, "resource_context", None) is not None else None)
+        expected_association = (operation_scope["domain_association_id"]
+                                if operation_scope else None)
+        currently_authorised = not (getattr(core, "resource_context", None) is not None
+                                    and operation_scope is None) and _account_create_authorised(
+            db,row["client_id"],row["domain"],expected_association)
     if not currently_authorised:
         _account_create_transition(row["id"],"uncertain")
-        with core.repository.transaction() as db:
+        with _transaction() as db:
             recorded=db.execute("SELECT 1 FROM maily_remote_account_create_events WHERE operation_id=? AND state='authorization_revoked'",
                                 (row["id"],)).fetchone()
             if not recorded:
@@ -844,7 +1164,7 @@ def _reconcile_account_create(provider, row):
     return {"id":row["id"],"remote_id":remote_id,"state":"confirmed","reconciled":True}
 
 
-def execute_account_create(provider, actor, key, client_id, domain, address, quota_bytes, password):
+def execute_account_create(provider, actor, key, client_id, domain, address, quota_bytes, password, *, pre_write=None):
     """Create one JMAP mailbox and bind it only after identity and Core recheck.
 
     The password is passed only to the provider during this request. It is
@@ -871,10 +1191,11 @@ def execute_account_create(provider, actor, key, client_id, domain, address, quo
     from maily.adapters import stalwart_write
     if not (stalwart_write.OPERATIONAL_WRITES_ENABLED and stalwart_write.JMAP_WRITE_ENABLED):
         raise EmailProviderError("Stalwart writes disabled")
+    if getattr(core, "resource_context", None) is not None and not callable(pre_write):
+        raise OperationConflict("core_pre_write_authorization_required")
 
     replay=False
-    with core.repository.transaction() as db:
-        db.execute("BEGIN IMMEDIATE")
+    with _transaction() as db:
         prior=db.execute("SELECT * FROM maily_remote_account_creates WHERE actor=? AND idempotency_key=?",
                          (actor,key)).fetchone()
         if prior:
@@ -898,12 +1219,42 @@ def execute_account_create(provider, actor, key, client_id, domain, address, quo
             db.execute("INSERT INTO maily_remote_account_create_events(operation_id,state,at) VALUES(?,?,?)",
                        (operation_id,"pending",created))
             row=dict(db.execute("SELECT * FROM maily_remote_account_creates WHERE id=?",(operation_id,)).fetchone())
+            if getattr(core, "resource_context", None) is not None:
+                domain_link = db.execute(
+                    "SELECT account_id,service_id,association_id,resource_id,state "
+                    "FROM maily_domain_service_links WHERE domain=? COLLATE NOCASE",
+                    (domain,)).fetchone()
+                if (domain_link is None or domain_link["state"] != "active"
+                        or domain_link["account_id"] != client_id
+                        or not domain_link["resource_id"]):
+                    raise OperationConflict("account_create_scope_changed")
+                db.execute("""INSERT INTO maily_remote_operation_scopes
+                    (operation_id,operation_kind,account_id,service_id,domain,
+                     domain_association_id,domain_resource_id,created_at)
+                    VALUES(?,'account_create',?,?,?,?,?,?)""",
+                    (operation_id,client_id,domain_link["service_id"],domain,
+                     domain_link["association_id"],domain_link["resource_id"],created))
     if replay:
         if row["state"]=="confirmed":
             return {"id":row["id"],"remote_id":row["remote_id"],"state":"confirmed","replayed":True}
         if row["state"]=="failed":
             raise OperationConflict("account_create_failed")
         return _reconcile_account_create(provider,row)
+
+    if callable(pre_write):
+        try:
+            with _transaction() as db:
+                scope_row = db.execute(
+                    "SELECT domain_association_id FROM maily_remote_operation_scopes "
+                    "WHERE operation_id=? AND operation_kind='account_create'",
+                    (row["id"],)).fetchone()
+            if scope_row is None or not _account_create_authorised(
+                    db, client_id, domain, scope_row["domain_association_id"]):
+                raise OperationConflict("account_create_authorization_changed")
+            pre_write(row["id"])
+        except Exception:
+            _account_create_transition(row["id"], "failed")
+            raise
 
     try:
         result=provider.create_individual(address,quota_bytes,password=password)
@@ -941,7 +1292,7 @@ def reconcile_account_create(provider, actor, key, client_id, domain, address, q
             or not isinstance(client_id,str) or not client_id or len(client_id)>256
             or not isinstance(key,str) or not _KEY.fullmatch(key)):
         raise ValueError("invalid account reconciliation request")
-    with core.repository.transaction() as db:
+    with _transaction() as db:
         prior=db.execute("SELECT * FROM maily_remote_account_creates WHERE actor=? AND idempotency_key=?",
                          (actor,key)).fetchone()
     if not prior:
@@ -965,8 +1316,7 @@ def _list_intent_hash(action, address, description, recipients):
 
 
 def _list_transition(operation_id, state, remote_id=None):
-    with core.repository.transaction() as db:
-        db.execute('BEGIN IMMEDIATE')
+    with _transaction() as db:
         row = db.execute('SELECT state,remote_id FROM maily_remote_list_operations WHERE id=?',
                          (operation_id,)).fetchone()
         if not row:
@@ -1011,7 +1361,8 @@ def _reconcile_list_operation(provider, row, description, recipients):
 
 
 def execute_mailing_list_operation(provider, actor, key, action, domain_id, address, *,
-                                   remote_id=None, recipients=(), description='', confirmation=''):
+                                   remote_id=None, recipients=(), description='', confirmation='',
+                                   domain=None, pre_write=None):
     """Journal a mailing-list change without storing member addresses in the journal."""
     from maily.adapters import stalwart_write
     if not (stalwart_write.OPERATIONAL_WRITES_ENABLED and stalwart_write.JMAP_WRITE_ENABLED):
@@ -1036,10 +1387,14 @@ def execute_mailing_list_operation(provider, actor, key, action, domain_id, addr
     if action == 'delete' and (not isinstance(confirmation, str)
                                or confirmation.casefold() != address.casefold()):
         raise ValueError('mailing list deletion confirmation mismatch')
+    live_scope = _core_domain_scope(domain, {
+        'create': 'list.create', 'recipients': 'list.update', 'delete': 'list.delete'
+    }[action]) if isinstance(domain, str) else None
+    if getattr(core, 'resource_context', None) is not None and not callable(pre_write):
+        raise OperationConflict('core_pre_write_authorization_required')
     fingerprint = _list_intent_hash(action, address, description if action == 'create' else '', recipients)
     replay = False
-    with core.repository.transaction() as db:
-        db.execute('BEGIN IMMEDIATE')
+    with _transaction() as db:
         prior = db.execute('SELECT * FROM maily_remote_list_operations WHERE actor=? AND idempotency_key=?',
                            (actor, key)).fetchone()
         if prior:
@@ -1072,7 +1427,10 @@ def execute_mailing_list_operation(provider, actor, key, action, domain_id, addr
                 (ident, actor, key, action, address, domain_id, remote_id, fingerprint, now, now))
             db.execute('INSERT INTO maily_remote_list_operation_events(operation_id,state,at) VALUES(?,?,?)',
                        (ident, 'pending', now))
+            _record_operation_scope(db, ident, action, live_scope,
+                                    kind='list.' + action if action != 'recipients' else 'list.update')
             row = dict(db.execute('SELECT * FROM maily_remote_list_operations WHERE id=?', (ident,)).fetchone())
+        scope_for_write = _stored_operation_scope(db, row['id'], live_scope) if live_scope else None
     if replay:
         if row['state'] == 'confirmed':
             return {'id': row['id'], 'remote_id': row['remote_id'], 'state': 'confirmed', 'replayed': True}
@@ -1080,6 +1438,11 @@ def execute_mailing_list_operation(provider, actor, key, action, domain_id, addr
             raise OperationConflict('mailing_list_operation_failed')
         return _reconcile_list_operation(provider, row, description, recipients)
     try:
+        if scope_for_write is not None:
+            _assert_same_domain_scope(scope_for_write, domain,
+                                      {'create': 'list.create', 'recipients': 'list.update',
+                                       'delete': 'list.delete'}[action])
+            pre_write(row['id'])
         if action == 'create':
             result = provider.create_mailing_list(address, recipients, description)
             selected_id = result.get('id') if isinstance(result, dict) else None

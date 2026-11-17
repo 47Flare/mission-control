@@ -178,11 +178,21 @@ def safe_dns_diagnostics(domain, zone_records, dkim_signatures=()):
         return [], 'unavailable'
 
 def writes_disabled():
-    return render_template('maily/email_error.html', message='Operações de email desativadas: falta confirmação e reconciliação do fornecedor.', csrf=core.identity.csrf_token()), 503
+    return render_template('maily/email_error.html', message='Operação de email desativada ou fora do âmbito autorizado.', csrf=core.identity.csrf_token()), 503
 
 
 def _atlas_core_mode():
     return getattr(core, "resource_context", None) is not None
+
+
+def _maily_transaction():
+    storage = getattr(core, "plugin_storage", None)
+    if storage is not None:
+        return storage.transaction()
+    repository = getattr(core, "repository", None)
+    if repository is not None:
+        return repository.transaction()
+    raise RuntimeError("maily_private_storage_unavailable")
 
 
 def _lab_ui_enabled():
@@ -196,7 +206,7 @@ def _lab_provider(client_id):
     """Build a request-local simulator from this client's synthetic catalogue only."""
     from maily.services import mail_lab_engine as engine
     provider=engine.SimulatedProvider()
-    with core.repository.transaction() as db:
+    with _maily_transaction() as db:
         provider.accounts={r['address']:r['quota_bytes'] for r in db.execute(
             'SELECT address,quota_bytes FROM email_accounts WHERE client_id=?',(client_id,))}
         provider.aliases={r['source']:r['destination'] for r in db.execute(
@@ -348,7 +358,7 @@ def _unique_email_owner(domain, owners=None):
 
 def _lab_context(client_id, admin, manage, message=None):
     assigned_domains=set(core.hosting.explicit_email_domains(client_id)) if client_id else set()
-    with core.repository.transaction() as db:
+    with _maily_transaction() as db:
         customer_rows=[dict(row) for row in core.clients.active_clients()] if admin else []
         domains=[dict(r) for r in db.execute('''SELECT domain,quota_bytes,used_bytes,state,observed_at
             FROM email_domains ORDER BY domain''') if r['domain'] in assigned_domains]
@@ -371,7 +381,7 @@ def _lab_context(client_id, admin, manage, message=None):
     allocated=sum(row['quota_bytes'] for row in accounts)
     reserved=0
     if client_id:
-        with core.repository.transaction() as db:
+        with _maily_transaction() as db:
             reserved=db.execute("SELECT COALESCE(SUM(quota),0) FROM lab_mail_operations WHERE client_id=? AND action IN ('quota','create_account') AND state IN ('pending','uncertain')",(client_id,)).fetchone()[0]
     return render_template('maily/email_lab.html',admin=admin,manage=manage,client_id=client_id,
         customers=customer_rows,domains=domains,accounts=accounts,aliases=alias_rows,
@@ -405,21 +415,50 @@ def _create_mailbox_request(client_id, domain):
         abort(400)
     if not reconcile and not stalwart_write.jmap_operation_enabled('create'):
         return writes_disabled()
+    core_scope = None
+    pre_write = None
+    if _atlas_core_mode():
+        from maily.services.core_write_authorization import (
+            WriteAuthorizationDenied, authorize_domain_operation)
+        try:
+            core_scope = authorize_domain_operation(domain, 'mailbox.create')
+        except WriteAuthorizationDenied as exc:
+            if exc.code == 'email_write_scope_disabled':
+                return writes_disabled()
+            abort(403)
+        if client_id != core_scope.account_id:
+            abort(403)
+        def pre_write(operation_id=None):
+            from maily.services.core_write_authorization import (
+                authorize_domain_operation, enforce_live_limits)
+            fresh_scope = authorize_domain_operation(domain, 'mailbox.create')
+            if (fresh_scope.account_id != core_scope.account_id
+                    or fresh_scope.service_id != core_scope.service_id
+                    or fresh_scope.domain_association_id != core_scope.domain_association_id):
+                abort(403)
+            enforce_live_limits(fresh_scope, provider, requested_bytes=quota,
+                                creating=True, operation_id=operation_id)
     try:
         provider=_write_adapter()
         actor=core.identity.admin_subject() if core.identity.is_superadmin() else 'client:'+client_id
         if reconcile:
+            if _atlas_core_mode():
+                from maily.services.core_write_authorization import authorize_domain_operation
+                authorize_domain_operation(domain, 'mailbox.create')
             operation=remote_mail_operations.reconcile_account_create(
                 provider,actor,key,client_id,domain,address,quota)
         else:
             operation=remote_mail_operations.execute_account_create(
-                provider,actor,key,client_id,domain,address,quota,password)
+                provider,actor,key,client_id,domain,address,quota,password,
+                pre_write=pre_write if _atlas_core_mode() else None)
     except remote_mail_operations.OperationUncertain:
         return render_template('maily/email_error.html',message='A criação da caixa aguarda reconciliação. Consulte o estado pela mesma chave; a password não foi guardada e a criação não será reenviada.',csrf=core.identity.csrf_token(),reconcile_account={
             'domain':domain,'address':address,'quota_bytes':quota,'idempotency_key':key,
             'client_route':not core.identity.is_superadmin()}),202
     except remote_mail_operations.OperationConflict:
         return render_template('maily/email_error.html',message='A criação foi recusada, a chave conflita ou existe uma operação por reconciliar.',csrf=core.identity.csrf_token()),409
+    except MailyServiceUnavailable:
+        return render_template('maily/email_error.html',message='Não foi possível validar a associação e os limites do serviço de email.',csrf=core.identity.csrf_token()),409
     except EmailProviderError:
         return render_template('maily/email_error.html',message='O serviço de email está indisponível.',csrf=core.identity.csrf_token()),503
     destination='/dashboard/email/'+domain+'?operation=account_created' if core.identity.is_superadmin() else '/dashboard/client/email?operation=account_created'
@@ -433,7 +472,6 @@ def _write_adapter():
 
 
 def remote_account_operation(domain):
-    if _atlas_core_mode(): return writes_disabled()
     """Apply an explicit superadmin action to the exact JMAP account identity."""
     core.authorization.require_superadmin();core.authorization.require_csrf()
     from maily.adapters import stalwart_write
@@ -467,15 +505,47 @@ def remote_account_operation(domain):
                 or value.casefold() in (address.split('@',1)[0].casefold(),domain.casefold())): abort(400)
     elif action not in ('suspend','reactivate'):
         abort(400)
+    core_scope = None
+    pre_write = None
+    if _atlas_core_mode():
+        from maily.services.core_write_authorization import (
+            WriteAuthorizationDenied, authorize_mailbox_operation)
+        operation_name = {
+            'quota': 'mailbox.update', 'password_reset': 'mailbox.update',
+            'suspend': 'mailbox.update', 'reactivate': 'mailbox.update',
+            'alias_add': 'alias.manage', 'alias_remove': 'alias.manage',
+            'delete': 'mailbox.delete',
+        }[action]
+        try:
+            core_scope = authorize_mailbox_operation(
+                domain, remote_id, address, operation_name)
+        except WriteAuthorizationDenied as exc:
+            if exc.code == 'email_write_scope_disabled':
+                return writes_disabled()
+            abort(403)
+        def pre_write(operation_id=None):
+            from maily.services.core_write_authorization import (
+                authorize_mailbox_operation, enforce_live_limits)
+            fresh_scope = authorize_mailbox_operation(
+                domain, remote_id, address, operation_name)
+            if (fresh_scope.account_id != core_scope.account_id
+                    or fresh_scope.service_id != core_scope.service_id
+                    or fresh_scope.mailbox_association_id != core_scope.mailbox_association_id):
+                abort(403)
+            enforce_live_limits(fresh_scope, provider,
+                                requested_bytes=value if action == 'quota' else None,
+                                creating=False, remote_id=remote_id,
+                                operation_id=operation_id)
     try:
         provider=_write_adapter()
         core.audit.record('superadmin','remote_email_operation_requested',address,action)
         if action=='password_reset':
             result=remote_mail_operations.execute_password_reset(provider,core.identity.admin_subject(),key,
-                domain,address,remote_id,value)
+                domain,address,remote_id,value,pre_write=pre_write if _atlas_core_mode() else None)
         else:
             result=remote_mail_operations.execute(provider,core.identity.admin_subject(),key,
-                action,domain,address,remote_id,value)
+                action,domain,address,remote_id,value,
+                pre_write=pre_write if _atlas_core_mode() else None)
         core.audit.record('superadmin','remote_email_'+action,address,'confirmed' if result.get('state')=='confirmed' else 'accepted_unverified')
     except HTTPException:
         raise
@@ -491,13 +561,15 @@ def remote_account_operation(domain):
             'confirm_address':address if action=='delete' else None} if action!='password_reset' else None),202
     except remote_mail_operations.OperationConflict:
         return render_template('maily/email_error.html',message='A operação foi recusada, a chave conflita ou existe outra ação por reconciliar.',csrf=core.identity.csrf_token()),409
+    except MailyServiceUnavailable:
+        return render_template('maily/email_error.html',message='Não foi possível validar a associação e os limites do serviço de email.',csrf=core.identity.csrf_token()),409
     except EmailProviderError:
         return render_template('maily/email_error.html',message='A operação JMAP não foi confirmada pelo servidor.',csrf=core.identity.csrf_token()),409
     destination='/dashboard/email/'+domain+('?operation=credential_reset_accepted' if action=='password_reset' else '')
     return redirect(destination,code=303)
 
 def initialise():
-    with core.repository.transaction() as db:
+    with _maily_transaction() as db:
         db.executescript('''
         CREATE TABLE IF NOT EXISTS email_domains (
           domain TEXT PRIMARY KEY, client_id TEXT, state TEXT NOT NULL CHECK(state IN ('active','suspended')), quota_bytes INTEGER NOT NULL CHECK(quota_bytes>=0), used_bytes INTEGER NOT NULL DEFAULT 0 CHECK(used_bytes>=0), observed_at TEXT NOT NULL
@@ -523,8 +595,55 @@ def initialise():
     from maily.services import remote_mail_operations
     remote_mail_operations.initialise()
 
-def bind_account_service(db, account_id, client_id, domain):
+def bind_account_service(db, account_id, client_id, domain, *, remote_id=None):
     """Bind a newly verified mailbox to the current immutable host association."""
+    if _atlas_core_mode():
+        from maily.services.mail_authorization import authorised
+        from maily.core_limits import LIMIT_PERMISSION, service_snapshot
+        link = db.execute(
+            "SELECT account_id,service_id,association_id,resource_id,state "
+            "FROM maily_domain_service_links WHERE domain=? COLLATE NOCASE",
+            (domain,),
+        ).fetchone()
+        if (link is None or link["state"] != "active" or link["account_id"] != client_id
+                or not isinstance(remote_id, str) or not remote_id
+                or not authorised(db, client_id, domain)):
+            return False
+        context = core.account_context(client_id)
+        snapshot = service_snapshot(core, permission=LIMIT_PERMISSION, context=context)
+        if snapshot.service_id != link["service_id"]:
+            return False
+        resource = core.resource_context.register(
+            context.access_account_id, snapshot.service_id, "maily.mailbox", remote_id,
+            {"domain": domain})
+        resource_id = getattr(resource, "id", None)
+        if not isinstance(resource_id, str) or not resource_id:
+            return False
+        association_id = uuid.uuid4().hex
+        revision = max(1, int(getattr(resource, "revision", 1)))
+        try:
+            db.execute("""INSERT INTO maily_mailbox_service_links
+                (association_id,domain,remote_id,address,account_id,service_id,
+                 resource_id,resource_revision,registry_state,state,created_at)
+                VALUES(?,?,?,?,?,?,?,?,?,'active',?)""",
+                (association_id, domain, remote_id, db.execute(
+                    "SELECT address FROM email_accounts WHERE id=?", (account_id,)).fetchone()["address"],
+                 client_id, snapshot.service_id, resource_id, revision, "active", stamp()))
+            db.execute("INSERT INTO maily_email_account_service_links(account_id,service_id) VALUES(?,?)",
+                       (account_id, snapshot.service_id))
+            db.execute("""INSERT INTO maily_association_audit
+                (at,actor,action,resource_type,association_id,account_id,service_id,resource_ref)
+                VALUES(?,?,?,?,?,?,?,?)""",
+                (stamp(), str(core.identity.admin_subject()), "associate", "mailbox",
+                 association_id, client_id, snapshot.service_id, remote_id))
+        except Exception:
+            try:
+                core.resource_context.invalidate(
+                    resource_id, expected_revision=revision)
+            except Exception:
+                current_app.logger.warning("maily_created_mailbox_resource_cleanup_failed")
+            raise
+        return True
     service_id=core.hosting.email_service_id(client_id,domain)
     if not service_id:
         return False
@@ -553,7 +672,7 @@ def validate_quota(value):
 
 def all_domains(q='', owner='', owner_index=None):
     owners=owner_index if owner_index is not None else _email_owner_index()
-    with core.repository.transaction() as db:
+    with _maily_transaction() as db:
         rows=[dict(x) for x in db.execute('''SELECT domain,state,quota_bytes,used_bytes,observed_at
             FROM email_domains ORDER BY domain''')]
         counts={x['domain']:x['n'] for x in db.execute('SELECT domain,COUNT(*) AS n FROM email_accounts GROUP BY domain')}
@@ -1069,7 +1188,6 @@ def create_account_request():
 
 @bp.post('/dashboard/email/domains')
 def create_domain():
-    if _atlas_core_mode(): return writes_disabled()
     core.authorization.require_superadmin();core.authorization.require_csrf()
     from maily.adapters import stalwart_write
     from maily.services import remote_mail_operations
@@ -1078,14 +1196,32 @@ def create_domain():
     domain=validate_domain(request.form.get('domain',''))
     key=request.form.get('idempotency_key','')
     if not re.fullmatch(r'[0-9a-f]{32}',key): abort(400)
+    if _atlas_core_mode():
+        from maily.services.core_write_authorization import (
+            WriteAuthorizationDenied, authorize_domain_creation)
+        try:
+            core_scope = authorize_domain_creation(domain, allow_linked=True)
+        except WriteAuthorizationDenied as exc:
+            if exc.code == 'email_write_scope_disabled':
+                return writes_disabled()
+            abort(403)
+        def pre_write(operation_id=None):
+            fresh_scope = authorize_domain_creation(domain, allow_linked=True)
+            if (fresh_scope.account_id != core_scope.account_id
+                    or fresh_scope.service_id != core_scope.service_id):
+                abort(403)
+    else:
+        pre_write = None
     provider=_write_adapter()
     try:
-        result=remote_mail_operations.execute_domain_create(provider,core.identity.admin_subject(),key,domain)
+        result=remote_mail_operations.execute_domain_create(
+            provider,core.identity.admin_subject(),key,domain,
+            pre_write=pre_write if _atlas_core_mode() else None)
     except remote_mail_operations.OperationUncertain:
         return render_template('maily/email_error.html',message='A criação do domínio ficou pendente de reconciliação. Use a mesma chave para consultar o estado; o pedido não será reenviado.',csrf=core.identity.csrf_token(),reconcile_domain={'domain':domain,'idempotency_key':key}),202
     except remote_mail_operations.OperationConflict:
         return render_template('maily/email_error.html',message='O domínio já existe, a chave conflita ou existe uma operação por reconciliar.',csrf=core.identity.csrf_token()),409
-    with core.repository.transaction() as db:
+    with _maily_transaction() as db:
         db.execute('INSERT INTO email_audit(at,actor,action,resource,detail) VALUES(?,?,?,?,?)',(stamp(),core.identity.admin_subject(),'create_domain',domain,'confirmed; unassigned'))
     return redirect('/dashboard/email?operation=domain_created',code=303)
 
@@ -1096,7 +1232,7 @@ def admin_domain(domain):
         return _core_admin_domain(domain)
     domain=validate_domain(domain)
     assigned_owner=_unique_email_owner(domain)
-    with core.repository.transaction() as db:
+    with _maily_transaction() as db:
         row=db.execute('''SELECT domain,state,quota_bytes,used_bytes,observed_at
             FROM email_domains WHERE domain=?''',(domain,)).fetchone()
         row=dict(row) if row else None
@@ -1266,7 +1402,6 @@ def _core_admin_domain(domain):
 
 
 def domain_operation(domain):
-    if _atlas_core_mode(): return writes_disabled()
     core.authorization.require_superadmin();core.authorization.require_csrf()
     from maily.adapters import stalwart_write
     from maily.services import remote_mail_operations
@@ -1276,6 +1411,25 @@ def domain_operation(domain):
     action=request.form.get('action','')
     if action not in ('enable','disable','delete'):
         abort(400)
+    core_scope = None
+    pre_write = None
+    if _atlas_core_mode():
+        from maily.services.core_write_authorization import (
+            WriteAuthorizationDenied, authorize_domain_operation)
+        operation_name = {'enable': 'domain.enable', 'disable': 'domain.disable',
+                          'delete': 'domain.delete'}[action]
+        try:
+            core_scope = authorize_domain_operation(domain, operation_name)
+        except WriteAuthorizationDenied as exc:
+            if exc.code == 'email_write_scope_disabled':
+                return writes_disabled()
+            abort(403)
+        def pre_write(operation_id=None):
+            fresh_scope = authorize_domain_operation(domain, operation_name)
+            if (fresh_scope.account_id != core_scope.account_id
+                    or fresh_scope.service_id != core_scope.service_id
+                    or fresh_scope.domain_association_id != core_scope.domain_association_id):
+                abort(403)
     if not stalwart_write.jmap_operation_enabled('delete' if action=='delete' else 'update'):
         return writes_disabled()
     key=request.form.get('idempotency_key','')
@@ -1288,12 +1442,24 @@ def domain_operation(domain):
         if action=='delete':
             confirmation=request.form.get('confirmation','')
             if confirmation!=domain: abort(400)
+            if _atlas_core_mode():
+                fresh_scope = authorize_domain_operation(domain, operation_name)
+                if (fresh_scope.account_id != core_scope.account_id
+                        or fresh_scope.service_id != core_scope.service_id
+                        or fresh_scope.domain_association_id != core_scope.domain_association_id):
+                    abort(403)
             result=remote_mail_operations.execute_domain_delete(
                 provider,core.identity.admin_subject(),key,domain,remote_id,confirmation)
         else:
             matches=[item for item in provider.list_principals('domain')
                      if item.get('id')==remote_id and item.get('name','').casefold()==domain.casefold()]
             if len(matches)!=1: abort(404)
+            if _atlas_core_mode():
+                fresh_scope = authorize_domain_operation(domain, operation_name)
+                if (fresh_scope.account_id != core_scope.account_id
+                        or fresh_scope.service_id != core_scope.service_id
+                        or fresh_scope.domain_association_id != core_scope.domain_association_id):
+                    abort(403)
             result=remote_mail_operations.execute_domain_update(
                 provider,core.identity.admin_subject(),key,domain,remote_id,action=='enable')
     except remote_mail_operations.OperationUncertain:
@@ -1308,7 +1474,7 @@ def domain_operation(domain):
     except EmailProviderError:
         message='O Stalwart não confirmou a remoção do domínio. Consulte o estado antes de iniciar outro pedido.' if action=='delete' else 'O Stalwart não confirmou a alteração do domínio. Consulte o estado antes de iniciar outro pedido.'
         return render_template('maily/email_error.html',message=message,csrf=core.identity.csrf_token()),502
-    with core.repository.transaction() as db:
+    with _maily_transaction() as db:
         db.execute('INSERT INTO email_audit(at,actor,action,resource,detail) VALUES(?,?,?,?,?)',
                    (stamp(),core.identity.admin_subject(),'delete_domain' if action=='delete' else 'update_domain',domain,
                     'confirmed' if action=='delete' else 'enabled='+str(action=='enable')+'; confirmed'))
@@ -1318,7 +1484,6 @@ def domain_operation(domain):
 
 
 def mailing_list_operation(domain):
-    if _atlas_core_mode(): return writes_disabled()
     core.authorization.require_superadmin();core.authorization.require_csrf()
     from maily.adapters import stalwart_write
     from maily.services import remote_mail_operations
@@ -1328,6 +1493,25 @@ def mailing_list_operation(domain):
     action=request.form.get('action','')
     if action not in ('create','recipients','delete'):
         abort(400)
+    core_scope = None
+    pre_write = None
+    if _atlas_core_mode():
+        from maily.services.core_write_authorization import (
+            WriteAuthorizationDenied, authorize_domain_operation)
+        operation_name = ('list.create' if action == 'create' else
+                          'list.delete' if action == 'delete' else 'list.update')
+        try:
+            core_scope = authorize_domain_operation(domain, operation_name)
+        except WriteAuthorizationDenied as exc:
+            if exc.code == 'email_write_scope_disabled':
+                return writes_disabled()
+            abort(403)
+        def pre_write(operation_id=None):
+            fresh_scope = authorize_domain_operation(domain, operation_name)
+            if (fresh_scope.account_id != core_scope.account_id
+                    or fresh_scope.service_id != core_scope.service_id
+                    or fresh_scope.domain_association_id != core_scope.domain_association_id):
+                abort(403)
     if not stalwart_write.jmap_operation_enabled(
             'create' if action=='create' else 'delete' if action=='delete' else 'update'):
         return writes_disabled()
@@ -1360,7 +1544,8 @@ def mailing_list_operation(domain):
         result=remote_mail_operations.execute_mailing_list_operation(
             provider,core.identity.admin_subject(),key,action,domain_id,address,
             remote_id=remote_id,recipients=recipients,description=description,
-            confirmation=confirmation)
+            confirmation=confirmation, domain=domain,
+            pre_write=pre_write if _atlas_core_mode() else None)
     except remote_mail_operations.OperationUncertain:
         return render_template('maily/email_error.html',
             message='A operação da lista ficou pendente de reconciliação. Reenvie a mesma operação com a mesma chave; o Maily só consultará o estado e não repetirá a escrita.',
@@ -1379,7 +1564,7 @@ def mailing_list_operation(domain):
         return render_template('maily/email_error.html',
             message='O Stalwart não confirmou a operação. Consulte o estado antes de iniciar outro pedido.',
             csrf=core.identity.csrf_token()),502
-    with core.repository.transaction() as db:
+    with _maily_transaction() as db:
         db.execute('INSERT INTO email_audit(at,actor,action,resource,detail) VALUES(?,?,?,?,?)',
             (stamp(),core.identity.admin_subject(),'mailing_list_'+action,
              'mailing-list:'+str(result.get('remote_id') or remote_id or 'created'),
@@ -1388,10 +1573,19 @@ def mailing_list_operation(domain):
 
 @bp.post('/dashboard/email/<domain>/accounts')
 def create_account(domain):
-    if _atlas_core_mode(): return writes_disabled()
     core.authorization.require_superadmin();core.authorization.require_csrf()
     from maily.adapters import stalwart_write
     domain=validate_domain(domain)
+    if _atlas_core_mode():
+        from maily.services.core_write_authorization import (
+            WriteAuthorizationDenied, authorize_domain_operation)
+        try:
+            scope = authorize_domain_operation(domain, 'mailbox.create')
+        except WriteAuthorizationDenied as exc:
+            if exc.code == 'email_write_scope_disabled':
+                return writes_disabled()
+            abort(403)
+        return _create_mailbox_request(scope.account_id, domain)
     if request.form.get('reconcile')=='yes':
         owner=_unique_email_owner(domain)
         if not owner: abort(403)
@@ -1502,7 +1696,7 @@ def client_domains(client_id):
     # Keep the active release's explicit domain and mailbox associations.
     # Module authorization is checked separately on every request.
     assigned_domains=set(core.hosting.explicit_email_domains(client_id))
-    with core.repository.transaction() as db:
+    with _maily_transaction() as db:
         rows=[dict(x) for x in db.execute('''SELECT domain,quota_bytes,used_bytes,state,observed_at
             FROM email_domains ORDER BY domain''') if x['domain'] in assigned_domains]
         candidates=[dict(x) for x in db.execute('''SELECT id,address,domain,client_id,state,quota_bytes,used_bytes,observed_at
@@ -1658,9 +1852,14 @@ def client_list():
 
 @bp.post('/dashboard/client/email/<domain>/accounts')
 def client_create_account(domain):
-    if _atlas_core_mode(): return writes_disabled()
     core.authorization.require_module('email','manage')
-    client=core.clients.current_client();core.authorization.require_csrf()
+    core.authorization.require_csrf()
+    if _atlas_core_mode():
+        context = core.identity.current_account_context(required=False)
+        if context is None:
+            abort(403)
+        return _create_mailbox_request(context.access_account_id, validate_domain(domain))
+    client=core.clients.current_client()
     from maily.adapters import stalwart_write
     if request.form.get('reconcile')!='yes' and not stalwart_write.jmap_operation_enabled('create'): return writes_disabled()
     return _create_mailbox_request(client['id'],domain)
