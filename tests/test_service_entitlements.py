@@ -64,7 +64,7 @@ class ServiceEntitlementsTests(unittest.TestCase):
         self.temp.cleanup()
 
     def test_package_limits_are_validated_versioned_and_read_conservatively(self):
-        limits = {"mail.inventory": {
+        limits = {"maily.email": {
             "mailboxes": {"value": 25, "unit": "count"},
             "storage": {"value": 1073741824, "unit": "bytes"},
         }}
@@ -72,29 +72,29 @@ class ServiceEntitlementsTests(unittest.TestCase):
                                              service_limits=limits)
         self.store.assign_package(self.actor, self.account, package)
         self.assertEqual(self.store.service_limits_for_account(
-            self.account, "mail.inventory"), limits["mail.inventory"])
+            self.account, "maily.email"), limits["maily.email"])
         self.store.create_package_version(self.actor, package, [], service_limits={
-            "mail.inventory": {"mailboxes": {"value": 20, "unit": "count"}}})
+            "maily.email": {"mailboxes": {"value": 20, "unit": "count"}}})
         # Account assignments remain pinned to the original immutable version.
         self.assertEqual(self.store.service_limits_for_account(
-            self.account, "mail.inventory")["mailboxes"]["value"], 25)
+            self.account, "maily.email")["mailboxes"]["value"], 25)
         self.assertEqual(self.store.snapshot()["packages"][0]["latest_service_limits"], {
-            "mail.inventory": {"mailboxes": {"value": 20, "unit": "count"}}})
+            "maily.email": {"mailboxes": {"value": 20, "unit": "count"}}})
         extra = self.store.create_package(self.actor, "Lower Limits", "", [],
-            service_limits={"mail.inventory": {
+            service_limits={"maily.email": {
                 "mailboxes": {"value": 10, "unit": "count"}}})
         assignment = self.store.assign_package(self.actor, self.account, extra)
         self.assertEqual(self.store.service_limits_for_account(
-            self.account, "mail.inventory")["mailboxes"]["value"], 10)
+            self.account, "maily.email")["mailboxes"]["value"], 10)
         self.store.update_package_assignment_status(self.actor, assignment, "suspended")
         self.assertEqual(self.store.service_limits_for_account(
-            self.account, "mail.inventory")["mailboxes"]["value"], 25)
+            self.account, "maily.email")["mailboxes"]["value"], 25)
 
     def test_invalid_or_conflicting_package_limits_fail_closed(self):
         with self.assertRaisesRegex(ValueError, "service_limits_invalid"):
-            normalize_service_limits({"mail.inventory": {"storage": {"value": True, "unit": "bytes"}}})
+            normalize_service_limits({"maily.email": {"storage": {"value": True, "unit": "bytes"}}})
         with self.assertRaisesRegex(ValueError, "service_limits_invalid"):
-            normalize_service_limits({"mail.inventory": {"storage": {"value": -1, "unit": "bytes"}}})
+            normalize_service_limits({"maily.email": {"storage": {"value": -1, "unit": "bytes"}}})
 
     def test_scoped_reader_revalidates_account_service_and_permission(self):
         identity, authorization, audit = _Identity(), _Authorization(), _Audit()
@@ -106,22 +106,22 @@ class ServiceEntitlementsTests(unittest.TestCase):
         view = host.for_plugin("maily", ("maily:read",))
         context = account_context(self.account)
         self.assertEqual(view.limits_for_service(
-            "mail.inventory", permission="maily:read", context=context), {})
+            "maily.email", permission="maily:read", context=context), {})
         self.assertEqual(authorization.requests[-1].resource_id, "svc_test")
         self.assertEqual(audit.events[-1][0], "plugin.service_entitlements.read")
         with self.assertRaises(ServiceEntitlementsDenied):
-            view.limits_for_service("mail.inventory", permission="admin:accounts:view", context=context)
+            view.limits_for_service("maily.email", permission="admin:accounts:view", context=context)
 
         authorization.allowed = False
         with self.assertRaisesRegex(ServiceEntitlementsDenied, "permission_denied"):
-            view.limits_for_service("mail.inventory", permission="maily:read", context=context)
+            view.limits_for_service("maily.email", permission="maily:read", context=context)
 
         no_service = AccountServiceEntitlements(
             self.store, identity, _Authorization(), lambda: None, account_context,
             lambda account_id, service_key, plugin_id: None)
         with self.assertRaisesRegex(ServiceEntitlementsDenied, "service_not_active"):
             no_service.for_plugin("maily", ("maily:read",)).limits_for_service(
-                "mail.inventory", permission="maily:read", context=context)
+                "maily.email", permission="maily:read", context=context)
 
     def test_plugin_manager_scopes_port_to_manifest_permissions(self):
         from flask import Flask
