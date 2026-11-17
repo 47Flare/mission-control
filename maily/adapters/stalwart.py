@@ -135,7 +135,11 @@ class StalwartAdapter:
         position = 0
         result = []
         while True:
-            args = {'position': position, 'limit': 100}
+            # JMAP query results only include ``total`` when explicitly requested.
+            # The inventory pager relies on it to distinguish a final page from
+            # a truncated response, so request it instead of treating its
+            # protocol-defined omission as malformed data.
+            args = {'position': position, 'limit': 100, 'calculateTotal': True}
             if filter_value is not None:
                 args['filter'] = filter_value
             query = self._jmap(prefix + '/query', args)

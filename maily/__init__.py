@@ -1,5 +1,5 @@
 """Public package boundary for the independently loaded Maily plugin."""
-__version__ = "1.4.2"
+__version__ = "1.4.3"
 from .contracts import EmailMailbox, MailyPublicAPI, MailyServices, EmailRepositoryPort
 from .api import PublicEmailAPI
 from .plugin import CoreMailyPlugin, MailyCompatibilityError, create_plugin, manifest_data

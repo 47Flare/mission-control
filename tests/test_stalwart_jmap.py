@@ -170,13 +170,22 @@ class StalwartJmapTests(unittest.TestCase):
         self.assertIn('recipients',get_call[2]['json']['methodCalls'][0][1]['properties'])
 
     def test_query_paginates_and_rejects_incomplete_page(self):
-        adapter, _ = self.adapter([
+        adapter, session = self.adapter([
             Response(method_response('x:Domain/query', {'ids': ['1'], 'total': 2})),
             Response(method_response('x:Domain/get', {'list': [{'id': '1', 'name': 'one.test'}]})),
             Response(method_response('x:Domain/query', {'ids': ['2'], 'total': 2})),
             Response(method_response('x:Domain/get', {'list': [{'id': '2', 'name': 'two.test'}]})),
         ])
         self.assertEqual([x['name'] for x in adapter.list_principals('domain')], ['one.test', 'two.test'])
+        query_call = next(call for call in session.calls if call[2]['json']['methodCalls'][0][0] == 'x:Domain/query')
+        self.assertTrue(query_call[2]['json']['methodCalls'][0][1]['calculateTotal'])
+
+    def test_query_requests_total_before_rejecting_missing_total_response(self):
+        adapter, session = self.adapter([Response(method_response('x:Domain/query', {'ids': ['1']}))])
+        with self.assertRaisesRegex(EmailProviderError, 'Inventário JMAP Stalwart inválido'):
+            adapter.list_principals('domain')
+        query = session.calls[0][2]['json']['methodCalls'][0][1]
+        self.assertEqual(query['calculateTotal'], True)
 
         adapter, _ = self.adapter([Response(method_response('x:Domain/query', {'ids': ['1'], 'total': 1})),
                                   Response(method_response('x:Domain/get', {'list': []}))])
