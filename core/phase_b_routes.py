@@ -61,6 +61,29 @@ def _catalog(manager):
     return capabilities, features, plugins
 
 
+def _approved_service_key(manager, plugin_id, service_key, available_plugins):
+    """Bind a declared service key to its active, host-approved owner."""
+    if service_key is None:
+        return None
+    if not isinstance(service_key, str):
+        raise ValueError("service_declaration_unavailable")
+    service_key = service_key.strip()
+    if not service_key:
+        return None
+    if not isinstance(plugin_id, str) or plugin_id not in available_plugins:
+        raise ValueError("service_declaration_unavailable")
+    source = manager.sources.get(plugin_id)
+    if (source is None or manager.states.get(plugin_id) != "enabled"
+            or service_key not in source.manifest.services):
+        raise ValueError("service_declaration_unavailable")
+    return service_key
+
+
+def _catalog_service(store, service_id):
+    return next((row for row in store.snapshot()["service_catalog"]
+                 if row["id"] == service_id), None)
+
+
 def _feedback(exc):
     code = str(exc)
     known = {
@@ -398,22 +421,24 @@ def register_phase_b_routes(app, store):
         try:
             if action=="create_catalog":
                 plugin_id=request.form.get("plugin_id","") or None
-                if plugin_id and plugin_id not in available_plugins:
+                if plugin_id and (not isinstance(plugin_id, str)
+                                  or plugin_id not in available_plugins):
                     raise ValueError("plugin_unavailable")
-                service_key=request.form.get("service_key","").strip() or None
-                if service_key is not None:
-                    source=manager.sources.get(plugin_id) if plugin_id else None
-                    if (source is None or manager.states.get(plugin_id)!="enabled"
-                            or service_key not in source.manifest.services):
-                        raise ValueError("service_declaration_unavailable")
+                service_key=_approved_service_key(
+                    manager, plugin_id, request.form.get("service_key"), available_plugins)
                 result=store.create_service_catalog_entry(identity.subject_id,
                     request.form.get("name",""),request.form.get("service_type","other"),
                     plugin_id=plugin_id,description=request.form.get("description",""),
                     service_key=service_key)
             elif action=="update_catalog":
                 plugin_id=request.form.get("plugin_id","") or None
-                if plugin_id and plugin_id not in available_plugins:
+                if plugin_id and (not isinstance(plugin_id, str)
+                                  or plugin_id not in available_plugins):
                     raise ValueError("plugin_unavailable")
+                existing = _catalog_service(store, request.form.get("service_id", ""))
+                if existing and existing.get("service_key"):
+                    _approved_service_key(
+                        manager, plugin_id, existing["service_key"], available_plugins)
                 result=store.update_service_catalog_entry(identity.subject_id,
                     request.form.get("service_id",""),{
                         "name":request.form.get("name",""),"service_type":request.form.get("service_type","other"),
@@ -568,13 +593,18 @@ def register_phase_b_routes(app, store):
         identity, manager = _context(); csrf_required()
         payload = request.get_json(silent=True) or {}
         _capabilities, _features, plugins = _catalog(manager)
+        available_plugins = {item["id"] for item in plugins}
         plugin_id = payload.get("plugin_id") or None
-        if plugin_id and plugin_id not in {item["id"] for item in plugins}:
+        if plugin_id and (not isinstance(plugin_id, str)
+                          or plugin_id not in available_plugins):
             return jsonify({"error": "plugin_unavailable"}), 400
         try:
+            service_key = _approved_service_key(
+                manager, plugin_id, payload.get("service_key"), available_plugins)
             service_id = store.create_service_catalog_entry(identity.subject_id,
                 payload.get("name", ""),payload.get("service_type", "other"),
-                plugin_id=plugin_id,description=payload.get("description", ""))
+                plugin_id=plugin_id,description=payload.get("description", ""),
+                service_key=service_key)
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
         return jsonify({"id": service_id}), 201
@@ -585,10 +615,30 @@ def register_phase_b_routes(app, store):
         payload = request.get_json(silent=True) or {}
         _capabilities, _features, plugins = _catalog(manager)
         plugin_id = payload.get("plugin_id") or None
-        if plugin_id and plugin_id not in {item["id"] for item in plugins}:
+        available_plugins = {item["id"] for item in plugins}
+        if plugin_id and (not isinstance(plugin_id, str)
+                          or plugin_id not in available_plugins):
             return jsonify({"error": "plugin_unavailable"}), 400
         try:
-            store.update_service_catalog_entry(identity.subject_id,service_id,payload)
+            existing = _catalog_service(store, service_id)
+            if existing:
+                merged = {key: existing.get(key) for key in
+                          ("name", "service_type", "plugin_id", "description", "status")}
+                merged.update({key: value for key, value in payload.items()
+                               if key in merged})
+                owner_plugin_id = merged.get("plugin_id")
+            else:
+                merged = payload
+                owner_plugin_id = plugin_id
+            if existing and existing.get("service_key"):
+                _approved_service_key(
+                    manager, owner_plugin_id, existing["service_key"], available_plugins)
+            if "service_key" in payload:
+                requested_key = _approved_service_key(
+                    manager, owner_plugin_id, payload.get("service_key"), available_plugins)
+                if existing and requested_key != existing.get("service_key"):
+                    raise ValueError("service_key_immutable")
+            store.update_service_catalog_entry(identity.subject_id,service_id,merged)
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
         return jsonify({"id": service_id})

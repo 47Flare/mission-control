@@ -38,7 +38,7 @@ Prefixo: `/api/v1/core`. Todos os endpoints exigem identidade Core Superadmin at
 | `POST /accounts/{id}/packages` | atribui pacote na versão mais recente |
 | `PATCH /account-packages/{id}` | ativa, suspende ou termina atribuição |
 | `GET /services` | catálogo e associações |
-| `POST /services` / `PATCH /services/{id}` | regista ou edita catálogo; plugin tem de estar ativo se indicado |
+| `POST /services` / `PATCH /services/{id}` | regista ou edita catálogo; `POST` aceita `name`, `service_type`, `plugin_id?`, `service_key?` e `description?` |
 | `POST /accounts/{id}/services` | associa serviço do catálogo sem provisionar |
 | `PATCH /account-services/{id}` / `DELETE /account-services/{id}` | atualiza ou remove uma associação |
 | `GET /accounts/{id}/memberships` | associações da conta |
@@ -65,6 +65,8 @@ Exemplo de pedido `POST /customers` (credenciais omitidas):
 ```
 
 `package_id` seleciona um pacote existente; nesse caso `custom_package_name`, `features` e `capabilities` não definem uma substituição. Convites são uma ação explícita do formulário e não são enviados automaticamente pelo endpoint JSON.
+
+Quando `POST /services` inclui `service_key`, o pedido tem de indicar `plugin_id` de um plugin ativo e host-approved, e a chave tem de constar de `manifest.services` desse mesmo plugin. O Core recusa chaves de outro plugin e o catálogo impõe unicidade global; `PATCH` não pode alterar a chave declarada nem transferir a sua propriedade. O serviço de catálogo só fica associado a uma conta através de `POST /accounts/{id}/services`; essa associação é explícita, auditada e não provisiona recursos. `core.service_entitlements` resolve apenas a associação ativa cujo `plugin_id` e `service_key` correspondam ao plugin consumidor.
 
 ## Migração e reversão
 

@@ -121,7 +121,7 @@ Implementado e disponível na referência Core DEV (Plugin Contract v1.0 / Core 
 
 Ainda indisponível ou dependente de integração específica do host:
 
-- `core.plugin_storage`, `core.account_context`, `core.account_directory`, `context.resources.own_services(...)`, `resolve_service_id(service_key, ...)` e `navigation.roles` estão especificados em `PLUGIN_HOST_CAPABILITIES_V1.md`. A implementação administrativa está em `feature/atlas-admin-plugin-contracts`, pendente de publicação DEV. O catálogo privado do host tem de aprovar as chaves necessárias antes de um plugin as poder usar.
+- `core.plugin_storage`, `core.account_context`, `core.account_directory`, `core.service_entitlements`, `core.dns_resolver`, `context.resources.own_services(...)`, `resolve_service_id(service_key, ...)` e `navigation.roles` estão publicados no standalone DEV `atlas-maily-package-collision-f55c445`. O catálogo privado do host continua a controlar quais as distribuições e chaves aprovadas; a presença de uma porta no Core não a concede a todos os plugins.
 - serviço comum de email/templates utilizável pelos plugins;
 - criação/provisionamento automático de serviços a partir do manifesto;
 - executor de produção para `assistant_actions` (a superfície tipada atual é experimental);

@@ -272,6 +272,91 @@ class Core2PhaseBTests(unittest.TestCase):
         self.assertIn(b"service_declaration_unavailable", response.data)
         self.assertEqual(len(self.store.snapshot()["service_catalog"]), 1)
 
+    def test_admin_service_api_registers_maily_key_and_associates_through_entitlements(self):
+        manager = self.app.extensions["47flare.plugin_manager"]
+        manager.sources["maily"] = PluginSource(PluginManifest(
+            "maily", "1.6.0", "maily.plugin:create_plugin",
+            services=("maily.email",)), object())
+        manager.states["maily"] = "enabled"
+        token = self.csrf(self.admin, "/api/v1/core/services")
+
+        response = self.admin.post("/api/v1/core/services", json={
+            "name": "Synthetic Email Service", "service_type": "email",
+            "plugin_id": "maily", "service_key": "maily.email",
+        }, headers={"X-CSRF-Token": token})
+        self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+        service_id = response.get_json()["id"]
+        service = next(row for row in self.store.snapshot()["service_catalog"]
+                       if row["id"] == service_id)
+        self.assertEqual(service["service_key"], "maily.email")
+        self.assertEqual(service["plugin_id"], "maily")
+
+        token = self.csrf(self.admin, f"/api/v1/core/services/{service_id}")
+        response = self.admin.patch(
+            f"/api/v1/core/services/{service_id}",
+            json={"name": "Renamed Synthetic Email Service"},
+            headers={"X-CSRF-Token": token})
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        renamed = next(row for row in self.store.snapshot()["service_catalog"]
+                       if row["id"] == service_id)
+        self.assertEqual(renamed["name"], "Renamed Synthetic Email Service")
+        self.assertEqual(renamed["service_key"], "maily.email")
+        self.assertEqual(renamed["plugin_id"], "maily")
+
+        token = self.csrf(self.admin, f"/api/v1/core/services/{service_id}")
+        immutable = self.admin.patch(
+            f"/api/v1/core/services/{service_id}",
+            json={"service_key": None}, headers={"X-CSRF-Token": token})
+        self.assertEqual(immutable.status_code, 400)
+        self.assertEqual(immutable.get_json()["error"], "service_key_immutable")
+
+        token = self.csrf(self.admin, "/api/v1/core/services")
+        duplicate = self.admin.post("/api/v1/core/services", json={
+            "name": "Duplicate Email Service", "service_type": "email",
+            "plugin_id": "maily", "service_key": "maily.email",
+        }, headers={"X-CSRF-Token": token})
+        self.assertEqual(duplicate.status_code, 400)
+        self.assertEqual(duplicate.get_json()["error"], "service_catalog_conflict")
+
+        account_id = self.store.mutate(
+            self.actor, "account_create", {"name": "Synthetic Email Account"})
+        token = self.csrf(self.admin, f"/api/v1/core/accounts/{account_id}/services")
+        response = self.admin.post(
+            f"/api/v1/core/accounts/{account_id}/services",
+            json={"service_id": service_id}, headers={"X-CSRF-Token": token})
+        self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+        association_id = response.get_json()["id"]
+
+        token = self.csrf(self.admin, f"/api/v1/core/account-services/{association_id}")
+        response = self.admin.patch(
+            f"/api/v1/core/account-services/{association_id}",
+            json={"status": "active"}, headers={"X-CSRF-Token": token})
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        self.assertEqual(self.store.resource_service_id_for_key(
+            account_id, "maily.email", "maily"), association_id)
+
+        token = self.csrf(self.admin, "/api/v1/core/services")
+        response = self.admin.post("/api/v1/core/services", json={
+            "name": "Forged Email Service", "service_type": "email",
+            "plugin_id": "maily", "service_key": "other-plugin.inventory",
+        }, headers={"X-CSRF-Token": token})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"], "service_declaration_unavailable")
+        self.assertEqual(len(self.store.snapshot()["service_catalog"]), 1)
+
+        manager.sources["other-plugin"] = PluginSource(PluginManifest(
+            "other-plugin", "1.0.0", "other:create_plugin",
+            services=("other-plugin.inventory",)), object())
+        manager.states["other-plugin"] = "enabled"
+        token = self.csrf(self.admin, f"/api/v1/core/services/{service_id}")
+        response = self.admin.patch(
+            f"/api/v1/core/services/{service_id}",
+            json={"name": "Claimed by Other Plugin", "service_type": "email",
+                  "plugin_id": "other-plugin"},
+            headers={"X-CSRF-Token": token})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"], "service_declaration_unavailable")
+
     def test_new_client_identity_can_join_multiple_accounts_and_custom_service_is_not_provisioned(self):
         first = self.store.create_customer_operation(self.actor, secrets.token_urlsafe(32),
             self.make_operation(email="shared@example.test", new_service={
