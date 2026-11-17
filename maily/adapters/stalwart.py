@@ -10,6 +10,7 @@ from maily.domain import DOMAIN, EMAIL
 from maily.errors import EmailProviderError
 
 OPERATIONS = frozenset(('create_domain', 'create_account', 'suspend_account', 'reactivate_account', 'delete_account'))
+JMAP_READ_ENABLED = True
 API_HOSTNAME = 'mx.47flare.com'
 ALLOWED_ENDPOINT_HOSTS = frozenset((API_HOSTNAME, '192.168.1.200'))
 
@@ -126,6 +127,8 @@ class StalwartAdapter:
 
     def _jmap(self, method_name, arguments):
         """Make one named management call; reject partial or mismatched replies."""
+        if (method_name.endswith(('/query', '/get')) and not JMAP_READ_ENABLED):
+            raise EmailProviderError('Consultas JMAP desativadas')
         response = self._request('POST', '/jmap/', {
             'using': ['urn:ietf:params:jmap:core', 'urn:stalwart:jmap'],
             'methodCalls': [[method_name, arguments, 'maily']],
@@ -327,6 +330,51 @@ class StalwartAdapter:
                 continue
             result.append(self._mailing_list_projection(item, include_recipients))
         return result
+
+    def list_dkim_signatures(self, domain_id):
+        """Read DKIM selectors and public material; never request a private key."""
+        if not isinstance(domain_id, str) or not domain_id or len(domain_id) > 256:
+            raise ValueError('unsupported DKIM domain id')
+        items = self._query_objects('DkimSignature', [
+            '@type', 'domainId', 'selector', 'publicKey', 'stage',
+            'createdAt', 'nextTransitionAt',
+        ], {'domainId': domain_id})
+        result = []
+        for item in items:
+            if not isinstance(item, dict) or item.get('domainId') != domain_id:
+                raise EmailProviderError('Associação DKIM Stalwart inválida')
+            projected = self._dkim_projection(item)
+            if projected is not None:
+                result.append(projected)
+        return result
+
+    @staticmethod
+    def _dkim_projection(item):
+        selector = item.get('selector')
+        signature_type = item.get('@type')
+        if (not isinstance(item.get('id'), str) or not item['id']
+                or not isinstance(item.get('domainId'), str)
+                or not isinstance(selector, str) or not selector or len(selector) > 63
+                or any(not (char.isalnum() or char in '-_') for char in selector)
+                or not isinstance(signature_type, str) or len(signature_type) > 80):
+            raise EmailProviderError('Assinatura DKIM Stalwart inválida')
+        projected = {
+            'id': item['id'], 'domainId': item['domainId'],
+            'selector': selector, '@type': signature_type,
+        }
+        public_key = item.get('publicKey')
+        if isinstance(public_key, str) and len(public_key) <= 4096:
+            projected['publicKey'] = public_key
+        stage = item.get('stage')
+        if stage in ('active', 'pending', 'retiring', 'retired'):
+            projected['stage'] = stage
+        for name in ('createdAt', 'nextTransitionAt'):
+            value = item.get(name)
+            if isinstance(value, str) and len(value) <= 64:
+                projected[name] = value
+        # Private keys, unknown configuration fields and server response extras
+        # are intentionally not copied into this public projection.
+        return projected
 
     def read_mailing_list(self, remote_id):
         """Fetch one list's members only for an explicitly authorized admin workflow."""

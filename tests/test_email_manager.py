@@ -94,7 +94,7 @@ class DisabledWritesTests(unittest.TestCase):
   provider.create_domain.return_value={'id':'domain-opaque-route'}
   provider.list_principals.return_value=[{'id':'domain-opaque-route','name':'new.example.test'}]
   with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True), \
-       patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True), \
+       patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True), patch.object(stalwart_write,'JMAP_CREATE_ENABLED',True), patch.object(stalwart_write,'JMAP_UPDATE_ENABLED',True), patch.object(stalwart_write,'JMAP_DELETE_ENABLED',True), \
        patch.object(email,'_write_adapter',return_value=provider):
    response=self.admin.post('/dashboard/email/domains',headers=f.H,data={
     'domain':'new.example.test','idempotency_key':'e1'*16,'csrf':'admin-csrf'})
@@ -114,7 +114,7 @@ class DisabledWritesTests(unittest.TestCase):
    db.execute('INSERT INTO assignments VALUES(?,?,?)',('mail.example.test',f.CA,'local'))
    db.execute('INSERT INTO assignment_services VALUES(?,?)',('mail.example.test','email'))
   with patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True), \
-       patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True), \
+       patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True), patch.object(stalwart_write,'JMAP_CREATE_ENABLED',True), patch.object(stalwart_write,'JMAP_UPDATE_ENABLED',True), patch.object(stalwart_write,'JMAP_DELETE_ENABLED',True), \
        patch.object(email,'_write_adapter',return_value=provider):
    invalid=self.admin.post('/dashboard/email/mail.example.test/accounts',headers=f.H,data={
     'address':'route@mail.example.test','quota_bytes':'104857600','password':'Synthetic-Route-Password-456!',
@@ -138,7 +138,8 @@ class DisabledWritesTests(unittest.TestCase):
   self.assertIn('Estado Stalwart:'.encode(),page.data)
   self.assertIn('As escritas reais permanecem desativadas'.encode(),page.data)
   self.assertNotIn(b'Preparar suspens',page.data)
-  with f.app.app_context(): self.assertIs(type(email.adapter()),email.StalwartAdapter)
+  with f.app.app_context(), self.assertRaisesRegex(email.EmailProviderError,'Não configurado'):
+   email.adapter()
 
  def test_domain_enable_control_uses_remote_state_and_both_write_gates(self):
   from maily.adapters import stalwart_write
@@ -148,14 +149,14 @@ class DisabledWritesTests(unittest.TestCase):
    def list_dns_records(self,_domain): return []
   with patch.object(email,'adapter',return_value=Provider()), \
        patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True), \
-       patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True):
+       patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True), patch.object(stalwart_write,'JMAP_CREATE_ENABLED',True), patch.object(stalwart_write,'JMAP_UPDATE_ENABLED',True), patch.object(stalwart_write,'JMAP_DELETE_ENABLED',True):
    page=self.admin.get('/dashboard/email/mail.example.test',headers=f.H)
   self.assertEqual(page.status_code,200)
   self.assertIn('Desativar domínio'.encode(),page.data)
   self.assertIn('/dashboard/email/mail.example.test/operations'.encode(),page.data)
   with patch.object(email,'adapter',return_value=Provider()), \
        patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',False), \
-       patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True):
+       patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True), patch.object(stalwart_write,'JMAP_CREATE_ENABLED',True), patch.object(stalwart_write,'JMAP_UPDATE_ENABLED',True), patch.object(stalwart_write,'JMAP_DELETE_ENABLED',True):
    locked=self.admin.get('/dashboard/email/mail.example.test',headers=f.H)
   self.assertNotIn('Desativar domínio'.encode(),locked.data)
 
@@ -169,7 +170,7 @@ class DisabledWritesTests(unittest.TestCase):
    def list_mailing_lists(self,_domain_id,include_recipients=False): return []
   with patch.object(email,'adapter',return_value=Provider()), \
        patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True), \
-       patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True):
+       patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True), patch.object(stalwart_write,'JMAP_CREATE_ENABLED',True), patch.object(stalwart_write,'JMAP_UPDATE_ENABLED',True), patch.object(stalwart_write,'JMAP_DELETE_ENABLED',True):
    page=self.admin.get('/dashboard/email/empty.example.test',headers=f.H)
   self.assertEqual(page.status_code,200)
   self.assertIn('Eliminar domínio'.encode(),page.data)
@@ -192,7 +193,7 @@ class DisabledWritesTests(unittest.TestCase):
   self.assertIn(b'news@mail.example.test',page.data)
   self.assertEqual(provider.domain_id,'d1')
   self.assertFalse(provider.include_recipients)
-  self.assertNotIn(b'active',page.data)
+  self.assertNotIn(b'member@example.test',page.data)
  def test_superadmin_mailing_list_management_fetches_members_only_when_both_write_gates_open(self):
   from maily.adapters import stalwart_write
   class Provider:
@@ -208,7 +209,7 @@ class DisabledWritesTests(unittest.TestCase):
   provider=Provider()
   with patch.object(email,'adapter',return_value=provider), \
        patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True), \
-       patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True):
+       patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True), patch.object(stalwart_write,'JMAP_CREATE_ENABLED',True), patch.object(stalwart_write,'JMAP_UPDATE_ENABLED',True), patch.object(stalwart_write,'JMAP_DELETE_ENABLED',True):
    page=self.admin.get('/dashboard/email/mail.example.test',headers=f.H)
   self.assertEqual(page.status_code,200)
   self.assertTrue(provider.include_recipients)

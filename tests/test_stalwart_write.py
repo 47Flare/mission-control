@@ -9,6 +9,9 @@ from flask import Flask
 
 class WriteTransportTests(unittest.TestCase):
     def setUp(self):
+        self.action_gates=patch.multiple(sw,JMAP_CREATE_ENABLED=True,
+            JMAP_UPDATE_ENABLED=True,JMAP_DELETE_ENABLED=True)
+        self.action_gates.start();self.addCleanup(self.action_gates.stop)
         self.session=Mock();self.response=Mock(status_code=200)
         self.response.iter_content.return_value=[json.dumps({'data':42}).encode()]
         self.session.request.return_value=self.response
@@ -26,13 +29,45 @@ class WriteTransportTests(unittest.TestCase):
             adapter.set_object('Domain',create={'new-domain':{'name':'example.test'}})
         self.session.request.assert_not_called()
 
+    def test_jmap_master_flag_does_not_enable_create_update_or_delete(self):
+        adapter=sw.JmapWriteAdapter('https://192.168.1.200','fixture-token',session=self.session)
+        cases=(
+            {'create':{'new-domain':{'name':'example.test'}}},
+            {'update':{'domain-opaque-7':{'enable':False}}},
+            {'destroy':['domain-opaque-7']},
+        )
+        for arguments in cases:
+            with self.subTest(operation=next(iter(arguments))), \
+                 patch.object(sw,'JMAP_WRITE_ENABLED',True),patch.object(sw,'OPERATIONAL_WRITES_ENABLED',True), \
+                 patch.object(sw,'JMAP_CREATE_ENABLED',False), \
+                 patch.object(sw,'JMAP_UPDATE_ENABLED',False), \
+                 patch.object(sw,'JMAP_DELETE_ENABLED',False), \
+                 self.assertRaises(sw.EmailProviderError):
+                adapter.set_object('Domain',**arguments)
+        self.session.post.assert_not_called()
+
+    def test_jmap_action_gates_are_independent(self):
+        adapter=sw.JmapWriteAdapter('https://192.168.1.200','fixture-token',session=self.session)
+        checks=(
+            ('create',{'create':{'new-domain':{'name':'example.test'}}},'JMAP_CREATE_ENABLED'),
+            ('update',{'update':{'domain-opaque-7':{'enable':False}}},'JMAP_UPDATE_ENABLED'),
+            ('delete',{'destroy':['domain-opaque-7']},'JMAP_DELETE_ENABLED'),
+        )
+        for _name,arguments,gate in checks:
+            with self.subTest(gate=gate), patch.object(sw,'JMAP_WRITE_ENABLED',True),patch.object(sw,'OPERATIONAL_WRITES_ENABLED',True), \
+                 patch.object(sw,'JMAP_CREATE_ENABLED',False), \
+                 patch.object(sw,'JMAP_UPDATE_ENABLED',False), \
+                 patch.object(sw,'JMAP_DELETE_ENABLED',False), patch.object(sw,gate,True), \
+                 patch.object(adapter,'_jmap',return_value={'created':{'new-domain':{'id':'x'}}}):
+                adapter.set_object('Domain',**arguments)
+
     def test_jmap_set_uses_http_jmap_envelope_and_standard_destroyed_array(self):
         response=Mock(status_code=200)
         response.iter_content.return_value=[json.dumps({'methodResponses':[
             ['x:Domain/set',{'destroyed':['domain-opaque-7']},'maily']]}).encode()]
         session=Mock();session.post.return_value=response
         adapter=sw.JmapWriteAdapter('https://192.168.1.200','fixture-token',session=session)
-        with patch.object(sw,'JMAP_WRITE_ENABLED',True):
+        with patch.object(sw,'JMAP_WRITE_ENABLED',True),patch.object(sw,'OPERATIONAL_WRITES_ENABLED',True):
             result=adapter.set_object('Domain',destroy=['domain-opaque-7'])
         self.assertEqual(result,{'destroyed':['domain-opaque-7']})
         args=session.post.call_args
@@ -43,17 +78,17 @@ class WriteTransportTests(unittest.TestCase):
 
     def test_jmap_set_uses_opaque_ids_and_rejects_partial_failure(self):
         adapter=sw.JmapWriteAdapter('https://192.168.1.200','fixture-token',session=self.session)
-        with patch.object(sw,'JMAP_WRITE_ENABLED',True),patch.object(adapter,'_jmap',return_value={'created':{'new-domain':{'id':'opaque-uuid'}}}) as call:
+        with patch.object(sw,'JMAP_WRITE_ENABLED',True),patch.object(sw,'OPERATIONAL_WRITES_ENABLED',True),patch.object(adapter,'_jmap',return_value={'created':{'new-domain':{'id':'opaque-uuid'}}}) as call:
             result=adapter.set_object('Domain',create={'new-domain':{'name':'example.test'}})
         self.assertEqual(result['created']['new-domain']['id'],'opaque-uuid')
         call.assert_called_once_with('x:Domain/set',{'create':{'new-domain':{'name':'example.test'}}})
-        with patch.object(sw,'JMAP_WRITE_ENABLED',True),patch.object(adapter,'_jmap',return_value={'notUpdated':{'opaque-uuid':{'type':'invalidProperties'}}}):
+        with patch.object(sw,'JMAP_WRITE_ENABLED',True),patch.object(sw,'OPERATIONAL_WRITES_ENABLED',True),patch.object(adapter,'_jmap',return_value={'notUpdated':{'opaque-uuid':{'type':'invalidProperties'}}}):
             with self.assertRaises(sw.EmailProviderError):
                 adapter.set_object('Domain',update={'opaque-uuid':{'enable':False}})
 
     def test_jmap_account_mutations_wait_for_credential_and_journal_workflow(self):
         adapter=sw.JmapWriteAdapter('https://192.168.1.200','fixture-token',session=self.session)
-        with patch.object(sw,'JMAP_WRITE_ENABLED',True),self.assertRaises(sw.EmailProviderError):
+        with patch.object(sw,'JMAP_WRITE_ENABLED',True),patch.object(sw,'OPERATIONAL_WRITES_ENABLED',True),self.assertRaises(sw.EmailProviderError):
             adapter.set_object('Account',create={'new-user':{'@type':'User'}})
         self.session.request.assert_not_called()
 
@@ -63,7 +98,7 @@ class WriteTransportTests(unittest.TestCase):
         def set_object(kind,create=None,update=None,destroy=None,**kwargs):
             creation['id']=next(iter(create))
             return {'created':{creation['id']:{'id':'domain-opaque-7'}}}
-        with patch.object(sw,'JMAP_WRITE_ENABLED',True),patch.object(adapter,'list_principals',side_effect=[[],[{'id':'domain-opaque-7','name':'example.test'}]]),patch.object(adapter,'set_object',side_effect=set_object):
+        with patch.object(sw,'JMAP_WRITE_ENABLED',True),patch.object(sw,'OPERATIONAL_WRITES_ENABLED',True),patch.object(adapter,'list_principals',side_effect=[[],[{'id':'domain-opaque-7','name':'example.test'}]]),patch.object(adapter,'set_object',side_effect=set_object):
             result=adapter.create_domain('example.test')
         self.assertEqual(result,{'id':'domain-opaque-7','name':'example.test','state':'confirmed'})
         self.assertTrue(creation['id'].startswith('maily-'))
@@ -72,7 +107,7 @@ class WriteTransportTests(unittest.TestCase):
         adapter=sw.JmapWriteAdapter('https://192.168.1.200','fixture-token',session=self.session)
         before={'id':'domain-opaque-7','name':'example.test','enable':False}
         after={**before,'enable':True}
-        with patch.object(sw,'JMAP_WRITE_ENABLED',True), \
+        with patch.object(sw,'JMAP_WRITE_ENABLED',True),patch.object(sw,'OPERATIONAL_WRITES_ENABLED',True), \
              patch.object(adapter,'set_object',return_value={'updated':{'domain-opaque-7':{}}}) as call, \
              patch.object(adapter,'list_principals',return_value=[after]):
             result=adapter.update_domain('domain-opaque-7',True)
@@ -81,7 +116,7 @@ class WriteTransportTests(unittest.TestCase):
 
     def test_jmap_domain_delete_requires_exact_empty_identity(self):
         adapter=sw.JmapWriteAdapter('https://192.168.1.200','fixture-token',session=self.session)
-        with patch.object(sw,'JMAP_WRITE_ENABLED',True), \
+        with patch.object(sw,'JMAP_WRITE_ENABLED',True),patch.object(sw,'OPERATIONAL_WRITES_ENABLED',True), \
              patch.object(adapter,'_query_objects',return_value=[{'id':'domain-opaque-7','name':'example.test','aliases':{}}]), \
              patch.object(adapter,'list_principals',return_value=[]), \
              patch.object(adapter,'list_mailing_lists',return_value=[]), \
@@ -93,7 +128,7 @@ class WriteTransportTests(unittest.TestCase):
     def test_jmap_domain_delete_blocks_account_dependency_before_write(self):
         adapter=sw.JmapWriteAdapter('https://192.168.1.200','fixture-token',session=self.session)
         account={'id':'account-opaque-9','emails':['user@example.test']}
-        with patch.object(sw,'JMAP_WRITE_ENABLED',True), \
+        with patch.object(sw,'JMAP_WRITE_ENABLED',True),patch.object(sw,'OPERATIONAL_WRITES_ENABLED',True), \
              patch.object(adapter,'_query_objects',return_value=[{'id':'domain-opaque-7','name':'example.test','aliases':{}}]), \
              patch.object(adapter,'list_principals',return_value=[account]), \
              patch.object(adapter,'list_mailing_lists',return_value=[]), \
@@ -111,7 +146,7 @@ class WriteTransportTests(unittest.TestCase):
         observed={'id':'list-opaque-2','name':'news','emailAddress':'news@example.test',
                   'domainId':'domain-opaque-7','description':'News',
                   'recipients':['one@example.test','two@example.test']}
-        with patch.object(sw,'JMAP_WRITE_ENABLED',True), \
+        with patch.object(sw,'JMAP_WRITE_ENABLED',True),patch.object(sw,'OPERATIONAL_WRITES_ENABLED',True), \
              patch.object(adapter,'_query_objects',return_value=[{'id':'domain-opaque-7','name':'example.test'}]), \
              patch.object(adapter,'list_mailing_lists',return_value=[]), \
              patch.object(adapter,'list_principals',return_value=[]), \
@@ -127,7 +162,7 @@ class WriteTransportTests(unittest.TestCase):
         adapter=sw.JmapWriteAdapter('https://192.168.1.200','fixture-token',session=self.session)
         before={'id':'list-opaque-2','emailAddress':'news@example.test','recipients':['one@example.test']}
         after={**before,'recipients':['two@example.test']}
-        with patch.object(sw,'JMAP_WRITE_ENABLED',True), \
+        with patch.object(sw,'JMAP_WRITE_ENABLED',True),patch.object(sw,'OPERATIONAL_WRITES_ENABLED',True), \
              patch.object(adapter,'read_mailing_list',side_effect=[before,after]), \
              patch.object(adapter,'set_object',return_value={'updated':{'list-opaque-2':{}}}) as call:
             result=adapter.set_mailing_list_recipients('list-opaque-2','news@example.test',['two@example.test'])
@@ -138,7 +173,7 @@ class WriteTransportTests(unittest.TestCase):
     def test_mailing_list_delete_requires_typed_address_and_confirms_absence(self):
         adapter=sw.JmapWriteAdapter('https://192.168.1.200','fixture-token',session=self.session)
         current={'id':'list-opaque-2','emailAddress':'news@example.test','recipients':[]}
-        with patch.object(sw,'JMAP_WRITE_ENABLED',True), \
+        with patch.object(sw,'JMAP_WRITE_ENABLED',True),patch.object(sw,'OPERATIONAL_WRITES_ENABLED',True), \
              patch.object(adapter,'read_mailing_list',side_effect=[current,None]), \
              patch.object(adapter,'set_object',return_value={'destroyed':['list-opaque-2']}) as call:
             result=adapter.delete_mailing_list('list-opaque-2','news@example.test','news@example.test')
@@ -156,7 +191,7 @@ class WriteTransportTests(unittest.TestCase):
             return {'created':{creation_id:{'id':'account-opaque-9'}}}
         observed={'id':'account-opaque-9','type':'individual','name':'one@example.test',
                   'emails':['one@example.test'],'quota':4096}
-        with patch.object(sw,'JMAP_WRITE_ENABLED',True),patch.object(adapter,'_query_objects',return_value=[{'id':'domain-opaque-7','name':'example.test'}]),patch.object(adapter,'list_principals',return_value=[]),patch.object(adapter,'set_object',side_effect=set_object),patch.object(adapter,'read_individual_identity',return_value=observed):
+        with patch.object(sw,'JMAP_WRITE_ENABLED',True),patch.object(sw,'OPERATIONAL_WRITES_ENABLED',True),patch.object(adapter,'_query_objects',return_value=[{'id':'domain-opaque-7','name':'example.test'}]),patch.object(adapter,'list_principals',return_value=[]),patch.object(adapter,'set_object',side_effect=set_object),patch.object(adapter,'read_individual_identity',return_value=observed):
             result=adapter.create_individual('one@example.test',4096,password='fixture-initial-password')
         fields=next(iter(captured['create'].values()))
         self.assertEqual(captured['kind'],'Account')
@@ -169,7 +204,7 @@ class WriteTransportTests(unittest.TestCase):
 
     def test_jmap_quota_and_password_updates_use_remote_id_and_jmap_paths(self):
         adapter=sw.JmapWriteAdapter('https://192.168.1.200','fixture-token',session=self.session)
-        with patch.object(sw,'JMAP_WRITE_ENABLED',True),patch.object(adapter,'read_individual_identity',side_effect=[{'id':'account-opaque-9'},{'id':'account-opaque-9','quota':8192}]),patch.object(adapter,'set_object',side_effect=[{'updated':{'account-opaque-9':{}}},{'updated':{'account-opaque-9':{}}}]) as call:
+        with patch.object(sw,'JMAP_WRITE_ENABLED',True),patch.object(sw,'OPERATIONAL_WRITES_ENABLED',True),patch.object(adapter,'read_individual_identity',side_effect=[{'id':'account-opaque-9'},{'id':'account-opaque-9','quota':8192}]),patch.object(adapter,'set_object',side_effect=[{'updated':{'account-opaque-9':{}}},{'updated':{'account-opaque-9':{}}}]) as call:
             adapter.set_quota('one@example.test','account-opaque-9',8192)
             adapter.set_account_password_jmap('account-opaque-9','temporary-password')
         self.assertEqual(call.call_args_list[0].kwargs['update'],{'account-opaque-9':{'quotas/maxDiskQuota':8192}})
@@ -177,12 +212,12 @@ class WriteTransportTests(unittest.TestCase):
 
     def test_jmap_quota_update_requires_exact_identity_and_never_drops_below_usage(self):
         adapter=sw.JmapWriteAdapter('https://192.168.1.200','fixture-token',session=self.session)
-        with patch.object(sw,'JMAP_WRITE_ENABLED',True), \
+        with patch.object(sw,'JMAP_WRITE_ENABLED',True),patch.object(sw,'OPERATIONAL_WRITES_ENABLED',True), \
              patch.object(adapter,'read_individual_identity',return_value={'id':'other-account','quota':8192,'usedQuota':0}), \
              patch.object(adapter,'set_object') as call, self.assertRaises(sw.EmailProviderError):
             adapter.set_quota('one@example.test','account-opaque-9',4096)
         call.assert_not_called()
-        with patch.object(sw,'JMAP_WRITE_ENABLED',True), \
+        with patch.object(sw,'JMAP_WRITE_ENABLED',True),patch.object(sw,'OPERATIONAL_WRITES_ENABLED',True), \
              patch.object(adapter,'read_individual_identity',return_value={'id':'account-opaque-9','quota':8192,'usedQuota':4096}), \
              patch.object(adapter,'set_object') as call, self.assertRaises(sw.EmailProviderError):
             adapter.set_quota('one@example.test','account-opaque-9',2048)
@@ -191,7 +226,7 @@ class WriteTransportTests(unittest.TestCase):
     def test_jmap_suspend_inherited_account_uses_documented_merge_permissions(self):
         adapter=sw.JmapWriteAdapter('https://192.168.1.200','fixture-token',session=self.session)
         identity={'id':'account-opaque-9','suspension_state':'suspended'}
-        with patch.object(sw,'JMAP_WRITE_ENABLED',True),patch.object(adapter,'read_individual_identity',return_value=identity),patch.object(adapter,'_account_raw',return_value={'permissions':{'@type':'Inherit'}}),patch.object(adapter,'account_suspension_matches',return_value=True),patch.object(adapter,'set_object',return_value={'updated':{'account-opaque-9':{}}}) as call:
+        with patch.object(sw,'JMAP_WRITE_ENABLED',True),patch.object(sw,'OPERATIONAL_WRITES_ENABLED',True),patch.object(adapter,'read_individual_identity',return_value=identity),patch.object(adapter,'_account_raw',return_value={'permissions':{'@type':'Inherit'}}),patch.object(adapter,'account_suspension_matches',return_value=True),patch.object(adapter,'set_object',return_value={'updated':{'account-opaque-9':{}}}) as call:
             result=adapter.set_account_suspended('one@example.test','account-opaque-9',True)
         self.assertEqual(result['state'],'confirmed')
         self.assertEqual(call.call_args.kwargs['update']['account-opaque-9']['permissions'],{
@@ -215,7 +250,7 @@ class WriteTransportTests(unittest.TestCase):
         owner={'id':'account-opaque-9','type':'individual','name':'one@example.test',
                'emails':['one@example.test'],'quota':100}
         after={**owner,'emails':['alias@example.test','one@example.test']}
-        with patch.object(sw,'JMAP_WRITE_ENABLED',True),patch.object(adapter,'read_individual_identity',side_effect=[owner,after]),patch.object(adapter,'list_principals',return_value=[owner]),patch.object(adapter,'_account_raw',return_value={'aliases':{'0':{'name':'old','domainId':'domain-opaque-7'}}}),patch.object(adapter,'_query_objects',return_value=[{'id':'domain-opaque-7','name':'example.test'}]),patch.object(adapter,'set_object',return_value={'updated':{'account-opaque-9':{}}}) as call:
+        with patch.object(sw,'JMAP_WRITE_ENABLED',True),patch.object(sw,'OPERATIONAL_WRITES_ENABLED',True),patch.object(adapter,'read_individual_identity',side_effect=[owner,after]),patch.object(adapter,'list_principals',return_value=[owner]),patch.object(adapter,'_account_raw',return_value={'aliases':{'0':{'name':'old','domainId':'domain-opaque-7'}}}),patch.object(adapter,'_query_objects',return_value=[{'id':'domain-opaque-7','name':'example.test'}]),patch.object(adapter,'set_object',return_value={'updated':{'account-opaque-9':{}}}) as call:
             result=adapter.change_alias('one@example.test','account-opaque-9','alias@example.test',True)
         self.assertEqual(result['state'],'confirmed')
         self.assertEqual(call.call_args.kwargs['update'],{'account-opaque-9':{
@@ -223,7 +258,7 @@ class WriteTransportTests(unittest.TestCase):
 
     def test_jmap_account_delete_fails_closed_with_usage_before_network_dispatch(self):
         adapter=sw.JmapWriteAdapter('https://192.168.1.200','fixture-token',session=self.session)
-        with patch.object(sw,'JMAP_WRITE_ENABLED',True),patch.object(adapter,'_account_raw',return_value={
+        with patch.object(sw,'JMAP_WRITE_ENABLED',True),patch.object(sw,'OPERATIONAL_WRITES_ENABLED',True),patch.object(adapter,'_account_raw',return_value={
             'emailAddress':'one@example.test','usedDiskQuota':1,'aliases':{}}),patch.object(adapter,'set_object') as call:
             with self.assertRaises(sw.EmailProviderError):
                 adapter.delete_account('one@example.test','account-opaque-9','one@example.test')

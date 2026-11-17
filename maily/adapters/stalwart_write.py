@@ -27,7 +27,26 @@ TEST_WRITE_SCOPE = {}
 C4_ATOMIC_ID_PRECONDITION_VERIFIED = False
 
 JMAP_WRITE_ENABLED = False
+JMAP_CREATE_ENABLED = False
+JMAP_UPDATE_ENABLED = False
+JMAP_DELETE_ENABLED = False
 JMAP_CAPABILITIES = ('urn:ietf:params:jmap:core', 'urn:stalwart:jmap')
+
+
+def jmap_operation_enabled(kind):
+    """Require both operator gates and the specific mutation capability."""
+    action_gates = {
+        'create': JMAP_CREATE_ENABLED,
+        'update': JMAP_UPDATE_ENABLED,
+        'delete': JMAP_DELETE_ENABLED,
+    }
+    if kind not in action_gates:
+        return False
+    return bool(OPERATIONAL_WRITES_ENABLED and JMAP_WRITE_ENABLED and action_gates[kind])
+
+
+def all_jmap_operations_enabled():
+    return all(jmap_operation_enabled(kind) for kind in ('create', 'update', 'delete'))
 
 
 class JmapWriteAdapter(StalwartAdapter):
@@ -43,8 +62,12 @@ class JmapWriteAdapter(StalwartAdapter):
             raise EmailProviderError('Transporte JMAP real desativado em testes')
         if object_name not in ('Domain', 'Account', 'MailingList'):
             raise ValueError('unsupported JMAP object')
-        if not JMAP_WRITE_ENABLED:
+        if not JMAP_WRITE_ENABLED or not OPERATIONAL_WRITES_ENABLED:
             raise EmailProviderError('Escritas JMAP reais desativadas')
+        if ((create is not None and not jmap_operation_enabled('create'))
+                or (update is not None and not jmap_operation_enabled('update'))
+                or (destroy is not None and not jmap_operation_enabled('delete'))):
+            raise EmailProviderError('Capacidade de escrita JMAP não autorizada')
         args = {}
         if create is not None:
             args['create'] = create

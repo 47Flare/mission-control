@@ -48,8 +48,8 @@ class CrossModuleTransfer(unittest.TestCase):
   f.app.config.update(SQL_LAB_ENABLED=True,SQL_LAB_EXECUTOR=lambda *args: calls.append(args))
   for value in ('0','1','true','production'):
    with self.subTest(lab=value),patch.dict(os.environ,{'FLAREBO_LAB':value}):
-    self.assertIs(type(email_manager.adapter()),email_manager.StalwartAdapter)
-    with self.assertRaises(email_manager.EmailProviderError): email_manager.adapter().execute('create_account',{})
+    provider=email_manager.StalwartAdapter('https://mx.47flare.com','synthetic-key')
+    with self.assertRaises(email_manager.EmailProviderError): provider.execute('create_account',{})
     with self.assertRaises(RuntimeError): databases.perform_operation('d'*32,'create_user','example',(), 'operation_key_9999')
     with self.assertRaises(RuntimeError): databases.provision_database('a'*32,'example','b'*32,'operation_key_9998')
     self.assertEqual(self.admin.post('/dashboard/email/domains',headers=f.H,data={'csrf':'admin-csrf'}).status_code,503)

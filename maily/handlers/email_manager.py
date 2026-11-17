@@ -90,8 +90,16 @@ def adapter():
 
 def inventory(adapter_instance=None):
     provider = adapter_instance or adapter()
-    domains = provider.list_principals('domain')
-    principals = provider.list_principals('individual')
+    read_inventory = getattr(provider, 'read_only_inventory', None)
+    if callable(read_inventory):
+        snapshot = read_inventory()
+        domains = snapshot.get('domains') if isinstance(snapshot, dict) else None
+        principals = snapshot.get('accounts') if isinstance(snapshot, dict) else None
+        if not isinstance(domains, list) or not isinstance(principals, list):
+            raise EmailProviderError('Inventário Stalwart inválido')
+    else:
+        domains = provider.list_principals('domain')
+        principals = provider.list_principals('individual')
     observed = {}
     for principal in principals:
         principal_domains = sorted({address.rsplit('@', 1)[1].lower() for address in principal.get('emails', []) if '@' in address})
@@ -117,6 +125,40 @@ def safe_dns_snapshot(provider, domain):
     try:
         return provider.list_dns_records(domain), 'available'
     except (EmailProviderError, ValueError):
+        return [], 'unavailable'
+
+def safe_dkim_snapshot(provider, domain_id):
+    """Read only safe DKIM metadata; provider projection excludes private keys."""
+    if getattr(provider, 'source', None) == 'local_catalog':
+        return [], 'not queried in laboratory'
+    if not isinstance(domain_id, str) or not domain_id:
+        return [], 'domain unavailable'
+    method = getattr(provider, 'list_dkim_signatures', None)
+    if not callable(method):
+        return [], 'unsupported'
+    try:
+        return method(domain_id), 'available'
+    except (EmailProviderError, ValueError):
+        return [], 'unavailable'
+
+def safe_dns_diagnostics(domain, zone_records, dkim_signatures=()):
+    """Compare expected records locally; published DNS needs an approved host resolver."""
+    if not DOMAIN.fullmatch(str(domain).casefold()):
+        return [], 'invalid domain'
+    zone_text = next((item.get('content') for item in zone_records
+                      if isinstance(item, dict) and item.get('type') == 'ZONE'
+                      and isinstance(item.get('content'), str)), None)
+    try:
+        from maily.dns_diagnostics import diagnose_domain_dns
+        plugin_context = getattr(core, 'plugin_context', None)
+        host_services = getattr(plugin_context, 'services', None)
+        ports = getattr(host_services, 'plugin_ports', {})
+        resolver = ports.get('core.dns_resolver') if hasattr(ports, 'get') else None
+        checks = diagnose_domain_dns(domain, zone_text,
+            dkim_signatures=dkim_signatures, resolver=resolver)
+        status = 'not verified' if resolver is None else 'available'
+        return checks, status
+    except (ImportError, ValueError):
         return [], 'unavailable'
 
 def writes_disabled():
@@ -225,7 +267,26 @@ def _mail_service_live_usage(provider, *, context):
     accounts = [item for item in observed["accounts"]
                 if item.get("domain", "").casefold() in domain_names]
     return service, {"domains": domains, "accounts": accounts,
+                     "linked_domains": allowed_domains,
                      "counts": {"domains": len(domains), "accounts": len(accounts)}}
+
+
+def _assert_core_mail_scope(context, service_id, expected_domains):
+    """Revalidate service ownership after additional remote read calls."""
+    current = service_snapshot(core, permission=MAILBOX_PERMISSION, context=context)
+    if current.service_id != service_id:
+        raise MailyServiceUnavailable("email_service_association_changed")
+    registry = core.resource_context
+    if not any(item.get("id") == service_id for item in registry.own_services(
+            permission=MAILBOX_PERMISSION, context=context)):
+        raise MailyServiceUnavailable("email_service_association_changed")
+    with core.plugin_storage.transaction() as db:
+        rows = db.execute(
+            "SELECT domain FROM maily_domain_service_links WHERE account_id=? AND service_id=?",
+            (context.access_account_id, service_id)).fetchall()
+    current_domains = {str(row["domain"]).casefold() for row in rows}
+    if current_domains != set(expected_domains):
+        raise MailyServiceUnavailable("email_service_association_changed")
 
 
 def _authorized_mail_context():
@@ -302,7 +363,7 @@ def _create_mailbox_request(client_id, domain):
             or password.casefold() in (address.casefold(),address.split('@',1)[0].casefold())
             or password in key):
         abort(400)
-    if not reconcile and not (stalwart_write.OPERATIONAL_WRITES_ENABLED and stalwart_write.JMAP_WRITE_ENABLED):
+    if not reconcile and not stalwart_write.jmap_operation_enabled('create'):
         return writes_disabled()
     try:
         provider=_write_adapter()
@@ -347,6 +408,8 @@ def remote_account_operation(domain):
     if not EMAIL.fullmatch(address) or address.rsplit('@',1)[1] != domain:
         abort(400)
     action=request.form.get('action','')
+    if not stalwart_write.jmap_operation_enabled('delete' if action=='delete' else 'update'):
+        return writes_disabled()
     key=request.form.get('idempotency_key','')
     if not re.fullmatch(r'[0-9a-f]{32}',key): abort(400)
     value=None
@@ -492,7 +555,7 @@ def admin_list():
         live = None
         status = str(exc)
     from maily.adapters import stalwart_write
-    write_enabled=bool(status=='available' and stalwart_write.OPERATIONAL_WRITES_ENABLED and stalwart_write.JMAP_WRITE_ENABLED)
+    write_enabled=bool(status=='available' and stalwart_write.all_jmap_operations_enabled())
     return render_template('maily/email.html',domains=list(local_rows.values()),customers=customer_rows,q=q,owner=owner,csrf=core.identity.csrf_token(),configured=status=='available',sync_status=status, synced_at=live['synced_at'] if live else None,creation_domains=[C7_ALLOWED_DOMAIN],lab_ui_enabled=_lab_ui_enabled(),write_enabled=write_enabled,new_domain_key=secrets.token_hex(16))
 
 
@@ -715,7 +778,7 @@ def create_domain():
     core.authorization.require_superadmin();core.authorization.require_csrf()
     from maily.adapters import stalwart_write
     from maily.services import remote_mail_operations
-    if not (stalwart_write.OPERATIONAL_WRITES_ENABLED and stalwart_write.JMAP_WRITE_ENABLED):
+    if not stalwart_write.jmap_operation_enabled('create'):
         return writes_disabled()
     domain=validate_domain(request.form.get('domain',''))
     key=request.form.get('idempotency_key','')
@@ -735,11 +798,7 @@ def create_domain():
 def admin_domain(domain):
     core.authorization.require_superadmin()
     if getattr(core, "resource_context", None) is not None:
-        observed = adapter().read_only_inventory()
-        if domain.casefold() not in {item.get("name", "").casefold()
-                                     for item in observed["domains"]}:
-            abort(404)
-        return redirect('/dashboard/email?q=' + domain)
+        return _core_admin_domain(domain)
     domain=validate_domain(domain)
     assigned_owner=_unique_email_owner(domain)
     with core.repository.transaction() as db:
@@ -755,13 +814,16 @@ def admin_domain(domain):
         audit_rows=db.execute("SELECT at,action,resource,detail FROM email_audit WHERE resource=? OR resource LIKE ? ORDER BY id DESC LIMIT 30",(domain,'%@'+domain)).fetchall()
     if not row:
         row={'domain':domain,'client_name':None,'client_id':None,'quota_bytes':None,'used_bytes':None,'state':'not_in_local_catalog','observed_at':''}
-    live_accounts=[];live_dns=[];live_mailing_lists=[];remote_domain=None;mailing_lists_status='unknown';dns_status='unknown';sync_status='unknown';synced_at=None
+    live_accounts=[];live_dns=[];live_mailing_lists=[];live_dkim=[];dns_checks=[];remote_domain=None;mailing_lists_status='unknown';dkim_status='unknown';dns_diagnostic_status='unknown';dns_status='unknown';sync_status='unknown';synced_at=None
     try:
         provider=adapter();live=inventory(provider);live_accounts=live['accounts_by_domain'].get(domain,[]);sync_status='laboratory catalogue' if live.get('source')=='local_catalog' else 'available';synced_at=live['synced_at']
         matching_domains=[item for item in live['domains'] if item.get('name','').casefold()==domain.casefold()]
         if len(matching_domains)==1:
             remote_domain=matching_domains[0]
         live_dns,dns_status=safe_dns_snapshot(provider,domain)
+        if remote_domain:
+            live_dkim,dkim_status=safe_dkim_snapshot(provider,remote_domain.get('id'))
+            dns_checks,dns_diagnostic_status=safe_dns_diagnostics(domain,live_dns,live_dkim)
         if live.get('source')=='local_catalog':
             mailing_lists_status='not queried in laboratory'
         elif hasattr(provider,'list_mailing_lists'):
@@ -769,8 +831,7 @@ def admin_domain(domain):
             if len(domain_ids)==1 and isinstance(domain_ids[0],str):
                 try:
                     from maily.adapters import stalwart_write
-                    include_members = bool(stalwart_write.OPERATIONAL_WRITES_ENABLED and
-                                           stalwart_write.JMAP_WRITE_ENABLED)
+                    include_members = bool(stalwart_write.all_jmap_operations_enabled())
                     live_mailing_lists=provider.list_mailing_lists(
                         domain_ids[0], include_recipients=include_members)
                     mailing_lists_status='available'
@@ -782,7 +843,7 @@ def admin_domain(domain):
             mailing_lists_status='unsupported'
     except EmailProviderError as exc: sync_status=str(exc)
     from maily.adapters import stalwart_write
-    write_enabled=bool(sync_status=='available' and stalwart_write.OPERATIONAL_WRITES_ENABLED and stalwart_write.JMAP_WRITE_ENABLED)
+    write_enabled=bool(sync_status=='available' and stalwart_write.all_jmap_operations_enabled())
     operation_keys={item['address']:{
         'quota':secrets.token_hex(16),'alias_add':secrets.token_hex(16),
         'alias_remove':{alias:secrets.token_hex(16) for alias in item.get('principal_emails',[]) if alias.casefold()!=item['address'].casefold()},
@@ -792,7 +853,84 @@ def admin_domain(domain):
     if write_enabled:
         operation_keys.update({'list:'+item['id']:{'recipients':secrets.token_hex(16),'delete':secrets.token_hex(16)}
                                for item in live_mailing_lists})
-    return render_template('maily/email_domain.html',row=dict(row),remote_domain=remote_domain,accounts=accounts,aliases=aliases,live_accounts=live_accounts,live_mailing_lists=live_mailing_lists,mailing_lists_status=mailing_lists_status,live_dns=live_dns,dns_status=dns_status,sync_status=sync_status,synced_at=synced_at,inventory_source='local_catalog' if sync_status=='laboratory catalogue' else 'stalwart',audit_rows=audit_rows,stale=source_state(row['observed_at'])!='available',csrf=core.identity.csrf_token(),write_enabled=write_enabled,operation_keys=operation_keys,new_account_key=secrets.token_hex(16),mailing_list_create_key=secrets.token_hex(16),domain_operation_key=secrets.token_hex(16),domain_delete_key=secrets.token_hex(16))
+    return render_template('maily/email_domain.html',row=dict(row),remote_domain=remote_domain,accounts=accounts,aliases=aliases,live_accounts=live_accounts,live_mailing_lists=live_mailing_lists,mailing_lists_status=mailing_lists_status,live_dkim=live_dkim,dkim_status=dkim_status,dns_checks=dns_checks,dns_diagnostic_status=dns_diagnostic_status,live_dns=live_dns,dns_status=dns_status,sync_status=sync_status,synced_at=synced_at,inventory_source='local_catalog' if sync_status=='laboratory catalogue' else 'stalwart',audit_rows=audit_rows,stale=source_state(row['observed_at'])!='available',csrf=core.identity.csrf_token(),write_enabled=write_enabled,operation_keys=operation_keys,new_account_key=secrets.token_hex(16),mailing_list_create_key=secrets.token_hex(16),domain_operation_key=secrets.token_hex(16),domain_delete_key=secrets.token_hex(16))
+
+
+def _core_admin_domain(domain):
+    """Core-native detail view; use only Maily storage and approved Core ports."""
+    domain = validate_domain(domain)
+    live_accounts=[]; live_dns=[]; live_dkim=[]; dns_checks=[]; live_mailing_lists=[]
+    remote_domain=None; sync_status='Não configurado'; dns_status='unknown'
+    dkim_status='unknown'; dns_diagnostic_status='unknown'; mailing_lists_status='unknown'
+    service_label=None; client_name=None; limits={}
+    configured = bool(core.configuration.get_secret('STALWART_API_KEY'))
+    if configured:
+        try:
+            provider = adapter()
+            live = inventory(provider)
+            matches = [item for item in live['domains']
+                       if item.get('name', '').casefold() == domain.casefold()]
+            if len(matches) != 1:
+                abort(404)
+            remote_domain = matches[0]
+            sync_status = 'available'
+            live_accounts = live['accounts_by_domain'].get(domain.casefold(), [])
+            live_dns, dns_status = safe_dns_snapshot(provider, domain)
+            live_dkim, dkim_status = safe_dkim_snapshot(provider, remote_domain.get('id'))
+            dns_checks, dns_diagnostic_status = safe_dns_diagnostics(domain, live_dns, live_dkim)
+            if isinstance(remote_domain.get('id'), str) and callable(
+                    getattr(provider, 'list_mailing_lists', None)):
+                try:
+                    live_mailing_lists = provider.list_mailing_lists(remote_domain['id'])
+                    mailing_lists_status = 'available'
+                except (EmailProviderError, ValueError):
+                    mailing_lists_status = 'unavailable'
+            else:
+                mailing_lists_status = 'unsupported'
+        except EmailProviderError:
+            sync_status = 'unavailable'
+
+    # The local association is informative only while its Core service is
+    # active. own_services() revalidates it against the selected Core account.
+    with core.plugin_storage.transaction() as db:
+        link = db.execute(
+            "SELECT account_id,service_id FROM maily_domain_service_links WHERE domain=?",
+            (domain,)).fetchone()
+    if link:
+        account_context = core.account_context(link['account_id'])
+        if account_context is not None:
+            services = core.resource_context.own_services(context=account_context)
+            active = next((item for item in services
+                           if item.get('id') == link['service_id']
+                           and item.get('service_key') == 'maily.email'), None)
+            if active:
+                account = next((item for item in core.account_directory.list_active()
+                                if item.get('id') == link['account_id']), None)
+                client_name = account.get('name') if account else None
+                service_label = active.get('name') or active.get('service_key')
+                limits = core.entitlements.limits_for_service(
+                    'maily.email', permission=MAILBOX_PERMISSION, context=account_context)
+
+    allocated = sum(item['quota'] for item in live_accounts
+                    if type(item.get('quota')) is int and item['quota'] >= 0)
+    used = sum(item['used'] for item in live_accounts
+               if type(item.get('used')) is int and item['used'] >= 0)
+    row = {'domain': domain, 'state': 'available' if remote_domain else 'unknown',
+           'client_name': client_name, 'service_name': service_label,
+           'quota_bytes': limits.get('storage', {}).get('value') if hasattr(limits, 'get') else None,
+           'mailbox_limit': limits.get('mailboxes', {}).get('value') if hasattr(limits, 'get') else None,
+           'used_bytes': used if live_accounts else None, 'observed_at': stamp(),
+           'contract_limits': True}
+    if row['quota_bytes'] is not None:
+        row['allocated_bytes'] = allocated
+    return render_template('maily/email_domain.html', row=row, remote_domain=remote_domain,
+        accounts=[], aliases={}, live_accounts=live_accounts, live_mailing_lists=live_mailing_lists,
+        mailing_lists_status=mailing_lists_status, live_dkim=live_dkim, dkim_status=dkim_status,
+        dns_checks=dns_checks, dns_diagnostic_status=dns_diagnostic_status,
+        live_dns=live_dns, dns_status=dns_status, sync_status=sync_status, synced_at=stamp() if configured else None,
+        inventory_source='stalwart', audit_rows=[], stale=False, csrf=core.identity.csrf_token(),
+        write_enabled=False, operation_keys={}, new_account_key='', mailing_list_create_key='',
+        domain_operation_key='', domain_delete_key='')
 
 
 def domain_operation(domain):
@@ -806,6 +944,8 @@ def domain_operation(domain):
     action=request.form.get('action','')
     if action not in ('enable','disable','delete'):
         abort(400)
+    if not stalwart_write.jmap_operation_enabled('delete' if action=='delete' else 'update'):
+        return writes_disabled()
     key=request.form.get('idempotency_key','')
     if not re.fullmatch(r'[0-9a-f]{32}',key): abort(400)
     remote_id=request.form.get('remote_id','')
@@ -856,6 +996,9 @@ def mailing_list_operation(domain):
     action=request.form.get('action','')
     if action not in ('create','recipients','delete'):
         abort(400)
+    if not stalwart_write.jmap_operation_enabled(
+            'create' if action=='create' else 'delete' if action=='delete' else 'update'):
+        return writes_disabled()
     key=request.form.get('idempotency_key','')
     if not re.fullmatch(r'[0-9a-f]{32}',key): abort(400)
     address=request.form.get('address','').strip().lower()
@@ -922,7 +1065,7 @@ def create_account(domain):
         if not owner: abort(403)
         client_id=owner['id']
         return _create_mailbox_request(client_id,domain)
-    if not (stalwart_write.OPERATIONAL_WRITES_ENABLED and stalwart_write.JMAP_WRITE_ENABLED): return writes_disabled()
+    if not stalwart_write.jmap_operation_enabled('create'): return writes_disabled()
     owner=_unique_email_owner(domain)
     if not owner: abort(403)
     client_id=owner['id']
@@ -1069,6 +1212,16 @@ def client_list():
                 allocated_bytes=allocated, used_bytes=used)
             domains = [{'domain': item['name'], 'status': 'available'}
                        for item in live['domains']]
+            dns_by_domain={}; dkim_by_domain={}; dns_checks_by_domain={}
+            for item in live['domains']:
+                domain=item['name'].casefold()
+                zone=([{'type':'ZONE','name':domain,'content':item['dnsZoneFile']}]
+                      if isinstance(item.get('dnsZoneFile'),str) else [])
+                dns_by_domain[domain]=zone
+                signatures, _dkim_status=safe_dkim_snapshot(provider,item.get('id'))
+                dkim_by_domain[domain]=signatures
+                dns_checks_by_domain[domain], _status=safe_dns_diagnostics(domain,zone,signatures)
+            _assert_core_mail_scope(context,service.service_id,live['linked_domains'])
             accounts = [{
                 'address': item['name'],
                 'domain': item['name'].rsplit('@', 1)[-1].casefold(),
@@ -1077,7 +1230,9 @@ def client_list():
             } for item in live['accounts']]
             return render_template('maily/client_email.html', domains=domains,
                 accounts=accounts, observed_accounts=accounts, aliases=[], quota=quota,
-                dns_by_domain={}, dns_status_by_domain={}, sync_status='available',
+                dns_by_domain=dns_by_domain, dns_status_by_domain={key:'available' for key in dns_by_domain},
+                dkim_by_domain=dkim_by_domain, dns_checks_by_domain=dns_checks_by_domain,
+                dns_diagnostic_status='not verified', sync_status='available',
                 synced_at=datetime.now(timezone.utc).isoformat(),
                 csrf=core.identity.csrf_token(), lab_ui_enabled=False,
                 can_manage=core.authorization.has_current_permission('email','manage'),
@@ -1089,17 +1244,27 @@ def client_list():
     client=core.clients.current_client(); domains,accounts=client_domains(client['id'])
     initial_domains={(x['domain'],x.get('scope','local')) for x in domains}
     initial_accounts={(x['id'],x['address'],x['domain']) for x in accounts}
-    dns_by_domain={};dns_status_by_domain={}
+    dns_by_domain={};dns_status_by_domain={};dkim_by_domain={};dns_checks_by_domain={}
     try:
         provider=adapter();live=inventory(provider); sync_status='laboratory catalogue' if live.get('source')=='local_catalog' else 'available'; synced_at=live['synced_at']
         for row in domains:
             require_unchanged_client_scope(client['id'],initial_domains,initial_accounts)
-            records,status=safe_dns_snapshot(provider,row['domain'])
+            remote_domain=next((item for item in live['domains']
+                                if item.get('name','').casefold()==row['domain'].casefold()),None)
+            records=([{'type':'ZONE','name':row['domain'],'content':remote_domain['dnsZoneFile']}]
+                     if remote_domain and isinstance(remote_domain.get('dnsZoneFile'),str) else [])
+            status='available' if records else 'unavailable'
             dns_by_domain[row['domain']]=records;dns_status_by_domain[row['domain']]=status
+            signatures, _dkim_status=safe_dkim_snapshot(provider,remote_domain.get('id') if remote_domain else None)
+            dkim_by_domain[row['domain']]=signatures
+            dns_checks_by_domain[row['domain']], _status=safe_dns_diagnostics(
+                row['domain'],records,signatures)
     except EmailProviderError as exc:
         live=None;sync_status=str(exc);synced_at=None
         dns_by_domain={row['domain']:[] for row in domains}
         dns_status_by_domain={row['domain']:'unavailable' for row in domains}
+        dkim_by_domain={row['domain']:[] for row in domains}
+        dns_checks_by_domain={row['domain']:[] for row in domains}
     # External calls create a window for ownership or session changes. Re-read
     # both before returning any provider or local data, and fail closed on change.
     current_domains,current_accounts=require_unchanged_client_scope(client['id'],initial_domains,initial_accounts)
@@ -1120,8 +1285,8 @@ def client_list():
                     scoped['quota']=None;scoped['used']=None;scoped['shared_resource']=True
                 observed.append(scoped)
     from maily.adapters import stalwart_write
-    write_enabled=bool(sync_status=='available' and stalwart_write.OPERATIONAL_WRITES_ENABLED and stalwart_write.JMAP_WRITE_ENABLED)
-    return render_template('maily/client_email.html',domains=current_domains,accounts=current_accounts,observed_accounts=observed,dns_by_domain=dns_by_domain,dns_status_by_domain=dns_status_by_domain,sync_status=sync_status,synced_at=synced_at,csrf=core.identity.csrf_token(),lab_ui_enabled=_lab_ui_enabled(),can_manage=core.authorization.has_current_permission('email','manage'),write_enabled=write_enabled,new_account_keys={row['domain']:secrets.token_hex(16) for row in current_domains})
+    write_enabled=bool(sync_status=='available' and stalwart_write.all_jmap_operations_enabled())
+    return render_template('maily/client_email.html',domains=current_domains,accounts=current_accounts,observed_accounts=observed,dns_by_domain=dns_by_domain,dns_status_by_domain=dns_status_by_domain,dkim_by_domain=dkim_by_domain,dns_checks_by_domain=dns_checks_by_domain,dns_diagnostic_status='not verified',sync_status=sync_status,synced_at=synced_at,csrf=core.identity.csrf_token(),lab_ui_enabled=_lab_ui_enabled(),can_manage=core.authorization.has_current_permission('email','manage'),write_enabled=write_enabled,new_account_keys={row['domain']:secrets.token_hex(16) for row in current_domains})
 
 @bp.post('/dashboard/client/email/<domain>/accounts')
 def client_create_account(domain):
@@ -1129,5 +1294,5 @@ def client_create_account(domain):
     core.authorization.require_module('email','manage')
     client=core.clients.current_client();core.authorization.require_csrf()
     from maily.adapters import stalwart_write
-    if request.form.get('reconcile')!='yes' and not (stalwart_write.OPERATIONAL_WRITES_ENABLED and stalwart_write.JMAP_WRITE_ENABLED): return writes_disabled()
+    if request.form.get('reconcile')!='yes' and not stalwart_write.jmap_operation_enabled('create'): return writes_disabled()
     return _create_mailbox_request(client['id'],domain)

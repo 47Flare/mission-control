@@ -4,13 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "47flare-maily-plugin"
-version = "1.4.9"
+version = "1.5.0"
 description = "Independent 47Flare Email Manager plugin for Mission Control Core API 1.1.0"
 readme = "maily/README.md"
 requires-python = ">=3.11"
 dependencies = [
   "Flask>=2.2,<4",
   "requests>=2.28,<3",
+  "dnspython>=2.9.2,<3",
 ]
 
 [project.entry-points."47flare.core.plugins"]

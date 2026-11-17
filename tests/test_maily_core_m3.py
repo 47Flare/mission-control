@@ -6,7 +6,7 @@ from flask import Flask
 
 from core.contracts import ClientContext
 from maily.core_limits import MailyServiceUnavailable
-from maily.handlers.email_manager import _mail_service_live_usage, adapter
+from maily.handlers.email_manager import _mail_service_live_usage, adapter, inventory
 from maily.errors import EmailProviderError, safe_provider_error_code
 from maily.migrations import MIGRATIONS
 from maily_core_test_host import MemoryPluginStorage
@@ -43,6 +43,27 @@ class _Inventory:
             "counts": {"domains": 2, "accounts": 2},
             "capabilities": ["urn:stalwart:jmap"],
         }
+
+
+class _DomainProvider:
+    def list_principals(self, kind):
+        if kind == 'domain':
+            return [{'id': 'domain-a', 'name': 'a.example'}]
+        return [{'id': 'mail-a', 'name': 'user@a.example',
+                 'emails': ['user@a.example'], 'quota': 100, 'usedQuota': 30}]
+
+    def list_dns_records(self, _domain):
+        return [{'type': 'ZONE', 'name': 'a.example', 'content':
+                 '$ORIGIN a.example.\n@ IN MX 10 mx.a.example.\n'}]
+
+    def list_dkim_signatures(self, domain_id):
+        self.last_dkim_domain = domain_id
+        return [{'id': 'sig-a', 'domainId': domain_id, 'selector': 's1',
+                 '@type': 'Dkim1Ed25519Sha256', 'publicKey': 'public-only',
+                 'stage': 'active'}]
+
+    def list_mailing_lists(self, _domain_id):
+        return []
 
 
 class MailyCoreM3Tests(unittest.TestCase):
@@ -86,6 +107,22 @@ class MailyCoreM3Tests(unittest.TestCase):
         with self.app.app_context(), self.assertRaisesRegex(EmailProviderError, "Não configurado"):
             adapter()
 
+    def test_inventory_uses_capability_checked_read_only_snapshot(self):
+        class Provider:
+            def read_only_inventory(self):
+                return {
+                    'domains': [{'id': 'domain-a', 'name': 'a.example'}],
+                    'accounts': [{'id': 'mail-a', 'name': 'user@a.example',
+                                  'emails': ['user@a.example'], 'quota': 100,
+                                  'usedQuota': 30}],
+                }
+            def list_principals(self, _kind):
+                raise AssertionError('inventory bypassed the capability-checked adapter')
+
+        snapshot = inventory(Provider())
+        self.assertEqual([row['name'] for row in snapshot['domains']], ['a.example'])
+        self.assertEqual(snapshot['accounts_by_domain']['a.example'][0]['quota'], 100)
+
     def test_provider_errors_map_to_safe_diagnostic_codes(self):
         self.assertEqual(safe_provider_error_code(
             EmailProviderError("Autenticação ou autorização Stalwart recusada")),
@@ -96,4 +133,40 @@ class MailyCoreM3Tests(unittest.TestCase):
         self.assertEqual(safe_provider_error_code(
             EmailProviderError("sensitive or unknown response")),
             "provider_error_unspecified")
+
+    def test_core_admin_domain_renders_native_detail_and_safe_dkim(self):
+        from maily.handlers import email_manager
+        from unittest.mock import patch
+
+        class ActiveResources(_Resources):
+            def own_services(self, *, permission=None, context=None):
+                return ({'id': 'svc-a', 'service_key': 'maily.email',
+                         'name': 'Email'},)
+
+        self.services.resource_context = ActiveResources()
+        self.services.configuration = SimpleNamespace(get_secret=lambda _key: 'synthetic-secret')
+        self.services.account_context = lambda account_id: ClientContext(
+            account_id, account_id, False)
+        self.services.account_directory = SimpleNamespace(list_active=lambda: [
+            {'id': 'account-a', 'name': 'Conta A'}])
+        self.services.identity = SimpleNamespace(csrf_token=lambda: 'fixture-csrf')
+        self.services.authorization = SimpleNamespace(require_superadmin=lambda: None)
+        app = Flask(__name__, template_folder='../templates')
+        app.testing = True
+        app.jinja_env.globals['dashboard_shell_tools'] = []
+        app.extensions['maily.core'] = self.services
+        read, manage = email_manager.create_plugin_blueprints()
+        app.register_blueprint(read)
+        app.register_blueprint(manage)
+        provider = _DomainProvider()
+        with patch.object(email_manager, 'adapter', return_value=provider):
+            response = app.test_client().get('/dashboard/email/a.example')
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('Assinaturas DKIM'.encode(), response.data)
+        self.assertIn(b's1', response.data)
+        self.assertIn('Diagnóstico DNS público'.encode(), response.data)
+        self.assertIn(b'Conta A', response.data)
+        self.assertNotIn(b'privateKey', response.data)
+        self.assertIn(b'command-search', response.data)
+        self.assertNotIn(b'synthetic-secret', response.data)
 

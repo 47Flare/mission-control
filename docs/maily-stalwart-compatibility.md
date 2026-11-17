@@ -26,8 +26,10 @@ MVP.
 | Suspensão | Bloquear `authenticate`, `emailReceive` e `emailSend` conforme o modo `Inherit`/`Merge`/`Replace` | Sim | Leitura distingue suspensão completa, restrição parcial e permissões herdadas desconhecidas; escrita JMAP respeita `Inherit`/`Merge`/`Replace`, sem ensaio real |
 | Aliases | `Account.aliases` | Sim | Leitura e primitiva JMAP de adicionar/remover com resolução do domínio e verificação de proprietário; fixtures apenas |
 | Mailing lists | `x:MailingList/query`, `get`, `set` | Sim; `memberTenantId` é Enterprise | Catálogo e gestão superadmin de criação, substituição de destinatários e remoção; confirmação por leitura e journal sem endereços de membros; fixtures apenas. O objeto não documenta estado `enable`, pelo que o Maily não o inventa |
+| Assinaturas DKIM | `x:DkimSignature/query`, `get` | Sim | Consulta por domínio de seletor, algoritmo, chave pública, fase e transição; `privateKey` nunca é pedida nem projetada. Escritas permanecem fechadas e sem validação num domínio de laboratório |
 | Estado básico | `/healthz/live`, `/healthz/ready`; sessão JMAP | Sim | Diagnóstico opt-in usa `/healthz/ready` por código HTTP, capacidades JMAP e consulta de domínios; só fixtures, sem ensaio real |
 | Zona DNS proposta pelo servidor | Campo `Domain.dnsZoneFile` | Sim | Adaptador expõe o texto da zona, sem o apresentar como DNS publicado/verificado |
+| DNS público (MX, SPF, DKIM, DMARC) | Resolver DNS fornecido pelo Core | Conforme resolver | Maily compara valores esperados da zona e chaves públicas com respostas de leitura; sem porta de resolução autorizada no Core 1.1.0, o estado publicado é explicitamente «não verificado» |
 | Logs | JMAP `Log` se houver tracer de log configurado | Sim | Não implementado |
 | Métricas e histórico de entrega armazenados | `Metric` e `Trace` / stores de telemetria | Enterprise | Excluído do MVP gratuito |
 | Tenants e isolamento nativo multi-tenant | objetos/permissões `Tenant` | Enterprise | Excluído; o isolamento entre clientes continua a ser responsabilidade e bloqueio do Core/Maily |

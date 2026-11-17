@@ -227,6 +227,37 @@ class StalwartJmapTests(unittest.TestCase):
         self.assertNotIn('recipients',get_call[2]['json']['methodCalls'][0][1]['properties'])
         self.assertNotIn('enable',get_call[2]['json']['methodCalls'][0][1]['properties'])
 
+    def test_dkim_query_is_domain_scoped_and_never_requests_or_projects_private_key(self):
+        adapter, session = self.adapter([
+            Response(method_response('x:DkimSignature/query', {
+                'ids': ['sig-1'], 'total': 1,
+            })),
+            Response(method_response('x:DkimSignature/get', {'list': [{
+                'id': 'sig-1', 'domainId': 'domain-1',
+                '@type': 'Dkim1Ed25519Sha256', 'selector': 's1',
+                'publicKey': 'public-value', 'stage': 'active',
+                'privateKey': {'secret': 'never-project'},
+            }]})),
+        ])
+        signatures = adapter.list_dkim_signatures('domain-1')
+        self.assertEqual(signatures, [{
+            'id': 'sig-1', 'domainId': 'domain-1', 'selector': 's1',
+            '@type': 'Dkim1Ed25519Sha256', 'publicKey': 'public-value',
+            'stage': 'active',
+        }])
+        calls = [call[2]['json']['methodCalls'][0][1] for call in session.calls]
+        self.assertEqual(calls[0]['filter'], {'domainId': 'domain-1'})
+        self.assertNotIn('privateKey', calls[1]['properties'])
+        self.assertNotIn('never-project', str(signatures))
+
+    def test_read_query_gate_can_be_closed_independently(self):
+        from unittest.mock import patch
+        adapter, session = self.adapter([])
+        with patch('maily.adapters.stalwart.JMAP_READ_ENABLED', False), \
+             self.assertRaisesRegex(EmailProviderError, 'Consultas JMAP desativadas'):
+            adapter._jmap('x:Domain/query', {'limit': 1})
+        self.assertEqual(session.calls, [])
+
     def test_mailing_list_members_are_requested_only_for_explicit_admin_view(self):
         adapter, session = self.adapter([
             Response(method_response('x:MailingList/query', {'ids': ['l1'], 'total': 1})),
