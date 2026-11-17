@@ -1,6 +1,7 @@
 """SQL Manager plugin. It contains no credentials and opens no connections itself."""
 
 from importlib.resources import files
+from collections.abc import Mapping
 from dataclasses import replace
 from flask import Blueprint, abort, jsonify, render_template, request, session
 from core.contracts import AuthorizationRequest
@@ -8,6 +9,7 @@ from core.contracts import AuthorizationRequest
 from .policy import validate_identifier
 from .service import SqlManagerService
 from .registry import DatabaseRegistry
+from .errors import MariaDBError
 
 
 class SqlManagerPlugin:
@@ -52,7 +54,8 @@ class SqlManagerPlugin:
             except Exception:
                 return ()
 
-        def service(server_id=None):
+        def service(server_id=None, *, permission="sql-manager:view", quota_kind=None,
+                    show_quotas=False):
             try:
                 port = host_port()
                 account_id = active_account_id()
@@ -79,17 +82,32 @@ class SqlManagerPlugin:
                                              getattr(adapter, "server_id", None))
                 if adapter_server_id is not None and adapter_server_id != selected:
                     return None
-                settings = getattr(context, "settings", None)
-                if settings is not None and getattr(adapter, "config", None) is not None:
-                    overrides = {}
-                    for key, field in (("sql-manager.max_databases_per_account", "max_databases"),
-                                       ("sql-manager.max_users_per_account", "max_sql_users")):
-                        value = settings.get(key)
-                        if value is not None:
-                            overrides[field] = value
-                    if overrides:
-                        adapter.config = replace(adapter.config, **overrides)
+                config = getattr(adapter, "config", None)
+                if config is not None and (show_quotas or quota_kind):
+                    entitlements = getattr(context.services, "plugin_ports", {}).get(
+                        "core.service_entitlements")
+                    limits = None
+                    read_limits = getattr(entitlements, "limits_for_service", None)
+                    if callable(read_limits):
+                        try:
+                            limits = read_limits(
+                                "sql-manager.sql", permission=permission)
+                        except Exception:
+                            limits = None
+                    database_limit = _effective_quota(
+                        limits, "databases", config.max_databases)
+                    user_limit = _effective_quota(
+                        limits, "sql_users", config.max_sql_users)
+                    adapter.config = replace(
+                        config, max_databases=database_limit,
+                        max_sql_users=user_limit)
+                    if quota_kind == "databases" and database_limit is None:
+                        raise MariaDBError("database_quota_unavailable")
+                    if quota_kind == "sql_users" and user_limit is None:
+                        raise MariaDBError("sql_user_quota_unavailable")
                 return SqlManagerService(adapter, audit=context.services.audit)
+            except MariaDBError:
+                raise
             except Exception:
                 return None
 
@@ -99,11 +117,15 @@ class SqlManagerPlugin:
 
         def authorize_database(manager, database):
             registry = DatabaseRegistry.from_context(
-                context, getattr(manager._adapter, "service_id", None))
+                context, permission=("sql-manager:view" if request.method == "GET"
+                                     else "sql-manager:manage"))
             if registry is None:
                 return False
             records = registry.reconcile(
-                manager.list_databases(), server_id=adapter_server_id(manager._adapter))
+                manager.list_databases(),
+                permission=("sql-manager:view" if request.method == "GET"
+                            else "sql-manager:manage"),
+                server_id=adapter_server_id(manager._adapter))
             return any(record["name"] == database
                        and record["server_id"] == adapter_server_id(manager._adapter)
                        for record in records)
@@ -116,11 +138,12 @@ class SqlManagerPlugin:
         def database_list():
             manager = service()
             registry = DatabaseRegistry.from_context(
-                context, getattr(getattr(manager, "_adapter", None), "service_id", None))
+                context, permission="sql-manager:view")
             if manager is None or registry is None:
                 return jsonify({"error": "sql_adapter_unavailable"}), 503
             try:
                 records = registry.reconcile(manager.list_databases(),
+                                             permission="sql-manager:view",
                                              server_id=adapter_server_id(manager._adapter))
             except Exception:
                 _audit(context, "sql_manager.registry_reconcile", "failed")
@@ -131,14 +154,15 @@ class SqlManagerPlugin:
 
         @bp.get("/sql-manager/ui")
         def dashboard():
-            manager = service()
+            manager = service(permission="sql-manager:view", show_quotas=True)
             registry = DatabaseRegistry.from_context(
-                context, getattr(getattr(manager, "_adapter", None), "service_id", None))
+                context, permission="sql-manager:view")
             if manager is None or registry is None:
                 abort(503)
             try:
                 data = manager.overview()
                 records = registry.reconcile(data["databases"],
+                                             permission="sql-manager:view",
                                              server_id=adapter_server_id(manager._adapter))
                 details = {item["name"]: item for item in data["databases"]}
                 data["databases"] = [
@@ -156,7 +180,7 @@ class SqlManagerPlugin:
 
         @bp.get("/sql-manager/admin")
         def admin():
-            manager = service()
+            manager = service(permission="sql-manager:admin", show_quotas=True)
             if manager is None:
                 abort(503)
             return render_template("sql_manager_admin.html",
@@ -172,7 +196,8 @@ class SqlManagerPlugin:
 
         @bp.post("/sql-manager/admin/diagnostic")
         def diagnostic():
-            manager = service(body().get("server_id"))
+            manager = service(body().get("server_id"),
+                              permission="sql-manager:admin")
             if manager is None:
                 abort(503)
             try:
@@ -189,9 +214,11 @@ class SqlManagerPlugin:
             body_data = body()
             try:
                 name = validate_identifier(body_data.get("name"), kind="database")
-                manager = service(body_data.get("server_id"))
+                manager = service(body_data.get("server_id"),
+                                  permission="sql-manager:manage",
+                                  quota_kind="databases")
                 registry = DatabaseRegistry.from_context(
-                    context, getattr(getattr(manager, "_adapter", None), "service_id", None))
+                    context, permission="sql-manager:manage")
                 if manager is None or registry is None:
                     raise RuntimeError("SQL adapter unavailable")
                 if not _audit(context, "sql_manager.database_create", "requested"):
@@ -205,6 +232,8 @@ class SqlManagerPlugin:
             except ValueError as exc:
                 _audit(context, "sql_manager.database_create", "rejected")
                 return jsonify({"error": str(exc)}), 400
+            except MariaDBError as exc:
+                return jsonify({"error": exc.code}), 503
             except RuntimeError:
                 _audit(context, "sql_manager.database_create", "failed")
                 return jsonify({"error": "sql_adapter_unavailable"}), 503
@@ -221,9 +250,10 @@ class SqlManagerPlugin:
                 resource_id = body_data.get("resource_id")
                 if not isinstance(resource_id, str) or not resource_id:
                     return jsonify({"error": "resource_id_required"}), 400
-                manager = service(body_data.get("server_id"))
+                manager = service(body_data.get("server_id"),
+                                  permission="sql-manager:delete")
                 registry = DatabaseRegistry.from_context(
-                    context, getattr(getattr(manager, "_adapter", None), "service_id", None))
+                    context, permission="sql-manager:delete")
                 if registry is None or manager is None:
                     raise RuntimeError("SQL adapter unavailable")
                 resource = registry.get(resource_id, permission="sql-manager:delete")
@@ -252,13 +282,17 @@ class SqlManagerPlugin:
         def create_user():
             data = body()
             try:
-                manager = service(data.get("server_id"))
+                manager = service(data.get("server_id"),
+                                  permission="sql-manager:manage",
+                                  quota_kind="sql_users")
                 if manager is None:
                     raise RuntimeError("SQL adapter unavailable")
                 result = manager.create_user(data.get("username"), data.get("password"))
                 return jsonify(result), 201
             except ValueError as exc:
                 return jsonify({"error": str(exc)}), 400
+            except MariaDBError as exc:
+                return jsonify({"error": exc.code}), 503
             except RuntimeError:
                 return jsonify({"error": "sql_adapter_unavailable"}), 503
             except Exception as exc:
@@ -266,7 +300,8 @@ class SqlManagerPlugin:
 
         @bp.get("/sql-manager/users")
         def list_users():
-            manager = service(request.args.get("server_id"))
+            manager = service(request.args.get("server_id"),
+                              permission="sql-manager:view")
             if manager is None:
                 abort(503)
             try:
@@ -278,7 +313,8 @@ class SqlManagerPlugin:
         def rotate_password():
             data = body()
             try:
-                manager = service(data.get("server_id"))
+                manager = service(data.get("server_id"),
+                                  permission="sql-manager:manage")
                 if manager is None:
                     raise RuntimeError("SQL adapter unavailable")
                 return jsonify(manager.rotate_user_password(
@@ -292,7 +328,8 @@ class SqlManagerPlugin:
         def delete_user():
             data = body()
             try:
-                manager = service(data.get("server_id"))
+                manager = service(data.get("server_id"),
+                                  permission="sql-manager:delete")
                 if manager is None:
                     raise RuntimeError("SQL adapter unavailable")
                 return jsonify(manager.delete_user(data.get("username")))
@@ -303,8 +340,10 @@ class SqlManagerPlugin:
 
         @bp.route("/sql-manager/privileges", methods=["GET", "POST", "DELETE"])
         def privileges():
+            permission = ("sql-manager:view" if request.method == "GET"
+                          else "sql-manager:manage")
             manager = service(request.args.get("server_id") if request.method == "GET"
-                              else body().get("server_id"))
+                              else body().get("server_id"), permission=permission)
             if manager is None:
                 abort(503)
             database = (request.args.get("database") if request.method == "GET"
@@ -384,6 +423,24 @@ def _audit(context, event, result, resource_id=None):
 
 def create_plugin():
     return SqlManagerPlugin()
+
+
+def _effective_quota(limits, key, provider_limit):
+    """Return a fail-closed effective count ceiling from Core entitlement + host cap."""
+    value = None
+    if isinstance(limits, Mapping):
+        entry = limits.get(key)
+        if isinstance(entry, Mapping) and entry.get("unit") == "count":
+            candidate = entry.get("value")
+            if type(candidate) is int and 0 <= candidate <= 2**63 - 1:
+                value = candidate
+    if value is None:
+        return None
+    if provider_limit is not None:
+        if type(provider_limit) is not int or not 0 <= provider_limit <= 2**63 - 1:
+            return None
+        value = min(value, provider_limit)
+    return value
 
 
 def _can(context, permission):

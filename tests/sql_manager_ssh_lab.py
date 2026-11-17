@@ -150,7 +150,7 @@ class CT47003SshMariaDBLab(unittest.TestCase):
     def _config(cls, prefix, user_prefix, password, server_id, account_id,
                 max_databases=None):
         return MariaDBConfig(
-            server_id=server_id, service_id="sql-manager.sql", host="localhost", port=3306,
+            server_id=server_id, host="localhost", port=3306,
             username="codex_mgr", password=password,
             ca_file="/var/lib/mysql-lab-ssl/ca.crt", database_prefix=prefix,
             sql_user_prefix=user_prefix, sql_user_host="localhost",
@@ -244,7 +244,7 @@ class CT47003SshMariaDBLab(unittest.TestCase):
         self.assertEqual(self.adapter_a.get_sql_user_privileges(self.user_a, self.db_a)
                          ["privileges"], ["SELECT"])
         client_config = MariaDBConfig(
-            server_id="lab-sql", service_id="sql-manager.sql", host="localhost", port=3306,
+            server_id="lab-sql", host="localhost", port=3306,
             username=self.user_a, password=self.sql_password,
             ca_file="/var/lib/mysql-lab-ssl/ca.crt", database_prefix="codex_lab_m7a_",
             ssh=self.ssh, connect_timeout=3, read_timeout=5, write_timeout=5)

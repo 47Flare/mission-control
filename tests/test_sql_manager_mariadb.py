@@ -184,7 +184,7 @@ class FakeTransport:
 
 
 def config(**overrides):
-    values = dict(server_id="srv-lab", service_id="svc-lab", host="db.lab.example", port=3306,
+    values = dict(server_id="srv-lab", host="db.lab.example", port=3306,
                   username="sql_manager", password="synthetic-only",
                   ca_file="C:/lab/ca.pem", database_prefix="acctadb_",
                   sql_user_prefix="acctausr_", sql_user_host="localhost",

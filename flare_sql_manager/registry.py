@@ -14,13 +14,20 @@ class DatabaseRegistry:
         self._service_id = service_id
 
     @classmethod
-    def from_context(cls, context, service_id):
+    def from_context(cls, context, *, permission):
         try:
             view = getattr(context.services, "resources", None)
             resolver = getattr(context.services, "client_context", None)
             client = resolver() if callable(resolver) else None
             account_id = getattr(client, "access_account_id", None)
-            return cls(view, account_id, service_id) if view is not None else None
+            resolve_service_id = getattr(view, "resolve_service_id", None)
+            if (view is None or not callable(resolve_service_id)
+                    or not isinstance(account_id, str) or not account_id):
+                return None
+            service_id = resolve_service_id(SERVICE_ID, permission=permission)
+            if not isinstance(service_id, str) or not service_id:
+                return None
+            return cls(view, account_id, service_id)
         except Exception:
             return None
 
@@ -45,7 +52,7 @@ class DatabaseRegistry:
         return self._view.register(self._account_id, self._service_id, RESOURCE_TYPE,
                                    external_ref, metadata)
 
-    def reconcile(self, records, *, server_id=None):
+    def reconcile(self, records, *, permission, server_id=None):
         normalized = [self._metadata(record) for record in records]
         current = {(item["server_id"], item["database_name"]) for item in normalized}
         servers = {item["server_id"] for item in normalized}
@@ -54,7 +61,7 @@ class DatabaseRegistry:
         stale_servers = {server_id} if isinstance(server_id, str) and server_id else servers
         for item in normalized:
             self.register(item)
-        discovered = self._view.discover(RESOURCE_TYPE, permission="sql-manager:view")
+        discovered = self._view.discover(RESOURCE_TYPE, permission=permission)
         visible = []
         for resource in discovered:
             if resource.service_id != self._service_id:

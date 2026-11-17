@@ -1,6 +1,6 @@
 # 47Flare Mission Control
 
-O estado atual do SQL Manager (versão 0.5.0) está documentado em [`docs/SQL_MANAGER_M7_SSH.md`](docs/SQL_MANAGER_M7_SSH.md); a especificação pronta para integração da porta e catálogo Atlas está em [`docs/SQL_MANAGER_ATLAS_PORT_V1.md`](docs/SQL_MANAGER_ATLAS_PORT_V1.md).
+O estado atual do SQL Manager (versão 0.6.0) e as correções de compatibilidade com o resolver, Resource Registry e Service Entitlements Atlas estão documentados em [`docs/SQL_MANAGER_M9.md`](docs/SQL_MANAGER_M9.md). O histórico funcional da versão 0.5.0 está em [`docs/SQL_MANAGER_M7_SSH.md`](docs/SQL_MANAGER_M7_SSH.md); a especificação da porta host-owned está em [`docs/SQL_MANAGER_ATLAS_PORT_V1.md`](docs/SQL_MANAGER_ATLAS_PORT_V1.md).
 
 O 47Flare Mission Control está em desenvolvimento, não em produção comercial. `https://47flare.com/dashboard/` é o ambiente publicado de desenvolvimento usado para testar e evoluir o produto. O estado publicado nesse endereço não representa, por si só, uma produção comercial.
 

@@ -13,7 +13,6 @@ from .sql_users import MariaDBUserOperations
 @dataclass(frozen=True)
 class MariaDBConfig:
     server_id: str
-    service_id: str
     host: str
     port: int
     username: str
@@ -34,8 +33,6 @@ class MariaDBConfig:
     def __post_init__(self):
         if not isinstance(self.server_id, str) or not self.server_id or len(self.server_id) > 128:
             raise ValueError("server_id_invalid")
-        if not isinstance(self.service_id, str) or not self.service_id or len(self.service_id) > 128:
-            raise ValueError("sql_service_association_unavailable")
         if not isinstance(self.host, str) or not self.host or len(self.host) > 253:
             raise ValueError("sql_host_invalid")
         if type(self.port) is not int or not 1 <= self.port <= 65535:
@@ -53,7 +50,7 @@ class MariaDBConfig:
         if self.sql_user_host and not re.fullmatch(r"(?:localhost|[A-Za-z0-9][A-Za-z0-9.-]{0,252})", self.sql_user_host):
             raise ValueError("sql_user_host_invalid")
         for quota in (self.max_databases, self.max_sql_users):
-            if quota is not None and (type(quota) is not int or not 0 <= quota <= 100000):
+            if quota is not None and (type(quota) is not int or not 0 <= quota <= 2**63 - 1):
                 raise ValueError("sql_quota_invalid")
         for timeout in (self.connect_timeout, self.read_timeout, self.write_timeout):
             if type(timeout) is not int or not 1 <= timeout <= 120:
@@ -110,15 +107,13 @@ class MariaDBAdapter(MariaDBUserOperations):
     credentials. Each call gets a fresh TLS-verified connection.
     """
 
-    def __init__(self, config, transport=None, *, semaphore=None, account_id=None,
-                 service_id=None):
+    def __init__(self, config, transport=None, *, semaphore=None, account_id=None):
         if not isinstance(config, MariaDBConfig):
             raise TypeError("MariaDBConfig required")
         self.config = config
         self.transport = transport or PyMySQLTransport()
         self._semaphore = semaphore or threading.BoundedSemaphore(config.max_concurrent)
         self.account_id = account_id
-        self.service_id = service_id
 
     @contextmanager
     def _connection(self):
@@ -288,4 +283,4 @@ class MariaDBAdapterProvider:
                 semaphore = threading.BoundedSemaphore(config.max_concurrent)
                 self._semaphores[config.server_id] = semaphore
         return MariaDBAdapter(config, self._transport_factory(), semaphore=semaphore,
-                              account_id=account_id, service_id=config.service_id)
+                              account_id=account_id)

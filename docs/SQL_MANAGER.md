@@ -1,4 +1,6 @@
-# Atlas SQL Manager — Missão 4
+# Atlas SQL Manager — Missão 4 (histórico)
+
+> A implementação atual 0.6.0 e o estado desta missão estão em [SQL_MANAGER_M9.md](SQL_MANAGER_M9.md). Este ficheiro conserva o relatório da Missão 4 e não descreve os requisitos de integração atuais.
 
 > Relatório histórico da versão 0.4.0. O estado e a implementação atual da versão 0.5.0, incluindo SSH opcional, seleção de servidor, testes CT 47003 e limitações do host, estão em [SQL_MANAGER_M7_SSH.md](SQL_MANAGER_M7_SSH.md).
 

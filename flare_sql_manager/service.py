@@ -65,13 +65,11 @@ class SqlManagerService:
         databases = self._adapter.list_databases()
         users = self._adapter.list_sql_users()
         config = getattr(self._adapter, "config", None)
-        service_id = getattr(self._adapter, "service_id", None)
         return {
             "databases": databases,
             "users": users,
             "server_id": getattr(config, "server_id",
                                   getattr(self._adapter, "server_id", "unavailable")),
-            "service_id": service_id,
             "database_limit": getattr(config, "max_databases", None),
             "user_limit": getattr(config, "max_sql_users", None),
             "storage_bytes": sum(item.get("bytes_used", 0) for item in databases),

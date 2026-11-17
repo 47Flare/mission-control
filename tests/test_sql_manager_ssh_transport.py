@@ -10,7 +10,7 @@ FINGERPRINT = "SHA256:" + "A" * 43
 
 
 def self_config(server_id):
-    return MariaDBConfig(server_id=server_id, service_id="sql-manager.sql",
+    return MariaDBConfig(server_id=server_id,
                          host="db.example", port=3306, username="manager",
                          password="not-a-real-secret", ca_file="/tmp/lab-ca.crt",
                          database_prefix="acct_")

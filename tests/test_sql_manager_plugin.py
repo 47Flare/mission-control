@@ -11,6 +11,7 @@ from core.csrf import SessionCSRF
 from core.plugin_registry import manifest_from_mapping
 from core.plugins import PluginSource
 from core.resource_registry import SQLiteResourceRegistry
+from flare_sql_manager.mariadb import MariaDBConfig
 from flare_sql_manager import create_plugin
 
 
@@ -47,15 +48,26 @@ class FakeAudit:
         self.events.append((event, dict(fields)))
 
 
+class FakeEntitlements:
+    def __init__(self, limits):
+        self.limits = limits
+        self.calls = []
+
+    def limits_for_service(self, service_key, *, permission):
+        self.calls.append((service_key, permission))
+        return dict(self.limits)
+
+
 class FakeAdapter:
     def __init__(self, server_id, databases):
         self.server_id = server_id
-        self.service_id = "svc-a" if server_id == "server-a" else "svc-b"
         self.databases = databases
         self.users = {}
-        self.config = type("Config", (), {"server_id": server_id,
-                                           "max_databases": 8,
-                                           "max_sql_users": 8})()
+        self.config = MariaDBConfig(
+            server_id=server_id, host="db.synthetic.invalid", port=3306,
+            username="sql_manager", password="synthetic-only",
+            ca_file="C:/lab/ca.pem", database_prefix="acctadb_" if server_id != "server-b" else "acctbdb_",
+            sql_user_prefix="acctausr_", max_databases=8, max_sql_users=8)
 
     def list_databases(self):
         return [dict(name=name, server_id=self.server_id,
@@ -134,9 +146,11 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
             ("account-b", "svc-b"): "sql-manager",
         }
         self.service_rows = {
-            "account-a": ({"id": "svc-a", "name": "SQL", "service_type": "sql-manager.sql",
+            "account-a": ({"id": "svc-a", "name": "SQL", "status": "active",
+                           "catalog_status": "active", "service_type": "sql-manager.sql",
                            "plugin_id": "sql-manager", "service_key": "sql-manager.sql"},),
-            "account-b": ({"id": "svc-b", "name": "SQL", "service_type": "sql-manager.sql",
+            "account-b": ({"id": "svc-b", "name": "SQL", "status": "active",
+                           "catalog_status": "active", "service_type": "sql-manager.sql",
                            "plugin_id": "sql-manager", "service_key": "sql-manager.sql"},),
         }
         self.registry_store = SQLiteResourceRegistry(
@@ -153,7 +167,7 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
         self.manifest = replace(self.manifest, services=("sql-manager.sql",))
         self.source = PluginSource(
             self.manifest, create_plugin,
-            port_keys=("sql-manager.sql",),
+            port_keys=("sql-manager.sql", "core.service_entitlements"),
             resource_read_types=("database",),
         )
         self.services = type("Services", (), {})()
@@ -163,7 +177,12 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
         self.services.client_context = lambda: ClientContext(self.identity.account, self.identity.account)
         self.services.hosting_context = None
         self.services.secrets = None
-        self.services.plugin_ports = {"sql-manager.sql": self.provider}
+        self.entitlements = FakeEntitlements({
+            "databases": {"value": 8, "unit": "count"},
+            "sql_users": {"value": 8, "unit": "count"},
+        })
+        self.services.plugin_ports = {"sql-manager.sql": self.provider,
+                                      "core.service_entitlements": self.entitlements}
         self.services.resource_registry = self.registry_store
         self.services.resources = self.registry_store.for_plugin(
             "sql-manager", self.manifest,
@@ -261,6 +280,43 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
         self.assertEqual(response.status_code, 503)
         self.assertNotIn("acctadb_noaudit", self.provider.adapters["account-a"].databases)
 
+    def test_service_entitlement_is_required_and_provider_cap_can_only_narrow(self):
+        app = self.create_app()
+        client, token = self.client_with_csrf(app)
+        self.authorization.allowed.add("sql-manager:manage")
+        self.entitlements.limits = {}
+        denied = client.post("/sql-manager/databases", json={"name": "acctadb_quota"},
+                             headers={"X-CSRF-Token": token})
+        self.assertEqual(denied.status_code, 503)
+        self.assertEqual(denied.json["error"], "database_quota_unavailable")
+        self.assertNotIn("acctadb_quota", self.provider.adapters["account-a"].databases)
+        self.entitlements.limits = {
+            "databases": {"value": 10, "unit": "count"},
+            "sql_users": {"value": 7, "unit": "count"},
+        }
+        self.provider.adapters["account-a"].config = __import__("dataclasses").replace(
+            self.provider.adapters["account-a"].config, max_databases=2, max_sql_users=4)
+        created = client.post("/sql-manager/databases", json={"name": "acctadb_quota"},
+                              headers={"X-CSRF-Token": token})
+        self.assertEqual(created.status_code, 201, created.get_json())
+        self.assertEqual(self.provider.adapters["account-a"].config.max_databases, 2)
+        self.assertEqual(self.entitlements.calls[-1],
+                         ("sql-manager.sql", "sql-manager:manage"))
+
+    def test_bad_entitlement_unit_or_type_fails_closed(self):
+        app = self.create_app()
+        client, token = self.client_with_csrf(app)
+        self.authorization.allowed.add("sql-manager:manage")
+        for limits in (
+                {"databases": {"value": 2, "unit": "bytes"}},
+                {"databases": {"value": True, "unit": "count"}},
+                {"databases": {"value": -1, "unit": "count"}}):
+            self.entitlements.limits = limits
+            response = client.post("/sql-manager/databases", json={"name": "acctadb_badquota"},
+                                   headers={"X-CSRF-Token": token})
+            self.assertEqual(response.status_code, 503)
+            self.assertNotIn("acctadb_badquota", self.provider.adapters["account-a"].databases)
+
     def test_registry_isolates_accounts_and_resource_ids(self):
         app = self.create_app()
         client, token = self.client_with_csrf(app)
@@ -322,17 +378,18 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
                                      headers={"X-CSRF-Token": token}).status_code, 403)
 
     def test_missing_port_and_disabled_plugin_fail_closed(self):
-        self.services.plugin_ports = {}
+        self.services.plugin_ports = {"core.service_entitlements": self.entitlements}
         app = self.create_app()
         client, token = self.client_with_csrf(app)
         self.assertEqual(client.get("/sql-manager").status_code, 503)
-        self.services.plugin_ports = {"sql-manager.sql": self.provider}
+        self.services.plugin_ports = {"sql-manager.sql": self.provider,
+                                      "core.service_entitlements": self.entitlements}
         app_disabled = self.create_app(enabled=False)
         self.assertEqual(app_disabled.test_client().get("/sql-manager").status_code, 404)
 
     def test_registry_scope_must_be_host_approved(self):
         source_without_scope = PluginSource(
-            self.manifest, create_plugin, port_keys=("sql-manager.sql",))
+            self.manifest, create_plugin, port_keys=("sql-manager.sql", "core.service_entitlements"))
         app = create_core_app(
             secret_key="sql-manager-synthetic-test-session-key-only",
             services=self.services, sources=(source_without_scope,),
@@ -346,7 +403,6 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
         class MultiProvider:
             def __init__(self):
                 second = FakeAdapter("server-a2", {"acctadb_second"})
-                second.service_id = "svc-a"
                 self.adapters = {
                     ("account-a", "server-a"): FakeAdapter("server-a", {"acctadb_demo"}),
                     ("account-a", "server-a2"): second,

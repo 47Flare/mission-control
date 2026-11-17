@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "47flare-sql-manager-plugin"
-version = "0.5.0"
+version = "0.6.0"
 description = "Independent SQL resource management plugin for Atlas Core API 1.1"
 requires-python = ">=3.11"
 dependencies = ["Flask>=2.2,<4"]
@@ -14,7 +14,7 @@ mariadb = ["PyMySQL==1.2.3"]
 ssh = ["PyMySQL==1.2.3", "paramiko==5.1.0"]
 
 [project.entry-points."47flare.core.plugins"]
-sql_manager = "flare_sql_manager:create_plugin"
+"sql-manager" = "flare_sql_manager:create_plugin"
 
 [tool.setuptools]
 packages = ["flare_sql_manager"]

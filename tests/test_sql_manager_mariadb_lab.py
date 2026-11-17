@@ -23,7 +23,7 @@ class MariaDBDisposableLabTests(unittest.TestCase):
             raise unittest.SkipTest("disposable MariaDB lab credentials or TLS CA are not configured")
         cls.host = host
         cls.config = MariaDBConfig(
-            server_id="loopback-disposable-lab", service_id="svc-loopback-lab", host=host,
+            server_id="loopback-disposable-lab", host=host,
             port=int(os.environ.get("SQL_MANAGER_LAB_PORT", "3306")),
             username=os.environ["SQL_MANAGER_LAB_USER"],
             password=os.environ["SQL_MANAGER_LAB_PASSWORD"],
@@ -39,7 +39,7 @@ class MariaDBDisposableLabTests(unittest.TestCase):
     def adapter_for(self, account, db_prefix, user_prefix, *, max_databases=20,
                     max_sql_users=20):
         return MariaDBAdapter(MariaDBConfig(
-            server_id=self.config.server_id, service_id=self.config.service_id, host=self.config.host,
+            server_id=self.config.server_id, host=self.config.host,
             port=self.config.port, username=self.config.username,
             password=self.config.password, ca_file=self.config.ca_file,
             database_prefix=db_prefix, sql_user_prefix=user_prefix,
