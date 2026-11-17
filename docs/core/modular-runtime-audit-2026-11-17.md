@@ -31,9 +31,9 @@ The Maily M2 report was based on the legacy vhost and did not inspect the standa
 
 ## Candidate generic quantitative contract
 
-This branch adds an additive optional `core.service_entitlements` capability. Immutable package versions can store generic numeric ceilings under a manifest service key, with plugin-defined limit names and explicit units. The host validates active identity, account context, declared/effective permission and active service association before returning a read-only projection; multiple active package ceilings combine by minimum and unit conflicts fail closed. The plugin remains responsible for enforcing the resulting values against its own external system. This code is a **local candidate** until its commit and release record are published; the active CT release does not contain this port. No Maily catalog allowlist or installation is changed here.
+Release `atlas-service-entitlements-7eda848` now publishes the additive optional `core.service_entitlements` capability. Immutable package versions can store generic numeric ceilings under a manifest service key, with plugin-defined limit names and explicit units. The host validates active identity, account context, declared/effective permission and active service association before returning a read-only projection; multiple active package ceilings combine by minimum and unit conflicts fail closed. The plugin remains responsible for enforcing the resulting values against its own external system. No Maily catalog allowlist or installation is changed here.
 
-The extension reuses the existing package-version JSON and does not require a database schema migration. Its focused tests and the Core suite must pass before publishing it. A published release must explicitly identify the new port and host allowlist requirement.
+The extension reuses the existing package-version JSON and required no database schema migration. Its focused tests and the Core suite passed before publication. A consuming plugin must still request `core.service_entitlements` in its distribution's `port_keys` and receive host approval in the private catalog.
 
 ## Verification summary
 
