@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="{{ 'en' if language == 'en' else 'pt-PT' }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>{{ 'Bad request' if language == 'en' else 'Pedido inválido' }} · 47Flare</title>
+  <style>
+    :root{color-scheme:light dark;font:16px/1.5 system-ui,sans-serif;--page:#f2f7f5;--surface:#fff;--text:#132c27;--muted:#526e67;--accent:#087e76;--border:#b4cbc4}
+    @media(prefers-color-scheme:dark){:root{--page:#071210;--surface:#13221e;--text:#eff6f4;--muted:#a8bbb7;--accent:#8bded2;--border:#29453e}}
+    *{box-sizing:border-box}body{min-height:100vh;margin:0;padding:24px;display:grid;place-items:center;color:var(--text);background:radial-gradient(ellipse at top left,#d2efe6,var(--page) 60%)}
+    main{width:min(100%,560px);padding:clamp(24px,7vw,36px);border:1px solid var(--border);border-radius:20px;background:var(--surface)}h1{margin:0 0 8px;font-size:1.75rem}p{color:var(--muted)}
+  </style>
+</head>
+<body><main role="alert">
+  {% if language == 'en' %}
+    <h1>Bad request</h1><p>This request is invalid or has expired. Reload the page and try again.</p>
+  {% else %}
+    <h1>Pedido inválido</h1><p>O pedido é inválido ou expirou. Atualiza a página e tenta novamente.</p>
+  {% endif %}
+</main></body>
+</html>

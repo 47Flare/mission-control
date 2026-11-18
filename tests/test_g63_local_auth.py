@@ -62,10 +62,11 @@ class LocalAuthTests(unittest.TestCase):
         with self.client.session_transaction() as sess:
             return sess["csrf"]
 
-    def login(self, username="owner-admin@example.test", password=PASSWORD):
+    def login(self, username="owner-admin@example.test", password=PASSWORD, headers=None):
         token = self.csrf()
         return self.client.post("/dashboard/login", data={
-            "username": username, "password": password, "csrf_token": token})
+            "username": username, "password": password, "csrf_token": token},
+            headers=headers)
 
     def test_schema_is_explicit_versioned_and_bootstrap_is_one_time(self):
         connection = sqlite3.connect(self.db)
@@ -225,6 +226,33 @@ class LocalAuthTests(unittest.TestCase):
         self.assertEqual(known.status_code, unknown.status_code)
         self.assertEqual(known.get_data(), unknown.get_data())
         self.assertIn(b"Credenciais inv\xc3\xa1lidas", known.get_data())
+
+    def test_invalid_credentials_follow_the_browser_language(self):
+        self.bootstrap_admin()
+        english = self.login(password=BAD_PASSWORD, headers={"Accept-Language": "en"})
+        portuguese = self.login(password=BAD_PASSWORD, headers={"Accept-Language": "pt-PT"})
+        self.assertEqual(english.status_code, 401)
+        self.assertIn(b"Invalid credentials or account unavailable.", english.data)
+        self.assertNotIn("Credenciais", english.get_data(as_text=True))
+        self.assertEqual(portuguese.status_code, 401)
+        self.assertIn("Credenciais inválidas".encode("utf-8"), portuguese.data)
+        self.assertNotIn(b"Invalid credentials", portuguese.data)
+
+    def test_invalid_login_csrf_has_a_localized_safe_400_page(self):
+        self.bootstrap_admin()
+        self.client.get("/dashboard/login")
+        english = self.client.post("/dashboard/login", data={
+            "username": "owner-admin@example.test", "password": BAD_PASSWORD},
+            headers={"Accept-Language": "en"})
+        portuguese = self.client.post("/dashboard/login", data={
+            "username": "owner-admin@example.test", "password": BAD_PASSWORD},
+            headers={"Accept-Language": "pt-PT"})
+        self.assertEqual(english.status_code, 400)
+        self.assertIn(b"This request is invalid or has expired", english.data)
+        self.assertNotIn(b"The browser (or proxy)", english.data)
+        self.assertEqual(portuguese.status_code, 400)
+        self.assertIn("O pedido é inválido ou expirou".encode("utf-8"), portuguese.data)
+        self.assertEqual(english.headers["Cache-Control"], "no-store")
 
     def test_progressive_identity_lock_is_persistent_and_success_resets_failures(self):
         now = [1000.0]

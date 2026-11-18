@@ -683,6 +683,14 @@ def create_local_auth_components(database_path: str | Path, *, rate_limit_key: b
 def _create_local_login_blueprint(store, identity, sessions, csrf):
     bp = Blueprint("standalone_local_auth", __name__)
 
+    @bp.errorhandler(400)
+    def bad_auth_request(_error):
+        language = request.accept_languages.best_match(["pt", "en"]) or "pt"
+        response = current_app.make_response((render_template(
+            "standalone_bad_request.html", language=language), 400))
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
     @bp.get("/dashboard/login")
     def login_page():
         if identity.current_identity() is not None:
@@ -794,4 +802,7 @@ def _create_local_login_blueprint(store, identity, sessions, csrf):
 
 
 def _invalid_credentials():
-    return "Credenciais inválidas ou conta indisponível.", 401
+    language = request.accept_languages.best_match(["pt", "en"]) or "pt"
+    message = ("Invalid credentials or account unavailable." if language == "en"
+               else "Credenciais inválidas ou conta indisponível.")
+    return message, 401
