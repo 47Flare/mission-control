@@ -11,6 +11,8 @@ from core.plugins import PluginContext, PluginManager, PluginSource
 from core.resource_registry import (ResourceRegistryConflict,
                                     ResourceRegistryDenied,
                                     SQLiteResourceRegistry)
+from core.application_gateway_resource_resolver import (
+    HostResourceMetadataResolver, ResourceMetadataScope)
 from core.csrf import SessionCSRF
 from flask import Flask
 
@@ -388,6 +390,56 @@ class ResourceRegistryTests(unittest.TestCase):
         self.assertEqual(row["status"], "unavailable")
         self.assertFalse(row["provider_active"])
         self.assertTrue(row["provider_epoch_current"])
+
+    def test_host_metadata_resolution_is_account_service_and_lifecycle_scoped(self):
+        resource = self.register("domainer", "acct_a", "domain", "host-domain-a",
+                                 {"fqdn": "a.example"})
+        service_id = "domainer-acct_a"
+        resolve = self.registry.resolve_active_resource_metadata
+        common = {"plugin_id": "domainer", "service_id": service_id,
+                  "resource_type": "domain", "resource_id": resource.id,
+                  "active_plugin": lambda plugin_id: self.active.get(plugin_id) is True,
+                  "allowed_metadata_keys": ("fqdn", "unlisted")}
+        self.assertEqual(resolve(account_id="acct_a", **common), {"fqdn": "a.example"})
+        self.assertIsNone(resolve(account_id="acct_b", **common))
+        self.assertIsNone(resolve(account_id="acct_a", **{**common,
+                              "service_id": "domainer-acct_b"}))
+        self.active["domainer"] = False
+        self.assertIsNone(resolve(account_id="acct_a", **common))
+
+    def test_host_metadata_resolution_does_not_return_unapproved_fields(self):
+        resource = self.register("domainer", "acct_a", "domain", "host-domain-safe",
+                                 {"fqdn": "safe.example"})
+        result = self.registry.resolve_active_resource_metadata(
+            account_id="acct_a", plugin_id="domainer", service_id="domainer-acct_a",
+            resource_type="domain", resource_id=resource.id,
+            active_plugin=lambda plugin_id: self.active.get(plugin_id) is True,
+            allowed_metadata_keys=("fqdn",))
+        self.assertEqual(result, {"fqdn": "safe.example"})
+        self.assertNotIn("external_ref", result)
+        self.assertNotIn("account_id", result)
+
+    def test_gateway_broker_resolver_returns_only_host_approved_metadata(self):
+        resource = self.register("domainer", "acct_a", "domain", "broker-domain-a",
+                                 {"fqdn": "broker.example"})
+        resolver = HostResourceMetadataResolver(
+            self.registry,
+            scope=ResourceMetadataScope("domainer", "domain", ("fqdn",), ("fqdn",)),
+            active_plugin=lambda plugin_id: self.active.get(plugin_id) is True)
+        expected = {"account_id": "acct_a", "resource_id": resource.id,
+                    "service_id": "domainer-acct_a", "resource_type": "domain",
+                    "status": "active", "fqdn": "broker.example"}
+        self.assertEqual(resolver("acct_a", resource.id, "domainer-acct_a"), expected)
+        self.assertIsNone(resolver("acct_b", resource.id, "domainer-acct_a"))
+        self.assertIsNone(resolver("acct_a", resource.id, "domainer-acct_b"))
+        self.active["domainer"] = False
+        self.assertIsNone(resolver("acct_a", resource.id, "domainer-acct_a"))
+
+    def test_gateway_broker_resolver_rejects_unconfigured_metadata_projection(self):
+        with self.assertRaises(ValueError):
+            ResourceMetadataScope("domainer", "domain", (), ())
+        with self.assertRaises(ValueError):
+            ResourceMetadataScope("domainer", "domain", ("fqdn",), ("server_id",))
 
     def test_registration_idempotence_metadata_contract_and_revocation(self):
         first = self.register("domainer", "acct_a", "domain", "d-a", {"fqdn": "a.example"})
