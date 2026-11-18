@@ -288,7 +288,8 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
                 dashboard_pinned_paths=preferences["pinned_paths"],
                 dashboard_pins_enabled=preferences["enabled"],
                 dashboard_logout_enabled=(
-                    "47flare.lab.oauth_flow" in current_app.extensions
+                    "47flare.identity.local_auth" in current_app.extensions
+                    or "47flare.lab.oauth_flow" in current_app.extensions
                     or "47flare.identity.oauth_flow" in current_app.extensions),
                 client_module_links=data["client_links"],
                 ticket_module_access=data["ticket_access"],

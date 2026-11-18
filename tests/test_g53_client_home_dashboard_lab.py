@@ -125,6 +125,25 @@ class G53ClientHomeDashboardLabTests(unittest.TestCase):
         self.assertIn("Cliente Exemplo", body)
         self.assertIn("Recursos disponíveis", body)
 
+    def test_client_local_auth_shows_the_existing_csrf_logout_form(self):
+        self._login("client")
+        # Model the published DEV auth provider: the session is authenticated
+        # by Core local_auth, not by the synthetic OAuth runner.
+        self.app.extensions.pop("47flare.lab.oauth_flow", None)
+        self.app.extensions["47flare.identity.local_auth"] = object()
+
+        response = self.http.get("/dashboard/client/")
+        self.assertEqual(response.status_code, 200)
+        body = response.get_data(as_text=True)
+        self.assertIn('action="/dashboard/logout"', body)
+        self.assertIn('name="csrf"', body)
+        self.assertIn("Terminar sessão", body)
+
+        logout = self.http.post(
+            "/dashboard/logout", data={"csrf": self._csrf()})
+        self.assertEqual(logout.status_code, 303)
+        self.assertEqual(self.http.get("/dashboard/client/").status_code, 302)
+
     def _csrf(self):
         with self.http.session_transaction() as session:
             return session["csrf"]
