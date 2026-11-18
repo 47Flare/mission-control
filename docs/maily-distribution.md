@@ -3,7 +3,7 @@
 ## Artifact
 
 - Distribution: `47flare-maily-plugin` (Core allowlist)
-- Version: `1.3.0`
+- Version: `1.6.8`
 - Python: `>=3.11`
 - Core API: exactly `1.1.0`
 - Typed plugin configuration schema version: `1` (Core admin metadata)
@@ -80,3 +80,56 @@ confirmed network and operational guards, rolled back to 1.1.0, and restored
 `c9a7d1d40467418e9dbe86556fdaceaa41b5c72cc24a51ae0940ee97e1698b25`.
 This is a synthetic local Core harness and does not constitute installation in
 the published DEV host or a live Stalwart test.
+
+## DEV release 1.6.7 — M6.5.1
+
+- Source commit: `dc80ca9047975759c2e8519ea85de79707f3ba9e` on `agent/maily-plugin`.
+- Wheel SHA-256: `fa4f958832005df2f69bbe46cce176debb790e5083871d18c989df051e3b5e01`.
+- Domain detail joins live principals using the adapter's normalized
+  `principal_id` and `address` projection. Contract totals use only explicitly
+  linked mailboxes and observed quota values.
+- Stalwart account state follows its permission model: required permissions
+  explicitly enabled are active, all required permissions disabled are
+  suspended, partial denial is restricted, and inherited or indeterminate
+  permission state is shown as “Não determinado”. Stalwart documents that
+  accounts have no `enabled` flag; suspension is represented by disabled
+  permissions.
+- Operation IDs serve as durable correlation IDs across the Maily journal,
+  Core audit records and structured logs. Failure logs contain only sanitized
+  identifiers, phase, code and exception type.
+- Validation: 64 targeted Maily tests, 9 Plugin Source Catalog tests, installed
+  wheel entry-point/manifest probe and `pip check` passed. Core health returned
+  `ok`; Plugin Manager showed Maily 1.6.7 and all other listed plugins active.
+- The laboratory mailbox remains associated at 512 MiB. The page shows 1/3
+  boxes, 512 MiB / 3 GiB contracted and 2.5 GiB available. Its state is
+  “Não determinado” because inherited permissions do not establish effective
+  active status.
+- All global Stalwart write flags remain false. No remote write or mailbox
+  change was performed for this release.
+- Backup and rollback artifacts are stored at
+  `/opt/47flare-core-standalone/backups/maily-1.6.7-preinstall-20261118T163245Z`.
+  All three SQLite backups passed `integrity_check` and `foreign_key_check`.
+
+## DEV release 1.6.8 — active-association limit accounting
+
+- Source commit: `c3e1b94640ba80d453815920e1840d77a1b3ecc4` on `agent/maily-plugin`.
+- Wheel SHA-256: `a7bc8772b40ecdf7085c70a65d947e0b157f9de31efaf72ad53946e05e94b69f`.
+- A mailbox in pending revocation is excluded from active mailbox counts and
+  storage allocation until its association is active again.
+- Validation: 73 Maily and Plugin Source Catalog tests, installed wheel
+  entry-point/manifest probe and `pip check` passed. Core health returned `ok`.
+- The authenticated email page shows the existing laboratory box associated,
+  1/3 boxes, 512 MiB / 3 GiB contracted and 2.5 GiB available. The remote
+  principal remains present with status “Não determinado”.
+- Plugin Manager reports Maily and the other listed plugins currently active
+  and desired active. Its applied state is “Desconhecida / Pendente” for every
+  plugin after the restart; the last Maily applied-history entry is from
+  2026-11-17. Core health and routes respond, but the current composition has
+  no matching applied-state acknowledgement. No plugin was toggled to force
+  an acknowledgement.
+- All global Stalwart write flags remain false; no remote writes or mailbox
+  changes were made.
+- Pre-install backup and rollback artifacts are stored at
+  `/opt/47flare-core-standalone/backups/maily-1.6.8-preinstall-20261118T164146Z`.
+  All three SQLite backups passed `integrity_check` and `foreign_key_check`;
+  the 1.6.7 rollback wheel is included.
