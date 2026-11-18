@@ -234,6 +234,11 @@ class PluginManager:
         self._route_policies = {}
         self._plugin_endpoints = set()
         self._endpoint_roles = {}
+        # Set only after the serving host has durably acknowledged this
+        # manager's complete composition. The Plugin Manager can therefore
+        # identify its own runtime composition without relying solely on a
+        # Flask extension lookup in each request context.
+        self.applied_composition_id = None
         # Registered before plugins: a plugin blueprint hook cannot short-circuit
         # this host-level authorization and CSRF guard.
         app.before_request(self._guard_plugin_request)

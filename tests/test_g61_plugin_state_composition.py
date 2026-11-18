@@ -6,12 +6,14 @@ from unittest.mock import patch
 from pathlib import Path
 
 from flask import Blueprint
+from flask import Flask
 
 from core import CORE_API_VERSION, create_core_app
 from core.dashboard import create_modular_dashboard_app
 from core.contracts import (AuthorizationDecision, CoreServices, Identity,
                             PluginManifest)
 from core.plugins import PluginSource
+from core.plugin_admin import _applied_state
 
 
 class _Host:
@@ -133,6 +135,8 @@ class G61PluginStateCompositionTests(unittest.TestCase):
         self.assertEqual(store.applied_calls[0][1], {"example": "enabled"})
         self.assertEqual(store.catalog_ids, ("example",))
         self.assertTrue(store.applied_calls[0][2])
+        self.assertEqual(app.extensions["47flare.plugin_manager"].applied_composition_id,
+                         app.extensions["47flare.plugin_state.composition_id"])
 
     def test_desired_disabled_plugin_is_effectively_absent_and_acknowledged(self):
         store = _Store(False)
@@ -164,6 +168,23 @@ class G61PluginStateCompositionTests(unittest.TestCase):
         app = self._compose(store)
         self.assertEqual(app.extensions["47flare.plugin_state.composition_id"],
                          store.applied_calls[0][2])
+
+    def test_applied_state_uses_confirmed_manager_composition_when_extension_is_missing(self):
+        app = Flask(__name__)
+        manager = SimpleNamespace(applied_composition_id="runtime-compose")
+        store = SimpleNamespace(applied=lambda _plugin_id: {
+            "enabled": True, "composition_id": "runtime-compose"})
+        with app.app_context():
+            self.assertEqual(_applied_state(store, "example", manager), "enabled")
+
+    def test_applied_state_stays_unknown_when_runtime_compositions_disagree(self):
+        app = Flask(__name__)
+        app.extensions["47flare.plugin_state.composition_id"] = "app-compose"
+        manager = SimpleNamespace(applied_composition_id="manager-compose")
+        store = SimpleNamespace(applied=lambda _plugin_id: {
+            "enabled": True, "composition_id": "app-compose"})
+        with app.app_context():
+            self.assertEqual(_applied_state(store, "example", manager), "unknown")
 
     def test_modular_dashboard_passes_store_opt_in_through_composition(self):
         store = _Store(False)

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import re
 from pathlib import Path
 
@@ -20,6 +21,7 @@ from .plugin_state import PluginStateConflict, PluginStateValidationError
 
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]
+_log = logging.getLogger(__name__)
 _TEMPLATES = _PROJECT_ROOT / "templates"
 _STATIC = _PROJECT_ROOT / "static"
 _DISPLAY_NAMES = {
@@ -104,16 +106,45 @@ def _current_state(manager, plugin_id):
     return "missing"
 
 
-def _applied_state(store, plugin_id):
-    composition_id = current_app.extensions.get(
-        "47flare.plugin_state.composition_id")
+def _applied_state(store, plugin_id, manager=None):
+    composition_id = current_app.extensions.get("47flare.plugin_state.composition_id")
+    manager_composition_id = getattr(manager, "applied_composition_id", None)
+    if composition_id is None:
+        composition_id = manager_composition_id
+    elif (manager_composition_id is not None
+          and manager_composition_id != composition_id):
+        _log.warning("plugin_applied_composition_unknown", extra={
+            "plugin_id": plugin_id,
+            "reason": "runtime_composition_disagreement",
+            "app_composition_prefix": composition_id[:8]
+                if isinstance(composition_id, str) else None,
+            "manager_composition_prefix": manager_composition_id[:8]
+                if isinstance(manager_composition_id, str) else None,
+        })
+        return "unknown"
     if not isinstance(composition_id, str) or not composition_id:
+        _log.warning("plugin_applied_composition_unknown", extra={
+            "plugin_id": plugin_id, "reason": "runtime_composition_missing"})
         return "unknown"
     applied = store.applied(plugin_id)
-    if not isinstance(applied, dict) or applied.get("composition_id") != composition_id:
+    if not isinstance(applied, dict):
+        _log.warning("plugin_applied_composition_unknown", extra={
+            "plugin_id": plugin_id, "reason": "applied_record_missing"})
+        return "unknown"
+    if applied.get("composition_id") != composition_id:
+        stored_composition_id = applied.get("composition_id")
+        _log.warning("plugin_applied_composition_unknown", extra={
+            "plugin_id": plugin_id,
+            "reason": "runtime_composition_mismatch",
+            "runtime_composition_prefix": composition_id[:8],
+            "applied_composition_prefix": stored_composition_id[:8]
+                if isinstance(stored_composition_id, str) else None,
+        })
         return "unknown"
     value = applied.get("enabled")
     if type(value) is not bool:
+        _log.warning("plugin_applied_composition_unknown", extra={
+            "plugin_id": plugin_id, "reason": "applied_value_invalid"})
         return "unknown"
     return "enabled" if value else "disabled"
 
@@ -130,7 +161,7 @@ def _plugin_rows(manager, store):
         # original composition; report that live host default faithfully.
         desired_enabled = (persisted.enabled if persisted.revision > 0
                            else manager.states.get(plugin_id) == "enabled")
-        applied = _applied_state(store, plugin_id)
+        applied = _applied_state(store, plugin_id, manager)
         diagnostic = manager.diagnostics.get(plugin_id, {})
         diagnostic_code = diagnostic.get("code") if isinstance(diagnostic, dict) else None
         if diagnostic_code not in _SAFE_DIAGNOSTICS:
@@ -382,7 +413,7 @@ def register_core_plugin_admin_routes(app, *, state_store):
         except Exception:
             return _error("plugin_state_unavailable", 503)
         desired = "enabled" if change.state.enabled else "disabled"
-        applied = _applied_state(store, plugin_id)
+        applied = _applied_state(store, plugin_id, manager)
         result = "pending" if desired != applied else "applied"
         return _no_store(jsonify({
             "plugin_id": plugin_id,

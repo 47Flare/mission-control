@@ -148,6 +148,9 @@ def finalize_core_plugin_state(app):
     applied = store.record_applied_snapshot(snapshot, actual_states, composition_id)
     if applied is not True:
         raise RuntimeError("plugin state changed during composition; discard this app")
+    manager = app.extensions.get("47flare.plugin_manager")
+    if manager is not None:
+        manager.applied_composition_id = composition_id
     app.extensions["47flare.plugin_state.composition_id"] = composition_id
     return True
 
