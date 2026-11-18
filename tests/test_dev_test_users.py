@@ -198,6 +198,153 @@ class DevTestUsersTests(unittest.TestCase):
         finally:
             db.close()
 
+    def test_admin_password_reset_allows_normal_login_invalidates_sessions_and_preserves_access_state(self):
+        self.enable_feature()
+        account, user = self.prepare_pending("A")
+        old_password = "Synthetic-old-temporary-password-2030!"
+        new_password = "Synthetic-reset-password-2030!"
+        self.assertIn("success=provisioned", self.provision(
+            account, user, "SQL-LAB-A", old_password).location)
+        package = self.store.create_package(
+            "owner@example.test", "Synthetic SQL limits package", "",
+            ["sql-manager:view"],
+            service_limits={"sql-manager.sql": {
+                "databases": {"value": 3, "unit": "count"},
+                "sql_users": {"value": 3, "unit": "count"},
+            }},
+            available_capabilities=["sql-manager:view"],
+        )
+        self.store.assign_package("owner@example.test", account, package)
+        self.store.mutate("owner@example.test", "permission_grant", {
+            "user_id": user, "account_id": account, "capability": "sql-manager:view"})
+        self.assertEqual(self.client_login(
+            self.client_a, "sql-validation-a@example.test", old_password).location,
+            "/dashboard/client/password")
+        with self.client_a.session_transaction() as session:
+            old_session_version = session["standalone_client_version"]
+
+        page = self.admin.get("/dashboard/admin/core/test-users")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b'value="password_reset"', page.data)
+        self.assertNotIn(new_password.encode(), page.data)
+
+        no_csrf = self.admin.post("/dashboard/admin/core/test-users", data={
+            "action": "password_reset", "user_id": user,
+            "password": new_password, "password_confirm": new_password})
+        self.assertEqual(no_csrf.status_code, 400)
+        before = self.store.snapshot()
+        before_grants = [row for row in before["grants"] if row["user_id"] == user]
+        before_assignments = [row for row in before["account_packages"]
+                              if row["account_id"] == account]
+        before_limits = [row for row in before["packages"] if row["id"] == package]
+        response = self.admin.post("/dashboard/admin/core/test-users", data={
+            "csrf": self.csrf(self.admin, "/dashboard/admin/core/test-users"),
+            "action": "password_reset", "user_id": user,
+            "password": new_password, "password_confirm": new_password})
+        self.assertIn("success=password_reset", response.location)
+        self.assertEqual(self.store.client_identity(user, old_session_version, account), None)
+        self.assertEqual(self.client_a.get("/dashboard/client/password").status_code, 303)
+
+        self.assertEqual(self.client_login(
+            self.client_b, "sql-validation-a@example.test", old_password).status_code, 401)
+        login = self.client_login(self.client_b,
+            "sql-validation-a@example.test", new_password)
+        self.assertEqual(login.status_code, 303)
+        self.assertEqual(login.location, "/dashboard/client/")
+        with self.client_b.session_transaction() as session:
+            self.assertEqual(session["standalone_client_id"], user)
+            self.assertEqual(session["standalone_client_account_id"], account)
+        denied = self.client_b.post("/dashboard/admin/core/test-users", data={
+            "action": "password_reset", "user_id": user,
+            "password": new_password, "password_confirm": new_password})
+        self.assertEqual(denied.status_code, 403)
+
+        after = self.store.snapshot()
+        self.assertEqual([row for row in after["grants"] if row["user_id"] == user],
+                         before_grants)
+        self.assertEqual([row for row in after["account_packages"]
+                          if row["account_id"] == account], before_assignments)
+        self.assertEqual([row for row in after["packages"] if row["id"] == package],
+                         before_limits)
+        audit = " ".join(str(row["event"]) + " " + str(row["entity_id"])
+                         for row in after["audit"])
+        self.assertIn("dev_test_user.password_reset " + user, audit)
+        self.assertNotIn(new_password, audit)
+
+    def test_password_reset_refuses_real_users_real_accounts_multiple_memberships_and_non_dev(self):
+        self.enable_feature()
+        account_a, user_a = self.prepare_pending("A")
+        account_b, _ = self.prepare_pending("B")
+        password = "Synthetic-initial-password-2030!"
+        self.assertIn("success=provisioned", self.provision(
+            account_a, user_a, "SQL-LAB-A", password).location)
+        account_real = self.store.mutate("owner@example.test", "account_create", {
+            "name": "Ordinary account"})
+        user_real = self.store.mutate("owner@example.test", "user_create", {
+            "display_name": "Ordinary user", "email": "ordinary@example.test"})
+        self.store.mutate("owner@example.test", "membership_add", {
+            "account_id": account_real, "user_id": user_real, "role": "member"})
+        raw_token = self.store.issue_activation(user_real, "owner@example.test")
+        self.assertTrue(self.store.activate_client(
+            raw_token, "Ordinary-client-password-2030!"))
+
+        with self.assertRaisesRegex(ValueError, "test_user_not_active"):
+            self.store.reset_dev_test_user_password(
+                "owner@example.test", user_real, "Synthetic-reset-password-2030!")
+
+        db = sqlite3.connect(self.path)
+        try:
+            db.execute("UPDATE core_accounts SET is_test=0 WHERE id=?", (account_a,))
+            db.commit()
+        finally:
+            db.close()
+        with self.assertRaisesRegex(ValueError, "test_user_membership_invalid"):
+            self.store.reset_dev_test_user_password(
+                "owner@example.test", user_a, "Synthetic-reset-password-2030!")
+        db = sqlite3.connect(self.path)
+        try:
+            db.execute("UPDATE core_accounts SET is_test=1 WHERE id=?", (account_a,))
+            db.execute("INSERT INTO core_memberships(user_id,account_id,role,created_at) "
+                       "VALUES(?,?, 'member','synthetic-test')", (user_a, account_b))
+            db.commit()
+        finally:
+            db.close()
+        with self.assertRaisesRegex(ValueError, "test_user_membership_invalid"):
+            self.store.reset_dev_test_user_password(
+                "owner@example.test", user_a, "Synthetic-reset-password-2030!")
+        db = sqlite3.connect(self.path)
+        try:
+            db.execute("DELETE FROM core_memberships WHERE user_id=? AND account_id=?",
+                       (user_a, account_b))
+            db.commit()
+        finally:
+            db.close()
+
+        no_host_gate = AdministrationStore(self.path)
+        with self.assertRaisesRegex(ValueError, "dev_test_users_unavailable"):
+            no_host_gate.reset_dev_test_user_password(
+                "owner@example.test", user_a, "Synthetic-reset-password-2030!")
+        with patch.dict(os.environ, {"CORE_ENVIRONMENT": "production",
+                                    "CORE_COMMERCIAL_PRODUCTION": "1"}):
+            production_app = create_standalone_app(self.root)
+            production_store = production_app.extensions["47flare.client_access"].store
+            with self.assertRaisesRegex(ValueError, "dev_test_users_unavailable"):
+                production_store.reset_dev_test_user_password(
+                    "owner@example.test", user_a, "Synthetic-reset-password-2030!")
+
+    def test_password_reset_rejects_inactive_synthetic_and_invalid_password(self):
+        self.enable_feature()
+        account, user = self.prepare_pending("A")
+        password = "Synthetic-initial-password-2030!"
+        self.assertIn("success=provisioned", self.provision(
+            account, user, "SQL-LAB-A", password).location)
+        with self.assertRaisesRegex(ValueError, "password_invalid"):
+            self.store.reset_dev_test_user_password("owner@example.test", user, "short")
+        self.store.disable_dev_test_user("owner@example.test", user)
+        with self.assertRaisesRegex(ValueError, "test_user_not_active"):
+            self.store.reset_dev_test_user_password(
+                "owner@example.test", user, "Synthetic-reset-password-2030!")
+
     def test_switch_off_disables_all_test_clients_and_invalidates_sessions(self):
         self.enable_feature()
         account, user = self.prepare_pending("A")

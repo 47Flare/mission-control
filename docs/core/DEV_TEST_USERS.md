@@ -24,6 +24,12 @@ Mesmo com a barreira do host satisfeita, o provisionamento fica desligado por om
 7. Grants são concedidos separadamente pelo ecrã normal de Permissões. Não há capacidades implícitas; utilizadores sintéticos não podem ser gestores de conta nem pertencer a contas normais.
 8. Desativar um utilizador ou o provisionamento revoga os grants sintéticos e invalida as sessões. A reativação exige nova password temporária e não repõe grants antigos.
 
+## Definir password de um utilizador sintético ativo
+
+Um Superadmin pode usar a ação **Definir password de teste** na tabela desta página. A operação só é aceite quando o host se declara explicitamente DEV, o provisionamento está ativo, o utilizador é um cliente sintético ativo e existe exatamente uma membership `member` para uma conta sintética ativa. A password tem o comprimento mínimo normal do Core e é armazenada apenas através do hash normal. O Core incrementa `session_version` para invalidar as sessões anteriores e define `must_change_password=0` apenas neste fluxo DEV. A autenticação continua a usar o login normal; não são criadas sessões. A operação regista `dev_test_user.password_reset` sem guardar a password e não altera memberships, grants, pacotes, serviços ou quotas.
+
+O endpoint é protegido por sessão Superadmin, `admin:core`, CSRF e as barreiras DEV acima. Uma identidade real, conta real, utilizador inativo, associação múltipla ou membership diferente de `member` é recusada no backend, mesmo que um pedido HTTP manipule os identificadores.
+
 O login, hash de password, cookies, rate limiting, CSRF, sessão, associação e autorização são os mesmos usados por clientes normais. As contas e utilizadores sintéticos ficam marcados nas tabelas existentes (`core_accounts.is_test`, `core_users.is_test`); `must_change_password` faz parte das credenciais normais. Não existem tabelas paralelas de identidade.
 
 ## Migração e rollback

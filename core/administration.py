@@ -295,6 +295,53 @@ class AdministrationStore:
         finally:
             db.close()
 
+    def reset_dev_test_user_password(self, actor, user_id, password):
+        """Set a usable local password for one active synthetic client in DEV.
+
+        This deliberately does not create a session or modify memberships,
+        grants, package assignments, or service quotas. Incrementing the
+        credential session version invalidates every previously issued client
+        session. Only the password hash and an audit event are persisted.
+        """
+        from .local_auth import _hash_password
+        actor, user_id = _text(actor, 200), _text(user_id, 64)
+        if (not isinstance(password, str) or not 14 <= len(password) <= 1024
+                or "\x00" in password):
+            raise ValueError("password_invalid")
+        password_hash = _hash_password(password)
+        now, db = _now(), self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            self._require_dev_test_users(db)
+            user = db.execute("""SELECT role,status,is_test,local_admin_id
+                FROM core_users WHERE id=?""", (user_id,)).fetchone()
+            if (user is None or user["role"] != "client" or user["status"] != "active"
+                    or user["is_test"] != 1 or user["local_admin_id"] is not None):
+                raise ValueError("test_user_not_active")
+            memberships = db.execute("""SELECT m.role,a.status,a.is_test
+                FROM core_memberships m JOIN core_accounts a ON a.id=m.account_id
+                WHERE m.user_id=?""", (user_id,)).fetchall()
+            if (len(memberships) != 1 or memberships[0]["role"] != "member"
+                    or memberships[0]["status"] != "active"
+                    or memberships[0]["is_test"] != 1):
+                raise ValueError("test_user_membership_invalid")
+            changed = db.execute("""UPDATE core_client_credentials
+                SET password_hash=?,must_change_password=0,
+                    session_version=session_version+1,updated_at=?
+                WHERE user_id=?""", (password_hash, now, user_id)).rowcount
+            if changed != 1:
+                raise ValueError("test_user_not_active")
+            db.execute("""INSERT INTO core_admin_audit
+                (occurred_at,actor_id,event,entity_type,entity_id)
+                VALUES(?,?,'dev_test_user.password_reset','user',?)""",
+                (now, actor, user_id))
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
     def mark_test_account(self, actor, account_id):
         actor, account_id = _text(actor, 200), _text(account_id, 64)
         now, db = _now(), self._connect()

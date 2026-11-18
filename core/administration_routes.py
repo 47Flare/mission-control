@@ -99,6 +99,21 @@ def register_administration_routes(app, store, client_access):
             current_app.logger.error("DEV test user administration read failed")
             return "Test user administration is unavailable.", 503
         eligible_accounts = []
+        accounts_by_id = {account["id"]: account for account in data["accounts"]}
+        memberships_by_user = {}
+        for membership in data["memberships"]:
+            memberships_by_user.setdefault(membership["user_id"], []).append(membership)
+        resettable_test_user_ids = set()
+        for user in data["users"]:
+            memberships = memberships_by_user.get(user["id"], [])
+            if (user["is_test"] and user["status"] == "active"
+                    and user["role"] == "client" and user["has_client_credentials"]
+                    and user["membership_count"] == 1 and len(memberships) == 1):
+                membership = memberships[0]
+                account = accounts_by_id.get(membership["account_id"])
+                if (membership["role"] == "member" and account is not None
+                        and account["status"] == "active" and account["is_test"]):
+                    resettable_test_user_ids.add(user["id"])
         for account in data["accounts"]:
             if account["status"] == "active" and not account["is_test"]:
                 try:
@@ -126,6 +141,7 @@ def register_administration_routes(app, store, client_access):
             csrf=current_app.extensions["47flare.csrf"].token(),
             eligible_accounts=eligible_accounts, pending_users=pending,
             disabled_test_users=disabled_test_users,
+            resettable_test_user_ids=resettable_test_user_ids,
             language=request.accept_languages.best_match(["pt", "en"]) or "pt"))
 
     @app.post("/dashboard/admin/core/test-users")
@@ -169,6 +185,13 @@ def register_administration_routes(app, store, client_access):
                     display_name=request.form.get("display_name", ""),
                     email=email, password=request.form.get("password", ""))
                 return no_store(redirect("/dashboard/admin/core/test-users?success=provisioned", code=303))
+            if action == "password_reset":
+                password = request.form.get("password", "")
+                if password != request.form.get("password_confirm", ""):
+                    return no_store(redirect("/dashboard/admin/core/test-users?error=password_mismatch", code=303))
+                store.reset_dev_test_user_password(identity.subject_id,
+                    request.form.get("user_id", ""), password)
+                return no_store(redirect("/dashboard/admin/core/test-users?success=password_reset", code=303))
             if action == "user_disable":
                 store.disable_dev_test_user(identity.subject_id, request.form.get("user_id", ""))
                 return no_store(redirect("/dashboard/admin/core/test-users?success=user_disabled", code=303))
