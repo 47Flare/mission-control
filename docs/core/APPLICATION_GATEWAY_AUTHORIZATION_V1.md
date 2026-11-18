@@ -1,6 +1,6 @@
 # Atlas Application Gateway Authorization v1.0.0
 
-**Estado:** implementação candidata em `feature/atlas-application-gateway`; extensão experimental até validação num deployment isolado. Não altera Plugin Contract v1.0, Core API 1.1.0 nem Resource Registry v1.
+**Estado:** Application Gateway Authorization v1.0 operacional no Atlas DEV com upstream sintético, listeners privados e mTLS nos dois troços. A extensão não altera Plugin Contract v1.0, Core API 1.1.0 nem Resource Registry v1. A configuração de cada upstream continua a exigir aprovação host-owned e prova própria de isolamento antes de apontar para uma aplicação real.
 
 Este contrato permite a um gateway externo, autorizado pelo host, encaminhar pedidos para uma aplicação configurada depois de obter uma decisão atual do Core. O gateway não lê a SQLite do Core, não recebe cookies Atlas e não escolhe identidade, conta, serviço ou upstream a partir de valores do browser.
 
@@ -10,6 +10,7 @@ Este contrato permite a um gateway externo, autorizado pelo host, encaminhar ped
 - Core API: `1.1.0`.
 - Resource Registry: `v1`.
 - Extensão: `application-gateway-authorization/1.0.0` (`core/application_gateway.py`).
+- Operação DEV: consultar [`APPLICATION_GATEWAY_DEV_OPERATIONS.md`](APPLICATION_GATEWAY_DEV_OPERATIONS.md) e o respetivo registo de release.
 - A extensão é separada do manifesto de plugin. A política que liga um target a uma distribuição, serviço declarativo, permissão e tipo de recurso é aprovada pelo host numa allowlist privada.
 - A extensão não cria sessões de browser Atlas para o gateway. O gateway mantém o seu cookie seguro e um handle opaco server-side.
 
@@ -67,6 +68,14 @@ O header `Origin` tem de coincidir com a origem HTTPS allowlisted. A resposta co
 
 O certificado TLS do cliente determina a identidade do gateway; o campo `gateway_id` tem de concordar com essa identidade. A resposta não é cacheável. Em caso de autorização permite ao gateway transmitir à aplicação, por headers `X-Atlas-*` criados pelo gateway, o sujeito, a conta, o recurso e a permissão validados pelo Core. Valores `X-Atlas-*` recebidos do browser são removidos antes do encaminhamento. O gateway encaminha apenas quando recebe HTTP 200, `allowed=true` e todos os claims necessários.
 
+## Integração por plugin
+
+Um plugin não recebe acesso direto às APIs privadas mTLS. A interface do plugin apresenta uma ação para o recurso selecionado e submete um formulário `POST` para `/dashboard/application-gateway/launch/<target_id>`, com o token CSRF normal do Core e os campos `account_id` e `resource_id`. O target tem de ter sido aprovado pelo host e estar ligado a serviço, permissão e tipo de recurso declarados no manifesto verificado do plugin. O Core deriva a identidade da sessão; não aceitar identidade, gateway, serviço ou upstream como campos de autoridade do browser.
+
+O formulário devolve uma página de handoff sem cache, que envia o código de uso único por POST ao caminho do Gateway configurado. O plugin deve abrir esse POST na janela pretendida e não guardar o código. A rota privada de autorização nunca é chamada pelo browser. Um plugin não pode construir um URL para selecionar um upstream.
+
+No DEV, o caminho `/application-gateway/demo/` termina num upstream sintético estático. A política de demonstração usa um recurso de laboratório existente para exercitar o autorizador Core; não encaminha pedidos para Maily, Stalwart, SQL Manager, phpMyAdmin ou bases de dados. Nenhum plugin foi alterado para adicionar um botão nesta missão.
+
 ## Configuração host-owned
 
 O ficheiro privado `${ATLAS_INSTANCE_ROOT}/application-gateway.json` usa modo `0600`, dono igual ao utilizador do serviço, e formato:
@@ -76,15 +85,16 @@ O ficheiro privado `${ATLAS_INSTANCE_ROOT}/application-gateway.json` usa modo `0
   "format": 1,
   "gateways": [
     {
-      "gateway_id": "gateway-sql-lab",
+      "gateway_id": "gateway-example",
       "certificate_sha256": "<64 hex chars>",
-      "target_id": "sql-manager.database",
-      "plugin_id": "sql-manager",
-      "service_key": "sql-manager.database",
-      "permission": "sql-manager:database_access",
-      "resource_type": "database",
-      "allowed_origins": ["https://db.example.test"],
+      "target_id": "plugin.target",
+      "plugin_id": "plugin",
+      "service_key": "plugin.service",
+      "permission": "plugin:view",
+      "resource_type": "resource",
+      "allowed_origins": ["https://app.example.test"],
       "launch_origins": ["https://core.47flare.com"],
+      "gateway_path": "/application-gateway/example",
       "methods": ["GET", "HEAD", "POST"],
       "session_ttl_seconds": 900,
       "request_skew_seconds": 30
@@ -93,7 +103,7 @@ O ficheiro privado `${ATLAS_INSTANCE_ROOT}/application-gateway.json` usa modo `0
 }
 ```
 
-Os valores entre `<...>` são marcadores, não configuração pronta. A validação rejeita serviço, permissão ou resource type não declarados no manifesto verificado. O ficheiro não contém chaves privadas nem URLs de upstream.
+Os valores do exemplo ilustram o formato: `plugin`, `plugin.service`, `plugin:view` e `resource` têm de existir no manifesto verificado da distribuição aprovada; não copiar estes identificadores para um host sem os declarar. Os valores entre `<...>` são marcadores, não configuração pronta. O ficheiro não contém chaves privadas nem URLs de upstream.
 
 O processo do host pode expor apenas a API mTLS isolada, sem expor as rotas do Dashboard:
 
@@ -113,7 +123,7 @@ O proxy limita bodies a 16 MiB, timeouts a 60 s, remove cookies/Authorization At
 
 ### Bloqueio obrigatório do acesso direto ao upstream
 
-O proxy não consegue, sozinho, impedir que outro processo alcance o upstream. A deployment tem de restringir o upstream ao gateway por socket Unix com permissões dedicadas, mTLS também no upstream ou ACL/firewall isolada. A origem pública do upstream não pode aceitar pedidos diretos. No laboratório observado, CT 47003 só tem loopback e o Nginx phpMyAdmin ouve `127.0.0.1:18772`; como gateway e Nginx no mesmo container partilham loopback, isto **não** prova isolamento. O CT não consegue alcançar a CT 47000 sem uma alteração de rede que esta missão não autorizou. Não expor a aplicação até esta fronteira estar aplicada e testada.
+O proxy não consegue, sozinho, impedir que outro processo alcance o upstream. A demonstração DEV usa um upstream sintético em `127.0.0.1:18774`, regras nftables numa tabela própria do CT 47000 que limitam essa porta ao UID do Gateway, e um listener de Gateway acessível apenas ao Edge `10.50.0.101`. O listener de autorização fica limitado a `10.50.0.100:18771`, com mTLS e impressão digital explicitamente aprovada. O vhost Caddy encaminha apenas o caminho de demonstração e usa mTLS com validação da CA para o proxy. Isto não autoriza expor phpMyAdmin nem prova isolamento de outro upstream. Para cada aplicação real, aplicar e testar uma fronteira equivalente antes de configurar o target.
 
 ## Auditoria, falhas e concorrência
 
@@ -128,6 +138,6 @@ O Core guarda a auditoria do gateway sem tokens, paths completos, corpo HTTP, cr
 
 ## Compatibilidade e maturidade
 
-O contrato não adiciona campos ao `PluginManifest`, não altera rotas de plugin existentes nem faz upgrade da Core API ou Resource Registry. É uma extensão host-owned nova. As rotas de mTLS e adapters host estão implementados em código; a composição standalone opcional e os hooks de binding cobrem login local, login de cliente, OAuth Google, logout, seleção de conta e mudança de password.
+O contrato não adiciona campos ao `PluginManifest`, não altera rotas de plugin existentes nem faz upgrade da Core API ou Resource Registry. É uma extensão host-owned versionada. As rotas mTLS e adapters host estão implementados; a composição standalone opcional e os hooks de binding cobrem login local, login de cliente, OAuth Google, logout, seleção de conta e mudança de password.
 
-**Ainda experimental:** a instalação operacional do listener mTLS, configuração de certificados/segredos, supervisão do gateway, limitação de taxa e proteção direta do upstream são responsabilidade de deployment. A política de resource access é específica do target, porém declarada por host policy e metadados genéricos do plugin. Esta extensão não é anunciada como funcionalidade estável do Plugin SDK até os gates de laboratório abaixo passarem.
+O fluxo de autorização por pedido, handoff, CSRF, replay, isolamento de sessão do proxy e falhas fail-closed passou por testes HTTP sintéticos. O deployment DEV valida listener mTLS, regra do Edge, TLS do Caddy e upstream sintético. A instalação de aplicações reais continua sujeita a certificados próprios, política host-owned, ACL do upstream e testes de autorização específicos. A integração phpMyAdmin permanece **não implementada**.

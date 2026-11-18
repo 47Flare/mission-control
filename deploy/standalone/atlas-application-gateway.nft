@@ -1,0 +1,12 @@
+table inet atlas_application_gateway {
+    chain input {
+        type filter hook input priority -10; policy accept;
+        ip daddr 10.50.0.100 tcp dport 18771 ip saddr != 10.50.0.100 counter drop
+        ip daddr 10.50.0.100 tcp dport 18773 ip saddr != 10.50.0.101 counter drop
+    }
+
+    chain output {
+        type filter hook output priority -10; policy accept;
+        ip daddr 127.0.0.1 tcp dport 18774 meta skuid != flaregateway counter drop
+    }
+}

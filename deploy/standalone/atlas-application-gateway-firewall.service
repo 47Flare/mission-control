@@ -1,0 +1,13 @@
+[Unit]
+Description=Private ACL for the 47Flare Application Gateway DEV listeners
+Before=47flare-application-gateway-host.service 47flare-application-gateway-proxy.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=-/usr/sbin/nft delete table inet atlas_application_gateway
+ExecStart=/usr/sbin/nft -f /etc/nftables.d/atlas-application-gateway.nft
+ExecStop=/usr/sbin/nft delete table inet atlas_application_gateway
+
+[Install]
+WantedBy=multi-user.target

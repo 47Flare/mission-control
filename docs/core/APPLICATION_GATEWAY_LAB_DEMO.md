@@ -1,4 +1,4 @@
-# Application Gateway — demonstração e validação
+# Application Gateway — provas sintéticas e histórico laboratorial
 
 **Referência de implementação:** `feature/atlas-application-gateway`, extensão `application-gateway-authorization/1.0.0`.
 
@@ -19,7 +19,7 @@ $env:PYTHONPATH="$PWD;.test-deps"
 python -m unittest tests.test_application_gateway -v
 ```
 
-## Demonstração ponta a ponta no CT 47003
+## Demonstração ponta a ponta histórica no CT 47003 (2026-11-14)
 
 Em 2026-11-14 foi montada uma composição descartável, apenas em loopback do CT 47003:
 
@@ -48,6 +48,6 @@ O Core e as identidades desta demonstração eram sintéticos; nenhuma sessão, 
 - A validação Atlas aplica-se a cada novo pedido HTTP ao gateway. A revogação bloqueia pedidos seguintes; não cancela uma consulta SQL que já chegou ao phpMyAdmin/MariaDB.
 - A autorização HTTP do Core não interpreta SQL nem substitui privilégios SQL. O isolamento de bases demonstrado veio de utilizadores SQL com grants mínimos e independentes por base.
 - O teste de acesso direto usou uma ACL nftables temporária e local ao CT, removida no final. A configuração de deployment continua a ter de oferecer uma fronteira persistente equivalente, como socket Unix com permissões dedicadas, mTLS no upstream ou ACL/firewall própria. O listener mTLS operacional no CT 47000 e a comunicação entre containers continuam fora deste laboratório.
-- A extensão continua **experimental**. Não há gateway instalado, política host-owned operacional, certificados de deployment ou integração phpMyAdmin publicada no DEV. Não alterar a rede partilhada apenas para promover este protótipo.
+- Esta execução foi um laboratório descartável sem deployment no Core DEV. A instalação posterior do Gateway com upstream sintético no CT 47000 está descrita em [`APPLICATION_GATEWAY_DEV_OPERATIONS.md`](APPLICATION_GATEWAY_DEV_OPERATIONS.md). Continua sem existir integração phpMyAdmin publicada; o laboratório de 14-11 não pode ser apresentado como validação operacional dessa integração.
 
 Para execução reproduzível dos testes sintéticos, consultar [`APPLICATION_GATEWAY_AUTHORIZATION_V1.md`](APPLICATION_GATEWAY_AUTHORIZATION_V1.md) e executar `python -m unittest tests.test_application_gateway -v` com o ambiente isolado descrito em `AGENTS.md`.

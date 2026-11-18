@@ -1,0 +1,22 @@
+[Unit]
+Description=Static synthetic Application Gateway upstream for DEV validation
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+WorkingDirectory=/opt/47flare-core-standalone/current/app
+ExecStart=/usr/bin/python3 /opt/47flare-core-standalone/current/app/deploy/standalone/application_gateway_synthetic_upstream.py
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

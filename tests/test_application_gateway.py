@@ -270,18 +270,29 @@ class ApplicationGatewayContractTests(unittest.TestCase):
 
         host_cert, host_key, _ = issue("host")
         client_cert, client_key, gateway_fp = issue("gateway", client=True)
+        unapproved_cert, unapproved_key, _ = issue("unapproved-edge", client=True)
         gateway_cert, gateway_key, _ = issue("browser-gateway")
         self.gateway_fingerprint = gateway_fp
         self.host.certificates = {gateway_fp: "gateway-lab"}
         self.host.policies = {("gateway-lab", "sql-manager.database"): self.policy}
         host_app = create_gateway_authorization_app(self.host)
+        host_app.add_url_rule("/private-health", "private_health",
+                              lambda: ("private-mtls-ok", 200), methods=["GET"])
         host_server = create_mtls_server(host_app, host="127.0.0.1", port=0,
             certificate=host_cert, private_key=host_key, client_ca=ca_path,
-            client_certificate_fingerprints={gateway_fp})
+            client_certificate_fingerprints={gateway_fp}, protect_all_routes=True)
         host_thread = threading.Thread(target=host_server.serve_forever, daemon=True)
         host_thread.start()
         self.addCleanup(host_server.shutdown)
         self.addCleanup(host_thread.join, 3)
+        host_origin = f"https://127.0.0.1:{host_server.server_port}"
+        self.assertEqual(requests.get(host_origin + "/private-health", verify=str(ca_path),
+                                      cert=(client_cert, client_key), timeout=5).status_code, 200)
+        self.assertEqual(requests.get(host_origin + "/private-health", verify=str(ca_path),
+                                      cert=(unapproved_cert, unapproved_key),
+                                      timeout=5).status_code, 401)
+        with self.assertRaises(requests.exceptions.RequestException):
+            requests.get(host_origin + "/private-health", verify=str(ca_path), timeout=5)
 
         protected = Flask("synthetic-phpmyadmin")
 
@@ -335,6 +346,7 @@ class ApplicationGatewayContractTests(unittest.TestCase):
             plugin_id="sql-manager", service_key="sql-manager.database",
             permission="sql-manager:database_access", resource_type="database",
             allowed_origins=(origin,), launch_origins=("https://core.example.test",),
+            gateway_path="/application-gateway/sql-manager",
             session_ttl_seconds=300)
         self.host.policies = {("gateway-lab", "sql-manager.database"): self.policy}
         proxy_db = Path(self.temp.name) / "proxy-sessions.sqlite3"
@@ -342,6 +354,7 @@ class ApplicationGatewayContractTests(unittest.TestCase):
             target_upstreams={"sql-manager.database": f"http://127.0.0.1:{upstream.server_port}"},
             target_origins={"sql-manager.database": origin},
             target_launch_origins={"sql-manager.database": ("https://core.example.test",)},
+            target_base_paths={"sql-manager.database": "/application-gateway/sql-manager"},
             host_authorize_url=f"https://127.0.0.1:{host_server.server_port}/application-gateway/v1",
             gateway_id="gateway-lab", certificate=client_cert, private_key=client_key,
             host_ca=str(ca_path), session_secret="synthetic-test-secret-32-bytes-long",
@@ -358,7 +371,7 @@ class ApplicationGatewayContractTests(unittest.TestCase):
             target_id="sql-manager.database", context=self.context, origin=origin)
         with patch.object(socket.socket, "connect", _connect_only_to_loopback):
             browser = requests.Session()
-            base = origin
+            base = origin + "/application-gateway/sql-manager"
             rejected = browser.post(base + "/__atlas/handoff",
                 data={"code": launch["code"], "target_id": "sql-manager.database"},
                 headers={"Origin": "https://attacker.example.test"},
@@ -369,7 +382,7 @@ class ApplicationGatewayContractTests(unittest.TestCase):
                 headers={"Origin": "https://core.example.test"},
                 verify=str(ca_path), timeout=5, allow_redirects=False)
             self.assertEqual(response.status_code, 303)
-            self.assertEqual(response.headers.get("Location"), "/")
+            self.assertEqual(response.headers.get("Location"), "/application-gateway/sql-manager/")
             self.assertNotIn(launch["code"], response.headers.get("Location", ""))
             gateway_cookie = browser.cookies.get("atlas_gateway_session")
             self.assertTrue(gateway_cookie)
@@ -378,7 +391,8 @@ class ApplicationGatewayContractTests(unittest.TestCase):
             self.assertTrue(cookie.secure)
             self.assertTrue(cookie.has_nonstandard_attr("HttpOnly"))
             self.assertEqual(cookie.get_nonstandard_attr("SameSite"), "Lax")
-            response = browser.get(base + response.headers["Location"],
+            self.assertEqual(cookie.path, "/application-gateway/sql-manager/")
+            response = browser.get(origin + response.headers["Location"],
                                    verify=str(ca_path), timeout=5)
             self.assertEqual(response.status_code, 200)
             self.assertIn("pma-index", response.text)
@@ -398,6 +412,8 @@ class ApplicationGatewayContractTests(unittest.TestCase):
             self.assertIn("usr-test|acct-a|db-resource-a|sql-manager:database_access",
                           spoofed.text)
             self.assertNotIn("usr-attacker", spoofed.text)
+            outside_prefix = browser.get(origin + "/", verify=str(ca_path), timeout=5)
+            self.assertEqual(outside_prefix.status_code, 401)
             response = browser.post(base + "/submit", data={"csrf": "native-token"},
                                     verify=str(ca_path), timeout=5)
             self.assertEqual(response.status_code, 200)

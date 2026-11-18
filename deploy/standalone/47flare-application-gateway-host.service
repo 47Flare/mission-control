@@ -1,0 +1,28 @@
+[Unit]
+Description=47Flare Application Gateway authorization host API (mTLS)
+After=network-online.target 47flare-core-standalone.service atlas-application-gateway-firewall.service
+Wants=network-online.target
+PartOf=47flare-core-standalone.service
+Requires=atlas-application-gateway-firewall.service
+
+[Service]
+Type=simple
+User=flarecore
+Group=flarecore
+WorkingDirectory=/opt/47flare-core-standalone/current/app
+ExecStart=/opt/47flare-core-standalone/venv/bin/python -m core.standalone serve-application-gateway-host --instance-root /opt/47flare-core-standalone/instance --bind 10.50.0.100 --port 18771 --certificate /etc/47flare-core-standalone/application-gateway/host.pem --private-key /etc/47flare-core-standalone/application-gateway/host.key --client-ca /etc/47flare-core-standalone/application-gateway/host-ca.pem
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/47flare-core-standalone/instance
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

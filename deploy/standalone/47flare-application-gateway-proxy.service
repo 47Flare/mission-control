@@ -1,0 +1,30 @@
+[Unit]
+Description=47Flare Application Gateway fixed-upstream proxy (mTLS)
+After=network-online.target atlas-application-gateway-firewall.service atlas-application-gateway-upstream.service
+Wants=network-online.target
+Requires=atlas-application-gateway-firewall.service atlas-application-gateway-upstream.service
+
+[Service]
+Type=simple
+User=flaregateway
+Group=flaregateway
+WorkingDirectory=/opt/47flare-core-standalone/current/app
+Environment=ATLAS_APPLICATION_GATEWAY_PROXY_CONFIG=/etc/47flare-application-gateway/application-gateway-proxy.json
+ExecStart=/opt/47flare-core-standalone/venv/bin/python -m core.application_gateway_proxy
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+StateDirectory=47flare-application-gateway
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/47flare-application-gateway
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

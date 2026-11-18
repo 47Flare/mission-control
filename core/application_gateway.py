@@ -65,6 +65,7 @@ class GatewayTargetPolicy:
     resource_type: str
     allowed_origins: tuple[str, ...]
     launch_origins: tuple[str, ...]
+    gateway_path: str = ""
     methods: tuple[str, ...] = ("GET", "HEAD", "POST")
     session_ttl_seconds: int = 900
     request_skew_seconds: int = 30
@@ -86,6 +87,10 @@ class GatewayTargetPolicy:
             raise ValueError("gateway_launch_origins_invalid")
         object.__setattr__(self, "launch_origins",
                            tuple(_origin(item) for item in self.launch_origins))
+        if (not isinstance(self.gateway_path, str) or len(self.gateway_path) > 256
+                or self.gateway_path and not re.fullmatch(
+                    r"/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*", self.gateway_path)):
+            raise ValueError("gateway_path_invalid")
         if (not isinstance(self.methods, tuple) or not self.methods
                 or any(method not in _METHODS for method in self.methods)):
             raise ValueError("gateway_methods_invalid")
@@ -619,7 +624,7 @@ def register_gateway_launch_route(app: Flask, host: GatewayAuthorizationHost, *,
                                           origin=policy.allowed_origins[0])
         except Exception:
             return jsonify(error="gateway_target_unavailable"), 403
-        destination = policy.allowed_origins[0] + "/__atlas/handoff"
+        destination = policy.allowed_origins[0] + policy.gateway_path + "/__atlas/handoff"
         code = handoff["code"]
         escaped = code.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;")
         target = target_id.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;")
@@ -642,6 +647,7 @@ def create_gateway_proxy_app(*, target_upstreams: Mapping[str, str],
                              host_authorize_url: str, gateway_id: str,
                              certificate: str, private_key: str, host_ca: str,
                              session_secret: str, session_database: str | Path,
+                             target_base_paths: Mapping[str, str] | None = None,
                              cookie_secure: bool = True,
                              request_timeout: float = 15.0):
     """Build an independent fixed-upstream gateway; every proxied request is authorized.
@@ -668,6 +674,41 @@ def create_gateway_proxy_app(*, target_upstreams: Mapping[str, str],
     origins = {key: _origin(value) for key, value in target_origins.items()}
     launch_origins = {key: tuple(_origin(origin) for origin in values)
                       for key, values in target_launch_origins.items()}
+    base_paths = dict(target_base_paths or {target: "" for target in target_upstreams})
+    if set(base_paths) != set(target_upstreams):
+        raise ValueError("gateway_proxy_configuration_invalid")
+    for target, value in base_paths.items():
+        if (not isinstance(value, str) or len(value) > 256
+                or value and (not value.startswith("/") or value.endswith("/")
+                              or "//" in value or "?" in value or "#" in value
+                              or "%" in value
+                              or any(part in {"", ".", ".."} for part in value[1:].split("/")))):
+            raise ValueError("gateway_proxy_configuration_invalid")
+    origin_paths = [(urlsplit(origins[target]).netloc.lower(), base_paths[target])
+                    for target in origins]
+    if len(set(origin_paths)) != len(origin_paths):
+        raise ValueError("gateway_proxy_configuration_invalid")
+    for index, (left_host, left_path) in enumerate(origin_paths):
+        for right_host, right_path in origin_paths[index + 1:]:
+            if (left_host == right_host and
+                    (left_path.startswith(right_path + "/")
+                     or right_path.startswith(left_path + "/"))):
+                raise ValueError("gateway_proxy_configuration_invalid")
+
+    def path_matches(path, prefix):
+        return not prefix or path == prefix or path.startswith(prefix + "/")
+
+    def app_path(target, path="/"):
+        prefix = base_paths[target]
+        suffix = path if path.startswith("/") else "/" + path
+        if not prefix:
+            return suffix
+        if suffix == prefix:
+            return prefix + "/"
+        if suffix.startswith(prefix + "/"):
+            return suffix
+        return prefix + suffix
+
     app = Flask("47flare-application-gateway")
     app.secret_key = session_secret
     app.config.update(SESSION_COOKIE_NAME="atlas_gateway_session",
@@ -676,7 +717,10 @@ def create_gateway_proxy_app(*, target_upstreams: Mapping[str, str],
                       # cross-origin POST handoff; cookies are never sent on
                       # cross-site mutating requests.
                       SESSION_COOKIE_SAMESITE="Lax", PERMANENT_SESSION_LIFETIME=timedelta(minutes=15),
-                      MAX_CONTENT_LENGTH=16 * 1024 * 1024)
+                      MAX_CONTENT_LENGTH=16 * 1024 * 1024,
+                      SESSION_COOKIE_PATH=(next(iter(set(base_paths.values()))) + "/"
+                          if len(set(base_paths.values())) == 1 and next(iter(set(base_paths.values())))
+                          else "/"))
     session_path = Path(session_database)
     if session_path.is_symlink():
         raise ValueError("gateway_session_store_invalid")
@@ -714,17 +758,19 @@ def create_gateway_proxy_app(*, target_upstreams: Mapping[str, str],
 
     def target_for_request():
         # Route by an explicit configured HTTPS origin, never by a forwarded
-        # header or URL path supplied by the browser.
+        # host and fixed path prefix, never by a forwarded header.
         host = request.host.lower()
         matches = [target for target, origin in origins.items()
-                   if urlsplit(origin).netloc.lower() == host]
+                   if urlsplit(origin).netloc.lower() == host
+                   and path_matches(request.path, base_paths[target])]
         return matches[0] if len(matches) == 1 else None
 
-    @app.post("/__atlas/handoff")
     def redeem_handoff():
+        """Redeem the browser POST after the configured prefix is matched."""
         code = request.form.get("code", "")
         target_id = target_for_request()
         if (target_id is None or request.scheme != "https"
+                or request.path != app_path(target_id, "/__atlas/handoff")
                 or request.form.get("target_id", "") != target_id
                 or request.headers.get("Origin", "") not in launch_origins[target_id]
                 or not _OPAQUE.fullmatch(code)):
@@ -757,7 +803,15 @@ def create_gateway_proxy_app(*, target_upstreams: Mapping[str, str],
         finally:
             db.close()
         browser_session["gateway_sid"] = sid
-        return redirect("/", code=303)
+        return redirect(app_path(target_id), code=303)
+
+    app.add_url_rule("/__atlas/handoff", endpoint="redeem_handoff_default",
+                     view_func=redeem_handoff, methods=["POST"])
+    for target_id, prefix in base_paths.items():
+        if prefix:
+            app.add_url_rule(prefix + "/__atlas/handoff",
+                             endpoint="redeem_handoff_" + re.sub(r"[^A-Za-z0-9_]", "_", target_id),
+                             view_func=redeem_handoff, methods=["POST"])
 
     @app.route("/", defaults={"subpath": ""},
                methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
@@ -766,6 +820,14 @@ def create_gateway_proxy_app(*, target_upstreams: Mapping[str, str],
     def proxy(subpath):
         target_id = target_for_request()
         upstream = target_upstreams.get(target_id) if target_id else None
+        prefix = base_paths.get(target_id, "") if target_id else ""
+        full_path = request.path
+        if prefix and full_path == prefix:
+            subpath = ""
+        elif prefix and full_path.startswith(prefix + "/"):
+            subpath = full_path[len(prefix) + 1:]
+        elif prefix:
+            abort(404)
         sid = browser_session.get("gateway_sid")
         if (target_id is None or not upstream or request.scheme != "https"
                 or not isinstance(sid, str) or not _OPAQUE.fullmatch(sid)):
@@ -854,16 +916,24 @@ def create_gateway_proxy_app(*, target_upstreams: Mapping[str, str],
                     if location.netloc and (location.scheme, location.netloc.lower()) == (
                             upstream_origin.scheme, upstream_origin.netloc.lower()):
                         value = urlunsplit((gateway_origin.scheme, gateway_origin.netloc,
-                                            location.path or "/", location.query,
-                                            location.fragment))
+                                            app_path(target_id, location.path or "/"),
+                                            location.query, location.fragment))
+                    elif (prefix and not location.netloc and location.path.startswith("/")):
+                        value = urlunsplit(("", "", app_path(target_id, location.path),
+                                            location.query, location.fragment))
                     elif location.netloc and (location.scheme, location.netloc.lower()) != (
                             gateway_origin.scheme, gateway_origin.netloc.lower()):
                         abort(502)
                 output.headers.add(name, value)
         for value in set_cookies:
             value = re.sub(r"(?i);\s*domain=[^;]+", "", value)
-            if not re.search(r"(?i);\s*path=", value):
-                value += "; Path=/"
+            path_match = re.search(r"(?i);\s*path=([^;]*)", value)
+            if not path_match:
+                value += "; Path=" + app_path(target_id)
+            elif prefix:
+                upstream_cookie_path = path_match.group(1).strip() or "/"
+                if not path_matches(upstream_cookie_path, prefix):
+                    value = value[:path_match.start(1)] + app_path(target_id, upstream_cookie_path) + value[path_match.end(1):]
             if not re.search(r"(?i);\s*secure(?:;|$)", value):
                 value += "; Secure"
             output.headers.add("Set-Cookie", value)
@@ -874,6 +944,12 @@ def create_gateway_proxy_app(*, target_upstreams: Mapping[str, str],
     @app.get("/health")
     def health():
         return {"status": "ok", "authorization": "per-request"}, 200
+
+    for target_id, prefix in base_paths.items():
+        if prefix:
+            app.add_url_rule(prefix + "/health", endpoint="health_" +
+                             re.sub(r"[^A-Za-z0-9_]", "_", target_id),
+                             view_func=health, methods=["GET"])
 
     @app.after_request
     def protect_gateway_responses(response):
@@ -922,7 +998,7 @@ def load_standalone_gateway_host(*, instance_root, administration, auth_store,
         required = {"gateway_id", "certificate_sha256", "target_id", "plugin_id",
                     "service_key", "permission", "resource_type", "allowed_origins",
                     "launch_origins"}
-        optional = {"methods", "session_ttl_seconds", "request_skew_seconds"}
+        optional = {"methods", "session_ttl_seconds", "request_skew_seconds", "gateway_path"}
         for entry in document["gateways"]:
             if (not isinstance(entry, dict) or not required.issubset(entry)
                     or set(entry) - required - optional):
@@ -949,7 +1025,8 @@ def load_standalone_gateway_host(*, instance_root, administration, auth_store,
                 launch_origins=tuple(entry["launch_origins"]),
                 methods=tuple(entry.get("methods", ("GET", "HEAD", "POST"))),
                 session_ttl_seconds=entry.get("session_ttl_seconds", 900),
-                request_skew_seconds=entry.get("request_skew_seconds", 30)))
+                request_skew_seconds=entry.get("request_skew_seconds", 30),
+                gateway_path=entry.get("gateway_path", "")))
     except (OSError, UnicodeError, json.JSONDecodeError, TypeError, ValueError) as exc:
         raise GatewayContractError("gateway_config_invalid") from exc
 
@@ -1045,7 +1122,8 @@ def standalone_launch_context(*, session_data, target_id, account_id, resource_i
 
 
 def create_mtls_server(app, *, host, port, certificate, private_key,
-                       client_ca, client_certificate_fingerprints):
+                       client_ca, client_certificate_fingerprints,
+                       protect_all_routes=False):
     """Create an HTTPS/WGSI server requiring a mapped gateway client cert.
 
     The caller owns the process lifecycle. No fallback to plaintext is offered.
@@ -1053,13 +1131,20 @@ def create_mtls_server(app, *, host, port, certificate, private_key,
     import ssl
     from werkzeug.serving import WSGIRequestHandler
 
+    class PrivateRequestHandler(WSGIRequestHandler):
+        # Query strings and protocol errors may contain application-supplied
+        # secrets. Gateway request paths are intentionally absent from logs.
+        def log_message(self, _format, *args):
+            return
+
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(str(certificate), str(private_key))
     context.load_verify_locations(cafile=str(client_ca))
     context.verify_mode = ssl.CERT_REQUIRED
     context.check_hostname = False
-    server = make_server(host, port, app, threaded=True)
+    server = make_server(host, port, app, threaded=True,
+                         request_handler=PrivateRequestHandler)
     server.socket = context.wrap_socket(server.socket, server_side=True)
     # Reject a CA-signed but unapproved client at the application layer too.
     # The app sees only a hash of the verified peer certificate.
@@ -1067,7 +1152,7 @@ def create_mtls_server(app, *, host, port, certificate, private_key,
         client_certificate_fingerprints)
     original = app.view_functions
     for endpoint, view in tuple(original.items()):
-        if endpoint in ("exchange", "authorize"):
+        if protect_all_routes or endpoint in ("exchange", "authorize"):
             def guarded(view=view):
                 sock = request.environ.get("werkzeug.socket")
                 cert = sock.getpeercert(binary_form=True) if sock and hasattr(sock, "getpeercert") else None
