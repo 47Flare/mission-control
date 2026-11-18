@@ -1,6 +1,6 @@
-# Atlas Application Gateway Authorization v1.0.0
+# Atlas Application Gateway Authorization v1.0.0 + extensão v1.1.0
 
-**Estado:** Application Gateway Authorization v1.0 operacional no Atlas DEV com upstream sintético, listeners privados e mTLS nos dois troços. A extensão não altera Plugin Contract v1.0, Core API 1.1.0 nem Resource Registry v1. A configuração de cada upstream continua a exigir aprovação host-owned e prova própria de isolamento antes de apontar para uma aplicação real.
+**Estado:** A implementação base v1.0 está operacional no Atlas DEV com upstream sintético. A extensão host-side 1.1.0 acrescenta recibos mTLS opt-in para brokers, `service_id` resolvido e cookies de aplicação particionados por sessão; está validada sinteticamente, ainda não publicada no DEV. Mantém Plugin Contract v1.0, Core API 1.1.0 e Resource Registry v1. Consultar o [contrato Signon/Broker v1.1.0](APPLICATION_GATEWAY_SQL_SIGNON_V1_1.md) para a integração SQL. A configuração de qualquer upstream real exige aprovação host-owned e prova própria de isolamento.
 
 Este contrato permite a um gateway externo, autorizado pelo host, encaminhar pedidos para uma aplicação configurada depois de obter uma decisão atual do Core. O gateway não lê a SQLite do Core, não recebe cookies Atlas e não escolhe identidade, conta, serviço ou upstream a partir de valores do browser.
 
@@ -9,7 +9,7 @@ Este contrato permite a um gateway externo, autorizado pelo host, encaminhar ped
 - Plugin Contract: `1.0`.
 - Core API: `1.1.0`.
 - Resource Registry: `v1`.
-- Extensão: `application-gateway-authorization/1.0.0` (`core/application_gateway.py`).
+- Extensão base: `application-gateway-authorization/1.0.0`; extensão broker: `application-gateway-authorization/1.1.0` (`core/application_gateway.py`).
 - Operação DEV: consultar [`APPLICATION_GATEWAY_DEV_OPERATIONS.md`](APPLICATION_GATEWAY_DEV_OPERATIONS.md) e o respetivo registo de release.
 - A extensão é separada do manifesto de plugin. A política que liga um target a uma distribuição, serviço declarativo, permissão e tipo de recurso é aprovada pelo host numa allowlist privada.
 - A extensão não cria sessões de browser Atlas para o gateway. O gateway mantém o seu cookie seguro e um handle opaco server-side.
@@ -21,7 +21,7 @@ Este contrato permite a um gateway externo, autorizado pelo host, encaminhar ped
 3. O gateway troca o código por mTLS em `POST /application-gateway/v1/exchange`. O Core verifica o certificado do gateway, a origem e volta a verificar a autorização atual. A troca é atómica e não pode ser reutilizada.
 4. O gateway guarda o handle Atlas numa SQLite própria, privada, e envia ao browser apenas um ID aleatório de sessão assinado. O cookie é `Secure`, `HttpOnly`, `SameSite=Lax`; a chave de assinatura tem pelo menos 32 bytes. `Lax` permite o redirecionamento top-level GET após o handoff POST, sem enviar o cookie em pedidos cross-site mutáveis.
 5. Para **cada** pedido à aplicação, o gateway chama `POST /application-gateway/v1/authorize` por mTLS com o handle, método, caminho, origem, timestamp e request ID aleatório. O Core consome o request ID uma única vez e reconsulta os adapters canónicos. Não há cache de decisões.
-6. Só uma resposta HTTP 200 com `allowed=true` permite encaminhar o pedido ao upstream fixo configurado no gateway. Qualquer erro de transporte, timeout, estado desconhecido ou negação impede o encaminhamento.
+6. Só uma resposta HTTP 200 com `allowed=true`, claims completos e `service_id` permite encaminhar o pedido ao upstream fixo configurado no gateway. Para targets com broker aprovado, o Core acrescenta um recibo de uso único enviado apenas ao upstream como header interno. Qualquer erro de transporte, timeout, estado desconhecido ou negação impede o encaminhamento.
 
 O handoff só inicia uma sessão do gateway; não concede autorização duradoura. A autorização é reavaliada antes de cada novo pedido. Logout invalida o binding Atlas; mudar a conta ativa invalida os handles associados à sessão; mudanças de membership, pacote, serviço, grant, estado do plugin ou Resource Registry são lidas novamente no pedido seguinte. Uma consulta já iniciada pode continuar no servidor protegido: a revogação não promete cancelar uma operação em execução.
 
@@ -38,7 +38,7 @@ O host compõe estas verificações, pela ordem fail-closed:
 - Resource Registry: account ID, provider, resource type, service ID concreto, provider epoch e `status=active` têm de corresponder ao recurso vinculado no lançamento.
 - Origem HTTPS exata, método permitido, caminho normalizado, timestamp dentro da janela e request ID inédito.
 
-O browser nunca fornece o gateway ID, sujeito autenticado, binding Atlas, versão, serviço efetivo ou conta efetiva como autoridade. O ID de recurso recebido no formulário de lançamento é apenas uma seleção: o Core valida e vincula-o; pedidos posteriores têm de corresponder ao ID vinculado.
+O browser nunca fornece o gateway ID, sujeito autenticado, binding Atlas, versão, serviço efetivo ou conta efetiva como autoridade. O ID de recurso recebido no formulário de lançamento é apenas uma seleção: o Core valida e vincula-o; pedidos posteriores têm de corresponder ao ID vinculado. O proxy não usa headers de resource ID do browser para alterar o vínculo.
 
 ## API privada
 
@@ -66,7 +66,7 @@ O header `Origin` tem de coincidir com a origem HTTPS allowlisted. A resposta co
 }
 ```
 
-O certificado TLS do cliente determina a identidade do gateway; o campo `gateway_id` tem de concordar com essa identidade. A resposta não é cacheável. Em caso de autorização permite ao gateway transmitir à aplicação, por headers `X-Atlas-*` criados pelo gateway, o sujeito, a conta, o recurso e a permissão validados pelo Core. Valores `X-Atlas-*` recebidos do browser são removidos antes do encaminhamento. O gateway encaminha apenas quando recebe HTTP 200, `allowed=true` e todos os claims necessários.
+O certificado TLS do cliente determina a identidade do gateway; o campo `gateway_id` tem de concordar com essa identidade. A resposta não é cacheável. Em caso de autorização permite ao gateway transmitir à aplicação, por headers `X-Atlas-*` criados pelo gateway, o sujeito, a conta, o recurso, a permissão e `service_id` validados pelo Core. Para targets com `broker_id`, também envia `X-Atlas-Authorization-Receipt`; esse valor só pode ser usado server-to-server pelo broker mTLS. Valores `X-Atlas-*` recebidos do browser são removidos antes do encaminhamento. O gateway encaminha apenas quando recebe HTTP 200, `allowed=true` e todos os claims necessários.
 
 ## Integração por plugin
 
@@ -97,9 +97,11 @@ O ficheiro privado `${ATLAS_INSTANCE_ROOT}/application-gateway.json` usa modo `0
       "gateway_path": "/application-gateway/example",
       "methods": ["GET", "HEAD", "POST"],
       "session_ttl_seconds": 900,
-      "request_skew_seconds": 30
+      "request_skew_seconds": 30,
+      "broker_id": "broker-id-opcional"
     }
-  ]
+  ],
+  "brokers": [{"broker_id":"broker-id-opcional", "certificate_sha256":"<64 hex chars>"}]
 }
 ```
 
@@ -119,7 +121,7 @@ O endereço tem de ser privado e acessível apenas ao gateway. O listener exige 
 
 `create_gateway_proxy_app(...)` é uma app WSGI autónoma. A configuração host-owned associa cada target a uma origem HTTPS distinta e a um upstream fixo. A configuração do browser não consegue selecionar um host, porta ou esquema. As chamadas ao Core usam mTLS com validação da CA. O processo não importa nem consulta stores Atlas.
 
-O proxy limita bodies a 16 MiB, timeouts a 60 s, remove cookies/Authorization Atlas e headers hop-by-hop, conserva método, corpo, respostas e cookies da aplicação, e não transforma POST em GET. Cada chamada HTTP usa um cliente sem cookie jar partilhado, evitando fugas de sessão entre browsers. Os tokens/cookies CSRF nativos da aplicação protegida são encaminhados sem alteração. Para executar com TLS diretamente no gateway, publicar o WSGI app atrás de um servidor HTTPS configurado com a origem exata; não confiar em `Forwarded`/`X-Forwarded-*` enviados pelo browser.
+O proxy limita bodies a 16 MiB, timeouts a 60 s, remove cookies/Authorization Atlas e headers hop-by-hop, conserva método, corpo, respostas e cookies da aplicação, e não transforma POST em GET. Cookies da aplicação são renomeados com um namespace hash da sessão Gateway e revertidos apenas para essa mesma sessão; cookies Atlas/Core não são enviados ao upstream. Os tokens/cookies CSRF nativos da aplicação protegida são encaminhados sem alteração semântica. Para executar com TLS diretamente no gateway, publicar o WSGI app atrás de um servidor HTTPS configurado com a origem exata; não confiar em `Forwarded`/`X-Forwarded-*` enviados pelo browser.
 
 ### Bloqueio obrigatório do acesso direto ao upstream
 

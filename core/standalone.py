@@ -399,7 +399,7 @@ class _StandalonePreferences:
 
 
 def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state=True,
-                          worker_mode=False):
+                          worker_mode=False, application_gateway_broker_lease_revoker=None):
     """Compose the real Core Dashboard with host-approved installed plugins."""
     root = _absolute_instance_root(instance_root)
     config, key = _load_instance(root)
@@ -565,7 +565,8 @@ def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state
         gateway_host = load_standalone_gateway_host(
             instance_root=root, administration=administration,
             auth_store=auth.store, plugin_manager=manager,
-            resource_registry=resource_registry)
+            resource_registry=resource_registry,
+            broker_lease_revoker=application_gateway_broker_lease_revoker)
     except Exception as exc:
         raise StandaloneConfigurationError("standalone application gateway configuration is invalid") from exc
     if gateway_host is not None:
@@ -645,7 +646,8 @@ def _serve_application_gateway_host(instance_root: str | Path, bind: str, port: 
     server = create_mtls_server(
         api, host=bind, port=port, certificate=certificate,
         private_key=private_key, client_ca=client_ca,
-        client_certificate_fingerprints=host.certificates)
+        client_certificate_fingerprints=(set(host.certificates)
+                                         | set(host.broker_certificates)))
     server.serve_forever()
     return 0
 

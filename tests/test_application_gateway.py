@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import hashlib
+import json
 import os
 import _socket
 from pathlib import Path
@@ -9,6 +10,7 @@ import socket
 import sqlite3
 import tempfile
 import threading
+import types
 import unittest
 from unittest.mock import patch
 
@@ -25,6 +27,7 @@ from core.application_gateway import (
     create_gateway_authorization_app,
     create_gateway_proxy_app,
     create_mtls_server,
+    load_standalone_gateway_host,
 )
 
 def _connect_only_to_loopback(sock, address):
@@ -47,6 +50,12 @@ class Authority:
         self.resource = True
         self.core_available = True
         self.calls = []
+        self.revocations = []
+        self.revoker_available = True
+
+    def revoke_leases(self, broker_id, gateway_session_ref, reason):
+        self.revocations.append((broker_id, gateway_session_ref, reason))
+        return self.revoker_available
 
     def identity(self, subject, version, binding, role):
         self.calls.append("identity")
@@ -64,7 +73,7 @@ class Authority:
 
     def resolve_service(self, account, plugin, service_key):
         self.calls.append("resolve_service")
-        if not self.service or account != self.account or service_key != "sql-manager.database":
+        if not self.service or account != self.account or service_key != "sql-manager.sql":
             return None
         return "service-id-a"
 
@@ -74,7 +83,7 @@ class Authority:
 
     def authorize(self, subject, role, account, permission, resource_id):
         self.calls.append("permission")
-        return self.permission and account == self.account and permission == "sql-manager:database_access"
+        return self.permission and account == self.account and permission == "sql-manager:view"
 
     def resource_live(self, account, plugin, service, resource_type, resource_id):
         self.calls.append("resource")
@@ -91,8 +100,8 @@ class ApplicationGatewayContractTests(unittest.TestCase):
         self.gateway_fingerprint = "a" * 64
         self.policy = GatewayTargetPolicy(
             gateway_id="gateway-lab", target_id="sql-manager.database",
-            plugin_id="sql-manager", service_key="sql-manager.database",
-            permission="sql-manager:database_access", resource_type="database",
+            plugin_id="sql-manager", service_key="sql-manager.sql",
+            permission="sql-manager:view", resource_type="database",
             allowed_origins=("https://db-gateway.example.test",),
             launch_origins=("https://core.example.test",),
             session_ttl_seconds=300)
@@ -111,6 +120,7 @@ class ApplicationGatewayContractTests(unittest.TestCase):
             plugin_is_live=self.authority.plugin_live,
             authorize=self.authority.authorize,
             resource_is_live=self.authority.resource_live,
+            broker_lease_revoker=self.authority.revoke_leases,
             clock=lambda: self.now)
 
     def _activate_binding(self):
@@ -128,6 +138,52 @@ class ApplicationGatewayContractTests(unittest.TestCase):
             target_id="sql-manager.database", code=handoff["code"],
             origin="https://db-gateway.example.test")
         return result["session_handle"], handoff["code"]
+
+    def test_host_owned_sql_policy_uses_declared_service_permission_and_broker(self):
+        instance = Path(self.temp.name) / "instance"
+        instance.mkdir()
+        config = {
+            "format": 1,
+            "gateways": [{
+                "gateway_id": "gateway-sql", "certificate_sha256": "a" * 64,
+                "target_id": "sql-manager.database", "plugin_id": "sql-manager",
+                "service_key": "sql-manager.sql", "permission": "sql-manager:view",
+                "resource_type": "database", "allowed_origins": ["https://db.example.test"],
+                "launch_origins": ["https://core.example.test"],
+                "gateway_path": "/application-gateway/sql-manager",
+                "broker_id": "sql-manager-broker",
+            }],
+            "brokers": [{"broker_id": "sql-manager-broker", "certificate_sha256": "b" * 64}],
+        }
+        (instance / "application-gateway.json").write_text(json.dumps(config), encoding="utf-8")
+        manifest = types.SimpleNamespace(
+            services=("sql-manager.sql",), permissions=("sql-manager:view",),
+            resource_types=({"id": "database"},))
+        host = load_standalone_gateway_host(
+            instance_root=instance, administration=types.SimpleNamespace(),
+            auth_store=types.SimpleNamespace(),
+            plugin_manager=types.SimpleNamespace(sources={"sql-manager": types.SimpleNamespace(
+                manifest=manifest)}), resource_registry=types.SimpleNamespace(),
+            broker_lease_revoker=lambda *_args: True)
+        self.assertEqual(host.policies[("gateway-sql", "sql-manager.database")].service_key,
+                         "sql-manager.sql")
+        self.assertEqual(host.policies[("gateway-sql", "sql-manager.database")].permission,
+                         "sql-manager:view")
+        self.assertEqual(host.broker_certificates, {"b" * 64: "sql-manager-broker"})
+
+    def test_gateway_v11_schema_keeps_v10_session_table_insert_compatible(self):
+        db = sqlite3.connect(self.host.path)
+        try:
+            columns = [row[1] for row in db.execute("PRAGMA table_info(gateway_sessions)")]
+            self.assertEqual(len(columns), 11)
+            self.assertNotIn("session_ref", columns)
+            db.execute("INSERT INTO gateway_sessions VALUES(?,?,?,?,?,?,?,?,?,?,NULL)",
+                       ("d" * 64, "gateway-lab", "sql-manager.database", "usr-test",
+                        "binding-test", 4, "acct-a", "db-resource-a", "client",
+                        "2026-11-18T16:00:00+00:00"))
+            db.rollback()
+        finally:
+            db.close()
 
     def _request(self, handle, request_id="request-id-00000001", **overrides):
         values = dict(gateway_id="gateway-lab", request_id=request_id,
@@ -226,6 +282,100 @@ class ApplicationGatewayContractTests(unittest.TestCase):
         self.assertFalse(self._request(handle, request_id="request-id-stale000001",
                                        timestamp=int((self.now - timedelta(minutes=5)).timestamp())).allowed)
 
+    def test_broker_receipt_is_one_use_bound_to_live_session_and_resource(self):
+        self.policy = GatewayTargetPolicy(
+            gateway_id="gateway-lab", target_id="sql-manager.database",
+            plugin_id="sql-manager", service_key="sql-manager.sql",
+            permission="sql-manager:view", resource_type="database",
+            allowed_origins=("https://db-gateway.example.test",),
+            launch_origins=("https://core.example.test",), broker_id="sql-manager-broker")
+        self.host.policies = {("gateway-lab", "sql-manager.database"): self.policy}
+        broker_fingerprint = "c" * 64
+        self.host.broker_certificates = {broker_fingerprint: "sql-manager-broker"}
+        handle, _ = self._login()
+        result = self._request(handle)
+        self.assertTrue(result.allowed)
+        self.assertEqual(result.service_id, "service-id-a")
+        self.assertRegex(result.broker_receipt, r"^[A-Za-z0-9_-]{40,128}$")
+        claims = self.host.redeem_broker_receipt(
+            peer_certificate_sha256=broker_fingerprint, receipt=result.broker_receipt)
+        self.assertEqual((claims["plugin_id"], claims["service_key"],
+                          claims["service_id"], claims["permission"],
+                          claims["resource_type"], claims["resource_id"]),
+                         ("sql-manager", "sql-manager.sql", "service-id-a",
+                          "sql-manager:view", "database", "db-resource-a"))
+        self.assertNotIn("session_binding", claims)
+        with self.assertRaises(Exception):
+            self.host.redeem_broker_receipt(
+                peer_certificate_sha256=broker_fingerprint, receipt=result.broker_receipt)
+
+    def test_logout_and_permission_revocation_call_broker_synchronously(self):
+        self.policy = GatewayTargetPolicy(
+            gateway_id="gateway-lab", target_id="sql-manager.database",
+            plugin_id="sql-manager", service_key="sql-manager.sql",
+            permission="sql-manager:view", resource_type="database",
+            allowed_origins=("https://db-gateway.example.test",),
+            launch_origins=("https://core.example.test",), broker_id="sql-manager-broker")
+        self.host.policies = {("gateway-lab", "sql-manager.database"): self.policy}
+        handle, _ = self._login()
+        self.authority.permission = False
+        denied = self._request(handle, request_id="request-id-revoke-grant-001")
+        self.assertFalse(denied.allowed)
+        self.assertEqual(self.authority.revocations[-1][0], "sql-manager-broker")
+        self.assertEqual(self.authority.revocations[-1][2], "authorization_revoked")
+        self.authority.permission = True
+        second_handle, _ = self._login()
+        self.host.revoke_binding("binding-test")
+        self.assertEqual(self.authority.revocations[-1][2], "core_session_revoked")
+        self.assertFalse(self._request(second_handle,
+                                       request_id="request-id-after-revoke-001").allowed)
+
+    def test_failed_synchronous_revoke_is_durable_and_retryable(self):
+        self.policy = GatewayTargetPolicy(
+            gateway_id="gateway-lab", target_id="sql-manager.database",
+            plugin_id="sql-manager", service_key="sql-manager.sql",
+            permission="sql-manager:view", resource_type="database",
+            allowed_origins=("https://db-gateway.example.test",),
+            launch_origins=("https://core.example.test",), broker_id="sql-manager-broker")
+        self.host.policies = {("gateway-lab", "sql-manager.database"): self.policy}
+        handle, _ = self._login()
+        self.authority.revoker_available = False
+        self.authority.permission = False
+        self.assertFalse(self._request(handle,
+            request_id="request-id-revoke-outbox-001").allowed)
+        db = sqlite3.connect(self.host.path)
+        try:
+            row = db.execute("SELECT attempts,completed_at FROM gateway_broker_revocations ").fetchone()
+        finally:
+            db.close()
+        self.assertEqual(row, (1, None))
+        self.authority.revoker_available = True
+        self.assertEqual(self.host.retry_pending_broker_revocations(), 1)
+        self.assertEqual(self.host.retry_pending_broker_revocations(), 0)
+
+    def test_broker_receipt_revalidates_permission_and_expires(self):
+        self.policy = GatewayTargetPolicy(
+            gateway_id="gateway-lab", target_id="sql-manager.database",
+            plugin_id="sql-manager", service_key="sql-manager.sql",
+            permission="sql-manager:view", resource_type="database",
+            allowed_origins=("https://db-gateway.example.test",),
+            launch_origins=("https://core.example.test",), broker_id="sql-manager-broker")
+        self.host.policies = {("gateway-lab", "sql-manager.database"): self.policy}
+        broker_fingerprint = "c" * 64
+        self.host.broker_certificates = {broker_fingerprint: "sql-manager-broker"}
+        handle, _ = self._login()
+        result = self._request(handle, request_id="request-id-broker-revoke-1")
+        self.authority.permission = False
+        with self.assertRaises(Exception):
+            self.host.redeem_broker_receipt(
+                peer_certificate_sha256=broker_fingerprint, receipt=result.broker_receipt)
+        self.authority.permission = True
+        result = self._request(handle, request_id="request-id-broker-expiry-1")
+        self.now += timedelta(seconds=16)
+        with self.assertRaises(Exception):
+            self.host.redeem_broker_receipt(
+                peer_certificate_sha256=broker_fingerprint, receipt=result.broker_receipt)
+
     def test_http_gateway_revalidates_per_request_and_preserves_upstream_csrf(self):
         try:
             from cryptography import x509
@@ -270,10 +420,12 @@ class ApplicationGatewayContractTests(unittest.TestCase):
 
         host_cert, host_key, _ = issue("host")
         client_cert, client_key, gateway_fp = issue("gateway", client=True)
+        broker_cert, broker_key, broker_fp = issue("sql-manager-broker", client=True)
         unapproved_cert, unapproved_key, _ = issue("unapproved-edge", client=True)
         gateway_cert, gateway_key, _ = issue("browser-gateway")
         self.gateway_fingerprint = gateway_fp
         self.host.certificates = {gateway_fp: "gateway-lab"}
+        self.host.broker_certificates = {broker_fp: "sql-manager-broker"}
         self.host.policies = {("gateway-lab", "sql-manager.database"): self.policy}
         host_app = create_gateway_authorization_app(self.host)
         host_app.add_url_rule("/private-health", "private_health",
@@ -283,7 +435,7 @@ class ApplicationGatewayContractTests(unittest.TestCase):
                               methods=["GET"])
         host_server = create_mtls_server(host_app, host="127.0.0.1", port=0,
             certificate=host_cert, private_key=host_key, client_ca=ca_path,
-            client_certificate_fingerprints={gateway_fp}, protect_all_routes=True)
+            client_certificate_fingerprints={gateway_fp, broker_fp}, protect_all_routes=True)
         host_thread = threading.Thread(target=host_server.serve_forever, daemon=True)
         host_thread.start()
         self.addCleanup(host_server.shutdown)
@@ -302,16 +454,34 @@ class ApplicationGatewayContractTests(unittest.TestCase):
             requests.get(host_origin + "/private-health", verify=str(ca_path), timeout=5)
 
         protected = Flask("synthetic-phpmyadmin")
+        observed_receipts = []
+        observed_cookies = []
 
         @protected.get("/")
         def protected_index():
+            observed_cookies.append(dict(request.cookies))
             response = protected.make_response("|".join((
                 "pma-index", request.headers.get("X-Atlas-Subject-ID", ""),
                 request.headers.get("X-Atlas-Account-ID", ""),
                 request.headers.get("X-Atlas-Resource-ID", ""),
-                request.headers.get("X-Atlas-Permission", ""))))
+                request.headers.get("X-Atlas-Permission", ""),
+                request.headers.get("X-Atlas-Service-ID", ""),
+                ",".join(sorted(request.cookies.keys())))))
+            receipt = request.headers.get("X-Atlas-Authorization-Receipt")
+            if receipt:
+                observed_receipts.append(receipt)
             response.set_cookie("pma_csrf", "native-token", httponly=True)
             return response
+
+        @protected.get("/marker/<value>")
+        def protected_set_marker(value):
+            response = protected.make_response("set")
+            response.set_cookie("pma_marker", value, httponly=True)
+            return response
+
+        @protected.get("/marker")
+        def protected_get_marker():
+            return request.cookies.get("pma_marker", "missing")
 
         @protected.get("/redirect")
         def protected_redirect():
@@ -328,7 +498,8 @@ class ApplicationGatewayContractTests(unittest.TestCase):
         def protected_post():
             if (request.cookies.get("pma_csrf") != "native-token"
                     or request.form.get("csrf") != "native-token"
-                    or "atlas_gateway_session" in request.cookies):
+                    or "atlas_gateway_session" in request.cookies
+                    or "session" in request.cookies):
                 return "csrf-denied", 400
             return "native-csrf-accepted", 200
 
@@ -350,11 +521,11 @@ class ApplicationGatewayContractTests(unittest.TestCase):
         origin = f"https://127.0.0.1:{gateway_port}"
         self.policy = GatewayTargetPolicy(
             gateway_id="gateway-lab", target_id="sql-manager.database",
-            plugin_id="sql-manager", service_key="sql-manager.database",
-            permission="sql-manager:database_access", resource_type="database",
+            plugin_id="sql-manager", service_key="sql-manager.sql",
+            permission="sql-manager:view", resource_type="database",
             allowed_origins=(origin,), launch_origins=("https://core.example.test",),
             gateway_path="/application-gateway/sql-manager",
-            session_ttl_seconds=300)
+            session_ttl_seconds=300, broker_id="sql-manager-broker")
         self.host.policies = {("gateway-lab", "sql-manager.database"): self.policy}
         proxy_db = Path(self.temp.name) / "proxy-sessions.sqlite3"
         gateway_app = create_gateway_proxy_app(
@@ -403,8 +574,35 @@ class ApplicationGatewayContractTests(unittest.TestCase):
                                    verify=str(ca_path), timeout=5)
             self.assertEqual(response.status_code, 200)
             self.assertIn("pma-index", response.text)
-            self.assertIn("usr-test|acct-a|db-resource-a|sql-manager:database_access",
+            self.assertIn("usr-test|acct-a|db-resource-a|sql-manager:view",
                           response.text)
+            self.assertIn("service-id-a", response.text)
+            browser.cookies.set("session", "atlas-core-session-secret",
+                                domain="127.0.0.1", path="/", secure=True)
+            response = browser.get(base + "/", verify=str(ca_path), timeout=5)
+            self.assertEqual(response.status_code, 200)
+            self.assertNotIn("session", observed_cookies[-1])
+            self.assertNotIn("atlas_gateway_session", observed_cookies[-1])
+            self.assertNotIn("broker_receipt", response.headers)
+            self.assertTrue(observed_receipts)
+            receipt = observed_receipts[-1]
+            redeemed = requests.post(
+                f"https://127.0.0.1:{host_server.server_port}/application-gateway/v1/receipts/redeem",
+                json={"receipt": receipt}, verify=str(ca_path),
+                cert=(broker_cert, broker_key), timeout=5)
+            self.assertEqual(redeemed.status_code, 200)
+            claims = redeemed.json()
+            self.assertEqual((claims["service_key"], claims["service_id"],
+                              claims["permission"], claims["resource_type"],
+                              claims["resource_id"]),
+                             ("sql-manager.sql", "service-id-a", "sql-manager:view",
+                              "database", "db-resource-a"))
+            self.assertNotIn("session_binding", claims)
+            replayed = requests.post(
+                f"https://127.0.0.1:{host_server.server_port}/application-gateway/v1/receipts/redeem",
+                json={"receipt": receipt}, verify=str(ca_path),
+                cert=(broker_cert, broker_key), timeout=5)
+            self.assertEqual(replayed.status_code, 403)
             db = sqlite3.connect(proxy_db)
             try:
                 stored_handle = db.execute("SELECT handle FROM gateway_browser_sessions LIMIT 1").fetchone()[0]
@@ -416,7 +614,7 @@ class ApplicationGatewayContractTests(unittest.TestCase):
                 "X-Atlas-Account-ID": "acct-victim"},
                 verify=str(ca_path), timeout=5)
             self.assertEqual(spoofed.status_code, 200)
-            self.assertIn("usr-test|acct-a|db-resource-a|sql-manager:database_access",
+            self.assertIn("usr-test|acct-a|db-resource-a|sql-manager:view",
                           spoofed.text)
             self.assertNotIn("usr-attacker", spoofed.text)
             outside_prefix = browser.get(origin + "/", verify=str(ca_path), timeout=5)
@@ -425,9 +623,27 @@ class ApplicationGatewayContractTests(unittest.TestCase):
                                     verify=str(ca_path), timeout=5)
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.text, "native-csrf-accepted")
-            pma_cookie = next(item for item in browser.cookies if item.name == "pma_csrf")
+            pma_cookie = next(item for item in browser.cookies
+                              if item.name.endswith("_pma_csrf"))
             self.assertTrue(pma_cookie.secure)
             self.assertTrue(pma_cookie.has_nonstandard_attr("HttpOnly"))
+            browser.get(base + "/marker/a", verify=str(ca_path), timeout=5)
+            self.assertEqual(browser.get(base + "/marker", verify=str(ca_path),
+                                         timeout=5).text, "a")
+            other_browser = requests.Session()
+            other_launch = self.host.create_handoff(gateway_id="gateway-lab",
+                target_id="sql-manager.database", context=self.context, origin=origin)
+            other_browser.post(base + "/__atlas/handoff",
+                data={"code": other_launch["code"], "target_id": "sql-manager.database"},
+                headers={"Origin": "https://core.example.test"}, verify=str(ca_path),
+                timeout=5, allow_redirects=False)
+            self.assertEqual(other_browser.get(base + "/marker", verify=str(ca_path),
+                                               timeout=5).text, "missing")
+            other_browser.get(base + "/marker/b", verify=str(ca_path), timeout=5)
+            self.assertEqual(other_browser.get(base + "/marker", verify=str(ca_path),
+                                               timeout=5).text, "b")
+            self.assertEqual(browser.get(base + "/marker", verify=str(ca_path),
+                                         timeout=5).text, "a")
             rejected_host = browser.get(base + "/", headers={"Host": "attacker.example"},
                                         verify=str(ca_path), timeout=5)
             self.assertEqual(rejected_host.status_code, 401)
@@ -452,7 +668,7 @@ class ApplicationGatewayContractTests(unittest.TestCase):
             gateway_server.server_close()
             with self.assertRaises(requests.RequestException):
                 requests.get(base + "/health", verify=str(ca_path), timeout=2)
-        self.assertEqual(APPLICATION_GATEWAY_AUTHORIZATION_VERSION, "1.0.0")
+        self.assertEqual(APPLICATION_GATEWAY_AUTHORIZATION_VERSION, "1.1.0")
 
 
 if __name__ == "__main__":

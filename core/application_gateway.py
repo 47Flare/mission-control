@@ -24,7 +24,7 @@ from flask import Flask, jsonify, request
 from werkzeug.serving import make_server
 
 
-APPLICATION_GATEWAY_AUTHORIZATION_VERSION = "1.0.0"
+APPLICATION_GATEWAY_AUTHORIZATION_VERSION = "1.1.0"
 _ID = re.compile(r"^[a-z][a-z0-9_.:-]{0,127}$")
 _OPAQUE = re.compile(r"^[A-Za-z0-9_-]{40,128}$")
 _METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
@@ -69,11 +69,14 @@ class GatewayTargetPolicy:
     methods: tuple[str, ...] = ("GET", "HEAD", "POST")
     session_ttl_seconds: int = 900
     request_skew_seconds: int = 30
+    broker_id: str | None = None
 
     def __post_init__(self):
         for field in ("gateway_id", "target_id", "plugin_id", "service_key",
                       "resource_type"):
             _identifier(getattr(self, field), field)
+        if self.broker_id is not None:
+            _identifier(self.broker_id, "broker_id")
         if not isinstance(self.permission, str) or not re.fullmatch(
                 r"[a-z][a-z0-9_-]*:[a-z][a-z0-9_.-]*", self.permission):
             raise ValueError("permission_invalid")
@@ -133,6 +136,8 @@ class GatewayAuthorizationResult:
     subject_id: str | None = None
     resource_id: str | None = None
     permission: str | None = None
+    service_id: str | None = None
+    broker_receipt: str | None = None
 
 
 class GatewayContractError(RuntimeError):
@@ -154,14 +159,30 @@ class GatewayAuthorizationHost:
                  service_is_live: Callable,
                  plugin_is_live: Callable, authorize: Callable,
                  resource_is_live: Callable, audit: Callable | None = None,
+                 certificate_broker_ids: Mapping[str, str] | None = None,
+                 broker_lease_revoker: Callable | None = None,
                  clock: Callable = _now):
         self.path = Path(database_path)
         self.policies = {(p.gateway_id, p.target_id): p for p in policies}
         self.certificates = dict(certificate_gateway_ids)
+        self.broker_certificates = dict(certificate_broker_ids or {})
+        self.broker_lease_revoker = broker_lease_revoker
         if len(self.policies) != len(policies) or not self.policies:
             raise ValueError("gateway_policies_invalid")
         if any(not re.fullmatch(r"[0-9a-f]{64}", fp) for fp in self.certificates):
             raise ValueError("gateway_certificate_fingerprint_invalid")
+        if any(not re.fullmatch(r"[0-9a-f]{64}", fp)
+               for fp in self.broker_certificates):
+            raise ValueError("gateway_broker_certificate_fingerprint_invalid")
+        if set(self.certificates) & set(self.broker_certificates):
+            raise ValueError("gateway_certificate_role_collision")
+        if any(policy.broker_id is not None
+               and policy.broker_id not in set(self.broker_certificates.values())
+               for policy in policies):
+            raise ValueError("gateway_broker_not_approved")
+        if any(policy.broker_id is not None for policy in policies) and not callable(
+                self.broker_lease_revoker):
+            raise ValueError("gateway_broker_revocation_required")
         callbacks = (identity_is_live, membership_is_live, resolve_service_id, service_is_live,
                      plugin_is_live, authorize, resource_is_live)
         if any(not callable(item) for item in callbacks):
@@ -230,7 +251,34 @@ class GatewayAuthorizationHost:
                     subject_hash TEXT, account_hash TEXT, result TEXT NOT NULL,
                     reason TEXT NOT NULL, method TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS gateway_broker_receipts (
+                    receipt_hash TEXT PRIMARY KEY, broker_id TEXT NOT NULL,
+                    gateway_id TEXT NOT NULL, target_id TEXT NOT NULL,
+                    gateway_handle_hash TEXT NOT NULL,
+                    subject_id TEXT NOT NULL, session_binding TEXT NOT NULL,
+                    session_version INTEGER NOT NULL, session_ref TEXT NOT NULL,
+                    account_id TEXT NOT NULL, service_id TEXT NOT NULL,
+                    resource_id TEXT NOT NULL, permission TEXT NOT NULL,
+                    expires_at TEXT NOT NULL, redeemed_at TEXT
+                );
+                CREATE TABLE IF NOT EXISTS gateway_session_refs (
+                    handle_hash TEXT PRIMARY KEY, session_ref TEXT NOT NULL UNIQUE
+                );
+                CREATE TABLE IF NOT EXISTS gateway_broker_revocations (
+                    broker_id TEXT NOT NULL, session_ref TEXT NOT NULL,
+                    reason TEXT NOT NULL, created_at TEXT NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0, completed_at TEXT,
+                    PRIMARY KEY(broker_id,session_ref)
+                );
             """)
+            receipt_columns = {row[1] for row in db.execute("PRAGMA table_info(gateway_broker_receipts)")}
+            if "gateway_handle_hash" not in receipt_columns:
+                db.execute("ALTER TABLE gateway_broker_receipts ADD COLUMN gateway_handle_hash TEXT")
+            db.execute("CREATE INDEX IF NOT EXISTS gateway_broker_receipts_expiry "
+                       "ON gateway_broker_receipts(expires_at,redeemed_at)")
+            db.execute("DELETE FROM gateway_session_refs WHERE NOT EXISTS "
+                       "(SELECT 1 FROM gateway_sessions WHERE gateway_sessions.handle_hash="
+                       "gateway_session_refs.handle_hash)")
             columns = {row[1] for row in db.execute("PRAGMA table_info(gateway_active_bindings)")}
             if "account_id" not in columns:
                 db.execute("ALTER TABLE gateway_active_bindings ADD COLUMN account_id TEXT")
@@ -255,7 +303,7 @@ class GatewayAuthorizationHost:
                     or not context.account_id or type(context.session_version) is not int
                     or context.session_version < 1 or not context.resource_id):
                 raise GatewayContractError("handoff_denied")
-            if not self._live_context(context, policy, None):
+            if self._live_context(context, policy, None) is None:
                 raise GatewayContractError("handoff_denied")
         except Exception:
             self._audit(gateway_id, target_id, None, None, "denied", "handoff_denied", "POST")
@@ -299,16 +347,23 @@ class GatewayAuthorizationHost:
                 context = GatewaySessionContext(row["subject_id"], row["session_binding"],
                                                 row["account_id"], row["session_version"],
                                                 row["resource_id"], row["role"])
-                if not self._live_context(context, policy, context.resource_id):
+                if self._live_context(context, policy, context.resource_id) is None:
                     db.rollback()
                     raise GatewayContractError("handoff_invalid")
                 handle = secrets.token_urlsafe(48)
+                session_ref = secrets.token_urlsafe(32)
                 expires = self.clock() + timedelta(seconds=policy.session_ttl_seconds)
-                db.execute("INSERT INTO gateway_sessions VALUES(?,?,?,?,?,?,?,?,?,?,NULL)",
+                db.execute("INSERT INTO gateway_sessions "
+                           "(handle_hash,gateway_id,target_id,subject_id,session_binding,"
+                           "session_version,account_id,resource_id,role,expires_at,revoked_at) "
+                           "VALUES(?,?,?,?,?,?,?,?,?,?,NULL)",
                            (self._handle_hash(handle), gateway_id, target_id,
                             context.subject_id, context.session_binding,
                             context.session_version, context.account_id, context.resource_id, context.role,
                             _iso(expires)))
+                if policy.broker_id is not None:
+                    db.execute("INSERT INTO gateway_session_refs(handle_hash,session_ref) VALUES(?,?)",
+                               (self._handle_hash(handle), session_ref))
                 db.commit()
             finally:
                 db.close()
@@ -329,6 +384,7 @@ class GatewayAuthorizationHost:
         policy = self.policies.get((gateway_id, request_.target_id)) if gateway_id else None
         reason = "authorization_denied"
         account_id = subject_id = None
+        row = None
         try:
             if (policy is None or gateway_id != request_.gateway_id
                     or request_.method not in policy.methods
@@ -365,16 +421,28 @@ class GatewayAuthorizationHost:
             account_id, subject_id = row["account_id"], row["subject_id"]
             context = GatewaySessionContext(subject_id, row["session_binding"], account_id,
                                             row["session_version"], row["resource_id"], row["role"])
-            if (request_.resource_id is not None and request_.resource_id != context.resource_id
-                    or not self._live_context(context, policy, context.resource_id)):
+            if request_.resource_id is not None and request_.resource_id != context.resource_id:
                 reason = "authorization_revoked"
                 raise GatewayContractError(reason)
+            service_id = self._live_context(context, policy, context.resource_id)
+            if service_id is None:
+                reason = "authorization_revoked"
+                raise GatewayContractError(reason)
+            session_ref = self._session_ref(self._handle_hash(request_.session_handle),
+                                            create=policy.broker_id is not None)
+            receipt = self._create_broker_receipt(
+                policy, gateway_id, context, session_ref, service_id,
+                request_.session_handle)
             reason = "authorized"
             self._audit(gateway_id, request_.target_id, subject_id, account_id,
                         "allowed", reason, request_.method)
             return GatewayAuthorizationResult(True, 200, reason, account_id, subject_id,
-                                              context.resource_id, policy.permission)
+                                              context.resource_id, policy.permission,
+                                              service_id, receipt)
         except Exception:
+            if (row is not None and policy is not None and policy.broker_id is not None):
+                session_ref = self._session_ref(self._handle_hash(request_.session_handle), create=True)
+                self._notify_broker_revocation(policy.broker_id, session_ref, reason)
             if gateway_id:
                 self._audit(gateway_id, request_.target_id, subject_id, account_id,
                             "denied", reason, getattr(request_, "method", "UNKNOWN"))
@@ -384,7 +452,7 @@ class GatewayAuthorizationHost:
         # Every callback is deliberately called per exchange/request. Any
         # exception is converted by callers to a denial.
         if context.role not in ("client", "superadmin"):
-            return False
+            return None
         db = self._connect()
         try:
             binding = db.execute("SELECT subject_id,role,session_version,account_id,revoked_at "
@@ -397,33 +465,133 @@ class GatewayAuthorizationHost:
                 or binding["role"] != context.role
                 or binding["session_version"] != context.session_version
                 or binding["account_id"] != context.account_id):
-            return False
+            return None
         if self.identity_is_live(context.subject_id, context.session_version,
                                  context.session_binding, context.role) is not True:
-            return False
+            return None
         if self.membership_is_live(context.subject_id, context.account_id,
                                    context.role) is not True:
-            return False
+            return None
         service_id = self.resolve_service_id(context.account_id, policy.plugin_id,
                                              policy.service_key)
         if not isinstance(service_id, str) or not service_id:
-            return False
+            return None
         if self.service_is_live(context.account_id, service_id,
                                 policy.plugin_id) is not True:
-            return False
+            return None
         if self.plugin_is_live(policy.plugin_id) is not True:
-            return False
+            return None
         if self.authorize_callback(context.subject_id, context.role,
                                    context.account_id, policy.permission,
                                    resource_id) is not True:
-            return False
+            return None
         if resource_id is not None and self.resource_is_live(
                 context.account_id, policy.plugin_id, service_id,
                 # The registry stores the resolved association ID, not the
                 # declarative service key in the plugin manifest.
                 policy.resource_type, resource_id) is not True:
-            return False
-        return True
+            return None
+        return service_id
+
+    def _session_ref(self, handle_hash, *, create=False):
+        db = self._connect()
+        try:
+            if create:
+                db.execute("INSERT OR IGNORE INTO gateway_session_refs(handle_hash,session_ref) "
+                           "VALUES(?,?)", (handle_hash, secrets.token_urlsafe(32)))
+            row = db.execute("SELECT session_ref FROM gateway_session_refs WHERE handle_hash=?",
+                             (handle_hash,)).fetchone()
+            return row["session_ref"] if row is not None else None
+        finally:
+            db.close()
+
+    def _create_broker_receipt(self, policy, gateway_id, context, session_ref,
+                               service_id, session_handle):
+        if policy.broker_id is None or context.role != "client" or not session_ref:
+            return None
+        receipt = secrets.token_urlsafe(40)
+        expires = self.clock() + timedelta(seconds=15)
+        db = self._connect()
+        try:
+            db.execute("DELETE FROM gateway_broker_receipts WHERE expires_at<? OR redeemed_at IS NOT NULL",
+                       (_iso(self.clock()),))
+            db.execute("INSERT INTO gateway_broker_receipts "
+                       "(receipt_hash,broker_id,gateway_id,target_id,gateway_handle_hash,"
+                       "subject_id,session_binding,"
+                       "session_version,session_ref,account_id,service_id,resource_id,permission,"
+                       "expires_at,redeemed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)",
+                       (self._handle_hash(receipt), policy.broker_id, gateway_id, policy.target_id,
+                        self._handle_hash(session_handle), context.subject_id,
+                        context.session_binding, context.session_version,
+                        session_ref, context.account_id, service_id, context.resource_id,
+                        policy.permission, _iso(expires)))
+        finally:
+            db.close()
+        return receipt
+
+    def redeem_broker_receipt(self, *, peer_certificate_sha256: str, receipt: str):
+        """Redeem a 15-second, one-use authorization receipt over mTLS.
+
+        This endpoint is for the host-approved application broker only. It
+        returns claims, never database credentials or Core session handles.
+        """
+        broker_id = self.broker_certificates.get(peer_certificate_sha256)
+        if broker_id is None or not isinstance(receipt, str) or not _OPAQUE.fullmatch(receipt):
+            raise GatewayContractError("broker_receipt_denied")
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM gateway_broker_receipts WHERE receipt_hash=? "
+                             "AND broker_id=? AND redeemed_at IS NULL",
+                             (self._handle_hash(receipt), broker_id)).fetchone()
+            if row is None or row["expires_at"] <= _iso(self.clock()):
+                db.rollback()
+                raise GatewayContractError("broker_receipt_denied")
+            gateway_session = db.execute("SELECT gateway_sessions.revoked_at,"
+                                         "gateway_sessions.expires_at,gateway_session_refs.session_ref "
+                                         "FROM gateway_sessions LEFT JOIN gateway_session_refs USING(handle_hash) "
+                                         "WHERE gateway_sessions.handle_hash=? "
+                                         "AND gateway_sessions.gateway_id=? AND gateway_sessions.target_id=?",
+                                         (row["gateway_handle_hash"], row["gateway_id"],
+                                          row["target_id"])).fetchone()
+            if (gateway_session is None or gateway_session["revoked_at"] is not None
+                    or gateway_session["expires_at"] <= _iso(self.clock())
+                    or gateway_session["session_ref"] != row["session_ref"]):
+                db.execute("UPDATE gateway_broker_receipts SET redeemed_at=? WHERE receipt_hash=?",
+                           (_iso(self.clock()), self._handle_hash(receipt)))
+                db.commit()
+                self._notify_broker_revocation(broker_id, row["session_ref"],
+                                               "session_expired")
+                raise GatewayContractError("broker_receipt_denied")
+            policy = self.policies.get((row["gateway_id"], row["target_id"]))
+            context = GatewaySessionContext(row["subject_id"], row["session_binding"],
+                                            row["account_id"], row["session_version"],
+                                            row["resource_id"], "client")
+            if (policy is None or policy.broker_id != broker_id
+                    or self._live_context(context, policy, row["resource_id"]) != row["service_id"]):
+                db.execute("UPDATE gateway_broker_receipts SET redeemed_at=? WHERE receipt_hash=?",
+                           (_iso(self.clock()), self._handle_hash(receipt)))
+                db.commit()
+                self._notify_broker_revocation(broker_id, row["session_ref"],
+                                               "receipt_authorization_revoked")
+                raise GatewayContractError("broker_receipt_denied")
+            changed = db.execute("UPDATE gateway_broker_receipts SET redeemed_at=? "
+                                 "WHERE receipt_hash=? AND redeemed_at IS NULL",
+                                 (_iso(self.clock()), self._handle_hash(receipt))).rowcount
+            if changed != 1:
+                db.rollback()
+                raise GatewayContractError("broker_receipt_denied")
+            db.commit()
+            return {"broker_id": broker_id, "gateway_id": row["gateway_id"],
+                    "target_id": row["target_id"], "plugin_id": policy.plugin_id,
+                    "service_key": policy.service_key, "service_id": row["service_id"],
+                    "subject_id": row["subject_id"], "account_id": row["account_id"],
+                    "resource_id": row["resource_id"], "resource_type": policy.resource_type,
+                    "permission": row["permission"], "gateway_session_ref": row["session_ref"],
+                    "broker_claims_expires_at": _iso(self.clock() + timedelta(seconds=5)),
+                    "gateway_session_expires_at": gateway_session["expires_at"]}
+        finally:
+            db.close()
 
     @staticmethod
     def _safe_path(path):
@@ -447,12 +615,21 @@ class GatewayAuthorizationHost:
         db = self._connect()
         try:
             now = _iso(self.clock())
+            refs = db.execute("SELECT DISTINCT gateway_session_refs.session_ref, "
+                              "gateway_sessions.target_id,gateway_sessions.gateway_id "
+                              "FROM gateway_sessions JOIN gateway_session_refs USING(handle_hash) "
+                              "WHERE session_binding=? AND revoked_at IS NULL",
+                              (session_binding,)).fetchall()
             db.execute("UPDATE gateway_active_bindings SET revoked_at=? WHERE session_binding=? "
                        "AND revoked_at IS NULL", (now, session_binding))
-            return db.execute("UPDATE gateway_sessions SET revoked_at=? WHERE session_binding=? "
-                              "AND revoked_at IS NULL", (now, session_binding)).rowcount
+            db.execute("UPDATE gateway_broker_receipts SET redeemed_at=? WHERE session_binding=? "
+                       "AND redeemed_at IS NULL", (now, session_binding))
+            count = db.execute("UPDATE gateway_sessions SET revoked_at=? WHERE session_binding=? "
+                               "AND revoked_at IS NULL", (now, session_binding)).rowcount
         finally:
             db.close()
+        self._revoke_broker_refs(refs, "core_session_revoked")
+        return count
 
     def activate_binding(self, *, session_binding: str, subject_id: str, role: str,
                          session_version: int, account_id: str | None = None):
@@ -489,6 +666,14 @@ class GatewayAuthorizationHost:
                 raise GatewayContractError("gateway_binding_inactive")
             if row["account_id"] != account_id:
                 now = _iso(self.clock())
+                refs = db.execute("SELECT DISTINCT gateway_session_refs.session_ref,"
+                                  "gateway_sessions.target_id,gateway_sessions.gateway_id "
+                                  "FROM gateway_sessions JOIN gateway_session_refs USING(handle_hash) "
+                                  "WHERE session_binding=? AND revoked_at IS NULL",
+                                  (session_binding,)).fetchall()
+                db.execute("UPDATE gateway_broker_receipts SET redeemed_at=? "
+                           "WHERE session_binding=? AND redeemed_at IS NULL",
+                           (now, session_binding))
                 db.execute("UPDATE gateway_sessions SET revoked_at=? WHERE session_binding=? "
                            "AND revoked_at IS NULL", (now, session_binding))
                 db.execute("UPDATE gateway_active_bindings SET account_id=? WHERE session_binding=?",
@@ -496,6 +681,8 @@ class GatewayAuthorizationHost:
             db.commit()
         finally:
             db.close()
+        if row["account_id"] != account_id:
+            self._revoke_broker_refs(refs, "account_context_changed")
 
     def invalidate_binding_sessions(self, session_binding: str):
         """Revoke external handles after account switch, preserving Core login."""
@@ -503,10 +690,84 @@ class GatewayAuthorizationHost:
             return 0
         db = self._connect()
         try:
-            return db.execute("UPDATE gateway_sessions SET revoked_at=? WHERE session_binding=? "
-                              "AND revoked_at IS NULL", (_iso(self.clock()), session_binding)).rowcount
+            refs = db.execute("SELECT DISTINCT gateway_session_refs.session_ref,"
+                              "gateway_sessions.target_id,gateway_sessions.gateway_id "
+                              "FROM gateway_sessions JOIN gateway_session_refs USING(handle_hash) "
+                              "WHERE session_binding=? AND revoked_at IS NULL",
+                              (session_binding,)).fetchall()
+            db.execute("UPDATE gateway_broker_receipts SET redeemed_at=? "
+                       "WHERE session_binding=? AND redeemed_at IS NULL",
+                       (_iso(self.clock()), session_binding))
+            count = db.execute("UPDATE gateway_sessions SET revoked_at=? WHERE session_binding=? "
+                               "AND revoked_at IS NULL", (_iso(self.clock()), session_binding)).rowcount
         finally:
             db.close()
+        self._revoke_broker_refs(refs, "gateway_session_revoked")
+        return count
+
+    def _notify_broker_revocation(self, broker_id, session_ref, reason):
+        if not callable(self.broker_lease_revoker) or not broker_id or not session_ref:
+            return False
+        if reason not in {"authorization_revoked", "session_expired", "core_session_revoked",
+                          "account_context_changed", "gateway_session_revoked",
+                          "receipt_authorization_revoked", "plugin_or_service_unavailable"}:
+            reason = "authorization_revoked"
+        db = self._connect()
+        try:
+            db.execute("INSERT INTO gateway_broker_revocations "
+                       "(broker_id,session_ref,reason,created_at,attempts,completed_at) "
+                       "VALUES(?,?,?,?,0,NULL) ON CONFLICT(broker_id,session_ref) DO UPDATE SET "
+                       "reason=excluded.reason WHERE completed_at IS NULL",
+                       (broker_id, session_ref, reason, _iso(self.clock())))
+            row = db.execute("SELECT completed_at FROM gateway_broker_revocations "
+                             "WHERE broker_id=? AND session_ref=?",
+                             (broker_id, session_ref)).fetchone()
+            if row is None or row["completed_at"] is not None:
+                return row is not None
+        finally:
+            db.close()
+        accepted = False
+        try:
+            result = self.broker_lease_revoker(broker_id, session_ref, reason)
+            accepted = result is True
+        except Exception:
+            pass
+        db = self._connect()
+        try:
+            if accepted:
+                db.execute("UPDATE gateway_broker_revocations SET completed_at=? "
+                           "WHERE broker_id=? AND session_ref=? AND completed_at IS NULL",
+                           (_iso(self.clock()), broker_id, session_ref))
+            else:
+                db.execute("UPDATE gateway_broker_revocations SET attempts=attempts+1 "
+                           "WHERE broker_id=? AND session_ref=? AND completed_at IS NULL",
+                           (broker_id, session_ref))
+        finally:
+            db.close()
+        if not accepted:
+            self._audit("host", "broker", None, None, "error",
+                        "broker_revocation_failed", "POST")
+        return accepted
+
+    def retry_pending_broker_revocations(self, *, limit=100):
+        """Retry the durable synchronous-revocation outbox after a broker outage."""
+        if type(limit) is not int or not 1 <= limit <= 1000:
+            raise ValueError("gateway_broker_revocation_limit_invalid")
+        db = self._connect()
+        try:
+            rows = db.execute("SELECT broker_id,session_ref,reason FROM gateway_broker_revocations "
+                              "WHERE completed_at IS NULL ORDER BY created_at LIMIT ?",
+                              (limit,)).fetchall()
+        finally:
+            db.close()
+        return sum(1 for row in rows if self._notify_broker_revocation(
+            row["broker_id"], row["session_ref"], row["reason"]))
+
+    def _revoke_broker_refs(self, rows, reason):
+        for row in rows:
+            policy = self.policies.get((row["gateway_id"], row["target_id"]))
+            if policy is not None and policy.broker_id is not None:
+                self._notify_broker_revocation(policy.broker_id, row["session_ref"], reason)
 
     def _audit(self, gateway_id, target_id, subject_id, account_id, result, reason, method):
         digest = lambda value: hashlib.sha256(value.encode("utf-8")).hexdigest()[:24] if value else None
@@ -579,11 +840,32 @@ def create_gateway_authorization_app(host: GatewayAuthorizationHost) -> Flask:
                            account_id=result.account_id if result.allowed else None,
                            subject_id=result.subject_id if result.allowed else None,
                            resource_id=result.resource_id if result.allowed else None,
-                           permission=result.permission if result.allowed else None)
+                           permission=result.permission if result.allowed else None,
+                           service_id=result.service_id if result.allowed else None,
+                           broker_receipt=result.broker_receipt if result.allowed else None)
         response.headers["Cache-Control"] = "no-store, private, max-age=0"
         response.headers["Pragma"] = "no-cache"
         response.headers["Vary"] = "*"
         return response, result.status
+
+    @app.post("/application-gateway/v1/receipts/redeem")
+    def redeem_broker_receipt():
+        fingerprint = peer_gateway()
+        if fingerprint is None:
+            return jsonify(error="broker_authentication_required"), 401
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or set(data) != {"receipt"}:
+            return jsonify(error="request_invalid"), 400
+        try:
+            result = host.redeem_broker_receipt(
+                peer_certificate_sha256=fingerprint, receipt=data.get("receipt", ""))
+        except GatewayContractError:
+            return jsonify(error="receipt_denied"), 403
+        response = jsonify(result)
+        response.headers["Cache-Control"] = "no-store, private, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Vary"] = "*"
+        return response, 200
 
     @app.after_request
     def no_cache(response):
@@ -841,17 +1123,13 @@ def create_gateway_proxy_app(*, target_upstreams: Mapping[str, str],
             db.close()
         if stored is None or stored["target_id"] != target_id:
             abort(401)
-        if stored["expires_at"] <= _iso(_now()):
-            abort(401)
         handle = stored["handle"]
         request_id, timestamp = secrets.token_urlsafe(24), int(_now().timestamp())
         path = "/" + subpath
-        resource_id = request.headers.get("X-Atlas-Resource-Id")
         auth_payload = {"gateway_id": gateway_id, "request_id": request_id,
                         "timestamp": timestamp, "session_handle": handle,
                         "target_id": target_id, "method": request.method,
-                        "path": path, "origin": origins[target_id],
-                        "resource_id": resource_id}
+                        "path": path, "origin": origins[target_id]}
         try:
             client = new_http_session()
             try:
@@ -862,13 +1140,17 @@ def create_gateway_proxy_app(*, target_upstreams: Mapping[str, str],
             finally:
                 client.close()
             auth_payload_result = auth_response.json()
-            required_claims = ("subject_id", "account_id", "resource_id", "permission")
+            required_claims = ("subject_id", "account_id", "resource_id",
+                               "permission", "service_id")
             if (auth_response.status_code != 200
                     or not isinstance(auth_payload_result, dict)
                     or auth_payload_result.get("allowed") is not True
                     or any(not isinstance(auth_payload_result.get(name), str)
                            or not auth_payload_result[name]
                            for name in required_claims)):
+                if (isinstance(auth_payload_result, dict)
+                        and auth_payload_result.get("reason") == "session_expired"):
+                    abort(401)
                 abort(403)
         except (requests.RequestException, ValueError, TypeError):
             abort(503)
@@ -883,12 +1165,23 @@ def create_gateway_proxy_app(*, target_upstreams: Mapping[str, str],
         headers.update({"X-Atlas-Subject-ID": auth_payload_result["subject_id"],
                         "X-Atlas-Account-ID": auth_payload_result["account_id"],
                         "X-Atlas-Resource-ID": auth_payload_result["resource_id"],
-                        "X-Atlas-Permission": auth_payload_result["permission"]})
+                        "X-Atlas-Permission": auth_payload_result["permission"],
+                        "X-Atlas-Service-ID": auth_payload_result["service_id"]})
+        broker_receipt = auth_payload_result.get("broker_receipt")
+        if broker_receipt is not None:
+            if not isinstance(broker_receipt, str) or not _OPAQUE.fullmatch(broker_receipt):
+                abort(503)
+            headers["X-Atlas-Authorization-Receipt"] = broker_receipt
         target_url = upstream.rstrip("/") + path
-        # Never forward the gateway's own browser session cookie to the
-        # protected application. Only application cookies are proxied.
-        upstream_cookies = {name: value for name, value in request.cookies.items()
-                            if name != app.config["SESSION_COOKIE_NAME"]}
+        # Application cookies are partitioned by the opaque Gateway session.
+        # Core and Gateway cookies are never forwarded, even when they share
+        # the public hostname with the proxied application.
+        cookie_scope = hashlib.sha256(sid.encode("ascii")).hexdigest()
+        cookie_prefix = f"atlas_app_{cookie_scope}_"
+        upstream_cookies = {name[len(cookie_prefix):]: value
+                            for name, value in request.cookies.items()
+                            if name.startswith(cookie_prefix)
+                            and len(name) > len(cookie_prefix)}
         try:
             client = new_http_session()
             try:
@@ -927,6 +1220,12 @@ def create_gateway_proxy_app(*, target_upstreams: Mapping[str, str],
                 output.headers.add(name, value)
         for value in set_cookies:
             value = re.sub(r"(?i);\s*domain=[^;]+", "", value)
+            cookie_name = re.match(r"^([!#$%&'*+.^_`|~0-9A-Za-z-]+)=", value)
+            if cookie_name is None:
+                abort(502)
+            # Prefixing avoids collisions with the Core and Gateway cookies;
+            # the prefix is reversed only for this Gateway session.
+            value = cookie_prefix + value
             path_match = re.search(r"(?i);\s*path=([^;]*)", value)
             if not path_match:
                 value += "; Path=" + app_path(target_id)
@@ -971,12 +1270,15 @@ def serve_mtls(app, *, host, port, certificate, private_key, client_ca,
 
 
 def load_standalone_gateway_host(*, instance_root, administration, auth_store,
-                                 plugin_manager, resource_registry):
+                                 plugin_manager, resource_registry,
+                                 broker_lease_revoker=None):
     """Compose the generic contract against canonical standalone Core stores.
 
     Returns `None` if the host-owned private allowlist is not installed. The
-    JSON file contains only policies, HTTPS origins and public certificate
+    JSON file contains policies, HTTPS origins and public certificate
     fingerprints; no private keys, credentials, or upstream URLs belong there.
+    Broker policies fail closed unless the host composition registers a
+    synchronous `broker_lease_revoker(broker_id, gateway_session_ref, reason)`.
     """
     path = Path(instance_root) / "application-gateway.json"
     if not path.exists():
@@ -990,15 +1292,31 @@ def load_standalone_gateway_host(*, instance_root, administration, auth_store,
             raise GatewayContractError("gateway_config_permissions_invalid")
     try:
         document = json.loads(path.read_text(encoding="utf-8"))
-        if (not isinstance(document, dict) or set(document) != {"format", "gateways"}
+        if (not isinstance(document, dict)
+                or set(document) - {"format", "gateways", "brokers"}
+                or not {"format", "gateways"}.issubset(document)
                 or document["format"] != 1 or not isinstance(document["gateways"], list)
-                or not document["gateways"] or len(document["gateways"]) > 32):
+                or not document["gateways"] or len(document["gateways"]) > 32
+                or not isinstance(document.get("brokers", []), list)
+                or len(document.get("brokers", [])) > 16):
             raise ValueError("config_shape")
-        policies, certificates = [], {}
+        policies, certificates, broker_certificates = [], {}, {}
+        for broker in document.get("brokers", []):
+            if (not isinstance(broker, dict)
+                    or set(broker) != {"broker_id", "certificate_sha256"}):
+                raise ValueError("broker_shape")
+            broker_id = _identifier(broker["broker_id"], "broker_id")
+            fingerprint = broker["certificate_sha256"]
+            if (not isinstance(fingerprint, str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", fingerprint)
+                    or fingerprint in certificates or fingerprint in broker_certificates):
+                raise ValueError("broker_certificate_fingerprint")
+            broker_certificates[fingerprint] = broker_id
         required = {"gateway_id", "certificate_sha256", "target_id", "plugin_id",
                     "service_key", "permission", "resource_type", "allowed_origins",
                     "launch_origins"}
-        optional = {"methods", "session_ttl_seconds", "request_skew_seconds", "gateway_path"}
+        optional = {"methods", "session_ttl_seconds", "request_skew_seconds",
+                    "gateway_path", "broker_id"}
         for entry in document["gateways"]:
             if (not isinstance(entry, dict) or not required.issubset(entry)
                     or set(entry) - required - optional):
@@ -1006,6 +1324,8 @@ def load_standalone_gateway_host(*, instance_root, administration, auth_store,
             fingerprint = entry["certificate_sha256"]
             if not isinstance(fingerprint, str) or not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
                 raise ValueError("certificate_fingerprint")
+            if fingerprint in broker_certificates:
+                raise ValueError("certificate_role_collision")
             prior = certificates.get(fingerprint)
             if prior is not None and prior != entry["gateway_id"]:
                 raise ValueError("certificate_mapping")
@@ -1017,6 +1337,9 @@ def load_standalone_gateway_host(*, instance_root, administration, auth_store,
                     or entry["resource_type"] not in {
                         item.get("id") for item in manifest.resource_types}):
                 raise ValueError("gateway_policy_not_declared_by_plugin")
+            broker_id = entry.get("broker_id")
+            if broker_id is not None and broker_id not in set(broker_certificates.values()):
+                raise ValueError("gateway_broker_not_approved")
             policies.append(GatewayTargetPolicy(
                 gateway_id=entry["gateway_id"], target_id=entry["target_id"],
                 plugin_id=entry["plugin_id"], service_key=entry["service_key"],
@@ -1026,7 +1349,7 @@ def load_standalone_gateway_host(*, instance_root, administration, auth_store,
                 methods=tuple(entry.get("methods", ("GET", "HEAD", "POST"))),
                 session_ttl_seconds=entry.get("session_ttl_seconds", 900),
                 request_skew_seconds=entry.get("request_skew_seconds", 30),
-                gateway_path=entry.get("gateway_path", "")))
+                gateway_path=entry.get("gateway_path", ""), broker_id=broker_id))
     except (OSError, UnicodeError, json.JSONDecodeError, TypeError, ValueError) as exc:
         raise GatewayContractError("gateway_config_invalid") from exc
 
@@ -1068,6 +1391,8 @@ def load_standalone_gateway_host(*, instance_root, administration, auth_store,
     return GatewayAuthorizationHost(
         Path(instance_root) / "application-gateway.sqlite3",
         policies=tuple(policies), certificate_gateway_ids=certificates,
+        certificate_broker_ids=broker_certificates,
+        broker_lease_revoker=broker_lease_revoker,
         identity_is_live=identity_live, membership_is_live=membership_live,
         resolve_service_id=resolve_service_id, service_is_live=service_live,
         plugin_is_live=plugin_live, authorize=authorize,
