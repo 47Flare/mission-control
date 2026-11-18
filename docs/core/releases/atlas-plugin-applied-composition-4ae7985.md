@@ -40,4 +40,4 @@ O backup permanece fora do Git. A release anterior e o apontador de rollback per
 
 ## Worker — estado separado
 
-O serviço `47flare-core-plugin-worker.service` estava inativo e o heartbeat persistido estava antigo. Não foi iniciado: a fila contém uma tarefa periódica do Domain Watcher e iniciar o worker poderia executar probes/notificações reais, fora do âmbito desta missão. Este estado não altera a confirmação do estado Applied da composição web; a operacionalidade do worker permanece pendente de validação autorizada separadamente.
+À data da publicação original, o serviço `47flare-core-plugin-worker.service` estava inativo e o heartbeat persistido estava antigo; não foi iniciado nessa intervenção. A recuperação posterior do lifecycle, em 18-11-2026, está documentada em [`atlas-plugin-worker-lifecycle-20261118.md`](atlas-plugin-worker-lifecycle-20261118.md). O estado Applied da composição web e o estado operacional do worker são verificações distintas.
