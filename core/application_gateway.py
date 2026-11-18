@@ -1153,12 +1153,12 @@ def create_mtls_server(app, *, host, port, certificate, private_key,
     original = app.view_functions
     for endpoint, view in tuple(original.items()):
         if protect_all_routes or endpoint in ("exchange", "authorize"):
-            def guarded(view=view):
+            def guarded(*args, view=view, **kwargs):
                 sock = request.environ.get("werkzeug.socket")
                 cert = sock.getpeercert(binary_form=True) if sock and hasattr(sock, "getpeercert") else None
                 fingerprint = hashlib.sha256(cert).hexdigest() if cert else None
                 if fingerprint not in app.extensions["47flare.gateway.allowed_certificates"]:
                     return jsonify(error="gateway_authentication_required"), 401
-                return view()
+                return view(*args, **kwargs)
             app.view_functions[endpoint] = guarded
     return server

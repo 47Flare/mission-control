@@ -278,6 +278,9 @@ class ApplicationGatewayContractTests(unittest.TestCase):
         host_app = create_gateway_authorization_app(self.host)
         host_app.add_url_rule("/private-health", "private_health",
                               lambda: ("private-mtls-ok", 200), methods=["GET"])
+        host_app.add_url_rule("/private/<path:subpath>", "private_subpath",
+                              lambda subpath: ("private-mtls:" + subpath, 200),
+                              methods=["GET"])
         host_server = create_mtls_server(host_app, host="127.0.0.1", port=0,
             certificate=host_cert, private_key=host_key, client_ca=ca_path,
             client_certificate_fingerprints={gateway_fp}, protect_all_routes=True)
@@ -288,6 +291,10 @@ class ApplicationGatewayContractTests(unittest.TestCase):
         host_origin = f"https://127.0.0.1:{host_server.server_port}"
         self.assertEqual(requests.get(host_origin + "/private-health", verify=str(ca_path),
                                       cert=(client_cert, client_key), timeout=5).status_code, 200)
+        dynamic_response = requests.get(host_origin + "/private/health/check",
+            verify=str(ca_path), cert=(client_cert, client_key), timeout=5)
+        self.assertEqual((dynamic_response.status_code, dynamic_response.text),
+                         (200, "private-mtls:health/check"))
         self.assertEqual(requests.get(host_origin + "/private-health", verify=str(ca_path),
                                       cert=(unapproved_cert, unapproved_key),
                                       timeout=5).status_code, 401)
