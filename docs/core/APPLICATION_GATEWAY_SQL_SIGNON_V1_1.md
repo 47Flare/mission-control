@@ -1,6 +1,6 @@
 # Application Gateway ↔ SQL Signon contract v1.1.0
 
-**Estado:** contrato host-side implementado e validado com upstream sintético. A integração com o broker SQL, phpMyAdmin do CT 47003, configuração mTLS do broker e revogação MariaDB ainda não está instalada. Não declarar o fluxo phpMyAdmin concluído.
+**Estado:** extensão host-side publicada no Atlas DEV e validada com upstream sintético. A integração com o broker SQL, phpMyAdmin do CT 47003, configuração mTLS do broker e revogação MariaDB ainda não está instalada. Não declarar o fluxo phpMyAdmin concluído.
 
 Este documento complementa [Application Gateway Authorization](APPLICATION_GATEWAY_AUTHORIZATION_V1.md). Mantém Plugin Contract `1.0`, Core API `1.1.0` e Resource Registry `v1`; versiona a extensão Gateway para `1.1.0`. O SQL Manager não deve importar módulos Python internos do Core nem consultar as stores do Atlas.
 
