@@ -133,6 +133,62 @@ class CoreWriteTests(unittest.TestCase):
             row = db.execute("SELECT state FROM maily_remote_operations").fetchone()
         self.assertEqual(row["state"], "confirmed")
 
+    def test_superadmin_mailbox_create_uses_owned_link_without_consumer_resource_get(self):
+        address = "maily-new@meireles.47flare.com"
+        self.config["STALWART_WRITE_SCOPE"] = json.dumps({
+            "account_id": "account-lab", "service_id": "svc-lab",
+            "domain": "meireles.47flare.com", "operations": ["mailbox.create"],
+        })
+        self.resources.get = Mock(side_effect=RuntimeError("client_context_required"))
+        self.provider.create_individual.return_value = {"id": "remote-new-box"}
+        self.provider.read_individual_identity.return_value = {
+            "id": "remote-new-box", "type": "individual", "emails": [address],
+            "quota": 512 * 1024**2,
+        }
+
+        with patch.object(email_manager, "_write_adapter", return_value=self.provider):
+            response = self.app.test_client().post(
+                "/dashboard/email/meireles.47flare.com/accounts",
+                data={"csrf": "csrf", "idempotency_key": "b" * 32,
+                      "address": address,
+                      "password": "Synthetic-Maily-Create-Password-2031!",
+                      "password_confirmation": "Synthetic-Maily-Create-Password-2031!",
+                      "quota_bytes": str(512 * 1024**2)},
+            )
+
+        self.assertEqual(response.status_code, 303)
+        self.provider.create_individual.assert_called_once_with(
+            address, 512 * 1024**2,
+            password="Synthetic-Maily-Create-Password-2031!")
+        self.resources.get.assert_not_called()
+        with self.storage.transaction() as db:
+            operation = db.execute(
+                "SELECT state,remote_id,quota_bytes FROM maily_remote_account_creates "
+                "WHERE address=? COLLATE NOCASE", (address,)).fetchone()
+            account = db.execute(
+                "SELECT address,quota_bytes FROM email_accounts WHERE address=? COLLATE NOCASE",
+                (address,),
+            ).fetchone()
+        self.assertEqual((operation["state"], operation["remote_id"],
+                          operation["quota_bytes"]),
+                         ("confirmed", "remote-new-box", 512 * 1024**2))
+        self.assertEqual((account["address"], account["quota_bytes"]),
+                         (address, 512 * 1024**2))
+
+    def test_client_authorization_still_requires_resource_registry_get(self):
+        from maily.services.mail_authorization import authorised
+
+        self.services.identity.is_superadmin = lambda: False
+        self.services.identity.current_identity = lambda: SimpleNamespace(
+            authenticated=True, role="client")
+        self.services.identity.current_account_context = lambda required=False: ClientContext(
+            "account-lab", "account-lab", True)
+        self.resources.get = Mock(return_value=None)
+        with self.app.test_request_context():
+            with self.storage.transaction() as db:
+                self.assertFalse(authorised(db, "account-lab", "meireles.47flare.com"))
+        self.resources.get.assert_called_once()
+
     def test_request_authorization_is_bound_to_exact_action_and_domain(self):
         with self.app.test_request_context():
             authorize_mailbox_operation("meireles.47flare.com", "remote-box",

@@ -120,7 +120,7 @@ def _account_context(account_id):
     return context
 
 
-def _owned_resource_is_active(registry, resource_id, *, context):
+def owned_resource_is_active(registry, resource_id, *, context):
     """Validate a provider-owned reference without misusing consumer ``get``.
 
     ResourceRegistry ``get`` derives a client context from the current session
@@ -183,8 +183,8 @@ def _resolve(domain, action, *, mailbox=None):
                    and item.get("service_key") == SERVICE_KEY for item in owned):
             raise WriteAuthorizationDenied("email_service_revoked")
         domain_resource_id = domain_link["resource_id"]
-        if not _owned_resource_is_active(registry, domain_resource_id,
-                                         context=context):
+        if not owned_resource_is_active(registry, domain_resource_id,
+                                        context=context):
             raise WriteAuthorizationDenied("email_domain_resource_revoked")
         mailbox_values = (None, None, None, None)
         if mailbox is not None:
@@ -201,8 +201,8 @@ def _resolve(domain, action, *, mailbox=None):
                     or mailbox_link["service_id"] != service.service_id):
                 raise WriteAuthorizationDenied("email_mailbox_not_associated")
             mailbox_resource_id = mailbox_link["resource_id"]
-            if not _owned_resource_is_active(registry, mailbox_resource_id,
-                                             context=context):
+            if not owned_resource_is_active(registry, mailbox_resource_id,
+                                            context=context):
                 raise WriteAuthorizationDenied("email_mailbox_resource_revoked")
             mailbox_values = (mailbox_link["association_id"], mailbox_resource_id,
                              mailbox_link["remote_id"], mailbox_link["address"])
@@ -265,7 +265,7 @@ def authorize_domain_creation(domain, action="domain.create", *, connection=None
                 or existing["registry_state"] != "active"
                 or existing["account_id"] != scope[0]
                 or existing["service_id"] != service.service_id
-                or not _owned_resource_is_active(
+                or not owned_resource_is_active(
                     core.resource_context, existing["resource_id"], context=context)):
             raise WriteAuthorizationDenied("email_domain_already_linked")
         result = AuthorizedMailScope(

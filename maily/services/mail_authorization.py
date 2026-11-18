@@ -67,11 +67,12 @@ def _core_authorised(db, account_id, domain, expected_association_id=None):
             return False
 
         link = db.execute(
-            "SELECT account_id,service_id,association_id,resource_id,state "
+            "SELECT account_id,service_id,association_id,resource_id,state,registry_state "
             "FROM maily_domain_service_links WHERE domain=? COLLATE NOCASE",
             (domain,),
         ).fetchone()
         if (link is None or link["state"] != "active"
+                or link["registry_state"] != "active"
                 or link["account_id"] != account_id
                 or link["service_id"] != snapshot.service_id
                 or (expected_association_id is not None
@@ -79,13 +80,14 @@ def _core_authorised(db, account_id, domain, expected_association_id=None):
                 or not isinstance(link["resource_id"], str) or not link["resource_id"]):
             return False
 
-        # Registry.get rechecks resource state, owner account, provider,
-        # service association and authorization at operation time.
-        get_resource = getattr(registry, "get", None)
-        if not callable(get_resource):
-            return False
-        resource = get_resource(link["resource_id"], permission=LIMIT_PERMISSION)
-        if resource is None:
+        # Consumer ``get`` requires a client-selected context and deliberately
+        # cannot resolve provider-owned references for a Superadmin. Reuse the
+        # operation-scoped helper: Superadmin is bound to the active Maily link,
+        # named account context and live service association above; client
+        # callers still go through ResourceRegistry.get for isolation.
+        from maily.services.core_write_authorization import owned_resource_is_active
+        if not owned_resource_is_active(
+                registry, link["resource_id"], context=context):
             return False
         if not has_request_context():
             return False
