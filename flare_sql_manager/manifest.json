@@ -1,11 +1,11 @@
 {
   "name": "sql-manager",
-  "version": "0.6.3",
+  "version": "0.7.0",
   "entrypoint": "flare_sql_manager:create_plugin",
   "api_min": "1.1.0",
   "api_max": "1.1.0",
   "dependencies": [],
-  "features": ["sql-manager.databases", "sql-manager.users", "sql-manager.quotas"],
+  "features": ["sql-manager.databases", "sql-manager.users", "sql-manager.quotas", "sql-manager.phpmyadmin_signon"],
   "permissions": ["sql-manager:view", "sql-manager:manage", "sql-manager:delete", "sql-manager:admin"],
   "services": ["sql-manager.sql"],
   "navigation": [{
@@ -16,6 +16,7 @@
   }],
   "configuration": [],
   "configuration_schema": [],
+  "periodic_tasks": [{"id": "signon_lease_cleanup", "interval_seconds": 60, "timeout_seconds": 30}],
   "email_integrations": [],
   "ai_actions": [],
   "resource_registry": {

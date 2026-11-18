@@ -1,0 +1,389 @@
+"""Server-side phpMyAdmin Signon credential broker primitives.
+
+This module deliberately contains no Flask imports, network listener, secret
+store access, or process configuration. The host composition supplies the
+receipt redeemer, Registry resolver, SQL adapter resolver, Plugin Storage and
+sanitized audit sink. Credentials are returned once to a trusted SignonScript
+transport and are never written to persistent storage.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+import re
+import secrets
+from typing import Callable, Protocol
+
+from .errors import MariaDBError
+from .policy import validate_identifier, validate_privileges
+
+
+_OPAQUE = re.compile(r"[A-Za-z0-9_-]{32,256}\Z")
+_LEASE_ID = re.compile(r"[A-Za-z0-9_-]{32,128}\Z")
+# Gateway Signon v1.1 pins this target to sql-manager:view. That permission
+# can open phpMyAdmin, but it cannot amplify the SQL grant into write/DDL.
+_PRIVILEGES_BY_PERMISSION = {
+    "sql-manager:view": frozenset({"SELECT", "SHOW VIEW"}),
+}
+_REQUIRED_CLAIMS = frozenset({
+    "plugin_id", "service_key", "service_id",
+    "subject_id", "account_id", "resource_id", "resource_type", "permission",
+    "gateway_session_ref", "broker_claims_expires_at", "gateway_session_expires_at",
+})
+
+
+class BrokerError(RuntimeError):
+    """Safe error code; never embeds an upstream response or secret."""
+
+
+class LeaseStorage(Protocol):
+    def create_pending(self, lease: dict) -> None: ...
+    def activate(self, lease_id: str) -> None: ...
+    def set_state(self, lease_id: str, state: str) -> None: ...
+    def get(self, lease_id: str) -> dict | None: ...
+    def active_for_session(self, session_ref: str) -> tuple[dict, ...]: ...
+    def expired(self, now: str, limit: int) -> tuple[dict, ...]: ...
+
+
+@dataclass(frozen=True)
+class SignonClaims:
+    plugin_id: str
+    service_key: str
+    service_id: str
+    subject_id: str
+    account_id: str
+    resource_id: str
+    resource_type: str
+    permission: str
+    gateway_session_ref: str
+    broker_claims_expires_at: str
+    gateway_session_expires_at: str
+
+    @classmethod
+    def parse(cls, value: object, *, now: datetime) -> "SignonClaims":
+        if not isinstance(value, dict) or set(value) != _REQUIRED_CLAIMS:
+            raise BrokerError("gateway_claims_invalid")
+        if any(not isinstance(value[key], str) or not value[key] or len(value[key]) > 256
+               for key in _REQUIRED_CLAIMS):
+            raise BrokerError("gateway_claims_invalid")
+        # v1.1 binds broker_id and target_id to the mTLS certificate/host
+        # policy; neither is part of the redeemed operational claims body.
+        if (value["plugin_id"] != "sql-manager"
+                or value["service_key"] != "sql-manager.sql"
+                or value["resource_type"] != "database"
+                or value["permission"] != "sql-manager:view"
+                or _OPAQUE.fullmatch(value["gateway_session_ref"]) is None):
+            raise BrokerError("gateway_claims_invalid")
+        try:
+            claim_expiry = _parse_time(value["broker_claims_expires_at"])
+            session_expiry = _parse_time(value["gateway_session_expires_at"])
+        except ValueError:
+            raise BrokerError("gateway_claims_invalid") from None
+        if not now < claim_expiry <= now + timedelta(seconds=5):
+            raise BrokerError("gateway_claims_expired")
+        if session_expiry <= now:
+            raise BrokerError("gateway_session_expired")
+        return cls(**value)
+
+
+def _parse_time(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        raise ValueError("timezone_required")
+    return parsed.astimezone(timezone.utc)
+
+
+def migration_1(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS sql_signon_leases (
+        lease_id TEXT PRIMARY KEY,
+        gateway_session_ref TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        resource_id TEXT NOT NULL,
+        service_id TEXT NOT NULL,
+        server_id TEXT NOT NULL,
+        database_name TEXT NOT NULL,
+        temporary_username TEXT NOT NULL,
+        sql_host TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('pending','active','revoking','revoked','failed')),
+        created_at TEXT NOT NULL,
+        revoked_at TEXT
+    )""")
+    db.execute("CREATE INDEX IF NOT EXISTS sql_signon_session_state "
+               "ON sql_signon_leases(gateway_session_ref,state)")
+    db.execute("CREATE INDEX IF NOT EXISTS sql_signon_expiry "
+               "ON sql_signon_leases(state,expires_at)")
+
+
+class SQLiteLeaseStorage:
+    """Repository over the host-injected, plugin-scoped storage handle."""
+
+    def __init__(self, storage):
+        if not all(callable(getattr(storage, name, None)) for name in ("migrate", "transaction", "connect")):
+            raise TypeError("core.plugin_storage_required")
+        self._storage = storage
+        self._storage.migrate({1: migration_1})
+
+    def create_pending(self, lease):
+        fields = ("lease_id", "gateway_session_ref", "account_id", "resource_id",
+                  "service_id", "server_id", "database_name", "temporary_username", "sql_host", "expires_at",
+                  "state", "created_at")
+        with self._storage.transaction() as db:
+            db.execute("INSERT INTO sql_signon_leases (" + ",".join(fields) + ") VALUES (" +
+                       ",".join("?" for _ in fields) + ")", tuple(lease[key] for key in fields))
+
+    def activate(self, lease_id):
+        with self._storage.transaction() as db:
+            if db.execute("UPDATE sql_signon_leases SET state='active' WHERE lease_id=? AND state='pending'",
+                          (lease_id,)).rowcount != 1:
+                raise BrokerError("lease_state_conflict")
+
+    def set_state(self, lease_id, state):
+        if state not in {"revoking", "revoked", "failed"}:
+            raise ValueError("lease_state_invalid")
+        with self._storage.transaction() as db:
+            db.execute("UPDATE sql_signon_leases SET state=?, revoked_at=CASE WHEN ?='revoked' "
+                       "THEN ? ELSE revoked_at END WHERE lease_id=?",
+                       (state, state, _iso(datetime.now(timezone.utc)), lease_id))
+
+    @staticmethod
+    def _row(row):
+        return dict(row) if row is not None else None
+
+    def get(self, lease_id):
+        with self._storage.connect() as db:
+            return self._row(db.execute("SELECT * FROM sql_signon_leases WHERE lease_id=?",
+                                        (lease_id,)).fetchone())
+
+    def active_for_session(self, session_ref):
+        with self._storage.connect() as db:
+            rows = db.execute("SELECT * FROM sql_signon_leases WHERE gateway_session_ref=? "
+                              "AND state IN ('pending','active','revoking') ORDER BY created_at",
+                              (session_ref,)).fetchall()
+        return tuple(self._row(row) for row in rows)
+
+    def expired(self, now, limit):
+        with self._storage.connect() as db:
+            rows = db.execute("SELECT * FROM sql_signon_leases WHERE state IN ('pending','active','revoking') "
+                              "AND expires_at<=? ORDER BY expires_at LIMIT ?", (now, limit)).fetchall()
+        return tuple(self._row(row) for row in rows)
+
+
+class CredentialBroker:
+    """Issue least-privilege MariaDB credentials from redeemed Gateway claims.
+
+    ``database_resolver`` must call the public Registry API in an authenticated
+    host context and return a record only after checking its account, service,
+    type and active status. ``sql_provider`` resolves only host-trusted server
+    configuration. The requested SQL username is a selector, never authority:
+    its present grants are re-read and validated from MariaDB before issuance.
+    """
+
+    def __init__(self, *, receipt_redeemer: Callable[[str], dict],
+                 database_resolver: Callable[[str, str, str], dict],
+                 sql_provider, storage: LeaseStorage, audit=None,
+                 clock: Callable[[], datetime] | None = None,
+                 lease_seconds: int = 600, phpmyadmin_host: str | None = None):
+        if not callable(receipt_redeemer) or not callable(database_resolver):
+            raise TypeError("signon_authority_ports_required")
+        if type(lease_seconds) is not int or not 30 <= lease_seconds <= 900:
+            raise ValueError("signon_lease_ttl_invalid")
+        if (not isinstance(phpmyadmin_host, str) or not phpmyadmin_host
+                or len(phpmyadmin_host) > 253):
+            raise ValueError("phpmyadmin_sql_host_required")
+        self._redeem = receipt_redeemer
+        self._database = database_resolver
+        self._sql = sql_provider
+        self._store = storage
+        self._audit = audit
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._ttl = lease_seconds
+        self._pma_host = phpmyadmin_host
+
+    def _emit(self, event, result):
+        if self._audit is not None:
+            try:
+                self._audit.emit(event, {"result": result})
+            except Exception:
+                pass
+
+    def issue(self, receipt: str, source_username: str) -> dict:
+        if not isinstance(receipt, str) or _OPAQUE.fullmatch(receipt) is None:
+            self._emit("sql_manager.signon_issue", "denied")
+            raise BrokerError("signon_denied")
+        try:
+            source_username = validate_identifier(source_username, kind="user")
+            raw = self._redeem(receipt)
+            now = self._clock().astimezone(timezone.utc)
+            claims = SignonClaims.parse(raw, now=now)
+            resource = self._database(claims.account_id, claims.resource_id, claims.service_id)
+            if (not isinstance(resource, dict) or resource.get("account_id") != claims.account_id
+                    or resource.get("resource_id") != claims.resource_id
+                    or resource.get("service_id") != claims.service_id
+                    or resource.get("resource_type") != "database"
+                    or resource.get("status") != "active"):
+                raise BrokerError("database_resource_not_authorized")
+            database = validate_identifier(resource.get("database_name"), kind="database")
+            server_id = resource.get("server_id")
+            if not isinstance(server_id, str) or not server_id:
+                raise BrokerError("database_resource_not_authorized")
+            adapter = self._sql.for_server(claims.account_id, server_id)
+            if getattr(getattr(adapter, "config", None), "server_id", server_id) != server_id:
+                raise BrokerError("sql_server_not_authorized")
+            # get_sql_user_privileges enforces the account prefix, DB prefix,
+            # and rejects global, wildcard, table, column, routine and GRANT OPTION grants.
+            effective = adapter.get_sql_user_privileges(source_username, database)["privileges"]
+            privileges = tuple(sorted(set(effective) &
+                                       _PRIVILEGES_BY_PERMISSION[claims.permission]))
+            if not privileges:
+                raise BrokerError("no_effective_database_privileges")
+            config = adapter.config
+            prefix = getattr(config, "sql_user_prefix", "")
+            host = getattr(config, "sql_user_host", "")
+            if (not prefix or not source_username.startswith(prefix) or not host
+                    or host != self._pma_host):
+                raise BrokerError("sql_account_scope_invalid")
+            temp_user = self._temporary_user(prefix)
+            password = secrets.token_urlsafe(36)
+            lease_id = secrets.token_urlsafe(32)
+            expires = min(now.replace(microsecond=0) + timedelta(seconds=self._ttl),
+                          _parse_time(claims.gateway_session_expires_at))
+            if expires <= now:
+                raise BrokerError("gateway_session_expired")
+            lease = {
+                "lease_id": lease_id,
+                "gateway_session_ref": claims.gateway_session_ref,
+                "account_id": claims.account_id,
+                "resource_id": claims.resource_id,
+                "service_id": claims.service_id,
+                "server_id": server_id,
+                "database_name": database,
+                "temporary_username": temp_user,
+                "sql_host": host,
+                "expires_at": _iso(expires),
+                "state": "pending",
+                "created_at": _iso(now),
+            }
+            # Persist non-secret cleanup identity before SQL provisioning. If
+            # this process dies after CREATE USER, the reaper still finds it.
+            self._store.create_pending(lease)
+            try:
+                create_temporary = getattr(adapter, "create_signon_user", None)
+                if not callable(create_temporary):
+                    raise BrokerError("temporary_user_tls_policy_unavailable")
+                create_temporary(temp_user, password)
+                adapter.set_database_privileges(temp_user, database, privileges)
+                self._store.activate(lease_id)
+            except Exception:
+                try:
+                    adapter.revoke_temporary_user(temp_user)
+                    self._store.set_state(lease_id, "failed")
+                except Exception:
+                    # Leave pending/revoking metadata for deterministic reaper.
+                    pass
+                raise
+            self._emit("sql_manager.signon_issue", "succeeded")
+            # This response is only for the mTLS SignonScript peer. The plugin
+            # never sends it to browser-facing code or logs it.
+            return {"lease_id": lease_id, "username": temp_user, "password": password,
+                    "host": config.host, "port": config.port, "server_id": server_id,
+                    "database": database, "expires_at": lease["expires_at"]}
+        except BrokerError:
+            self._emit("sql_manager.signon_issue", "denied")
+            raise
+        except (MariaDBError, PermissionError, ValueError, TypeError):
+            self._emit("sql_manager.signon_issue", "failed")
+            raise BrokerError("signon_denied") from None
+        except Exception:
+            self._emit("sql_manager.signon_issue", "failed")
+            raise BrokerError("signon_unavailable") from None
+
+    def revoke_session(self, session_ref: str) -> bool:
+        if not isinstance(session_ref, str) or _OPAQUE.fullmatch(session_ref) is None:
+            return False
+        success = True
+        for lease in self._store.active_for_session(session_ref):
+            success = self._revoke(lease) and success
+        self._emit("sql_manager.signon_revoke", "succeeded" if success else "retry")
+        return success
+
+    def revoke_lease(self, lease_id: str) -> bool:
+        if not isinstance(lease_id, str) or _LEASE_ID.fullmatch(lease_id) is None:
+            return False
+        lease = self._store.get(lease_id)
+        return True if lease is None or lease["state"] == "revoked" else self._revoke(lease)
+
+    def cleanup_expired(self, *, limit: int = 100) -> int:
+        if type(limit) is not int or not 1 <= limit <= 1000:
+            raise ValueError("cleanup_limit_invalid")
+        count = 0
+        for lease in self._store.expired(_iso(self._clock().astimezone(timezone.utc)), limit):
+            if self._revoke(lease):
+                count += 1
+        return count
+
+    def list_principals(self, receipt: str) -> dict:
+        """Return same-account SQL principals with effective grants on resource.
+
+        This is called only by the phpMyAdmin SignonURL through mTLS. The
+        subsequent credential POST carries a fresh Gateway receipt, so this
+        read does not turn a receipt into a reusable authorization token.
+        """
+        if not isinstance(receipt, str) or _OPAQUE.fullmatch(receipt) is None:
+            raise BrokerError("signon_denied")
+        try:
+            now = self._clock().astimezone(timezone.utc)
+            claims = SignonClaims.parse(self._redeem(receipt), now=now)
+            resource = self._database(claims.account_id, claims.resource_id, claims.service_id)
+            if (not isinstance(resource, dict) or resource.get("account_id") != claims.account_id
+                    or resource.get("resource_id") != claims.resource_id
+                    or resource.get("service_id") != claims.service_id
+                    or resource.get("resource_type") != "database"
+                    or resource.get("status") != "active"):
+                raise BrokerError("database_resource_not_authorized")
+            database = validate_identifier(resource.get("database_name"), kind="database")
+            server_id = resource.get("server_id")
+            if not isinstance(server_id, str) or not server_id:
+                raise BrokerError("database_resource_not_authorized")
+            adapter = self._sql.for_server(claims.account_id, server_id)
+            if getattr(getattr(adapter, "config", None), "server_id", server_id) != server_id:
+                raise BrokerError("sql_server_not_authorized")
+            result = []
+            for row in adapter.list_sql_users():
+                username = validate_identifier(row.get("username"), kind="user")
+                privileges = tuple(sorted(set(adapter.get_sql_user_privileges(
+                    username, database)["privileges"]) &
+                    _PRIVILEGES_BY_PERMISSION[claims.permission]))
+                if privileges:
+                    result.append({"username": username, "privileges": list(privileges)})
+            self._emit("sql_manager.signon_principals", "succeeded")
+            return {"database": database, "principals": result}
+        except BrokerError:
+            self._emit("sql_manager.signon_principals", "denied")
+            raise
+        except Exception:
+            self._emit("sql_manager.signon_principals", "failed")
+            raise BrokerError("signon_unavailable") from None
+
+    def _revoke(self, lease):
+        try:
+            self._store.set_state(lease["lease_id"], "revoking")
+            adapter = self._sql.for_server(lease["account_id"], lease["server_id"])
+            adapter.revoke_temporary_user(lease["temporary_username"])
+            self._store.set_state(lease["lease_id"], "revoked")
+            return True
+        except Exception:
+            self._emit("sql_manager.signon_revoke", "retry")
+            return False
+
+    @staticmethod
+    def _temporary_user(prefix):
+        if not isinstance(prefix, str) or len(prefix) > 25:
+            raise BrokerError("temporary_user_prefix_not_supported")
+        suffix = "pma" + secrets.token_hex(10)
+        value = prefix + suffix
+        return validate_identifier(value, kind="user")
+
+
+def _iso(value: datetime) -> str:
+    return value.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")

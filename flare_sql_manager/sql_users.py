@@ -149,6 +149,47 @@ class MariaDBUserOperations:
                     cursor.execute("DROP USER %s@%s", (username, host))
         return {"username": username, "host": host, "status": "deleted"}
 
+    def create_signon_user(self, username, password):
+        """Create a reserved broker principal that requires TLS at MariaDB."""
+        username, host = self._validate_sql_user(username)
+        if re.fullmatch(re.escape(self.config.sql_user_prefix) + r"pma[0-9a-f]{20}", username) is None:
+            raise MariaDBError("temporary_sql_user_required")
+        if not isinstance(password, str) or not 32 <= len(password) <= 256:
+            raise MariaDBError("password_length_out_of_range")
+        with self._connection() as connection:
+            with connection.cursor() as cursor:
+                if self._sql_user_exists(cursor, username, host):
+                    raise MariaDBError("sql_user_already_exists")
+                cursor.execute("CREATE USER %s@%s IDENTIFIED BY %s REQUIRE SSL",
+                               (username, host, password))
+        return {"username": username, "host": host, "status": "created"}
+
+    def revoke_temporary_user(self, username):
+        """Kill sessions and drop only a broker-shaped temporary account.
+
+        This is intentionally distinct from client user deletion. A caller
+        cannot use it to remove an arbitrary account or another account's SQL
+        user; the reserved ``pma`` suffix and configured host are mandatory.
+        """
+        username, host = self._validate_sql_user(username)
+        if re.fullmatch(re.escape(self.config.sql_user_prefix) + r"pma[0-9a-f]{20}", username) is None:
+            raise MariaDBError("temporary_sql_user_required")
+        with self._connection() as connection:
+            with connection.cursor() as cursor:
+                # PROCESSLIST.HOST is the client's origin, not the account's
+                # MariaDB Host column. The generated temporary username is
+                # unique and reserved to this broker, so select by that exact
+                # principal and kill every existing connection before DROP.
+                cursor.execute("SELECT ID FROM information_schema.PROCESSLIST WHERE USER=%s",
+                               (username,))
+                process_ids = [int(row[0]) for row in cursor.fetchall()]
+                for process_id in process_ids:
+                    if process_id > 0:
+                        cursor.execute(f"KILL CONNECTION {process_id}")
+                if self._sql_user_exists(cursor, username, host):
+                    cursor.execute("DROP USER %s@%s", (username, host))
+        return {"username": username, "host": host, "status": "revoked"}
+
     def rotate_sql_password(self, username, password):
         username, host = self._validate_sql_user(username)
         if not isinstance(password, str) or not 16 <= len(password) <= 256:

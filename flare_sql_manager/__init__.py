@@ -4,7 +4,6 @@ from importlib.resources import files
 from collections.abc import Mapping
 from dataclasses import replace
 from flask import Blueprint, abort, jsonify, render_template, request, session
-from core.contracts import AuthorizationRequest
 
 from .policy import validate_identifier
 from .service import SqlManagerService
@@ -21,6 +20,19 @@ class SqlManagerPlugin:
         bp = Blueprint("flare_sql_manager", __name__, root_path=str(files(__package__)),
                        template_folder="templates", static_folder="static",
                        static_url_path="/sql-manager/static")
+
+        def cleanup_expired_signon_leases():
+            port = getattr(context.services, "plugin_ports", {}).get("sql-manager.signon")
+            cleanup = getattr(port, "cleanup_expired", None)
+            if callable(cleanup):
+                try:
+                    cleanup(limit=100)
+                except Exception:
+                    _audit(context, "sql_manager.signon_cleanup", "retry")
+
+        register_periodic = getattr(context, "register_periodic_task", None)
+        if callable(register_periodic):
+            register_periodic("signon_lease_cleanup", cleanup_expired_signon_leases)
 
         def host_port():
             return getattr(context.services, "plugin_ports", {}).get("sql-manager.sql")
@@ -332,11 +344,44 @@ class SqlManagerPlugin:
                 ]
             except Exception:
                 abort(503)
+            can_open_phpmyadmin = set()
+            if getattr(identity(), "role", None) == "client":
+                account_id = active_account_id()
+                provider = host_port()
+                gateway_ready = getattr(provider, "application_gateway_target_ready", None)
+                if callable(gateway_ready) and isinstance(account_id, str) and account_id:
+                    for record in data["databases"]:
+                        if (record.get("account_id") != account_id
+                                or record.get("status") != "active"):
+                            continue
+                        try:
+                            current = gateway_ready(
+                                target_id="sql-manager.database",
+                                account_id=account_id,
+                                server_id=record["server_id"],
+                                resource_id=record["id"])
+                            if current is not True:
+                                continue
+                            # Gateway v1.1 authorizes only sql-manager:view.
+                            # Show entry only if at least one account-owned
+                            # SQL principal has effective read access to this DB.
+                            for sql_user in data["users"]:
+                                grants = manager.get_database_privileges(
+                                    sql_user["username"], record["name"])["privileges"]
+                                if set(grants) & {"SELECT", "SHOW VIEW"}:
+                                    can_open_phpmyadmin.add(record["id"])
+                                    break
+                        except Exception:
+                            # The optional gateway path is fail closed; the SQL
+                            # Manager remains usable without phpMyAdmin.
+                            continue
             return render_template("sql_manager.html", data=data,
                                   can_admin=_can(context, "sql-manager:admin"),
                                   available_servers=server_ids(),
                                   selected_server_id=data["server_id"],
                                   selected_account=request.args.get("account_id"),
+                                  active_account_id=active_account_id(),
+                                  can_open_phpmyadmin=can_open_phpmyadmin,
                                   csrf=session.get("_core_csrf_token", ""),
                                   message=request.args.get("message", ""))
 
@@ -646,6 +691,9 @@ def _effective_quota(limits, key, provider_limit):
 
 def _can(context, permission):
     try:
+        # Keep the broker package importable outside the Core process. This
+        # import is only needed when a dashboard authorization is evaluated.
+        from core.contracts import AuthorizationRequest
         identity = context.services.identity.current_identity()
         decision = context.services.authorization.authorize(
             AuthorizationRequest(identity=identity, permission=permission,

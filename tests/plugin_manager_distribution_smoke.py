@@ -40,7 +40,8 @@ def main():
         module_name="flare_sql_manager",
         manifest_path="flare_sql_manager/manifest.json",
         port_keys=("sql-manager.sql", "core.service_entitlements",
-                   "core.account_context", "core.account_directory"),
+                   "core.account_context", "core.account_directory",
+                   "core.plugin_storage", "sql-manager.signon"),
         resource_read_types=("database",),
     )
     sources = core_plugin_sources(allow_source_tree=False,

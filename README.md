@@ -1,6 +1,6 @@
 # 47Flare Mission Control
 
-O estado atual do SQL Manager (versão 0.6.3), incluindo compatibilidade com Resource Registry administrativo e as correções da interface após validação A/B, está documentado em [`docs/SQL_MANAGER_SUPERADMIN_CONTEXT.md`](docs/SQL_MANAGER_SUPERADMIN_CONTEXT.md). O histórico funcional da versão 0.5.0 está em [`docs/SQL_MANAGER_M7_SSH.md`](docs/SQL_MANAGER_M7_SSH.md); a especificação da porta host-owned está em [`docs/SQL_MANAGER_ATLAS_PORT_V1.md`](docs/SQL_MANAGER_ATLAS_PORT_V1.md).
+O SQL Manager 0.7.0 acrescenta o motor independente de leases Signon, a fronteira HTTP mTLS e os scripts PHP de integração com o phpMyAdmin 5.2.3. Arquitetura e estado de integração estão em [`docs/SQL_MANAGER_PHPMYADMIN.md`](docs/SQL_MANAGER_PHPMYADMIN.md); a interface host-owned do broker está especificada em [`docs/SQL_MANAGER_SIGNON_BROKER_V1.md`](docs/SQL_MANAGER_SIGNON_BROKER_V1.md). O contexto Superadmin 0.6.3 permanece em [`docs/SQL_MANAGER_SUPERADMIN_CONTEXT.md`](docs/SQL_MANAGER_SUPERADMIN_CONTEXT.md); o histórico funcional da versão 0.5.0 está em [`docs/SQL_MANAGER_M7_SSH.md`](docs/SQL_MANAGER_M7_SSH.md).
 
 O 47Flare Mission Control está em desenvolvimento, não em produção comercial. `https://47flare.com/dashboard/` é o ambiente publicado de desenvolvimento usado para testar e evoluir o produto. O estado publicado nesse endereço não representa, por si só, uma produção comercial.
 

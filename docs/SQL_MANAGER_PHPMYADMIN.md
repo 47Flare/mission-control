@@ -1,5 +1,49 @@
-# SQL Manager — avaliação da integração phpMyAdmin
+# SQL Manager — integração phpMyAdmin Signon
 
+## Missão atual — Gateway SQL Signon v1.1.0 (18-11-2026)
+
+### Arquitetura implementada no plugin 0.7.0
+
+O contrato normativo utilizado é `docs/core/APPLICATION_GATEWAY_SQL_SIGNON_V1_1.md`, da release Atlas `atlas-gateway-signon-60c6a10` / commit `60c6a1073d833ff84b931bf03d87485671b762dc`. Mantém Plugin Contract 1.0, Core API 1.1.0 e Resource Registry v1. Não se importa código privado do Core nem se acede às suas bases internas.
+
+O fluxo usa o `SignonScript` oficial do phpMyAdmin 5.2.3. O Gateway valida a sessão Atlas, conta, serviço, permissão e resource em cada pedido e entrega ao upstream um recibo interno de utilização única. O script PHP chama o broker com mTLS; o broker troca o recibo no endpoint mTLS oficial `/application-gateway/v1/receipts/redeem`. Não há credenciais em URL, HTML, JavaScript, cookie legível pelo browser, Resource Registry ou auditoria. A password temporária existe apenas na resposta mTLS para o processo PHP e na sessão PHP privada.
+
+O broker implementado em `flare_sql_manager/signon_broker.py` valida os claims normativos (sem exigir `broker_id`/`target_id` não presentes no body v1.1), revalida o resource por callback host-owned, resolve o servidor por configuração confiável e reconsulta privilégios do utilizador SQL selecionado. Cria um principal aleatório `REQUIRE SSL`, limitado ao host do phpMyAdmin; aplica apenas `SELECT`/`SHOW VIEW`, a interseção dos privilégios atuais do principal com `sql-manager:view`. Nunca propaga privilégios globais, `GRANT OPTION`, DDL ou DML.
+
+`SQLiteLeaseStorage` guarda no Plugin Storage apenas metadados de limpeza: lease, sessão Gateway opaca, conta, resource, serviço, servidor, base, username temporário, host, expiração e estado. Não grava password nem identidade SQL original. `broker_http.py` oferece endpoints mTLS separados por fingerprint para phpMyAdmin (`principals`, `credentials`, `lease revoke`) e Core (`session revoke`); respostas são `no-store` e erros sanitizados. A configuração TLS do listener exige certificado cliente; o servidor host tem de expor ao WSGI uma função confiável que leia o certificado da ligação TLS efetiva, nunca um header HTTP.
+
+A revogação síncrona pelo Gateway marca lease `revoking`, termina sessões MariaDB do principal temporário e executa `DROP USER`; falha responde 503 para o Gateway bloquear o pedido e repetir pela outbox. O worker periódico é apenas recuperação para leases expirados. Uma query já encaminhada pode terminar antes do `KILL CONNECTION`; não se promete interromper uma operação que o servidor já executa.
+
+### Interface do SQL Manager
+
+O botão **Abrir phpMyAdmin** é apresentado apenas para cliente autenticado, resource ativo e pertencente à conta atual, provider que confirme target Gateway pronto e utilizador SQL com privilégio efetivo de leitura na base. O formulário faz POST ao launch oficial com CSRF Core, conta selecionada e ID opaco do resource. A ausência do provider mantém o plugin utilizável e esconde o botão.
+
+### Configuração que o host Atlas ainda tem de fornecer
+
+O plugin não cria serviços, certificados, servidores, tabelas de configuração ou listeners. Antes da ativação do target são necessários:
+
+1. Aprovar `broker_id=sql-manager-broker` no target `sql-manager.database`, com `plugin_id=sql-manager`, `service_key=sql-manager.sql`, `permission=sql-manager:view` e `resource_type=database`, de acordo com o contrato.
+2. Aprovar um adaptador host-side `broker_lease_revoker` que chama `BrokerRevokerClient` e só confirma sucesso depois de `DROP USER`/terminação das conexões. Integrá-lo no lifecycle e na outbox do Gateway.
+3. Executar o broker como serviço privado supervisionado, fora do processo do Core, com listener TLS 1.2+, `CERT_REQUIRED`, bind privado, fingerprints distintos para Core e phpMyAdmin, timeouts e sem reverse proxy público. O composition adapter instancia `CredentialBroker` com `receipt_redeemer=GatewayReceiptClient`, `database_resolver(account_id, resource_id, service_id)`, `sql_provider.for_server(account_id, server_id)`, `SQLiteLeaseStorage(plugin_storage)`, auditoria sanitizada, `phpmyadmin_host` e TTL até 900 segundos.
+4. Implementar `database_resolver` usando Resource Registry aprovado, validando account, provider SQL Manager, service ID ativo, resource type/status/revision e `server_id` + nome físico obtidos da configuração confiável. Esse adaptador ainda não está disponível ao processo broker no contrato atual; não é substituído por consulta SQLite nem por confiança em metadata do browser.
+5. Aprovar a porta de lifecycle `sql-manager.signon` com `cleanup_expired(limit)` e o registo do periodic task `signon_lease_cleanup` (60 s). O host também fornece Plugin Storage isolado para a tabela de leases.
+6. No phpMyAdmin 5.2.3, configurar `auth_type='signon'`, `SignonScript` para `flare_sql_manager/php/signon_script.php`, `SignonURL` e `LogoutURL` para o endpoint Gateway protegido de `signon_login.php`. O ficheiro host `config.inc.php` deve definir o servidor MariaDB fixo e, no mínimo, `ssl=true`, `ssl_ca=<CA aprovada>`, `ssl_verify=true`, `hide_connection_errors=true` e `$cfg['AllowArbitraryServer']=false`. Usar cookies `Secure`, `HttpOnly`, `SameSite`, sessão PHP em diretório próprio 0700 e ficheiro de configuração/segredo 0600. O PHP valida esses modos e usa mTLS sem proxy.
+7. Fazer do Gateway o único caminho de entrada do phpMyAdmin e bloquear acesso direto ao upstream. O target deve isolar e namespacear cookies de sessão e revalidar autorização em cada pedido. A primeira implementação aceita um único servidor configurado; SignonScript não seleciona hosts dinamicamente. Vários servidores precisam de integração host-owned adicional.
+
+O host atual ainda não compõe automaticamente um processo broker nem injeta para ele as portas HTTP/Registry/Storage. A publicação DEV e o adaptador Core → Broker não foram feitos; não instalar nem ativar o target nesta missão.
+
+### Limite de autorização: apenas leitura
+
+O target Gateway aprovado concede **somente** `sql-manager:view`. Por isso o broker emite credenciais MariaDB apenas com `SELECT` e `SHOW VIEW`. O phpMyAdmin pode consultar dados, mas não criar tabelas, inserir registos, alterar estruturas ou apagar conteúdo. Os testes reais solicitados de `CREATE TABLE` e `INSERT` não podem ser executados sob a política atual sem violar o privilégio mínimo. Para permitir escrita, o Atlas tem de aprovar um target/permission explícito de gestão e documentar o mapeamento seguro de operações para grants SQL; o broker não eleva `view`.
+
+### Validação desta entrega
+
+- 55 testes Python do SQL Manager passaram, incluindo 11 do broker; 4 testes JavaScript passaram. O único teste que ficou ignorado é o teste MariaDB descartável, porque não há configuração delegada para o laboratório.
+- O resolver oficial do Plugin Manager aceitou a wheel 0.7.0; a composição ativa respondeu 503 sem provider e a composição desativada não registou a rota.
+- Os testes MariaDB reais e o fluxo HTTP real do phpMyAdmin no CT 47003 não foram executados. Falta a configuração do broker, o adaptador Core → Registry e uma credencial administrativa delegada exclusivamente ao laboratório para criar, limitar e eliminar utilizadores temporários. Não usar root genérico nem contactar CT 247.
+- O phpMyAdmin 5.2.3 documenta `SignonScript`, `SignonURL` e `LogoutURL`; esta implementação segue o retorno username/password do script e mantém a autenticação HTTP no Gateway. Fontes: [Signon authentication mode](https://docs.phpmyadmin.net/en/release_5_2_3/setup.html#signon-authentication-mode) e [parâmetros de configuração 5.2.3](https://docs.phpmyadmin.net/en/release_5_2_3/config.html).
+- Wheel: `47flare_sql_manager_plugin-0.7.0-py3-none-any.whl`; SHA-256 `ee2b3612091a25e6296252dee2138f083e118016669f93c7fdc6110f0bc79264`.
+- O runtime DEV não foi alterado e o target Gateway SQL não foi ativado.
 ## Missão 6 — reavaliação no laboratório (14-11-2026)
 
 ### Decisão

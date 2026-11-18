@@ -1,0 +1,230 @@
+from datetime import datetime, timedelta, timezone
+import hashlib
+import unittest
+
+from flare_sql_manager.signon_broker import BrokerError, CredentialBroker
+from flare_sql_manager.broker_http import create_broker_app
+
+
+class MemoryLeaseStorage:
+    def __init__(self):
+        self.rows = {}
+
+    def create_pending(self, lease):
+        if lease["lease_id"] in self.rows:
+            raise RuntimeError("duplicate")
+        self.rows[lease["lease_id"]] = dict(lease)
+
+    def activate(self, lease_id):
+        row = self.rows[lease_id]
+        if row["state"] != "pending":
+            raise RuntimeError("bad state")
+        row["state"] = "active"
+
+    def set_state(self, lease_id, state):
+        self.rows[lease_id]["state"] = state
+
+    def get(self, lease_id):
+        row = self.rows.get(lease_id)
+        return dict(row) if row else None
+
+    def active_for_session(self, session_ref):
+        return tuple(dict(row) for row in self.rows.values()
+                     if row["gateway_session_ref"] == session_ref
+                     and row["state"] in {"pending", "active", "revoking"})
+
+    def expired(self, now, limit):
+        return tuple(dict(row) for row in self.rows.values()
+                     if row["state"] in {"pending", "active", "revoking"}
+                     and row["expires_at"] <= now)[:limit]
+
+
+class FakeAdapter:
+    def __init__(self):
+        self.config = type("Config", (), {"server_id": "server-a", "sql_user_prefix": "a_",
+                                            "sql_user_host": "10.0.0.7", "host": "db.test", "port": 3306})()
+        self.created = []
+        self.grants = []
+        self.revoked = []
+        self.fail_create = False
+
+    def get_sql_user_privileges(self, username, database):
+        if username != "a_client" or database != "a_demo":
+            raise PermissionError("not owned")
+        return {"privileges": ["SELECT", "INSERT", "GRANT OPTION"]}
+
+    def list_sql_users(self):
+        return [{"username": "a_client", "host": "10.0.0.7"}]
+
+    def create_sql_user(self, username, password):
+        if self.fail_create:
+            raise RuntimeError("db down")
+        self.created.append((username, password))
+
+    def create_signon_user(self, username, password):
+        self.create_sql_user(username, password)
+
+    def set_database_privileges(self, username, database, privileges):
+        self.grants.append((username, database, tuple(privileges)))
+
+    def revoke_temporary_user(self, username):
+        self.revoked.append(username)
+
+
+class FakeProvider:
+    def __init__(self, adapter):
+        self.adapter = adapter
+        self.calls = []
+
+    def for_server(self, account_id, server_id):
+        self.calls.append((account_id, server_id))
+        if account_id != "account-a" or server_id != "server-a":
+            raise PermissionError("server not owned")
+        return self.adapter
+
+
+class SignonBrokerTests(unittest.TestCase):
+    def setUp(self):
+        self.now = datetime(2026, 11, 18, 12, 0, 0, tzinfo=timezone.utc)
+        self.adapter = FakeAdapter()
+        self.storage = MemoryLeaseStorage()
+        self.receipts = {"R" * 48: self.claims()}
+        self.events = []
+        self.broker = CredentialBroker(
+            receipt_redeemer=self.redeem,
+            database_resolver=self.resolve_database,
+            sql_provider=FakeProvider(self.adapter), storage=self.storage,
+            audit=type("Audit", (), {"emit": lambda _self, event, fields: self.events.append((event, fields))})(),
+            clock=lambda: self.now, lease_seconds=60, phpmyadmin_host="10.0.0.7")
+
+    def claims(self):
+        return {
+            "plugin_id": "sql-manager", "service_key": "sql-manager.sql",
+            "service_id": "service-a", "subject_id": "user-a", "account_id": "account-a",
+            "resource_id": "resource-a", "resource_type": "database",
+            "permission": "sql-manager:view", "gateway_session_ref": "S" * 48,
+            "broker_claims_expires_at": (self.now + timedelta(seconds=5)).isoformat().replace("+00:00", "Z"),
+            "gateway_session_expires_at": (self.now + timedelta(minutes=10)).isoformat().replace("+00:00", "Z"),
+        }
+
+    def redeem(self, receipt):
+        if receipt not in self.receipts:
+            raise PermissionError("receipt denied")
+        return self.receipts.pop(receipt)
+
+    def resolve_database(self, account, resource, service):
+        return {"account_id": account, "resource_id": resource, "service_id": service,
+                "resource_type": "database", "status": "active", "database_name": "a_demo",
+                "server_id": "server-a"}
+
+    def test_issue_uses_only_effective_database_privileges_and_does_not_persist_password(self):
+        result = self.broker.issue("R" * 48, "a_client")
+        self.assertEqual(self.adapter.grants, [(result["username"], "a_demo", ("SELECT",))])
+        self.assertEqual(self.storage.get(result["lease_id"])["state"], "active")
+        self.assertNotIn("password", self.storage.get(result["lease_id"]))
+        self.assertTrue(result["password"])
+        self.assertRegex(result["username"], r"^a_pma[0-9a-f]{20}$")
+
+    def test_cross_account_or_database_resource_mismatch_is_denied_before_sql(self):
+        self.receipts["B" * 48] = {**self.claims(), "account_id": "account-b"}
+        with self.assertRaises(BrokerError):
+            self.broker.issue("B" * 48, "a_client")
+        self.assertEqual(self.adapter.created, [])
+
+    def test_expired_claims_and_failed_receipts_are_denied(self):
+        self.receipts["E" * 48] = {**self.claims(),
+            "broker_claims_expires_at": (self.now - timedelta(seconds=1)).isoformat().replace("+00:00", "Z")}
+        with self.assertRaises(BrokerError):
+            self.broker.issue("E" * 48, "a_client")
+        with self.assertRaises(BrokerError):
+            self.broker.issue("missing-receipt", "a_client")
+        self.assertEqual(self.adapter.created, [])
+
+    def test_receipt_is_one_use(self):
+        self.broker.issue("R" * 48, "a_client")
+        with self.assertRaises(BrokerError):
+            self.broker.issue("R" * 48, "a_client")
+
+    def test_principal_picker_exposes_only_database_view_privileges(self):
+        self.receipts["L" * 48] = self.claims()
+        result = self.broker.list_principals("L" * 48)
+        self.assertEqual(result, {"database": "a_demo", "principals": [
+            {"username": "a_client", "privileges": ["SELECT"]}]})
+
+    def test_revoke_session_kills_each_temporary_principal_idempotently(self):
+        result = self.broker.issue("R" * 48, "a_client")
+        self.assertTrue(self.broker.revoke_session("S" * 48))
+        self.assertEqual(self.adapter.revoked, [result["username"]])
+        self.assertEqual(self.storage.get(result["lease_id"])["state"], "revoked")
+        self.assertTrue(self.broker.revoke_session("S" * 48))
+        self.assertEqual(len(self.adapter.revoked), 1)
+
+    def test_expiry_reaper_revokes_expired_lease(self):
+        result = self.broker.issue("R" * 48, "a_client")
+        self.now += timedelta(minutes=2)
+        self.assertEqual(self.broker.cleanup_expired(), 1)
+        self.assertEqual(self.storage.get(result["lease_id"])["state"], "revoked")
+
+    def test_database_failure_is_generic_and_attempts_cleanup(self):
+        self.adapter.fail_create = True
+        with self.assertRaises(BrokerError) as caught:
+            self.broker.issue("R" * 48, "a_client")
+        self.assertEqual(str(caught.exception), "signon_unavailable")
+        self.assertTrue(all(not row["state"] == "active" for row in self.storage.rows.values()))
+
+    def test_mtls_http_boundary_separates_phpmyadmin_and_core_revoke_roles(self):
+        pma_der = b"synthetic phpMyAdmin client certificate"
+        core_der = b"synthetic Atlas Core client certificate"
+        self.receipts["L" * 48] = self.claims()
+        pma_fingerprint = hashlib.sha256(pma_der).hexdigest()
+        core_fingerprint = hashlib.sha256(core_der).hexdigest()
+
+        class PeerSocket:
+            def __init__(self, der):
+                self.der = der
+
+            def getpeercert(self, binary_form=False):
+                return self.der if binary_form else {}
+
+        app = create_broker_app(broker=self.broker,
+                                phpmyadmin_fingerprints={pma_fingerprint},
+                                core_fingerprints={core_fingerprint})
+        client = app.test_client()
+        no_peer = client.post("/v1/principals", json={"receipt": "R" * 48})
+        self.assertEqual(no_peer.status_code, 401)
+        core_peer = client.post("/v1/principals", json={"receipt": "R" * 48},
+                                environ_overrides={"werkzeug.socket": PeerSocket(core_der)})
+        self.assertEqual(core_peer.status_code, 403)
+        pma_peer = client.post("/v1/principals", json={"receipt": "L" * 48},
+                               environ_overrides={"werkzeug.socket": PeerSocket(pma_der)})
+        self.assertEqual(pma_peer.status_code, 200)
+        self.assertEqual(pma_peer.json["principals"][0]["privileges"], ["SELECT"])
+        self.assertEqual(pma_peer.headers["Cache-Control"], "no-store, private, max-age=0")
+        core_revoke = client.post("/v1/sessions/revoke", json={
+            "broker_id": "sql-manager-broker", "gateway_session_ref": "S" * 48,
+            "reason": "authorization_revoked"},
+            environ_overrides={"werkzeug.socket": PeerSocket(core_der)})
+        self.assertEqual(core_revoke.status_code, 200)
+        pma_revoke = client.post("/v1/sessions/revoke", json={
+            "broker_id": "sql-manager-broker", "gateway_session_ref": "S" * 48,
+            "reason": "authorization_revoked"},
+            environ_overrides={"werkzeug.socket": PeerSocket(pma_der)})
+        self.assertEqual(pma_revoke.status_code, 403)
+
+    def test_no_create_or_dml_privileges_are_inferred_from_view_permission(self):
+        result = self.broker.issue("R" * 48, "a_client")
+        self.assertEqual(self.adapter.grants[-1][2], ("SELECT",))
+        self.assertNotIn("CREATE", self.adapter.grants[-1][2])
+        self.assertNotIn("INSERT", self.adapter.grants[-1][2])
+        self.assertNotIn("DROP", self.adapter.grants[-1][2])
+        self.assertTrue(self.broker.revoke_lease(result["lease_id"]))
+
+    def test_revocation_failure_is_reported_for_gateway_outbox_retry(self):
+        result = self.broker.issue("R" * 48, "a_client")
+        self.adapter.revoke_temporary_user = lambda _username: (_ for _ in ()).throw(RuntimeError())
+        self.assertFalse(self.broker.revoke_session("S" * 48))
+        self.assertEqual(self.storage.get(result["lease_id"])["state"], "revoking")
+
+
+if __name__ == "__main__":
+    unittest.main()

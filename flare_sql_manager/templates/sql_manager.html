@@ -17,9 +17,9 @@
     </section>
     <section class="panel"><div class="section-title"><div><h2>Bases de dados</h2><p>Utilização medida e associação ao servidor SQL.</p></div></div>
       <form id="database-create" class="inline-form"><label>Nome da base<input name="name" required pattern="[A-Za-z][A-Za-z0-9_]{0,47}" maxlength="48" autocomplete="off"></label><button class="button">Criar base</button></form>
-      <div class="table-wrap"><table><thead><tr><th>Base</th><th>Servidor</th><th>Tabelas</th><th>Utilização</th><th>Estado</th><th></th></tr></thead><tbody>
-      {% for db in data.databases %}<tr><td><strong>{{ db.name }}</strong></td><td>{{ db.server_id }}</td><td>{{ db.table_count if db.table_count is defined else '—' }}</td><td>{% if db.usage_measurable and db.bytes_used is not none %}{{ db.bytes_used|filesizeformat }}{% else %}—{% endif %}</td><td><span class="pill">{{ db.status }}</span></td><td><button class="button danger small" data-delete-db data-id="{{ db.id }}" data-name="{{ db.name }}">Eliminar</button></td></tr>
-      {% else %}<tr><td colspan="6" class="empty">Ainda não existem bases de dados neste serviço.</td></tr>{% endfor %}
+      <div class="table-wrap"><table><thead><tr><th>Base</th><th>Servidor</th><th>Tabelas</th><th>Utilização</th><th>Estado</th><th>Conteúdo</th><th></th></tr></thead><tbody>
+      {% for db in data.databases %}<tr><td><strong>{{ db.name }}</strong></td><td>{{ db.server_id }}</td><td>{{ db.table_count if db.table_count is defined else '—' }}</td><td>{% if db.usage_measurable and db.bytes_used is not none %}{{ db.bytes_used|filesizeformat }}{% else %}—{% endif %}</td><td><span class="pill">{{ db.status }}</span></td><td>{% if db.id in can_open_phpmyadmin %}<form method="post" action="/dashboard/application-gateway/launch/sql-manager.database" target="_blank"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="account_id" value="{{ active_account_id }}"><input type="hidden" name="resource_id" value="{{ db.id }}"><button class="button secondary small" type="submit">Abrir phpMyAdmin</button></form>{% endif %}</td><td><button class="button danger small" data-delete-db data-id="{{ db.id }}" data-name="{{ db.name }}">Eliminar</button></td></tr>
+      {% else %}<tr><td colspan="7" class="empty">Ainda não existem bases de dados neste serviço.</td></tr>{% endfor %}
       </tbody></table></div>
     </section>
     <section class="panel"><div class="section-title"><div><h2>Utilizadores SQL</h2><p>As passwords geradas são mostradas apenas nesta sessão.</p></div></div>

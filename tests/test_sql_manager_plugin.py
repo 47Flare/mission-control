@@ -75,7 +75,7 @@ class FakeAdapter:
         self.users = {}
         self.config = MariaDBConfig(
             server_id=server_id, host="db.synthetic.invalid", port=3306,
-            username="sql_manager", password="synthetic-only",
+            username="sql_manager", password="fake",
             ca_file="C:/lab/ca.pem", database_prefix="acctadb_" if server_id != "server-b" else "acctbdb_",
             sql_user_prefix="acctausr_", max_databases=8, max_sql_users=8)
 
@@ -134,9 +134,17 @@ class AdapterProvider:
             "account-a": FakeAdapter("server-a", {"acctadb_demo"}),
             "account-b": FakeAdapter("server-b", {"acctbdb_demo"}),
         }
+        self.adapters["account-a"].users["acctausr_reader"] = "synthetic-only"
+        self.adapters["account-b"].users["acctausr_reader_b"] = "synthetic-only"
+        self.gateway_ready = False
+        self.gateway_checks = []
 
     def for_account(self, account_id):
         return self.adapters[account_id]
+
+    def application_gateway_target_ready(self, *, target_id, account_id, server_id, resource_id):
+        self.gateway_checks.append((target_id, account_id, server_id, resource_id))
+        return self.gateway_ready is True
 
 
 class SqlManagerCoreIntegrationTests(unittest.TestCase):
@@ -179,7 +187,7 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
         self.source = PluginSource(
             self.manifest, create_plugin,
             port_keys=("sql-manager.sql", "core.service_entitlements",
-                       "core.account_context", "core.account_directory"),
+                       "core.account_context", "core.account_directory", "sql-manager.signon"),
             resource_read_types=("database",),
         )
         self.services = type("Services", (), {})()
@@ -189,6 +197,7 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
         self.services.client_context = lambda: ClientContext(self.identity.account, self.identity.account)
         self.services.plugin_ports = {
             "sql-manager.sql": self.provider,
+            "sql-manager.signon": self.provider,
             "core.service_entitlements": None,
             "core.account_context": lambda account_id: (
                 ClientContext(account_id, account_id, delegated=True)
@@ -312,6 +321,22 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
         self.assertNotIn("acctausr_web", self.provider.adapters["account-a"].users)
         self.authorization.allowed.remove("sql-manager:admin")
         self.assertEqual(client.get("/sql-manager/admin").status_code, 403)
+
+    def test_phpmyadmin_action_requires_ready_gateway_and_active_owned_database(self):
+        app = self.create_app()
+        client, _token = self.client_with_csrf(app)
+        hidden = client.get("/sql-manager")
+        self.assertEqual(hidden.status_code, 200)
+        self.assertNotIn(b"Abrir phpMyAdmin", hidden.data)
+        self.provider.gateway_ready = True
+        visible = client.get("/sql-manager")
+        self.assertEqual(visible.status_code, 200)
+        self.assertIn(b"Abrir phpMyAdmin", visible.data)
+        self.assertIn(b"/dashboard/application-gateway/launch/sql-manager.database", visible.data)
+        self.assertIn(b'name="csrf_token"', visible.data)
+        self.assertIn(b"name=\"resource_id\" value=\"res_", visible.data)
+        self.assertTrue(all(item[0] == "sql-manager.database"
+                            for item in self.provider.gateway_checks))
 
     def test_audit_unavailable_blocks_mutation(self):
         app = self.create_app()
