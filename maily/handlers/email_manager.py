@@ -398,6 +398,8 @@ def _create_mailbox_request(client_id, domain):
     """Create or status-check one real mailbox without journalling credentials."""
     from maily.adapters import stalwart_write
     from maily.services import remote_mail_operations
+    correlation_id = secrets.token_hex(12)
+    phase = "form_validation"
     domain=validate_domain(domain)
     address=request.form.get('address','').strip().lower()
     password=request.form.get('password','')
@@ -405,7 +407,13 @@ def _create_mailbox_request(client_id, domain):
     raw_quota=request.form.get('quota_bytes','')
     key=request.form.get('idempotency_key','')
     if not re.fullmatch(r'[0-9a-f]{32}',key): abort(400)
-    quota=validate_quota(raw_quota)
+    try:
+        from maily.services.quota_units import parse_quota_form
+        quota=parse_quota_form(request.form)
+    except ValueError:
+        code = "quota_invalid"
+        _log_mailbox_create_failure(correlation_id, code, "form_validation", address)
+        return render_template('maily/email_error.html',message='A quota indicada não é válida. Utilize MiB ou GiB e respeite os limites apresentados.',csrf=core.identity.csrf_token(),correlation_id=correlation_id,error_code=code,error_phase="form_validation",show_diagnostics=core.identity.is_superadmin()),400
     if quota<=0 or not EMAIL.fullmatch(address) or address.rsplit('@',1)[1] != domain:
         abort(400)
     reconcile=request.form.get('reconcile')=='yes'
@@ -423,6 +431,7 @@ def _create_mailbox_request(client_id, domain):
         from maily.services.core_write_authorization import (
             WriteAuthorizationDenied, authorize_domain_operation)
         try:
+            phase = "core_authorization"
             core_scope = authorize_domain_operation(domain, 'mailbox.create')
         except WriteAuthorizationDenied as exc:
             if exc.code == 'email_write_scope_disabled':
@@ -441,6 +450,7 @@ def _create_mailbox_request(client_id, domain):
             enforce_live_limits(fresh_scope, provider, requested_bytes=quota,
                                 creating=True, operation_id=operation_id)
     try:
+        phase = "operation_journal_and_pre_jmap_authorization"
         provider=_write_adapter()
         actor=core.identity.admin_subject() if core.identity.is_superadmin() else 'client:'+client_id
         if reconcile:
@@ -454,17 +464,86 @@ def _create_mailbox_request(client_id, domain):
                 provider,actor,key,client_id,domain,address,quota,password,
                 pre_write=pre_write if _atlas_core_mode() else None)
     except remote_mail_operations.OperationUncertain:
+        _log_mailbox_create_failure(correlation_id, "remote_outcome_uncertain",
+                                    "jmap_or_reconciliation", address)
         return render_template('maily/email_error.html',message='A criação da caixa aguarda reconciliação. Consulte o estado pela mesma chave; a password não foi guardada e a criação não será reenviada.',csrf=core.identity.csrf_token(),reconcile_account={
             'domain':domain,'address':address,'quota_bytes':quota,'idempotency_key':key,
-            'client_route':not core.identity.is_superadmin()}),202
-    except remote_mail_operations.OperationConflict:
-        return render_template('maily/email_error.html',message='A criação foi recusada, a chave conflita ou existe uma operação por reconciliar.',csrf=core.identity.csrf_token()),409
-    except MailyServiceUnavailable:
-        return render_template('maily/email_error.html',message='Não foi possível validar a associação e os limites do serviço de email.',csrf=core.identity.csrf_token()),409
-    except EmailProviderError:
-        return render_template('maily/email_error.html',message='O serviço de email está indisponível.',csrf=core.identity.csrf_token()),503
+            'client_route':not core.identity.is_superadmin()}, correlation_id=correlation_id,
+            error_phase="jmap_or_reconciliation",
+            show_diagnostics=core.identity.is_superadmin()),202
+    except remote_mail_operations.OperationConflict as exc:
+        code = getattr(exc, "code", "operation_conflict")
+        error_phase = ("pre_jmap_authorization" if code == "account_create_authorization_changed"
+                       else "pre_journal_authorization" if code == "account_create_unauthorized"
+                       else "idempotency_or_journal" if code in {
+                           "idempotency_conflict", "account_create_pending", "account_create_failed"}
+                       else "scope_validation" if code == "account_create_scope_changed"
+                       else phase)
+        _log_mailbox_create_failure(correlation_id, code, error_phase, address)
+        message = _account_create_failure_message(code)
+        return render_template('maily/email_error.html',message=message,csrf=core.identity.csrf_token(),
+            correlation_id=correlation_id,error_code=code,error_phase=error_phase,
+            show_diagnostics=core.identity.is_superadmin()),409
+    except HTTPException as exc:
+        code = "authorization_denied" if exc.code == 403 else "request_rejected"
+        error_phase = "pre_jmap_authorization"
+        _log_mailbox_create_failure(correlation_id, code, error_phase, address)
+        message = ("A autorização mudou durante a validação; a chamada remota foi bloqueada."
+                   if exc.code == 403 else "O pedido foi rejeitado antes da chamada remota.")
+        return render_template('maily/email_error.html',message=message,csrf=core.identity.csrf_token(),
+            correlation_id=correlation_id,error_code=code,error_phase=error_phase,
+            show_diagnostics=core.identity.is_superadmin()), (exc.code or 400)
+    except MailyServiceUnavailable as exc:
+        code = getattr(exc, "code", None) or safe_provider_error_code(exc) or "service_validation_failed"
+        error_phase = ("contract_limit" if any(part in code for part in ("limit", "quota", "entitlement"))
+                       else "service_association" if "association" in code or "service_not_associated" in code
+                       else "service_validation")
+        _log_mailbox_create_failure(correlation_id, code, error_phase, address)
+        return render_template('maily/email_error.html',message='Não foi possível validar a associação ou os limites do serviço de email.',csrf=core.identity.csrf_token(),correlation_id=correlation_id,error_code=code,error_phase=error_phase,show_diagnostics=core.identity.is_superadmin()),409
+    except EmailProviderError as exc:
+        code = safe_provider_error_code(exc) or "remote_service_failed"
+        error_phase = "remote_provider"
+        _log_mailbox_create_failure(correlation_id, code, error_phase, address)
+        return render_template('maily/email_error.html',message='O serviço de email recusou ou não conseguiu concluir o pedido.',csrf=core.identity.csrf_token(),correlation_id=correlation_id,error_code=code,error_phase=error_phase,show_diagnostics=core.identity.is_superadmin()),503
+    except Exception as exc:
+        # Deliberately log only a class name from a strict allowlist. Exception
+        # messages and traceback locals can contain form data or credentials.
+        code = "unexpected_failure"
+        error_phase = phase
+        error_type = type(exc).__name__ if re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,63}", type(exc).__name__) else "Exception"
+        _log_mailbox_create_failure(correlation_id, code, error_phase, address,
+                                    exception_type=error_type)
+        return render_template('maily/email_error.html',message='Ocorreu uma falha inesperada. Consulte o identificador de diagnóstico.',csrf=core.identity.csrf_token(),correlation_id=correlation_id,error_code=code,error_phase=error_phase,show_diagnostics=core.identity.is_superadmin()),500
     destination='/dashboard/email/'+domain+'?operation=account_created' if core.identity.is_superadmin() else '/dashboard/client/email?operation=account_created'
     return redirect(destination,code=303)
+
+
+def _account_create_failure_message(code):
+    messages = {
+        "account_create_unauthorized": "A associação do domínio não autoriza esta criação.",
+        "account_create_authorization_changed": "A autorização ou associação mudou durante a validação; o pedido foi bloqueado antes do contacto remoto.",
+        "account_create_scope_changed": "O âmbito autorizado mudou; o pedido foi bloqueado.",
+        "account_already_catalogued": "A caixa já consta do catálogo do Maily.",
+        "account_create_pending": "Existe uma criação por reconciliar para este endereço.",
+        "idempotency_conflict": "A chave de idempotência já foi usada com parâmetros diferentes.",
+        "account_create_failed": "Esta chave corresponde a uma tentativa recusada; não foi repetida.",
+    }
+    return messages.get(code, "A criação foi recusada antes de ser confirmada pelo fornecedor.")
+
+
+def _log_mailbox_create_failure(correlation_id, code, phase, _address, *, exception_type=None):
+    allowed_code = code if isinstance(code, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code) else "operation_failed"
+    allowed_phase = phase if isinstance(phase, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", phase) else "unknown"
+    safe_type = exception_type if isinstance(exception_type, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,63}", exception_type) else None
+    current_app.logger.warning(
+        "maily_account_create_failed correlation_id=%s phase=%s code=%s exception_type=%s",
+        correlation_id, allowed_phase, allowed_code, safe_type or "none")
+    try:
+        core.audit.record("superadmin", "account_create.failed", correlation_id,
+                          f"correlation_id={correlation_id}; phase={allowed_phase}; code={allowed_code}")
+    except Exception:
+        current_app.logger.warning(
+            "maily_account_create_audit_unavailable correlation_id=%s", correlation_id)
 
 
 def _write_adapter():
@@ -498,7 +577,11 @@ def remote_account_operation(domain):
     if not re.fullmatch(r'[0-9a-f]{32}',key): abort(400)
     value=None
     if action=='quota':
-        value=validate_quota(request.form.get('quota_bytes',''))
+        try:
+            from maily.services.quota_units import parse_quota_form
+            value=parse_quota_form(request.form)
+        except ValueError:
+            abort(400)
     elif action in ('alias_add','alias_remove'):
         value=request.form.get('alias','').strip().lower()
         if not EMAIL.fullmatch(value) or value.rsplit('@',1)[1] != domain: abort(400)
@@ -1457,6 +1540,8 @@ def _core_admin_domain(domain):
            'association_state': link['state'] if link else None}
     if row['quota_bytes'] is not None:
         row['allocated_bytes'] = allocated
+        row['available_bytes'] = (max(0, row['quota_bytes'] - allocated)
+                                  if type(allocated) is int else None)
     from maily.services.core_write_authorization import (
         WriteAuthorizationDenied, authorize_domain_operation,
         authorize_mailbox_operation)
@@ -1774,14 +1859,22 @@ def lab_operation():
             domain=validate_domain(request.form.get('domain',''))
             local=request.form.get('local_part','').strip().casefold()
             if not LOCAL.fullmatch(local): abort(400)
-            quota=validate_quota(request.form.get('quota_bytes',''))
+            try:
+                from maily.services.quota_units import parse_quota_form
+                quota=parse_quota_form(request.form)
+            except ValueError:
+                abort(400)
             password=request.form.get('password','')
             if (not password or len(password)<12 or len(password)>1024
                     or password!=request.form.get('password_confirmation','')
                     or password.casefold() in (local.casefold(),domain.casefold())): abort(400)
             operation=mailboxes.create(provider,client_id,local+'@'+domain,domain,quota,key,password=password)
         elif action=='quota':
-            quota=validate_quota(request.form.get('quota_bytes',''))
+            try:
+                from maily.services.quota_units import parse_quota_form
+                quota=parse_quota_form(request.form)
+            except ValueError:
+                abort(400)
             operation=quotas.change(provider,client_id,request.form.get('address',''),key,quota)
         elif action=='password':
             password=request.form.get('password','')

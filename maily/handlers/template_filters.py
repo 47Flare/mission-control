@@ -75,6 +75,11 @@ def translate_status(value):
     return translations[1 if resolve_language() == "en" else 0] if translations else value
 
 
+def format_binary_bytes(value):
+    from maily.services.quota_units import format_binary_bytes as _format
+    return _format(value)
+
+
 _MESSAGE_TRANSLATIONS = {
     "Ambiente do processo": "Process environment",
     "Não disponível": "Not available",
@@ -155,6 +160,7 @@ def install_template_filters(blueprint):
     blueprint.add_app_template_global(translate_text, "maily_text")
     blueprint.add_app_template_global(translate_status, "maily_status")
     blueprint.add_app_template_global(translate_message, "maily_message")
+    blueprint.add_app_template_filter(format_binary_bytes, "maily_bytes")
 
     @blueprint.app_template_global("maily_language_url")
     def maily_language_url(language):

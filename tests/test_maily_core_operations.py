@@ -1,6 +1,9 @@
 """Core v1 write authorization stays scoped and uses Maily private storage."""
 import json
+import sqlite3
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -174,6 +177,61 @@ class CoreWriteTests(unittest.TestCase):
                          ("confirmed", "remote-new-box", 512 * 1024**2))
         self.assertEqual((account["address"], account["quota_bytes"]),
                          (address, 512 * 1024**2))
+
+    def test_superadmin_create_reauthorization_uses_open_real_core_storage_connection(self):
+        """Catch the production-only failure hidden by the in-memory test host."""
+        from core.plugin_storage import SQLitePluginStorageProvider
+        address = "maily-new@meireles.47flare.com"
+        domain = "meireles.47flare.com"
+        self.config["STALWART_WRITE_SCOPE"] = json.dumps({
+            "account_id": "account-lab", "service_id": "svc-lab",
+            "domain": domain, "operations": ["mailbox.create"],
+        })
+        self.provider.read_only_inventory.return_value = {"domains": [], "accounts": []}
+        self.provider.create_individual.return_value = {"id": "remote-new-box"}
+        self.provider.read_individual_identity.return_value = {
+            "id": "remote-new-box", "type": "individual", "emails": [address],
+            "quota": 512 * 1024**2,
+        }
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1] / "devdata") as tempdir:
+            storage = SQLitePluginStorageProvider(tempdir).for_plugin("maily")
+            storage.migrate(MIGRATIONS)
+            with storage.transaction() as db:
+                db.execute("""INSERT INTO maily_domain_service_links
+                    (domain,account_id,service_id,resource_id,created_at,association_id,
+                     resource_revision,state,registry_state)
+                    VALUES(?,?,?,?,?,? ,1,'active','active')""",
+                    (domain, "account-lab", "svc-lab", "domain-resource", "now", "domain-assoc"))
+            self.services.plugin_storage = storage
+            with patch.object(email_manager, "_write_adapter", return_value=self.provider):
+                response = self.app.test_client().post(
+                    "/dashboard/email/" + domain + "/accounts",
+                    data={"csrf": "csrf", "idempotency_key": "c" * 32,
+                          "address": address,
+                          "password": "Synthetic-Maily-Create-Password-2032!",
+                          "password_confirmation": "Synthetic-Maily-Create-Password-2032!",
+                          "quota_value": "512", "quota_unit": "MiB"},
+                )
+            self.assertEqual(response.status_code, 303, response.get_data(as_text=True))
+            self.provider.create_individual.assert_called_once()
+            with storage.transaction() as db:
+                op = db.execute("SELECT state,remote_id FROM maily_remote_account_creates WHERE address=?", (address,)).fetchone()
+            self.assertEqual((op["state"], op["remote_id"]), ("confirmed", "remote-new-box"))
+            with self.app.test_request_context():
+                with storage.transaction() as db:
+                    saved_scope = db.execute(
+                        "SELECT domain_association_id FROM maily_remote_operation_scopes "
+                        "WHERE operation_id=(SELECT id FROM maily_remote_account_creates WHERE address=?)",
+                        (address,)).fetchone()
+                with self.assertRaises(sqlite3.ProgrammingError):
+                    db.execute("SELECT 1")
+                # This is what the former implementation did after leaving
+                # the transaction: the real storage has closed this handle,
+                # and the authorization helper fails closed on that SQLite error.
+                from maily.services.remote_mail_operations import _account_create_authorised
+                self.assertFalse(_account_create_authorised(
+                    db, "account-lab", domain, saved_scope["domain_association_id"]))
+        self.services.plugin_storage = self.storage
 
     def test_client_authorization_still_requires_resource_registry_get(self):
         from maily.services.mail_authorization import authorised

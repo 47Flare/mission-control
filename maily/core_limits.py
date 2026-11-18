@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from collections.abc import Mapping
+import re
 
 
 SERVICE_KEY = "maily.email"
@@ -11,7 +12,9 @@ LIMIT_PERMISSION = "email:manage"
 
 
 class MailyServiceUnavailable(RuntimeError):
-    pass
+    def __init__(self, code):
+        self.code = code if isinstance(code, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code) else "email_service_unavailable"
+        super().__init__(self.code)
 
 
 @dataclass(frozen=True)

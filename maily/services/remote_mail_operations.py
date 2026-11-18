@@ -15,6 +15,9 @@ from maily.services import operation_storage
 
 class OperationConflict(EmailProviderError):
     """A key was reused with different intent or another operation is pending."""
+    def __init__(self, code):
+        self.code = code if isinstance(code, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code) else "operation_conflict"
+        super().__init__(self.code)
 
 
 class OperationUncertain(EmailProviderError):
@@ -1254,8 +1257,12 @@ def execute_account_create(provider, actor, key, client_id, domain, address, quo
                     "SELECT domain_association_id FROM maily_remote_operation_scopes "
                     "WHERE operation_id=? AND operation_kind='account_create'",
                     (row["id"],)).fetchone()
-            if scope_row is None or not _account_create_authorised(
-                    db, client_id, domain, scope_row["domain_association_id"]):
+                # The Core's real SQLitePluginStorage closes the connection
+                # when its transaction context exits. Keep the live-link
+                # authorization check inside the transaction that owns db.
+                authorized = (scope_row is not None and _account_create_authorised(
+                    db, client_id, domain, scope_row["domain_association_id"]))
+            if not authorized:
                 raise OperationConflict("account_create_authorization_changed")
             pre_write(row["id"])
         except Exception:
