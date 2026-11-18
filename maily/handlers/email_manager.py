@@ -1561,6 +1561,7 @@ def _core_admin_domain(domain):
                     for item, active in zip(live_accounts, mailbox_rows)]
     assigned_live_accounts = [item for item, item_link in zip(live_accounts, mailbox_rows)
                               if item_link is not None
+                              and item_link["state"] == "active"
                               and isinstance(item.get("address"), str)
                               and item_link["address"].casefold() == item["address"].casefold()]
 

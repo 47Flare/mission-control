@@ -223,6 +223,16 @@ class MailyCoreM3Tests(unittest.TestCase):
         self.assertIn(b'command-search', response.data)
         self.assertNotIn(b'synthetic-secret', response.data)
 
+        # A pending Core revocation must not consume an active mailbox or
+        # storage entitlement, even while its registry record still exists.
+        with self.storage.transaction() as db:
+            db.execute("UPDATE maily_mailbox_service_links SET state='revoked'")
+        with patch.object(email_manager, 'adapter', return_value=provider):
+            response = app.test_client().get('/dashboard/email/a.example')
+        self.assertIn("0 / 3 caixas associadas / máximo contratado".encode(), response.data)
+        self.assertIn("0 B / 3 GiB quota atribuída / armazenamento contratado".encode(), response.data)
+        self.assertIn("disponível: 3 GiB".encode(), response.data)
+
     def _association_app(self, storage, resources, entitlements=None):
         from maily.handlers import email_manager
         services = SimpleNamespace(
