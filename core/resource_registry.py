@@ -425,6 +425,40 @@ class SQLiteResourceRegistry:
         finally:
             db.close()
 
+    def is_active_resource(self, *, account_id, plugin_id, service_id,
+                           resource_type, resource_id, active_plugin):
+        """Host-only current-state check for an externally mediated request.
+
+        This is intentionally not exposed on `PluginResourceRegistryView`.
+        It checks current provider epoch, service association, and the exact
+        tenant-scoped resource row on each call.
+        """
+        try:
+            account_id = _text(account_id, "account_id", 64)
+            plugin_id = _text(plugin_id, "plugin_id", 128)
+            service_id = _text(service_id, "service_id", 64)
+            resource_type = _text(resource_type, "resource_type", 64)
+            resource_id = _text(resource_id, "resource_id", 64)
+            if active_plugin(plugin_id) is not True:
+                return False
+            if self._service_is_active(account_id, service_id, plugin_id) is not True:
+                return False
+            db = self._connect()
+            try:
+                row = db.execute("SELECT r.id FROM core_resources r "
+                                 "JOIN resource_registry_providers p ON p.plugin_id=r.provider_id "
+                                 "WHERE r.id=? AND r.account_id=? AND r.provider_id=? "
+                                 "AND r.service_id=? AND r.resource_type=? AND r.status='active' "
+                                 "AND p.active=1 AND r.provider_epoch=p.epoch",
+                                 (resource_id, account_id, plugin_id, service_id,
+                                  resource_type)).fetchone()
+                return row is not None
+            finally:
+                db.close()
+        except Exception:
+            return False
+
+
 
 class PluginResourceRegistryView:
     """Manifest and host-scoped resource operations for one active plugin."""

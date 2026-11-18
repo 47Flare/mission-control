@@ -117,6 +117,8 @@ Crie um teste do package instalado usando `sdk/tests/test_installed_example_plug
 
 ## O que já existe e o que não prometer
 
+Para integrar uma aplicação Web externa através de um gateway, consulta também [`APPLICATION_GATEWAY_AUTHORIZATION_V1.md`](APPLICATION_GATEWAY_AUTHORIZATION_V1.md) e [`APPLICATION_GATEWAY_LAB_DEMO.md`](APPLICATION_GATEWAY_LAB_DEMO.md). A extensão `application-gateway-authorization/1.0.0` está implementada nesta branch, mas continua **experimental** enquanto não houver isolamento operacional do upstream e validação HTTP com o Core real no laboratório. Não altera Plugin Contract v1.0, Core API 1.1.0 nem Resource Registry v1. O upstream, origem HTTPS, certificados e allowlist são host-owned; não uses token de abertura/signon sem autorização por pedido, não leias a SQLite Core e não publiques acesso direto à aplicação protegida.
+
 Implementado e disponível na referência Core DEV (Plugin Contract v1.0 / Core API 1.1.0): manifestos v1 e compatibilidade, fontes explicitamente aprovadas e import lazy, lifecycle básico, rotas protegidas por autorização Core, CSRF central, permissões opcionais, navegação PT/EN, portas `plugin_ports` aprovadas pelo host, configurações declarativas administradas pelo Core e Resource Registry v1 por `context.resources`. A distribuição/instalação e alteração do catálogo continuam operações privadas do host. Não existe instalação self-service pelo browser.
 
 Ainda indisponível ou dependente de integração específica do host:
