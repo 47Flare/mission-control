@@ -52,12 +52,26 @@ Executar no ambiente DEV:
 9. A partir de um UID diferente do Gateway, tentar conectar a `127.0.0.1:18774`; a firewall local deve recusar. Da Internet/LAN, a porta 18774 não existe como listener externo.
 10. Parar temporariamente o upstream, proxy ou host API um de cada vez em teste controlado: Gateway devolve `502` para upstream indisponível e `503` para Core indisponível, sem fallback. Repor a unidade após a prova.
 
+### Release DEV `atlas-application-gateway-v1-91cb40b`
+
+Validada em 18-11-2026 no CT 47000 e CT 47001:
+
+- `/core/health` público HTTPS: 200; `/application-gateway/demo/health`: 200; `/application-gateway/demo/` sem handoff: 401.
+- O listener de autorização e o proxy estão em `10.50.0.100:18771` e `10.50.0.100:18773`; o upstream sintético só escuta em `127.0.0.1:18774`.
+- O Edge com certificado cliente aprovado obteve 200 do proxy; sem certificado o handshake foi recusado. O host API com mTLS válido respondeu 400 ao JSON incompleto; sem certificado o handshake foi recusado.
+- O UID `flarecore` não alcançou o upstream. O Edge também não alcançou `10.50.0.100:18774`; apenas o UID `flaregateway` chegou ao upstream sintético.
+- As quatro unidades dedicadas (firewall nftables, upstream, host API e proxy) ficaram ativas após restart do Core. A firewall usa a tabela isolada `inet atlas_application_gateway`.
+- 41 testes focados passaram, cobrindo mTLS, handoff, autorização por pedido, expiração, replay, revogação, isolamento, CSRF, falha de upstream/Core, composição e jornada de cliente. `caddy validate` passou antes do reload.
+- A demonstração utiliza apenas um upstream estático GET/HEAD. Não integra SQL Manager nem phpMyAdmin; não existe ainda botão de lançamento em plugin. Sem handoff, a rota protegida mantém a recusa 401.
+
+O primeiro arranque identificou permissões root-only no caminho TLS do host; a unidade foi corrigida para certificados em `/etc/47flare-application-gateway-host/` (0700, `flarecore`). O primeiro pedido à rota dinâmica revelou que o wrapper mTLS descartava parâmetros de rota Flask; a correção passou a encaminhar `*args/**kwargs` e ficou coberta por regressão.
+
 Os testes automatizados `tests.test_application_gateway` exercitam handoff, CSRF, cookies, path base, authorization-per-request, revogação, expiração, replay, conta/recurso errado, falha do Core/upstream e mTLS. O deployment sintético não valida a integração phpMyAdmin nem a autorização de um plugin real cliente sem a ação de launch correspondente.
 
 ## Backup e rollback
 
 Antes de cada publicação, guardar em armazenamento privado: SQLite operacional por Online Backup API, `resource-registry.sqlite3`, `plugin-state.sqlite`, configuração host-owned, certificados/segredos, unidades Systemd e o ficheiro isolado do vhost Caddy. Registar hashes no manifesto privado da intervenção; nunca guardar SQLite, chaves, sessão, fingerprint de identidade ou dados pessoais no Git.
 
-Para rollback, parar as três unidades Gateway/upstream; restaurar apenas o ficheiro anterior do vhost Caddy, validar `caddy validate` e recarregar Caddy; repor a release Core e drop-in anteriores se mudados; parar os serviços novos e desativá-los; remover somente a tabela nftables `inet atlas_application_gateway`; validar `https://core.47flare.com/core/health`. Não restaurar a SQLite operacional sobre escritas posteriores. A release Core anterior permanece imutável.
+Para rollback, parar as três unidades Gateway/upstream; restaurar apenas o ficheiro anterior do vhost Caddy, validar `caddy validate` e recarregar Caddy; repor a release Core e drop-in anteriores se mudados; parar os serviços novos e desativá-los; remover somente a tabela nftables `inet atlas_application_gateway`; validar `https://core.47flare.com/core/health`. Não restaurar a SQLite operacional sobre escritas posteriores. A release Core anterior permanece imutável. A evidência e hashes desta publicação estão em [`releases/atlas-application-gateway-v1-91cb40b.md`](releases/atlas-application-gateway-v1-91cb40b.md).
 
 O processo de ativação usa os templates em `deploy/standalone/47flare-application-gateway-host.service`, `47flare-application-gateway-proxy.service`, `atlas-application-gateway-upstream.service`, `atlas-application-gateway-firewall.service` e `atlas-application-gateway.nft`. O upstream sintético está descrito em `deploy/standalone/application_gateway_synthetic_upstream.py`.
