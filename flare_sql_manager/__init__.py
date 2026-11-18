@@ -521,11 +521,14 @@ class SqlManagerPlugin:
             if getattr(identity(), "role", None) == "superadmin":
                 return jsonify({"error": "superadmin_sql_operation_not_authorized_by_registry_v1"}), 403
             try:
+                username = validate_identifier(data.get("username"), kind="user")
+                if data.get("confirm_username") != username:
+                    return jsonify({"error": "explicit_username_confirmation_required"}), 400
                 manager = service(data.get("server_id"),
                                   permission="sql-manager:delete")
                 if manager is None:
                     raise RuntimeError("SQL adapter unavailable")
-                return jsonify(manager.delete_user(data.get("username")))
+                return jsonify(manager.delete_user(username))
             except ValueError as exc:
                 return jsonify({"error": str(exc)}), 400
             except Exception as exc:

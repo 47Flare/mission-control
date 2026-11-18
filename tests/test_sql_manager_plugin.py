@@ -292,6 +292,24 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
                               headers={"X-CSRF-Token": token})
         self.assertEqual(rotated.status_code, 200)
         self.assertNotEqual(rotated.json["generated_password"], password)
+        self.authorization.allowed.add("sql-manager:delete")
+        missing_confirmation = client.post(
+            "/sql-manager/users/delete", json={"username": "acctausr_web"},
+            headers={"X-CSRF-Token": token})
+        self.assertEqual(missing_confirmation.status_code, 400)
+        self.assertIn("acctausr_web", self.provider.adapters["account-a"].users)
+        wrong_confirmation = client.post(
+            "/sql-manager/users/delete",
+            json={"username": "acctausr_web", "confirm_username": "other_user"},
+            headers={"X-CSRF-Token": token})
+        self.assertEqual(wrong_confirmation.status_code, 400)
+        self.assertIn("acctausr_web", self.provider.adapters["account-a"].users)
+        deleted = client.post(
+            "/sql-manager/users/delete",
+            json={"username": "acctausr_web", "confirm_username": "acctausr_web"},
+            headers={"X-CSRF-Token": token})
+        self.assertEqual(deleted.status_code, 200, deleted.get_json())
+        self.assertNotIn("acctausr_web", self.provider.adapters["account-a"].users)
         self.authorization.allowed.remove("sql-manager:admin")
         self.assertEqual(client.get("/sql-manager/admin").status_code, 403)
 

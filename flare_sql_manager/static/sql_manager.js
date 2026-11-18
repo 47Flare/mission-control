@@ -5,6 +5,11 @@
   const serverId = root.dataset.serverId || "";
   const accountId = root.dataset.accountId || "";
   const notice = document.getElementById("notice");
+  const deleteDialog = document.getElementById("delete-confirmation");
+  const deleteMessage = document.getElementById("delete-confirm-message");
+  const deleteLabel = document.getElementById("delete-confirm-label");
+  const deleteInput = document.getElementById("delete-confirm-input");
+  const deleteAccept = document.getElementById("delete-confirm-accept");
   const show = (text, error = false) => {
     if (!notice) return;
     notice.textContent = text;
@@ -29,6 +34,42 @@
     if (!response.ok) throw new Error(result.error || `http_${response.status}`);
     return result;
   }
+  function confirmDelete(message, label, expected) {
+    if (!deleteDialog || !deleteMessage || !deleteLabel || !deleteInput || !deleteAccept
+        || typeof deleteDialog.showModal !== "function" || deleteDialog.open) {
+      show("Não foi possível abrir a confirmação de eliminação.", true);
+      return Promise.resolve(false);
+    }
+    return new Promise(resolve => {
+      deleteMessage.textContent = message;
+      deleteLabel.textContent = `Escreva exatamente ${label} para confirmar:`;
+      deleteInput.value = "";
+      deleteAccept.disabled = true;
+      deleteDialog.returnValue = "";
+      const updateConfirmation = () => {
+        deleteAccept.disabled = deleteInput.value !== expected;
+      };
+      const finishConfirmation = () => {
+        const accepted = deleteDialog.returnValue === "confirm"
+          && deleteInput.value === expected;
+        deleteInput.removeEventListener("input", updateConfirmation);
+        deleteDialog.removeEventListener("close", finishConfirmation);
+        deleteInput.value = "";
+        resolve(accepted);
+      };
+      deleteInput.addEventListener("input", updateConfirmation);
+      deleteDialog.addEventListener("close", finishConfirmation, {once:true});
+      try {
+        deleteDialog.showModal();
+        deleteInput.focus();
+      } catch (_error) {
+        deleteInput.removeEventListener("input", updateConfirmation);
+        deleteDialog.removeEventListener("close", finishConfirmation);
+        show("Não foi possível abrir a confirmação de eliminação.", true);
+        resolve(false);
+      }
+    });
+  }
   document.getElementById("database-create")?.addEventListener("submit", async event => {
     event.preventDefault();
     try { await call("/sql-manager/databases", "POST", {name:new FormData(event.currentTarget).get("name")}); location.reload(); }
@@ -36,15 +77,18 @@
   });
   document.querySelectorAll("[data-delete-db]").forEach(button => button.addEventListener("click", async () => {
     const name = button.dataset.name;
-    if (prompt(`Escreva o nome da base para confirmar a eliminação: ${name}`) !== name) return;
+    if (!await confirmDelete(`A base de dados ${name} será eliminada permanentemente.`,
+      `o nome da base de dados ${name}`, name)) return;
     try { await call("/sql-manager/databases/delete", "POST", {resource_id:button.dataset.id, confirm_name:name}); location.reload(); }
     catch (error) { show(error.message, true); }
   }));
   document.getElementById("user-create")?.addEventListener("submit", async event => {
-    event.preventDefault(); const form = new FormData(event.currentTarget);
+    event.preventDefault();
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
     try { const result = await call("/sql-manager/users", "POST", {username:form.get("username"), password:form.get("password") || undefined});
       show(result.generated_password ? `Utilizador criado. Password apresentada agora, guarde-a: ${result.generated_password}` : "Utilizador criado.");
-      event.currentTarget.reset(); setTimeout(() => location.reload(), 15000);
+      formElement.reset(); setTimeout(() => location.reload(), 15000);
     } catch (error) { show(error.message, true); }
   });
   document.querySelectorAll("[data-rotate-user]").forEach(button => button.addEventListener("click", async () => {
@@ -55,8 +99,9 @@
   }));
   document.querySelectorAll("[data-delete-user]").forEach(button => button.addEventListener("click", async () => {
     const username = button.dataset.deleteUser;
-    if (!confirm(`Eliminar o utilizador SQL ${username}?`)) return;
-    try { await call("/sql-manager/users/delete", "POST", {username}); location.reload(); }
+    if (!await confirmDelete(`O utilizador SQL ${username} será eliminado permanentemente.`,
+      `o nome de utilizador ${username}`, username)) return;
+    try { await call("/sql-manager/users/delete", "POST", {username, confirm_username:username}); location.reload(); }
     catch (error) { show(error.message, true); }
   }));
   const privilegeForm = document.getElementById("privilege-form");

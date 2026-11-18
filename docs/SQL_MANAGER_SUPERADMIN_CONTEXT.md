@@ -1,4 +1,4 @@
-# SQL Manager — contexto Superadmin (0.6.2)
+# SQL Manager — contexto Superadmin (0.6.3)
 
 ## Contratos utilizados
 
@@ -56,7 +56,7 @@ Sem `core.account_context`, `core.account_directory`, o scope `database`, o serv
 `admin:accounts:view`, a consulta administrativa falha fechadamente. A extensão administrativa de leitura não
 concede autorização de escrita no Registry nem operações MariaDB.
 
-## Validação da versão 0.6.2
+## Validação da versão 0.6.2 (histórico)
 
 - Suite SQL Manager: 43 testes passaram, incluindo rotas, autorização, CSRF, lifecycle, isolamento, seleção de servidor,
   entitlements, MariaDB sintético e transporte SSH.
@@ -68,3 +68,15 @@ concede autorização de escrita no Registry nem operações MariaDB.
   `4607601e1d02e16489384e543caf81a8bf50fffef881d9e2dd7529cdf415ae94`.
 - A validação Superadmin cobre contas A/B, troca de seleção, entitlement contextual e revogação do contexto.
 - Nenhuma instalação ou ativação foi feita no Atlas DEV.
+
+## Correções de interface (0.6.3)
+
+- A criação de utilizadores guarda a referência ao formulário antes do pedido assíncrono; o reset já não depende de `event.currentTarget` depois do `await`.
+- A eliminação de bases e utilizadores usa um diálogo nativo HTML `<dialog>` com confirmação pelo nome exato. Cancelar ou falhar a abertura do diálogo não envia pedidos SQL.
+- A rota de eliminação de utilizadores valida o identificador e exige `confirm_username` igual ao nome alvo antes de aceder ao provider. CSRF e a permissão `sql-manager:delete` continuam obrigatórios.
+- Regressão: 43 testes Python e 4 testes JavaScript passaram. O harness Python foi executado contra o Core administrativo extraído no diretório do teste; executar diretamente da raiz seleciona o Core antigo e falha a inicialização do fixture.
+- A limpeza A/B de CT 47003 permanece pendente: a sessão de browser disponível não está autenticada e o acesso SQL de gestão a partir do node1 foi recusado pelo MariaDB por origem não autorizada. Nenhum grant foi ampliado e nenhum recurso foi eliminado.
+
+Artefacto 0.6.3: `47flare_sql_manager_plugin-0.6.3-py3-none-any.whl`; SHA-256
+`6f2d7bbbd258b64f8164626e3459f11696e2fa10e47c3bd4ac9eebfc431c0c17`.
+O resolver oficial do Plugin Manager aceitou a wheel instalada, verificou a rota sem provider e o lifecycle desativado. Não foi instalada no runtime DEV.

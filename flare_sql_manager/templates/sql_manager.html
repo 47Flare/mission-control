@@ -34,5 +34,18 @@
     </section>
     <footer>O acesso é validado pelo Atlas em cada pedido. O armazenamento é uma medição, não uma quota imposta.</footer>
   </main>
+  <dialog id="delete-confirmation" class="confirm-dialog" aria-labelledby="delete-confirm-title"
+          aria-describedby="delete-confirm-message">
+    <form method="dialog">
+      <h2 id="delete-confirm-title">Confirmar eliminação</h2>
+      <p id="delete-confirm-message"></p>
+      <label id="delete-confirm-label" for="delete-confirm-input"></label>
+      <input id="delete-confirm-input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <div class="confirm-actions">
+        <button class="button secondary" type="submit" value="cancel" formnovalidate>Cancelar</button>
+        <button id="delete-confirm-accept" class="button danger" type="submit" value="confirm" disabled>Eliminar</button>
+      </div>
+    </form>
+  </dialog>
   <script src="{{ url_for('flare_sql_manager.static', filename='sql_manager.js') }}" defer></script>
 </body></html>
