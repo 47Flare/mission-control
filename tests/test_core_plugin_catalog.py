@@ -349,7 +349,8 @@ class CorePluginCatalogTests(unittest.TestCase):
             session["_core_csrf_token"] = "synthetic-core-csrf-token-1234567890"
         denied_write = client.post("/dashboard/email/domains",
             headers={"X-CSRF-Token": "synthetic-core-csrf-token-1234567890"},
-            data={"domain": "write-disabled.example"})
+            data={"domain": "write-disabled.example",
+                  "idempotency_key": "a" * 32})
         self.assertEqual(denied_write.status_code, 503)
         from maily.adapters import stalwart_write
         self.assertFalse(stalwart_write.OPERATIONAL_WRITES_ENABLED)

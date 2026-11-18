@@ -23,11 +23,73 @@ class WriteTransportTests(unittest.TestCase):
         with self.assertRaises(sw.EmailProviderError):self.adapter.set_quota('one@example.test',42,100)
         self.session.request.assert_not_called();self.session.get.assert_not_called()
 
+    def test_domain_preflight_counts_mailbox_alias_and_list_references_without_values(self):
+        domain = 'meireles.47flare.com'
+        self.adapter._query_objects = Mock(side_effect=[
+            [{'id': 'other-domain', 'name': 'example.test', 'aliases': []}],
+            [{'@type': 'User', 'emailAddress': 'box@example.test',
+              'domainId': 'other-domain',
+              'aliases': ['alias@meireles.47flare.com']}],
+            [{'emailAddress': 'list@example.test', 'domainId': 'other-domain',
+              'aliases': ['alias@meireles.47flare.com']}],
+        ])
+        result = self.adapter.preflight_domain_resources(domain)
+        self.assertEqual(result, {
+            'domain_principals': 0, 'primary_mailboxes': 0,
+            'mailbox_addresses': 1, 'mailbox_aliases': 1,
+            'mailing_list_references': 1, 'domain_alias_references': 0,
+            'complete': True,
+        })
+        self.assertNotIn('box@example.test', str(result))
+        self.assertNotIn(domain, str(result))
+
     def test_jmap_write_envelope_is_current_and_remains_locked(self):
         adapter=sw.JmapWriteAdapter('https://192.168.1.200','fixture-token',session=self.session)
         with self.assertRaises(sw.EmailProviderError):
             adapter.set_object('Domain',create={'new-domain':{'name':'example.test'}})
         self.session.request.assert_not_called()
+
+    def test_domain_preflight_marks_unrecognized_account_aliases_inconclusive(self):
+        self.adapter._query_objects = Mock(side_effect=[
+            [],
+            [{'@type': 'User', 'emailAddress': 'box@example.test',
+              'domainId': 'other-domain', 'aliases': ['not-an-address']}],
+            [],
+        ])
+        result = self.adapter.preflight_domain_resources('meireles.47flare.com')
+        self.assertFalse(result['complete'])
+
+    def test_scoped_jmap_mutations_bind_mailbox_and_alias_to_exact_domain(self):
+        adapter = sw.JmapWriteAdapter('https://192.168.1.200', 'fixture-token',
+                                      session=self.session)
+        with patch.object(adapter, '_query_objects', return_value=[
+                {'id': 'lab-domain-id', 'name': 'meireles.47flare.com'}]):
+            account = {'@type': 'User', 'name': 'maily-test',
+                       'domainId': 'lab-domain-id', 'roles': {'@type': 'User'},
+                       'permissions': {'@type': 'Inherit'},
+                       'quotas': {'maxDiskQuota': 100}, 'aliases': {},
+                       'credentials': {}}
+            self.assertTrue(adapter._scoped_payload_matches(
+                'mailbox.create', 'Account', 'meireles.47flare.com',
+                create={'create-1': account}))
+            account['domainId'] = 'customer-domain-id'
+            self.assertFalse(adapter._scoped_payload_matches(
+                'mailbox.create', 'Account', 'meireles.47flare.com',
+                create={'create-1': account}))
+            self.assertTrue(adapter._scoped_payload_matches(
+                'alias.create', 'Account', 'meireles.47flare.com',
+                update={'account-id': {'aliases/0': {
+                    'name': 'maily-test-alias', 'domainId': 'lab-domain-id'}}}))
+            self.assertFalse(adapter._scoped_payload_matches(
+                'alias.create', 'Account', 'meireles.47flare.com',
+                update={'account-id': {'aliases/0': {
+                    'name': 'customer-alias', 'domainId': 'customer-domain-id'}}}))
+            with patch.object(adapter, '_account_raw', return_value={
+                    'aliases': {'0': {'name': 'old-alias',
+                                      'domainId': 'customer-domain-id'}}}):
+                self.assertFalse(adapter._scoped_payload_matches(
+                    'alias.delete', 'Account', 'meireles.47flare.com',
+                    update={'account-id': {'aliases/0': None}}))
 
     def test_jmap_master_flag_does_not_enable_create_update_or_delete(self):
         adapter=sw.JmapWriteAdapter('https://192.168.1.200','fixture-token',session=self.session)
@@ -206,7 +268,7 @@ class WriteTransportTests(unittest.TestCase):
         adapter=sw.JmapWriteAdapter('https://192.168.1.200','fixture-token',session=self.session)
         with patch.object(sw,'JMAP_WRITE_ENABLED',True),patch.object(sw,'OPERATIONAL_WRITES_ENABLED',True),patch.object(adapter,'read_individual_identity',side_effect=[{'id':'account-opaque-9'},{'id':'account-opaque-9','quota':8192}]),patch.object(adapter,'set_object',side_effect=[{'updated':{'account-opaque-9':{}}},{'updated':{'account-opaque-9':{}}}]) as call:
             adapter.set_quota('one@example.test','account-opaque-9',8192)
-            adapter.set_account_password_jmap('account-opaque-9','temporary-password')
+            adapter.set_account_password_jmap('account-opaque-9','temporary-password',domain='example.test')
         self.assertEqual(call.call_args_list[0].kwargs['update'],{'account-opaque-9':{'quotas/maxDiskQuota':8192}})
         self.assertEqual(call.call_args_list[1].kwargs['update'],{'account-opaque-9':{'credentials/0/secret':'temporary-password'}})
 

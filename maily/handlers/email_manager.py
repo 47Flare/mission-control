@@ -36,6 +36,7 @@ def create_plugin_blueprints():
     read_routes = (
         ('/dashboard/email', 'admin_list', ['GET']),
         ('/dashboard/email/<domain>', 'admin_domain', ['GET']),
+        ('/dashboard/email/lab-domain-preflight', 'lab_domain_preflight', ['GET']),
         ('/dashboard/email/lab', 'admin_lab', ['GET']),
         ('/dashboard/client/email/lab', 'client_lab', ['GET']),
         ('/dashboard/client/email', 'client_list', ['GET']),
@@ -413,7 +414,8 @@ def _create_mailbox_request(client_id, domain):
             or password.casefold() in (address.casefold(),address.split('@',1)[0].casefold())
             or password in key):
         abort(400)
-    if not reconcile and not stalwart_write.jmap_operation_enabled('create'):
+    if (not _atlas_core_mode() and not reconcile
+            and not stalwart_write.jmap_operation_enabled('create')):
         return writes_disabled()
     core_scope = None
     pre_write = None
@@ -480,13 +482,17 @@ def remote_account_operation(domain):
     domain=validate_domain(domain)
     remote_id=request.form.get('remote_id','')
     if not isinstance(remote_id,str) or not 1<=len(remote_id)<=256 or any(ord(char)<32 for char in remote_id): abort(400)
-    if not (stalwart_write.OPERATIONAL_WRITES_ENABLED and stalwart_write.JMAP_WRITE_ENABLED):
+    if (not _atlas_core_mode()
+            and not (stalwart_write.OPERATIONAL_WRITES_ENABLED
+                     and stalwart_write.JMAP_WRITE_ENABLED)):
         return writes_disabled()
     address=request.form.get('address','').strip().lower()
     if not EMAIL.fullmatch(address) or address.rsplit('@',1)[1] != domain:
         abort(400)
     action=request.form.get('action','')
-    if not stalwart_write.jmap_operation_enabled('delete' if action=='delete' else 'update'):
+    if (not _atlas_core_mode()
+            and not stalwart_write.jmap_operation_enabled(
+                'delete' if action == 'delete' else 'update')):
         return writes_disabled()
     key=request.form.get('idempotency_key','')
     if not re.fullmatch(r'[0-9a-f]{32}',key): abort(400)
@@ -511,9 +517,9 @@ def remote_account_operation(domain):
         from maily.services.core_write_authorization import (
             WriteAuthorizationDenied, authorize_mailbox_operation)
         operation_name = {
-            'quota': 'mailbox.update', 'password_reset': 'mailbox.update',
-            'suspend': 'mailbox.update', 'reactivate': 'mailbox.update',
-            'alias_add': 'alias.manage', 'alias_remove': 'alias.manage',
+            'quota': 'mailbox.quota', 'password_reset': 'mailbox.password',
+            'suspend': 'mailbox.suspend', 'reactivate': 'mailbox.reactivate',
+            'alias_add': 'alias.create', 'alias_remove': 'alias.delete',
             'delete': 'mailbox.delete',
         }[action]
         try:
@@ -718,6 +724,46 @@ def admin_list():
     return render_template('maily/email.html',domains=list(local_rows.values()),customers=customer_rows,q=q,owner=owner,csrf=core.identity.csrf_token(),configured=status=='available',sync_status=status, synced_at=live['synced_at'] if live else None,creation_domains=[C7_ALLOWED_DOMAIN],lab_ui_enabled=_lab_ui_enabled(),write_enabled=write_enabled,new_domain_key=secrets.token_hex(16))
 
 
+def lab_domain_preflight():
+    """Read-only, aggregate-only preflight for the explicitly approved M6.3 domain."""
+    core.authorization.require_superadmin()
+    domain = request.args.get('domain', '').strip().casefold()
+    if domain != 'meireles.47flare.com':
+        abort(400)
+    try:
+        provider = adapter()
+        inspect = getattr(provider, 'preflight_domain_resources', None)
+        if not callable(inspect):
+            return render_template('maily/email_lab_preflight.html', domain=domain,
+                                   status='unsupported', counts=None), 503
+        counts = inspect(domain)
+        with core.plugin_storage.transaction() as db:
+            counts['core_domain_links'] = db.execute(
+                "SELECT COUNT(*) FROM maily_domain_service_links "
+                "WHERE domain=? COLLATE NOCASE", (domain,)).fetchone()[0]
+            counts['core_mailbox_links'] = db.execute(
+                "SELECT COUNT(*) FROM maily_mailbox_service_links "
+                "WHERE domain=? COLLATE NOCASE", (domain,)).fetchone()[0]
+        status = ('free' if counts.get('complete') is True
+                  and all(counts.get(key) == 0 for key in (
+                      'domain_principals', 'primary_mailboxes', 'mailbox_addresses',
+                      'mailbox_aliases', 'mailing_list_references',
+                      'domain_alias_references', 'core_domain_links',
+                      'core_mailbox_links')) else
+                  'occupied' if counts.get('complete') is True else 'inconclusive')
+        return render_template('maily/email_lab_preflight.html', domain=domain,
+                               status=status, counts=counts)
+    except EmailProviderError as exc:
+        current_app.logger.warning(
+            'maily_lab_domain_preflight error_type=%s code=%s',
+            type(exc).__name__, safe_provider_error_code(exc))
+        return render_template('maily/email_lab_preflight.html', domain=domain,
+                               status='unavailable', counts=None), 503
+    except (MailyServiceUnavailable, PermissionError, RuntimeError, ValueError):
+        return render_template('maily/email_lab_preflight.html', domain=domain,
+                               status='unavailable', counts=None), 503
+
+
 def _core_admin_list(query, owner_filter):
     """Core-native read view plus explicit account/service association choices."""
     stage = "configuration"
@@ -800,6 +846,7 @@ def _core_admin_list(query, owner_filter):
                 "association_state": link.get("state") if link else None,
                 "mailbox_associations": mailbox_count,
             })
+        domain_create_target = _core_domain_create_target(snapshot)
         return render_template(
             'maily/email.html', domains=rows, customers=[], service_choices=service_choices,
             q=query, owner=owner_filter, csrf=core.identity.csrf_token(),
@@ -812,7 +859,9 @@ def _core_admin_list(query, owner_filter):
             association_missing=bool(configured and not service_choices),
             synced_at=stamp() if configured else None,
             creation_domains=[], lab_ui_enabled=False, write_enabled=False,
-            new_domain_key='',
+            domain_create_target=domain_create_target,
+            domain_create_enabled=bool(domain_create_target),
+            new_domain_key=secrets.token_hex(16),
         )
     except (MailyServiceUnavailable, EmailProviderError, PermissionError, RuntimeError) as exc:
         # Log only the bounded exception class and safe service-state code. Never
@@ -867,6 +916,25 @@ def _service_unavailable_message(exc):
     }
     reason = str(exc)
     return messages.get(reason, "Não foi possível validar o serviço de email no Core.")
+
+
+def _core_domain_create_target(snapshot):
+    """Expose only the exact, live-authorized first-domain form in Atlas mode."""
+    from maily.services.core_write_authorization import (
+        WriteAuthorizationDenied, authorize_domain_creation, configured_write_scope)
+    scope = configured_write_scope('domain.create')
+    if scope is None:
+        return ''
+    domain = scope[2]
+    if any(item.get('name', '').casefold() == domain
+           for item in snapshot.get('domains', [])):
+        return ''
+    try:
+        authorize_domain_creation(domain)
+        return domain
+    except (WriteAuthorizationDenied, PermissionError, RuntimeError,
+            MailyServiceUnavailable, AttributeError, TypeError, ValueError):
+        return ''
 
 
 def associate_remote_domain():
@@ -1191,7 +1259,7 @@ def create_domain():
     core.authorization.require_superadmin();core.authorization.require_csrf()
     from maily.adapters import stalwart_write
     from maily.services import remote_mail_operations
-    if not stalwart_write.jmap_operation_enabled('create'):
+    if not _atlas_core_mode() and not stalwart_write.jmap_operation_enabled('create'):
         return writes_disabled()
     domain=validate_domain(request.form.get('domain',''))
     key=request.form.get('idempotency_key','')
@@ -1389,13 +1457,58 @@ def _core_admin_domain(domain):
            'association_state': link['state'] if link else None}
     if row['quota_bytes'] is not None:
         row['allocated_bytes'] = allocated
+    from maily.services.core_write_authorization import (
+        WriteAuthorizationDenied, authorize_domain_operation,
+        authorize_mailbox_operation)
+    mailbox_create_enabled = False
+    try:
+        authorize_domain_operation(domain, 'mailbox.create')
+        mailbox_create_enabled = True
+    except (WriteAuthorizationDenied, PermissionError, RuntimeError,
+            MailyServiceUnavailable, AttributeError, TypeError):
+        pass
+    operation_keys = {}
+    operation_map = {
+        'quota': 'mailbox.quota', 'alias_add': 'alias.create',
+        'alias_remove': 'alias.delete', 'suspend': 'mailbox.suspend',
+        'reactivate': 'mailbox.reactivate', 'password_reset': 'mailbox.password',
+        'delete': 'mailbox.delete',
+    }
+    for account in assigned_live_accounts:
+        address, remote_id = account.get('address'), account.get('principal_id')
+        if not isinstance(address, str) or not isinstance(remote_id, str):
+            continue
+        grants = {}
+        for key, action in operation_map.items():
+            try:
+                authorize_mailbox_operation(domain, remote_id, address, action)
+                grants[key] = True
+            except (WriteAuthorizationDenied, PermissionError, RuntimeError,
+                    MailyServiceUnavailable, AttributeError, TypeError):
+                continue
+        if grants:
+            entry = dict(grants)
+            for key in grants:
+                if key == 'alias_remove':
+                    entry[key] = {
+                        alias: secrets.token_hex(16)
+                        for alias in account.get('principal_emails', [])
+                        if isinstance(alias, str) and '@' in alias
+                        and alias.rsplit('@', 1)[1].casefold() == domain.casefold()
+                        and alias.casefold() != address.casefold()}
+                else:
+                    entry[key] = secrets.token_hex(16)
+            operation_keys[address] = entry
+    scoped_write_available = mailbox_create_enabled or bool(operation_keys)
     return render_template('maily/email_domain.html', row=row, remote_domain=remote_domain,
         accounts=[], aliases={}, live_accounts=live_accounts, live_mailing_lists=live_mailing_lists,
         mailing_lists_status=mailing_lists_status, live_dkim=live_dkim, dkim_status=dkim_status,
         dns_checks=dns_checks, dns_diagnostic_status=dns_diagnostic_status,
         live_dns=live_dns, dns_status=dns_status, sync_status=sync_status, synced_at=stamp() if configured else None,
         inventory_source='stalwart', audit_rows=audit_rows, stale=False, csrf=core.identity.csrf_token(),
-        write_enabled=False, operation_keys={}, new_account_key='', mailing_list_create_key='',
+        write_enabled=False, mailbox_create_enabled=mailbox_create_enabled,
+        scoped_write_available=scoped_write_available,
+        operation_keys=operation_keys, new_account_key=secrets.token_hex(16), mailing_list_create_key='',
         domain_operation_key='', domain_delete_key='',
         mailbox_associations=mailbox_rows, domain_association_active=domain_association_active,
         assigned_live_accounts=assigned_live_accounts)

@@ -234,7 +234,7 @@ class MailAuthorizationRevocationTests(unittest.TestCase):
         self.assertEqual(self.create(provider)['id'], op['id'])
         self.assertEqual(len(calls), 1)
 
-    def test_http_403_and_journal_explain_confirmed_remote_effect_after_permission_revocation(self):
+    def test_unscoped_client_create_is_blocked_before_provider_or_journal(self):
         adapter = stalwart_write.StalwartWriteAdapter(session=Mock())
         adapter.create_individual = Mock(side_effect=self._accept_then_revoke)
         adapter.read_individual_identity = Mock(return_value={
@@ -243,26 +243,28 @@ class MailAuthorizationRevocationTests(unittest.TestCase):
         adapter.verify_mail_auth = Mock(return_value={'imap': 'verified', 'smtp': 'verified'})
         f.app.config['STALWART_WRITE_ADAPTER'] = adapter
         client = f.session_client(f.CA, 'subject-a')
+        with clients.connect() as db:
+            before = db.execute(
+                'SELECT COUNT(*) FROM maily_remote_account_creates').fetchone()[0]
         with patch.object(stalwart_write, 'OPERATIONAL_WRITES_ENABLED', True), \
              patch.object(stalwart_write, 'JMAP_WRITE_ENABLED', True):
             response = client.post('/dashboard/client/email/' + self.DOMAIN + '/accounts', headers=f.H,
                 data={'csrf': 'client-csrf', 'address': self.ADDRESS, 'quota_bytes': '100',
                       'idempotency_key': 'a' * 32, 'password': 'synthetic-temporary-password',
                       'password_confirmation': 'synthetic-temporary-password'})
-        # Core's after-request permission revalidation returns 403. The journal
-        # must therefore preserve the independently verified remote outcome
-        # and its unassociated/uncertain status rather than claiming success.
-        self.assertEqual(response.status_code, 403)
+        # The M6.3 grants are Superadmin-only and scoped to one lab account,
+        # so a client-originated create is rejected before any remote request.
+        self.assertEqual(response.status_code, 503)
         with clients.connect() as db:
-            op=dict(db.execute('SELECT * FROM maily_remote_account_creates ORDER BY created_at DESC LIMIT 1').fetchone())
-        self.assertEqual((op['state'], op['remote_id']), ('uncertain', 'acct-opaque-revoked'))
-        adapter.create_individual.assert_called_once()
+            self.assertEqual(db.execute(
+                'SELECT COUNT(*) FROM maily_remote_account_creates').fetchone()[0], before)
+        adapter.create_individual.assert_not_called()
         adapter.verify_mail_auth.assert_not_called()
         with clients.connect() as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM email_accounts WHERE address=?', (self.ADDRESS,)).fetchone()[0], 0)
-            audit = db.execute("SELECT action,detail FROM email_audit WHERE resource=? ORDER BY id DESC LIMIT 1", (self.ADDRESS,)).fetchone()
-            self.assertEqual(audit['action'], 'mailbox_remote_confirmed_unassociated')
-            self.assertIn('authorization_revoked=true', audit['detail'])
+            self.assertEqual(db.execute(
+                'SELECT COUNT(*) FROM email_audit WHERE resource=?', (self.ADDRESS,)
+            ).fetchone()[0], 0)
 
     def _accept_then_revoke(self, *args, **kwargs):
         self.revoke_user_grant()

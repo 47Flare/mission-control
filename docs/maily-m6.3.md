@@ -35,3 +35,17 @@ O Stalwart não lista o domínio como principal Domain. A UI Maily não expõe n
 3. Resolver no Windows o bloqueio de criação de processos MSYS/Git Credential Manager e renovar a sessão GitHub CLI pela via oficial. Após `gh auth status` ficar válido, fazer `git fetch origin agent/maily-plugin`, rever divergências e só então `git push origin agent/maily-plugin` normal.
 
 Nenhum dos passos de escrita Stalwart foi executado; a validação M6.3 de operação real permanece pendente.
+
+## Adenda — clarificação do hostname e âmbito M6.3
+
+O utilizador confirmou que `meireles.47flare.com` é o hostname escolhido para o laboratório. A observação de DNS de que o registo é A e aponta para o mesmo IP de `47flare.com` não constitui, por si só, uso operacional nem motivo para parar. O pedido é manter o registo inalterado. A revisão local anterior não encontrou o hostname em configurações de Caddy, Nginx, Apache, hosts ou `/opt/47flare`; o Caddy carregado não continha um vhost com o hostname e o HTTP devolveu o redirect genérico 308. Não foi alterada configuração DNS ou de produção.
+
+Foi acrescentado ao Maily 1.6.3 um preflight JMAP autenticado, somente de leitura e agregado. Conta Domain, caixas principais, endereços adicionais, referências de listas, aliases de domínio e relações privadas Core; formatos de alias desconhecidos tornam o resultado inconclusivo. A execução ainda está pendente de publicar esta versão DEV. A ausência do Domain na listagem anterior é evidência parcial, não substitui este preflight.
+
+### Grant de escrita M6.3
+
+A allowlist passa a aceitar apenas o hostname literal `meireles.47flare.com`, as nove ações explícitas M6.3, a conta ativa cujo nome no diretório Core seja `Maily Laboratory 20261118`, e o serviço pertencente a essa conta com `service_key=maily.email`. A caixa autorizada é `maily-test@meireles.47flare.com`; o alias temporário fica limitado a `maily-test-alias@meireles.47flare.com`. A criação JMAP também valida o ID remoto do Domain e o alvo de quota; as mutações da caixa exigem a associação Core ativa, o mesmo remote ID e uma autorização renovada em cada pedido. Os caminhos de eliminação de domínio e mailing list ficam fora da allowlist. As flags globais de escrita continuam falsas.
+
+Os testes locais passaram para os gates por ação, conta nomeada, serviço/domínio, associação e ID remoto, payload JMAP, quota, alias e ações não autorizadas. O conjunto de integração relevante executou 159 testes (7 skipped) e a suite completa 1306 (18 skipped), ambos OK. A wheel independente 1.6.3 foi construída e instalada num alvo local de smoke; SHA256 `c9c717d756f9419a7a5d957c2f251f8efea149d071729c9cc26c9b4d140b9336`.
+
+Na tentativa de validar o Plugin Manager, a sessão autenticada disponível foi identificada pelo Core como cliente e recebeu HTTP 403 em `/dashboard/admin/plugins`; não houve tentativa de elevar permissões nem de contornar autenticação. Por isso, não foram publicados a release nem a rota de preflight, não se confirmou backup/rollback DEV e não se ativou a allowlist. O endpoint agregado, as consultas JMAP live e qualquer escrita permanecem pendentes de sessão Superadmin legítima e de preflight livre. As flags globais mantêm-se desativadas. A sincronização GitHub continua bloqueada pela autenticação já diagnosticada; sem novas tentativas.

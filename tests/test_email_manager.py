@@ -136,7 +136,7 @@ class DisabledWritesTests(unittest.TestCase):
  def test_simulation_is_not_confirmation(self):
   page=self.admin.get('/dashboard/email/mail.example.test',headers=f.H)
   self.assertIn('Estado Stalwart:'.encode(),page.data)
-  self.assertIn('As escritas reais permanecem desativadas'.encode(),page.data)
+  self.assertIn('As escritas remotas estão bloqueadas para este âmbito'.encode(),page.data)
   self.assertNotIn(b'Preparar suspens',page.data)
   with f.app.app_context(), self.assertRaisesRegex(email.EmailProviderError,'Não configurado'):
    email.adapter()

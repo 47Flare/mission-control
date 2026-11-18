@@ -1,6 +1,6 @@
 {
   "distribution": "47flare-maily-plugin",
-  "version": "1.6.2",
+  "version": "1.6.3",
   "core_api": {
     "minimum": "1.1.0",
     "maximum": "1.1.0"
@@ -13,6 +13,7 @@
     "Explicit revocable domain and mailbox associations",
     "Contract mailbox and storage limits",
     "Core-scoped administrative operation journal and execution",
+    "M6.3 request-bound allowlist for the named synthetic account, service, lab domain, mailbox and alias",
     "transactional engine and use cases",
     "Stalwart adapters",
     "plugin-manifest.json",

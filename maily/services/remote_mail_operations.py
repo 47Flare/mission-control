@@ -33,9 +33,14 @@ def _core_mailbox_scope(action, domain, address, remote_id):
     if getattr(core, "resource_context", None) is None:
         return None
     from maily.services.core_write_authorization import authorize_mailbox_operation
-    operation = ("mailbox.delete" if action == "delete" else
-                 "alias.manage" if action in ("alias_add", "alias_remove") else
-                 "mailbox.update")
+    operation = {
+        "quota": "mailbox.quota", "password_reset": "mailbox.password",
+        "suspend": "mailbox.suspend", "reactivate": "mailbox.reactivate",
+        "alias_add": "alias.create", "alias_remove": "alias.delete",
+        "delete": "mailbox.delete",
+    }.get(action)
+    if operation is None:
+        raise OperationConflict("unsupported_mailbox_scope")
     return authorize_mailbox_operation(domain, remote_id, address, operation)
 
 
@@ -527,7 +532,7 @@ def execute_password_reset(provider, actor, key, domain, address, remote_id, pas
         if not isinstance(identity, dict) or identity.get("id") != remote_id:
             _transition(operation_id, "failed")
             raise OperationConflict("identity_unconfirmed")
-        result = provider.set_account_password_jmap(remote_id, password)
+        result = provider.set_account_password_jmap(remote_id, password, domain=domain)
         if not isinstance(result, dict) or result.get("state") not in ("confirmed", "accepted_unverified"):
             _transition(operation_id, "uncertain")
             raise OperationUncertain("credential_reset_uncertain")
@@ -1189,10 +1194,11 @@ def execute_account_create(provider, actor, key, client_id, domain, address, quo
     if not isinstance(key,str) or not _KEY.fullmatch(key):
         raise ValueError("invalid idempotency key")
     from maily.adapters import stalwart_write
-    if not (stalwart_write.OPERATIONAL_WRITES_ENABLED and stalwart_write.JMAP_WRITE_ENABLED):
+    if getattr(core, "resource_context", None) is not None:
+        if not callable(pre_write):
+            raise OperationConflict("core_pre_write_authorization_required")
+    elif not (stalwart_write.OPERATIONAL_WRITES_ENABLED and stalwart_write.JMAP_WRITE_ENABLED):
         raise EmailProviderError("Stalwart writes disabled")
-    if getattr(core, "resource_context", None) is not None and not callable(pre_write):
-        raise OperationConflict("core_pre_write_authorization_required")
 
     replay=False
     with _transaction() as db:

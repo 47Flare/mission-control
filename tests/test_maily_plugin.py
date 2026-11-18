@@ -299,6 +299,7 @@ class MailyPluginTests(unittest.TestCase):
             ('/dashboard/email/associations/revoke','POST','revoke_remote_domain'),
             ('/dashboard/email/associations/mailbox','POST','associate_remote_mailbox'),
             ('/dashboard/email/associations/mailbox/revoke','POST','revoke_remote_mailbox'),
+            ('/dashboard/email/lab-domain-preflight','GET','lab_domain_preflight'),
             ('/dashboard/email/<domain>/operations','POST','domain_operation'),
             ('/dashboard/email/<domain>/accounts/operations','POST','remote_account_operation'),
             ('/dashboard/email/<domain>/mailing-lists','POST','mailing_list_operation')})

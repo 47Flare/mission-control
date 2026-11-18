@@ -210,7 +210,7 @@ class EmailLabRoutesTests(unittest.TestCase):
         with f.app.app_context(),self.assertRaises(remote_ops.OperationConflict):
             remote_ops.execute_password_reset(provider,'superadmin-subject',key,self.DOMAIN,
                 'info@'+self.DOMAIN,'acct-opaque','Different-Password-2026!')
-        provider.set_account_password_jmap.assert_called_once_with('acct-opaque',secret)
+        provider.set_account_password_jmap.assert_called_once_with('acct-opaque',secret,domain=self.DOMAIN)
         with f.app.app_context(),clients.connect() as db:
             persisted=str(db.execute('SELECT * FROM maily_remote_operations WHERE id=?',(result['id'],)).fetchone())
         self.assertNotIn(secret,persisted)

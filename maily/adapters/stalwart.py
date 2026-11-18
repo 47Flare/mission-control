@@ -331,6 +331,117 @@ class StalwartAdapter:
             result.append(self._mailing_list_projection(item, include_recipients))
         return result
 
+    def preflight_domain_resources(self, domain):
+        """Count every visible JMAP reference to a proposed lab domain.
+
+        The result is deliberately aggregate-only; no account/list addresses or
+        opaque IDs leave the adapter. ``complete`` is false if an alias shape
+        cannot be interpreted safely, so callers must not treat that as free.
+        """
+        if not isinstance(domain, str) or not DOMAIN.fullmatch(domain.lower()):
+            raise ValueError('unsupported domain')
+        target = domain.casefold()
+        domain_rows = self._query_objects('Domain', ['name', 'aliases'])
+        domains_by_id = {item.get('id'): item.get('name') for item in domain_rows
+                         if isinstance(item, dict) and isinstance(item.get('id'), str)
+                         and isinstance(item.get('name'), str)}
+        matching_domains = [item for item in domain_rows
+                            if isinstance(item, dict)
+                            and str(item.get('name', '')).casefold() == target]
+        domain_ids = {item.get('id') for item in matching_domains
+                      if isinstance(item.get('id'), str)}
+
+        def aliases(value):
+            if value is None or value == {} or value == []:
+                return [], True
+            if isinstance(value, dict):
+                entries = list(value.values())
+            elif isinstance(value, list):
+                entries = value
+            else:
+                return [], False
+            found, complete = [], True
+            for entry in entries:
+                if isinstance(entry, str):
+                    if EMAIL.fullmatch(entry) or DOMAIN.fullmatch(entry):
+                        found.append(entry.casefold())
+                    else:
+                        complete = False
+                elif isinstance(entry, dict):
+                    name, domain_id = entry.get('name'), entry.get('domainId')
+                    alias_domain = domains_by_id.get(domain_id)
+                    if isinstance(name, str) and isinstance(alias_domain, str):
+                        found.append((name + '@' + alias_domain).casefold())
+                    elif isinstance(name, str) and '@' in name:
+                        found.append(name.casefold())
+                    else:
+                        complete = False
+                else:
+                    complete = False
+            return found, complete
+
+        account_rows = self._query_objects('Account', [
+            '@type', 'emailAddress', 'domainId', 'aliases'])
+        primary_mailboxes = 0
+        mailbox_addresses = set()
+        mailbox_aliases = 0
+        aliases_complete = True
+        for item in account_rows:
+            if not isinstance(item, dict) or item.get('@type') != 'User':
+                aliases_complete = False
+                continue
+            address = item.get('emailAddress')
+            if not isinstance(address, str) or not EMAIL.fullmatch(address):
+                aliases_complete = False
+                continue
+            primary = address.casefold()
+            if primary.endswith('@' + target):
+                primary_mailboxes += 1
+                mailbox_addresses.add(primary)
+            values, known = aliases(item.get('aliases'))
+            aliases_complete = aliases_complete and known
+            matching_aliases = {value for value in values
+                                if '@' in value and value.endswith('@' + target)}
+            mailbox_aliases += len(matching_aliases)
+            mailbox_addresses.update(matching_aliases)
+
+        list_rows = self._query_objects('MailingList',
+                                        ['emailAddress', 'domainId', 'aliases'])
+        mailing_list_references = 0
+        for item in list_rows:
+            if not isinstance(item, dict):
+                aliases_complete = False
+                continue
+            address = item.get('emailAddress')
+            direct_match = (isinstance(address, str)
+                            and address.casefold().endswith('@' + target))
+            list_aliases, known = aliases(item.get('aliases'))
+            aliases_complete = aliases_complete and known
+            alias_match = any(value == target or value.endswith('@' + target)
+                              for value in list_aliases)
+            if direct_match or item.get('domainId') in domain_ids or alias_match:
+                mailing_list_references += 1
+
+        domain_alias_references = 0
+        for item in domain_rows:
+            if not isinstance(item, dict):
+                aliases_complete = False
+                continue
+            values, known = aliases(item.get('aliases'))
+            aliases_complete = aliases_complete and known
+            domain_alias_references += sum(
+                value == target or value.endswith('@' + target) for value in values)
+
+        return {
+            'domain_principals': len(matching_domains),
+            'primary_mailboxes': primary_mailboxes,
+            'mailbox_addresses': len(mailbox_addresses),
+            'mailbox_aliases': mailbox_aliases,
+            'mailing_list_references': mailing_list_references,
+            'domain_alias_references': domain_alias_references,
+            'complete': aliases_complete,
+        }
+
     def list_dkim_signatures(self, domain_id):
         """Read DKIM selectors and public material; never request a private key."""
         if not isinstance(domain_id, str) or not domain_id or len(domain_id) > 256:

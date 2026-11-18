@@ -12,12 +12,12 @@ class C71SuperadminFormTests(unittest.TestCase):
     'password':'Synthetic-Only-Password-742!','password_confirmation':'Synthetic-Only-Password-742!',
     'quota_bytes':str(email.C7_ALLOWED_QUOTA),'confirm_operation':'yes'}
 
- def test_form_visible_only_to_superadmin(self):
+ def test_live_create_form_stays_hidden_without_scoped_authorization(self):
   admin=self.admin.get('/dashboard/email',headers=f.H)
   client=self.client.get('/dashboard/client/email',headers=f.H)
   self.assertEqual(admin.status_code,200)
-  self.assertIn(b'Criar caixa de email',admin.data)
-  self.assertIn(b'type="password"',admin.data)
+  self.assertNotIn(b'Criar caixa de email',admin.data)
+  self.assertNotIn(b'type="password"',admin.data)
   self.assertNotIn(b'Criar caixa de email',client.data)
 
  def test_customer_cannot_access_admin_route(self):

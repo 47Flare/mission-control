@@ -13,6 +13,10 @@ class EmailInventoryRenderTests(unittest.TestCase):
  def setUp(self):
   f.prepare()
   self.admin=f.session_admin()
+  with f.app.app_context():
+   self.secret=patch.object(email.core.configuration,'get_secret',return_value='synthetic-secret')
+   self.secret.start()
+  self.addCleanup(self.secret.stop)
 
  def test_superadmin_list_and_domain_render_remote_inventory(self):
   with patch('email_manager.inventory',return_value=LIVE), patch('email_manager.safe_dns_snapshot',return_value=([],'available')):

@@ -124,7 +124,8 @@ class StalwartOperationProvider:
             if not isinstance(observed,dict) or str(observed.get('id')) != str(remote_id):
                 from maily.adapters.stalwart_write import WriteUncertain
                 raise WriteUncertain(remote_id=remote_id)
-            return self.adapter.set_account_password_jmap(remote_id,password)
+            return self.adapter.set_account_password_jmap(
+                remote_id,password,domain=address.rsplit('@',1)[-1])
         self.adapter.bind_credential_operation(operation_id)
         try:
             if self.adapter.add_password(address,int(remote_id),password).get('state')!='accepted_unverified':

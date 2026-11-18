@@ -17,6 +17,7 @@ from urllib.parse import quote, unquote
 import requests
 from flask import current_app, has_app_context
 from maily.adapters.stalwart import StalwartAdapter, DOMAIN, EMAIL
+from maily.domain import MAX_QUOTA
 from maily.errors import EmailProviderError
 
 OPERATIONAL_WRITES_ENABLED = False
@@ -49,6 +50,27 @@ def all_jmap_operations_enabled():
     return all(jmap_operation_enabled(kind) for kind in ('create', 'update', 'delete'))
 
 
+def _scoped_jmap_write_authorized(action, domain, mailbox_remote_id=None):
+    """Check the per-request Core grant; global runtime flags stay closed."""
+    if action not in {
+        'domain.create', 'mailbox.create', 'mailbox.quota', 'mailbox.password',
+        'mailbox.suspend', 'mailbox.reactivate', 'mailbox.delete',
+        'alias.create', 'alias.delete',
+    }:
+        return False
+    try:
+        from maily.services.core_write_authorization import request_write_authorized
+        return request_write_authorized(action, domain=domain,
+                                        mailbox_remote_id=mailbox_remote_id)
+    except (ImportError, RuntimeError):
+        return False
+
+
+def scoped_jmap_operation_enabled(action, domain, mailbox_remote_id=None):
+    """M6.3's exact action gate, independent of the permanently closed globals."""
+    return _scoped_jmap_write_authorized(action, domain, mailbox_remote_id)
+
+
 class JmapWriteAdapter(StalwartAdapter):
     """JMAP 1.x administrative workflows; network writes stay fail-closed.
 
@@ -57,17 +79,29 @@ class JmapWriteAdapter(StalwartAdapter):
     server has validated these workflows.
     """
     def set_object(self, object_name, create=None, update=None, destroy=None, *,
-                   _allow_account=False, _allow_mailing_list=False):
+                   _allow_account=False, _allow_mailing_list=False,
+                   _write_action=None, _write_domain=None):
         if has_app_context() and current_app.testing and isinstance(self.session, requests.Session):
             raise EmailProviderError('Transporte JMAP real desativado em testes')
         if object_name not in ('Domain', 'Account', 'MailingList'):
             raise ValueError('unsupported JMAP object')
-        if not JMAP_WRITE_ENABLED or not OPERATIONAL_WRITES_ENABLED:
+        mutations = sum(value is not None for value in (create, update, destroy))
+        if mutations != 1:
+            raise ValueError('exactly one JMAP mutation type is required')
+        kind = 'create' if create is not None else 'update' if update is not None else 'delete'
+        if has_app_context() and not current_app.testing:
+            target_id = (next(iter(update)) if update is not None and len(update) == 1
+                         else destroy[0] if destroy is not None and len(destroy) == 1
+                         else None)
+            if (not _scoped_jmap_write_authorized(
+                    _write_action, _write_domain, target_id)
+                    or not self._scoped_payload_matches(
+                        _write_action, object_name, _write_domain,
+                        create=create, update=update, destroy=destroy)):
+                raise EmailProviderError('Escrita JMAP fora do âmbito autorizado')
+        elif not (JMAP_WRITE_ENABLED and OPERATIONAL_WRITES_ENABLED
+                  and jmap_operation_enabled(kind)):
             raise EmailProviderError('Escritas JMAP reais desativadas')
-        if ((create is not None and not jmap_operation_enabled('create'))
-                or (update is not None and not jmap_operation_enabled('update'))
-                or (destroy is not None and not jmap_operation_enabled('delete'))):
-            raise EmailProviderError('Capacidade de escrita JMAP não autorizada')
         args = {}
         if create is not None:
             args['create'] = create
@@ -100,6 +134,111 @@ class JmapWriteAdapter(StalwartAdapter):
             raise EmailProviderError('Operação JMAP recusada')
         return result
 
+    def _scoped_payload_matches(self, action, object_name, domain, *,
+                                create=None, update=None, destroy=None):
+        """Bind each lab grant to its one object kind and property path."""
+        if not isinstance(domain, str) or not DOMAIN.fullmatch(domain):
+            return False
+
+        def domain_id_for_name(name):
+            matches = [item.get('id') for item in self._query_objects('Domain', ['name'])
+                       if isinstance(item, dict)
+                       and str(item.get('name', '')).casefold() == name.casefold()
+                       and self._opaque_id(item.get('id'))]
+            return matches[0] if len(matches) == 1 else None
+
+        if action == 'domain.create':
+            return (object_name == 'Domain' and isinstance(create, dict)
+                    and len(create) == 1 and update is None and destroy is None
+                    and next(iter(create.values()), None) == {'name': domain})
+        if action == 'mailbox.create':
+            if object_name != 'Account' or not isinstance(create, dict) or len(create) != 1:
+                return False
+            fields = next(iter(create.values()), None)
+            if not isinstance(fields, dict):
+                return False
+            expected_domain_id = domain_id_for_name(domain)
+            allowed = {'@type', 'name', 'domainId', 'roles', 'permissions',
+                       'quotas', 'aliases', 'credentials'}
+            credentials = fields.get('credentials')
+            credentials_valid = (credentials == {} or (
+                isinstance(credentials, dict) and set(credentials) == {'0'}
+                and isinstance(credentials.get('0'), dict)
+                and credentials['0'].get('@type') == 'Password'
+                and isinstance(credentials['0'].get('secret'), str)
+                and set(credentials['0']) == {'@type', 'secret'}))
+            quota = fields.get('quotas')
+            return (update is None and destroy is None and set(fields) == allowed
+                    and fields.get('@type') == 'User'
+                    and fields.get('name') == 'maily-test'
+                    and expected_domain_id is not None
+                    and fields.get('domainId') == expected_domain_id
+                    and fields.get('roles') == {'@type': 'User'}
+                    and fields.get('permissions') == {'@type': 'Inherit'}
+                    and isinstance(quota, dict) and set(quota) == {'maxDiskQuota'}
+                    and type(quota.get('maxDiskQuota')) is int
+                    and 0 < quota['maxDiskQuota'] <= MAX_QUOTA
+                    and fields.get('aliases') == {}
+                    and credentials_valid)
+        if object_name != 'Account' or create is not None:
+            return False
+        if action == 'mailbox.delete':
+            return (update is None and isinstance(destroy, list)
+                    and len(destroy) == 1)
+        if destroy is not None or not isinstance(update, dict) or len(update) != 1:
+            return False
+        patch = next(iter(update.values()), None)
+        if not isinstance(patch, dict) or not patch:
+            return False
+        if action == 'mailbox.quota':
+            value = patch.get('quotas/maxDiskQuota')
+            return len(patch) == 1 and type(value) is int and 0 < value <= MAX_QUOTA
+        if action == 'mailbox.password':
+            value = patch.get('credentials/0/secret')
+            return len(patch) == 1 and isinstance(value, str) and bool(value)
+        if action in ('mailbox.suspend', 'mailbox.reactivate'):
+            desired = action == 'mailbox.suspend'
+            allowed = {'authenticate', 'emailReceive', 'emailSend'}
+            direct = {key.removeprefix('permissions/disabledPermissions/'): value
+                      for key, value in patch.items()
+                      if key.startswith('permissions/disabledPermissions/')}
+            if direct:
+                return (len(direct) == len(patch) and set(direct).issubset(allowed)
+                        and all(value is True if desired else value is None
+                                for value in direct.values()))
+            permissions = patch.get('permissions')
+            disabled = permissions.get('disabledPermissions') if isinstance(permissions, dict) else None
+            return (desired and len(patch) == 1 and isinstance(permissions, dict)
+                    and set(permissions) == {'@type', 'enabledPermissions', 'disabledPermissions'}
+                    and permissions.get('@type') == 'Merge'
+                    and permissions.get('enabledPermissions') == {}
+                    and isinstance(disabled, dict) and set(disabled) == allowed
+                    and all(value is True for value in disabled.values()))
+        if action in ('alias.create', 'alias.delete'):
+            if len(patch) != 1 or not next(iter(patch)).startswith('aliases/'):
+                return False
+            value = next(iter(patch.values()))
+            expected_domain_id = domain_id_for_name(domain)
+            if expected_domain_id is None:
+                return False
+            if action == 'alias.delete':
+                if value is not None:
+                    return False
+                alias_index = next(iter(patch)).split('/', 1)[1]
+                remote_id = next(iter(update))
+                raw = self._account_raw(remote_id)
+                aliases = raw.get('aliases', {}) if isinstance(raw, dict) else None
+                if isinstance(aliases, list):
+                    aliases = {str(index): item for index, item in enumerate(aliases)}
+                return (isinstance(aliases, dict)
+                        and isinstance(aliases.get(alias_index), dict)
+                        and aliases[alias_index].get('name') == 'maily-test-alias'
+                        and aliases[alias_index].get('domainId') == expected_domain_id)
+            return (isinstance(value, dict) and set(value) == {'name', 'domainId'}
+                    and value.get('name') == 'maily-test-alias'
+                    and value.get('domainId') == expected_domain_id)
+        return False
+
     @staticmethod
     def _opaque_id(value):
         return isinstance(value, str) and 1 <= len(value) <= 256 and not any(ord(ch) < 32 for ch in value)
@@ -116,11 +255,15 @@ class JmapWriteAdapter(StalwartAdapter):
             raise ValueError('invalid address')
         return value
 
-    def _creation_result(self, object_name, creation_id, fields):
+    def _creation_result(self, object_name, creation_id, fields, *, write_domain=None):
         """Create through JMAP and require the response to bind our creation id."""
         result = self.set_object(object_name, create={creation_id: fields},
                                  _allow_account=(object_name == 'Account'),
-                                 _allow_mailing_list=(object_name == 'MailingList'))
+                                 _allow_mailing_list=(object_name == 'MailingList'),
+                                 _write_action=('domain.create' if object_name == 'Domain'
+                                                else 'mailbox.create' if object_name == 'Account'
+                                                else None),
+                                 _write_domain=write_domain)
         created = result.get('created', {}).get(creation_id)
         if not isinstance(created, dict) or not self._opaque_id(created.get('id')):
             raise WriteUncertain()
@@ -132,7 +275,7 @@ class JmapWriteAdapter(StalwartAdapter):
                for item in self.list_principals('domain')):
             raise EmailProviderError('Domínio já existe')
         creation_id = 'maily-' + uuid.uuid4().hex
-        remote_id = self._creation_result('Domain', creation_id, {'name': name})
+        remote_id = self._creation_result('Domain', creation_id, {'name': name}, write_domain=name)
         try:
             matches = [item for item in self.list_principals('domain')
                        if item.get('id') == remote_id and item.get('name', '').casefold() == name.casefold()]
@@ -166,7 +309,7 @@ class JmapWriteAdapter(StalwartAdapter):
             'credentials': {'0': {'@type': 'Password', 'secret': password}} if password is not None else {},
         }
         creation_id = 'maily-' + uuid.uuid4().hex
-        remote_id = self._creation_result('Account', creation_id, fields)
+        remote_id = self._creation_result('Account', creation_id, fields, write_domain=domain_name)
         try:
             observed = self.read_individual_identity(address)
         except EmailProviderError:
@@ -187,7 +330,8 @@ class JmapWriteAdapter(StalwartAdapter):
         if observed.get('usedQuota') is not None and quota < observed['usedQuota']:
             raise EmailProviderError('Quota inferior à utilização observada')
         result = self.set_object('Account', update={remote_id: {'quotas/maxDiskQuota': quota}},
-                                 _allow_account=True)
+                                 _allow_account=True, _write_action='mailbox.quota',
+                                 _write_domain=address.rsplit('@', 1)[1])
         if remote_id not in result.get('updated', {}):
             raise WriteUncertain(remote_id=remote_id)
         observed = self.read_individual_identity(address)
@@ -195,11 +339,12 @@ class JmapWriteAdapter(StalwartAdapter):
             raise WriteUncertain(remote_id=remote_id)
         return {'id': remote_id, 'state': 'confirmed'}
 
-    def set_account_password_jmap(self, remote_id, password):
+    def set_account_password_jmap(self, remote_id, password, *, domain):
         if not self._opaque_id(remote_id) or not isinstance(password, str) or not password or len(password) > 1024:
             raise ValueError('invalid credential')
         result = self.set_object('Account', update={remote_id: {'credentials/0/secret': password}},
-                                 _allow_account=True)
+                                 _allow_account=True, _write_action='mailbox.password',
+                                 _write_domain=domain)
         if remote_id not in result.get('updated', {}):
             raise WriteUncertain(remote_id=remote_id)
         return {'id': remote_id, 'state': 'confirmed'}
@@ -266,7 +411,10 @@ class JmapWriteAdapter(StalwartAdapter):
             if len(alias_owners) != 1 or alias_owners[0].get('id') != remote_id or index is None:
                 raise EmailProviderError('Identidade do alias não confirmada')
             value = None
-        result = self.set_object('Account', update={remote_id: {'aliases/' + index: value}}, _allow_account=True)
+        result = self.set_object('Account', update={remote_id: {'aliases/' + index: value}},
+                                 _allow_account=True,
+                                 _write_action='alias.create' if add else 'alias.delete',
+                                 _write_domain=alias_domain)
         if remote_id not in result.get('updated', {}):
             raise WriteUncertain(remote_id=remote_id)
         try:
@@ -308,7 +456,10 @@ class JmapWriteAdapter(StalwartAdapter):
                      for permission in required if disabled.get(permission) is True}
             if not patch:
                 return {'id': remote_id, 'state': 'confirmed'}
-        result = self.set_object('Account', update={remote_id: patch}, _allow_account=True)
+        result = self.set_object('Account', update={remote_id: patch}, _allow_account=True,
+                                 _write_action='mailbox.suspend' if suspended
+                                 else 'mailbox.reactivate',
+                                 _write_domain=address.rsplit('@', 1)[1])
         if remote_id not in result.get('updated', {}):
             raise WriteUncertain(remote_id=remote_id)
         try:
@@ -329,7 +480,9 @@ class JmapWriteAdapter(StalwartAdapter):
             raise EmailProviderError('Identidade do recurso não confirmada')
         if type(raw.get('usedDiskQuota')) is not int or raw.get('usedDiskQuota') != 0 or raw.get('aliases') not in ({}, []):
             raise EmailProviderError('Conta com dados dependentes; eliminação bloqueada')
-        result = self.set_object('Account', destroy=[remote_id], _allow_account=True)
+        result = self.set_object('Account', destroy=[remote_id], _allow_account=True,
+                                 _write_action='mailbox.delete',
+                                 _write_domain=address.rsplit('@', 1)[1])
         if remote_id not in result.get('destroyed', []):
             raise WriteUncertain(remote_id=remote_id)
         try:

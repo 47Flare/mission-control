@@ -1,6 +1,6 @@
 {
   "name": "maily",
-  "version": "1.6.2",
+  "version": "1.6.3",
   "api_min": "1.1.0",
   "api_max": "1.1.0",
   "dependencies": [],
@@ -25,7 +25,7 @@
     {"key": "maily.stalwart.api_url", "type": "string", "required": false, "max_length": 512, "label": {"pt": "URL administrativa Stalwart", "en": "Stalwart management URL"}, "description": {"pt": "Endpoint HTTPS do servidor Stalwart; sem credenciais no URL.", "en": "HTTPS endpoint for Stalwart; do not put credentials in the URL."}},
     {"key": "maily.stalwart.api_key", "type": "string", "required": false, "secret": true, "max_length": 512, "label": {"pt": "Chave API Stalwart", "en": "Stalwart API key"}, "description": {"pt": "Chave bearer guardada no Secret Store do Core.", "en": "Bearer key stored in the Core Secret Store."}},
     {"key": "maily.mail.connection_test_enabled", "type": "boolean", "required": true, "default": false, "label": {"pt": "Permitir diagnóstico de ligação", "en": "Allow connection diagnostics"}, "description": {"pt": "Activa uma consulta administrativa somente de leitura.", "en": "Enables an administrative read-only query."}},
-    {"key": "maily.stalwart.write_scope", "type": "string", "required": false, "max_length": 2048, "label": {"pt": "Âmbito de escrita Stalwart", "en": "Stalwart write scope"}, "description": {"pt": "Allowlist JSON opcional com account_id, service_id, domain e operations. Vazia por omissão; não substitui permissões, associações, limites ou gates JMAP.", "en": "Optional JSON allowlist with account_id, service_id, domain and operations. Empty by default; does not replace permissions, associations, limits or JMAP gates."}}
+    {"key": "maily.stalwart.write_scope", "type": "string", "required": false, "max_length": 2048, "label": {"pt": "Âmbito de escrita Stalwart", "en": "Stalwart write scope"}, "description": {"pt": "Allowlist JSON do laboratório M6.3. O código aceita exclusivamente a conta Maily Laboratory 20261118, o serviço maily.email, o domínio meireles.47flare.com, a caixa maily-test e o alias maily-test-alias. Vazia por omissão; não substitui permissões, associações, limites ou gates JMAP.", "en": "M6.3 lab allowlist. Code accepts only account Maily Laboratory 20261118, service maily.email, domain meireles.47flare.com, mailbox maily-test and alias maily-test-alias. Empty by default; does not replace permissions, associations, limits or JMAP gates."}}
   ],
   "email_integrations": [],
   "ai_actions": ["maily.domains.list", "maily.mailboxes.list", "maily.diagnostics.read"],

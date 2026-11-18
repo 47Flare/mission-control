@@ -1,0 +1,23 @@
+{% extends 'client_base.html' %}
+{% block title %}{{ maily_text('Pré-verificação do laboratório Maily', 'Maily laboratory preflight') }}{% endblock %}
+{% block content %}{% include 'maily/_language.html' %}
+<section class="maily-page">
+<p><a href="/dashboard/email">← {{ maily_text('Email', 'Email') }}</a></p>
+<h1>{{ maily_text('Pré-verificação do domínio de laboratório', 'Laboratory domain preflight') }}</h1>
+<p>{{ domain }}</p>
+{% if status == 'free' %}<p role="status">{{ maily_text('Consulta JMAP completa: não foram encontrados domínios, caixas, endereços adicionais, listas ou associações Core para este nome.', 'Complete JMAP query: no domains, mailboxes, additional addresses, lists, or Core associations were found for this name.') }}</p>
+{% elif status == 'occupied' %}<p role="status">{{ maily_text('Foram encontrados recursos ou associações para este nome. Não criar recursos remotos.', 'Resources or associations were found for this name. Do not create remote resources.') }}</p>
+{% elif status == 'inconclusive' %}<p role="status">{{ maily_text('A consulta encontrou uma estrutura de alias que não pôde interpretar completamente. O domínio não está validado como livre.', 'The query found an alias structure that could not be fully interpreted. The domain is not verified as free.') }}</p>
+{% else %}<p role="status">{{ maily_text('Não foi possível concluir a pré-verificação autenticada do JMAP.', 'The authenticated JMAP preflight could not be completed.') }}</p>{% endif %}
+{% if counts %}<section class="group"><h2>{{ maily_text('Contagens agregadas', 'Aggregate counts') }}</h2>
+<p>{{ maily_text('Principals de domínio', 'Domain principals') }}: {{ counts.domain_principals }}</p>
+<p>{{ maily_text('Caixas principais', 'Primary mailboxes') }}: {{ counts.primary_mailboxes }}</p>
+<p>{{ maily_text('Endereços de caixas no domínio', 'Mailbox addresses in domain') }}: {{ counts.mailbox_addresses }}</p>
+<p>{{ maily_text('Endereços adicionais', 'Additional addresses') }}: {{ counts.mailbox_aliases }}</p>
+<p>{{ maily_text('Referências de listas', 'Mailing-list references') }}: {{ counts.mailing_list_references }}</p>
+<p>{{ maily_text('Referências de aliases de domínio', 'Domain-alias references') }}: {{ counts.domain_alias_references }}</p>
+<p>{{ maily_text('Associações de domínio Core', 'Core domain associations') }}: {{ counts.core_domain_links }}</p>
+<p>{{ maily_text('Associações de caixas Core', 'Core mailbox associations') }}: {{ counts.core_mailbox_links }}</p>
+<p>{{ maily_text('Consulta completa', 'Query complete') }}: {{ maily_text('sim', 'yes') if counts.complete else maily_text('não', 'no') }}</p>
+</section>{% endif %}
+</section>{% endblock %}
