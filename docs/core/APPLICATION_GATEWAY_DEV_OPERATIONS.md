@@ -17,13 +17,13 @@ O caminho HTTP da demonstração é `https://core.47flare.com/application-gatewa
 
 ## Serviços e fronteiras
 
-- `47flare-application-gateway-host.service`: API do Core em `10.50.0.100:18771`, certificado cliente obrigatório e fingerprint Gateway allowlisted. Reinicia juntamente com o serviço standalone para acompanhar a release ativa.
+- `47flare-application-gateway-host.service`: API do Core em `10.50.0.100:18771`, certificado cliente obrigatório e fingerprint Gateway allowlisted. Reinicia juntamente com o serviço standalone para acompanhar a release ativa. O certificado, a chave e a CA do host ficam em `/etc/47flare-application-gateway-host/`, diretório dedicado `flarecore` (0700); não reutilizar diretórios de configuração root-only.
 - `47flare-application-gateway-proxy.service`: proxy fixo em `10.50.0.100:18773`, com mTLS de entrada para o certificado do Caddy e mTLS de saída para o host API.
 - `atlas-application-gateway-upstream.service`: upstream estático em `127.0.0.1:18774`, utilizador dinâmico sem privilégios e sem logs de paths ou query strings.
 - `atlas-application-gateway-firewall.service`: mantém uma tabela nftables própria. Só o Edge `10.50.0.101` alcança o listener proxy; só o Gateway alcança o upstream sintético. Não altera tabelas partilhadas.
 - O vhost `core.47flare.com` encaminha somente `/application-gateway/demo*` para o listener TLS privado. Caddy valida a CA privada e apresenta um certificado cliente autorizado. As restantes rotas/vhosts mantêm a configuração anterior.
 
-O Core usa `/opt/47flare-core-standalone/instance/application-gateway.json` (0600, flarecore). A configuração do processo proxy fica em `/etc/47flare-application-gateway/application-gateway-proxy.json` (0600, flaregateway). Certificados e chaves residem em diretórios privados fora do Git; chaves privadas têm modo 0600. `application-gateway.sqlite3` guarda bindings, handoffs, nonces e auditoria do Gateway sem tokens de browser.
+O Core usa `/opt/47flare-core-standalone/instance/application-gateway.json` (0600, flarecore). A configuração do processo proxy fica em `/etc/47flare-application-gateway/application-gateway-proxy.json` (0600, flaregateway). Certificados e chaves residem em diretórios privados fora do Git; chaves privadas têm modo 0600. O host API usa `/etc/47flare-application-gateway-host/` para os seus certificados por causa das permissões root-only do diretório geral de configuração standalone. `application-gateway.sqlite3` guarda bindings, handoffs, nonces e auditoria do Gateway sem tokens de browser.
 
 ## Contrato consumido por plugins
 
