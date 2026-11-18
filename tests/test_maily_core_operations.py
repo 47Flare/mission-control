@@ -10,7 +10,8 @@ from core.contracts import ClientContext
 from maily.handlers import email_manager
 from maily.migrations import MIGRATIONS
 from maily.services.core_write_authorization import (
-    WriteAuthorizationDenied, authorize_mailbox_operation, request_write_authorized,
+    WriteAuthorizationDenied, authorize_domain_operation,
+    authorize_mailbox_operation, request_write_authorized,
 )
 from maily_core_test_host import MemoryPluginStorage
 
@@ -144,6 +145,19 @@ class CoreWriteTests(unittest.TestCase):
             self.assertFalse(request_write_authorized(
                 "mailbox.quota", domain="other.example.test"))
 
+    def test_superadmin_scope_uses_active_owned_link_not_consumer_resource_get(self):
+        self.config["STALWART_WRITE_SCOPE"] = json.dumps({
+            "account_id": "account-lab", "service_id": "svc-lab",
+            "domain": "meireles.47flare.com", "operations": ["mailbox.create"],
+        })
+        self.resources.get = Mock(side_effect=RuntimeError("client_context_required"))
+        with self.app.test_request_context():
+            scope = authorize_domain_operation(
+                "meireles.47flare.com", "mailbox.create")
+        self.assertEqual((scope.account_id, scope.service_id, scope.domain),
+                         ("account-lab", "svc-lab", "meireles.47flare.com"))
+        self.resources.get.assert_not_called()
+
     def test_scope_rejects_account_service_domain_and_non_lab_actions(self):
         cases = (
             {"account_id": "other-account", "service_id": "svc-lab",
@@ -250,7 +264,9 @@ class CoreWriteTests(unittest.TestCase):
             "account_id": "account-lab", "service_id": "svc-lab",
             "domain": "meireles.47flare.com", "operations": ["mailbox.quota"],
         })
-        self.resources.revoked.add("mailbox-resource")
+        with self.storage.transaction() as db:
+            db.execute("UPDATE maily_mailbox_service_links SET registry_state='revoked' "
+                       "WHERE association_id='mailbox-assoc'")
         with self.app.app_context(), self.assertRaises(WriteAuthorizationDenied):
             authorize_mailbox_operation("meireles.47flare.com", "remote-box",
                                         "maily-test@meireles.47flare.com", "mailbox.quota")

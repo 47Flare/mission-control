@@ -120,6 +120,28 @@ def _account_context(account_id):
     return context
 
 
+def _owned_resource_is_active(registry, resource_id, *, context):
+    """Validate a provider-owned reference without misusing consumer ``get``.
+
+    ResourceRegistry ``get`` derives a client context from the current session
+    and deliberately has no Superadmin account-context parameter. Maily's
+    administrative operations already re-resolve the named lab account and
+    active service association; for Superadmin, its private active link is the
+    provider-owned source of truth. Client-context callers still use the Core
+    resource lookup so consumer access remains resource-authorized.
+    """
+    if not isinstance(resource_id, str) or not resource_id.strip():
+        return False
+    identity = core.identity.current_identity()
+    if identity is None or identity.authenticated is not True:
+        return False
+    if identity.role == "superadmin":
+        return context is not None
+    get_resource = getattr(registry, "get", None)
+    return (callable(get_resource)
+            and get_resource(resource_id, permission=LIMIT_PERMISSION) is not None)
+
+
 def _is_maily_lab_account(account_id):
     """Require the explicitly named synthetic account, not merely a configured ID."""
     directory = getattr(core, "account_directory", None)
@@ -141,11 +163,12 @@ def _resolve(domain, action, *, mailbox=None):
         raise WriteAuthorizationDenied("maily_private_storage_unavailable")
     with storage.transaction() as db:
         domain_link = db.execute(
-            "SELECT account_id,service_id,association_id,resource_id,state "
+            "SELECT account_id,service_id,association_id,resource_id,state,registry_state "
             "FROM maily_domain_service_links WHERE domain=? COLLATE NOCASE",
             (domain,),
         ).fetchone()
-        if domain_link is None or domain_link["state"] != "active":
+        if (domain_link is None or domain_link["state"] != "active"
+                or domain_link["registry_state"] != "active"):
             raise WriteAuthorizationDenied("email_domain_not_associated")
         account_id = domain_link["account_id"]
         context = _account_context(account_id)
@@ -160,27 +183,26 @@ def _resolve(domain, action, *, mailbox=None):
                    and item.get("service_key") == SERVICE_KEY for item in owned):
             raise WriteAuthorizationDenied("email_service_revoked")
         domain_resource_id = domain_link["resource_id"]
-        get_resource = getattr(registry, "get", None)
-        if (not isinstance(domain_resource_id, str) or not domain_resource_id
-                or not callable(get_resource)
-                or get_resource(domain_resource_id, permission=LIMIT_PERMISSION) is None):
+        if not _owned_resource_is_active(registry, domain_resource_id,
+                                         context=context):
             raise WriteAuthorizationDenied("email_domain_resource_revoked")
         mailbox_values = (None, None, None, None)
         if mailbox is not None:
             remote_id, address = mailbox
             mailbox_link = db.execute(
-                "SELECT association_id,resource_id,remote_id,address,account_id,service_id,state "
+                "SELECT association_id,resource_id,remote_id,address,account_id,service_id,state,registry_state "
                 "FROM maily_mailbox_service_links WHERE domain=? COLLATE NOCASE "
                 "AND remote_id=? AND address=? COLLATE NOCASE ORDER BY created_at DESC LIMIT 1",
                 (domain, remote_id, address),
             ).fetchone()
             if (mailbox_link is None or mailbox_link["state"] != "active"
+                    or mailbox_link["registry_state"] != "active"
                     or mailbox_link["account_id"] != account_id
                     or mailbox_link["service_id"] != service.service_id):
                 raise WriteAuthorizationDenied("email_mailbox_not_associated")
             mailbox_resource_id = mailbox_link["resource_id"]
-            if (not isinstance(mailbox_resource_id, str) or not mailbox_resource_id
-                    or get_resource(mailbox_resource_id, permission=LIMIT_PERMISSION) is None):
+            if not _owned_resource_is_active(registry, mailbox_resource_id,
+                                             context=context):
                 raise WriteAuthorizationDenied("email_mailbox_resource_revoked")
             mailbox_values = (mailbox_link["association_id"], mailbox_resource_id,
                              mailbox_link["remote_id"], mailbox_link["address"])
@@ -230,21 +252,21 @@ def authorize_domain_creation(domain, action="domain.create", *, connection=None
     if connection is None:
         with core.plugin_storage.transaction() as db:
             existing = db.execute(
-                "SELECT account_id,service_id,association_id,resource_id,state "
+                "SELECT account_id,service_id,association_id,resource_id,state,registry_state "
                 "FROM maily_domain_service_links WHERE domain=? COLLATE NOCASE",
                 (domain,)).fetchone()
     else:
         existing = connection.execute(
-            "SELECT account_id,service_id,association_id,resource_id,state "
+            "SELECT account_id,service_id,association_id,resource_id,state,registry_state "
             "FROM maily_domain_service_links WHERE domain=? COLLATE NOCASE",
             (domain,)).fetchone()
     if existing is not None:
         if (not allow_linked or existing["state"] != "active"
+                or existing["registry_state"] != "active"
                 or existing["account_id"] != scope[0]
                 or existing["service_id"] != service.service_id
-                or not isinstance(existing["resource_id"], str)
-                or core.resource_context.get(existing["resource_id"],
-                                             permission=LIMIT_PERMISSION) is None):
+                or not _owned_resource_is_active(
+                    core.resource_context, existing["resource_id"], context=context)):
             raise WriteAuthorizationDenied("email_domain_already_linked")
         result = AuthorizedMailScope(
             context=context, account_id=scope[0], service_id=service.service_id,

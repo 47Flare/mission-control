@@ -1,6 +1,6 @@
 {
   "distribution": "47flare-maily-plugin",
-  "version": "1.6.3",
+  "version": "1.6.4",
   "core_api": {
     "minimum": "1.1.0",
     "maximum": "1.1.0"
@@ -14,6 +14,7 @@
     "Contract mailbox and storage limits",
     "Core-scoped administrative operation journal and execution",
     "M6.3 request-bound allowlist for the named synthetic account, service, lab domain, mailbox and alias",
+    "Superadmin provider authorization uses the active Maily-owned association and Core service context without calling the client-only Resource Registry get port",
     "transactional engine and use cases",
     "Stalwart adapters",
     "plugin-manifest.json",
