@@ -19,7 +19,7 @@ import secrets
 import stat
 import sys
 
-from .contracts import DashboardPreferencesSnapshot, DashboardReadData
+from .contracts import ClientContext, DashboardPreferencesSnapshot, DashboardReadData
 from .account_context import SuperadminAccountContextResolver
 from .account_directory import SuperadminAccountDirectory
 from .plugin_state import SQLitePluginStateStore
@@ -76,6 +76,29 @@ def _validate_standalone_imports(imported_modules, approved_sources):
             if not is_verified_plugin_module(root):
                 raise StandaloneConfigurationError(
                     "standalone composition imported optional code outside a verified distribution")
+
+
+def _standalone_client_context(identity_service, client_access):
+    """Resolve the selected local account into the typed host contract."""
+    identity_resolver = getattr(identity_service, "current_identity", None)
+    context_resolver = getattr(client_access, "current_context", None)
+    if not callable(identity_resolver) or not callable(context_resolver):
+        return None
+    identity = identity_resolver()
+    if (identity is None or identity.authenticated is not True
+            or identity.role != "client"):
+        return None
+    try:
+        selected = context_resolver()
+    except Exception:
+        return None
+    if not isinstance(selected, dict):
+        return None
+    account_id = selected.get("account_id")
+    if (not isinstance(account_id, str) or not account_id
+            or identity.account_id != account_id):
+        return None
+    return ClientContext(account_id, account_id)
 
 
 class StandaloneConfigurationError(RuntimeError):
@@ -417,7 +440,10 @@ def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state
     account_context = SuperadminAccountContextResolver(
         auth.services.identity, auth.services.authorization,
         administration.account_is_active)
-    client_context = getattr(auth.services, "client_context", None) or (lambda: None)
+    client_context = getattr(auth.services, "client_context", None)
+    if not callable(client_context):
+        client_context = lambda: _standalone_client_context(
+            auth.services.identity, auth.client_access)
     from .service_entitlements import AccountServiceEntitlements
     service_entitlements = AccountServiceEntitlements(
         administration, auth.services.identity, auth.services.authorization,

@@ -9,13 +9,14 @@ from unittest.mock import patch
 
 from flask import Blueprint, abort, session
 
-from core.contracts import AuthorizationDecision, CoreServices, Identity
+from core.contracts import AuthorizationDecision, ClientContext, CoreServices, Identity
 from core.csrf import SessionCSRF
 from core.plugin_registry import manifest_from_mapping
 from core.plugins import PluginSource
 from core.plugin_state import SQLitePluginStateStore
 from core.standalone import (StandaloneConfigurationError,
                              _validate_standalone_imports,
+                             _standalone_client_context,
                              create_standalone_app,
                              initialize_standalone_instance)
 
@@ -138,6 +139,31 @@ def _fake_local_auth_module():
 
 
 class StandaloneCompositionTests(unittest.TestCase):
+    def test_local_client_context_is_typed_and_bound_to_selected_identity_account(self):
+        identity = types.SimpleNamespace(current_identity=lambda: Identity(
+            "synthetic-user", "account-a", "client", True))
+        access = types.SimpleNamespace(current_context=lambda: {
+            "account_id": "account-a", "name": "Synthetic A"})
+        self.assertEqual(_standalone_client_context(identity, access),
+                         ClientContext("account-a", "account-a"))
+
+        access.current_context = lambda: {"account_id": "account-b"}
+        self.assertIsNone(_standalone_client_context(identity, access))
+
+        identity.current_identity = lambda: Identity(
+            "synthetic-admin", None, "superadmin", True)
+        self.assertIsNone(_standalone_client_context(identity, access))
+
+    def test_local_client_context_fails_closed_when_membership_resolver_fails(self):
+        identity = types.SimpleNamespace(current_identity=lambda: Identity(
+            "synthetic-user", "account-a", "client", True))
+
+        def unavailable():
+            raise RuntimeError("membership resolver unavailable")
+
+        access = types.SimpleNamespace(current_context=unavailable)
+        self.assertIsNone(_standalone_client_context(identity, access))
+
     def test_verified_optional_entrypoint_import_is_allowed(self):
         source = types.SimpleNamespace(manifest=types.SimpleNamespace(
             entrypoint="ticker_gateway:create_plugin"))
