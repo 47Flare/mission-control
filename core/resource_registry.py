@@ -458,6 +458,53 @@ class SQLiteResourceRegistry:
         except Exception:
             return False
 
+    def resolve_active_resource_metadata(self, *, account_id, plugin_id, service_id,
+                                         resource_type, resource_id, active_plugin,
+                                         allowed_metadata_keys):
+        """Return a narrow host-only metadata projection for a trusted adapter.
+
+        This is not exposed by ``PluginResourceRegistryView``. The caller must
+        supply the account, provider, service and resource values obtained from
+        a currently redeemed host authorization receipt. Provider lifecycle,
+        service association and provider epoch are rechecked on every call.
+        Only explicitly named metadata keys are returned, so this cannot turn
+        the Registry into a general cross-plugin data API.
+        """
+        try:
+            account_id = _text(account_id, "account_id", 64)
+            plugin_id = _text(plugin_id, "plugin_id", 128)
+            service_id = _text(service_id, "service_id", 64)
+            resource_type = _text(resource_type, "resource_type", 64)
+            resource_id = _text(resource_id, "resource_id", 64)
+            if (not callable(active_plugin) or active_plugin(plugin_id) is not True
+                    or self._service_is_active(account_id, service_id, plugin_id) is not True
+                    or not isinstance(allowed_metadata_keys, (tuple, frozenset, set))
+                    or not allowed_metadata_keys
+                    or any(not isinstance(key, str) or not re.fullmatch(
+                        r"[a-z][a-z0-9_]{0,63}", key)
+                           for key in allowed_metadata_keys)):
+                return None
+            db = self._connect()
+            try:
+                row = db.execute("""SELECT r.metadata_json FROM core_resources r
+                    JOIN resource_registry_providers p ON p.plugin_id=r.provider_id
+                    WHERE r.id=? AND r.account_id=? AND r.provider_id=?
+                      AND r.service_id=? AND r.resource_type=? AND r.status='active'
+                      AND p.active=1 AND r.provider_epoch=p.epoch""",
+                                 (resource_id, account_id, plugin_id, service_id,
+                     resource_type)).fetchone()
+            finally:
+                db.close()
+            if row is None:
+                return None
+            metadata = json.loads(row["metadata_json"])
+            if not isinstance(metadata, dict):
+                return None
+            return {key: metadata[key] for key in allowed_metadata_keys
+                    if key in metadata}
+        except Exception:
+            return None
+
 
 
 class PluginResourceRegistryView:
