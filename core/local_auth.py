@@ -660,7 +660,8 @@ def create_local_auth_components(database_path: str | Path, *, rate_limit_key: b
     # Match the shared Dashboard form contract while retaining the generic
     # Core header and login form field accepted by SessionCSRF.
     csrf = csrf or SessionCSRF(
-        session_token_key="csrf", form_token_fields=("csrf", "csrf_token"))
+        session_token_key="csrf", form_token_fields=("csrf", "csrf_token"),
+        session_token_aliases=("_core_csrf_token",))
     if not callable(getattr(csrf, "validate_current_request", None)):
         raise ValueError("standalone_core_csrf_required")
     from .administration import AdministrationStore

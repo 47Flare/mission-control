@@ -202,6 +202,7 @@ class LocalAuthTests(unittest.TestCase):
         self.assertEqual(page.status_code, 200)
         with self.client.session_transaction() as sess:
             old_csrf = sess["csrf"]
+            self.assertEqual(sess["_core_csrf_token"], old_csrf)
             sess["untrusted-before-login"] = "must-clear"
         denied = self.client.post("/dashboard/login", data={
             "username": "owner-admin@example.test", "password": PASSWORD})
@@ -211,6 +212,7 @@ class LocalAuthTests(unittest.TestCase):
         with self.client.session_transaction() as sess:
             self.assertNotIn("untrusted-before-login", sess)
             self.assertNotEqual(sess["csrf"], old_csrf)
+            self.assertEqual(sess["_core_csrf_token"], sess["csrf"])
             self.assertEqual(sess["standalone_admin_id"], admin_id)
         dashboard = self.client.get("/dashboard/")
         self.assertEqual(dashboard.status_code, 200)
