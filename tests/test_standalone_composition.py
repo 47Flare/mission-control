@@ -131,8 +131,10 @@ def _fake_local_auth_module():
             services.sessions.invalidate()
             return "", 204
 
+        client_access = types.SimpleNamespace(current_context=lambda: None)
         return types.SimpleNamespace(
-            services=services, login_blueprint=blueprint, csrf=csrf, store=store)
+            services=services, login_blueprint=blueprint, csrf=csrf, store=store,
+            client_access=client_access)
 
     module.create_local_auth_components = create_local_auth_components
     return module
@@ -244,6 +246,7 @@ class StandaloneCompositionTests(unittest.TestCase):
         manager = app.extensions["47flare.plugin_manager"]
         self.assertEqual(manager.states["ticker"], "enabled")
         self.assertEqual(app.test_client().get("/core/health").status_code, 200)
+        self.assertTrue(callable(manager.services.client_context))
         self.assertTrue(state_store.applied("ticker")["enabled"])
 
     def setUp(self):

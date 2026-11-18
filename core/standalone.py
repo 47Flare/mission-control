@@ -487,6 +487,7 @@ def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state
         raise StandaloneConfigurationError("an approved plugin distribution is unavailable or invalid")
     services = replace(
         auth.services,
+        client_context=client_context,
         plugin_permission_lifecycle=SQLitePluginPermissionLifecycle(administration, approved_sources),
         plugin_configuration=plugin_config,
         resource_registry=resource_registry,
