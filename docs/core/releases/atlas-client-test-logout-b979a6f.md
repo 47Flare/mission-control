@@ -32,4 +32,4 @@ Não houve alteração de schema ou dados. Para rollback, apontar atomicamente `
 - `current` resolve para a release desta correção.
 - `/core/health` por HTTPS público: HTTP 200, corpo `{"status":"ok"}`.
 - O endereço direto LAN `192.168.1.100:18770` expirou a partir do CT 47000 devido ao percurso/firewall local; esta observação não foi usada como indisponibilidade, e a validação HTTPS pública foi positiva.
-- A inspeção visual autenticada do logout cliente fica registada após confirmação no Chrome.
+- Chrome real com sessão cliente sintética: o menu Conta mostrou «Terminar sessão»; a submissão do formulário CSRF redirecionou para `/dashboard/client/login`; um novo pedido a `/dashboard/client/` permaneceu no login, confirmando que a sessão deixou de autorizar o acesso.
