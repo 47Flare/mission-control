@@ -9,6 +9,8 @@ class QuotaUnitTests(unittest.TestCase):
         self.assertEqual(parse_quota_form({"quota_value": "1", "quota_unit": "GiB"}), GIBIBYTE)
         self.assertEqual(format_binary_bytes(2 * GIBIBYTE), "2 GiB")
         self.assertEqual(format_binary_bytes(512 * MEBIBYTE), "512 MiB")
+        self.assertEqual(format_binary_bytes(5 * GIBIBYTE // 2), "2.5 GiB")
+        self.assertEqual(format_binary_bytes(5 * GIBIBYTE // 2, decimal_separator=","), "2,5 GiB")
 
     def test_legacy_byte_field_remains_compatible(self):
         self.assertEqual(parse_quota_form({"quota_bytes": str(512 * MEBIBYTE)}), 512 * MEBIBYTE)

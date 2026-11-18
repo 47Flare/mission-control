@@ -15,13 +15,21 @@ from maily.services import operation_storage
 
 class OperationConflict(EmailProviderError):
     """A key was reused with different intent or another operation is pending."""
-    def __init__(self, code):
+    def __init__(self, code, *, operation_id=None):
         self.code = code if isinstance(code, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code) else "operation_conflict"
+        self.operation_id = (operation_id if isinstance(operation_id, str)
+                             and re.fullmatch(r"[0-9a-f]{32}", operation_id) else None)
         super().__init__(self.code)
 
 
 class OperationUncertain(EmailProviderError):
     """The request may have applied; reconcile with the same key before retrying."""
+    def __init__(self, code="operation_uncertain", *, operation_id=None):
+        self.code = code if isinstance(code, str) and re.fullmatch(
+            r"[a-z][a-z0-9_]{0,63}", code) else "operation_uncertain"
+        self.operation_id = (operation_id if isinstance(operation_id, str)
+                             and re.fullmatch(r"[0-9a-f]{32}", operation_id) else None)
+        super().__init__(self.code)
 
 
 _KEY = re.compile(r"^[0-9a-f]{32}$")
@@ -1121,14 +1129,15 @@ def _bind_created_account(operation_id, remote_id):
                    (operation_id,"confirmed",_now()))
         db.execute("INSERT INTO email_audit(at,actor,action,resource,detail) VALUES(?,?,?,?,?)",
                    (_now(),operation["actor"],"mailbox_create_confirmed",operation["address"],
-                    "operation_id="+operation_id+"; remote_id="+remote_id+"; credential=accepted_unverified"))
+                    "correlation_id="+operation_id+"; operation_id="+operation_id+
+                    "; remote_id="+remote_id+"; credential=accepted_unverified"))
         return True
 
 
 def _reconcile_account_create(provider, row):
     remote_id=row.get("remote_id")
     if not remote_id:
-        raise OperationUncertain("account_create_identity_unknown")
+        raise OperationUncertain("account_create_identity_unknown", operation_id=row["id"])
     with _transaction() as db:
         operation_scope = (db.execute(
             "SELECT domain_association_id FROM maily_remote_operation_scopes "
@@ -1150,25 +1159,25 @@ def _reconcile_account_create(provider, row):
                 db.execute("INSERT INTO email_audit(at,actor,action,resource,detail) VALUES(?,?,?,?,?)",
                            (_now(),row["actor"],"mailbox_remote_confirmed_unassociated",row["address"],
                             "operation_id="+row["id"]+"; remote_id="+remote_id+"; authorization_revoked=true"))
-        raise OperationUncertain("account_create_authorization_changed")
+        raise OperationUncertain("account_create_authorization_changed", operation_id=row["id"])
     try:
         identity=provider.read_individual_identity(row["address"])
     except Exception:
         _account_create_transition(row["id"],"uncertain")
-        raise OperationUncertain("account_create_uncertain") from None
+        raise OperationUncertain("account_create_uncertain", operation_id=row["id"]) from None
     if (not isinstance(identity,dict) or identity.get("id")!=remote_id
             or identity.get("type")!="individual"
             or row["address"].casefold() not in {item.casefold() for item in identity.get("emails",[])}
             or identity.get("quota")!=row["quota_bytes"]):
         _account_create_transition(row["id"],"uncertain")
-        raise OperationUncertain("account_create_uncertain")
+        raise OperationUncertain("account_create_uncertain", operation_id=row["id"])
     try:
         bound=_bind_created_account(row["id"],remote_id)
     except Exception:
         _account_create_transition(row["id"],"uncertain")
-        raise OperationUncertain("account_catalog_binding_uncertain") from None
+        raise OperationUncertain("account_catalog_binding_uncertain", operation_id=row["id"]) from None
     if not bound:
-        raise OperationUncertain("account_create_authorization_changed")
+        raise OperationUncertain("account_create_authorization_changed", operation_id=row["id"])
     return {"id":row["id"],"remote_id":remote_id,"state":"confirmed","reconciled":True}
 
 
@@ -1236,7 +1245,7 @@ def execute_account_create(provider, actor, key, client_id, domain, address, quo
                 if (domain_link is None or domain_link["state"] != "active"
                         or domain_link["account_id"] != client_id
                         or not domain_link["resource_id"]):
-                    raise OperationConflict("account_create_scope_changed")
+                    raise OperationConflict("account_create_scope_changed", operation_id=operation_id)
                 db.execute("""INSERT INTO maily_remote_operation_scopes
                     (operation_id,operation_kind,account_id,service_id,domain,
                      domain_association_id,domain_resource_id,created_at)
@@ -1247,7 +1256,7 @@ def execute_account_create(provider, actor, key, client_id, domain, address, quo
         if row["state"]=="confirmed":
             return {"id":row["id"],"remote_id":row["remote_id"],"state":"confirmed","replayed":True}
         if row["state"]=="failed":
-            raise OperationConflict("account_create_failed")
+            raise OperationConflict("account_create_failed", operation_id=row["id"])
         return _reconcile_account_create(provider,row)
 
     if callable(pre_write):
@@ -1263,10 +1272,15 @@ def execute_account_create(provider, actor, key, client_id, domain, address, quo
                 authorized = (scope_row is not None and _account_create_authorised(
                     db, client_id, domain, scope_row["domain_association_id"]))
             if not authorized:
-                raise OperationConflict("account_create_authorization_changed")
+                raise OperationConflict("account_create_authorization_changed", operation_id=row["id"])
             pre_write(row["id"])
-        except Exception:
+        except Exception as exc:
             _account_create_transition(row["id"], "failed")
+            if getattr(exc, "operation_id", None) is None:
+                try:
+                    exc.operation_id = row["id"]
+                except Exception:
+                    pass
             raise
 
     try:
@@ -1274,7 +1288,7 @@ def execute_account_create(provider, actor, key, client_id, domain, address, quo
         remote_id=result.get("id") if isinstance(result,dict) else None
         if not isinstance(remote_id,str) or not 1<=len(remote_id)<=256 or any(ord(c)<32 for c in remote_id):
             _account_create_transition(row["id"],"uncertain")
-            raise OperationUncertain("account_create_uncertain")
+            raise OperationUncertain("account_create_uncertain", operation_id=row["id"])
         _account_create_transition(row["id"],"pending",remote_id)
     except (OperationConflict,OperationUncertain):
         raise
@@ -1282,12 +1296,12 @@ def execute_account_create(provider, actor, key, client_id, domain, address, quo
         from maily.adapters.stalwart_write import WriteUncertain
         if isinstance(exc,WriteUncertain):
             _account_create_transition(row["id"],"uncertain",getattr(exc,"remote_id",None))
-            raise OperationUncertain("account_create_uncertain") from None
+            raise OperationUncertain("account_create_uncertain", operation_id=row["id"]) from None
         _account_create_transition(row["id"],"failed")
-        raise OperationConflict("account_create_rejected") from None
+        raise OperationConflict("account_create_rejected", operation_id=row["id"]) from None
     except Exception:
         _account_create_transition(row["id"],"uncertain")
-        raise OperationUncertain("account_create_uncertain") from None
+        raise OperationUncertain("account_create_uncertain", operation_id=row["id"]) from None
     return _reconcile_account_create(provider,{**row,"remote_id":remote_id})
 
 
@@ -1317,7 +1331,7 @@ def reconcile_account_create(provider, actor, key, client_id, domain, address, q
     if row["state"]=="confirmed":
         return {"id":row["id"],"remote_id":row["remote_id"],"state":"confirmed","replayed":True}
     if row["state"]=="failed":
-        raise OperationConflict("account_create_failed")
+        raise OperationConflict("account_create_failed", operation_id=row["id"])
     return _reconcile_account_create(provider,row)
 
 

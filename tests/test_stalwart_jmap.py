@@ -354,7 +354,25 @@ class StalwartJmapTests(unittest.TestCase):
             'quotas': {}, 'permissions': {'@type': 'Inherit'}
         }, {})
         self.assertFalse(projected['suspended'])
-        self.assertEqual(projected['suspension_state'], 'unknown')
+        self.assertEqual(projected['suspension_state'], 'not_determined')
+
+    def test_replace_mode_with_all_required_permissions_is_active(self):
+        projected = StalwartAdapter._account_projection({
+            'id': 'a5', '@type': 'User', 'emailAddress': 'active@example.test',
+            'quotas': {}, 'permissions': {'@type': 'Replace',
+                'enabledPermissions': {
+                    'authenticate': True, 'emailReceive': True, 'emailSend': True,
+                }, 'disabledPermissions': {}}
+        }, {})
+        self.assertFalse(projected['suspended'])
+        self.assertEqual(projected['suspension_state'], 'active')
+
+    def test_inherited_permissions_do_not_assume_account_active(self):
+        projected = StalwartAdapter._account_projection({
+            'id': 'a6', '@type': 'User', 'emailAddress': 'inherited@example.test',
+            'quotas': {}, 'permissions': {'@type': 'Inherit'}
+        }, {})
+        self.assertEqual(projected['suspension_state'], 'not_determined')
 
 
 if __name__ == '__main__':

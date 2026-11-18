@@ -189,7 +189,23 @@ class MailyCoreM3Tests(unittest.TestCase):
         read, manage = email_manager.create_plugin_blueprints()
         app.register_blueprint(read)
         app.register_blueprint(manage)
-        provider = _DomainProvider()
+        class LabDomainProvider(_DomainProvider):
+            def read_only_inventory(self):
+                address = "user@a.example"
+                return {
+                    "domains": [{"id": "domain-a", "name": "a.example"}],
+                    "accounts": [{
+                        "id": "mail-a", "type": "individual", "name": address,
+                        "emails": [address], "quota": 512 * 1024**2,
+                        "usedQuota": 0, "suspension_state": "not_determined",
+                    }],
+                }
+
+        self.services.entitlements = SimpleNamespace(limits_for_service=lambda *_a, **_k: {
+            "mailboxes": {"value": 3, "unit": "count"},
+            "storage": {"value": 3 * 1024**3, "unit": "bytes"},
+        })
+        provider = LabDomainProvider()
         with patch.object(email_manager, 'adapter', return_value=provider):
             response = app.test_client().get('/dashboard/email/a.example')
         self.assertEqual(response.status_code, 200)
@@ -197,6 +213,12 @@ class MailyCoreM3Tests(unittest.TestCase):
         self.assertIn(b's1', response.data)
         self.assertIn('Diagnóstico DNS público'.encode(), response.data)
         self.assertIn(b'Conta A', response.data)
+        self.assertIn("1 / 3 caixas associadas / máximo contratado".encode(), response.data)
+        self.assertIn("512 MiB / 3 GiB quota atribuída / armazenamento contratado".encode(), response.data)
+        self.assertIn("2,5 GiB".encode(), response.data)
+        self.assertIn("Conta A · associada".encode(), response.data)
+        self.assertNotIn("sem associação a cliente".encode(), response.data)
+        self.assertIn("Não determinado".encode(), response.data)
         self.assertNotIn(b'privateKey', response.data)
         self.assertIn(b'command-search', response.data)
         self.assertNotIn(b'synthetic-secret', response.data)

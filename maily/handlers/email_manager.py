@@ -118,7 +118,7 @@ def inventory(adapter_instance=None):
             'quota': principal.get('quota'), 'used': principal.get('usedQuota'),
             'state': principal.get('suspension_state',
                 'suspended' if principal.get('suspended') else 'active'
-                if 'suspended' in principal else None),
+                if 'suspended' in principal else 'not_determined'),
             'alias_candidate': len(principal.get('emails', [])) > 1,
             'principal_domains': principal_domains, 'principal_emails': list(principal.get('emails', [])),
         }
@@ -463,9 +463,11 @@ def _create_mailbox_request(client_id, domain):
             operation=remote_mail_operations.execute_account_create(
                 provider,actor,key,client_id,domain,address,quota,password,
                 pre_write=pre_write if _atlas_core_mode() else None)
-    except remote_mail_operations.OperationUncertain:
-        _log_mailbox_create_failure(correlation_id, "remote_outcome_uncertain",
-                                    "jmap_or_reconciliation", address)
+    except remote_mail_operations.OperationUncertain as exc:
+        correlation_id = _log_mailbox_create_failure(
+            correlation_id, "remote_outcome_uncertain",
+            "jmap_or_reconciliation", address,
+            operation_id=getattr(exc, "operation_id", None))
         return render_template('maily/email_error.html',message='A criação da caixa aguarda reconciliação. Consulte o estado pela mesma chave; a password não foi guardada e a criação não será reenviada.',csrf=core.identity.csrf_token(),reconcile_account={
             'domain':domain,'address':address,'quota_bytes':quota,'idempotency_key':key,
             'client_route':not core.identity.is_superadmin()}, correlation_id=correlation_id,
@@ -479,7 +481,9 @@ def _create_mailbox_request(client_id, domain):
                            "idempotency_conflict", "account_create_pending", "account_create_failed"}
                        else "scope_validation" if code == "account_create_scope_changed"
                        else phase)
-        _log_mailbox_create_failure(correlation_id, code, error_phase, address)
+        correlation_id = _log_mailbox_create_failure(
+            correlation_id, code, error_phase, address,
+            operation_id=getattr(exc, "operation_id", None))
         message = _account_create_failure_message(code)
         return render_template('maily/email_error.html',message=message,csrf=core.identity.csrf_token(),
             correlation_id=correlation_id,error_code=code,error_phase=error_phase,
@@ -487,7 +491,9 @@ def _create_mailbox_request(client_id, domain):
     except HTTPException as exc:
         code = "authorization_denied" if exc.code == 403 else "request_rejected"
         error_phase = "pre_jmap_authorization"
-        _log_mailbox_create_failure(correlation_id, code, error_phase, address)
+        correlation_id = _log_mailbox_create_failure(
+            correlation_id, code, error_phase, address,
+            operation_id=getattr(exc, "operation_id", None))
         message = ("A autorização mudou durante a validação; a chamada remota foi bloqueada."
                    if exc.code == 403 else "O pedido foi rejeitado antes da chamada remota.")
         return render_template('maily/email_error.html',message=message,csrf=core.identity.csrf_token(),
@@ -498,12 +504,16 @@ def _create_mailbox_request(client_id, domain):
         error_phase = ("contract_limit" if any(part in code for part in ("limit", "quota", "entitlement"))
                        else "service_association" if "association" in code or "service_not_associated" in code
                        else "service_validation")
-        _log_mailbox_create_failure(correlation_id, code, error_phase, address)
+        correlation_id = _log_mailbox_create_failure(
+            correlation_id, code, error_phase, address,
+            operation_id=getattr(exc, "operation_id", None))
         return render_template('maily/email_error.html',message='Não foi possível validar a associação ou os limites do serviço de email.',csrf=core.identity.csrf_token(),correlation_id=correlation_id,error_code=code,error_phase=error_phase,show_diagnostics=core.identity.is_superadmin()),409
     except EmailProviderError as exc:
         code = safe_provider_error_code(exc) or "remote_service_failed"
         error_phase = "remote_provider"
-        _log_mailbox_create_failure(correlation_id, code, error_phase, address)
+        correlation_id = _log_mailbox_create_failure(
+            correlation_id, code, error_phase, address,
+            operation_id=getattr(exc, "operation_id", None))
         return render_template('maily/email_error.html',message='O serviço de email recusou ou não conseguiu concluir o pedido.',csrf=core.identity.csrf_token(),correlation_id=correlation_id,error_code=code,error_phase=error_phase,show_diagnostics=core.identity.is_superadmin()),503
     except Exception as exc:
         # Deliberately log only a class name from a strict allowlist. Exception
@@ -511,9 +521,12 @@ def _create_mailbox_request(client_id, domain):
         code = "unexpected_failure"
         error_phase = phase
         error_type = type(exc).__name__ if re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,63}", type(exc).__name__) else "Exception"
-        _log_mailbox_create_failure(correlation_id, code, error_phase, address,
-                                    exception_type=error_type)
+        correlation_id = _log_mailbox_create_failure(
+            correlation_id, code, error_phase, address,
+            exception_type=error_type, operation_id=getattr(exc, "operation_id", None))
         return render_template('maily/email_error.html',message='Ocorreu uma falha inesperada. Consulte o identificador de diagnóstico.',csrf=core.identity.csrf_token(),correlation_id=correlation_id,error_code=code,error_phase=error_phase,show_diagnostics=core.identity.is_superadmin()),500
+    if isinstance(operation, dict) and operation.get("state") == "confirmed":
+        _log_mailbox_create_success(operation.get("id"))
     destination='/dashboard/email/'+domain+'?operation=account_created' if core.identity.is_superadmin() else '/dashboard/client/email?operation=account_created'
     return redirect(destination,code=303)
 
@@ -531,19 +544,47 @@ def _account_create_failure_message(code):
     return messages.get(code, "A criação foi recusada antes de ser confirmada pelo fornecedor.")
 
 
-def _log_mailbox_create_failure(correlation_id, code, phase, _address, *, exception_type=None):
+def _log_mailbox_create_failure(correlation_id, code, phase, _address, *,
+                                exception_type=None, operation_id=None):
     allowed_code = code if isinstance(code, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code) else "operation_failed"
     allowed_phase = phase if isinstance(phase, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", phase) else "unknown"
     safe_type = exception_type if isinstance(exception_type, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,63}", exception_type) else None
+    safe_operation_id = (operation_id if isinstance(operation_id, str)
+                         and re.fullmatch(r"[0-9a-f]{32}", operation_id) else None)
+    effective_correlation = safe_operation_id or correlation_id
     current_app.logger.warning(
-        "maily_account_create_failed correlation_id=%s phase=%s code=%s exception_type=%s",
-        correlation_id, allowed_phase, allowed_code, safe_type or "none")
+        "maily_account_create_failed correlation_id=%s operation_id=%s phase=%s code=%s exception_type=%s",
+        effective_correlation, safe_operation_id or "none", allowed_phase,
+        allowed_code, safe_type or "none")
     try:
-        core.audit.record("superadmin", "account_create.failed", correlation_id,
-                          f"correlation_id={correlation_id}; phase={allowed_phase}; code={allowed_code}")
+        core.audit.record(
+            "superadmin", "account_create.failed", effective_correlation,
+            f"correlation_id={effective_correlation}; operation_id={safe_operation_id or 'none'}; phase={allowed_phase}; code={allowed_code}")
     except Exception:
         current_app.logger.warning(
             "maily_account_create_audit_unavailable correlation_id=%s", correlation_id)
+    return effective_correlation
+
+
+def _log_mailbox_create_success(operation_id):
+    """Use the durable operation ID as the correlation ID for confirmed creates."""
+    if not isinstance(operation_id, str) or not re.fullmatch(r"[0-9a-f]{32}", operation_id):
+        current_app.logger.warning(
+            "maily_account_create_correlation_unavailable phase=confirmed")
+        return
+    current_app.logger.info(
+        "maily_account_create_confirmed correlation_id=%s operation_id=%s phase=confirmed",
+        operation_id, operation_id)
+    audit = getattr(core, "audit", None)
+    record = getattr(audit, "record", None)
+    if callable(record):
+        try:
+            record("superadmin", "account_create.confirmed", operation_id,
+                   f"correlation_id={operation_id}; operation_id={operation_id}; state=confirmed")
+        except Exception:
+            current_app.logger.warning(
+                "maily_account_create_audit_unavailable correlation_id=%s phase=confirmed",
+                operation_id)
 
 
 def _write_adapter():
@@ -1515,12 +1556,13 @@ def _core_admin_domain(domain):
                       and row["service_id"] == link["service_id"]}
     pending_by_remote = {str(row["remote_id"]): dict(row) for row in mailbox_rows
                          if row["state"] == "revoked" and row["registry_state"] != "revoked"}
-    mailbox_rows = [link_by_remote.get(str(item.get("id"))) for item in live_accounts]
-    mailbox_rows = [active or pending_by_remote.get(str(item.get("id")))
+    mailbox_rows = [link_by_remote.get(str(item.get("principal_id"))) for item in live_accounts]
+    mailbox_rows = [active or pending_by_remote.get(str(item.get("principal_id")))
                     for item, active in zip(live_accounts, mailbox_rows)]
     assigned_live_accounts = [item for item, item_link in zip(live_accounts, mailbox_rows)
                               if item_link is not None
-                              and item_link["address"].casefold() == item.get("name", "").casefold()]
+                              and isinstance(item.get("address"), str)
+                              and item_link["address"].casefold() == item["address"].casefold()]
 
     allocated = (sum(item['quota'] for item in assigned_live_accounts)
                  if all(type(item.get('quota')) is int and item['quota'] >= 0

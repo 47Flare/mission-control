@@ -166,7 +166,7 @@ class CoreWriteTests(unittest.TestCase):
         self.resources.get.assert_not_called()
         with self.storage.transaction() as db:
             operation = db.execute(
-                "SELECT state,remote_id,quota_bytes FROM maily_remote_account_creates "
+                "SELECT id,state,remote_id,quota_bytes FROM maily_remote_account_creates "
                 "WHERE address=? COLLATE NOCASE", (address,)).fetchone()
             account = db.execute(
                 "SELECT address,quota_bytes FROM email_accounts WHERE address=? COLLATE NOCASE",
@@ -177,6 +177,11 @@ class CoreWriteTests(unittest.TestCase):
                          ("confirmed", "remote-new-box", 512 * 1024**2))
         self.assertEqual((account["address"], account["quota_bytes"]),
                          (address, 512 * 1024**2))
+        audit_call = self.services.audit.record.call_args
+        self.assertEqual(audit_call.args[1:3],
+                         ("account_create.confirmed", operation["id"]))
+        self.assertIn(f"correlation_id={operation['id']}", audit_call.args[3])
+        self.assertIn(f"operation_id={operation['id']}", audit_call.args[3])
 
     def test_superadmin_create_reauthorization_uses_open_real_core_storage_connection(self):
         """Catch the production-only failure hidden by the in-memory test host."""

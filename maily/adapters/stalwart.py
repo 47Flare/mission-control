@@ -575,7 +575,7 @@ class StalwartAdapter:
         suspension_state = (
             'suspended' if all(blocked.values()) else
             'restricted' if any(blocked.values()) else
-            'active' if mode == 'Replace' else 'unknown'
+            'active' if mode == 'Replace' else 'not_determined'
         )
         return {'id': item['id'], 'type': 'individual', 'name': item['emailAddress'],
                 'emails': sorted(set(emails)), 'quota': quota, 'usedQuota': used,

@@ -36,7 +36,10 @@ _STATUS_TRANSLATIONS = {
     "pending": ("Pendente", "Pending"), "uncertain": ("Incerto", "Uncertain"),
     "confirmed": ("Confirmado", "Confirmed"), "failed": ("Falhou", "Failed"),
     "available": ("Disponível", "Available"), "unavailable": ("Indisponível", "Unavailable"),
-    "unknown": ("Desconhecido", "Unknown"), "not provided": ("Não fornecido", "Not provided"),
+    "unknown": ("Não determinado", "Not determined"),
+    "not_determined": ("Não determinado", "Not determined"),
+    "restricted": ("Parcialmente restringida", "Partially restricted"),
+    "not provided": ("Não fornecido", "Not provided"),
     "available in laboratory": ("Disponível no laboratório", "Available in laboratory"),
     "laboratory catalogue": ("Catálogo de laboratório", "Laboratory catalogue"),
     "not queried in laboratory": ("Não consultado no laboratório", "Not queried in laboratory"),
@@ -77,7 +80,7 @@ def translate_status(value):
 
 def format_binary_bytes(value):
     from maily.services.quota_units import format_binary_bytes as _format
-    return _format(value)
+    return _format(value, decimal_separator="," if resolve_language() == "pt" else ".")
 
 
 _MESSAGE_TRANSLATIONS = {

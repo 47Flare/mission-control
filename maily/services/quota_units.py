@@ -29,11 +29,21 @@ def parse_quota_form(form, *, max_bytes=MAX_QUOTA, minimum_bytes=1):
     return quota_bytes
 
 
-def format_binary_bytes(value):
+def format_binary_bytes(value, *, decimal_separator="."):
     if type(value) is not int or value < 0:
         return "—"
-    if value % GIBIBYTE == 0 and value:
-        return f"{value // GIBIBYTE} GiB"
-    if value % MEBIBYTE == 0:
-        return f"{value // MEBIBYTE} MiB"
+    if decimal_separator not in (".", ","):
+        decimal_separator = "."
+    if value >= GIBIBYTE:
+        amount = value / GIBIBYTE
+        rounded = round(amount, 1)
+        text = f"{int(rounded)}" if rounded.is_integer() else f"{rounded:.1f}"
+        return f"{text.replace('.', decimal_separator)} GiB"
+    if value >= MEBIBYTE:
+        amount = value / MEBIBYTE
+        rounded = round(amount, 1)
+        text = f"{int(rounded)}" if rounded.is_integer() else f"{rounded:.1f}"
+        return f"{text.replace('.', decimal_separator)} MiB"
+    if value == 0:
+        return "0 B"
     return f"{value:,} B"

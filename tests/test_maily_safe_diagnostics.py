@@ -16,6 +16,7 @@ class SafeDiagnosticTests(unittest.TestCase):
         stream = io.StringIO()
         handler = logging.StreamHandler(stream)
         app.logger.addHandler(handler)
+        app.logger.setLevel(logging.INFO)
         try:
             with app.app_context():
                 email_manager._log_mailbox_create_failure(
@@ -31,6 +32,31 @@ class SafeDiagnosticTests(unittest.TestCase):
             audit.record.assert_called_once()
             self.assertNotIn("Synthetic-", repr(audit.record.call_args))
             self.assertNotIn("maily-test@meireles.47flare.com", repr(audit.record.call_args))
+        finally:
+            app.logger.removeHandler(handler)
+
+    def test_confirmed_create_uses_operation_id_for_safe_correlation(self):
+        app = Flask(__name__)
+        audit = Mock()
+        app.extensions["maily.core"] = SimpleNamespace(audit=audit)
+        stream = io.StringIO()
+        handler = logging.StreamHandler(stream)
+        app.logger.addHandler(handler)
+        app.logger.setLevel(logging.INFO)
+        operation_id = "d" * 32
+        try:
+            with app.app_context():
+                email_manager._log_mailbox_create_success(operation_id)
+            output = stream.getvalue()
+            self.assertIn(f"correlation_id={operation_id}", output)
+            self.assertIn(f"operation_id={operation_id}", output)
+            self.assertNotIn("maily-test@meireles.47flare.com", output)
+            self.assertNotIn("password", output.lower())
+            audit.record.assert_called_once()
+            self.assertEqual(audit.record.call_args.args[1:3],
+                             ("account_create.confirmed", operation_id))
+            self.assertIn(f"correlation_id={operation_id}",
+                          audit.record.call_args.args[3])
         finally:
             app.logger.removeHandler(handler)
 
