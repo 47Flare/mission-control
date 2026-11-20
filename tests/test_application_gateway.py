@@ -20,9 +20,9 @@ from werkzeug.serving import make_server
 
 from core.application_gateway import (
     APPLICATION_GATEWAY_AUTHORIZATION_VERSION,
-    GatewayContractError,
     GatewayAuthorizationHost,
     GatewayAuthorizationRequest,
+    GatewayContractError,
     GatewaySessionContext,
     GatewayTargetPolicy,
     create_gateway_authorization_app,
