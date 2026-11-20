@@ -85,10 +85,6 @@ def register_standalone_google(app, *, root, database_path, store, services,
             session.pop("standalone_google_login_role", None)
             return "Não foi possível iniciar a autenticação Google.", 503
 
-    @bp.get("/dashboard/client/login/google")
-    def client_login_start():
-        return redirect("/dashboard/login/google?as=client", code=303)
-
     @bp.post("/dashboard/account/google/link")
     def google_link_start():
         identity = services.identity.current_identity()
