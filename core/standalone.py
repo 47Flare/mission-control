@@ -542,6 +542,10 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         service_is_active=administration.resource_service_is_active,
         service_entitlements=service_entitlements,
         audit=auth.services.audit)
+    from .application_gateway_signon_host import (
+        broker_client_from_config, load_signon_host_config)
+    signon_host_config = load_signon_host_config(root)
+    broker_client = broker_client_from_config(signon_host_config)
     from .plugin_events import SQLitePluginEventOutbox
     event_outbox = SQLitePluginEventOutbox(
         root / "plugin-events.sqlite3", identity=auth.services.identity,
@@ -584,6 +588,8 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
             "core.resource_authorization": resource_authorization,
             "core.dns_resolver": DNSResolver(),
             "sql-manager.sql": sql_manager_port,
+            **({"sql-manager.signon": _StandaloneBrokerCleanupPort(broker_client)}
+               if broker_client is not None else {}),
         })
     try:
         auth = replace(auth, services=services)
@@ -635,6 +641,7 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
     _validate_standalone_imports(set(sys.modules) - before_modules,
                                  manager.sources.values())
     app.extensions["47flare.standalone.config"] = config
+    app.extensions["47flare.administration.store"] = administration
     app.extensions["47flare.dev_test_users.host_enabled"] = dev_test_users_host_enabled
     app.extensions["47flare.plugin_configuration.store"] = plugin_config
     app.extensions["47flare.resource_registry"] = resource_registry
@@ -652,7 +659,9 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
             auth_store=auth.store, plugin_manager=manager,
             resource_registry=resource_registry,
             admin_resource_authorization=resource_authorization,
-            broker_lease_revoker=application_gateway_broker_lease_revoker)
+            broker_lease_revoker=(application_gateway_broker_lease_revoker
+                                  or (broker_client.revoke_session
+                                      if broker_client is not None else None)))
     except Exception as exc:
         raise StandaloneConfigurationError("standalone application gateway configuration is invalid") from exc
     if gateway_host is not None:
@@ -752,6 +761,29 @@ def _serve_application_gateway_host(instance_root: str | Path, bind: str, port: 
     return 0
 
 
+class _StandaloneBrokerCleanupPort:
+    """Narrow plugin capability for bounded, host-mediated lease cleanup."""
+    def __init__(self, client):
+        self._client = client
+
+    def cleanup_expired(self, *, limit=100):
+        return self._client.cleanup_expired(limit=limit)
+
+
+def _serve_sql_manager_signon_broker(instance_root: str | Path) -> int:
+    from .application_gateway_signon_host import build_signon_broker
+    core_app = create_standalone_app(instance_root, acknowledge_plugin_state=False,
+                                     worker_mode=True)
+    manager = None
+    try:
+        _broker_app, server, manager = build_signon_broker(instance_root, core_app)
+        server.serve_forever()
+        return 0
+    finally:
+        if manager is not None:
+            manager.shutdown()
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="python -m core.standalone")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -772,6 +804,10 @@ def main(argv=None) -> int:
     gateway.add_argument("--certificate", required=True)
     gateway.add_argument("--private-key", required=True)
     gateway.add_argument("--client-ca", required=True)
+    signon = commands.add_parser(
+        "serve-sql-manager-signon-broker",
+        help="serve the approved SQL Manager signon broker on its private mTLS listener")
+    signon.add_argument("--instance-root", required=True)
     args = parser.parse_args(argv)
     if args.command == "init":
         root = initialize_standalone_instance(args.instance_root)
@@ -791,6 +827,8 @@ def main(argv=None) -> int:
         return _serve_application_gateway_host(
             args.instance_root, args.bind, args.port, args.certificate,
             args.private_key, args.client_ca)
+    if args.command == "serve-sql-manager-signon-broker":
+        return _serve_sql_manager_signon_broker(args.instance_root)
     return _serve(args.instance_root, args.port)
 
 
