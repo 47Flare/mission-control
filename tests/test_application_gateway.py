@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import _socket
+import re
 from pathlib import Path
 import socket
 import sqlite3
@@ -29,7 +30,9 @@ from core.application_gateway import (
     create_gateway_proxy_app,
     create_mtls_server,
     load_standalone_gateway_host,
+    register_gateway_launch_route,
 )
+from core.dashboard_shell import apply_modular_dashboard_security_headers
 
 def _connect_only_to_loopback(sock, address):
     host = address[0] if isinstance(address, tuple) else address
@@ -264,6 +267,77 @@ class ApplicationGatewayContractTests(unittest.TestCase):
         with self.assertRaises(Exception):
             self.host.exchange_handoff(peer_certificate_sha256=self.gateway_fingerprint,
                                        target_id="sql-manager.database", code=handoff["code"],
+                                       origin="https://db-gateway.example.test")
+
+    def test_launch_document_uses_external_script_and_preserves_strict_csp(self):
+        self._activate_binding()
+        app = Flask("gateway-launch-csp-test")
+        app.secret_key = "synthetic-test-secret-long-enough-for-flask"
+        register_gateway_launch_route(
+            app, self.host,
+            context_from_session=lambda session_data, target_id, account_id, resource_id:
+                self.context,
+            csrf_validate=lambda: True)
+        app.after_request(lambda response: apply_modular_dashboard_security_headers(
+            response, endpoint=request.endpoint))
+        browser = app.test_client()
+
+        response = browser.post(
+            "/dashboard/application-gateway/launch/sql-manager.database",
+            data={"account_id": "acct-a", "resource_id": "db-resource-a"})
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        csp = response.headers["Content-Security-Policy"]
+        self.assertIn('src="/dashboard/application-gateway/handoff.js"', html)
+        self.assertNotRegex(html, r"<script(?:\s[^>]*)?>[^<]+</script>")
+        self.assertIn("script-src 'self'", csp)
+        self.assertIn("form-action https://db-gateway.example.test", csp)
+        self.assertNotIn("unsafe-inline", csp)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertEqual(response.headers["Referrer-Policy"], "no-referrer")
+        self.assertIn('method="post"', html)
+
+        script = browser.get("/dashboard/application-gateway/handoff.js")
+        self.assertEqual(script.status_code, 200)
+        self.assertIn("application/javascript", script.mimetype)
+        self.assertIn("HTMLFormElement.prototype.submit.call(form)",
+                      script.get_data(as_text=True))
+        self.assertNotIn("code", script.get_data(as_text=True))
+        self.assertEqual(script.headers["Cache-Control"], "no-store")
+
+        denied_app = Flask("gateway-launch-csp-denied-test")
+        denied_app.secret_key = app.secret_key
+        register_gateway_launch_route(
+            denied_app, self.host,
+            context_from_session=lambda *_args: self.context,
+            csrf_validate=lambda: False)
+        denied_app.after_request(lambda result: apply_modular_dashboard_security_headers(
+            result, endpoint=request.endpoint))
+        denied = denied_app.test_client().post(
+            "/dashboard/application-gateway/launch/sql-manager.database")
+        self.assertEqual(denied.status_code, 400)
+        self.assertIn("form-action 'self'", denied.headers["Content-Security-Policy"])
+
+    def test_launch_form_handoff_remains_single_use(self):
+        self._activate_binding()
+        app = Flask("gateway-launch-one-time-test")
+        app.secret_key = "synthetic-test-secret-long-enough-for-flask"
+        register_gateway_launch_route(
+            app, self.host,
+            context_from_session=lambda *_args: self.context,
+            csrf_validate=lambda: True)
+        browser = app.test_client()
+        response = browser.post(
+            "/dashboard/application-gateway/launch/sql-manager.database",
+            data={"account_id": "acct-a", "resource_id": "db-resource-a"})
+        code = re.search(r'name="code" value="([^"]+)"',
+                         response.get_data(as_text=True)).group(1)
+        self.host.exchange_handoff(peer_certificate_sha256=self.gateway_fingerprint,
+                                   target_id="sql-manager.database", code=code,
+                                   origin="https://db-gateway.example.test")
+        with self.assertRaises(Exception):
+            self.host.exchange_handoff(peer_certificate_sha256=self.gateway_fingerprint,
+                                       target_id="sql-manager.database", code=code,
                                        origin="https://db-gateway.example.test")
 
     def test_future_requests_fail_closed_on_revocation_or_state_changes(self):

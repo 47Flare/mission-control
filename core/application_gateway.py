@@ -886,7 +886,18 @@ def register_gateway_launch_route(app: Flask, host: GatewayAuthorizationHost, *,
     and must derive (never accept) identity, account and version from the live
     Core session. Only the fixed host policy chooses the destination origin.
     """
-    from flask import make_response, session
+    from flask import make_response, send_from_directory, session
+    from pathlib import Path
+
+    static_root = Path(__file__).resolve().parents[1] / "static"
+
+    @app.get("/dashboard/application-gateway/handoff.js",
+             endpoint="core_application_gateway_handoff_js")
+    def application_gateway_handoff_js():
+        response = send_from_directory(static_root, "application-gateway-handoff.js",
+                                       mimetype="application/javascript")
+        response.headers["Cache-Control"] = "no-store, private, max-age=0"
+        return response
 
     @app.post("/dashboard/application-gateway/launch/<target_id>")
     def launch_application_gateway(target_id):
@@ -914,12 +925,15 @@ def register_gateway_launch_route(app: Flask, host: GatewayAuthorizationHost, *,
                 f'<form id="handoff" method="post" action="{destination}">'
                 f'<input type="hidden" name="code" value="{escaped}">'
                 f'<input type="hidden" name="target_id" value="{target}">'
-                "</form><script>document.getElementById('handoff').submit()</script>")
+                '</form><script src="/dashboard/application-gateway/handoff.js" defer></script>')
         response = make_response(html, 200)
         response.headers["Content-Type"] = "text/html; charset=utf-8"
         response.headers["Cache-Control"] = "no-store, private, max-age=0"
         response.headers["Referrer-Policy"] = "no-referrer"
-        response.headers["Content-Security-Policy"] = "default-src 'none'; form-action " + policy.allowed_origins[0] + "; script-src 'unsafe-inline'; base-uri 'none'"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'none'; script-src 'self'; form-action "
+            + policy.allowed_origins[0]
+            + "; base-uri 'none'; frame-ancestors 'none'")
         return response
 
 
