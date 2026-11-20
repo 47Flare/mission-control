@@ -138,6 +138,23 @@ def create_auth_blueprint(*, oauth_flow, identity_service, sessions, csrf,
             _clear_pending_login()
             return "Não foi possível iniciar a autenticação. Tenta novamente.", 503
 
+    if include_client_routes:
+        @bp.get("/dashboard/client/login")
+        def client_login_page():
+            from urllib.parse import urlencode
+            values = {"as": "client"}
+            if request.args.get("next"):
+                values["next"] = _client_target(request.args.get("next", ""))
+            return redirect("/dashboard/login?" + urlencode(values), code=303)
+
+        @bp.get("/dashboard/client/login/google")
+        def client_login_start():
+            from urllib.parse import urlencode
+            values = {"as": "client"}
+            if request.args.get("next"):
+                values["next"] = _client_target(request.args.get("next", ""))
+            return redirect("/dashboard/login/google?" + urlencode(values), code=303)
+
     @bp.get("/auth/google/callback")
     def oauth_callback():
         mode = session.get("login_mode")

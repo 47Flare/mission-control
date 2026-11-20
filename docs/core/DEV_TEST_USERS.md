@@ -20,7 +20,7 @@ Mesmo com a barreira do host satisfeita, o provisionamento fica desligado por om
 3. Marcar as contas como sintéticas. O Core recusa a marcação se existir membro ativo, credencial, método de autenticação, grant ativo ou entrega de convite.
 4. Selecionar uma identidade pendente já associada exclusivamente à conta sintética, preservando o seu ID permanente; ou criar uma identidade nova diretamente nessa conta.
 5. Introduzir uma password temporária de pelo menos 14 caracteres e confirmar. A password é submetida diretamente ao hash do Core e não aparece na auditoria, nas mensagens de sucesso ou no estado da página.
-6. O utilizador inicia sessão em `/dashboard/login?as=client` com a autenticação local normal. A página de login é partilhada com Superadmin e permite escolher o tipo de acesso. A primeira sessão só pode abrir o formulário de troca de password; a nova password invalida a sessão temporária e exige novo login.
+6. O utilizador inicia sessão em `/dashboard/client/login` com a autenticação local normal. A primeira sessão só pode abrir o formulário de troca de password; a nova password invalida a sessão temporária e exige novo login.
 7. Grants são concedidos separadamente pelo ecrã normal de Permissões. Não há capacidades implícitas; utilizadores sintéticos não podem ser gestores de conta nem pertencer a contas normais.
 8. Desativar um utilizador ou o provisionamento revoga os grants sintéticos e invalida as sessões. A reativação exige nova password temporária e não repõe grants antigos.
 
