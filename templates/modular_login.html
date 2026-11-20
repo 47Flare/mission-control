@@ -83,9 +83,18 @@
         <code>{{ target }}</code>
       </p>
     {% endif %}
-    <a class="button" href="{{ url_for('core_auth.client_login_start' if role == 'client' else 'core_auth.admin_login_start', next=target) }}">
+    <a class="button" href="{{ url_for('core_auth.admin_login_start', **{'as': ('client' if role == 'client' else 'admin'), 'next': target}) }}">
       {{ 'Continue with Google' if language == 'en' else 'Continuar com Google' }}
     </a>
+    <p class="target">
+      {% if role == 'client' %}
+        {{ 'Looking for administration?' if language == 'en' else 'Procuras a administração?' }}
+        <a href="/dashboard/login?as=admin">{{ 'Superadmin sign-in' if language == 'en' else 'Entrada Superadmin' }}</a>
+      {% else %}
+        {{ 'Looking for your customer area?' if language == 'en' else 'Procuras a tua área de cliente?' }}
+        <a href="/dashboard/login?as=client">{{ 'Customer sign-in' if language == 'en' else 'Entrada de cliente' }}</a>
+      {% endif %}
+    </p>
     <a class="back" href="/">{{ 'Back to site' if language == 'en' else 'Voltar ao site' }}</a>
   </main>
 </body>

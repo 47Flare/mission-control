@@ -74,8 +74,11 @@ def register_standalone_google(app, *, root, database_path, store, services,
     bp = Blueprint("standalone_google_auth", __name__)
 
     @bp.get("/dashboard/login/google")
-    def admin_login_start():
-        session["standalone_google_login_role"] = "superadmin"
+    def login_start():
+        role = request.args.get("as", "superadmin")
+        if role not in {"superadmin", "client"}:
+            abort(400)
+        session["standalone_google_login_role"] = role
         try:
             return redirect(flow.start())
         except OAuthFlowError:
@@ -84,12 +87,7 @@ def register_standalone_google(app, *, root, database_path, store, services,
 
     @bp.get("/dashboard/client/login/google")
     def client_login_start():
-        session["standalone_google_login_role"] = "client"
-        try:
-            return redirect(flow.start())
-        except OAuthFlowError:
-            session.pop("standalone_google_login_role", None)
-            return "Não foi possível iniciar a autenticação Google.", 503
+        return redirect("/dashboard/login/google?as=client", code=303)
 
     @bp.post("/dashboard/account/google/link")
     def google_link_start():

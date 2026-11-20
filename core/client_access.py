@@ -129,6 +129,7 @@ class StandaloneClientAccess:
         def require_temporary_password_rotation():
             if (self.password_change_required()
                     and request.path not in {"/dashboard/client/password", "/dashboard/client/login",
+                                             "/dashboard/login",
                                              "/dashboard/logout", "/dashboard/client-activation.js"}):
                 return redirect("/dashboard/client/password", code=303)
 
@@ -163,7 +164,7 @@ class StandaloneClientAccess:
             if not self.store.activate_client(token, password):
                 return render_template("standalone_client_activate.html", token="",
                                        csrf=csrf.token(), error="activation_invalid"), 400
-            return redirect("/dashboard/client/login?activated=1", code=303)
+            return redirect("/dashboard/login?as=client&activated=1", code=303)
 
         @bp.get("/dashboard/client/login")
         def client_login_page():
@@ -172,58 +173,10 @@ class StandaloneClientAccess:
                 if self.password_change_required():
                     return redirect("/dashboard/client/password", code=303)
                 return redirect("/dashboard/select-account", code=303)
-            response = current_app.make_response(render_template(
-                "standalone_client_login.html", csrf=csrf.token(), error=None,
-                activated=request.args.get("activated") == "1",
-                google_enabled=current_app.extensions.get(
-                    "47flare.google_oidc.enabled") is True))
-            response.headers["Cache-Control"] = "no-store"
-            return response
-
-        @bp.post("/dashboard/client/login")
-        def client_login_submit():
-            if csrf.validate_current_request() is not True:
-                abort(400)
-            email, password = request.form.get("email", ""), request.form.get("password", "")
-            try:
-                authenticated = self.store.authenticate_client(
-                    email, password, auth_store=self.auth_store,
-                    remote_addr=request.remote_addr)
-            except Exception:
-                current_app.logger.error("standalone client authentication unavailable")
-                return "O serviço de autenticação está indisponível.", 503
-            if authenticated is None:
-                self.auth_store.emit("auth.client_login", {
-                    "actor_hash": "anonymous", "result": "denied"})
-                return render_template("standalone_client_login.html", csrf=csrf.token(),
-                                       error="invalid_credentials", activated=False), 401
-            old_binding = session.get("standalone_gateway_binding")
-            host = current_app.extensions.get("47flare.application_gateway.host")
-            if host is not None:
-                host.revoke_binding(old_binding)
-            session.clear()
-            session.permanent = True
-            session["standalone_client_id"], session["standalone_client_version"] = authenticated
-            session["standalone_gateway_binding"] = secrets.token_urlsafe(32)
-            host = current_app.extensions.get("47flare.application_gateway.host")
-            if host is not None:
-                host.activate_binding(session_binding=session["standalone_gateway_binding"],
-                                      subject_id=authenticated[0], role="client",
-                                      session_version=authenticated[1])
-            self.auth_store.emit("auth.client_login", {
-                "actor_hash": authenticated[0], "result": "authenticated"})
-            if self.password_change_required():
-                return redirect("/dashboard/client/password", code=303)
-            contexts = self.store.client_contexts(authenticated[0])
-            if not contexts:
-                if host is not None:
-                    host.revoke_binding(session.get("standalone_gateway_binding"))
-                session.clear()
-                abort(403)
-            if len(contexts) == 1:
-                self.select(contexts[0]["account_id"])
-                return redirect("/dashboard/client/", code=303)
-            return redirect("/dashboard/select-account", code=303)
+            query = "?as=client"
+            if request.args.get("activated") == "1":
+                query += "&activated=1"
+            return redirect("/dashboard/login" + query, code=303)
 
         @bp.get("/dashboard/select-account")
         def account_select_page():
@@ -255,7 +208,7 @@ class StandaloneClientAccess:
         def client_password_page():
             identity = self.current_identity()
             if identity is None or identity.role != "client":
-                return redirect("/dashboard/client/login", code=303)
+                return redirect("/dashboard/login?as=client", code=303)
             if not self.password_change_required():
                 return redirect("/dashboard/select-account", code=303)
             response = current_app.make_response(render_template(
@@ -286,13 +239,13 @@ class StandaloneClientAccess:
                 current_app.logger.error("standalone client password rotation failed")
                 return "A alteração da password não está disponível.", 503
             session.clear()
-            return redirect("/dashboard/client/login?password_changed=1", code=303)
+            return redirect("/dashboard/login?as=client&password_changed=1", code=303)
 
         @bp.get("/dashboard/client/resources")
         def client_resources():
             identity = self.current_identity()
             if identity is None or identity.role != "client":
-                return redirect("/dashboard/client/login", code=303)
+                return redirect("/dashboard/login?as=client", code=303)
             decision = self.authorize(AuthorizationRequest(identity, "servers:view"))
             if not decision.allowed:
                 abort(403)

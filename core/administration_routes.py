@@ -277,7 +277,7 @@ def register_administration_routes(app, store, client_access):
             return no_store((render_template("core_superadmin_activate.html", csrf=csrf.token(),
                 language=request.accept_languages.best_match(["pt", "en"]) or "pt",
                 error="invite_invalid"), 400))
-        return no_store(redirect("/dashboard/login?activated=1", code=303))
+        return no_store(redirect("/dashboard/login?as=superadmin&activated=1", code=303))
 
     @app.post("/dashboard/admin/core")
     def core_administration_mutate():
@@ -300,7 +300,7 @@ def register_administration_routes(app, store, client_access):
                     auth_store.emit("auth.superadmin_email_changed", {
                         "actor_hash": identity.subject_id, "result": "changed"})
                     current_app.extensions["47flare.plugin_manager"].services.sessions.invalidate()
-                    return no_store(redirect("/dashboard/login", code=303))
+                    return no_store(redirect("/dashboard/login?as=superadmin", code=303))
                 if action == "superadmin_promote":
                     target = request.form.get("user_id", "")
                     if target == identity.subject_id:

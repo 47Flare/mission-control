@@ -688,12 +688,12 @@ def create_local_auth_components(database_path: str | Path, *, rate_limit_key: b
         renewer=lambda: identity.current_identity() is not None)
     services = CoreServices(identity=identity, authorization=_LocalAuthorization(identity, client_access),
                             audit=store, sessions=sessions)
-    blueprint = _create_local_login_blueprint(store, identity, sessions, csrf)
+    blueprint = _create_local_login_blueprint(store, identity, sessions, csrf, client_access)
     blueprint.register_blueprint(client_access.blueprint(csrf))
     return LocalAuthComponents(services, blueprint, csrf, store, client_access)
 
 
-def _create_local_login_blueprint(store, identity, sessions, csrf):
+def _create_local_login_blueprint(store, identity, sessions, csrf, client_access=None):
     bp = Blueprint("standalone_local_auth", __name__)
 
     @bp.errorhandler(400)
@@ -706,19 +706,32 @@ def _create_local_login_blueprint(store, identity, sessions, csrf):
 
     @bp.get("/dashboard/login")
     def login_page():
-        if identity.current_identity() is not None:
+        active = identity.current_identity()
+        if active is not None:
+            if active.role == "client":
+                if client_access and client_access.password_change_required():
+                    return redirect("/dashboard/client/password", code=303)
+                contexts = client_access.contexts() if client_access else []
+                return redirect("/dashboard/client/" if len(contexts) == 1
+                                else "/dashboard/select-account", code=303)
             return redirect("/dashboard/", code=303)
         language = request.accept_languages.best_match(["pt", "en"]) or "pt"
-        return render_template("standalone_login.html", csrf=csrf.token(), language=language,
-                               password_changed=request.args.get("password_changed") == "1",
-                               google_enabled=current_app.extensions.get(
-                                   "47flare.google_oidc.enabled") is True)
+        role = request.args.get("as", "client")
+        if role not in {"superadmin", "client"}:
+            role = "superadmin"
+        response = current_app.make_response(render_template(
+            "standalone_login.html", csrf=csrf.token(), language=language, login_as=role,
+            password_changed=request.args.get("password_changed") == "1",
+            activated=request.args.get("activated") == "1", error=None,
+            google_enabled=current_app.extensions.get("47flare.google_oidc.enabled") is True))
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     @bp.get("/dashboard/account/password")
     def password_change_page():
         active = identity.current_identity()
         if active is None:
-            return redirect("/dashboard/login", code=303)
+            return redirect("/dashboard/login?as=superadmin", code=303)
         if active.role != "superadmin":
             abort(403)
         return render_template("standalone_password_change.html", csrf=csrf.token())
@@ -754,17 +767,67 @@ def _create_local_login_blueprint(store, identity, sessions, csrf):
         if gateway_host is not None:
             gateway_host.revoke_binding(session.get("standalone_gateway_binding"))
         sessions.invalidate()
-        return redirect("/dashboard/login?password_changed=1", code=303)
+        return redirect("/dashboard/login?as=superadmin&password_changed=1", code=303)
 
     @bp.post("/dashboard/login")
     def login_submit():
+        return _submit_login()
+
+    @bp.post("/dashboard/client/login")
+    def legacy_client_login_submit():
+        return _submit_login(role_override="client")
+
+    def _submit_login(role_override=None):
         if csrf.validate_current_request() is not True:
             abort(400)
-        username = request.form.get("username", "")
+        login_as = role_override or request.form.get("login_as", "superadmin")
+        if login_as not in {"superadmin", "client"}:
+            abort(400)
+        username = request.form.get("username", request.form.get("email", ""))
         password = request.form.get("password", "")
         if len(username) > 254 or len(password) > _PASSWORD_MAX:
             _dummy_verify(password)
-            return _invalid_credentials()
+            return _invalid_credentials(csrf, login_as)
+        if login_as == "client":
+            if client_access is None:
+                _dummy_verify(password)
+                return _invalid_credentials(csrf, login_as)
+            try:
+                authenticated = client_access.store.authenticate_client(
+                    username, password, auth_store=store, remote_addr=request.remote_addr)
+            except Exception:
+                current_app.logger.error("standalone client authentication unavailable")
+                return "O serviço de autenticação está indisponível.", 503
+            if authenticated is None:
+                store.emit("auth.client_login", {"actor_hash": "anonymous", "result": "denied"})
+                return _invalid_credentials(csrf, login_as)
+            old_binding = session.get("standalone_gateway_binding")
+            gateway_host = current_app.extensions.get("47flare.application_gateway.host")
+            if gateway_host is not None:
+                gateway_host.revoke_binding(old_binding)
+            session.clear()
+            session.permanent = True
+            session["standalone_client_id"], session["standalone_client_version"] = authenticated
+            session["standalone_gateway_binding"] = secrets.token_urlsafe(32)
+            if gateway_host is not None:
+                gateway_host.activate_binding(
+                    session_binding=session["standalone_gateway_binding"],
+                    subject_id=authenticated[0], role="client",
+                    session_version=authenticated[1])
+            store.emit("auth.client_login", {
+                "actor_hash": authenticated[0], "result": "authenticated"})
+            if client_access.password_change_required():
+                return redirect("/dashboard/client/password", code=303)
+            contexts = client_access.contexts()
+            if not contexts:
+                if gateway_host is not None:
+                    gateway_host.revoke_binding(session.get("standalone_gateway_binding"))
+                session.clear()
+                abort(403)
+            if len(contexts) == 1:
+                client_access.select(contexts[0]["account_id"])
+                return redirect("/dashboard/client/", code=303)
+            return redirect("/dashboard/select-account", code=303)
         try:
             authenticated = store.verify_login(username, password, request.remote_addr)
         except Exception:
@@ -772,7 +835,7 @@ def _create_local_login_blueprint(store, identity, sessions, csrf):
             return "O serviço de autenticação está indisponível.", 503
         if authenticated is None:
             store.emit("auth.local_login", {"actor_hash": "anonymous", "result": "denied"})
-            return _invalid_credentials()
+            return _invalid_credentials(csrf, login_as)
         try:
             sessions.establish(authenticated)
             _activate_gateway_binding(session, authenticated.subject_id,
@@ -802,7 +865,7 @@ def _create_local_login_blueprint(store, identity, sessions, csrf):
                     or expected_session_version < 1):
                 sessions.invalidate()
                 current_app.logger.error("standalone logout identity is invalid")
-                return redirect("/dashboard/login", code=303)
+                return redirect("/dashboard/login?as=superadmin", code=303)
             try:
                 # The signed cookie supplies only the target key. The store
                 # checks the live role and epoch before advancing authority.
@@ -818,13 +881,18 @@ def _create_local_login_blueprint(store, identity, sessions, csrf):
         store.emit("auth.local_logout", {
             "actor_hash": admin_id if isinstance(admin_id, str) else "anonymous",
             "result": "revoked" if revoked else "already_invalid"})
-        return redirect("/dashboard/client/login" if was_client else "/dashboard/login", code=303)
+        return redirect("/dashboard/login?as=client" if was_client
+                        else "/dashboard/login?as=superadmin", code=303)
 
     return bp
 
 
-def _invalid_credentials():
+def _invalid_credentials(csrf, login_as):
     language = request.accept_languages.best_match(["pt", "en"]) or "pt"
-    message = ("Invalid credentials or account unavailable." if language == "en"
-               else "Credenciais inválidas ou conta indisponível.")
-    return message, 401
+    response = current_app.make_response((render_template(
+        "standalone_login.html", csrf=csrf.token(), language=language,
+        login_as=login_as, password_changed=False, activated=False,
+        error="invalid_credentials",
+        google_enabled=current_app.extensions.get("47flare.google_oidc.enabled") is True), 401))
+    response.headers["Cache-Control"] = "no-store"
+    return response

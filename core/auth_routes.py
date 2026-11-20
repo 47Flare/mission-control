@@ -113,16 +113,25 @@ def create_auth_blueprint(*, oauth_flow, identity_service, sessions, csrf,
 
     @bp.get("/dashboard/login")
     def admin_login_page():
-        return render_login("admin", _admin_target(request.args.get("next", "")),
+        role = request.args.get("as", "admin")
+        if role not in {"admin", "client"} or (role == "client" and not include_client_routes):
+            role = "admin"
+        target = (_client_target(request.args.get("next", "")) if role == "client"
+                  else _admin_target(request.args.get("next", "")))
+        return render_login(role, target,
                             request.accept_languages.best_match(["pt", "en"]) or "pt")
 
     @bp.get("/dashboard/login/google")
     def admin_login_start():
-        target = _admin_target(request.args.get("next", ""))
+        role = request.args.get("as", "admin")
+        if role not in {"admin", "client"} or (role == "client" and not include_client_routes):
+            abort(404)
+        target = (_client_target(request.args.get("next", "")) if role == "client"
+                  else _admin_target(request.args.get("next", "")))
         _clear_pending_login()
         session.permanent = True
-        session["login_target"] = target
-        session["login_mode"] = "admin"
+        session["client_target" if role == "client" else "login_target"] = target
+        session["login_mode"] = role
         try:
             return redirect(oauth_flow.start())
         except OAuthFlowError:
@@ -132,22 +141,19 @@ def create_auth_blueprint(*, oauth_flow, identity_service, sessions, csrf,
     if include_client_routes:
         @bp.get("/dashboard/client/login")
         def client_login_page():
-            return render_login(
-                "client", _client_target(request.args.get("next", "")),
-                request.accept_languages.best_match(["pt", "en"]) or "pt")
+            from urllib.parse import urlencode
+            values = {"as": "client"}
+            if request.args.get("next"):
+                values["next"] = _client_target(request.args.get("next", ""))
+            return redirect("/dashboard/login?" + urlencode(values), code=303)
 
         @bp.get("/dashboard/client/login/google")
         def client_login_start():
-            target = _client_target(request.args.get("next", ""))
-            _clear_pending_login()
-            session.permanent = True
-            session["client_target"] = target
-            session["login_mode"] = "client"
-            try:
-                return redirect(oauth_flow.start())
-            except OAuthFlowError:
-                _clear_pending_login()
-                return "Não foi possível iniciar a autenticação. Tenta novamente.", 503
+            from urllib.parse import urlencode
+            values = {"as": "client"}
+            if request.args.get("next"):
+                values["next"] = _client_target(request.args.get("next", ""))
+            return redirect("/dashboard/login/google?" + urlencode(values), code=303)
 
     @bp.get("/auth/google/callback")
     def oauth_callback():
