@@ -147,7 +147,7 @@ class CoreIdentityOAuthTests(unittest.TestCase):
         response = app.test_client().get(
             "/dashboard/login?next=/dashboard/incidents/" + "a" * 32)
         self.assertEqual(response.status_code, 200)
-        self.assertIn(b"/dashboard/login/google?next=", response.data)
+        self.assertIn(b"/dashboard/login/google?as=admin&amp;next=", response.data)
         self.assertIn(b"/dashboard/incidents/", response.data)
 
     def test_injected_flow_mounts_client_routes_only_with_account_port(self):
@@ -158,9 +158,9 @@ class CoreIdentityOAuthTests(unittest.TestCase):
             enabled_plugins=(), oauth_flow=self.flow,
             account_selection=_AccountSelection(), template_folder=template_folder,
         )
-        response = app.test_client().get("/dashboard/client/login")
+        response = app.test_client().get("/dashboard/login?as=client")
         self.assertEqual(response.status_code, 200)
-        self.assertIn(b"/dashboard/client/login/google?next=", response.data)
+        self.assertIn(b"/dashboard/login/google?as=client&amp;next=", response.data)
 
     def test_injected_core_logout_uses_shared_csrf_guard(self):
         client = self.app.test_client()

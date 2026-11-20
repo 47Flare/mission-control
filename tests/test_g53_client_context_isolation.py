@@ -85,7 +85,7 @@ class G53ClientContextIsolationTests(unittest.TestCase):
         self.clients_b = self.app.test_client()
 
     def _login_and_select(self, browser, account_id):
-        start = browser.get("/dashboard/client/login/google")
+        start = browser.get("/dashboard/login/google?as=client")
         self.assertEqual(start.status_code, 302)
         callback = browser.get(start.headers["Location"])
         self.assertEqual(callback.status_code, 303)

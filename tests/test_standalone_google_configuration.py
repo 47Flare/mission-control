@@ -37,6 +37,9 @@ class StandaloneGoogleConfigurationTests(unittest.TestCase):
             self.assertEqual(page.status_code, 200)
             self.assertIn(b"/dashboard/login/google", page.data)
             self.assertNotIn(admin_id.encode(), page.data)
+            legacy = app.test_client().get("/dashboard/client/login/google")
+            self.assertEqual(legacy.status_code, 303)
+            self.assertEqual(legacy.headers["Location"], "/dashboard/login/google?as=client")
 
 
 if __name__ == "__main__":

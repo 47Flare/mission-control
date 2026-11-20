@@ -80,7 +80,7 @@ class G52DashboardLabAccountContextTests(unittest.TestCase):
                 (self.f.CB, self.f.CA, self.f.NOW, "fixture", self.f.NOW, "fixture"))
 
     def _login(self):
-        response = self.client.get("/dashboard/client/login/google")
+        response = self.client.get("/dashboard/login/google?as=client")
         self.assertEqual(response.status_code, 302)
         callback = self.client.get(response.headers["Location"])
         self.assertEqual(callback.status_code, 303)

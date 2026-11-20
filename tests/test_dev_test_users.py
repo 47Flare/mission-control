@@ -74,9 +74,9 @@ class DevTestUsersTests(unittest.TestCase):
             "password_confirm": password})
 
     def client_login(self, browser, email, password):
-        response = browser.post("/dashboard/client/login", data={
-            "csrf": self.csrf(browser, "/dashboard/client/login"),
-            "email": email, "password": password})
+        response = browser.post("/dashboard/login", data={
+            "csrf": self.csrf(browser, "/dashboard/login?as=client"),
+            "login_as": "client", "username": email, "password": password})
         return response
 
     def test_real_login_forces_rotation_and_accounts_are_isolated(self):

@@ -21,7 +21,7 @@ class CallbackTests(unittest.TestCase):
   def authorize(redirect_uri,**kwargs):
    return redirect('https://synthetic.google.invalid/authorize?state='+kwargs['state'])
   with patch.object(f.auth.google,'authorize_redirect',side_effect=authorize):
-   started=c.get('/dashboard/login/google' if mode=='admin' else '/dashboard/client/login/google',headers=f.H)
+   started=c.get('/dashboard/login/google' if mode=='admin' else '/dashboard/login/google?as=client',headers=f.H)
   state=parse_qs(urlsplit(started.headers['Location']).query)['state'][0]
   if exception is not None:
    provider=patch.object(f.auth.google_provider,'exchange_and_validate',side_effect=exception)
@@ -40,10 +40,11 @@ class CallbackTests(unittest.TestCase):
   from flask import redirect
   for role in ('admin','client'):
    c=f.app.test_client()
-   page='/dashboard/login' if role=='admin' else '/dashboard/client/login'
+   page='/dashboard/login' if role=='admin' else '/dashboard/login?as=client'
    with patch.object(f.auth.google,'authorize_redirect',return_value=redirect('https://synthetic.google.invalid/authorize')) as oauth:
     r=c.get(page,headers=f.H);self.assertEqual(r.status_code,200);self.assertIn(b'Continuar com Google',r.data);oauth.assert_not_called()
-    r=c.get(page+'/google',headers=f.H);self.assertEqual(r.status_code,302);oauth.assert_called_once()
+    start='/dashboard/login/google' if role=='admin' else '/dashboard/login/google?as=client'
+    r=c.get(start,headers=f.H);self.assertEqual(r.status_code,302);oauth.assert_called_once()
  def test_logout_then_dashboard_shows_login_without_oauth(self):
   c=f.session_admin()
   with patch.object(f.auth.google,'authorize_redirect') as oauth:

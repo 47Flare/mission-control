@@ -48,6 +48,15 @@ class StandaloneClientJourneyTests(unittest.TestCase):
             return sess["csrf"]
 
     def login_admin(self):
+        page = self.admin.get("/dashboard/login?as=superadmin")
+        if page.status_code == 200:
+            self.assertIn(b'action="/dashboard/login"', page.data)
+            self.assertIn(b'<option value="superadmin" selected', page.data)
+        else:
+            self.assertEqual(page.status_code, 303)
+            self.assertEqual(page.headers["Location"], "/dashboard/")
+        self.assertEqual(self.admin.get("/dashboard/client/login").headers["Location"],
+                         "/dashboard/login?as=client")
         token = self.csrf(self.admin, "/dashboard/login")
         response = self.admin.post("/dashboard/login", data={
             "username": "owner@example.test", "password": "Synthetic-Superadmin-Passphrase-2030!",
@@ -197,9 +206,13 @@ class StandaloneClientJourneyTests(unittest.TestCase):
             "csrf": self.csrf(self.client, "/dashboard/activate"),
             "token": raw_token, "password": password, "password_confirm": password}).status_code, 400)
 
-        login = self.client.post("/dashboard/client/login", data={
-            "csrf": self.csrf(self.client, "/dashboard/client/login"),
-            "email": "client@example.test", "password": password})
+        login_page = self.client.get("/dashboard/login?as=client")
+        self.assertEqual(login_page.status_code, 200)
+        self.assertIn(b'action="/dashboard/login"', login_page.data)
+        self.assertIn(b'<option value="client" selected', login_page.data)
+        login = self.client.post("/dashboard/login", data={
+            "csrf": self.csrf(self.client, "/dashboard/login?as=client"),
+            "login_as": "client", "username": "client@example.test", "password": password})
         self.assertEqual(login.status_code, 303)
         self.assertIn("Secure", login.headers.get("Set-Cookie", ""))
         self.assertEqual(login.location, "/dashboard/client/")
@@ -257,9 +270,9 @@ class StandaloneClientJourneyTests(unittest.TestCase):
         token = self.app.extensions["47flare.client_access"].issue_activation(user, "owner@example.test")
         password = "Synthetic-Client-Passphrase-2030!"
         self.assertTrue(self.store.activate_client(token, password))
-        login = self.client.post("/dashboard/client/login", data={
-            "csrf": self.csrf(self.client, "/dashboard/client/login"),
-            "email": "client@example.test", "password": password})
+        login = self.client.post("/dashboard/login", data={
+            "csrf": self.csrf(self.client, "/dashboard/login?as=client"),
+            "login_as": "client", "username": "client@example.test", "password": password})
         self.assertEqual(login.location, "/dashboard/select-account")
         selector = self.client.get(login.location)
         self.assertEqual(selector.status_code, 200)

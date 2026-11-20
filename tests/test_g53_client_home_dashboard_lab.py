@@ -73,7 +73,7 @@ class G53ClientHomeDashboardLabTests(unittest.TestCase):
         self.assertIn(("/dashboard/client/", "core_dashboard_client_home"), routes)
 
     def _login(self, mode):
-        path = "/dashboard/client/login/google" if mode == "client" else "/dashboard/login/google"
+        path = "/dashboard/login/google?as=client" if mode == "client" else "/dashboard/login/google"
         start = self.http.get(path)
         self.assertEqual(start.status_code, 302)
         callback = self.http.get(start.headers["Location"])
@@ -109,7 +109,7 @@ class G53ClientHomeDashboardLabTests(unittest.TestCase):
     def test_client_landing_anonymous_admin_and_content(self):
         anonymous = self.http.get("/dashboard/client/")
         self.assertEqual(anonymous.status_code, 302)
-        self.assertEqual(anonymous.headers["Location"], "/dashboard/client/login")
+        self.assertEqual(anonymous.headers["Location"], "/dashboard/login?as=client")
 
         self._login("admin")
         admin = self.http.get("/dashboard/client/")

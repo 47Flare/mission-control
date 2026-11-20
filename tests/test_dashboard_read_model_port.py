@@ -101,7 +101,7 @@ class DashboardReadModelPortTests(unittest.TestCase):
             })
 
         http = app.test_client()
-        start = http.get("/dashboard/client/login/google")
+        start = http.get("/dashboard/login/google?as=client")
         self.assertEqual(start.status_code, 302)
         callback = http.get(start.headers["Location"])
         self.assertEqual(callback.status_code, 303)

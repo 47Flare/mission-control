@@ -113,7 +113,7 @@ class G54ClientContextRevocationTests(unittest.TestCase):
             )
 
     def _login_and_select(self, browser, context_client_id, access_client_id):
-        started = browser.get("/dashboard/client/login/google")
+        started = browser.get("/dashboard/login/google?as=client")
         self.assertEqual(started.status_code, 302)
         callback = browser.get(started.headers["Location"])
         self.assertEqual(callback.status_code, 303)
