@@ -35,6 +35,8 @@ O Core usa `ApplicationGatewayBrokerClient` para revogar leases sincronamente e 
 
 O proxy aceita uma CA privada por target para validar TLS do upstream. A verificação TLS permanece ativa; o ficheiro opcional `target_upstream_ca` apenas seleciona a CA do upstream, não desliga hostname/cert validation. O upstream phpMyAdmin tem de ficar num listener privado com ACL no CT 47003 limitada ao proxy `10.50.0.100`.
 
+O provider SQL expõe `application_gateway_target_ready(...)` apenas como indicador de interface. Este método revalida a conta, o serviço, os entitlements e a configuração do servidor; o host confirma ainda a política Gateway, a sessão atual, a permissão e o recurso no Registry. Um resultado positivo não autoriza o handoff: a rota de lançamento repete as verificações e o Gateway volta a autorizar cada pedido.
+
 Esta documentação e os testes locais não demonstram, por si, que o listener mTLS, a rota Edge, o broker SQL, SignonScript ou MariaDB estejam operacionais no CT. A conclusão exige HTTP real pelo vhost e provas A/B de leitura, negação e revogação no laboratório descartável.
 
 ## Prova local

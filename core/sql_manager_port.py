@@ -35,7 +35,8 @@ class SqlManagerHostPort:
     def __init__(self, instance_root, *, identity, authorization, client_context,
                  account_context_resolver, service_id_resolver,
                  service_is_active, service_entitlements, audit=None,
-                 adapter_provider_factory=None, mariadb_config_factory=None):
+                 adapter_provider_factory=None, mariadb_config_factory=None,
+                 gateway_target_ready=None):
         self._root = Path(instance_root).resolve(strict=True)
         self._identity = identity
         self._authorization = authorization
@@ -47,6 +48,7 @@ class SqlManagerHostPort:
         self._audit = audit
         self._adapter_provider_factory = adapter_provider_factory
         self._mariadb_config_factory = mariadb_config_factory
+        self._gateway_target_ready = gateway_target_ready
 
     def for_plugin(self, plugin_id, permissions=(), services=()):
         if (plugin_id != "sql-manager" or "sql-manager.sql" not in services
@@ -357,6 +359,30 @@ class _ScopedSqlManagerPort:
         if len(ids) != 1:
             raise SqlManagerPortDenied("sql_server_selection_required")
         return self.for_server(account_id, ids[0])
+
+    def application_gateway_target_ready(self, *, target_id, account_id,
+                                         server_id, resource_id):
+        """Expose only readiness for a host-approved Gateway target.
+
+        This is a presentation hint, not an authorization decision. The
+        Gateway launch route still derives the live session context and
+        revalidates membership, service, permission and Resource Registry
+        immediately before issuing a handoff.
+        """
+        if ("sql-manager:view" not in self._permissions
+                or not isinstance(target_id, str) or not target_id
+                or not isinstance(resource_id, str) or not resource_id
+                or not callable(self._host._gateway_target_ready)):
+            return False
+        try:
+            # Recheck client identity/account, service association,
+            # entitlement, selected SQL server and private server config.
+            self._host._config_resolver(account_id, server_id)
+            return self._host._gateway_target_ready(
+                target_id=target_id, account_id=account_id,
+                server_id=server_id, resource_id=resource_id) is True
+        except Exception:
+            return False
 
 
 class _LazyAdapterProvider:
