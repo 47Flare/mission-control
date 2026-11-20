@@ -295,6 +295,9 @@ class ApplicationGatewayContractTests(unittest.TestCase):
         self.assertNotIn("unsafe-inline", csp)
         self.assertEqual(response.headers["Cache-Control"], "no-store")
         self.assertEqual(response.headers["Referrer-Policy"], "no-referrer")
+        request_id = response.headers["X-Atlas-Request-ID"]
+        self.assertRegex(request_id, r"^[a-f0-9]{24}$")
+        self.assertIn(f'name="request_id" value="{request_id}"', html)
         self.assertIn('method="post"', html)
 
         script = browser.get("/dashboard/application-gateway/handoff.js")
@@ -672,13 +675,30 @@ class ApplicationGatewayContractTests(unittest.TestCase):
         with patch.object(socket.socket, "connect", _connect_only_to_loopback):
             browser = requests.Session()
             base = origin + "/application-gateway/sql-manager"
-            rejected = browser.post(base + "/__atlas/handoff",
-                data={"code": launch["code"], "target_id": "sql-manager.database"},
-                headers={"Origin": "https://attacker.example.test"},
-                verify=str(ca_path), timeout=5)
+            with self.assertLogs(gateway_app.logger, level="WARNING") as captured:
+                rejected = browser.post(base + "/__atlas/handoff",
+                    data={"code": launch["code"], "target_id": "sql-manager.database",
+                          "request_id": "0" * 24},
+                    headers={"Origin": "https://attacker.example.test"},
+                    verify=str(ca_path), timeout=5)
             self.assertEqual(rejected.status_code, 400)
+            self.assertEqual(rejected.headers.get("X-Atlas-Request-ID"), "0" * 24)
+            rejected_log = "\n".join(captured.output)
+            self.assertIn("reason=gateway_launch_origin_rejected", rejected_log)
+            self.assertNotIn(launch["code"], rejected_log)
+            self.assertNotIn("attacker.example.test", rejected_log)
+            with self.assertLogs(gateway_app.logger, level="WARNING") as captured:
+                mismatched = browser.post(base + "/__atlas/handoff",
+                    data={"code": launch["code"], "target_id": "other.target",
+                          "request_id": "1" * 24},
+                    headers={"Origin": "https://core.example.test"},
+                    verify=str(ca_path), timeout=5)
+            self.assertEqual(mismatched.status_code, 400)
+            self.assertIn("reason=gateway_target_id_mismatch", "\n".join(captured.output))
+            self.assertNotIn(launch["code"], "\n".join(captured.output))
             response = browser.post(base + "/__atlas/handoff",
-                data={"code": launch["code"], "target_id": "sql-manager.database"},
+                data={"code": launch["code"], "target_id": "sql-manager.database",
+                      "request_id": "2" * 24},
                 headers={"Origin": "https://core.example.test"},
                 verify=str(ca_path), timeout=5, allow_redirects=False)
             self.assertEqual(response.status_code, 303)
@@ -756,7 +776,8 @@ class ApplicationGatewayContractTests(unittest.TestCase):
             other_launch = self.host.create_handoff(gateway_id="gateway-lab",
                 target_id="sql-manager.database", context=self.context, origin=origin)
             other_browser.post(base + "/__atlas/handoff",
-                data={"code": other_launch["code"], "target_id": "sql-manager.database"},
+                data={"code": other_launch["code"], "target_id": "sql-manager.database",
+                      "request_id": "3" * 24},
                 headers={"Origin": "https://core.example.test"}, verify=str(ca_path),
                 timeout=5, allow_redirects=False)
             self.assertEqual(other_browser.get(base + "/marker", verify=str(ca_path),

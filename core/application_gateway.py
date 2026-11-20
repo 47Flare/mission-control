@@ -27,6 +27,7 @@ from werkzeug.serving import make_server
 APPLICATION_GATEWAY_AUTHORIZATION_VERSION = "1.1.0"
 _ID = re.compile(r"^[a-z][a-z0-9_.:-]{0,127}$")
 _OPAQUE = re.compile(r"^[A-Za-z0-9_-]{40,128}$")
+_REQUEST_ID = re.compile(r"^[a-f0-9]{24}$")
 _METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
 
 
@@ -804,11 +805,18 @@ def create_gateway_authorization_app(host: GatewayAuthorizationHost) -> Flask:
 
     @app.post("/application-gateway/v1/exchange")
     def exchange():
+        request_id = request.headers.get("X-Atlas-Request-ID", "")
+        if not _REQUEST_ID.fullmatch(request_id):
+            request_id = "unavailable"
         fingerprint = peer_gateway()
         if fingerprint is None:
+            app.logger.warning("gateway_exchange_denied request_id=%s reason=mtls_peer_missing",
+                               request_id)
             return jsonify(error="gateway_authentication_required"), 401
         data = request.get_json(silent=True)
         if not isinstance(data, dict) or set(data) != {"target_id", "code"}:
+            app.logger.warning("gateway_exchange_denied request_id=%s reason=request_shape_invalid",
+                               request_id)
             return jsonify(error="request_invalid"), 400
         try:
             result = host.exchange_handoff(
@@ -816,7 +824,10 @@ def create_gateway_authorization_app(host: GatewayAuthorizationHost) -> Flask:
                 target_id=data.get("target_id", ""), code=data.get("code", ""),
                 origin=request.headers.get("Origin", ""))
         except GatewayContractError:
+            app.logger.warning("gateway_exchange_denied request_id=%s reason=handoff_rejected",
+                               request_id)
             return jsonify(error="exchange_denied"), 403
+        app.logger.info("gateway_exchange_accepted request_id=%s", request_id)
         return jsonify(result), 201
 
     @app.post("/application-gateway/v1/authorize")
@@ -901,7 +912,10 @@ def register_gateway_launch_route(app: Flask, host: GatewayAuthorizationHost, *,
 
     @app.post("/dashboard/application-gateway/launch/<target_id>")
     def launch_application_gateway(target_id):
+        request_id = secrets.token_hex(12)
         if csrf_validate() is not True:
+            app.logger.info("gateway_handoff_denied request_id=%s reason=csrf_invalid",
+                            request_id)
             return jsonify(error="csrf_invalid"), 400
         candidates = [policy for (_gateway, target), policy in host.policies.items()
                       if target == target_id]
@@ -916,20 +930,27 @@ def register_gateway_launch_route(app: Flask, host: GatewayAuthorizationHost, *,
                                           target_id=target_id, context=context,
                                           origin=policy.allowed_origins[0])
         except Exception:
+            app.logger.info("gateway_handoff_denied request_id=%s reason=authorization_or_context_rejected",
+                            request_id)
             return jsonify(error="gateway_target_unavailable"), 403
+        app.logger.info("gateway_handoff_created request_id=%s target_id=%s",
+                        request_id, target_id)
         destination = policy.allowed_origins[0] + policy.gateway_path + "/__atlas/handoff"
         code = handoff["code"]
         escaped = code.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;")
         target = target_id.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;")
+        correlation = request_id
         html = ("<!doctype html><meta charset=utf-8><title>Opening application</title>"
                 f'<form id="handoff" method="post" action="{destination}">'
                 f'<input type="hidden" name="code" value="{escaped}">'
                 f'<input type="hidden" name="target_id" value="{target}">'
+                f'<input type="hidden" name="request_id" value="{correlation}">'
                 '</form><script src="/dashboard/application-gateway/handoff.js" defer></script>')
         response = make_response(html, 200)
         response.headers["Content-Type"] = "text/html; charset=utf-8"
         response.headers["Cache-Control"] = "no-store, private, max-age=0"
         response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["X-Atlas-Request-ID"] = request_id
         response.headers["Content-Security-Policy"] = (
             "default-src 'none'; script-src 'self'; form-action "
             + policy.allowed_origins[0]
@@ -1066,23 +1087,58 @@ def create_gateway_proxy_app(*, target_upstreams: Mapping[str, str],
                    and path_matches(request.path, base_paths[target])]
         return matches[0] if len(matches) == 1 else None
 
+    def handoff_rejection_reason():
+        request_id = request.form.get("request_id", "")
+        if not _REQUEST_ID.fullmatch(request_id):
+            request_id = secrets.token_hex(12)
+            reason = "correlation_id_missing_or_invalid"
+        else:
+            reason = None
+        host_targets = [target for target, origin in origins.items()
+                        if urlsplit(origin).netloc.lower() == request.host.lower()]
+        path_targets = [target for target, prefix in base_paths.items()
+                        if path_matches(request.path, prefix)]
+        target_id = target_for_request()
+        if reason is None:
+            if len(host_targets) != 1:
+                reason = "gateway_host_unmatched"
+            elif len(path_targets) != 1:
+                reason = "gateway_path_prefix_unmatched"
+            elif target_id is None:
+                reason = "gateway_target_ambiguous"
+            elif request.scheme != "https":
+                reason = "gateway_https_required"
+            elif request.path != app_path(target_id, "/__atlas/handoff"):
+                reason = "gateway_handoff_path_mismatch"
+            elif request.form.get("target_id", "") != target_id:
+                reason = "gateway_target_id_mismatch"
+            elif request.headers.get("Origin", "") not in launch_origins[target_id]:
+                reason = "gateway_launch_origin_rejected"
+            elif not _OPAQUE.fullmatch(request.form.get("code", "")):
+                reason = "gateway_handoff_code_invalid"
+        return request_id, target_id, reason
+
     def redeem_handoff():
         """Redeem the browser POST after the configured prefix is matched."""
         code = request.form.get("code", "")
         target_id = target_for_request()
-        if (target_id is None or request.scheme != "https"
-                or request.path != app_path(target_id, "/__atlas/handoff")
-                or request.form.get("target_id", "") != target_id
-                or request.headers.get("Origin", "") not in launch_origins[target_id]
-                or not _OPAQUE.fullmatch(code)):
-            abort(400)
+        request_id, diagnostic_target, rejection = handoff_rejection_reason()
+        if rejection is not None:
+            app.logger.warning("gateway_handoff_rejected request_id=%s target_id=%s reason=%s",
+                               request_id, diagnostic_target or "unmatched", rejection)
+            response = make_response("Bad Request", 400)
+            response.headers["X-Atlas-Request-ID"] = request_id
+            response.headers["Cache-Control"] = "no-store, private, max-age=0"
+            return response
         origin = origins[target_id]
         try:
             client = new_http_session()
             try:
                 response = client.post(host_authorize_url.rstrip("/") + "/exchange",
                                        json={"target_id": target_id, "code": code},
-                                       headers={"Origin": origin}, cert=(certificate, private_key),
+                                       headers={"Origin": origin,
+                                                "X-Atlas-Request-ID": request_id},
+                                       cert=(certificate, private_key),
                                        verify=host_ca, timeout=request_timeout)
             finally:
                 client.close()
@@ -1090,7 +1146,14 @@ def create_gateway_proxy_app(*, target_upstreams: Mapping[str, str],
             payload = response.json()
             if not _OPAQUE.fullmatch(payload.get("session_handle", "")):
                 abort(503)
+        except requests.HTTPError as exc:
+            status = exc.response.status_code if exc.response is not None else "unknown"
+            app.logger.warning("gateway_handoff_exchange_failed request_id=%s status=%s",
+                               request_id, status)
+            abort(503)
         except (requests.RequestException, ValueError):
+            app.logger.warning("gateway_handoff_exchange_failed request_id=%s reason=transport_or_response_invalid",
+                               request_id)
             abort(503)
         browser_session.clear()
         browser_session.permanent = True
@@ -1104,7 +1167,11 @@ def create_gateway_proxy_app(*, target_upstreams: Mapping[str, str],
         finally:
             db.close()
         browser_session["gateway_sid"] = sid
-        return redirect(app_path(target_id), code=303)
+        result = redirect(app_path(target_id), code=303)
+        result.headers["X-Atlas-Request-ID"] = request_id
+        app.logger.info("gateway_handoff_redeemed request_id=%s target_id=%s",
+                        request_id, target_id)
+        return result
 
     app.add_url_rule("/__atlas/handoff", endpoint="redeem_handoff_default",
                      view_func=redeem_handoff, methods=["POST"])
