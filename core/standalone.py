@@ -532,6 +532,15 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         administration, auth.services.identity, auth.services.authorization,
         client_context, account_context, administration.resource_service_id_for_key,
         audit=auth.services.audit)
+    gateway_readiness = {}
+
+    def sql_gateway_target_ready(*, target_id, account_id, server_id, resource_id):
+        check = gateway_readiness.get("check")
+        if not callable(check):
+            return False
+        return check(target_id=target_id, account_id=account_id,
+                     server_id=server_id, resource_id=resource_id)
+
     from .sql_manager_port import SqlManagerHostPort
     sql_manager_port = SqlManagerHostPort(
         root, identity=auth.services.identity,
@@ -541,7 +550,8 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         service_id_resolver=administration.resource_service_id_for_key,
         service_is_active=administration.resource_service_is_active,
         service_entitlements=service_entitlements,
-        audit=auth.services.audit)
+        audit=auth.services.audit,
+        gateway_target_ready=sql_gateway_target_ready)
     from .application_gateway_signon_host import (
         broker_client_from_config, load_signon_host_config)
     signon_host_config = load_signon_host_config(root)
@@ -665,6 +675,40 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
     except Exception as exc:
         raise StandaloneConfigurationError("standalone application gateway configuration is invalid") from exc
     if gateway_host is not None:
+        def check_sql_gateway_target(*, target_id, account_id, server_id, resource_id):
+            policies = [policy for (_gateway, target), policy in gateway_host.policies.items()
+                        if target == target_id]
+            if len(policies) != 1:
+                return False
+            policy = policies[0]
+            if (policy.plugin_id != "sql-manager"
+                    or policy.service_key != "sql-manager.sql"
+                    or policy.permission != "sql-manager:view"
+                    or policy.resource_type != "database"
+                    or policy.broker_id is None
+                    or policy.gateway_id not in set(gateway_host.certificates.values())
+                    or policy.broker_id not in set(gateway_host.broker_certificates.values())
+                    or broker_client is None
+                    or manager.states.get("sql-manager") != "enabled"):
+                return False
+            try:
+                from flask import session as current_session
+                standalone_launch_context(
+                    session_data=current_session, target_id=target_id,
+                    account_id=account_id, resource_id=resource_id,
+                    host=gateway_host, identity_service=manager.services.identity,
+                    administration=administration, plugin_manager=manager,
+                    resource_registry=resource_registry)
+                # The configured private SQL endpoint must be a server
+                # assigned to this account; _config_resolver above also
+                # revalidates its service entitlement and private settings.
+                assignment = sql_manager_port._read_configuration()["accounts"].get(account_id)
+                return (isinstance(assignment, dict)
+                        and server_id in assignment.get("server_ids", ()))
+            except Exception:
+                return False
+
+        gateway_readiness["check"] = check_sql_gateway_target
         app.extensions["47flare.application_gateway.host"] = gateway_host
         register_gateway_launch_route(
             app, gateway_host,

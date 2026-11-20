@@ -129,6 +129,11 @@ class SqlManagerHostPortTests(unittest.TestCase):
         self.active = True
         self.audit = _Audit()
         self.provider_factories = []
+        self.gateway_readiness_calls = []
+
+        def gateway_readiness(**values):
+            self.gateway_readiness_calls.append(values)
+            return True
 
         def make_provider(resolver):
             self.provider_factories.append(resolver)
@@ -147,7 +152,8 @@ class SqlManagerHostPortTests(unittest.TestCase):
             service_entitlements=self.entitlements,
             audit=self.audit,
             adapter_provider_factory=make_provider,
-            mariadb_config_factory=_MariaDBConfig)
+            mariadb_config_factory=_MariaDBConfig,
+            gateway_target_ready=gateway_readiness)
         self.scoped = self.port.for_plugin(
             "sql-manager",
             ("sql-manager:view", "sql-manager:manage", "sql-manager:delete",
@@ -194,6 +200,33 @@ class SqlManagerHostPortTests(unittest.TestCase):
         self.entitlements.available = False
         with self.assertRaises(SqlManagerPortDenied):
             self.scoped.server_ids_for_account("acct-test-a")
+
+    def test_gateway_readiness_rechecks_account_server_entitlement_and_resource_callback(self):
+        self.assertTrue(self.scoped.application_gateway_target_ready(
+            target_id="sql-manager.database", account_id="acct-test-a",
+            server_id="lab-mariadb", resource_id="db-resource-a"))
+        self.assertEqual(self.gateway_readiness_calls[-1], {
+            "target_id": "sql-manager.database", "account_id": "acct-test-a",
+            "server_id": "lab-mariadb", "resource_id": "db-resource-a"})
+
+        self.active = False
+        self.assertFalse(self.scoped.application_gateway_target_ready(
+            target_id="sql-manager.database", account_id="acct-test-a",
+            server_id="lab-mariadb", resource_id="db-resource-a"))
+        self.active = True
+        self.assertFalse(self.scoped.application_gateway_target_ready(
+            target_id="sql-manager.database", account_id="acct-test-b",
+            server_id="lab-mariadb", resource_id="db-resource-a"))
+
+        self.scoped._host._gateway_target_ready = lambda **_values: False
+        self.assertFalse(self.scoped.application_gateway_target_ready(
+            target_id="sql-manager.database", account_id="acct-test-a",
+            server_id="lab-mariadb", resource_id="db-resource-a"))
+
+        self.scoped._host._gateway_target_ready = None
+        self.assertFalse(self.scoped.application_gateway_target_ready(
+            target_id="sql-manager.database", account_id="acct-test-a",
+            server_id="lab-mariadb", resource_id="db-resource-a"))
 
     def test_superadmin_uses_delegated_account_context_and_still_checks_authorization(self):
         self.identity.role = "superadmin"
