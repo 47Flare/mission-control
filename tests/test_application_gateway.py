@@ -22,6 +22,7 @@ from core.application_gateway import (
     APPLICATION_GATEWAY_AUTHORIZATION_VERSION,
     GatewayAuthorizationHost,
     GatewayAuthorizationRequest,
+    GatewayContractError,
     GatewaySessionContext,
     GatewayTargetPolicy,
     create_gateway_authorization_app,
@@ -157,7 +158,8 @@ class ApplicationGatewayContractTests(unittest.TestCase):
         }
         (instance / "application-gateway.json").write_text(json.dumps(config), encoding="utf-8")
         manifest = types.SimpleNamespace(
-            services=("sql-manager.sql",), permissions=("sql-manager:view",),
+            name="sql-manager", services=("sql-manager.sql",),
+            permissions=("sql-manager:view",),
             resource_types=({"id": "database"},))
         host = load_standalone_gateway_host(
             instance_root=instance, administration=types.SimpleNamespace(),
@@ -170,6 +172,52 @@ class ApplicationGatewayContractTests(unittest.TestCase):
         self.assertEqual(host.policies[("gateway-sql", "sql-manager.database")].permission,
                          "sql-manager:view")
         self.assertEqual(host.broker_certificates, {"b" * 64: "sql-manager-broker"})
+
+    def test_host_policy_rejection_reports_the_exact_manifest_mismatch(self):
+        instance = Path(self.temp.name) / "policy-preflight"
+        instance.mkdir()
+        base = {
+            "format": 1,
+            "gateways": [{
+                "gateway_id": "gateway-sql", "certificate_sha256": "a" * 64,
+                "target_id": "sql-manager.database", "plugin_id": "sql-manager",
+                "service_key": "sql-manager.sql", "permission": "sql-manager:view",
+                "resource_type": "database", "allowed_origins": ["https://db.example.test"],
+                "launch_origins": ["https://core.example.test"],
+            }],
+        }
+        declared = types.SimpleNamespace(
+            name="sql-manager", services=("sql-manager.sql",),
+            permissions=("sql-manager:view",), resource_types=({"id": "database"},))
+        cases = (
+            ("plugin_not_in_composition", None),
+            ("plugin_identity_mismatch", types.SimpleNamespace(
+                name="other-plugin", services=declared.services,
+                permissions=declared.permissions, resource_types=declared.resource_types)),
+            ("service_not_declared", types.SimpleNamespace(
+                name="sql-manager", services=(), permissions=declared.permissions,
+                resource_types=declared.resource_types)),
+            ("permission_not_declared", types.SimpleNamespace(
+                name="sql-manager", services=declared.services, permissions=(),
+                resource_types=declared.resource_types)),
+            ("resource_not_declared", types.SimpleNamespace(
+                name="sql-manager", services=declared.services,
+                permissions=declared.permissions, resource_types=())),
+        )
+        for reason, manifest in cases:
+            with self.subTest(reason=reason):
+                (instance / "application-gateway.json").write_text(
+                    json.dumps(base), encoding="utf-8")
+                sources = ({} if manifest is None else {
+                    "sql-manager": types.SimpleNamespace(manifest=manifest)})
+                manager = types.SimpleNamespace(sources=sources)
+                with self.assertRaises(GatewayContractError) as captured:
+                    load_standalone_gateway_host(
+                        instance_root=instance, administration=types.SimpleNamespace(),
+                        auth_store=types.SimpleNamespace(), plugin_manager=manager,
+                        resource_registry=types.SimpleNamespace())
+                self.assertEqual(str(captured.exception.__cause__),
+                                 "gateway_policy_" + reason)
 
     def test_gateway_v11_schema_keeps_v10_session_table_insert_compatible(self):
         db = sqlite3.connect(self.host.path)

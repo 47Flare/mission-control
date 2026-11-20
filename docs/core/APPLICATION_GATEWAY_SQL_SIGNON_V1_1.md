@@ -4,6 +4,35 @@
 
 Este documento complementa [Application Gateway Authorization](APPLICATION_GATEWAY_AUTHORIZATION_V1.md). Mantém Plugin Contract `1.0`, Core API `1.1.0` e Resource Registry `v1`; versiona a extensão Gateway para `1.1.0`. O SQL Manager não deve importar módulos Python internos do Core nem consultar as stores do Atlas.
 
+## Preflight obrigatório de uma candidata
+
+Antes de trocar a release Core ou instalar uma distribuição SQL Manager nova,
+executar `python -m core.gateway_preflight` com o mesmo interpretador e a
+mesma venv que o serviço standalone utiliza. O comando recebe os ficheiros
+privados exatos que serão publicados; não os reconstrói nem altera o estado:
+
+```sh
+/opt/47flare-core-standalone/venv/bin/python -m core.gateway_preflight \
+  --instance-root /opt/47flare-core-standalone/instance \
+  --gateway-config /opt/47flare-core-standalone/staging/application-gateway.json \
+  --plugin-catalog /opt/47flare-core-standalone/staging/plugins.json \
+  --wheel /opt/47flare-core-standalone/staging/47flare_sql_manager_plugin-0.7.1-py3-none-any.whl
+```
+
+O preflight resolve a distribuição pelo catálogo host-owned e pelo mesmo
+loader verificado do arranque, compara os ficheiros instalados com a wheel,
+valida a política Gateway através do mesmo loader de startup e lê Desired,
+Applied e `composition_id` sem escrever nas stores. O resultado inclui SHA-256
+da configuração, catálogo e wheel, target, identidade, serviço, capacidade,
+recurso e compatibilidade Core. Não imprime fingerprints, caminhos internos,
+segredos ou conteúdo da configuração.
+
+Só publicar se `status=pass`. Copiar os mesmos bytes dos ficheiros de staging
+para os caminhos efetivos e comparar novamente os SHA-256 antes do restart.
+Em caso de falha, o código `reason` identifica o campo rejeitado; o loader
+continua fail-closed. A validação sintética da função não substitui o preflight
+executado contra os ficheiros privados da candidata real.
+
 ## IDs e política aprovada
 
 O host deve configurar o target com estes identificadores, que correspondem ao manifesto SQL Manager 0.6.3:

@@ -1338,11 +1338,17 @@ def load_standalone_gateway_host(*, instance_root, administration, auth_store,
             certificates[fingerprint] = entry["gateway_id"]
             source = plugin_manager.sources.get(entry["plugin_id"])
             manifest = getattr(source, "manifest", None)
-            if (manifest is None or entry["service_key"] not in manifest.services
-                    or entry["permission"] not in manifest.permissions
-                    or entry["resource_type"] not in {
-                        item.get("id") for item in manifest.resource_types}):
-                raise ValueError("gateway_policy_not_declared_by_plugin")
+            if manifest is None:
+                raise ValueError("gateway_policy_plugin_not_in_composition")
+            if manifest.name != entry["plugin_id"]:
+                raise ValueError("gateway_policy_plugin_identity_mismatch")
+            if entry["service_key"] not in manifest.services:
+                raise ValueError("gateway_policy_service_not_declared")
+            if entry["permission"] not in manifest.permissions:
+                raise ValueError("gateway_policy_permission_not_declared")
+            if entry["resource_type"] not in {
+                    item.get("id") for item in manifest.resource_types}:
+                raise ValueError("gateway_policy_resource_not_declared")
             broker_id = entry.get("broker_id")
             if broker_id is not None and broker_id not in set(broker_certificates.values()):
                 raise ValueError("gateway_broker_not_approved")
