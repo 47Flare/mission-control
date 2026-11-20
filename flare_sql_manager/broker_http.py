@@ -212,6 +212,25 @@ def create_broker_app(*, broker, phpmyadmin_fingerprints, core_fingerprints,
             return jsonify(error="revoke_pending"), 503
         return jsonify(status="revoked")
 
+    @app.post("/v1/leases/cleanup")
+    def cleanup_expired_leases():
+        if request.environ.get("sql_manager.broker_peer_role") != "core":
+            abort(403)
+        data = payload({"limit"})
+        limit = data["limit"]
+        # Reject bool (a subclass of int), floats, strings and unbounded work.
+        if type(limit) is not int or not 1 <= limit <= 1000:
+            return jsonify(error="cleanup_limit_invalid"), 400
+        try:
+            cleaned = broker.cleanup_expired(limit=limit)
+        except Exception:
+            # Keep storage/SQL details out of the host response. The worker
+            # can retry; failed leases remain pending/revoking for recovery.
+            return jsonify(error="cleanup_unavailable"), 503
+        if type(cleaned) is not int or cleaned < 0 or cleaned > limit:
+            return jsonify(error="cleanup_unavailable"), 503
+        return jsonify(status="ok", cleaned=cleaned)
+
     return app
 
 

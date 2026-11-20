@@ -211,6 +211,62 @@ class SignonBrokerTests(unittest.TestCase):
             environ_overrides={"werkzeug.socket": PeerSocket(pma_der)})
         self.assertEqual(pma_revoke.status_code, 403)
 
+    def test_mtls_cleanup_is_core_only_bounded_and_sanitized(self):
+        result = self.broker.issue("R" * 48, "a_client")
+        self.now += timedelta(minutes=2)
+        pma_der = b"synthetic phpMyAdmin cleanup client certificate"
+        core_der = b"synthetic Atlas Core cleanup client certificate"
+
+        class PeerSocket:
+            def __init__(self, der):
+                self.der = der
+
+            def getpeercert(self, binary_form=False):
+                return self.der if binary_form else {}
+
+        app = create_broker_app(
+            broker=self.broker,
+            phpmyadmin_fingerprints={hashlib.sha256(pma_der).hexdigest()},
+            core_fingerprints={hashlib.sha256(core_der).hexdigest()},
+        )
+        client = app.test_client()
+        anonymous = client.post("/v1/leases/cleanup", json={"limit": 1})
+        self.assertEqual(anonymous.status_code, 401)
+        pma = client.post("/v1/leases/cleanup", json={"limit": 1},
+                          environ_overrides={"werkzeug.socket": PeerSocket(pma_der)})
+        self.assertEqual(pma.status_code, 403)
+        for invalid in (True, 0, 1001, 1.5, "1"):
+            response = client.post("/v1/leases/cleanup", json={"limit": invalid},
+                                   environ_overrides={"werkzeug.socket": PeerSocket(core_der)})
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(response.json, {"error": "cleanup_limit_invalid"})
+        core = client.post("/v1/leases/cleanup", json={"limit": 1},
+                           environ_overrides={"werkzeug.socket": PeerSocket(core_der)})
+        self.assertEqual(core.status_code, 200)
+        self.assertEqual(core.json, {"status": "ok", "cleaned": 1})
+        self.assertEqual(self.storage.get(result["lease_id"])["state"], "revoked")
+        self.assertEqual(core.headers["Cache-Control"], "no-store, private, max-age=0")
+
+    def test_cleanup_http_returns_sanitized_retryable_error(self):
+        core_der = b"synthetic Atlas Core failing cleanup certificate"
+
+        class PeerSocket:
+            def getpeercert(self, binary_form=False):
+                return core_der if binary_form else {}
+
+        app = create_broker_app(
+            broker=type("BrokenBroker", (), {
+                "cleanup_expired": lambda _self, *, limit: (_ for _ in ()).throw(RuntimeError("secret"))
+            })(),
+            phpmyadmin_fingerprints={hashlib.sha256(b"pma").hexdigest()},
+            core_fingerprints={hashlib.sha256(core_der).hexdigest()},
+        )
+        response = app.test_client().post(
+            "/v1/leases/cleanup", json={"limit": 50},
+            environ_overrides={"werkzeug.socket": PeerSocket()})
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json, {"error": "cleanup_unavailable"})
+
     def test_no_create_or_dml_privileges_are_inferred_from_view_permission(self):
         result = self.broker.issue("R" * 48, "a_client")
         self.assertEqual(self.adapter.grants[-1][2], ("SELECT",))

@@ -1,6 +1,6 @@
 # SQL Manager Signon Broker v1
 
-**Plugin version:** 0.7.0
+**Plugin version:** 0.7.1
 **Gateway contract:** Application Gateway SQL Signon v1.1.0
 **Plugin Contract / Core API:** 1.0 / 1.1.0
 **Registry:** Resource Registry v1
@@ -61,8 +61,11 @@ All routes require TLS 1.2+ and a valid client certificate. The client certifica
 | `POST /v1/credentials` | phpMyAdmin | `{"receipt":"opaque","source_username":"..."}` | lease metadata plus temporary `username`, `password`, fixed SQL `host`, `port`, `server_id`, `database`, `expires_at` | `403 {"error":"signon_denied"}` |
 | `POST /v1/leases/revoke` | phpMyAdmin | `{"lease_id":"opaque"}` | `{"status":"revoked"}` | `503 {"error":"revoke_pending"}` |
 | `POST /v1/sessions/revoke` | Core | `{"broker_id":"sql-manager-broker","gateway_session_ref":"opaque","reason":"authorization_revoked"}` | `{"status":"revoked"}` | `503 {"error":"revoke_pending"}` |
+| `POST /v1/leases/cleanup` | Core | `{"limit":100}` (integer 1–1000) | `{"status":"ok","cleaned":N}` | `400 {"error":"cleanup_limit_invalid"}` or `503 {"error":"cleanup_unavailable"}` |
 
 All API responses are `Cache-Control: no-store`. The credentials response exists only on the mTLS channel. The phpMyAdmin PHP client must not relay it to the browser, log it or put it into a URL/cookie. Revoke is idempotent. A revoke failure remains retryable and must cause Gateway authorization to fail closed.
+
+The cleanup endpoint is Core-certificate-only and executes `CredentialBroker.cleanup_expired(limit=...)`. It rejects non-integer values (including booleans), values outside 1–1000, and extra/missing JSON fields. Per-lease failures remain in retryable storage state; the endpoint returns only the number completed and a generic 503 on unexpected broker/storage failure. The periodic plugin task should continue to call the approved `sql-manager.signon.cleanup_expired(limit=100)` host port; this HTTP endpoint is for an Atlas host worker when that port is not composed in-process, not a replacement for synchronous session revocation.
 
 ## Lease and privilege rules
 

@@ -2,7 +2,9 @@
 
 ## Missão atual — Gateway SQL Signon v1.1.0 (18-11-2026)
 
-### Arquitetura implementada no plugin 0.7.0
+### Arquitetura implementada no plugin 0.7.1
+
+Atualização de 20-11-2026: foi acrescentado `POST /v1/leases/cleanup`, exclusivo de certificado Core, para o worker host executar a limpeza de leases expirados quando não usa a porta de lifecycle in-process. O pedido aceita apenas `{"limit": N}` com N inteiro de 1 a 1000; erros são sanitizados e leases que falham permanecem disponíveis para retry. A revogação síncrona por sessão mantém o comportamento idempotente.
 
 O contrato normativo utilizado é `docs/core/APPLICATION_GATEWAY_SQL_SIGNON_V1_1.md`, da release Atlas `atlas-gateway-signon-60c6a10` / commit `60c6a1073d833ff84b931bf03d87485671b762dc`. Mantém Plugin Contract 1.0, Core API 1.1.0 e Resource Registry v1. Não se importa código privado do Core nem se acede às suas bases internas.
 
@@ -10,7 +12,7 @@ O fluxo usa o `SignonScript` oficial do phpMyAdmin 5.2.3. O Gateway valida a ses
 
 O broker implementado em `flare_sql_manager/signon_broker.py` valida os claims normativos (sem exigir `broker_id`/`target_id` não presentes no body v1.1), revalida o resource por callback host-owned, resolve o servidor por configuração confiável e reconsulta privilégios do utilizador SQL selecionado. Cria um principal aleatório `REQUIRE SSL`, limitado ao host do phpMyAdmin; aplica apenas `SELECT`/`SHOW VIEW`, a interseção dos privilégios atuais do principal com `sql-manager:view`. Nunca propaga privilégios globais, `GRANT OPTION`, DDL ou DML.
 
-`SQLiteLeaseStorage` guarda no Plugin Storage apenas metadados de limpeza: lease, sessão Gateway opaca, conta, resource, serviço, servidor, base, username temporário, host, expiração e estado. Não grava password nem identidade SQL original. `broker_http.py` oferece endpoints mTLS separados por fingerprint para phpMyAdmin (`principals`, `credentials`, `lease revoke`) e Core (`session revoke`); respostas são `no-store` e erros sanitizados. A configuração TLS do listener exige certificado cliente; o servidor host tem de expor ao WSGI uma função confiável que leia o certificado da ligação TLS efetiva, nunca um header HTTP.
+`SQLiteLeaseStorage` guarda no Plugin Storage apenas metadados de limpeza: lease, sessão Gateway opaca, conta, resource, serviço, servidor, base, username temporário, host, expiração e estado. Não grava password nem identidade SQL original. `broker_http.py` oferece endpoints mTLS separados por fingerprint para phpMyAdmin (`principals`, `credentials`, `lease revoke`) e Core (`session revoke`, `lease cleanup`); respostas são `no-store` e erros sanitizados. A limpeza HTTP é Core-only, limita `limit` a inteiro entre 1 e 1000 e mantém falhas por lease em estado retryable. A configuração TLS do listener exige certificado cliente; o servidor host tem de expor ao WSGI uma função confiável que leia o certificado da ligação TLS efetiva, nunca um header HTTP.
 
 A revogação síncrona pelo Gateway marca lease `revoking`, termina sessões MariaDB do principal temporário e executa `DROP USER`; falha responde 503 para o Gateway bloquear o pedido e repetir pela outbox. O worker periódico é apenas recuperação para leases expirados. Uma query já encaminhada pode terminar antes do `KILL CONNECTION`; não se promete interromper uma operação que o servidor já executa.
 
@@ -38,11 +40,12 @@ O target Gateway aprovado concede **somente** `sql-manager:view`. Por isso o bro
 
 ### Validação desta entrega
 
-- 55 testes Python do SQL Manager passaram, incluindo 11 do broker; 4 testes JavaScript passaram. O único teste que ficou ignorado é o teste MariaDB descartável, porque não há configuração delegada para o laboratório.
-- O resolver oficial do Plugin Manager aceitou a wheel 0.7.0; a composição ativa respondeu 503 sem provider e a composição desativada não registou a rota.
+- A regressão de broker tem 13 testes aprovados, incluindo limpeza mTLS Core-only, limites, erros sanitizados e revogação idempotente.
+- A execução ampla dos testes nesta worktree tem falhas preexistentes no fixture local do Core: `SQLiteResourceRegistry.for_plugin()` rejeita o argumento `account_context_resolver` usado por 18 testes de integração SQL Manager. O teste de MariaDB descartável também continua ignorado sem configuração delegada de laboratório.
+- A wheel instalada no ambiente virtual foi aceite pelo resolver oficial do Plugin Manager; lifecycle ativo sem provider falha fechado e lifecycle desativado não publica a rota.
 - Os testes MariaDB reais e o fluxo HTTP real do phpMyAdmin no CT 47003 não foram executados. Falta a configuração do broker, o adaptador Core → Registry e uma credencial administrativa delegada exclusivamente ao laboratório para criar, limitar e eliminar utilizadores temporários. Não usar root genérico nem contactar CT 247.
 - O phpMyAdmin 5.2.3 documenta `SignonScript`, `SignonURL` e `LogoutURL`; esta implementação segue o retorno username/password do script e mantém a autenticação HTTP no Gateway. Fontes: [Signon authentication mode](https://docs.phpmyadmin.net/en/release_5_2_3/setup.html#signon-authentication-mode) e [parâmetros de configuração 5.2.3](https://docs.phpmyadmin.net/en/release_5_2_3/config.html).
-- Wheel: `47flare_sql_manager_plugin-0.7.0-py3-none-any.whl`; SHA-256 `ee2b3612091a25e6296252dee2138f083e118016669f93c7fdc6110f0bc79264`.
+- Wheel: `47flare_sql_manager_plugin-0.7.1-py3-none-any.whl`; SHA-256 `37ef00308da757ccfa1f7941aac625ba79d5a3b53ffbbb406bb61a1a2c2b3264`.
 - O runtime DEV não foi alterado e o target Gateway SQL não foi ativado.
 ## Missão 6 — reavaliação no laboratório (14-11-2026)
 
