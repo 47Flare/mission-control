@@ -1,6 +1,6 @@
 # Application Gateway Signon — adapter host Resource Registry
 
-**Estado:** implementação local no branch `feature/atlas-sql-signon-host-adapter`; ainda não publicada no CT 47000.
+**Estado:** implementação no branch `feature/atlas-sql-signon-host-adapter`; publicação operacional do broker e ligação ao phpMyAdmin ainda pendentes.
 
 ## Contrato
 
@@ -24,6 +24,18 @@ resolver = HostResourceMetadataResolver(
 ```
 
 Este resolver apenas prova a propriedade atual e projeta metadados declarados. O host ainda tem de validar `server_id`, namespace da base, serviço/entitlement e configuração privada do MariaDB. O Gateway continua a revalidar autorização em cada pedido e o broker continua responsável por emitir e revogar credenciais SQL temporárias.
+
+## Composição host-owned
+
+`core.application_gateway_signon_host` liga o broker que pertence à distribuição aprovada SQL Manager a quatro recursos host-owned: a composição Plugin Manager aplicada, o Resource Registry, a porta privada de configuração SQL e o Plugin Storage limitado ao namespace `sql-manager`. Não é criada uma rota HTTP de broker no Dashboard e a `PluginContext` não recebe o resolver do Registry nem a configuração administrativa SQL.
+
+O listener separado é iniciado por `python -m core.standalone serve-sql-manager-signon-broker --instance-root ...`. A unidade systemd deve executar como `flarecore`, em endereço privado, com certificado de servidor, CA de clientes e fingerprints distintos para o SignonScript e o Core. A configuração `sql-manager-signon.json` é privada, modo `0600`, e só é ativada depois de a composição aplicada incluir o SQL Manager.
+
+O Core usa `ApplicationGatewayBrokerClient` para revogar leases sincronamente e para chamar a limpeza limitada do endpoint mTLS do broker. Falha de revogação é tratada como negação/outbox pelo Gateway; a limpeza periódica não substitui revogação síncrona. O plugin 0.7.1 expõe `POST /v1/leases/cleanup` apenas ao certificado Core, para a tarefa periódica declarada.
+
+O proxy aceita uma CA privada por target para validar TLS do upstream. A verificação TLS permanece ativa; o ficheiro opcional `target_upstream_ca` apenas seleciona a CA do upstream, não desliga hostname/cert validation. O upstream phpMyAdmin tem de ficar num listener privado com ACL no CT 47003 limitada ao proxy `10.50.0.100`.
+
+Esta documentação e os testes locais não demonstram, por si, que o listener mTLS, a rota Edge, o broker SQL, SignonScript ou MariaDB estejam operacionais no CT. A conclusão exige HTTP real pelo vhost e provas A/B de leitura, negação e revogação no laboratório descartável.
 
 ## Prova local
 

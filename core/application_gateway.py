@@ -930,6 +930,7 @@ def create_gateway_proxy_app(*, target_upstreams: Mapping[str, str],
                              certificate: str, private_key: str, host_ca: str,
                              session_secret: str, session_database: str | Path,
                              target_base_paths: Mapping[str, str] | None = None,
+                             target_upstream_ca_files: Mapping[str, str] | None = None,
                              cookie_secure: bool = True,
                              request_timeout: float = 15.0):
     """Build an independent fixed-upstream gateway; every proxied request is authorized.
@@ -954,6 +955,10 @@ def create_gateway_proxy_app(*, target_upstreams: Mapping[str, str],
             or request_timeout <= 0 or request_timeout > 60):
         raise ValueError("gateway_proxy_configuration_invalid")
     origins = {key: _origin(value) for key, value in target_origins.items()}
+    upstream_ca_files = dict(target_upstream_ca_files or {})
+    if (not set(upstream_ca_files).issubset(target_upstreams)
+            or any(not isinstance(path, str) or not path for path in upstream_ca_files.values())):
+        raise ValueError("gateway_proxy_configuration_invalid")
     launch_origins = {key: tuple(_origin(origin) for origin in values)
                       for key, values in target_launch_origins.items()}
     base_paths = dict(target_base_paths or {target: "" for target in target_upstreams})
@@ -1189,7 +1194,8 @@ def create_gateway_proxy_app(*, target_upstreams: Mapping[str, str],
                                                    params=request.args, data=request.get_data(),
                                                    headers=headers, cookies=upstream_cookies,
                                                    allow_redirects=False, timeout=request_timeout,
-                                                   stream=False)
+                                                   stream=False,
+                                                   verify=upstream_ca_files.get(target_id, True))
             finally:
                 client.close()
         except requests.RequestException:

@@ -28,7 +28,7 @@ def _owned_private_file(path: str | Path, *, private: bool = True) -> Path:
         raise ValueError("gateway_proxy_file_invalid")
     if os.name != "nt":
         metadata = path.stat()
-        if metadata.st_uid != os.geteuid():
+        if private and metadata.st_uid != os.geteuid():
             raise ValueError("gateway_proxy_file_owner_invalid")
         if private and stat.S_IMODE(metadata.st_mode) & 0o077:
             raise ValueError("gateway_proxy_file_permissions_invalid")
@@ -46,7 +46,9 @@ def _load_config(config_file: str | Path | None = None):
                     "session_database", "request_timeout", "bind", "port",
                     "server_certificate", "server_private_key", "client_ca",
                     "authorized_client_sha256"}
-        if (not isinstance(document, dict) or set(document) != required
+        optional = {"target_upstream_ca"}
+        if (not isinstance(document, dict)
+                or set(document) not in (required, required | optional)
                 or document["format"] != 1):
             raise ValueError("config_shape")
         _identifier(document["gateway_id"], "gateway_id")
@@ -60,6 +62,16 @@ def _load_config(config_file: str | Path | None = None):
                 or set(upstreams) != set(launch_origins)
                 or set(upstreams) != set(base_paths)):
             raise ValueError("target_shape")
+        upstream_ca = document.get("target_upstream_ca", {})
+        if (not isinstance(upstream_ca, dict)
+                or not set(upstream_ca).issubset(upstreams)
+                or any(not isinstance(value, str) for value in upstream_ca.values())):
+            raise ValueError("upstream_ca_shape")
+        checked_upstream_ca = {
+            target: str(_owned_private_file(path, private=False))
+            for target, path in upstream_ca.items()
+        }
+        document["_checked_target_upstream_ca"] = checked_upstream_ca
         for target, upstream in upstreams.items():
             parsed = urlsplit(upstream) if isinstance(upstream, str) else None
             if (not parsed or parsed.scheme not in {"http", "https"} or not parsed.hostname
@@ -103,18 +115,22 @@ def create_proxy_app(config_file: str | Path | None = None):
     """Load fixed targets and construct the existing Gateway v1 proxy app."""
     document = _load_config(config_file)
     secret = Path(document["session_secret_file"]).read_text(encoding="utf-8").strip()
-    return create_gateway_proxy_app(
+    app = create_gateway_proxy_app(
         target_upstreams=document["target_upstreams"],
         target_origins=document["target_origins"],
         target_launch_origins={key: tuple(value)
                                for key, value in document["target_launch_origins"].items()},
         target_base_paths=document["target_base_paths"],
+        target_upstream_ca_files=document.get("_checked_target_upstream_ca", {}),
         host_authorize_url=document["host_authorize_url"],
         gateway_id=document["gateway_id"],
         certificate=document["certificate"], private_key=document["private_key"],
         host_ca=document["host_ca"], session_secret=secret,
         session_database=document["session_database"],
         request_timeout=document["request_timeout"])
+    app.extensions["47flare.application_gateway.target_upstream_ca"] = dict(
+        document.get("_checked_target_upstream_ca", {}))
+    return app
 
 
 def serve_proxy(config_file: str | Path | None = None):

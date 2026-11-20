@@ -59,6 +59,25 @@ class ApplicationGatewayProxyRuntimeTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             create_proxy_app(path)
 
+    def test_optional_private_upstream_ca_is_validated_and_passed_to_runtime(self):
+        ca = self.root / "upstream-ca.pem"
+        ca.write_text("synthetic CA", encoding="utf-8")
+        self.config["target_upstream_ca"] = {"plugin.target": str(ca)}
+        path = self.root / "config.json"
+        path.write_text(json.dumps(self.config), encoding="utf-8")
+        app = create_proxy_app(path)
+        self.assertEqual(app.extensions["47flare.application_gateway.target_upstream_ca"],
+                         {"plugin.target": str(ca)})
+
+    def test_upstream_ca_cannot_name_unknown_target(self):
+        ca = self.root / "upstream-ca.pem"
+        ca.write_text("synthetic CA", encoding="utf-8")
+        self.config["target_upstream_ca"] = {"unknown": str(ca)}
+        path = self.root / "config.json"
+        path.write_text(json.dumps(self.config), encoding="utf-8")
+        with self.assertRaises(RuntimeError):
+            create_proxy_app(path)
+
 
 if __name__ == "__main__":
     unittest.main()
