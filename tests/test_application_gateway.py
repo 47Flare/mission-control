@@ -654,10 +654,18 @@ class ApplicationGatewayContractTests(unittest.TestCase):
         self.host.policies = {("gateway-lab", "sql-manager.database"): self.policy}
         proxy_db = Path(self.temp.name) / "proxy-sessions.sqlite3"
         gateway_app = create_gateway_proxy_app(
-            target_upstreams={"sql-manager.database": f"http://127.0.0.1:{upstream.server_port}"},
-            target_origins={"sql-manager.database": origin},
-            target_launch_origins={"sql-manager.database": ("https://core.example.test",)},
-            target_base_paths={"sql-manager.database": "/application-gateway/sql-manager"},
+            target_upstreams={
+                "sql-manager.database": f"http://127.0.0.1:{upstream.server_port}",
+                "atlas.synthetic-demo": f"http://127.0.0.1:{upstream.server_port}",
+            },
+            target_origins={"sql-manager.database": origin,
+                            "atlas.synthetic-demo": origin},
+            target_launch_origins={
+                "sql-manager.database": ("https://core.example.test",),
+                "atlas.synthetic-demo": ("https://core.example.test",),
+            },
+            target_base_paths={"sql-manager.database": "/application-gateway/sql-manager",
+                               "atlas.synthetic-demo": "/application-gateway/demo"},
             host_authorize_url=f"https://127.0.0.1:{host_server.server_port}/application-gateway/v1",
             gateway_id="gateway-lab", certificate=client_cert, private_key=client_key,
             host_ca=str(ca_path), session_secret="synthetic-test-secret-32-bytes-long",
@@ -711,7 +719,10 @@ class ApplicationGatewayContractTests(unittest.TestCase):
             self.assertTrue(cookie.secure)
             self.assertTrue(cookie.has_nonstandard_attr("HttpOnly"))
             self.assertEqual(cookie.get_nonstandard_attr("SameSite"), "Lax")
-            self.assertEqual(cookie.path, "/application-gateway/sql-manager/")
+            # The demo and SQL targets share this public origin, so Flask's
+            # single Gateway session cookie is scoped at /. The stored
+            # session remains target-bound and cannot be reused on /demo.
+            self.assertEqual(cookie.path, "/")
             response = browser.get(origin + response.headers["Location"],
                                    verify=str(ca_path), timeout=5)
             self.assertEqual(response.status_code, 200)
@@ -719,6 +730,9 @@ class ApplicationGatewayContractTests(unittest.TestCase):
             self.assertIn("usr-test|acct-a|db-resource-a|sql-manager:view",
                           response.text)
             self.assertIn("service-id-a", response.text)
+            wrong_target = browser.get(origin + "/application-gateway/demo/",
+                                       verify=str(ca_path), timeout=5)
+            self.assertEqual(wrong_target.status_code, 401)
             browser.cookies.set("session", "atlas-core-session-secret",
                                 domain="127.0.0.1", path="/", secure=True)
             response = browser.get(base + "/", verify=str(ca_path), timeout=5)

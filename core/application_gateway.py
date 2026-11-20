@@ -1100,7 +1100,9 @@ def create_gateway_proxy_app(*, target_upstreams: Mapping[str, str],
                         if path_matches(request.path, prefix)]
         target_id = target_for_request()
         if reason is None:
-            if len(host_targets) != 1:
+            # Multiple fixed targets may intentionally share the same public
+            # origin. The base path and the host together select one target.
+            if not host_targets:
                 reason = "gateway_host_unmatched"
             elif len(path_targets) != 1:
                 reason = "gateway_path_prefix_unmatched"
