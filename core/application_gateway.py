@@ -56,6 +56,75 @@ def _origin(value):
     return f"https://{parsed.netloc.lower()}"
 
 
+def _canonical_origin_for_diagnostics(value):
+    """Return an origin-only safe display value and its URL-semantic form.
+
+    Origin is untrusted input. Never put userinfo, paths, queries, fragments,
+    or control characters in diagnostics. The canonical value is diagnostic
+    only; authorization continues to use the configured allowlist rules.
+    """
+    if not isinstance(value, str):
+        return "<invalid>", None
+    if not value:
+        return "<empty>", None
+    if len(value) > 512 or any(ord(char) < 0x20 or ord(char) == 0x7f for char in value):
+        return "<invalid>", None
+    try:
+        parsed = urlsplit(value)
+        if parsed.username is not None or parsed.password is not None:
+            return "<userinfo-redacted>", None
+        hostname = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        return "<invalid>", None
+    if not hostname or not parsed.scheme:
+        return "<invalid>", None
+
+    # The serialized Origin is scheme + authority only. Retain case and an
+    # explicit port in the display so normalization differences are visible.
+    authority = parsed.netloc
+    if not authority or not re.fullmatch(r"[A-Za-z0-9.\-:\[\]]{1,255}", authority):
+        return "<invalid>", None
+    display = f"{parsed.scheme}://{authority}"
+
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"} or parsed.path not in ("", "/") \
+            or parsed.query or parsed.fragment:
+        return display, None
+    normalized_host = hostname.lower()
+    if ":" in normalized_host and not normalized_host.startswith("["):
+        normalized_host = f"[{normalized_host}]"
+    default_port = 443 if scheme == "https" else 80
+    normalized = f"{scheme}://{normalized_host}"
+    if port is not None and port != default_port:
+        normalized += f":{port}"
+    return display, normalized
+
+
+def _origin_diagnostic(values, allowed_origins):
+    """Classify Origin for logs without changing the fail-closed decision."""
+    if not values:
+        return "missing", "<missing>", False
+    if len(values) != 1:
+        return "duplicate", "<multiple-redacted>", False
+    raw = values[0]
+    display, normalized = _canonical_origin_for_diagnostics(raw)
+    if raw == "":
+        return "empty", display, False
+    if normalized is None:
+        return "invalid", display, False
+    if raw in allowed_origins:
+        return "exact", display, True
+    allowed_normalized = set()
+    for configured in allowed_origins:
+        _display, configured_normalized = _canonical_origin_for_diagnostics(configured)
+        if configured_normalized is not None:
+            allowed_normalized.add(configured_normalized)
+    if normalized in allowed_normalized:
+        return "normalization_divergence", display, False
+    return "different", display, False
+
+
 @dataclass(frozen=True)
 class GatewayTargetPolicy:
     gateway_id: str
@@ -933,8 +1002,11 @@ def register_gateway_launch_route(app: Flask, host: GatewayAuthorizationHost, *,
             app.logger.info("gateway_handoff_denied request_id=%s reason=authorization_or_context_rejected",
                             request_id)
             return jsonify(error="gateway_target_unavailable"), 403
-        app.logger.info("gateway_handoff_created request_id=%s target_id=%s",
-                        request_id, target_id)
+        source_origin_state, source_origin_value, _source_origin_allowed = _origin_diagnostic(
+            request.headers.getlist("Origin"), policy.launch_origins)
+        app.logger.info(
+            "gateway_handoff_created request_id=%s target_id=%s origin_state=%s origin=%s",
+            request_id, target_id, source_origin_state, source_origin_value)
         destination = policy.allowed_origins[0] + policy.gateway_path + "/__atlas/handoff"
         code = handoff["code"]
         escaped = code.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;")
@@ -1099,6 +1171,9 @@ def create_gateway_proxy_app(*, target_upstreams: Mapping[str, str],
         path_targets = [target for target, prefix in base_paths.items()
                         if path_matches(request.path, prefix)]
         target_id = target_for_request()
+        origin_state, origin_value, origin_exact_match = _origin_diagnostic(
+            request.headers.getlist("Origin"),
+            launch_origins.get(target_id, ()))
         if reason is None:
             # Multiple fixed targets may intentionally share the same public
             # origin. The base path and the host together select one target.
@@ -1114,20 +1189,30 @@ def create_gateway_proxy_app(*, target_upstreams: Mapping[str, str],
                 reason = "gateway_handoff_path_mismatch"
             elif request.form.get("target_id", "") != target_id:
                 reason = "gateway_target_id_mismatch"
-            elif request.headers.get("Origin", "") not in launch_origins[target_id]:
-                reason = "gateway_launch_origin_rejected"
+            elif origin_state == "missing":
+                reason = "gateway_launch_origin_missing"
+            elif origin_state in {"empty", "duplicate", "invalid"}:
+                reason = "gateway_launch_origin_invalid"
+            elif origin_state == "normalization_divergence":
+                reason = "gateway_launch_origin_normalization_mismatch"
+            elif not origin_exact_match:
+                reason = "gateway_launch_origin_not_allowlisted"
             elif not _OPAQUE.fullmatch(request.form.get("code", "")):
                 reason = "gateway_handoff_code_invalid"
-        return request_id, target_id, reason
+        return request_id, target_id, reason, origin_state, origin_value
 
     def redeem_handoff():
         """Redeem the browser POST after the configured prefix is matched."""
         code = request.form.get("code", "")
         target_id = target_for_request()
-        request_id, diagnostic_target, rejection = handoff_rejection_reason()
+        request_id, diagnostic_target, rejection, origin_state, origin_value = \
+            handoff_rejection_reason()
         if rejection is not None:
-            app.logger.warning("gateway_handoff_rejected request_id=%s target_id=%s reason=%s",
-                               request_id, diagnostic_target or "unmatched", rejection)
+            app.logger.warning(
+                "gateway_handoff_rejected request_id=%s target_id=%s reason=%s "
+                "origin_state=%s origin=%s",
+                request_id, diagnostic_target or "unmatched", rejection,
+                origin_state, origin_value)
             response = make_response("Bad Request", 400)
             response.headers["X-Atlas-Request-ID"] = request_id
             response.headers["Cache-Control"] = "no-store, private, max-age=0"
@@ -1171,8 +1256,9 @@ def create_gateway_proxy_app(*, target_upstreams: Mapping[str, str],
         browser_session["gateway_sid"] = sid
         result = redirect(app_path(target_id), code=303)
         result.headers["X-Atlas-Request-ID"] = request_id
-        app.logger.info("gateway_handoff_redeemed request_id=%s target_id=%s",
-                        request_id, target_id)
+        app.logger.info(
+            "gateway_handoff_redeemed request_id=%s target_id=%s origin_state=%s origin=%s",
+            request_id, target_id, origin_state, origin_value)
         return result
 
     app.add_url_rule("/__atlas/handoff", endpoint="redeem_handoff_default",
