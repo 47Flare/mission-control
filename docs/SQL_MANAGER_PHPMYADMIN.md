@@ -16,6 +16,12 @@ Regressão HTTP PHP: `tests/test_php_signon_http.py` inicia o servidor PHP embut
 
 Validação 0.7.4 (21-11-2026): 39 testes focados aprovados localmente, incluindo 3 testes HTTP PHP em PHP 8.2.36 e suites broker/MariaDB; o Atlas confirmou separadamente 3/3 testes HTTP PHP sintéticos no CT 47003, sem alterar serviços ou dados. O resolver oficial do Plugin Manager aceitou a distribuição instalada, validou manifesto/entry point, rota ativa sem provider (falha fechada) e rota ausente após desativação. A wheel foi construída com setuptools 84.2.1 e wheel 0.48.0, guardada em `devdata/sql-manager-wheel-final/47flare_sql_manager_plugin-0.7.4-py3-none-any.whl`, SHA-256 `576a5da2c34bfe1c2394a929f178db00196a0202fe7d760b089dea70492709cd`. Não houve instalação no DEV nem operações SQL reais nesta revisão.
 
+### Correção 0.7.5 — grants dos principals Signon
+
+A regressão observada após 0.7.4 ocorria porque o broker chamava o método de gestão de utilizadores comum para conceder privilégios ao principal temporário; a validação de cliente reservada corretamente recusava esse namespace. O broker agora exige `set_signon_database_privileges` e falha fechadamente se o provider não expuser esse método. O adaptador MariaDB aceita nele apenas usernames com o formato reservado exato `{sql_user_prefix}pma` + 20 hexadecimais e privilégios `SELECT`/`SHOW VIEW`; o método público de gestão continua a rejeitar esses utilizadores. A verificação completa de privilégios globais, grants fora da base, `GRANT OPTION` e pertença da base continua ativa antes da atribuição.
+
+O teste integrado `SignonBrokerMariaDBAdapterIntegrationTests` executa o `CredentialBroker` contra a classe real `MariaDBAdapter` e um transporte SQL descartável em memória: cria o principal, aplica somente `SELECT`, confirma que não aparece na listagem do cliente e revoga/remover a lease. Não contacta um servidor MariaDB real.
+
 O contrato normativo utilizado é `docs/core/APPLICATION_GATEWAY_SQL_SIGNON_V1_1.md`, da release Atlas `atlas-gateway-signon-60c6a10` / commit `60c6a1073d833ff84b931bf03d87485671b762dc`. Mantém Plugin Contract 1.0, Core API 1.1.0 e Resource Registry v1. Não se importa código privado do Core nem se acede às suas bases internas.
 
 O fluxo usa o `SignonScript` oficial do phpMyAdmin 5.2.3. O Gateway valida a sessão Atlas, conta, serviço, permissão e resource em cada pedido e entrega ao upstream um recibo interno de utilização única. O script PHP chama o broker com mTLS; o broker troca o recibo no endpoint mTLS oficial `/application-gateway/v1/receipts/redeem`. Não há credenciais em URL, HTML, JavaScript, cookie legível pelo browser, Resource Registry ou auditoria. A password temporária existe apenas na resposta mTLS para o processo PHP e na sessão PHP privada.
@@ -148,3 +154,11 @@ O contrato/plugin host atual não expõe o gateway/validador externo necessário
 Não houve wheel nova: não ficou alteração de código do plugin. A versão continua 0.4.0. O laboratório CT 47003 não tem phpMyAdmin/PHP, portanto os testes solicitados de sessão SSO e acesso HTTP real não puderam ser executados; os testes SQL reais da Missão 4 continuam válidos, mas não demonstram integração phpMyAdmin.
 
 O commit desta avaliação é o commit de documentação indicado na entrega da Missão 5. Não foi feito merge nem alteração nos serviços partilhados.
+
+## Correção 0.7.5 — principal temporário do Signon
+
+Foi corrigida a emissão de credenciais Signon: o broker utiliza agora a operação dedicada `set_signon_database_privileges`, que só aceita identidades temporárias no namespace reservado e concede exclusivamente `SELECT` e `SHOW VIEW` na base autorizada. A API normal de gestão continua a rejeitar identidades reservadas; não há fallback para a operação genérica.
+
+Regressão reproduzida com `CredentialBroker` e `MariaDBAdapter` reais sobre transporte SQL sintético, sem contactar infraestrutura DEV: criação da lease, privilégio mínimo, ocultação do principal temporário, rejeição pela API de cliente e revogação. Resultados locais: 40 testes Python focados aprovados, incluindo 3 testes HTTP PHP; lint PHP e smoke do resolver oficial do Plugin Manager aprovados. Isto valida o contrato local, não substitui o teste end-to-end no CT 47003.
+
+Wheel 0.7.5: `47flare_sql_manager_plugin-0.7.5-py3-none-any.whl`. SHA-256: `08158dacbb202b7c5c86ae292e4cba8a46bd812d829d9f829443af0b22fabf16`.

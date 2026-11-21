@@ -40,7 +40,7 @@ _SAFE_DIAGNOSTIC_CODES = frozenset({
     "gateway_receipt_denied", "gateway_claims_invalid", "gateway_claims_expired",
     "gateway_session_expired", "database_resource_not_authorized",
     "sql_server_not_authorized", "no_effective_database_privileges",
-    "temporary_sql_principal_reserved",
+    "temporary_sql_principal_reserved", "temporary_sql_grant_provider_unavailable",
     "sql_account_scope_invalid", "signon_unavailable",
 })
 
@@ -306,7 +306,10 @@ class CredentialBroker:
                 if not callable(create_temporary):
                     raise BrokerError("temporary_user_tls_policy_unavailable")
                 create_temporary(temp_user, password)
-                adapter.set_database_privileges(temp_user, database, privileges)
+                grant_temporary = getattr(adapter, "set_signon_database_privileges", None)
+                if not callable(grant_temporary):
+                    raise BrokerError("temporary_sql_grant_provider_unavailable")
+                grant_temporary(temp_user, database, privileges)
                 self._store.activate(lease_id)
             except Exception:
                 try:

@@ -226,8 +226,14 @@ class MariaDBUserOperations:
             raise MariaDBError("database_not_found")
         return database
 
-    def _privileges_for_connection(self, connection, username, database):
-        username, host = self._validate_client_sql_user(username)
+    def _privileges_for_connection(self, connection, username, database, *, allow_signon_user=False):
+        if allow_signon_user:
+            username, host = self._validate_sql_user(username)
+            if re.fullmatch(re.escape(self.config.sql_user_prefix) + r"pma[0-9a-f]{20}",
+                            username) is None:
+                raise MariaDBError("temporary_sql_user_required")
+        else:
+            username, host = self._validate_client_sql_user(username)
         self._quote_db_user(username, host)
         with connection.cursor() as cursor:
             if not self._sql_user_exists(cursor, username, host):
@@ -312,12 +318,12 @@ class MariaDBUserOperations:
         return {"username": username, "host": host, "database": database,
                 "privileges": list(privileges)}
 
-    def set_database_privileges(self, username, database, privileges):
+    def _set_database_privileges(self, username, database, privileges, *, allow_signon_user=False):
         privileges = validate_privileges(privileges) if privileges else ()
         with self._connection() as connection:
             with self._provision_lock(connection):
                 database, username, host, current = self._privileges_for_connection(
-                    connection, username, database)
+                    connection, username, database, allow_signon_user=allow_signon_user)
                 quoted = self._grant_identifier(database)
                 with connection.cursor() as cursor:
                     if current:
@@ -331,6 +337,20 @@ class MariaDBUserOperations:
                                        (username, host))
         return {"username": username, "host": host, "database": database,
                 "privileges": list(privileges)}
+
+    def set_database_privileges(self, username, database, privileges):
+        return self._set_database_privileges(username, database, privileges)
+
+    def set_signon_database_privileges(self, username, database, privileges):
+        username = validate_identifier(username, kind="user")
+        if re.fullmatch(re.escape(self.config.sql_user_prefix) + r"pma[0-9a-f]{20}",
+                        username) is None:
+            raise MariaDBError("temporary_sql_user_required")
+        privileges = validate_privileges(privileges) if privileges else ()
+        if not set(privileges).issubset({"SELECT", "SHOW VIEW"}):
+            raise MariaDBError("temporary_sql_privilege_not_allowed")
+        return self._set_database_privileges(
+            username, database, privileges, allow_signon_user=True)
 
     def revoke_database_access(self, username, database):
         with self._connection() as connection:

@@ -73,6 +73,9 @@ class FakeAdapter:
     def set_database_privileges(self, username, database, privileges):
         self.grants.append((username, database, tuple(privileges)))
 
+    def set_signon_database_privileges(self, username, database, privileges):
+        self.set_database_privileges(username, database, privileges)
+
     def revoke_temporary_user(self, username):
         self.revoked.append(username)
         self.created = [(name, password) for name, password in self.created

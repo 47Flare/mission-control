@@ -1,6 +1,7 @@
 import sys
 import types
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 import threading
 import time
 import unittest
@@ -8,6 +9,7 @@ import unittest
 from flare_sql_manager.mariadb import (MariaDBAdapter, MariaDBConfig,
                                        MariaDBAdapterProvider, MariaDBError,
                                        PyMySQLTransport)
+from flare_sql_manager.signon_broker import CredentialBroker
 
 
 class FakeCursor:
@@ -52,6 +54,8 @@ class FakeCursor:
                                and not user.casefold().startswith(reserved_prefix.casefold()))
         elif sql.startswith("SELECT 1 FROM mysql.user"):
             self.rows = [(1,)] if params in self.connection.transport.users else []
+        elif sql.startswith("SELECT ID FROM information_schema.PROCESSLIST WHERE USER=%s"):
+            self.rows = []
         elif sql.startswith("SHOW GRANTS FOR "):
             account = sql.split("`")
             username, host = account[1], account[3]
@@ -276,6 +280,16 @@ class MariaDBAdapterTests(unittest.TestCase):
             limited.rotate_sql_password(temporary, "synthetic-replacement-password")
         with self.assertRaisesRegex(MariaDBError, "temporary_sql_user_reserved"):
             limited.get_sql_user_privileges(temporary, "acctadb_existing")
+        with self.assertRaisesRegex(MariaDBError, "temporary_sql_user_reserved"):
+            limited.set_database_privileges(temporary, "acctadb_existing", ["SELECT"])
+        with self.assertRaisesRegex(MariaDBError, "temporary_sql_user_required"):
+            limited.set_signon_database_privileges("acctausr_web", "acctadb_existing", ["SELECT"])
+        with self.assertRaisesRegex(MariaDBError, "temporary_sql_privilege_not_allowed"):
+            limited.set_signon_database_privileges(temporary, "acctadb_existing", ["DROP"])
+        limited.set_signon_database_privileges(temporary, "acctadb_existing", ["SELECT"])
+        self.assertEqual(self.transport.users[(temporary, "localhost")]["privileges"], {
+            "acctadb_existing": {"SELECT"},
+        })
         self.assertIn((temporary, "localhost"), self.transport.users)
 
     def test_user_quota_and_policy_reject_global_privileges_and_other_hosts(self):
@@ -423,6 +437,83 @@ class MariaDBAdapterTests(unittest.TestCase):
                 sys.modules["pymysql"] = previous
         self.assertEqual(failure.exception.code, "sql_authentication_failed")
         self.assertNotIn("synthetic", str(failure.exception))
+
+
+class SignonBrokerMariaDBAdapterIntegrationTests(unittest.TestCase):
+    def test_broker_can_grant_and_revoke_reserved_user_through_real_adapter(self):
+        now = datetime.now(timezone.utc)
+        transport = FakeTransport()
+        transport.state["acctadb_demo"] = 0
+        adapter = MariaDBAdapter(
+            config(), transport, account_id="account-a")
+        adapter.create_sql_user("acctausr_demo", "synthetic-source-password")
+        adapter.grant_database_access("acctausr_demo", "acctadb_demo", ["SELECT"])
+
+        class LeaseStorage:
+            def __init__(self):
+                self.rows = {}
+
+            def create_pending(self, lease):
+                self.rows[lease["lease_id"]] = dict(lease)
+
+            def activate(self, lease_id):
+                self.rows[lease_id]["state"] = "active"
+
+            def set_state(self, lease_id, state):
+                self.rows[lease_id]["state"] = state
+
+            def get(self, lease_id):
+                row = self.rows.get(lease_id)
+                return dict(row) if row else None
+
+            def active_for_session(self, session_ref):
+                return tuple(dict(row) for row in self.rows.values()
+                             if row["gateway_session_ref"] == session_ref
+                             and row["state"] in {"pending", "active", "revoking"})
+
+            def expired(self, current, limit):
+                return tuple(dict(row) for row in self.rows.values()
+                             if row["state"] in {"pending", "active", "revoking"}
+                             and row["expires_at"] <= current)[:limit]
+
+        class Provider:
+            def for_server(self, account_id, server_id):
+                if account_id != "account-a" or server_id != "srv-lab":
+                    raise PermissionError("not owned")
+                return adapter
+
+        token = "R" * 48
+        claims = {
+            "plugin_id": "sql-manager", "service_key": "sql-manager.sql",
+            "service_id": "service-a", "subject_id": "user-a",
+            "account_id": "account-a", "resource_id": "resource-a",
+            "resource_type": "database", "permission": "sql-manager:view",
+            "gateway_session_ref": "S" * 48,
+            "broker_claims_expires_at": (now + timedelta(seconds=5)).isoformat(),
+            "gateway_session_expires_at": (now + timedelta(minutes=5)).isoformat(),
+        }
+        broker = CredentialBroker(
+            receipt_redeemer=lambda receipt: claims if receipt == token else None,
+            database_resolver=lambda account, resource, service: {
+                "account_id": account, "resource_id": resource, "service_id": service,
+                "resource_type": "database", "status": "active",
+                "database_name": "acctadb_demo", "server_id": "srv-lab",
+            },
+            sql_provider=Provider(), storage=LeaseStorage(),
+            clock=lambda: now, lease_seconds=60, phpmyadmin_host="localhost",
+        )
+
+        lease = broker.issue(token, "acctausr_demo")
+        temporary = lease["username"]
+        self.assertRegex(temporary, r"^acctausr_pma[0-9a-f]{20}$")
+        self.assertEqual(transport.users[(temporary, "localhost")]["privileges"], {
+            "acctadb_demo": {"SELECT"},
+        })
+        self.assertNotIn(temporary, {row["username"] for row in adapter.list_sql_users()})
+        with self.assertRaisesRegex(MariaDBError, "temporary_sql_user_reserved"):
+            adapter.get_sql_user_privileges(temporary, "acctadb_demo")
+        self.assertTrue(broker.revoke_lease(lease["lease_id"]))
+        self.assertNotIn((temporary, "localhost"), transport.users)
 
 
 if __name__ == "__main__":
