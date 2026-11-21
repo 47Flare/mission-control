@@ -1,9 +1,11 @@
 from datetime import datetime, timedelta, timezone
 import hashlib
 import unittest
+from unittest.mock import patch
 
 from flare_sql_manager.signon_broker import BrokerError, CredentialBroker
-from flare_sql_manager.broker_http import create_broker_app
+from flare_sql_manager.broker_http import (BrokerRevokerClient, GatewayReceiptClient,
+                                           create_broker_app)
 
 
 class MemoryLeaseStorage:
@@ -145,6 +147,48 @@ class SignonBrokerTests(unittest.TestCase):
         with self.assertRaises(BrokerError):
             self.broker.issue("R" * 48, "a_client")
 
+    def test_current_gateway_redemption_bindings_are_accepted_but_validated(self):
+        core_shape = {**self.claims(), "broker_id": "sql-manager-broker",
+                      "gateway_id": "gateway-sql-lab",
+                      "target_id": "sql-manager.database"}
+        self.receipts["C" * 48] = core_shape
+        result = self.broker.issue("C" * 48, "a_client")
+        self.assertEqual(result["database"], "a_demo")
+
+        for index, overrides in enumerate((
+                {"broker_id": "other-broker"},
+                {"target_id": "other.target"},
+                {"unexpected_claim": "value"},
+        ), start=1):
+            token = str(index) * 48
+            self.receipts[token] = {**core_shape, **overrides}
+            with self.assertRaises(BrokerError):
+                self.broker.issue(token, "a_client")
+        self.assertEqual(len(self.adapter.created), 1)
+
+    def test_current_gateway_receipt_redemption_shape(self):
+        self.receipts["G" * 48] = {
+            **self.claims(), "broker_id": "sql-manager-broker",
+            "gateway_id": "gateway-sql-lab", "target_id": "sql-manager.database",
+        }
+        peer_der = b"synthetic phpMyAdmin receipt-shape certificate"
+
+        class PeerSocket:
+            def getpeercert(self, binary_form=False):
+                return peer_der if binary_form else {}
+
+        app = create_broker_app(
+            broker=self.broker,
+            phpmyadmin_fingerprints={hashlib.sha256(peer_der).hexdigest()},
+            core_fingerprints={hashlib.sha256(b"synthetic Core receipt-shape certificate").hexdigest()},
+        )
+        response = app.test_client().post(
+            "/v1/principals", json={"receipt": "G" * 48},
+            environ_overrides={"werkzeug.socket": PeerSocket()})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json["database"], "a_demo")
+        self.assertEqual(response.json["principals"][0]["username"], "a_client")
+
     def test_principal_picker_exposes_only_database_view_privileges(self):
         self.receipts["L" * 48] = self.claims()
         result = self.broker.list_principals("L" * 48)
@@ -280,6 +324,31 @@ class SignonBrokerTests(unittest.TestCase):
         self.adapter.revoke_temporary_user = lambda _username: (_ for _ in ()).throw(RuntimeError())
         self.assertFalse(self.broker.revoke_session("S" * 48))
         self.assertEqual(self.storage.get(result["lease_id"])["state"], "revoking")
+
+
+class GatewayClientConfigurationTests(unittest.TestCase):
+    class TLSContext:
+        def load_cert_chain(self, certificate, private_key):
+            self.client_identity = (certificate, private_key)
+
+    def test_gateway_clients_require_origin_and_append_contract_route_once(self):
+        for client_type, route, error in (
+                (GatewayReceiptClient, "/application-gateway/v1/receipts/redeem",
+                 "gateway_mtls_configuration_invalid_use_origin_only"),
+                (BrokerRevokerClient, "/v1/sessions/revoke",
+                 "broker_mtls_configuration_invalid_use_origin_only")):
+            with self.subTest(client=client_type.__name__):
+                with self.assertRaisesRegex(ValueError, error):
+                    client_type(endpoint=f"https://core.example{route}", ca_file="ca",
+                                certificate="client.crt", private_key="client.key")
+
+                context = self.TLSContext()
+                with patch("flare_sql_manager.broker_http.ssl.create_default_context",
+                           return_value=context), \
+                        patch("flare_sql_manager.broker_http.build_opener", return_value=object()):
+                    client = client_type(endpoint="https://core.example/", ca_file="ca",
+                                         certificate="client.crt", private_key="client.key")
+                self.assertEqual(client._endpoint, f"https://core.example{route}")
 
 
 if __name__ == "__main__":

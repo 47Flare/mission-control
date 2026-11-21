@@ -1,6 +1,6 @@
 # SQL Manager Signon Broker v1
 
-**Plugin version:** 0.7.1
+**Plugin version:** 0.7.2
 **Gateway contract:** Application Gateway SQL Signon v1.1.0
 **Plugin Contract / Core API:** 1.0 / 1.1.0
 **Registry:** Resource Registry v1
@@ -20,7 +20,7 @@ The only permitted Gateway binding is:
 | resource type | `database` |
 | broker ID | `sql-manager-broker` |
 
-`broker_id` and `target_id` are bound by the host mTLS policy and certificate; they are not fields in the redeemed claims body. The broker requires the exact claims set defined by Gateway v1.1: `plugin_id`, `service_key`, `service_id`, `subject_id`, `account_id`, `resource_id`, `resource_type`, `permission`, `gateway_session_ref`, `broker_claims_expires_at`, and `gateway_session_expires_at`.
+`broker_id` and `target_id` are bound by the host mTLS policy and certificate; they are not fields in the normative redeemed claims body. The broker requires the exact operational claims set defined by Gateway v1.1: `plugin_id`, `service_key`, `service_id`, `subject_id`, `account_id`, `resource_id`, `resource_type`, `permission`, `gateway_session_ref`, `broker_claims_expires_at`, and `gateway_session_expires_at`. The current Core implementation also returns `broker_id`, `gateway_id` and `target_id`; SQL Manager 0.7.2 accepts only this exact additive trio and verifies the broker and target IDs against this policy before discarding those redundant fields. Other additional or partial binding fields are rejected.
 
 The target permission grants only `SELECT` and `SHOW VIEW`, intersected with the selected SQL principal's current database grants. The broker never infers write or DDL access from `sql-manager:view`.
 
@@ -42,7 +42,7 @@ CredentialBroker(
 
 Required callable signatures and behavior:
 
-- `receipt_redeemer(receipt: str) -> dict`: mTLS POST to `/application-gateway/v1/receipts/redeem`; verify Core CA and hostname; never cache receipts. Gateway consumes each receipt once and returns only the claims above.
+- `receipt_redeemer(receipt: str) -> dict`: construct `GatewayReceiptClient(endpoint="https://core-host.example")` with the HTTPS origin only (empty/root path; constructor appends `/application-gateway/v1/receipts/redeem`). Passing a URL already containing the route is rejected at startup to prevent a duplicated path. The client verifies Core CA and hostname, uses mTLS and never caches receipts. Gateway consumes each receipt once and returns the claims above.
 - `database_resolver(account_id, resource_id, service_id) -> dict`: resolve using the approved Resource Registry API and host adapter; revalidate owner account, SQL Manager provider, active service association, resource type/status and revision. Resolve physical database name and `server_id` only from trusted SQL Manager configuration. Return exactly the checked values (`account_id`, `resource_id`, `service_id`, `resource_type`, `status`, `database_name`, `server_id`). No SQLite/Core internals, Registry metadata guesses, or browser values.
 - `sql_provider.for_server(account_id, server_id) -> MariaDBAdapter`: server ID must map to trusted endpoint/CA/identity and a dedicated non-root SQL administration credential. SQL connections require TLS certificate and identity validation. For cleanup, the host adapter must still resolve a lease's trusted server after service/grant deactivation, so revocation can complete.
 - `host_plugin_storage_adapter`: the host-approved isolated SQL Manager Plugin Storage implementation exposing `migrate`, `transaction`, and `connect`. It stores lease metadata only. It must be available to the broker and plugin cleanup worker without exposing another plugin's storage.

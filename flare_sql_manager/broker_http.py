@@ -33,9 +33,10 @@ class GatewayReceiptClient:
         parsed = urlsplit(endpoint)
         if (parsed.scheme != "https" or not parsed.hostname or parsed.username
                 or parsed.password or parsed.query or parsed.fragment
+                or parsed.path not in ("", "/")
                 or not ca_file or not certificate or not private_key
                 or type(timeout) not in (float, int) or not 0.2 <= timeout <= 15):
-            raise ValueError("gateway_mtls_configuration_invalid")
+            raise ValueError("gateway_mtls_configuration_invalid_use_origin_only")
         self._endpoint = endpoint.rstrip("/") + "/application-gateway/v1/receipts/redeem"
         self._timeout = timeout
         context = ssl.create_default_context(cafile=ca_file)
@@ -71,9 +72,10 @@ class BrokerRevokerClient:
         parsed = urlsplit(endpoint)
         if (parsed.scheme != "https" or not parsed.hostname or parsed.username
                 or parsed.password or parsed.query or parsed.fragment
+                or parsed.path not in ("", "/")
                 or not ca_file or not certificate or not private_key
                 or type(timeout) not in (float, int) or not 0.2 <= timeout <= 15):
-            raise ValueError("broker_mtls_configuration_invalid")
+            raise ValueError("broker_mtls_configuration_invalid_use_origin_only")
         self._endpoint = endpoint.rstrip("/") + "/v1/sessions/revoke"
         self._timeout = timeout
         context = ssl.create_default_context(cafile=ca_file)

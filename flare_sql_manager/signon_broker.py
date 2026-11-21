@@ -30,6 +30,10 @@ _REQUIRED_CLAIMS = frozenset({
     "subject_id", "account_id", "resource_id", "resource_type", "permission",
     "gateway_session_ref", "broker_claims_expires_at", "gateway_session_expires_at",
 })
+# The v1.1 document describes only operational claims, but the published Core
+# implementation also returns these three fixed target bindings. Accept that
+# exact additive shape while checking the two security bindings locally.
+_OPTIONAL_GATEWAY_BINDINGS = frozenset({"broker_id", "gateway_id", "target_id"})
 
 
 class BrokerError(RuntimeError):
@@ -61,10 +65,17 @@ class SignonClaims:
 
     @classmethod
     def parse(cls, value: object, *, now: datetime) -> "SignonClaims":
-        if not isinstance(value, dict) or set(value) != _REQUIRED_CLAIMS:
+        if not isinstance(value, dict):
+            raise BrokerError("gateway_claims_invalid")
+        keys = set(value)
+        if keys not in (_REQUIRED_CLAIMS, _REQUIRED_CLAIMS | _OPTIONAL_GATEWAY_BINDINGS):
             raise BrokerError("gateway_claims_invalid")
         if any(not isinstance(value[key], str) or not value[key] or len(value[key]) > 256
-               for key in _REQUIRED_CLAIMS):
+               for key in keys):
+            raise BrokerError("gateway_claims_invalid")
+        if _OPTIONAL_GATEWAY_BINDINGS.issubset(keys) and (
+                value["broker_id"] != "sql-manager-broker"
+                or value["target_id"] != "sql-manager.database"):
             raise BrokerError("gateway_claims_invalid")
         # v1.1 binds broker_id and target_id to the mTLS certificate/host
         # policy; neither is part of the redeemed operational claims body.
@@ -83,7 +94,9 @@ class SignonClaims:
             raise BrokerError("gateway_claims_expired")
         if session_expiry <= now:
             raise BrokerError("gateway_session_expired")
-        return cls(**value)
+        # Discard only the recognized redundant bindings after validating
+        # them. No arbitrary additional Gateway claim may pass this parser.
+        return cls(**{key: value[key] for key in _REQUIRED_CLAIMS})
 
 
 def _parse_time(value: str) -> datetime:
