@@ -108,6 +108,10 @@ def _origin_diagnostic(values, allowed_origins):
     if len(values) != 1:
         return "duplicate", "<multiple-redacted>", False
     raw = values[0]
+    # Browsers use the literal opaque origin for sandboxed documents. It is
+    # useful to distinguish from a missing header and contains no authority.
+    if raw == "null":
+        return "opaque", "null", False
     display, normalized = _canonical_origin_for_diagnostics(raw)
     if raw == "":
         return "empty", display, False
@@ -1004,8 +1008,11 @@ def register_gateway_launch_route(app: Flask, host: GatewayAuthorizationHost, *,
             return jsonify(error="gateway_target_unavailable"), 403
         source_origin_state, source_origin_value, _source_origin_allowed = _origin_diagnostic(
             request.headers.getlist("Origin"), policy.launch_origins)
-        app.logger.info(
-            "gateway_handoff_created request_id=%s target_id=%s origin_state=%s origin=%s",
+        # Flask's deployment logger is WARNING-level in the standalone service.
+        # Keep this narrowly scoped sanitized event visible without lowering
+        # the application-wide log threshold.
+        app.logger.warning(
+            "gateway_launch_origin_observed request_id=%s target_id=%s origin_state=%s origin=%s",
             request_id, target_id, source_origin_state, source_origin_value)
         destination = policy.allowed_origins[0] + policy.gateway_path + "/__atlas/handoff"
         code = handoff["code"]
@@ -1191,6 +1198,8 @@ def create_gateway_proxy_app(*, target_upstreams: Mapping[str, str],
                 reason = "gateway_target_id_mismatch"
             elif origin_state == "missing":
                 reason = "gateway_launch_origin_missing"
+            elif origin_state == "opaque":
+                reason = "gateway_launch_origin_opaque"
             elif origin_state in {"empty", "duplicate", "invalid"}:
                 reason = "gateway_launch_origin_invalid"
             elif origin_state == "normalization_divergence":

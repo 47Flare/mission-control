@@ -282,7 +282,7 @@ class ApplicationGatewayContractTests(unittest.TestCase):
             response, endpoint=request.endpoint))
         browser = app.test_client()
 
-        with self.assertLogs(app.logger, level="INFO") as launch_logs:
+        with self.assertLogs(app.logger, level="WARNING") as launch_logs:
             response = browser.post(
                 "/dashboard/application-gateway/launch/sql-manager.database",
                 data={"account_id": "acct-a", "resource_id": "db-resource-a"},
@@ -715,6 +715,16 @@ class ApplicationGatewayContractTests(unittest.TestCase):
             self.assertIn("reason=gateway_launch_origin_missing", missing_log)
             self.assertIn("origin_state=missing origin=<missing>", missing_log)
             self.assertNotIn(launch["code"], missing_log)
+            with self.assertLogs(gateway_app.logger, level="WARNING") as captured:
+                opaque = browser.post(base + "/__atlas/handoff",
+                    data={"code": launch["code"], "target_id": "sql-manager.database",
+                          "request_id": "d" * 24}, headers={"Origin": "null"},
+                    verify=str(ca_path), timeout=5)
+            self.assertEqual(opaque.status_code, 400)
+            opaque_log = "\n".join(captured.output)
+            self.assertIn("reason=gateway_launch_origin_opaque", opaque_log)
+            self.assertIn("origin_state=opaque origin=null", opaque_log)
+            self.assertNotIn(launch["code"], opaque_log)
             with self.assertLogs(gateway_app.logger, level="WARNING") as captured:
                 normalized = browser.post(base + "/__atlas/handoff",
                     data={"code": launch["code"], "target_id": "sql-manager.database",
