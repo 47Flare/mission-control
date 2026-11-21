@@ -691,7 +691,9 @@ def _serve_application_gateway_host(instance_root: str | Path, bind: str, port: 
                                     client_ca: str | Path) -> int:
     from .application_gateway import (create_gateway_authorization_app,
                                       create_mtls_server)
-    core_app = create_standalone_app(instance_root)
+    # This isolated mTLS authorization service must never acknowledge plugin
+    # composition on behalf of the separately running Dashboard process.
+    core_app = create_standalone_app(instance_root, acknowledge_plugin_state=False)
     host = core_app.extensions.get("47flare.application_gateway.host")
     if host is None:
         raise SystemExit("application gateway host allowlist is not configured")

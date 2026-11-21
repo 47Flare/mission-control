@@ -209,6 +209,22 @@ class G61PluginStateCompositionTests(unittest.TestCase):
         self.assertEqual(store.applied_calls, [])
         self.assertNotIn("47flare.plugin_state.pending", app.extensions)
 
+    def test_gateway_authorization_host_does_not_acknowledge_web_composition(self):
+        from unittest.mock import patch, Mock
+        from core.standalone import _serve_application_gateway_host
+        host = SimpleNamespace(certificates={}, broker_certificates={})
+        app = SimpleNamespace(extensions={"47flare.application_gateway.host": host})
+        server = Mock()
+        with patch("core.standalone.create_standalone_app", return_value=app) as factory, \
+                patch("core.application_gateway.create_gateway_authorization_app") as gateway, \
+                patch("core.application_gateway.create_mtls_server", return_value=server):
+            result = _serve_application_gateway_host("synthetic-instance", "127.0.0.1", 12345,
+                                                     "synthetic-cert", "synthetic-key", "synthetic-ca")
+        self.assertEqual(result, 0)
+        factory.assert_called_once_with("synthetic-instance", acknowledge_plugin_state=False)
+        gateway.assert_called_once_with(host)
+        server.serve_forever.assert_called_once_with()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
