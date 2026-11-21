@@ -1,6 +1,6 @@
 # SQL Manager Signon Broker v1
 
-**Plugin version:** 0.7.2
+**Plugin version:** 0.7.3
 **Gateway contract:** Application Gateway SQL Signon v1.1.0
 **Plugin Contract / Core API:** 1.0 / 1.1.0
 **Registry:** Resource Registry v1
@@ -20,7 +20,7 @@ The only permitted Gateway binding is:
 | resource type | `database` |
 | broker ID | `sql-manager-broker` |
 
-`broker_id` and `target_id` are bound by the host mTLS policy and certificate; they are not fields in the normative redeemed claims body. The broker requires the exact operational claims set defined by Gateway v1.1: `plugin_id`, `service_key`, `service_id`, `subject_id`, `account_id`, `resource_id`, `resource_type`, `permission`, `gateway_session_ref`, `broker_claims_expires_at`, and `gateway_session_expires_at`. The current Core implementation also returns `broker_id`, `gateway_id` and `target_id`; SQL Manager 0.7.2 accepts only this exact additive trio and verifies the broker and target IDs against this policy before discarding those redundant fields. Other additional or partial binding fields are rejected.
+`broker_id` and `target_id` are bound by the host mTLS policy and certificate; they are not fields in the normative redeemed claims body. The broker requires the exact operational claims set defined by Gateway v1.1: `plugin_id`, `service_key`, `service_id`, `subject_id`, `account_id`, `resource_id`, `resource_type`, `permission`, `gateway_session_ref`, `broker_claims_expires_at`, and `gateway_session_expires_at`. The current Core implementation also returns `broker_id`, `gateway_id` and `target_id`; SQL Manager 0.7.3 accepts only this exact additive trio and verifies the broker and target IDs against this policy before discarding those redundant fields. Other additional or partial binding fields are rejected.
 
 The target permission grants only `SELECT` and `SHOW VIEW`, intersected with the selected SQL principal's current database grants. The broker never infers write or DDL access from `sql-manager:view`.
 
@@ -66,6 +66,10 @@ All routes require TLS 1.2+ and a valid client certificate. The client certifica
 All API responses are `Cache-Control: no-store`. The credentials response exists only on the mTLS channel. The phpMyAdmin PHP client must not relay it to the browser, log it or put it into a URL/cookie. Revoke is idempotent. A revoke failure remains retryable and must cause Gateway authorization to fail closed.
 
 The cleanup endpoint is Core-certificate-only and executes `CredentialBroker.cleanup_expired(limit=...)`. It rejects non-integer values (including booleans), values outside 1–1000, and extra/missing JSON fields. Per-lease failures remain in retryable storage state; the endpoint returns only the number completed and a generic 503 on unexpected broker/storage failure. The periodic plugin task should continue to call the approved `sql-manager.signon.cleanup_expired(limit=100)` host port; this HTTP endpoint is for an Atlas host worker when that port is not composed in-process, not a replacement for synchronous session revocation.
+
+## Sanitized diagnostics
+
+The broker writes internal warning events with only a fixed operation, validation stage and allowlisted error code. Stages for principal discovery include `gateway_redemption`, `claims_validation`, `resource_resolver`, `resource_binding`, `database_mapping`, `sql_provider`, `sql_server_binding`, `sql_user_listing`, `sql_principal_validation` and `sql_privilege_lookup`. The HTTP boundary reports only `untrusted_certificate` or `role_mismatch` for mTLS peer failures. No receipt, certificate fingerprint, account/resource/subject identifier, SQL username, raw exception or upstream body is logged. Browser-facing PHP failures remain generic.
 
 ## Lease and privilege rules
 

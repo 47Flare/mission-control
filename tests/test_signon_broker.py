@@ -189,6 +189,45 @@ class SignonBrokerTests(unittest.TestCase):
         self.assertEqual(response.json["database"], "a_demo")
         self.assertEqual(response.json["principals"][0]["username"], "a_client")
 
+    def test_principals_diagnostics_identify_safe_stage_without_claim_values(self):
+        token = "D" * 48
+        self.receipts[token] = {**self.claims(), "unexpected_claim": "private-value"}
+        with self.assertLogs("flare_sql_manager.signon_broker", level="WARNING") as captured:
+            with self.assertRaises(BrokerError):
+                self.broker.list_principals(token)
+        message = "\n".join(captured.output)
+        self.assertIn("stage=claims_validation", message)
+        self.assertIn("code=gateway_claims_invalid", message)
+        self.assertNotIn(token, message)
+        self.assertNotIn("private-value", message)
+
+        self.receipts["E" * 48] = self.claims()
+        self.broker._database = lambda *_args: (_ for _ in ()).throw(
+            RuntimeError("private-registry-value"))
+        with self.assertLogs("flare_sql_manager.signon_broker", level="WARNING") as captured:
+            with self.assertRaises(BrokerError):
+                self.broker.list_principals("E" * 48)
+        message = "\n".join(captured.output)
+        self.assertIn("stage=resource_resolver", message)
+        self.assertIn("code=unexpected_failure", message)
+        self.assertNotIn("private-registry-value", message)
+
+        self.receipts["F" * 48] = self.claims()
+        self.broker._database = self.resolve_database
+
+        class BrokenProvider:
+            def for_server(self, *_args):
+                raise RuntimeError("private-sql-endpoint")
+
+        self.broker._sql = BrokenProvider()
+        with self.assertLogs("flare_sql_manager.signon_broker", level="WARNING") as captured:
+            with self.assertRaises(BrokerError):
+                self.broker.list_principals("F" * 48)
+        message = "\n".join(captured.output)
+        self.assertIn("stage=sql_provider", message)
+        self.assertIn("code=unexpected_failure", message)
+        self.assertNotIn("private-sql-endpoint", message)
+
     def test_principal_picker_exposes_only_database_view_privileges(self):
         self.receipts["L" * 48] = self.claims()
         result = self.broker.list_principals("L" * 48)
@@ -236,9 +275,12 @@ class SignonBrokerTests(unittest.TestCase):
         client = app.test_client()
         no_peer = client.post("/v1/principals", json={"receipt": "R" * 48})
         self.assertEqual(no_peer.status_code, 401)
-        core_peer = client.post("/v1/principals", json={"receipt": "R" * 48},
-                                environ_overrides={"werkzeug.socket": PeerSocket(core_der)})
+        with self.assertLogs("flare_sql_manager.broker_http", level="WARNING") as captured:
+            core_peer = client.post("/v1/principals", json={"receipt": "R" * 48},
+                                    environ_overrides={"werkzeug.socket": PeerSocket(core_der)})
         self.assertEqual(core_peer.status_code, 403)
+        self.assertIn("stage=peer_authorization", "\n".join(captured.output))
+        self.assertNotIn("R" * 48, "\n".join(captured.output))
         pma_peer = client.post("/v1/principals", json={"receipt": "L" * 48},
                                environ_overrides={"werkzeug.socket": PeerSocket(pma_der)})
         self.assertEqual(pma_peer.status_code, 200)

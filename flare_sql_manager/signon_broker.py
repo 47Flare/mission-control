@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import logging
 import re
 import secrets
 from typing import Callable, Protocol
@@ -34,6 +35,18 @@ _REQUIRED_CLAIMS = frozenset({
 # implementation also returns these three fixed target bindings. Accept that
 # exact additive shape while checking the two security bindings locally.
 _OPTIONAL_GATEWAY_BINDINGS = frozenset({"broker_id", "gateway_id", "target_id"})
+_LOGGER = logging.getLogger("flare_sql_manager.signon_broker")
+_SAFE_DIAGNOSTIC_CODES = frozenset({
+    "gateway_receipt_denied", "gateway_claims_invalid", "gateway_claims_expired",
+    "gateway_session_expired", "database_resource_not_authorized",
+    "sql_server_not_authorized", "no_effective_database_privileges",
+    "sql_account_scope_invalid", "signon_unavailable",
+})
+
+
+def _safe_diagnostic_code(error: BrokerError) -> str:
+    code = str(error)
+    return code if code in _SAFE_DIAGNOSTIC_CODES else "broker_error"
 
 
 class BrokerError(RuntimeError):
@@ -344,26 +357,39 @@ class CredentialBroker:
         """
         if not isinstance(receipt, str) or _OPAQUE.fullmatch(receipt) is None:
             raise BrokerError("signon_denied")
+        stage = "receipt_validation"
         try:
+            stage = "gateway_redemption"
             now = self._clock().astimezone(timezone.utc)
-            claims = SignonClaims.parse(self._redeem(receipt), now=now)
+            raw_claims = self._redeem(receipt)
+            stage = "claims_validation"
+            claims = SignonClaims.parse(raw_claims, now=now)
+            stage = "resource_resolver"
             resource = self._database(claims.account_id, claims.resource_id, claims.service_id)
+            stage = "resource_binding"
             if (not isinstance(resource, dict) or resource.get("account_id") != claims.account_id
                     or resource.get("resource_id") != claims.resource_id
                     or resource.get("service_id") != claims.service_id
                     or resource.get("resource_type") != "database"
                     or resource.get("status") != "active"):
                 raise BrokerError("database_resource_not_authorized")
+            stage = "database_mapping"
             database = validate_identifier(resource.get("database_name"), kind="database")
             server_id = resource.get("server_id")
             if not isinstance(server_id, str) or not server_id:
                 raise BrokerError("database_resource_not_authorized")
+            stage = "sql_provider"
             adapter = self._sql.for_server(claims.account_id, server_id)
+            stage = "sql_server_binding"
             if getattr(getattr(adapter, "config", None), "server_id", server_id) != server_id:
                 raise BrokerError("sql_server_not_authorized")
+            stage = "sql_user_listing"
+            users = adapter.list_sql_users()
             result = []
-            for row in adapter.list_sql_users():
+            for row in users:
+                stage = "sql_principal_validation"
                 username = validate_identifier(row.get("username"), kind="user")
+                stage = "sql_privilege_lookup"
                 privileges = tuple(sorted(set(adapter.get_sql_user_privileges(
                     username, database)["privileges"]) &
                     _PRIVILEGES_BY_PERMISSION[claims.permission]))
@@ -371,11 +397,15 @@ class CredentialBroker:
                     result.append({"username": username, "privileges": list(privileges)})
             self._emit("sql_manager.signon_principals", "succeeded")
             return {"database": database, "principals": result}
-        except BrokerError:
+        except BrokerError as error:
             self._emit("sql_manager.signon_principals", "denied")
+            _LOGGER.warning("event=sql_manager.signon_principals stage=%s code=%s",
+                            stage, _safe_diagnostic_code(error))
             raise
         except Exception:
             self._emit("sql_manager.signon_principals", "failed")
+            _LOGGER.warning("event=sql_manager.signon_principals stage=%s code=unexpected_failure",
+                            stage)
             raise BrokerError("signon_unavailable") from None
 
     def _revoke(self, lease):

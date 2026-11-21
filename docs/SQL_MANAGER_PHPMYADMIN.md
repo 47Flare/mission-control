@@ -2,9 +2,9 @@
 
 ## Missão atual — Gateway SQL Signon v1.1.0 (18-11-2026)
 
-### Arquitetura implementada no plugin 0.7.2
+### Arquitetura implementada no plugin 0.7.3
 
-Atualizações de 20-11/21-11-2026: `POST /v1/leases/cleanup` é exclusivo de certificado Core, valida `limit` como inteiro de 1 a 1000 e mantém leases com falha disponíveis para retry. O `GatewayReceiptClient` recebe apenas a origem HTTPS do Core; agora rejeita caminhos não-raiz para impedir a duplicação do endpoint de redemption. O parser de claims aceita a forma normativa e a forma atual emitida pelo Core com a tripla adicional fixa (`broker_id`, `gateway_id`, `target_id`), validando broker e target e rejeitando quaisquer outros extras.
+Atualizações de 20-11/21-11-2026: `POST /v1/leases/cleanup` é exclusivo de certificado Core, valida `limit` como inteiro de 1 a 1000 e mantém leases com falha disponíveis para retry. O `GatewayReceiptClient` recebe apenas a origem HTTPS do Core; rejeita caminhos não-raiz para impedir duplicação do endpoint. O parser aceita a forma normativa e a forma atual emitida pelo Core com a tripla adicional fixa (`broker_id`, `gateway_id`, `target_id`), validando broker e target. A versão 0.7.3 acrescenta diagnóstico interno por etapas (`gateway_redemption`, `claims_validation`, Resource Registry e SQL provider) com códigos allowlisted, sem receipts, fingerprints, IDs nem exceções brutas.
 
 O contrato normativo utilizado é `docs/core/APPLICATION_GATEWAY_SQL_SIGNON_V1_1.md`, da release Atlas `atlas-gateway-signon-60c6a10` / commit `60c6a1073d833ff84b931bf03d87485671b762dc`. Mantém Plugin Contract 1.0, Core API 1.1.0 e Resource Registry v1. Não se importa código privado do Core nem se acede às suas bases internas.
 
@@ -42,12 +42,13 @@ O target Gateway aprovado concede **somente** `sql-manager:view`. Por isso o bro
 
 - O primeiro 503 foi causado pela configuração host-owned: `GatewayReceiptClient` acrescentava a rota de redemption a um URL que já a continha. O Core recebeu a rota duplicada e respondeu 404; o broker converteu a falha em `signon_denied` / HTTP 403 para phpMyAdmin. O Atlas corrigiu a configuração para usar apenas a origem HTTPS.
 - A inspeção do Core revelou também que a resposta atual de redemption contém `broker_id`, `gateway_id`, `target_id` além dos claims operacionais descritos no contrato. O parser estrito anterior rejeitaria essa forma depois de corrigido o URL. A versão 0.7.2 cobre a forma documentada e essa forma aditiva exata, sem aceitar claims arbitrários.
-- 42 testes focados passaram (16 broker/client mais regressões MariaDB, policy, SSH e utilizadores), incluindo forma real de claims, rejeição de binding incorreto, recusa de URL com rota duplicada e revogação idempotente.
-- A wheel 0.7.2 foi instalada no venv isolado e aceite pelo resolver oficial do Plugin Manager; lifecycle ativo sem provider falha fechado e lifecycle desativado não publica a rota.
+- O novo clique após instalar 0.7.2 ainda recebeu HTTP 403 em `/v1/principals`, apesar de redemption HTTP 200; a camada exata ainda não foi identificada. A versão 0.7.3 regista somente etapa e código diagnóstico seguro para separar peer mTLS, claims, resolver e provider.
+- 43 testes focados passaram (17 broker/client mais regressões MariaDB, policy, SSH e utilizadores), incluindo o redaction dos diagnósticos.
+- A wheel 0.7.3 foi instalada no venv isolado e aceite pelo resolver oficial do Plugin Manager; lifecycle ativo sem provider falha fechado e lifecycle desativado não publica a rota.
 - A execução ampla anterior nesta worktree teve falhas nos fixtures locais do Core: `SQLiteResourceRegistry.for_plugin()` rejeita o argumento `account_context_resolver` usado por 18 testes de integração SQL Manager. O teste de MariaDB descartável também continua ignorado sem configuração delegada de laboratório.
 - Os testes MariaDB reais e o fluxo HTTP real do phpMyAdmin no CT 47003 não foram executados. Falta a configuração do broker, o adaptador Core → Registry e uma credencial administrativa delegada exclusivamente ao laboratório para criar, limitar e eliminar utilizadores temporários. Não usar root genérico nem contactar CT 247.
 - O phpMyAdmin 5.2.3 documenta `SignonScript`, `SignonURL` e `LogoutURL`; esta implementação segue o retorno username/password do script e mantém a autenticação HTTP no Gateway. Fontes: [Signon authentication mode](https://docs.phpmyadmin.net/en/release_5_2_3/setup.html#signon-authentication-mode) e [parâmetros de configuração 5.2.3](https://docs.phpmyadmin.net/en/release_5_2_3/config.html).
-- Wheel: `47flare_sql_manager_plugin-0.7.2-py3-none-any.whl`; SHA-256 `58f0287ebadb08cb6aaad47071ab2e7dc974ac4abfacb6de91bdb7f28cd29978`.
+- Wheel: `47flare_sql_manager_plugin-0.7.3-py3-none-any.whl`; SHA-256 `0a3b8bf6ab346dd03d0c391819aee5c0ddad131e072afa20ee4fd4c69952f221`.
 - O runtime DEV não foi alterado e o target Gateway SQL não foi ativado.
 ## Missão 6 — reavaliação no laboratório (14-11-2026)
 

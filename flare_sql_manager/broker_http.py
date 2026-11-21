@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import ssl
 from urllib.error import URLError, HTTPError
@@ -20,6 +21,7 @@ from .signon_broker import BrokerError
 
 
 _FINGERPRINT = re.compile(r"[0-9a-f]{64}\Z")
+_LOGGER = logging.getLogger("flare_sql_manager.broker_http")
 _REASONS = frozenset({"authorization_revoked", "session_expired", "core_session_revoked",
                       "account_context_changed", "gateway_session_revoked",
                       "receipt_authorization_revoked", "plugin_or_service_unavailable"})
@@ -143,10 +145,12 @@ def create_broker_app(*, broker, phpmyadmin_fingerprints, core_fingerprints,
         except Exception:
             fingerprint = None
         if fingerprint is None:
+            _LOGGER.warning("event=sql_manager.signon_http_denied stage=peer_authentication code=untrusted_certificate")
             abort(401)
         role = "phpmyadmin" if fingerprint in allowed["phpmyadmin"] else (
             "core" if fingerprint in allowed["core"] else None)
         if role is None:
+            _LOGGER.warning("event=sql_manager.signon_http_denied stage=peer_authentication code=untrusted_certificate")
             abort(401)
         request.environ["sql_manager.broker_peer_role"] = role
 
@@ -165,14 +169,21 @@ def create_broker_app(*, broker, phpmyadmin_fingerprints, core_fingerprints,
             abort(400)
         return data
 
+    def require_role(role, operation):
+        if request.environ.get("sql_manager.broker_peer_role") != role:
+            _LOGGER.warning(
+                "event=sql_manager.signon_http_denied operation=%s stage=peer_authorization code=role_mismatch",
+                operation,
+            )
+            abort(403)
+
     @app.get("/health")
     def health():
         return jsonify(status="ok")
 
     @app.post("/v1/principals")
     def principals():
-        if request.environ.get("sql_manager.broker_peer_role") != "phpmyadmin":
-            abort(403)
+        require_role("phpmyadmin", "principals")
         try:
             return jsonify(broker.list_principals(payload({"receipt"})["receipt"]))
         except BrokerError:
@@ -180,8 +191,7 @@ def create_broker_app(*, broker, phpmyadmin_fingerprints, core_fingerprints,
 
     @app.post("/v1/credentials")
     def credentials():
-        if request.environ.get("sql_manager.broker_peer_role") != "phpmyadmin":
-            abort(403)
+        require_role("phpmyadmin", "credentials")
         try:
             result = broker.issue(payload({"receipt", "source_username"})["receipt"],
                                   request.get_json()["source_username"])
@@ -193,8 +203,7 @@ def create_broker_app(*, broker, phpmyadmin_fingerprints, core_fingerprints,
 
     @app.post("/v1/leases/revoke")
     def revoke_lease():
-        if request.environ.get("sql_manager.broker_peer_role") != "phpmyadmin":
-            abort(403)
+        require_role("phpmyadmin", "lease_revoke")
         try:
             data = payload({"lease_id"})
             if broker.revoke_lease(data["lease_id"]) is not True:
@@ -205,8 +214,7 @@ def create_broker_app(*, broker, phpmyadmin_fingerprints, core_fingerprints,
 
     @app.post("/v1/sessions/revoke")
     def revoke_session():
-        if request.environ.get("sql_manager.broker_peer_role") != "core":
-            abort(403)
+        require_role("core", "session_revoke")
         data = payload({"broker_id", "gateway_session_ref", "reason"})
         if data["broker_id"] != "sql-manager-broker" or data["reason"] not in _REASONS:
             abort(400)
@@ -216,8 +224,7 @@ def create_broker_app(*, broker, phpmyadmin_fingerprints, core_fingerprints,
 
     @app.post("/v1/leases/cleanup")
     def cleanup_expired_leases():
-        if request.environ.get("sql_manager.broker_peer_role") != "core":
-            abort(403)
+        require_role("core", "lease_cleanup")
         data = payload({"limit"})
         limit = data["limit"]
         # Reject bool (a subclass of int), floats, strings and unbounded work.
