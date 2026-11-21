@@ -166,3 +166,7 @@ Wheel 0.7.5: `47flare_sql_manager_plugin-0.7.5-py3-none-any.whl`. SHA-256: `0815
 ## Correção 0.7.6 — preservação da expiração por inatividade
 
 O caminho POST de Signon substitui o conteúdo da sessão PHP depois de emitir a lease. Agora a rotina comum de armazenamento inclui `last_activity` atualizado, para que o getter do SignonScript aceite a lease após o redirecionamento ao phpMyAdmin. O teste HTTP exercita essa mesma rotina, chama o getter com sessão phpMyAdmin ativa e confirma que as credenciais sintéticas persistem; os testes de lease expirada e idle expirada continuam a confirmar falha segura.
+
+## Correção 0.7.7 — diretórios de sessão separados
+
+O getter do SignonScript agora abre a sessão Atlas no `session_path` privado configurado, independentemente do `session.save_path` usado pelo processo phpMyAdmin. O caminho é validado quanto a diretório, symlink, proprietário e permissões POSIX; o getter aplica as definições de sessão restritivas e restaura o save path, parâmetros INI, cookie e sessão PMA anteriores. Falha fechada se a configuração não puder ser aplicada ou restaurada. A regressão HTTP usa diretórios PMA e Atlas distintos e verifica a leitura de credenciais, restauração de sessão e dos parâmetros originais, além dos casos de expiração.

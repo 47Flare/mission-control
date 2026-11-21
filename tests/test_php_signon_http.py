@@ -23,12 +23,17 @@ class PhpSignonHttpTests(unittest.TestCase):
         (ROOT / "devdata").mkdir(exist_ok=True)
         cls.temp = tempfile.TemporaryDirectory(prefix="php-signon-http-", dir=ROOT / "devdata")
         cls.session_path = Path(cls.temp.name) / "sessions"
+        cls.atlas_session_path = Path(cls.temp.name) / "atlas-sessions"
         cls.session_path.mkdir()
+        cls.atlas_session_path.mkdir()
+        cls.session_path.chmod(0o700)
+        cls.atlas_session_path.chmod(0o700)
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             cls.port = probe.getsockname()[1]
         env = os.environ.copy()
         env["SQL_MANAGER_PMA_TEST_SESSION_PATH"] = str(cls.session_path)
+        env["SQL_MANAGER_PMA_TEST_ATLAS_SESSION_PATH"] = str(cls.atlas_session_path)
         cls.server = subprocess.Popen(
             [PHP, "-S", f"127.0.0.1:{cls.port}", str(ROUTER)],
             cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -86,7 +91,7 @@ class PhpSignonHttpTests(unittest.TestCase):
         connection.close()
         self.assertEqual(response.status, 200, body.decode("utf-8", errors="replace"))
         result = json.loads(body)
-        self.assertTrue(result["credentials_match"])
+        self.assertTrue(result["credentials_match"], result)
         self.assertTrue(result["pma_session_restored"])
         self.assertFalse(result["credentials_empty"])
         self.assertNotIn(b"synthetic_signon_password_not_for_output", body)

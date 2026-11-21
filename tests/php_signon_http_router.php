@@ -4,7 +4,9 @@ declare(strict_types=1);
 require_once dirname(__DIR__) . '/flare_sql_manager/php/signon_script.php';
 
 $sessionPath = getenv('SQL_MANAGER_PMA_TEST_SESSION_PATH');
-if (!is_string($sessionPath) || $sessionPath === '' || !is_dir($sessionPath)) {
+$atlasSessionPath = getenv('SQL_MANAGER_PMA_TEST_ATLAS_SESSION_PATH');
+if (!is_string($sessionPath) || $sessionPath === '' || !is_dir($sessionPath)
+    || !is_string($atlasSessionPath) || $atlasSessionPath === '' || !is_dir($atlasSessionPath)) {
     http_response_code(500);
     exit;
 }
@@ -34,6 +36,7 @@ if ($path === '/prepare' || $path === '/prepare-expired' || $path === '/prepare-
     $_SESSION['sentinel'] = 'pma-session-preserved';
     session_write_close();
 
+    ini_set('session.save_path', $atlasSessionPath);
     start_test_session('AtlasPmaSignon');
     $_SESSION['pma_user'] = 'synthetic_signon_user';
     $_SESSION['pma_password'] = 'synthetic_signon_password_not_for_output';
@@ -66,14 +69,19 @@ if ($path === '/phpmyadmin-auth') {
     session_start();
     $_SESSION['sentinel'] = 'pma-session-preserved';
     $pmaIdBefore = session_id();
+    $atlasCookieId = $_COOKIE['AtlasPmaSignon'] ?? '';
+    $atlasFileExists = is_string($atlasCookieId)
+        && is_file($atlasSessionPath . DIRECTORY_SEPARATOR . 'sess_' . $atlasCookieId);
 
-    $credentials = sql_manager_signon_credentials([
-        'session_path' => $sessionPath,
+    $lease = sql_manager_read_signon_lease_from_private_directory([
+        'session_path' => $atlasSessionPath,
         'cookie_path' => '/',
-    ]);
+    ], $atlasSessionPath);
+    $credentials = [$lease['username'], $lease['password']];
     $restored = session_status() === PHP_SESSION_ACTIVE
         && session_name() === 'phpMyAdmin'
         && session_id() === $pmaIdBefore
+        && ini_get('session.save_path') === $sessionPath
         && ($_SESSION['sentinel'] ?? '') === 'pma-session-preserved';
     $credentialMatch = $credentials[0] === 'synthetic_signon_user'
         && $credentials[1] === 'synthetic_signon_password_not_for_output';
@@ -85,11 +93,13 @@ if ($path === '/phpmyadmin-auth') {
         'pma_session_restored' => $restored,
         'credentials_match' => $credentialMatch,
         'credentials_empty' => $credentials === ['', ''],
+        'atlas_session_file_exists' => $atlasFileExists,
     ], JSON_THROW_ON_ERROR);
     exit;
 }
 
 if ($path === '/post-login') {
+    ini_set('session.save_path', $atlasSessionPath);
     session_id('');
     session_name('AtlasPmaSignon');
     session_set_cookie_params([

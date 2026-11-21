@@ -56,18 +56,28 @@ function sql_manager_signon_config(): array
     return $config;
 }
 
+function sql_manager_private_session_directory(array $config): string
+{
+    $path = $config['session_path'] ?? null;
+    if (!is_string($path) || $path === '') {
+        throw new RuntimeException('signon_unavailable');
+    }
+    $realPath = realpath($path);
+    $stat = @stat($path);
+    if ($realPath === false || !is_dir($realPath) || is_link($path)
+        || $stat === false || !function_exists('posix_geteuid')
+        || $stat['uid'] !== posix_geteuid() || ($stat['mode'] & 0077) !== 0) {
+        throw new RuntimeException('signon_unavailable');
+    }
+    return $realPath;
+}
+
 function sql_manager_signon_start_session(array $config): void
 {
     if (session_status() === PHP_SESSION_ACTIVE) {
         session_write_close();
     }
-    $sessionPath = realpath($config['session_path']);
-    $sessionStat = @stat($config['session_path']);
-    if ($sessionPath === false || !is_dir($sessionPath) || is_link($config['session_path'])
-        || $sessionStat === false || !function_exists('posix_geteuid')
-        || $sessionStat['uid'] !== posix_geteuid() || ($sessionStat['mode'] & 0077) !== 0) {
-        throw new RuntimeException('signon_unavailable');
-    }
+    $sessionPath = sql_manager_private_session_directory($config);
     ini_set('session.use_strict_mode', '1');
     ini_set('session.use_only_cookies', '1');
     ini_set('session.use_trans_sid', '0');
@@ -111,10 +121,22 @@ function sql_manager_signon_start_session(array $config): void
  */
 function sql_manager_read_signon_lease(array $config): array
 {
+    $sessionPath = sql_manager_private_session_directory($config);
+    return sql_manager_read_signon_lease_from_private_directory($config, $sessionPath);
+}
+
+/** Internal reader; $sessionPath must come from sql_manager_private_session_directory(). */
+function sql_manager_read_signon_lease_from_private_directory(array $config, string $sessionPath): array
+{
     $wasActive = session_status() === PHP_SESSION_ACTIVE;
     $previousName = session_name();
     $previousId = session_id();
     $previousCookieParams = session_get_cookie_params();
+    $previousIni = [];
+    foreach (['session.save_path', 'session.use_strict_mode', 'session.use_only_cookies',
+              'session.use_trans_sid', 'session.gc_maxlifetime'] as $key) {
+        $previousIni[$key] = ini_get($key);
+    }
     $lease = ['username' => '', 'password' => '', 'expires_at' => '', 'lease_id' => ''];
     $expiredLeaseId = '';
 
@@ -122,6 +144,13 @@ function sql_manager_read_signon_lease(array $config): array
         session_write_close();
     }
     try {
+        foreach (['session.use_strict_mode' => '1', 'session.use_only_cookies' => '1',
+                  'session.use_trans_sid' => '0', 'session.gc_maxlifetime' => '900',
+                  'session.save_path' => $sessionPath] as $key => $value) {
+            if (ini_set($key, $value) === false || ini_get($key) !== $value) {
+                throw new RuntimeException('signon_unavailable');
+            }
+        }
         $cookieId = $_COOKIE['AtlasPmaSignon'] ?? '';
         if (!is_string($cookieId) || !preg_match('/^[A-Za-z0-9,-]{16,256}$/D', $cookieId)) {
             return $lease;
@@ -180,12 +209,21 @@ function sql_manager_read_signon_lease(array $config): array
         if (session_status() === PHP_SESSION_ACTIVE) {
             session_write_close();
         }
+        $iniRestored = true;
+        foreach ($previousIni as $key => $value) {
+            if (is_string($value)) {
+                if (ini_set($key, $value) === false) {
+                    $iniRestored = false;
+                }
+            }
+        }
         if ($previousName !== '' && $previousName !== false) {
             session_name($previousName);
         }
         session_set_cookie_params($previousCookieParams);
         session_id($previousId === false ? '' : $previousId);
-        if ($wasActive && (!session_start() || session_status() !== PHP_SESSION_ACTIVE)) {
+        if (!$iniRestored || ($wasActive
+            && (!session_start() || session_status() !== PHP_SESSION_ACTIVE))) {
             throw new RuntimeException('signon_session_restore_failed');
         }
         if ($expiredLeaseId !== '' && preg_match('/^[A-Za-z0-9_-]{32,128}$/D', $expiredLeaseId)) {
