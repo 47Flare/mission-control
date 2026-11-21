@@ -1028,7 +1028,7 @@ def register_gateway_launch_route(app: Flask, host: GatewayAuthorizationHost, *,
         response = make_response(html, 200)
         response.headers["Content-Type"] = "text/html; charset=utf-8"
         response.headers["Cache-Control"] = "no-store, private, max-age=0"
-        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Referrer-Policy"] = "strict-origin"
         response.headers["X-Atlas-Request-ID"] = request_id
         response.headers["Content-Security-Policy"] = (
             "default-src 'none'; script-src 'self'; form-action "

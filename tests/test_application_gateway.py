@@ -298,7 +298,7 @@ class ApplicationGatewayContractTests(unittest.TestCase):
         self.assertIn("form-action https://db-gateway.example.test", csp)
         self.assertNotIn("unsafe-inline", csp)
         self.assertEqual(response.headers["Cache-Control"], "no-store")
-        self.assertEqual(response.headers["Referrer-Policy"], "no-referrer")
+        self.assertEqual(response.headers["Referrer-Policy"], "strict-origin")
         request_id = response.headers["X-Atlas-Request-ID"]
         self.assertRegex(request_id, r"^[a-f0-9]{24}$")
         self.assertIn(f'name="request_id" value="{request_id}"', html)
@@ -323,6 +323,7 @@ class ApplicationGatewayContractTests(unittest.TestCase):
         denied = denied_app.test_client().post(
             "/dashboard/application-gateway/launch/sql-manager.database")
         self.assertEqual(denied.status_code, 400)
+        self.assertEqual(denied.headers["Referrer-Policy"], "no-referrer")
         self.assertIn("form-action 'self'", denied.headers["Content-Security-Policy"])
 
     def test_launch_form_handoff_remains_single_use(self):

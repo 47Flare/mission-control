@@ -21,11 +21,12 @@ def apply_modular_dashboard_security_headers(response, *, endpoint):
     """Apply the shared Dashboard headers, preserving the trusted launch CSP."""
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["Referrer-Policy"] = "no-referrer"
     is_gateway_launch = (
         endpoint == "launch_application_gateway"
         and response.mimetype == "text/html"
         and response.status_code == 200)
+    response.headers["Referrer-Policy"] = (
+        "strict-origin" if is_gateway_launch else "no-referrer")
     if not is_gateway_launch:
         response.headers["Content-Security-Policy"] = (
             "default-src 'none'; img-src 'self'; script-src 'self'; "
