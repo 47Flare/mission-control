@@ -614,6 +614,21 @@ class ApplicationGatewayContractTests(unittest.TestCase):
             response.set_cookie("pma_marker", value, httponly=True)
             return response
 
+        @protected.get("/ajax-json")
+        def protected_ajax_json():
+            from flask import jsonify
+            return jsonify(success=True, message="synthetic-ajax-response")
+
+        @protected.get("/ajax-json-gzip")
+        def protected_ajax_json_gzip():
+            import gzip
+            from flask import Response
+            body = gzip.compress(b'{"success":true,"message":"synthetic-gzip-response"}')
+            response = Response(body, status=200, content_type="application/json")
+            response.headers["Content-Encoding"] = "gzip"
+            response.headers["Content-Length"] = str(len(body))
+            return response
+
         @protected.get("/marker")
         def protected_get_marker():
             return request.cookies.get("pma_marker", "missing")
@@ -787,6 +802,16 @@ class ApplicationGatewayContractTests(unittest.TestCase):
                                    verify=str(ca_path), timeout=5)
             self.assertEqual(response.status_code, 200)
             self.assertIn("pma-index", response.text)
+            ajax_json = browser.get(base + "/ajax-json", verify=str(ca_path), timeout=5)
+            self.assertEqual(ajax_json.status_code, 200)
+            self.assertEqual(ajax_json.raw.headers.getlist("Content-Type"), ["application/json"])
+            self.assertEqual(ajax_json.json()["message"], "synthetic-ajax-response")
+            ajax_gzip = browser.get(base + "/ajax-json-gzip", verify=str(ca_path), timeout=5)
+            self.assertEqual(ajax_gzip.status_code, 200)
+            self.assertEqual(ajax_gzip.headers.get("Content-Type"), "application/json")
+            self.assertIsNone(ajax_gzip.headers.get("Content-Encoding"))
+            self.assertEqual(int(ajax_gzip.headers["Content-Length"]), len(ajax_gzip.content))
+            self.assertEqual(ajax_gzip.json()["message"], "synthetic-gzip-response")
             self.assertIn("usr-test|acct-a|db-resource-a|sql-manager:view",
                           response.text)
             self.assertIn("service-id-a", response.text)

@@ -1410,7 +1410,7 @@ def create_gateway_proxy_app(*, target_upstreams: Mapping[str, str],
         upstream_origin = urlsplit(upstream)
         gateway_origin = urlsplit(origins[target_id])
         for name, value in upstream_response.headers.items():
-            if name.lower() in {"content-type", "content-length", "cache-control",
+            if name.lower() in {"content-type", "cache-control",
                                 "location", "content-disposition", "etag", "last-modified"}:
                 if name.lower() == "location":
                     location = urlsplit(value)
@@ -1425,7 +1425,15 @@ def create_gateway_proxy_app(*, target_upstreams: Mapping[str, str],
                     elif location.netloc and (location.scheme, location.netloc.lower()) != (
                             gateway_origin.scheme, gateway_origin.netloc.lower()):
                         abort(502)
-                output.headers.add(name, value)
+                # make_response() has already initialized Content-Type and
+                # Content-Length. Replace single-value headers instead of
+                # appending duplicates; in particular jQuery may interpret a
+                # duplicate text/html + application/json Content-Type as HTML
+                # and pass JSON text to phpMyAdmin's responseHandler.
+                # requests transparently decompresses upstream bodies, so let
+                # Flask calculate the downstream Content-Length from the body
+                # actually sent rather than forwarding the upstream length.
+                output.headers[name] = value
         for value in set_cookies:
             value = re.sub(r"(?i);\s*domain=[^;]+", "", value)
             cookie_name = re.match(r"^([!#$%&'*+.^_`|~0-9A-Za-z-]+)=", value)
