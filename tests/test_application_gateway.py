@@ -96,6 +96,24 @@ class Authority:
 
 
 class ApplicationGatewayContractTests(unittest.TestCase):
+    def test_mtls_server_request_handler_never_logs_paths_or_queries(self):
+        from unittest.mock import Mock
+        app = Flask(__name__)
+        fake_server = Mock()
+        with patch("ssl.SSLContext") as tls_context, \
+                patch("core.application_gateway.make_server", return_value=fake_server) as factory, \
+                patch("werkzeug.serving._log") as request_log:
+            server = create_mtls_server(
+                app, host="127.0.0.1", port=12345,
+                certificate="synthetic-cert", private_key="synthetic-key",
+                client_ca="synthetic-ca", client_certificate_fingerprints=set())
+        self.assertIs(server, fake_server)
+        handler_type = factory.call_args.kwargs["request_handler"]
+        handler = handler_type.__new__(handler_type)
+        with patch("werkzeug.serving._log") as request_log:
+            handler.log_message("%s", "GET /private?token=synthetic-secret")
+            request_log.assert_not_called()
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
