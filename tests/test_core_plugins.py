@@ -70,6 +70,29 @@ def manifest(name, version="1.0.0", **kwargs):
 
 
 class PluginManagerTests(unittest.TestCase):
+    def test_registration_failure_logs_safe_diagnostic_without_exception_message(self):
+        class Broken(FakePlugin):
+            def register(self, _context):
+                raise PermissionError(13, "sensitive-value /private/path")
+        with self.assertLogs("47flare.plugins", level="ERROR") as logs:
+            app = make_app(services=services(), sources=[PluginSource(manifest("sample"), Broken)],
+                           trusted_plugins=["sample"], enabled_plugins=["sample"])
+        self.assertEqual(app.extensions["47flare.plugin_manager"].states["sample"], "failed")
+        self.assertIn("plugin=sample phase=register error_type=PermissionError", logs.output[0])
+        self.assertIn("errno=13", logs.output[0])
+        self.assertNotIn("sensitive-value", logs.output[0])
+        self.assertNotIn("/private/path", logs.output[0])
+
+    def test_loader_failure_logs_loader_phase_without_exception_message(self):
+        def broken_loader():
+            raise RuntimeError("sensitive-value")
+        with self.assertLogs("47flare.plugins", level="ERROR") as logs:
+            app = make_app(services=services(), sources=[PluginSource(manifest("sample"), broken_loader)],
+                           trusted_plugins=["sample"], enabled_plugins=["sample"])
+        self.assertEqual(app.extensions["47flare.plugin_manager"].states["sample"], "failed")
+        self.assertIn("phase=loader error_type=RuntimeError", logs.output[0])
+        self.assertNotIn("sensitive-value", logs.output[0])
+
     def test_manifest_declared_periodic_callback_is_registered_for_worker_only(self):
         handler = lambda: None
         class Periodic(FakePlugin):

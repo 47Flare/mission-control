@@ -4,12 +4,32 @@ from collections.abc import Mapping
 from types import MappingProxyType
 import re
 import importlib
+import logging
+import sqlite3
 from flask import Blueprint, abort, request
 
 from .contracts import (CORE_API_VERSION, AuthorizationDecision, AuthorizationRequest, CoreConfig,
                         CoreServices, PluginManifest)
 from .csrf import MUTATING_METHODS, SAFE_METHODS
 from .assistant_actions import parse_assistant_action
+
+
+_log = logging.getLogger("47flare.plugins")
+
+
+def _log_plugin_registration_failure(plugin_id, phase, error):
+    """Record bounded diagnostics without exception messages or tracebacks."""
+    error_type = type(error).__name__
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,79}", error_type):
+        error_type = "UnknownError"
+    sqlite_code = getattr(error, "sqlite_errorname", None)
+    if not isinstance(error, sqlite3.Error) or not isinstance(sqlite_code, str) \
+            or not re.fullmatch(r"SQLITE_[A-Z0-9_]{1,60}", sqlite_code):
+        sqlite_code = "none"
+    errno = getattr(error, "errno", None)
+    errno = errno if isinstance(error, OSError) and type(errno) is int and 0 <= errno <= 4096 else 0
+    _log.error("plugin_registration_failed plugin=%s phase=%s error_type=%s sqlite_code=%s errno=%s",
+               plugin_id, phase, error_type, sqlite_code, errno)
 
 
 class PluginError(RuntimeError):
@@ -595,13 +615,16 @@ class PluginManager:
                 manifest=manifest,
                 approved_assistant_actions=source.approved_assistant_actions)
             plugin = None
+            phase = "loader"
             try:
                 loader = source.loader
                 plugin = loader() if callable(loader) else loader.load()
                 if not all(callable(getattr(plugin, method, None))
                            for method in ("register", "initialize", "shutdown")):
                     raise PluginInitializationError("plugin lifecycle is incomplete")
+                phase = "register"
                 plugin.register(context)
+                phase = "stage_validation"
                 if manifest.integration_contract:
                     registered_permissions = set(stage.permissions) - {"core:authenticated"}
                     if not registered_permissions.issubset(set(manifest.permissions)):
@@ -617,6 +640,7 @@ class PluginManager:
                 self._shutdown_plugin(plugin, context)
                 raise
             except Exception as exc:
+                _log_plugin_registration_failure(name, phase, exc)
                 self.states[name] = "failed"
                 self.diagnostics[name] = {"code": "initialization_failed", "error_type": type(exc).__name__}
                 failed.add(name)
