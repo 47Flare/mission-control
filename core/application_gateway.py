@@ -1563,9 +1563,13 @@ def create_mtls_server(app, *, host, port, certificate, private_key,
     context.load_verify_locations(cafile=str(client_ca))
     context.verify_mode = ssl.CERT_REQUIRED
     context.check_hostname = False
+    # Let Werkzeug build the WSGI environment with ``wsgi.url_scheme=https``.
+    # Wrapping the socket after make_server() completes TLS but leaves the
+    # request scheme as ``http``, which makes the Gateway reject valid HTTPS
+    # handoffs before the mTLS exchange.
     server = make_server(host, port, app, threaded=True,
-                         request_handler=PrivateRequestHandler)
-    server.socket = context.wrap_socket(server.socket, server_side=True)
+                         request_handler=PrivateRequestHandler,
+                         ssl_context=context)
     # Reject a CA-signed but unapproved client at the application layer too.
     # The app sees only a hash of the verified peer certificate.
     app.extensions["47flare.gateway.allowed_certificates"] = frozenset(
