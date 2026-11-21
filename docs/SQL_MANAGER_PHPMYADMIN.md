@@ -2,9 +2,19 @@
 
 ## Missão atual — Gateway SQL Signon v1.1.0 (18-11-2026)
 
-### Arquitetura implementada no plugin 0.7.3
+### Arquitetura implementada até ao plugin 0.7.4
 
 Atualizações de 20-11/21-11-2026: `POST /v1/leases/cleanup` é exclusivo de certificado Core, valida `limit` como inteiro de 1 a 1000 e mantém leases com falha disponíveis para retry. O `GatewayReceiptClient` recebe apenas a origem HTTPS do Core; rejeita caminhos não-raiz para impedir duplicação do endpoint. O parser aceita a forma normativa e a forma atual emitida pelo Core com a tripla adicional fixa (`broker_id`, `gateway_id`, `target_id`), validando broker e target. A versão 0.7.3 acrescenta diagnóstico interno por etapas (`gateway_redemption`, `claims_validation`, Resource Registry e SQL provider) com códigos allowlisted, sem receipts, fingerprints, IDs nem exceções brutas.
+
+### Correções 0.7.4 — sessão Signon e principals reservados
+
+O SignonScript é executado dentro de uma requisição que pode já ter a sessão phpMyAdmin aberta. A versão 0.7.4 guarda o nome, ID e parâmetros da sessão PMA, fecha-a apenas durante a leitura da sessão Atlas, seleciona explicitamente o ID do cookie `AtlasPmaSignon`, copia credenciais/expiração para memória local e restaura a sessão PMA antes de devolver as credenciais ao phpMyAdmin. Cookie ausente, inválido, sessão expirada ou falha de restauração resultam em credenciais vazias; a revogação da lease expirada continua a passar pelo broker.
+
+O prefixo de conta seguido de `pma` é agora namespace reservado do broker. Principals nesse namespace não aparecem no seletor nem contam para a quota de utilizadores; a API impede criá-los, editá-los, consultar os seus privilégios como utilizadores normais ou escolhê-los como origem de outra lease. O broker continua a revogar leases pelo seu identificador e o SQL Manager não aceita IDs arbitrários para limpeza.
+
+Regressão HTTP PHP: `tests/test_php_signon_http.py` inicia o servidor PHP embutido numa pasta de sessões descartável, cria cookies/session stores sintéticos e executa o getter com uma sessão `phpMyAdmin` ativa. Verifica credenciais sem as devolver na resposta HTTP, preservação do ID/nome/dados da sessão PMA e falha fechada após expiração. Executar com `PHP_BINARY=<caminho para php.exe>`, por exemplo `python -m unittest tests.test_php_signon_http -v`. Os testes Python do broker cobrem conta cruzada, seleção de principal temporário, revogação e limpeza; os testes MariaDB exercitam reserva de namespace, listagem e quota usando o transporte sintético.
+
+Validação 0.7.4 (21-11-2026): 39 testes focados aprovados localmente, incluindo 3 testes HTTP PHP em PHP 8.2.36 e suites broker/MariaDB; o Atlas confirmou separadamente 3/3 testes HTTP PHP sintéticos no CT 47003, sem alterar serviços ou dados. O resolver oficial do Plugin Manager aceitou a distribuição instalada, validou manifesto/entry point, rota ativa sem provider (falha fechada) e rota ausente após desativação. A wheel foi construída com setuptools 84.2.1 e wheel 0.48.0, guardada em `devdata/sql-manager-wheel-final/47flare_sql_manager_plugin-0.7.4-py3-none-any.whl`, SHA-256 `576a5da2c34bfe1c2394a929f178db00196a0202fe7d760b089dea70492709cd`. Não houve instalação no DEV nem operações SQL reais nesta revisão.
 
 O contrato normativo utilizado é `docs/core/APPLICATION_GATEWAY_SQL_SIGNON_V1_1.md`, da release Atlas `atlas-gateway-signon-60c6a10` / commit `60c6a1073d833ff84b931bf03d87485671b762dc`. Mantém Plugin Contract 1.0, Core API 1.1.0 e Resource Registry v1. Não se importa código privado do Core nem se acede às suas bases internas.
 

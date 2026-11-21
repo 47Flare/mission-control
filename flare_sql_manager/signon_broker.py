@@ -40,6 +40,7 @@ _SAFE_DIAGNOSTIC_CODES = frozenset({
     "gateway_receipt_denied", "gateway_claims_invalid", "gateway_claims_expired",
     "gateway_session_expired", "database_resource_not_authorized",
     "sql_server_not_authorized", "no_effective_database_privileges",
+    "temporary_sql_principal_reserved",
     "sql_account_scope_invalid", "signon_unavailable",
 })
 
@@ -47,6 +48,11 @@ _SAFE_DIAGNOSTIC_CODES = frozenset({
 def _safe_diagnostic_code(error: BrokerError) -> str:
     code = str(error)
     return code if code in _SAFE_DIAGNOSTIC_CODES else "broker_error"
+
+
+def _is_reserved_temporary_principal(username: str, prefix: str) -> bool:
+    return (isinstance(username, str) and isinstance(prefix, str) and bool(prefix)
+            and username.casefold().startswith((prefix + "pma").casefold()))
 
 
 class BrokerError(RuntimeError):
@@ -256,6 +262,14 @@ class CredentialBroker:
             adapter = self._sql.for_server(claims.account_id, server_id)
             if getattr(getattr(adapter, "config", None), "server_id", server_id) != server_id:
                 raise BrokerError("sql_server_not_authorized")
+            config = adapter.config
+            prefix = getattr(config, "sql_user_prefix", "")
+            host = getattr(config, "sql_user_host", "")
+            if (not prefix or not source_username.startswith(prefix) or not host
+                    or host != self._pma_host):
+                raise BrokerError("sql_account_scope_invalid")
+            if _is_reserved_temporary_principal(source_username, prefix):
+                raise BrokerError("temporary_sql_principal_reserved")
             # get_sql_user_privileges enforces the account prefix, DB prefix,
             # and rejects global, wildcard, table, column, routine and GRANT OPTION grants.
             effective = adapter.get_sql_user_privileges(source_username, database)["privileges"]
@@ -263,12 +277,6 @@ class CredentialBroker:
                                        _PRIVILEGES_BY_PERMISSION[claims.permission]))
             if not privileges:
                 raise BrokerError("no_effective_database_privileges")
-            config = adapter.config
-            prefix = getattr(config, "sql_user_prefix", "")
-            host = getattr(config, "sql_user_host", "")
-            if (not prefix or not source_username.startswith(prefix) or not host
-                    or host != self._pma_host):
-                raise BrokerError("sql_account_scope_invalid")
             temp_user = self._temporary_user(prefix)
             password = secrets.token_urlsafe(36)
             lease_id = secrets.token_urlsafe(32)
@@ -385,10 +393,15 @@ class CredentialBroker:
                 raise BrokerError("sql_server_not_authorized")
             stage = "sql_user_listing"
             users = adapter.list_sql_users()
+            prefix = getattr(getattr(adapter, "config", None), "sql_user_prefix", "")
+            if not isinstance(prefix, str) or not prefix:
+                raise BrokerError("sql_account_scope_invalid")
             result = []
             for row in users:
                 stage = "sql_principal_validation"
                 username = validate_identifier(row.get("username"), kind="user")
+                if _is_reserved_temporary_principal(username, prefix):
+                    continue
                 stage = "sql_privilege_lookup"
                 privileges = tuple(sorted(set(adapter.get_sql_user_privileges(
                     username, database)["privileges"]) &

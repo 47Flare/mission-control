@@ -49,14 +49,18 @@ class FakeAdapter:
         self.grants = []
         self.revoked = []
         self.fail_create = False
+        self.list_calls = 0
 
     def get_sql_user_privileges(self, username, database):
-        if username != "a_client" or database != "a_demo":
+        if username not in {"a_client", "a_pma" + "a" * 20} or database != "a_demo":
             raise PermissionError("not owned")
         return {"privileges": ["SELECT", "INSERT", "GRANT OPTION"]}
 
     def list_sql_users(self):
-        return [{"username": "a_client", "host": "10.0.0.7"}]
+        self.list_calls += 1
+        return ([{"username": "a_client", "host": "10.0.0.7"}]
+                + [{"username": username, "host": "10.0.0.7"}
+                   for username, _password in self.created])
 
     def create_sql_user(self, username, password):
         if self.fail_create:
@@ -71,6 +75,8 @@ class FakeAdapter:
 
     def revoke_temporary_user(self, username):
         self.revoked.append(username)
+        self.created = [(name, password) for name, password in self.created
+                        if name != username]
 
 
 class FakeProvider:
@@ -233,6 +239,36 @@ class SignonBrokerTests(unittest.TestCase):
         result = self.broker.list_principals("L" * 48)
         self.assertEqual(result, {"database": "a_demo", "principals": [
             {"username": "a_client", "privileges": ["SELECT"]}]})
+
+    def test_principal_picker_excludes_reserved_temporary_users(self):
+        self.adapter.list_sql_users = lambda: [
+            {"username": "a_client", "host": "10.0.0.7"},
+            {"username": "a_pma" + "a" * 20, "host": "10.0.0.7"},
+        ]
+        self.receipts["P" * 48] = self.claims()
+        result = self.broker.list_principals("P" * 48)
+        self.assertEqual([row["username"] for row in result["principals"]], ["a_client"])
+
+    def test_issued_and_revoked_lease_principals_never_enter_picker(self):
+        result = self.broker.issue("R" * 48, "a_client")
+        self.receipts["L" * 48] = self.claims()
+        listed = self.broker.list_principals("L" * 48)
+        self.assertEqual([row["username"] for row in listed["principals"]], ["a_client"])
+        self.assertTrue(self.broker.revoke_lease(result["lease_id"]))
+        self.assertEqual(self.storage.get(result["lease_id"])["state"], "revoked")
+        self.assertEqual(self.adapter.revoked, [result["username"]])
+
+    def test_cross_account_principal_discovery_fails_before_sql_listing(self):
+        self.receipts["B" * 48] = {**self.claims(), "account_id": "account-b"}
+        with self.assertRaises(BrokerError):
+            self.broker.list_principals("B" * 48)
+        self.assertEqual(self.adapter.list_calls, 0)
+        self.assertEqual(self.adapter.created, [])
+
+    def test_reserved_temporary_user_cannot_be_selected_as_source(self):
+        with self.assertRaisesRegex(BrokerError, "temporary_sql_principal_reserved"):
+            self.broker.issue("R" * 48, "a_pma" + "a" * 20)
+        self.assertEqual(self.adapter.created, [])
 
     def test_revoke_session_kills_each_temporary_principal_idempotently(self):
         result = self.broker.issue("R" * 48, "a_client")

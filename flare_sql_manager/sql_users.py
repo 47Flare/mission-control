@@ -77,9 +77,11 @@ class MariaDBUserOperations:
             raise MariaDBError("sql_user_prefix_not_configured")
         cursor.execute(
             "SELECT COUNT(DISTINCT User) FROM mysql.user "
-            "WHERE LEFT(User, CHAR_LENGTH(%s))=%s AND Host=%s",
+            "WHERE LEFT(User, CHAR_LENGTH(%s))=%s AND Host=%s "
+            "AND LOWER(LEFT(User, CHAR_LENGTH(%s)))<>LOWER(%s)",
             (self.config.sql_user_prefix, self.config.sql_user_prefix,
-             self.config.sql_user_host),
+             self.config.sql_user_host, self.config.sql_user_prefix + "pma",
+             self.config.sql_user_prefix + "pma"),
         )
         return int(cursor.fetchone()[0])
 
@@ -91,6 +93,16 @@ class MariaDBUserOperations:
         if not self.config.sql_user_host:
             raise MariaDBError("sql_user_host_not_configured")
         return username, self.config.sql_user_host
+
+    def _is_reserved_signon_user(self, username):
+        prefix = self.config.sql_user_prefix
+        return bool(prefix) and username.casefold().startswith((prefix + "pma").casefold())
+
+    def _validate_client_sql_user(self, username):
+        username, host = self._validate_sql_user(username)
+        if self._is_reserved_signon_user(username):
+            raise MariaDBError("temporary_sql_user_reserved")
+        return username, host
 
     def _quote_db_user(self, username, host):
         # Identifiers are ASCII allowlisted; the connection host is trusted config.
@@ -116,15 +128,19 @@ class MariaDBUserOperations:
             with connection.cursor() as cursor:
                 cursor.execute(
                     "SELECT User, Host FROM mysql.user "
-                    "WHERE LEFT(User, CHAR_LENGTH(%s))=%s AND Host=%s ORDER BY User",
+                    "WHERE LEFT(User, CHAR_LENGTH(%s))=%s AND Host=%s "
+                    "AND LOWER(LEFT(User, CHAR_LENGTH(%s)))<>LOWER(%s) ORDER BY User",
                     (self.config.sql_user_prefix, self.config.sql_user_prefix,
-                     self.config.sql_user_host),
+                     self.config.sql_user_host, self.config.sql_user_prefix + "pma",
+                     self.config.sql_user_prefix + "pma"),
                 )
                 return [{"username": row[0], "host": row[1]}
                         for row in cursor.fetchall()]
 
     def create_sql_user(self, username, password):
         username, host = self._validate_sql_user(username)
+        if self._is_reserved_signon_user(username):
+            raise MariaDBError("temporary_sql_user_reserved")
         self._quote_db_user(username, host)
         if not isinstance(password, str) or not 16 <= len(password) <= 256:
             raise MariaDBError("password_length_out_of_range")
@@ -140,7 +156,7 @@ class MariaDBUserOperations:
         return {"username": username, "host": host, "status": "created"}
 
     def delete_sql_user(self, username):
-        username, host = self._validate_sql_user(username)
+        username, host = self._validate_client_sql_user(username)
         with self._connection() as connection:
             with self._provision_lock(connection):
                 with connection.cursor() as cursor:
@@ -191,7 +207,7 @@ class MariaDBUserOperations:
         return {"username": username, "host": host, "status": "revoked"}
 
     def rotate_sql_password(self, username, password):
-        username, host = self._validate_sql_user(username)
+        username, host = self._validate_client_sql_user(username)
         if not isinstance(password, str) or not 16 <= len(password) <= 256:
             raise MariaDBError("password_length_out_of_range")
         with self._connection() as connection:
@@ -211,7 +227,7 @@ class MariaDBUserOperations:
         return database
 
     def _privileges_for_connection(self, connection, username, database):
-        username, host = self._validate_sql_user(username)
+        username, host = self._validate_client_sql_user(username)
         self._quote_db_user(username, host)
         with connection.cursor() as cursor:
             if not self._sql_user_exists(cursor, username, host):

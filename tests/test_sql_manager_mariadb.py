@@ -41,13 +41,15 @@ class FakeCursor:
             prefix = params[0]
             self.rows = [(sum(name.startswith(prefix) for name in self.connection.state),)]
         elif "COUNT(DISTINCT User)" in sql and "mysql.user" in sql:
-            prefix, _same_prefix, host = params
+            prefix, _same_prefix, host, _reserved_length, reserved_prefix = params
             self.rows = [(len({user for user, user_host in self.connection.transport.users
-                               if user.startswith(prefix) and user_host == host}),)]
+                               if user.startswith(prefix) and user_host == host
+                               and not user.casefold().startswith(reserved_prefix.casefold())}),)]
         elif sql.startswith("SELECT User, Host FROM mysql.user"):
-            prefix, _same_prefix, host = params
+            prefix, _same_prefix, host, _reserved_length, reserved_prefix = params
             self.rows = sorted((user, user_host) for user, user_host in self.connection.transport.users
-                               if user.startswith(prefix) and user_host == host)
+                               if user.startswith(prefix) and user_host == host
+                               and not user.casefold().startswith(reserved_prefix.casefold()))
         elif sql.startswith("SELECT 1 FROM mysql.user"):
             self.rows = [(1,)] if params in self.connection.transport.users else []
         elif sql.startswith("SHOW GRANTS FOR "):
@@ -254,6 +256,27 @@ class MariaDBAdapterTests(unittest.TestCase):
         self.assertIn(("acctausr_web", "localhost"), self.transport.users)
         adapter.delete_sql_user("acctausr_web")
         self.assertNotIn(("acctausr_web", "localhost"), self.transport.users)
+
+    def test_signon_reserved_users_are_hidden_and_not_client_managed(self):
+        temporary = "acctausr_pma" + "a" * 20
+        limited = MariaDBAdapter(config(max_sql_users=1), self.transport,
+                                 account_id="acct-a")
+        limited.create_signon_user(temporary, "synthetic-temporary-password-value")
+        limited.create_sql_user("acctausr_web", "synthetic-client-password-value")
+        self.assertEqual(limited.list_sql_users(), [
+            {"username": "acctausr_web", "host": "localhost"}])
+        with self.assertRaisesRegex(MariaDBError, "sql_user_quota_reached"):
+            limited.create_sql_user("acctausr_second", "synthetic-another-password")
+        with self.assertRaisesRegex(MariaDBError, "temporary_sql_user_reserved"):
+            limited.create_sql_user("acctausr_pma" + "b" * 20,
+                                         "synthetic-client-password-value")
+        with self.assertRaisesRegex(MariaDBError, "temporary_sql_user_reserved"):
+            limited.delete_sql_user(temporary)
+        with self.assertRaisesRegex(MariaDBError, "temporary_sql_user_reserved"):
+            limited.rotate_sql_password(temporary, "synthetic-replacement-password")
+        with self.assertRaisesRegex(MariaDBError, "temporary_sql_user_reserved"):
+            limited.get_sql_user_privileges(temporary, "acctadb_existing")
+        self.assertIn((temporary, "localhost"), self.transport.users)
 
     def test_user_quota_and_policy_reject_global_privileges_and_other_hosts(self):
         limited = MariaDBAdapter(config(max_sql_users=1), self.transport,

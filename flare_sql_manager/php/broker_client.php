@@ -103,6 +103,101 @@ function sql_manager_signon_start_session(array $config): void
     $_SESSION['last_activity'] = time();
 }
 
+/**
+ * Read a SignonScript lease without losing the phpMyAdmin request session.
+ * phpMyAdmin calls get_login_credentials() from inside its own active PHP
+ * session. PHP retains the previous session id after session_write_close(),
+ * so the Atlas cookie must be selected explicitly before opening that store.
+ */
+function sql_manager_read_signon_lease(array $config): array
+{
+    $wasActive = session_status() === PHP_SESSION_ACTIVE;
+    $previousName = session_name();
+    $previousId = session_id();
+    $previousCookieParams = session_get_cookie_params();
+    $lease = ['username' => '', 'password' => '', 'expires_at' => '', 'lease_id' => ''];
+    $expiredLeaseId = '';
+
+    if ($wasActive) {
+        session_write_close();
+    }
+    try {
+        $cookieId = $_COOKIE['AtlasPmaSignon'] ?? '';
+        if (!is_string($cookieId) || !preg_match('/^[A-Za-z0-9,-]{16,256}$/D', $cookieId)) {
+            return $lease;
+        }
+
+        session_id('');
+        session_name('AtlasPmaSignon');
+        session_set_cookie_params([
+            'lifetime' => 0,
+            'path' => $config['cookie_path'],
+            'secure' => true,
+            'httponly' => true,
+            'samesite' => 'Strict',
+        ]);
+        session_id($cookieId);
+        if (!session_start() || session_status() !== PHP_SESSION_ACTIVE) {
+            return $lease;
+        }
+
+        $lastActivity = $_SESSION['last_activity'] ?? null;
+        if (!is_int($lastActivity) || time() - $lastActivity > 900) {
+            $candidateLeaseId = $_SESSION['lease_id'] ?? '';
+            if (is_string($candidateLeaseId)
+                && preg_match('/^[A-Za-z0-9_-]{32,128}$/D', $candidateLeaseId)) {
+                $expiredLeaseId = $candidateLeaseId;
+            }
+            $_SESSION = [];
+            session_regenerate_id(true);
+            return $lease;
+        }
+        $_SESSION['last_activity'] = time();
+
+        foreach (['pma_user' => 'username', 'pma_password' => 'password',
+                  'expires_at' => 'expires_at', 'lease_id' => 'lease_id'] as $key => $target) {
+            $value = $_SESSION[$key] ?? '';
+            if (!is_string($value)) {
+                return ['username' => '', 'password' => '', 'expires_at' => '', 'lease_id' => ''];
+            }
+            $lease[$target] = $value;
+        }
+        if ($lease['username'] === '' || $lease['password'] === '') {
+            $lease = ['username' => '', 'password' => '', 'expires_at' => '', 'lease_id' => ''];
+            return $lease;
+        }
+        try {
+            $expires = new DateTimeImmutable($lease['expires_at']);
+        } catch (Throwable $error) {
+            return ['username' => '', 'password' => '', 'expires_at' => '', 'lease_id' => ''];
+        }
+        if ($expires <= new DateTimeImmutable('now', new DateTimeZone('UTC'))) {
+            $expiredLeaseId = $lease['lease_id'];
+            $lease = ['username' => '', 'password' => '', 'expires_at' => '', 'lease_id' => ''];
+        }
+        return $lease;
+    } finally {
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            session_write_close();
+        }
+        if ($previousName !== '' && $previousName !== false) {
+            session_name($previousName);
+        }
+        session_set_cookie_params($previousCookieParams);
+        session_id($previousId === false ? '' : $previousId);
+        if ($wasActive && (!session_start() || session_status() !== PHP_SESSION_ACTIVE)) {
+            throw new RuntimeException('signon_session_restore_failed');
+        }
+        if ($expiredLeaseId !== '' && preg_match('/^[A-Za-z0-9_-]{32,128}$/D', $expiredLeaseId)) {
+            try {
+                sql_manager_broker_post($config, '/v1/leases/revoke', ['lease_id' => $expiredLeaseId]);
+            } catch (Throwable $error) {
+                // The broker's bounded expiry worker is the retry path.
+            }
+        }
+    }
+}
+
 function sql_manager_broker_post(array $config, string $path, array $body): array
 {
     if (!in_array($path, ['/v1/principals', '/v1/credentials', '/v1/leases/revoke'], true)
