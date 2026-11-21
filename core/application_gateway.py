@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -398,21 +399,33 @@ class GatewayAuthorizationHost:
         return {"code": code, "expires_at": _iso(expires), "origin": clean_origin}
 
     def exchange_handoff(self, *, peer_certificate_sha256: str, target_id: str,
-                         code: str, origin: str):
+                         code: str, origin: str, diagnostic_id: str = "unavailable"):
         """Redeem one-time launch code; the opaque handle is server-only thereafter."""
         gateway_id = self.certificates.get(peer_certificate_sha256)
         policy = self.policies.get((gateway_id, target_id)) if gateway_id else None
+        stage = "request_validation"
         try:
             clean_origin = _origin(origin)
+            if gateway_id is None:
+                stage = "gateway_certificate_not_approved"
+            elif policy is None:
+                stage = "target_policy_missing"
+            elif clean_origin not in policy.allowed_origins:
+                stage = "origin_not_allowed"
+            elif not isinstance(code, str) or not _OPAQUE.fullmatch(code):
+                stage = "code_format_invalid"
             if (policy is None or clean_origin not in policy.allowed_origins
                     or not isinstance(code, str) or not _OPAQUE.fullmatch(code)):
                 raise GatewayContractError("handoff_invalid")
             db = self._connect()
             try:
                 db.execute("BEGIN IMMEDIATE")
+                stage = "handoff_missing_or_consumed"
                 row = db.execute("SELECT * FROM gateway_handoffs WHERE code_hash=? AND gateway_id=? "
                                  "AND target_id=? AND origin=? AND redeemed_at IS NULL",
                                  (self._handle_hash(code), gateway_id, target_id, clean_origin)).fetchone()
+                if row is not None and row["expires_at"] <= _iso(self.clock()):
+                    stage = "handoff_expired"
                 if row is None or row["expires_at"] <= _iso(self.clock()):
                     db.rollback()
                     raise GatewayContractError("handoff_invalid")
@@ -421,7 +434,8 @@ class GatewayAuthorizationHost:
                 context = GatewaySessionContext(row["subject_id"], row["session_binding"],
                                                 row["account_id"], row["session_version"],
                                                 row["resource_id"], row["role"])
-                if self._live_context(context, policy, context.resource_id) is None:
+                stage = "live_context_rejected"
+                if self._live_context(context, policy, context.resource_id, diagnostic_id=diagnostic_id) is None:
                     db.rollback()
                     raise GatewayContractError("handoff_invalid")
                 handle = secrets.token_urlsafe(48)
@@ -442,6 +456,10 @@ class GatewayAuthorizationHost:
             finally:
                 db.close()
         except Exception as exc:
+            logging.getLogger("47flare.gateway.exchange").warning(
+                "gateway_exchange_detail request_id=%s stage=%s exception_type=%s",
+                diagnostic_id if _REQUEST_ID.fullmatch(diagnostic_id) else "unavailable",
+                stage, type(exc).__name__)
             self._audit(gateway_id or "unknown", target_id, None, None,
                         "denied", "handoff_invalid", "POST")
             if isinstance(exc, GatewayContractError):
@@ -522,11 +540,17 @@ class GatewayAuthorizationHost:
                             "denied", reason, getattr(request_, "method", "UNKNOWN"))
             return GatewayAuthorizationResult(False, 403, reason)
 
-    def _live_context(self, context, policy, resource_id):
+    def _live_context(self, context, policy, resource_id, *, diagnostic_id=None):
         # Every callback is deliberately called per exchange/request. Any
         # exception is converted by callers to a denial.
-        if context.role not in ("client", "superadmin"):
+        def denied(stage):
+            if diagnostic_id is not None:
+                logging.getLogger("47flare.gateway.exchange").warning(
+                    "gateway_exchange_context request_id=%s stage=%s",
+                    diagnostic_id if _REQUEST_ID.fullmatch(diagnostic_id) else "unavailable", stage)
             return None
+        if context.role not in ("client", "superadmin"):
+            return denied("role_invalid")
         db = self._connect()
         try:
             binding = db.execute("SELECT subject_id,role,session_version,account_id,revoked_at "
@@ -539,32 +563,32 @@ class GatewayAuthorizationHost:
                 or binding["role"] != context.role
                 or binding["session_version"] != context.session_version
                 or binding["account_id"] != context.account_id):
-            return None
+            return denied("binding_inactive_or_mismatch")
         if self.identity_is_live(context.subject_id, context.session_version,
                                  context.session_binding, context.role) is not True:
-            return None
+            return denied("identity_inactive")
         if self.membership_is_live(context.subject_id, context.account_id,
                                    context.role) is not True:
-            return None
+            return denied("membership_inactive")
         service_id = self.resolve_service_id(context.account_id, policy.plugin_id,
                                              policy.service_key)
         if not isinstance(service_id, str) or not service_id:
-            return None
+            return denied("service_resolution_failed")
         if self.service_is_live(context.account_id, service_id,
                                 policy.plugin_id) is not True:
-            return None
+            return denied("service_inactive")
         if self.plugin_is_live(policy.plugin_id) is not True:
-            return None
+            return denied("plugin_inactive")
         if self.authorize_callback(context.subject_id, context.role,
                                    context.account_id, policy.permission,
                                    resource_id) is not True:
-            return None
+            return denied("permission_denied")
         if resource_id is not None and self.resource_is_live(
                 context.account_id, policy.plugin_id, service_id,
                 # The registry stores the resolved association ID, not the
                 # declarative service key in the plugin manifest.
                 policy.resource_type, resource_id) is not True:
-            return None
+            return denied("resource_inactive_or_mismatch")
         return service_id
 
     def _session_ref(self, handle_hash, *, create=False):
@@ -895,7 +919,7 @@ def create_gateway_authorization_app(host: GatewayAuthorizationHost) -> Flask:
             result = host.exchange_handoff(
                 peer_certificate_sha256=fingerprint,
                 target_id=data.get("target_id", ""), code=data.get("code", ""),
-                origin=request.headers.get("Origin", ""))
+                origin=request.headers.get("Origin", ""), diagnostic_id=request_id)
         except GatewayContractError:
             app.logger.warning("gateway_exchange_denied request_id=%s reason=handoff_rejected",
                                request_id)
