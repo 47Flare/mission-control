@@ -56,16 +56,7 @@ try {
             }
             fail_safely();
         }
-        session_regenerate_id(true);
-        $_SESSION = [
-            'pma_user' => $result['username'],
-            'pma_password' => $result['password'],
-            'lease_id' => $result['lease_id'],
-            'expires_at' => $result['expires_at'],
-            'resource_database' => $result['database'],
-            'csrf' => bin2hex(random_bytes(32)),
-            'PMA_single_signon_HMAC_secret' => bin2hex(random_bytes(32)),
-        ];
+        sql_manager_store_signon_lease($result);
         session_write_close();
         header('Location: ' . $config['pma_url'] . '?db=' . rawurlencode($result['database']), true, 303);
         exit;

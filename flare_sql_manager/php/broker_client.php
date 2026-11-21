@@ -250,6 +250,25 @@ function sql_manager_atlas_receipt(): string
     return $receipt;
 }
 
+/** Store a validated broker lease in the private Signon session. */
+function sql_manager_store_signon_lease(array $result): void
+{
+    if (session_status() !== PHP_SESSION_ACTIVE) {
+        throw new RuntimeException('signon_unavailable');
+    }
+    session_regenerate_id(true);
+    $_SESSION = [
+        'pma_user' => $result['username'],
+        'pma_password' => $result['password'],
+        'lease_id' => $result['lease_id'],
+        'expires_at' => $result['expires_at'],
+        'resource_database' => $result['database'],
+        'last_activity' => time(),
+        'csrf' => bin2hex(random_bytes(32)),
+        'PMA_single_signon_HMAC_secret' => bin2hex(random_bytes(32)),
+    ];
+}
+
 function sql_manager_revoke_current_lease(array $config): void
 {
     $lease = $_SESSION['lease_id'] ?? '';

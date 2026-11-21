@@ -119,6 +119,32 @@ class PhpSignonHttpTests(unittest.TestCase):
         self.assertFalse(result["credentials_match"])
         self.assertNotIn(b"synthetic_signon_password_not_for_output", body)
 
+    def test_post_login_lease_keeps_activity_and_credentials_survive_getter(self):
+        initial_cookie = self._prepare_cookies()
+        connection = HTTPConnection("127.0.0.1", self.port, timeout=3)
+        connection.request("GET", "/post-login", headers={"Cookie": initial_cookie})
+        response = connection.getresponse()
+        body = response.read()
+        set_cookies = response.headers.get_all("Set-Cookie", [])
+        connection.close()
+        self.assertEqual(response.status, 200, body.decode("utf-8", errors="replace"))
+        self.assertTrue(json.loads(body)["last_activity_is_recent"])
+        atlas_cookie = next(value.split(";", 1)[0] for value in set_cookies
+                            if value.startswith("AtlasPmaSignon="))
+        pma_cookie = next(value.split(";", 1)[0] for value in initial_cookie.split("; ")
+                          if value.startswith("phpMyAdmin="))
+
+        connection = HTTPConnection("127.0.0.1", self.port, timeout=3)
+        connection.request("GET", "/phpmyadmin-auth", headers={"Cookie": pma_cookie + "; " + atlas_cookie})
+        response = connection.getresponse()
+        body = response.read()
+        connection.close()
+        self.assertEqual(response.status, 200, body.decode("utf-8", errors="replace"))
+        result = json.loads(body)
+        self.assertTrue(result["credentials_match"])
+        self.assertTrue(result["pma_session_restored"])
+        self.assertNotIn(b"synthetic_signon_password_not_for_output", body)
+
 
 if __name__ == "__main__":
     unittest.main()

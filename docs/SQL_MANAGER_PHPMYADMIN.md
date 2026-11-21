@@ -162,3 +162,7 @@ Foi corrigida a emissão de credenciais Signon: o broker utiliza agora a operaç
 Regressão reproduzida com `CredentialBroker` e `MariaDBAdapter` reais sobre transporte SQL sintético, sem contactar infraestrutura DEV: criação da lease, privilégio mínimo, ocultação do principal temporário, rejeição pela API de cliente e revogação. Resultados locais: 40 testes Python focados aprovados, incluindo 3 testes HTTP PHP; lint PHP e smoke do resolver oficial do Plugin Manager aprovados. Isto valida o contrato local, não substitui o teste end-to-end no CT 47003.
 
 Wheel 0.7.5: `47flare_sql_manager_plugin-0.7.5-py3-none-any.whl`. SHA-256: `08158dacbb202b7c5c86ae292e4cba8a46bd812d829d9f829443af0b22fabf16`.
+
+## Correção 0.7.6 — preservação da expiração por inatividade
+
+O caminho POST de Signon substitui o conteúdo da sessão PHP depois de emitir a lease. Agora a rotina comum de armazenamento inclui `last_activity` atualizado, para que o getter do SignonScript aceite a lease após o redirecionamento ao phpMyAdmin. O teste HTTP exercita essa mesma rotina, chama o getter com sessão phpMyAdmin ativa e confirma que as credenciais sintéticas persistem; os testes de lease expirada e idle expirada continuam a confirmar falha segura.

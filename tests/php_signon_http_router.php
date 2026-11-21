@@ -89,4 +89,31 @@ if ($path === '/phpmyadmin-auth') {
     exit;
 }
 
+if ($path === '/post-login') {
+    session_id('');
+    session_name('AtlasPmaSignon');
+    session_set_cookie_params([
+        'lifetime' => 0,
+        'path' => '/',
+        'secure' => false,
+        'httponly' => true,
+        'samesite' => 'Strict',
+    ]);
+    session_start();
+    // This is the same lease-to-session operation used by the real POST handler.
+    sql_manager_store_signon_lease([
+        'username' => 'synthetic_signon_user',
+        'password' => 'synthetic_signon_password_not_for_output',
+        'lease_id' => str_repeat('b', 43),
+        'expires_at' => gmdate('Y-m-d\\TH:i:s\\+00:00', time() + 300),
+        'database' => 'synthetic_database',
+    ]);
+    $lastActivity = $_SESSION['last_activity'] ?? null;
+    session_write_close();
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode(['last_activity_is_recent' => is_int($lastActivity)
+        && abs(time() - $lastActivity) <= 2], JSON_THROW_ON_ERROR);
+    exit;
+}
+
 http_response_code(404);
