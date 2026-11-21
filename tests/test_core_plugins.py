@@ -83,6 +83,18 @@ class PluginManagerTests(unittest.TestCase):
         self.assertNotIn("sensitive-value", logs.output[0])
         self.assertNotIn("/private/path", logs.output[0])
 
+    def test_failed_composition_reports_state_and_safe_diagnostic(self):
+        class Broken(FakePlugin):
+            def register(self, _context):
+                raise RuntimeError("sensitive-value /private/path")
+        with self.assertLogs(level="ERROR") as logs:
+            make_app(services=services(), sources=[PluginSource(manifest("sample"), Broken)],
+                     trusted_plugins=["sample"], enabled_plugins=["sample"])
+        text = "\n".join(logs.output)
+        self.assertIn("plugin_composition_mismatch plugin=sample state=failed diagnostic=initialization_failed", text)
+        self.assertNotIn("sensitive-value", text)
+        self.assertNotIn("/private/path", text)
+
     def test_loader_failure_logs_loader_phase_without_exception_message(self):
         def broken_loader():
             raise RuntimeError("sensitive-value")

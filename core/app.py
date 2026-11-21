@@ -117,6 +117,22 @@ def mount_core_plugins(app, *, services, sources=(), enabled_plugins=(), trusted
                             trusted_plugins=trusted_plugins, csrf_protector=csrf)
     manager.discover(sources)
     manager.activate(enabled_plugins)
+    # Report a mismatch at the serving boundary even when it originates in
+    # discovery or dependency resolution rather than plugin registration.
+    # Only enum values controlled by Core enter the private service log.
+    safe_states = {"enabled", "disabled", "missing", "failed", "untrusted",
+                   "incompatible", "dependency_failed", "discovered"}
+    safe_codes = {"enabled", "compatible", "initialization_failed", "plugin_not_found",
+                  "plugin_not_allowlisted", "core_api_incompatible", "dependency_not_enabled",
+                  "dependency_unavailable", "dependency_failed", "disabled_by_configuration"}
+    for plugin_id in sorted(enabled_plugins):
+        state = manager.states.get(plugin_id, "missing")
+        if state != "enabled":
+            diagnostic = manager.diagnostics.get(plugin_id, {})
+            code = diagnostic.get("code") if isinstance(diagnostic, dict) else None
+            app.logger.error("plugin_composition_mismatch plugin=%s state=%s diagnostic=%s",
+                             plugin_id, state if state in safe_states else "unknown",
+                             code if code in safe_codes else "unknown")
     app.extensions["47flare.plugin_manager"] = manager
     resource_registry = getattr(services, "resource_registry", None)
     if resource_registry is not None:
