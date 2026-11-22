@@ -1,12 +1,9 @@
-<!doctype html>
-<html lang="pt-PT">
-<head>
-  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SQL Manager</title>
+{% extends 'client_base.html' %}
+{% block title %}Gestor SQL{% endblock %}
+{% block content %}
   <link rel="stylesheet" href="{{ url_for('flare_sql_manager.static', filename='sql_manager.css') }}">
-</head>
-<body>
-  <main class="wrap" data-csrf="{{ csrf }}" data-server-id="{{ selected_server_id }}" data-account-id="{{ selected_account or '' }}">
+  <div class="sql-manager" data-csrf="{{ csrf }}" data-server-id="{{ selected_server_id }}" data-account-id="{{ selected_account or '' }}">
+    <p class="sql-breadcrumb"><a href="/dashboard/">← Visão geral</a></p>
     <header class="top"><div><p class="eyebrow">Atlas · SQL</p><h1>Gestor SQL</h1><p>Servidor <strong>{{ data.server_id }}</strong>{% if selected_account %} · Conta {{ selected_account }}{% endif %}</p></div>{% if can_admin %}<a class="button secondary" href="{{ url_for('flare_sql_manager.admin', server_id=selected_server_id, account_id=selected_account) }}">Administração</a>{% endif %}</header>
     {% if available_servers|length > 1 %}<form class="panel inline-form" method="get" action="{{ url_for('flare_sql_manager.dashboard') }}"><label>Servidor autorizado<select name="server_id" required>{% for server in available_servers %}<option value="{{ server }}" {% if server == selected_server_id %}selected{% endif %}>{{ server }}</option>{% endfor %}</select></label>{% if selected_account %}<input type="hidden" name="account_id" value="{{ selected_account }}">{% endif %}<button class="button secondary">Selecionar servidor</button></form>{% endif %}
     <div id="notice" class="notice" role="status" aria-live="polite">{{ message }}</div>
@@ -33,7 +30,6 @@
       <form id="privilege-form" class="privilege-form"><label>Utilizador<select name="username" required>{% for user in data.users %}<option value="{{ user.username }}">{{ user.username }}</option>{% endfor %}</select></label><label>Base de dados<select name="database" required>{% for db in data.databases %}<option value="{{ db.name }}">{{ db.name }}</option>{% endfor %}</select></label><fieldset><legend>Privilégios</legend><div class="checks">{% for privilege in ['SELECT','INSERT','UPDATE','DELETE','CREATE','ALTER','INDEX','DROP','REFERENCES','SHOW VIEW','TRIGGER'] %}<label><input type="checkbox" name="privileges" value="{{ privilege }}">{{ privilege }}</label>{% endfor %}</div></fieldset><div class="actions"><button class="button secondary" type="button" id="read-privileges">Consultar</button><button class="button" type="submit">Aplicar seleção</button><button class="button danger" type="button" id="revoke-privileges">Revogar tudo</button></div></form>
     </section>
     <footer>O acesso é validado pelo Atlas em cada pedido. O armazenamento é uma medição, não uma quota imposta.</footer>
-  </main>
   <dialog id="delete-confirmation" class="confirm-dialog" aria-labelledby="delete-confirm-title"
           aria-describedby="delete-confirm-message">
     <form method="dialog">
@@ -47,5 +43,6 @@
       </div>
     </form>
   </dialog>
+  </div>
   <script src="{{ url_for('flare_sql_manager.static', filename='sql_manager.js') }}" defer></script>
-</body></html>
+{% endblock %}

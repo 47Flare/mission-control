@@ -248,6 +248,7 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
             trusted_plugins={"sql-manager"},
             enabled_plugins={"sql-manager"} if enabled else set(),
             csrf_protector=self.csrf,
+            template_folder=str(ROOT / "templates"),
         )
 
     def client_with_csrf(self, app):
@@ -255,6 +256,47 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
         with client.session_transaction() as session:
             session["_core_csrf_token"] = "synthetic-csrf-token-long-enough-for-test"
         return client, "synthetic-csrf-token-long-enough-for-test"
+
+    def test_sql_pages_inherit_core_dashboard_shell_and_scope_plugin_styles(self):
+        app = self.create_app()
+        app.context_processor(lambda: {
+            "dashboard_shell_tools": [{
+                "path": "/sql-manager",
+                "name": ("Gestor SQL", "SQL Manager"),
+                "description": ("Bases de dados", "Databases"),
+                "category": ("Dados", "Data"),
+                "state": "operational",
+            }],
+            "dashboard_logout_enabled": True,
+        })
+        client, _token = self.client_with_csrf(app)
+
+        pages = [client.get("/sql-manager"), client.get("/sql-manager/admin")]
+        self.identity.role = "superadmin"
+        pages.append(client.get("/sql-manager"))
+
+        for response in pages:
+            self.assertEqual(response.status_code, 200)
+            html = response.get_data(as_text=True)
+            self.assertEqual(html.count("<html"), 1)
+            self.assertEqual(html.count("<body>"), 1)
+            self.assertIn("47Flare Mission Control", html)
+            self.assertIn('class="command-search"', html)
+            self.assertIn('class="dock"', html)
+            self.assertIn('href="/sql-manager"', html)
+            self.assertIn('class="sql-manager', html)
+            self.assertIn('name="csrf" value="synthetic-csrf-token-long-enough-for-test"', html)
+            self.assertNotIn('class="wrap"', html)
+
+        css = client.get("/sql-manager/static/sql_manager.css")
+        self.assertEqual(css.status_code, 200)
+        stylesheet = css.get_data(as_text=True)
+        css.close()
+        self.assertIn("var(--panel)", stylesheet)
+        self.assertIn(".sql-manager .stats", stylesheet)
+        self.assertNotIn(":root", stylesheet)
+        self.assertNotIn("body{", stylesheet)
+        self.assertNotIn(".dock", stylesheet)
 
     def test_core_enforces_authz_csrf_and_allowed_operations(self):
         app = self.create_app()
@@ -536,6 +578,7 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
             services=self.services, sources=(source_without_scope,),
             trusted_plugins={"sql-manager"}, enabled_plugins={"sql-manager"},
             csrf_protector=self.csrf,
+            template_folder=str(ROOT / "templates"),
         )
         response = app.test_client().get("/sql-manager")
         self.assertEqual(response.status_code, 503)

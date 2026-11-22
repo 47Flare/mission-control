@@ -90,14 +90,16 @@ class SqlManagerPlugin:
                 return render_template(
                     "sql_manager_account_selection.html", accounts=(),
                     selected_account=None, error="account_context_unavailable",
-                    service_associated=False), 503
+                    service_associated=False,
+                    csrf=session.get("_core_csrf_token", "")), 503
             try:
                 accounts = tuple(list_active())
             except Exception:
                 return render_template(
                     "sql_manager_account_selection.html", accounts=(),
                     selected_account=None, error="account_directory_unavailable",
-                    service_associated=False), 503
+                    service_associated=False,
+                    csrf=session.get("_core_csrf_token", "")), 503
             requested_id = request.args.get("account_id")
             selected = None
             associated = False
@@ -132,7 +134,8 @@ class SqlManagerPlugin:
             return render_template(
                 "sql_manager_account_selection.html", accounts=accounts,
                 selected_account=selected, error=error,
-                service_associated=associated)
+                service_associated=associated,
+                csrf=session.get("_core_csrf_token", ""))
 
         @bp.before_request
         def reject_unscoped_superadmin_operations():

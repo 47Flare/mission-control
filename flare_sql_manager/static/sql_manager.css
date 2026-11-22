@@ -1,2 +1,57 @@
-:root{font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;color:#17202b;background:#f3f6f9;font-synthesis:none}*{box-sizing:border-box}body{margin:0}.wrap{width:min(1120px,100% - 32px);margin:32px auto 56px}.top{display:flex;justify-content:space-between;align-items:center;gap:20px;margin:0 0 24px}.top h1{font-size:clamp(1.8rem,4vw,2.7rem);margin:.15rem 0}.top p{margin:.25rem 0;color:#607080}.eyebrow{font-size:.75rem;text-transform:uppercase;letter-spacing:.13em;color:#2473c6!important;font-weight:700}.panel,.stats article{background:#fff;border:1px solid #dfe6ed;border-radius:14px;box-shadow:0 5px 20px #12243a0a}.panel{padding:24px;margin:18px 0}.section-title{display:flex;justify-content:space-between;align-items:center}.panel h2{margin:0 0 6px;font-size:1.2rem}.panel p{color:#687787;margin:0 0 18px}.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}.stats article{padding:18px;display:flex;flex-direction:column;gap:7px}.stats span,.stats small{color:#647386}.stats strong{font-size:1.3rem;overflow-wrap:anywhere}.inline-form{display:flex;align-items:end;gap:12px;margin:18px 0}.inline-form label,.privilege-form>label{display:flex;flex-direction:column;gap:6px;font-size:.86rem;font-weight:600;min-width:180px}input,select{font:inherit;border:1px solid #c8d2dd;border-radius:8px;padding:10px;background:white;min-height:42px}.button{border:0;border-radius:8px;background:#1769aa;color:#fff;padding:10px 15px;min-height:40px;font:inherit;font-weight:650;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;cursor:pointer}.button:hover{filter:brightness(.94)}.button.secondary{background:#e8f0f7;color:#1c527e}.button.danger{background:#a93636}.button.small{padding:7px 10px;min-height:34px;font-size:.84rem}.table-wrap{overflow-x:auto}table{border-collapse:collapse;width:100%;min-width:620px}th,td{text-align:left;padding:12px;border-bottom:1px solid #e7edf2}th{font-size:.78rem;color:#627184;text-transform:uppercase;letter-spacing:.05em}.pill{background:#e8f6ee;color:#21663a;padding:4px 9px;border-radius:999px;font-size:.78rem}.empty{text-align:center;color:#718095;padding:26px}.actions{display:flex;gap:8px;flex-wrap:wrap}.privilege-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.privilege-form fieldset{grid-column:1/-1;border:1px solid #dfe6ed;border-radius:10px;padding:14px}.checks{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px}.checks label{display:flex;align-items:center;gap:6px;font-size:.84rem}.checks input{min-height:auto}.privilege-form .actions{grid-column:1/-1}.notice{display:none;padding:12px 14px;border-radius:9px;margin:12px 0;background:#e8f1fa;color:#164b78}.notice.visible{display:block}.notice.error{background:#fff0ed;color:#8e2923}.diagnostic{white-space:pre-wrap;color:#175b32}.hint,footer{color:#718095;font-size:.88rem;margin-top:12px}footer{text-align:center;padding:16px}@media(max-width:700px){.wrap{width:min(100% - 20px,1120px);margin:18px auto 32px}.top{align-items:flex-start;flex-direction:column}.stats{grid-template-columns:1fr}.inline-form{align-items:stretch;flex-direction:column}.inline-form label{min-width:0}.privilege-form{grid-template-columns:1fr}.checks{grid-template-columns:repeat(2,minmax(0,1fr))}.panel{padding:17px}.actions .button{flex:1}}
-.confirm-dialog{width:min(460px,calc(100vw - 32px));max-width:none;max-height:calc(100dvh - 32px);padding:0;border:1px solid #dfe6ed;border-radius:14px;color:#17202b;box-shadow:0 16px 48px #12243a33}.confirm-dialog::backdrop{background:#17202b80}.confirm-dialog form{padding:24px}.confirm-dialog h2{margin:0 0 10px}.confirm-dialog p{margin:0 0 16px;color:#536273;overflow-wrap:anywhere}.confirm-dialog label{display:block;margin-bottom:7px;font-size:.9rem;font-weight:650}.confirm-dialog input{width:100%;margin-bottom:18px}.confirm-actions{display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap}.confirm-actions .button:disabled{opacity:.55;cursor:not-allowed}@media(max-width:500px){.confirm-dialog form{padding:18px}.confirm-actions{flex-direction:column-reverse}.confirm-actions .button{width:100%}}
+/* SQL Manager content only. Global shell, theme and navigation belong to Core. */
+.sql-manager{color:var(--text);font:inherit;min-width:0}
+.sql-manager .sql-breadcrumb{margin:0 0 20px}
+.sql-manager .sql-breadcrumb a{color:var(--accent);text-decoration:none}
+.sql-manager .sql-breadcrumb a:hover{text-decoration:underline}
+.sql-manager .top{display:flex;justify-content:space-between;align-items:center;gap:20px;margin:0 0 24px}
+.sql-manager .top h1{font-size:clamp(1.8rem,4vw,2.7rem);line-height:1.12;letter-spacing:-.035em;margin:.15rem 0}
+.sql-manager .top p{margin:.25rem 0;color:var(--muted)}
+.sql-manager .eyebrow{font-size:.75rem;text-transform:uppercase;letter-spacing:.13em;color:var(--accent)!important;font-weight:700}
+.sql-manager .panel,.sql-manager .stats article{background:var(--panel);border:1px solid var(--line);border-radius:18px;box-shadow:0 5px 20px #0002}
+.sql-manager .panel{padding:22px;margin:16px 0}
+.sql-manager .section-title{display:flex;justify-content:space-between;align-items:center;gap:16px}
+.sql-manager .panel h2{margin:0 0 7px;font-size:1.18rem}
+.sql-manager .panel p{color:var(--muted);margin:0 0 16px}
+.sql-manager .stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.sql-manager .stats article{padding:17px;display:flex;flex-direction:column;gap:7px;min-width:0}
+.sql-manager .stats span,.sql-manager .stats small{color:var(--muted)}
+.sql-manager .stats strong{font-size:1.25rem;overflow-wrap:anywhere}
+.sql-manager .inline-form{display:flex;align-items:end;gap:12px;margin:16px 0}
+.sql-manager .inline-form label,.sql-manager .privilege-form>label{display:flex;flex-direction:column;gap:6px;font-size:.86rem;font-weight:600;min-width:180px;flex:1}
+.sql-manager input:not([type=checkbox]),.sql-manager select,.sql-manager textarea{font:inherit;color:var(--text);border:1px solid var(--line);border-radius:9px;padding:10px;background:var(--bg);min-height:42px;width:100%}
+.sql-manager input[type=checkbox]{accent-color:var(--accent)}
+.sql-manager .button{border:1px solid transparent;border-radius:10px;background:var(--accent);color:var(--bg);padding:10px 15px;min-height:42px;font:inherit;font-weight:650;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;white-space:nowrap}
+.sql-manager .button:hover{filter:brightness(.95)}
+.sql-manager .button.secondary{background:transparent;color:var(--text);border-color:var(--line)}
+.sql-manager .button.danger{background:#b94a48;color:#fff}
+.sql-manager .button.small{padding:7px 10px;min-height:34px;font-size:.84rem}
+.sql-manager .table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:12px}
+.sql-manager table{border-collapse:collapse;width:100%;min-width:650px;color:var(--text)}
+.sql-manager th,.sql-manager td{text-align:left;padding:11px 12px;border-bottom:1px solid var(--line);vertical-align:middle}
+.sql-manager th{font-size:.76rem;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+.sql-manager tbody tr:last-child td{border-bottom:0}
+.sql-manager .pill{display:inline-flex;background:color-mix(in srgb,var(--accent) 16%,transparent);color:var(--text);border:1px solid var(--line);padding:4px 9px;border-radius:999px;font-size:.78rem}
+.sql-manager .empty{text-align:center;color:var(--muted);padding:24px}
+.sql-manager .actions{display:flex;gap:8px;flex-wrap:wrap}
+.sql-manager .privilege-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px}
+.sql-manager .privilege-form fieldset{grid-column:1/-1;border:1px solid var(--line);border-radius:12px;padding:14px}
+.sql-manager .checks{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px}
+.sql-manager .checks label{display:flex;align-items:center;gap:7px;font-size:.84rem;color:var(--text)}
+.sql-manager .checks input{min-height:auto;width:auto}
+.sql-manager .privilege-form .actions{grid-column:1/-1}
+.sql-manager .notice{display:none;padding:12px 14px;border:1px solid var(--line);border-radius:10px;margin:12px 0;background:color-mix(in srgb,var(--accent) 12%,var(--panel));color:var(--text)}
+.sql-manager .notice.visible{display:block}
+.sql-manager .notice.error{background:color-mix(in srgb,#ef7770 14%,var(--panel));border-color:#ef7770}
+.sql-manager .diagnostic{white-space:pre-wrap;color:var(--accent)}
+.sql-manager .hint,.sql-manager footer{color:var(--muted);font-size:.88rem;margin-top:12px}
+.sql-manager footer{text-align:center;padding:14px}
+.sql-manager .confirm-dialog{width:min(460px,calc(100vw - 32px));max-width:none;max-height:calc(100dvh - 32px);padding:0;border:1px solid var(--line);border-radius:16px;background:var(--panel);color:var(--text);box-shadow:0 16px 48px #0005}
+.sql-manager .confirm-dialog::backdrop{background:#0008}
+.sql-manager .confirm-dialog form{padding:22px}
+.sql-manager .confirm-dialog h2{margin:0 0 10px}
+.sql-manager .confirm-dialog p{margin:0 0 16px;color:var(--muted);overflow-wrap:anywhere}
+.sql-manager .confirm-dialog label{display:block;margin-bottom:7px;font-size:.9rem;font-weight:650}
+.sql-manager .confirm-dialog input{margin-bottom:18px}
+.sql-manager .confirm-actions{display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap}
+.sql-manager .confirm-actions .button:disabled{opacity:.55;cursor:not-allowed}
+@media(max-width:700px){.sql-manager .top{align-items:flex-start;flex-direction:column}.sql-manager .stats{grid-template-columns:1fr}.sql-manager .inline-form{align-items:stretch;flex-direction:column}.sql-manager .inline-form label{min-width:0;width:100%}.sql-manager .privilege-form{grid-template-columns:1fr}.sql-manager .checks{grid-template-columns:repeat(2,minmax(0,1fr))}.sql-manager .panel{padding:16px}.sql-manager .actions .button{flex:1}.sql-manager .confirm-dialog form{padding:18px}.sql-manager .confirm-actions{flex-direction:column-reverse}.sql-manager .confirm-actions .button{width:100%;white-space:normal}}
