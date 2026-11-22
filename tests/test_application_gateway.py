@@ -736,6 +736,21 @@ class ApplicationGatewayContractTests(unittest.TestCase):
             from flask import redirect
             return redirect(f"http://127.0.0.1:{upstream.server_port}/next", code=302)
 
+        @protected.get("/signon-redirect")
+        def protected_signon_redirect():
+            from flask import redirect
+            return redirect(origin + "/application-gateway/sql-manager/"
+                            "atlas-signon/signon_login.php?step=login#form", code=302)
+
+        @protected.get("/other-target-redirect")
+        def protected_other_target_redirect():
+            from flask import redirect
+            return redirect(origin + "/application-gateway/demo/resource", code=302)
+
+        @protected.get("/atlas-signon/signon_login.php")
+        def protected_signon_login():
+            return "synthetic-signon-login", 200
+
         @protected.get("/slow")
         def protected_slow():
             import time
@@ -774,20 +789,36 @@ class ApplicationGatewayContractTests(unittest.TestCase):
             allowed_origins=(origin,), launch_origins=("https://core.example.test",),
             gateway_path="/application-gateway/sql-manager",
             session_ttl_seconds=300, broker_id="sql-manager-broker")
-        self.host.policies = {("gateway-lab", "sql-manager.database"): self.policy}
+        write_policy = GatewayTargetPolicy(
+            gateway_id="gateway-lab", target_id="sql-manager.database.write",
+            plugin_id="sql-manager", service_key="sql-manager.sql",
+            permission="sql-manager:sql-write", required_permissions=("sql-manager:view",),
+            resource_type="database", allowed_origins=(origin,),
+            launch_origins=("https://core.example.test",),
+            gateway_path="/application-gateway/sql-manager-write",
+            session_ttl_seconds=300, broker_id="sql-manager-broker")
+        self.authority.permissions.add("sql-manager:sql-write")
+        self.host.policies = {
+            ("gateway-lab", "sql-manager.database"): self.policy,
+            ("gateway-lab", "sql-manager.database.write"): write_policy,
+        }
         proxy_db = Path(self.temp.name) / "proxy-sessions.sqlite3"
         gateway_app = create_gateway_proxy_app(
             target_upstreams={
                 "sql-manager.database": f"http://127.0.0.1:{upstream.server_port}",
-                "atlas.synthetic-demo": f"http://127.0.0.1:{upstream.server_port}",
+                "sql-manager.database.write": f"http://127.0.0.1:{upstream.server_port}",
+                "atlas.synthetic-demo": f"http://127.0.0.1:{upstream.server_port}/separate-upstream",
             },
             target_origins={"sql-manager.database": origin,
+                            "sql-manager.database.write": origin,
                             "atlas.synthetic-demo": origin},
             target_launch_origins={
                 "sql-manager.database": ("https://core.example.test",),
+                "sql-manager.database.write": ("https://core.example.test",),
                 "atlas.synthetic-demo": ("https://core.example.test",),
             },
             target_base_paths={"sql-manager.database": "/application-gateway/sql-manager",
+                               "sql-manager.database.write": "/application-gateway/sql-manager-write",
                                "atlas.synthetic-demo": "/application-gateway/demo"},
             host_authorize_url=f"https://127.0.0.1:{host_server.server_port}/application-gateway/v1",
             gateway_id="gateway-lab", certificate=client_cert, private_key=client_key,
@@ -991,6 +1022,45 @@ class ApplicationGatewayContractTests(unittest.TestCase):
                                      verify=str(ca_path), timeout=5)
             self.assertEqual(redirected.status_code, 302)
             self.assertEqual(redirected.headers.get("Location"), base + "/next")
+
+            # phpMyAdmin's configured SignonURL is an absolute canonical URL
+            # under the read mount. When launched under the write target, the
+            # Gateway must keep the redirect in that target-bound mount.
+            write_base = origin + "/application-gateway/sql-manager-write"
+            write_browser = requests.Session()
+            write_launch = self.host.create_handoff(
+                gateway_id="gateway-lab", target_id="sql-manager.database.write",
+                context=self.context, origin=origin)
+            write_handoff = write_browser.post(
+                write_base + "/__atlas/handoff",
+                data={"code": write_launch["code"],
+                      "target_id": "sql-manager.database.write",
+                      "request_id": "4" * 24},
+                headers={"Origin": "https://core.example.test"},
+                verify=str(ca_path), timeout=5, allow_redirects=False)
+            self.assertEqual(write_handoff.status_code, 303)
+            self.assertEqual(write_handoff.headers.get("Location"),
+                             "/application-gateway/sql-manager-write/")
+            self.assertEqual(write_browser.get(origin + write_handoff.headers["Location"],
+                                         verify=str(ca_path), timeout=5).status_code, 200)
+            signon_redirect = write_browser.get(write_base + "/signon-redirect",
+                                          verify=str(ca_path), timeout=5,
+                                          allow_redirects=False)
+            self.assertEqual(signon_redirect.status_code, 302)
+            expected_signon = (write_base + "/atlas-signon/signon_login.php"
+                               "?step=login#form")
+            self.assertEqual(signon_redirect.headers.get("Location"), expected_signon)
+            signon_page = write_browser.get(signon_redirect.headers["Location"],
+                                      verify=str(ca_path), timeout=5)
+            self.assertEqual((signon_page.status_code, signon_page.text),
+                             (200, "synthetic-signon-login"))
+            other_redirect = write_browser.get(write_base + "/other-target-redirect",
+                                         verify=str(ca_path), timeout=5,
+                                         allow_redirects=False)
+            self.assertEqual(other_redirect.status_code, 302)
+            self.assertEqual(other_redirect.headers.get("Location"),
+                             origin + "/application-gateway/demo/resource")
+
             timed_out = browser.get(base + "/slow", verify=str(ca_path), timeout=5)
             self.assertEqual(timed_out.status_code, 502)
             upstream.shutdown()

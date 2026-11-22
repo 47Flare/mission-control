@@ -1145,6 +1145,36 @@ def create_gateway_proxy_app(*, target_upstreams: Mapping[str, str],
             return suffix
         return prefix + suffix
 
+    def same_upstream(left, right):
+        """Require the exact same upstream origin and base path before remapping."""
+        left_url, right_url = urlsplit(left), urlsplit(right)
+        return ((left_url.scheme.lower(), left_url.netloc.lower(), left_url.path.rstrip("/"))
+                == (right_url.scheme.lower(), right_url.netloc.lower(), right_url.path.rstrip("/")))
+
+    def remap_sibling_gateway_path(target_id, path):
+        """Keep public absolute redirects bound to the current target when the
+        upstream uses a canonical URL from a sibling Gateway mount.
+
+        This is intentionally limited to non-empty, non-overlapping mounts that
+        share the same public origin and exact upstream. Other targets retain
+        their original URL and are still subject to normal target-bound session
+        authorization on the next request.
+        """
+        for sibling_id, sibling_prefix in base_paths.items():
+            if (sibling_id == target_id or not sibling_prefix
+                    or not path_matches(path, sibling_prefix)
+                    or not base_paths[target_id]
+                    or not same_upstream(target_upstreams[target_id], target_upstreams[sibling_id])
+                    or _origin(origins[target_id]) != _origin(origins[sibling_id])):
+                continue
+            suffix = path[len(sibling_prefix):]
+            if not suffix:
+                suffix = "/"
+            elif not suffix.startswith("/"):
+                continue
+            return app_path(target_id, suffix)
+        return None
+
     app = Flask("47flare-application-gateway")
     app.secret_key = session_secret
     app.config.update(SESSION_COOKIE_NAME="atlas_gateway_session",
@@ -1430,6 +1460,13 @@ def create_gateway_proxy_app(*, target_upstreams: Mapping[str, str],
                         value = urlunsplit((gateway_origin.scheme, gateway_origin.netloc,
                                             app_path(target_id, location.path or "/"),
                                             location.query, location.fragment))
+                    elif location.netloc and (location.scheme, location.netloc.lower()) == (
+                            gateway_origin.scheme, gateway_origin.netloc.lower()):
+                        remapped_path = remap_sibling_gateway_path(target_id, location.path)
+                        if remapped_path is not None:
+                            value = urlunsplit((location.scheme, location.netloc,
+                                                remapped_path, location.query,
+                                                location.fragment))
                     elif (prefix and not location.netloc and location.path.startswith("/")):
                         value = urlunsplit(("", "", app_path(target_id, location.path),
                                             location.query, location.fragment))
