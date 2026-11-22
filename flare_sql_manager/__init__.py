@@ -480,7 +480,10 @@ class SqlManagerPlugin:
                     admin_context=selected_admin_context())
                 if registry is None or manager is None:
                     raise RuntimeError("SQL adapter unavailable")
-                resource = registry.get(resource_id, permission="sql-manager:delete")
+                try:
+                    resource = registry.get(resource_id, permission="sql-manager:delete")
+                except PermissionError:
+                    return jsonify({"error": "database_resource_not_authorized"}), 404
                 if resource is None:
                     return jsonify({"error": "database_resource_not_authorized"}), 404
                 if resource.metadata.get("server_id") != adapter_server_id(manager._adapter):

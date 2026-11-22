@@ -405,7 +405,7 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
         self.assertEqual(denied.status_code, 404, denied.get_json())
         self.assertIn("acctadb_private", self.provider.adapters["account-a"].databases)
 
-    def test_delete_unknown_or_foreign_registry_id_is_a_not_found(self):
+    def test_delete_unknown_or_foreign_registry_id_permission_denial_is_not_found(self):
         app = self.create_app()
         client, token = self.client_with_csrf(app)
         self.authorization.allowed.add("sql-manager:delete")
@@ -415,7 +415,7 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
                 self_permission = permission
                 if self_permission != "sql-manager:delete":
                     raise AssertionError("unexpected_resource_permission")
-                return None
+                raise PermissionError("database_resource_not_authorized")
 
         with patch("flare_sql_manager.DatabaseRegistry.from_context",
                    return_value=HiddenResourceRegistry()):
