@@ -749,7 +749,17 @@ class ApplicationGatewayContractTests(unittest.TestCase):
 
         @protected.get("/atlas-signon/signon_login.php")
         def protected_signon_login():
-            return "synthetic-signon-login", 200
+            return ("synthetic-signon-login:" +
+                    ("cookie-present" if request.cookies.get("AtlasPmaSignon")
+                     else "cookie-missing"), 200)
+
+        @protected.get("/set-signon-cookie")
+        def protected_set_signon_cookie():
+            response = protected.make_response("signon-cookie-set")
+            response.set_cookie("AtlasPmaSignon", "synthetic-session-cookie",
+                                path="/application-gateway/sql-manager",
+                                secure=True, httponly=True, samesite="Strict")
+            return response
 
         @protected.get("/slow")
         def protected_slow():
@@ -1053,7 +1063,23 @@ class ApplicationGatewayContractTests(unittest.TestCase):
             signon_page = write_browser.get(signon_redirect.headers["Location"],
                                       verify=str(ca_path), timeout=5)
             self.assertEqual((signon_page.status_code, signon_page.text),
-                             (200, "synthetic-signon-login"))
+                             (200, "synthetic-signon-login:cookie-missing"))
+            set_cookie = write_browser.get(write_base + "/set-signon-cookie",
+                                           verify=str(ca_path), timeout=5)
+            self.assertEqual((set_cookie.status_code, set_cookie.text),
+                             (200, "signon-cookie-set"))
+            signon_cookie = next(item for item in write_browser.cookies
+                                 if item.name.endswith("_AtlasPmaSignon"))
+            self.assertEqual(signon_cookie.path,
+                             "/application-gateway/sql-manager-write/")
+            self.assertTrue(signon_cookie.secure)
+            self.assertTrue(signon_cookie.has_nonstandard_attr("HttpOnly"))
+            self.assertEqual(signon_cookie.get_nonstandard_attr("SameSite"), "Strict")
+            signon_page = write_browser.get(
+                write_base + "/atlas-signon/signon_login.php",
+                verify=str(ca_path), timeout=5)
+            self.assertEqual((signon_page.status_code, signon_page.text),
+                             (200, "synthetic-signon-login:cookie-present"))
             other_redirect = write_browser.get(write_base + "/other-target-redirect",
                                          verify=str(ca_path), timeout=5,
                                          allow_redirects=False)
@@ -1083,3 +1109,4 @@ class ApplicationGatewayContractTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

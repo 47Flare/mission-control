@@ -1496,7 +1496,12 @@ def create_gateway_proxy_app(*, target_upstreams: Mapping[str, str],
             elif prefix:
                 upstream_cookie_path = path_match.group(1).strip() or "/"
                 if not path_matches(upstream_cookie_path, prefix):
-                    value = value[:path_match.start(1)] + app_path(target_id, upstream_cookie_path) + value[path_match.end(1):]
+                    remapped_cookie_path = remap_sibling_gateway_path(
+                        target_id, upstream_cookie_path)
+                    if remapped_cookie_path is None:
+                        remapped_cookie_path = app_path(target_id, upstream_cookie_path)
+                    value = (value[:path_match.start(1)] + remapped_cookie_path
+                             + value[path_match.end(1):])
             if not re.search(r"(?i);\s*secure(?:;|$)", value):
                 value += "; Secure"
             output.headers.add("Set-Cookie", value)
@@ -1771,3 +1776,4 @@ def create_mtls_server(app, *, host, port, certificate, private_key,
                 return view(*args, **kwargs)
             app.view_functions[endpoint] = guarded
     return server
+
