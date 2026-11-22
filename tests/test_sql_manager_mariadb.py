@@ -55,6 +55,12 @@ class FakeCursor:
         elif sql.startswith("SELECT 1 FROM mysql.user"):
             self.rows = [(1,)] if params in self.connection.transport.users else []
         elif sql.startswith("SELECT ID FROM information_schema.PROCESSLIST WHERE USER=%s"):
+            self.rows = [(process_id,) for process_id, user in
+                         self.connection.transport.processlist.items()
+                         if user == params[0]]
+        elif sql.startswith("KILL CONNECTION "):
+            process_id = int(sql.rsplit(" ", 1)[1])
+            self.connection.transport.processlist.pop(process_id, None)
             self.rows = []
         elif sql.startswith("SHOW GRANTS FOR "):
             account = sql.split("`")
@@ -112,15 +118,19 @@ class FakeCursor:
             self.rows = []
         elif sql.startswith("CREATE USER "):
             username, host, password = params
-            self.connection.transport.users[(username, host)] = {"password": password, "privileges": {}}
+            self.connection.transport.users[(username, host)] = {
+                "password": password, "privileges": {}, "locked": False}
             self.rows = []
         elif sql.startswith("DROP USER "):
             username, host = params
             self.connection.transport.users.pop((username, host), None)
             self.rows = []
         elif sql.startswith("ALTER USER "):
-            username, host, password = params
-            self.connection.transport.users[(username, host)]["password"] = password
+            username, host, *extra = params
+            if sql.endswith(" ACCOUNT LOCK"):
+                self.connection.transport.users[(username, host)]["locked"] = True
+            else:
+                self.connection.transport.users[(username, host)]["password"] = extra[0]
             self.rows = []
         elif sql.startswith("GRANT "):
             username, host = params
@@ -177,6 +187,7 @@ class FakeTransport:
         self.users = {}
         self.locks = {}
         self.connections = []
+        self.processlist = {}
 
     def open(self, config):
         connection = FakeConnection(self)
@@ -287,8 +298,15 @@ class MariaDBAdapterTests(unittest.TestCase):
         with self.assertRaisesRegex(MariaDBError, "temporary_sql_privilege_not_allowed"):
             limited.set_signon_database_privileges(temporary, "acctadb_existing", ["DROP"])
         limited.set_signon_database_privileges(temporary, "acctadb_existing", ["SELECT"])
+        limited.set_signon_write_database_privileges(
+            temporary, "acctadb_existing", ["SELECT", "CREATE", "INSERT", "UPDATE", "DELETE"])
+        self.assertEqual(self.transport.users[(temporary, "localhost")]["privileges"][
+            "acctadb_existing"], {"SELECT", "CREATE", "INSERT", "UPDATE", "DELETE"})
+        with self.assertRaisesRegex(ValueError, "privilege_not_allowed"):
+            limited.set_signon_write_database_privileges(
+                temporary, "acctadb_existing", ["FILE"])
         self.assertEqual(self.transport.users[(temporary, "localhost")]["privileges"], {
-            "acctadb_existing": {"SELECT"},
+            "acctadb_existing": {"SELECT", "CREATE", "INSERT", "UPDATE", "DELETE"},
         })
         self.assertIn((temporary, "localhost"), self.transport.users)
 
@@ -512,8 +530,16 @@ class SignonBrokerMariaDBAdapterIntegrationTests(unittest.TestCase):
         self.assertNotIn(temporary, {row["username"] for row in adapter.list_sql_users()})
         with self.assertRaisesRegex(MariaDBError, "temporary_sql_user_reserved"):
             adapter.get_sql_user_privileges(temporary, "acctadb_demo")
+        transport.processlist.update({101: temporary, 202: "unrelated_user"})
         self.assertTrue(broker.revoke_lease(lease["lease_id"]))
         self.assertNotIn((temporary, "localhost"), transport.users)
+        self.assertEqual(transport.processlist, {202: "unrelated_user"})
+        revoke_statements = transport.connections[-1].statements
+        lock_index = next(index for index, (sql, _params) in enumerate(revoke_statements)
+                          if sql.endswith(" ACCOUNT LOCK"))
+        kill_index = next(index for index, (sql, _params) in enumerate(revoke_statements)
+                          if sql.startswith("KILL CONNECTION "))
+        self.assertLess(lock_index, kill_index)
 
 
 if __name__ == "__main__":

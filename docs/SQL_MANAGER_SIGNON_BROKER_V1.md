@@ -1,15 +1,15 @@
 # SQL Manager Signon Broker v1
 
-**Plugin version:** 0.7.3
-**Gateway contract:** Application Gateway SQL Signon v1.1.0
+**Plugin version:** 0.7.11
+**Gateway contract:** Application Gateway SQL Signon v1.1.0 + cumulative permission extension v1.2.0
 **Plugin Contract / Core API:** 1.0 / 1.1.0
 **Registry:** Resource Registry v1
 
-This document defines the host composition required by `flare_sql_manager.signon_broker` and `flare_sql_manager.broker_http`. It does not change Core or declare the DEV integration active.
+This document defines the host composition required by `flare_sql_manager.signon_broker` and `flare_sql_manager.broker_http`. The 0.7.11 extension supersedes the earlier read-only-only policy below; it does not by itself declare a DEV target active.
 
 ## Fixed authorization policy
 
-The only permitted Gateway binding is:
+The read-only Gateway binding remains:
 
 | Field | Value |
 |---|---|
@@ -22,7 +22,24 @@ The only permitted Gateway binding is:
 
 `broker_id` and `target_id` are bound by the host mTLS policy and certificate; they are not fields in the normative redeemed claims body. The broker requires the exact operational claims set defined by Gateway v1.1: `plugin_id`, `service_key`, `service_id`, `subject_id`, `account_id`, `resource_id`, `resource_type`, `permission`, `gateway_session_ref`, `broker_claims_expires_at`, and `gateway_session_expires_at`. The current Core implementation also returns `broker_id`, `gateway_id` and `target_id`; SQL Manager 0.7.3 accepts only this exact additive trio and verifies the broker and target IDs against this policy before discarding those redundant fields. Other additional or partial binding fields are rejected.
 
-The target permission grants only `SELECT` and `SHOW VIEW`, intersected with the selected SQL principal's current database grants. The broker never infers write or DDL access from `sql-manager:view`.
+The read target grants only `SELECT` and `SHOW VIEW`, intersected with the selected SQL principal's current database grants. The broker never infers write or DDL access from `sql-manager:view`.
+
+## SQL Manager 0.7.11 — explicit write target
+
+The plugin declares `sql-manager:sql-write`. This grant is independent from `sql-manager:manage` and is required together with `sql-manager:view`. The host configures a separate Gateway target and path, which isolates Gateway sessions/cookies from the read target:
+
+| Field | Read target | Write target |
+|---|---|---|
+| target | `sql-manager.database` | `sql-manager.database.write` |
+| primary permission | `sql-manager:view` | `sql-manager:sql-write` |
+| cumulative permissions | none | `sql-manager:view` |
+| resource | one active account-owned `database` | same |
+
+The Core must run Gateway Authorization v1.2 additive extension and check all listed permissions at launch and every request. The write target must not be enabled until the exact policy passes host preflight. The plugin displays a separate write launch form only when the current identity has the explicit capability, the target is host-ready, and at least one account SQL principal has effective write grants on that database. Browser parameters cannot select a mode or privilege set.
+
+For a write receipt, the broker intersects the selected SQL principal's current grants with this fixed set, on the single resolved database only: `SELECT`, `SHOW VIEW`, `INSERT`, `UPDATE`, `DELETE`, `CREATE`, `ALTER`, `DROP`, `INDEX`. The MariaDB adapter refuses all other privileges. No global/system/database-wildcard grants, `GRANT OPTION`, user management, `FILE`, routines, triggers or server administration are issued. `manage` does not imply `sql-write`.
+
+Lease storage migration 2 adds `subject_id` and `permission` metadata (no password). Existing rows migrate as read-only. Revocation locks the exact generated `pma` account first, kills only connections using that exact account, then drops it. A MariaDB server lacking `ACCOUNT LOCK` fails closed before connection termination/drop. A query already executing may finish; in-flight query cancellation/rollback is not guaranteed.
 
 ## Host composition ports
 

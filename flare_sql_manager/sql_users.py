@@ -192,6 +192,11 @@ class MariaDBUserOperations:
             raise MariaDBError("temporary_sql_user_required")
         with self._connection() as connection:
             with connection.cursor() as cursor:
+                # Lock first to prevent a reconnect racing the session kill.
+                # MariaDB 10.4+ supports ACCOUNT LOCK; fail closed if the
+                # configured server cannot enforce this revocation barrier.
+                if self._sql_user_exists(cursor, username, host):
+                    cursor.execute("ALTER USER %s@%s ACCOUNT LOCK", (username, host))
                 # PROCESSLIST.HOST is the client's origin, not the account's
                 # MariaDB Host column. The generated temporary username is
                 # unique and reserved to this broker, so select by that exact
@@ -348,6 +353,20 @@ class MariaDBUserOperations:
             raise MariaDBError("temporary_sql_user_required")
         privileges = validate_privileges(privileges) if privileges else ()
         if not set(privileges).issubset({"SELECT", "SHOW VIEW"}):
+            raise MariaDBError("temporary_sql_privilege_not_allowed")
+        return self._set_database_privileges(
+            username, database, privileges, allow_signon_user=True)
+
+    def set_signon_write_database_privileges(self, username, database, privileges):
+        """Set bounded write grants for one exact broker-owned temporary user."""
+        username = validate_identifier(username, kind="user")
+        if re.fullmatch(re.escape(self.config.sql_user_prefix) + r"pma[0-9a-f]{20}",
+                        username) is None:
+            raise MariaDBError("temporary_sql_user_required")
+        privileges = validate_privileges(privileges) if privileges else ()
+        allowed = {"SELECT", "SHOW VIEW", "INSERT", "UPDATE", "DELETE",
+                   "CREATE", "ALTER", "DROP", "INDEX"}
+        if not set(privileges).issubset(allowed):
             raise MariaDBError("temporary_sql_privilege_not_allowed")
         return self._set_database_privileges(
             username, database, privileges, allow_signon_user=True)

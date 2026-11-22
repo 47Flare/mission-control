@@ -1,5 +1,11 @@
 # SQL Manager — integração phpMyAdmin Signon
 
+## Versão 0.7.11 — modo de escrita explicitamente autorizado
+
+O modo de leitura continua a usar `sql-manager.database` e concede somente `SELECT`/`SHOW VIEW`, limitados aos grants SQL efetivos do principal escolhido. O modo de escrita é uma ação separada, sem parâmetro de elevação no browser, e exige `sql-manager:sql-write` **e** `sql-manager:view`, serviço ativo, sessão/conta válidas, recurso `database` ativo e pertença à mesma conta. O host deve publicar Gateway Authorization v1.2 com target/path próprio para `sql-manager.database.write` e `required_permissions: ["sql-manager:view"]`; sem esse target o botão de escrita fica oculto e o Gateway continua a recusar acesso.
+
+O lease de escrita fica associado a sujeito, conta, sessão Gateway, recurso, serviço, servidor e uma única base. O broker cruza os grants atuais do principal SQL selecionado com a allowlist `SELECT`, `SHOW VIEW`, `INSERT`, `UPDATE`, `DELETE`, `CREATE`, `ALTER`, `DROP`, `INDEX`; privilégios de gestão de utilizadores, globais, rotinas, triggers, `FILE` e `GRANT OPTION` são excluídos. A revogação bloqueia primeiro o principal temporário, termina apenas conexões desse principal e remove a conta. Se MariaDB não suportar `ACCOUNT LOCK`, a revogação falha fechada e permanece retryable. Uma consulta já em execução pode concluir; não há promessa de rollback/cancelamento automático.
+
 ## Missão atual — Gateway SQL Signon v1.1.0 (18-11-2026)
 
 ### Arquitetura implementada até ao plugin 0.7.4

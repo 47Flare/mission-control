@@ -1,9 +1,11 @@
 from datetime import datetime, timedelta, timezone
 import hashlib
+import sqlite3
 import unittest
 from unittest.mock import patch
 
-from flare_sql_manager.signon_broker import BrokerError, CredentialBroker
+from flare_sql_manager.signon_broker import (BrokerError, CredentialBroker,
+                                             migration_1, migration_2)
 from flare_sql_manager.broker_http import (BrokerRevokerClient, GatewayReceiptClient,
                                            create_broker_app)
 
@@ -76,6 +78,9 @@ class FakeAdapter:
     def set_signon_database_privileges(self, username, database, privileges):
         self.set_database_privileges(username, database, privileges)
 
+    def set_signon_write_database_privileges(self, username, database, privileges):
+        self.set_database_privileges(username, database, privileges)
+
     def revoke_temporary_user(self, username):
         self.revoked.append(username)
         self.created = [(name, password) for name, password in self.created
@@ -135,6 +140,47 @@ class SignonBrokerTests(unittest.TestCase):
         self.assertNotIn("password", self.storage.get(result["lease_id"]))
         self.assertTrue(result["password"])
         self.assertRegex(result["username"], r"^a_pma[0-9a-f]{20}$")
+
+    def test_write_target_uses_bounded_effective_privileges_and_binds_lease(self):
+        write_claims = {**self.claims(), "permission": "sql-manager:sql-write",
+                        "broker_id": "sql-manager-broker",
+                        "gateway_id": "gateway-sql-lab",
+                        "target_id": "sql-manager.database.write"}
+        self.receipts["W" * 48] = write_claims
+        result = self.broker.issue("W" * 48, "a_client")
+        self.assertEqual(set(self.adapter.grants[-1][2]), {"SELECT", "INSERT"})
+        lease = self.storage.get(result["lease_id"])
+        self.assertEqual(lease["subject_id"], "user-a")
+        self.assertEqual(lease["permission"], "sql-manager:sql-write")
+
+    def test_write_permission_requires_write_target_binding(self):
+        claims = {**self.claims(), "permission": "sql-manager:sql-write",
+                  "broker_id": "sql-manager-broker", "gateway_id": "gateway-sql-lab",
+                  "target_id": "sql-manager.database"}
+        self.receipts["X" * 48] = claims
+        with self.assertRaises(BrokerError):
+            self.broker.issue("X" * 48, "a_client")
+        self.assertEqual(self.adapter.created, [])
+
+    def test_lease_metadata_migration_preserves_legacy_rows_as_read_only(self):
+        db = sqlite3.connect(":memory:")
+        db.row_factory = sqlite3.Row
+        migration_1(db)
+        fields = ("lease_id", "gateway_session_ref", "account_id", "resource_id",
+                  "service_id", "server_id", "database_name", "temporary_username",
+                  "sql_host", "expires_at", "state", "created_at")
+        db.execute("INSERT INTO sql_signon_leases (" + ",".join(fields) + ") VALUES (" +
+                   ",".join("?" for _ in fields) + ")",
+                   ("lease-id", "S" * 48, "account-a", "resource-a", "service-a",
+                    "server-a", "a_demo", "a_pma" + "a" * 20, "10.0.0.7",
+                    "2026-11-18T12:01:00Z", "active", "2026-11-18T12:00:00Z"))
+        migration_2(db)
+        row = db.execute("SELECT subject_id,permission FROM sql_signon_leases WHERE lease_id=?",
+                         ("lease-id",)).fetchone()
+        self.assertEqual(dict(row), {"subject_id": "", "permission": "sql-manager:view"})
+        migration_2(db)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM sql_signon_leases").fetchone()[0], 1)
+        db.close()
 
     def test_cross_account_or_database_resource_mismatch_is_denied_before_sql(self):
         self.receipts["B" * 48] = {**self.claims(), "account_id": "account-b"}

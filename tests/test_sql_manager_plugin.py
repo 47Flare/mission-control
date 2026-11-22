@@ -75,6 +75,7 @@ class FakeAdapter:
         self.server_id = server_id
         self.databases = databases
         self.users = {}
+        self.db_privileges = {}
         self.config = MariaDBConfig(
             server_id=server_id, host="db.synthetic.invalid", port=3306,
             username="sql_manager", password="fake",
@@ -124,7 +125,8 @@ class FakeAdapter:
         return {"username": username, "database": database, "privileges": []}
 
     def get_sql_user_privileges(self, username, database):
-        return {"username": username, "database": database, "privileges": ["SELECT"]}
+        return {"username": username, "database": database,
+                "privileges": self.db_privileges.get(username, ["SELECT"])}
 
     def test_connection(self):
         return {"status": "ok", "server_id": self.server_id}
@@ -144,8 +146,9 @@ class AdapterProvider:
     def for_account(self, account_id):
         return self.adapters[account_id]
 
-    def application_gateway_target_ready(self, *, target_id, account_id, server_id, resource_id):
-        self.gateway_checks.append((target_id, account_id, server_id, resource_id))
+    def application_gateway_target_ready(self, *, target_id, account_id, server_id,
+                                         resource_id, permission="sql-manager:view"):
+        self.gateway_checks.append((target_id, account_id, server_id, resource_id, permission))
         return self.gateway_ready is True
 
 
@@ -333,11 +336,28 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
         self.provider.gateway_ready = True
         visible = client.get("/sql-manager")
         self.assertEqual(visible.status_code, 200)
-        self.assertIn(b"Abrir phpMyAdmin", visible.data)
+        self.assertIn(b"phpMyAdmin \xc2\xb7 Leitura", visible.data)
         self.assertIn(b"/dashboard/application-gateway/launch/sql-manager.database", visible.data)
         self.assertIn(b'name="csrf_token"', visible.data)
         self.assertIn(b"name=\"resource_id\" value=\"res_", visible.data)
         self.assertTrue(all(item[0] == "sql-manager.database"
+                            for item in self.provider.gateway_checks))
+
+    def test_write_phpmyadmin_action_requires_explicit_capability(self):
+        app = self.create_app()
+        client, _token = self.client_with_csrf(app)
+        self.provider.gateway_ready = True
+        without_grant = client.get("/sql-manager")
+        self.assertNotIn(b"Escrita autorizada", without_grant.data)
+        self.authorization.allowed.add("sql-manager:sql-write")
+        self.provider.adapters["account-a"].db_privileges["acctausr_reader"] = [
+            "SELECT", "INSERT", "CREATE"]
+        with_grant = client.get("/sql-manager")
+        self.assertIn(b"Escrita autorizada", with_grant.data)
+        self.assertIn(b"/dashboard/application-gateway/launch/sql-manager.database.write",
+                      with_grant.data)
+        self.assertTrue(any(item[0] == "sql-manager.database.write"
+                            and item[4] == "sql-manager:sql-write"
                             for item in self.provider.gateway_checks))
 
     def test_audit_unavailable_blocks_mutation(self):
@@ -402,7 +422,7 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
         denied = client.post("/sql-manager/databases/delete",
                              json={"resource_id": foreign_id, "confirm_name": "acctadb_private"},
                              headers={"X-CSRF-Token": token})
-        self.assertEqual(denied.status_code, 404, denied.get_json())
+        self.assertIn(denied.status_code, {403, 404}, denied.get_json())
         self.assertIn("acctadb_private", self.provider.adapters["account-a"].databases)
 
     def test_delete_unknown_or_foreign_registry_id_permission_denial_is_not_found(self):

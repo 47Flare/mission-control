@@ -21,10 +21,18 @@ from .policy import validate_identifier, validate_privileges
 
 _OPAQUE = re.compile(r"[A-Za-z0-9_-]{32,256}\Z")
 _LEASE_ID = re.compile(r"[A-Za-z0-9_-]{32,128}\Z")
-# Gateway Signon v1.1 pins this target to sql-manager:view. That permission
-# can open phpMyAdmin, but it cannot amplify the SQL grant into write/DDL.
+_READ_PERMISSION = "sql-manager:view"
+_WRITE_PERMISSION = "sql-manager:sql-write"
+_TARGET_BY_PERMISSION = {
+    _READ_PERMISSION: "sql-manager.database",
+    _WRITE_PERMISSION: "sql-manager.database.write",
+}
 _PRIVILEGES_BY_PERMISSION = {
-    "sql-manager:view": frozenset({"SELECT", "SHOW VIEW"}),
+    _READ_PERMISSION: frozenset({"SELECT", "SHOW VIEW"}),
+    # Bounded content/DDL access on the one registry-bound database. No
+    # account/global privileges, GRANT OPTION, FILE, users, routines or triggers.
+    _WRITE_PERMISSION: frozenset({"SELECT", "SHOW VIEW", "INSERT", "UPDATE",
+                                   "DELETE", "CREATE", "ALTER", "DROP", "INDEX"}),
 }
 _REQUIRED_CLAIMS = frozenset({
     "plugin_id", "service_key", "service_id",
@@ -92,16 +100,17 @@ class SignonClaims:
         if any(not isinstance(value[key], str) or not value[key] or len(value[key]) > 256
                for key in keys):
             raise BrokerError("gateway_claims_invalid")
+        permission = value.get("permission")
         if _OPTIONAL_GATEWAY_BINDINGS.issubset(keys) and (
                 value["broker_id"] != "sql-manager-broker"
-                or value["target_id"] != "sql-manager.database"):
+                or value["target_id"] != _TARGET_BY_PERMISSION.get(permission)):
             raise BrokerError("gateway_claims_invalid")
         # v1.1 binds broker_id and target_id to the mTLS certificate/host
         # policy; neither is part of the redeemed operational claims body.
         if (value["plugin_id"] != "sql-manager"
                 or value["service_key"] != "sql-manager.sql"
                 or value["resource_type"] != "database"
-                or value["permission"] != "sql-manager:view"
+                or permission not in _PRIVILEGES_BY_PERMISSION
                 or _OPAQUE.fullmatch(value["gateway_session_ref"]) is None):
             raise BrokerError("gateway_claims_invalid")
         try:
@@ -147,6 +156,15 @@ def migration_1(db):
                "ON sql_signon_leases(state,expires_at)")
 
 
+def migration_2(db):
+    columns = {row[1] for row in db.execute("PRAGMA table_info(sql_signon_leases)")}
+    if "subject_id" not in columns:
+        db.execute("ALTER TABLE sql_signon_leases ADD COLUMN subject_id TEXT NOT NULL DEFAULT ''")
+    if "permission" not in columns:
+        db.execute("ALTER TABLE sql_signon_leases ADD COLUMN permission TEXT NOT NULL "
+                   "DEFAULT 'sql-manager:view'")
+
+
 class SQLiteLeaseStorage:
     """Repository over the host-injected, plugin-scoped storage handle."""
 
@@ -154,12 +172,12 @@ class SQLiteLeaseStorage:
         if not all(callable(getattr(storage, name, None)) for name in ("migrate", "transaction", "connect")):
             raise TypeError("core.plugin_storage_required")
         self._storage = storage
-        self._storage.migrate({1: migration_1})
+        self._storage.migrate({1: migration_1, 2: migration_2})
 
     def create_pending(self, lease):
         fields = ("lease_id", "gateway_session_ref", "account_id", "resource_id",
                   "service_id", "server_id", "database_name", "temporary_username", "sql_host", "expires_at",
-                  "state", "created_at")
+                  "state", "created_at", "subject_id", "permission")
         with self._storage.transaction() as db:
             db.execute("INSERT INTO sql_signon_leases (" + ",".join(fields) + ") VALUES (" +
                        ",".join("?" for _ in fields) + ")", tuple(lease[key] for key in fields))
@@ -297,6 +315,8 @@ class CredentialBroker:
                 "expires_at": _iso(expires),
                 "state": "pending",
                 "created_at": _iso(now),
+                "subject_id": claims.subject_id,
+                "permission": claims.permission,
             }
             # Persist non-secret cleanup identity before SQL provisioning. If
             # this process dies after CREATE USER, the reaper still finds it.
@@ -306,7 +326,10 @@ class CredentialBroker:
                 if not callable(create_temporary):
                     raise BrokerError("temporary_user_tls_policy_unavailable")
                 create_temporary(temp_user, password)
-                grant_temporary = getattr(adapter, "set_signon_database_privileges", None)
+                grant_method = ("set_signon_write_database_privileges"
+                                if claims.permission == _WRITE_PERMISSION
+                                else "set_signon_database_privileges")
+                grant_temporary = getattr(adapter, grant_method, None)
                 if not callable(grant_temporary):
                     raise BrokerError("temporary_sql_grant_provider_unavailable")
                 grant_temporary(temp_user, database, privileges)
@@ -319,7 +342,10 @@ class CredentialBroker:
                     # Leave pending/revoking metadata for deterministic reaper.
                     pass
                 raise
-            self._emit("sql_manager.signon_issue", "succeeded")
+            audit_event = ("sql_manager.signon_issue_write"
+                           if claims.permission == _WRITE_PERMISSION
+                           else "sql_manager.signon_issue_read")
+            self._emit(audit_event, "succeeded")
             # This response is only for the mTLS SignonScript peer. The plugin
             # never sends it to browser-facing code or logs it.
             return {"lease_id": lease_id, "username": temp_user, "password": password,
