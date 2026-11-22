@@ -345,6 +345,7 @@ class SqlManagerPlugin:
             except Exception:
                 abort(503)
             can_open_phpmyadmin = set()
+            can_open_phpmyadmin_write = set()
             if getattr(identity(), "role", None) == "client":
                 account_id = active_account_id()
                 provider = host_port()
@@ -362,15 +363,23 @@ class SqlManagerPlugin:
                                 resource_id=record["id"])
                             if current is not True:
                                 continue
-                            # Gateway v1.1 authorizes only sql-manager:view.
-                            # Show entry only if at least one account-owned
-                            # SQL principal has effective read access to this DB.
+                            write_ready = False
+                            if _can(context, "sql-manager:sql-write"):
+                                write_ready = gateway_ready(
+                                    target_id="sql-manager.database.write",
+                                    account_id=account_id,
+                                    server_id=record["server_id"],
+                                    resource_id=record["id"],
+                                    permission="sql-manager:sql-write")
                             for sql_user in data["users"]:
                                 grants = manager.get_database_privileges(
                                     sql_user["username"], record["name"])["privileges"]
                                 if set(grants) & {"SELECT", "SHOW VIEW"}:
                                     can_open_phpmyadmin.add(record["id"])
-                                    break
+                                if (write_ready is True and
+                                        set(grants) & {"INSERT", "UPDATE", "DELETE", "CREATE",
+                                                       "ALTER", "DROP", "INDEX"}):
+                                    can_open_phpmyadmin_write.add(record["id"])
                         except Exception:
                             # The optional gateway path is fail closed; the SQL
                             # Manager remains usable without phpMyAdmin.
@@ -382,6 +391,7 @@ class SqlManagerPlugin:
                                   selected_account=request.args.get("account_id"),
                                   active_account_id=active_account_id(),
                                   can_open_phpmyadmin=can_open_phpmyadmin,
+                                  can_open_phpmyadmin_write=can_open_phpmyadmin_write,
                                   csrf=session.get("_core_csrf_token", ""),
                                   message=request.args.get("message", ""))
 
@@ -480,7 +490,12 @@ class SqlManagerPlugin:
                     admin_context=selected_admin_context())
                 if registry is None or manager is None:
                     raise RuntimeError("SQL adapter unavailable")
-                resource = registry.get(resource_id, permission="sql-manager:delete")
+                try:
+                    resource = registry.get(resource_id, permission="sql-manager:delete")
+                except PermissionError:
+                    return jsonify({"error": "database_resource_not_authorized"}), 404
+                if resource is None:
+                    return jsonify({"error": "database_resource_not_authorized"}), 404
                 if resource.metadata.get("server_id") != adapter_server_id(manager._adapter):
                     return jsonify({"error": "database_resource_not_authorized"}), 404
                 name = validate_identifier(resource.metadata.get("database_name"), kind="database")
@@ -495,6 +510,12 @@ class SqlManagerPlugin:
             except ValueError as exc:
                 _audit(context, "sql_manager.database_delete", "rejected")
                 return jsonify({"error": str(exc)}), 400
+            except MariaDBError as exc:
+                # MariaDBError subclasses RuntimeError, so this must precede
+                # the generic adapter-unavailable branch. Keep the backend's
+                # stable, sanitized operation code visible to the caller.
+                _audit(context, "sql_manager.database_delete", "failed")
+                return jsonify({"error": exc.code}), 503
             except RuntimeError:
                 _audit(context, "sql_manager.database_delete", "failed")
                 return jsonify({"error": "sql_adapter_unavailable"}), 503

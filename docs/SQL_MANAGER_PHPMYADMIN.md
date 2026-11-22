@@ -1,5 +1,11 @@
 # SQL Manager — integração phpMyAdmin Signon
 
+## Versão 0.7.11 — modo de escrita explicitamente autorizado
+
+O modo de leitura continua a usar `sql-manager.database` e concede somente `SELECT`/`SHOW VIEW`, limitados aos grants SQL efetivos do principal escolhido. O modo de escrita é uma ação separada, sem parâmetro de elevação no browser, e exige `sql-manager:sql-write` **e** `sql-manager:view`, serviço ativo, sessão/conta válidas, recurso `database` ativo e pertença à mesma conta. O host deve publicar Gateway Authorization v1.2 com target/path próprio para `sql-manager.database.write` e `required_permissions: ["sql-manager:view"]`; sem esse target o botão de escrita fica oculto e o Gateway continua a recusar acesso.
+
+O lease de escrita fica associado a sujeito, conta, sessão Gateway, recurso, serviço, servidor e uma única base. O broker cruza os grants atuais do principal SQL selecionado com a allowlist `SELECT`, `SHOW VIEW`, `INSERT`, `UPDATE`, `DELETE`, `CREATE`, `ALTER`, `DROP`, `INDEX`; privilégios de gestão de utilizadores, globais, rotinas, triggers, `FILE` e `GRANT OPTION` são excluídos. A revogação bloqueia primeiro o principal temporário, termina apenas conexões desse principal e remove a conta. Se MariaDB não suportar `ACCOUNT LOCK`, a revogação falha fechada e permanece retryable. Uma consulta já em execução pode concluir; não há promessa de rollback/cancelamento automático.
+
 ## Missão atual — Gateway SQL Signon v1.1.0 (18-11-2026)
 
 ### Arquitetura implementada até ao plugin 0.7.4
@@ -166,6 +172,10 @@ Wheel 0.7.5: `47flare_sql_manager_plugin-0.7.5-py3-none-any.whl`. SHA-256: `0815
 ## Correção 0.7.6 — preservação da expiração por inatividade
 
 O caminho POST de Signon substitui o conteúdo da sessão PHP depois de emitir a lease. Agora a rotina comum de armazenamento inclui `last_activity` atualizado, para que o getter do SignonScript aceite a lease após o redirecionamento ao phpMyAdmin. O teste HTTP exercita essa mesma rotina, chama o getter com sessão phpMyAdmin ativa e confirma que as credenciais sintéticas persistem; os testes de lease expirada e idle expirada continuam a confirmar falha segura.
+
+## Correção 0.7.8 — erros de eliminação de base
+
+O endpoint de eliminação de bases distingue erros operacionais sanitizados do MariaDB de indisponibilidade do adapter. Como `MariaDBError` deriva de `RuntimeError`, a ordem dos handlers importa; a resposta continua a usar HTTP 503 e só expõe o código estável da exceção, nunca SQL, credenciais ou mensagens do driver. Isto permite diagnosticar falhas de privilégio/configuração sem as confundir com falha do provider.
 
 ## Correção 0.7.7 — diretórios de sessão separados
 
