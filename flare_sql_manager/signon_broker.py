@@ -397,9 +397,14 @@ class CredentialBroker:
         stage = "receipt_validation"
         try:
             stage = "gateway_redemption"
-            now = self._clock().astimezone(timezone.utc)
             raw_claims = self._redeem(receipt)
             stage = "claims_validation"
+            # The Core starts the short claims lifetime when it redeems the
+            # receipt, so measure it after the network round trip. Capturing
+            # this timestamp before mTLS redemption can make a fresh five
+            # second claim appear to be more than five seconds in the future
+            # (and intermittently reject valid requests).
+            now = self._clock().astimezone(timezone.utc)
             claims = SignonClaims.parse(raw_claims, now=now)
             stage = "resource_resolver"
             resource = self._database(claims.account_id, claims.resource_id, claims.service_id)

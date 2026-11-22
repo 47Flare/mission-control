@@ -1,5 +1,9 @@
 # SQL Manager — integração phpMyAdmin Signon
 
+## SQL Manager 0.7.13 — janela temporal dos claims
+
+Na descoberta de identidades SQL, o broker calcula a validade curta dos claims do Gateway depois de completar a redenção mTLS. O Core inicia essa janela no momento da redenção; medir antes da chamada de rede podia classificar claims recém-emitidos como demasiado distantes no futuro quando havia latência. A validação continua a exigir claims ainda válidos e com validade máxima de cinco segundos.
+
 ## Versão 0.7.11 — modo de escrita explicitamente autorizado
 
 O modo de leitura continua a usar `sql-manager.database` e concede somente `SELECT`/`SHOW VIEW`, limitados aos grants SQL efetivos do principal escolhido. O modo de escrita é uma ação separada, sem parâmetro de elevação no browser, e exige `sql-manager:sql-write` **e** `sql-manager:view`, serviço ativo, sessão/conta válidas, recurso `database` ativo e pertença à mesma conta. O host deve publicar Gateway Authorization v1.2 com target/path próprio para `sql-manager.database.write` e `required_permissions: ["sql-manager:view"]`; sem esse target o botão de escrita fica oculto e o Gateway continua a recusar acesso.
