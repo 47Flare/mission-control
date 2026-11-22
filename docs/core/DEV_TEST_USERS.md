@@ -87,3 +87,5 @@ Em rollback de código, manter a base de dados schema 7 e voltar à release comp
 
 Os testes `tests/test_dev_test_users.py` exercitam criação/ativação através da sessão Superadmin com CSRF, login HTTP normal, rotação da password temporária, separação A/B, negação sem grant, grant explícito e revogação, desativação, auditoria sem password e bloqueio quando o host não se declara DEV. Não há ligação a email, MariaDB, SQL Manager ou serviços partilhados.
 
+
+Validação E2E da API de automação, do encaminhamento Caddy e da jornada SQL Manager/phpMyAdmin no DEV: [`atlas-dev-test-automation-e2e-20261122.md`](../deployments/atlas-dev-test-automation-e2e-20261122.md).
