@@ -157,7 +157,7 @@ class SqlManagerHostPortTests(unittest.TestCase):
         self.scoped = self.port.for_plugin(
             "sql-manager",
             ("sql-manager:view", "sql-manager:manage", "sql-manager:delete",
-             "sql-manager:admin"),
+             "sql-manager:admin", "sql-manager:sql-write"),
             ("sql-manager.sql",))
 
     def test_plugin_scoping_defers_adapter_import_until_first_authorized_use(self):
@@ -207,7 +207,18 @@ class SqlManagerHostPortTests(unittest.TestCase):
             server_id="lab-mariadb", resource_id="db-resource-a"))
         self.assertEqual(self.gateway_readiness_calls[-1], {
             "target_id": "sql-manager.database", "account_id": "acct-test-a",
-            "server_id": "lab-mariadb", "resource_id": "db-resource-a"})
+            "server_id": "lab-mariadb", "resource_id": "db-resource-a",
+            "permission": "sql-manager:view"})
+        self.assertTrue(self.scoped.application_gateway_target_ready(
+            target_id="sql-manager.database.write", account_id="acct-test-a",
+            server_id="lab-mariadb", resource_id="db-resource-a",
+            permission="sql-manager:sql-write"))
+        self.assertEqual(self.gateway_readiness_calls[-1]["permission"],
+                         "sql-manager:sql-write")
+        self.assertFalse(self.scoped.application_gateway_target_ready(
+            target_id="sql-manager.database.write", account_id="acct-test-a",
+            server_id="lab-mariadb", resource_id="db-resource-a",
+            permission="sql-manager:admin"))
 
         self.active = False
         self.assertFalse(self.scoped.application_gateway_target_ready(

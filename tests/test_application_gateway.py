@@ -49,6 +49,7 @@ class Authority:
         self.session_version = 4
         self.account = "acct-a"
         self.permission = True
+        self.permissions = {"sql-manager:view"}
         self.service = True
         self.plugin = True
         self.resource = True
@@ -87,7 +88,8 @@ class Authority:
 
     def authorize(self, subject, role, account, permission, resource_id):
         self.calls.append("permission")
-        return self.permission and account == self.account and permission == "sql-manager:view"
+        return (self.permission and account == self.account
+                and permission in self.permissions)
 
     def resource_live(self, account, plugin, service, resource_type, resource_id):
         self.calls.append("resource")
@@ -162,7 +164,7 @@ class ApplicationGatewayContractTests(unittest.TestCase):
         (instance / "application-gateway.json").write_text(json.dumps(config), encoding="utf-8")
         manifest = types.SimpleNamespace(
             name="sql-manager", services=("sql-manager.sql",),
-            permissions=("sql-manager:view",),
+            permissions=("sql-manager:view", "sql-manager:sql-write"),
             resource_types=({"id": "database"},))
         host = load_standalone_gateway_host(
             instance_root=instance, administration=types.SimpleNamespace(),
@@ -175,6 +177,102 @@ class ApplicationGatewayContractTests(unittest.TestCase):
         self.assertEqual(host.policies[("gateway-sql", "sql-manager.database")].permission,
                          "sql-manager:view")
         self.assertEqual(host.broker_certificates, {"b" * 64: "sql-manager-broker"})
+
+    def test_loader_requires_all_additive_permissions_in_manifest(self):
+        instance = Path(self.temp.name) / "write-policy-preflight"
+        instance.mkdir()
+        config = {"format": 1, "gateways": [{
+            "gateway_id": "gateway-sql", "certificate_sha256": "a" * 64,
+            "target_id": "sql-manager.database.write", "plugin_id": "sql-manager",
+            "service_key": "sql-manager.sql", "permission": "sql-manager:sql-write",
+            "required_permissions": ["sql-manager:view"],
+            "resource_type": "database", "allowed_origins": ["https://db.example.test"],
+            "launch_origins": ["https://core.example.test"],
+        }]}
+        (instance / "application-gateway.json").write_text(json.dumps(config), encoding="utf-8")
+        manifest = types.SimpleNamespace(
+            name="sql-manager", services=("sql-manager.sql",),
+            permissions=("sql-manager:view", "sql-manager:sql-write"),
+            resource_types=({"id": "database"},))
+        host = load_standalone_gateway_host(
+            instance_root=instance, administration=types.SimpleNamespace(),
+            auth_store=types.SimpleNamespace(),
+            plugin_manager=types.SimpleNamespace(sources={"sql-manager": types.SimpleNamespace(
+                manifest=manifest)}), resource_registry=types.SimpleNamespace())
+        policy = host.policies[("gateway-sql", "sql-manager.database.write")]
+        self.assertEqual(policy.permission, "sql-manager:sql-write")
+        self.assertEqual(policy.required_permissions, ("sql-manager:view",))
+        manifest.permissions = ("sql-manager:sql-write",)
+        with self.assertRaises(GatewayContractError):
+            load_standalone_gateway_host(
+                instance_root=instance, administration=types.SimpleNamespace(),
+                auth_store=types.SimpleNamespace(),
+                plugin_manager=types.SimpleNamespace(sources={"sql-manager": types.SimpleNamespace(
+                    manifest=manifest)}), resource_registry=types.SimpleNamespace())
+
+    def test_gateway_write_policy_rechecks_view_and_write_permissions(self):
+        write_policy = GatewayTargetPolicy(
+            gateway_id="gateway-lab", target_id="sql-manager.database.write",
+            plugin_id="sql-manager", service_key="sql-manager.sql",
+            permission="sql-manager:sql-write", required_permissions=("sql-manager:view",),
+            resource_type="database", allowed_origins=("https://db-gateway.example.test",),
+            launch_origins=("https://core.example.test",), session_ttl_seconds=300)
+        self.authority.permissions.add("sql-manager:sql-write")
+        self.host.policies[("gateway-lab", write_policy.target_id)] = write_policy
+        self._activate_binding()
+        handoff = self.host.create_handoff(
+            gateway_id="gateway-lab", target_id=write_policy.target_id,
+            context=self.context, origin="https://db-gateway.example.test")
+        self.assertTrue(handoff["code"])
+        self.authority.permissions.remove("sql-manager:sql-write")
+        with self.assertRaises(GatewayContractError):
+            self.host.exchange_handoff(
+                peer_certificate_sha256=self.gateway_fingerprint,
+                target_id=write_policy.target_id, code=handoff["code"],
+                origin="https://db-gateway.example.test")
+
+    def test_gateway_write_policy_does_not_accept_missing_view_grant(self):
+        policy = GatewayTargetPolicy(
+            gateway_id="gateway-lab", target_id="sql-manager.database.write",
+            plugin_id="sql-manager", service_key="sql-manager.sql",
+            permission="sql-manager:sql-write", required_permissions=("sql-manager:view",),
+            resource_type="database", allowed_origins=("https://db-gateway.example.test",),
+            launch_origins=("https://core.example.test",))
+        self.authority.permissions = {"sql-manager:sql-write"}
+        self.host.policies[("gateway-lab", policy.target_id)] = policy
+        self._activate_binding()
+        with self.assertRaises(GatewayContractError):
+            self.host.create_handoff(gateway_id="gateway-lab", target_id=policy.target_id,
+                context=self.context, origin="https://db-gateway.example.test")
+
+    def test_write_permission_revocation_blocks_next_request_and_revokes_broker_session(self):
+        policy = GatewayTargetPolicy(
+            gateway_id="gateway-lab", target_id="sql-manager.database.write",
+            plugin_id="sql-manager", service_key="sql-manager.sql",
+            permission="sql-manager:sql-write", required_permissions=("sql-manager:view",),
+            resource_type="database", allowed_origins=("https://db-gateway.example.test",),
+            launch_origins=("https://core.example.test",), broker_id="sql-manager-broker")
+        self.authority.permissions.add("sql-manager:sql-write")
+        self.host.policies[("gateway-lab", policy.target_id)] = policy
+        self._activate_binding()
+        handoff = self.host.create_handoff(gateway_id="gateway-lab",
+            target_id=policy.target_id, context=self.context,
+            origin="https://db-gateway.example.test")
+        session = self.host.exchange_handoff(
+            peer_certificate_sha256=self.gateway_fingerprint,
+            target_id=policy.target_id, code=handoff["code"],
+            origin="https://db-gateway.example.test")
+        self.authority.permissions.remove("sql-manager:sql-write")
+        denied = self.host.authorize(
+            peer_certificate_sha256=self.gateway_fingerprint,
+            request_=GatewayAuthorizationRequest(
+                gateway_id="gateway-lab", request_id="request-write-revoke-0001",
+                timestamp=int(self.now.timestamp()), session_handle=session["session_handle"],
+                target_id=policy.target_id, method="GET", path="/",
+                origin="https://db-gateway.example.test", resource_id="db-resource-a"))
+        self.assertFalse(denied.allowed)
+        self.assertEqual(denied.status, 403)
+        self.assertEqual(self.authority.revocations[-1][0], "sql-manager-broker")
 
     def test_host_policy_rejection_reports_the_exact_manifest_mismatch(self):
         instance = Path(self.temp.name) / "policy-preflight"
@@ -910,7 +1008,7 @@ class ApplicationGatewayContractTests(unittest.TestCase):
             gateway_server.server_close()
             with self.assertRaises(requests.RequestException):
                 requests.get(base + "/health", verify=str(ca_path), timeout=2)
-        self.assertEqual(APPLICATION_GATEWAY_AUTHORIZATION_VERSION, "1.1.0")
+        self.assertEqual(APPLICATION_GATEWAY_AUTHORIZATION_VERSION, "1.2.0")
 
 
 if __name__ == "__main__":

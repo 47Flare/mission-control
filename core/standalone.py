@@ -463,12 +463,14 @@ def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state
         audit=auth.services.audit)
     gateway_readiness = {}
 
-    def sql_gateway_target_ready(*, target_id, account_id, server_id, resource_id):
+    def sql_gateway_target_ready(*, target_id, account_id, server_id, resource_id,
+                                 permission="sql-manager:view"):
         check = gateway_readiness.get("check")
         if not callable(check):
             return False
         return check(target_id=target_id, account_id=account_id,
-                     server_id=server_id, resource_id=resource_id)
+                     server_id=server_id, resource_id=resource_id,
+                     permission=permission)
 
     from .sql_manager_port import SqlManagerHostPort
     sql_manager_port = SqlManagerHostPort(
@@ -602,16 +604,21 @@ def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state
     except Exception as exc:
         raise StandaloneConfigurationError("standalone application gateway configuration is invalid") from exc
     if gateway_host is not None:
-        def check_sql_gateway_target(*, target_id, account_id, server_id, resource_id):
+        def check_sql_gateway_target(*, target_id, account_id, server_id, resource_id,
+                                     permission="sql-manager:view"):
             policies = [policy for (_gateway, target), policy in gateway_host.policies.items()
                         if target == target_id]
             if len(policies) != 1:
                 return False
             policy = policies[0]
+            expected_required = (("sql-manager:view",)
+                                 if permission == "sql-manager:sql-write" else ())
             if (policy.plugin_id != "sql-manager"
                     or policy.service_key != "sql-manager.sql"
-                    or policy.permission != "sql-manager:view"
                     or policy.resource_type != "database"
+                    or policy.permission != permission
+                    or tuple(policy.required_permissions) != expected_required
+                    or permission not in manager.permissions
                     or policy.broker_id is None
                     or policy.gateway_id not in set(gateway_host.certificates.values())
                     or policy.broker_id not in set(gateway_host.broker_certificates.values())

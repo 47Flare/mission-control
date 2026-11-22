@@ -25,7 +25,7 @@ from flask import Flask, jsonify, request
 from werkzeug.serving import make_server
 
 
-APPLICATION_GATEWAY_AUTHORIZATION_VERSION = "1.1.0"
+APPLICATION_GATEWAY_AUTHORIZATION_VERSION = "1.2.0"
 _ID = re.compile(r"^[a-z][a-z0-9_.:-]{0,127}$")
 _OPAQUE = re.compile(r"^[A-Za-z0-9_-]{40,128}$")
 _REQUEST_ID = re.compile(r"^[a-f0-9]{24}$")
@@ -145,6 +145,9 @@ class GatewayTargetPolicy:
     session_ttl_seconds: int = 900
     request_skew_seconds: int = 30
     broker_id: str | None = None
+    # Additive Gateway Authorization v1.2: every permission in this tuple is
+    # revalidated together with the primary permission on every protected request.
+    required_permissions: tuple[str, ...] = ()
 
     def __post_init__(self):
         for field in ("gateway_id", "target_id", "plugin_id", "service_key",
@@ -155,6 +158,13 @@ class GatewayTargetPolicy:
         if not isinstance(self.permission, str) or not re.fullmatch(
                 r"[a-z][a-z0-9_-]*:[a-z][a-z0-9_.-]*", self.permission):
             raise ValueError("permission_invalid")
+        if (not isinstance(self.required_permissions, tuple)
+                or len(set(self.required_permissions)) != len(self.required_permissions)
+                or self.permission in self.required_permissions
+                or any(not isinstance(item, str) or not re.fullmatch(
+                    r"[a-z][a-z0-9_-]*:[a-z][a-z0-9_.-]*", item)
+                       for item in self.required_permissions)):
+            raise ValueError("required_permissions_invalid")
         if (not isinstance(self.allowed_origins, tuple) or not self.allowed_origins
                 or len(set(self.allowed_origins)) != len(self.allowed_origins)):
             raise ValueError("gateway_origins_invalid")
@@ -579,10 +589,11 @@ class GatewayAuthorizationHost:
             return denied("service_inactive")
         if self.plugin_is_live(policy.plugin_id) is not True:
             return denied("plugin_inactive")
-        if self.authorize_callback(context.subject_id, context.role,
-                                   context.account_id, policy.permission,
-                                   resource_id) is not True:
-            return denied("permission_denied")
+        for permission in (policy.permission, *policy.required_permissions):
+            if self.authorize_callback(context.subject_id, context.role,
+                                       context.account_id, permission,
+                                       resource_id) is not True:
+                return denied("permission_denied")
         if resource_id is not None and self.resource_is_live(
                 context.account_id, policy.plugin_id, service_id,
                 # The registry stores the resolved association ID, not the
@@ -1532,7 +1543,7 @@ def load_standalone_gateway_host(*, instance_root, administration, auth_store,
                     "service_key", "permission", "resource_type", "allowed_origins",
                     "launch_origins"}
         optional = {"methods", "session_ttl_seconds", "request_skew_seconds",
-                    "gateway_path", "broker_id"}
+                    "gateway_path", "broker_id", "required_permissions"}
         for entry in document["gateways"]:
             if (not isinstance(entry, dict) or not required.issubset(entry)
                     or set(entry) - required - optional):
@@ -1556,6 +1567,14 @@ def load_standalone_gateway_host(*, instance_root, administration, auth_store,
                 raise ValueError("gateway_policy_service_not_declared")
             if entry["permission"] not in manifest.permissions:
                 raise ValueError("gateway_policy_permission_not_declared")
+            required_permissions = entry.get("required_permissions", [])
+            if (not isinstance(required_permissions, list)
+                    or len(set(required_permissions)) != len(required_permissions)
+                    or entry["permission"] in required_permissions
+                    or any(not isinstance(permission, str)
+                           or permission not in manifest.permissions
+                           for permission in required_permissions)):
+                raise ValueError("gateway_policy_required_permission_not_declared")
             if entry["resource_type"] not in {
                     item.get("id") for item in manifest.resource_types}:
                 raise ValueError("gateway_policy_resource_not_declared")
@@ -1571,7 +1590,8 @@ def load_standalone_gateway_host(*, instance_root, administration, auth_store,
                 methods=tuple(entry.get("methods", ("GET", "HEAD", "POST"))),
                 session_ttl_seconds=entry.get("session_ttl_seconds", 900),
                 request_skew_seconds=entry.get("request_skew_seconds", 30),
-                gateway_path=entry.get("gateway_path", ""), broker_id=broker_id))
+                gateway_path=entry.get("gateway_path", ""), broker_id=broker_id,
+                required_permissions=tuple(required_permissions)))
     except (OSError, UnicodeError, json.JSONDecodeError, TypeError, ValueError) as exc:
         raise GatewayContractError("gateway_config_invalid") from exc
 
@@ -1653,11 +1673,12 @@ def standalone_launch_context(*, session_data, target_id, account_id, resource_i
             or administration.resource_service_is_active(account_id, service_id,
                                                          policy.plugin_id) is not True):
         raise GatewayContractError("gateway_service_unavailable")
-    if identity.role == "client" and (
-            policy.permission not in plugin_manager.permissions
-            or administration.has_permission(identity.subject_id, account_id,
-                                             policy.permission, resource_id) is not True):
-        raise GatewayContractError("gateway_permission_denied")
+    if identity.role == "client":
+        for permission in (policy.permission, *policy.required_permissions):
+            if (permission not in plugin_manager.permissions
+                    or administration.has_permission(identity.subject_id, account_id,
+                                                     permission, resource_id) is not True):
+                raise GatewayContractError("gateway_permission_denied")
     if resource_registry.is_active_resource(
             account_id=account_id, plugin_id=policy.plugin_id,
             service_id=service_id, resource_type=policy.resource_type,

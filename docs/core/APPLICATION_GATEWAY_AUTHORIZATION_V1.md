@@ -1,6 +1,8 @@
-# Atlas Application Gateway Authorization v1.0.0 + extensão v1.1.0
+# Atlas Application Gateway Authorization v1.0.0 + extensões v1.1.0 e v1.2.0
 
 **Estado:** A extensão Gateway 1.1.0 está publicada no Atlas DEV com o upstream sintético. Acrescenta `service_id` resolvido, cookies de aplicação particionados por sessão e recibos mTLS opt-in para brokers. Mantém Plugin Contract v1.0, Core API 1.1.0 e Resource Registry v1. Consultar o [contrato Signon/Broker v1.1.0](APPLICATION_GATEWAY_SQL_SIGNON_V1_1.md) para a integração SQL. A política operacional continua sem broker/target SQL; phpMyAdmin não está integrado. Qualquer upstream real exige aprovação host-owned e prova própria de isolamento.
+
+Extensão de permissões cumulativas v1.2.0: ver [Application Gateway Authorization v1.2.0](APPLICATION_GATEWAY_AUTHORIZATION_V1_2.md). O campo opcional `required_permissions` é verificado juntamente com a permissão primária na abertura e em cada pedido; políticas existentes sem esse campo mantêm o comportamento anterior.
 
 Este contrato permite a um gateway externo, autorizado pelo host, encaminhar pedidos para uma aplicação configurada depois de obter uma decisão atual do Core. O gateway não lê a SQLite do Core, não recebe cookies Atlas e não escolhe identidade, conta, serviço ou upstream a partir de valores do browser.
 

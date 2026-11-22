@@ -361,7 +361,8 @@ class _ScopedSqlManagerPort:
         return self.for_server(account_id, ids[0])
 
     def application_gateway_target_ready(self, *, target_id, account_id,
-                                         server_id, resource_id):
+                                         server_id, resource_id,
+                                         permission="sql-manager:view"):
         """Expose only readiness for a host-approved Gateway target.
 
         This is a presentation hint, not an authorization decision. The
@@ -370,6 +371,8 @@ class _ScopedSqlManagerPort:
         immediately before issuing a handoff.
         """
         if ("sql-manager:view" not in self._permissions
+                or permission not in {"sql-manager:view", "sql-manager:sql-write"}
+                or permission not in self._permissions
                 or not isinstance(target_id, str) or not target_id
                 or not isinstance(resource_id, str) or not resource_id
                 or not callable(self._host._gateway_target_ready)):
@@ -380,7 +383,8 @@ class _ScopedSqlManagerPort:
             self._host._config_resolver(account_id, server_id)
             return self._host._gateway_target_ready(
                 target_id=target_id, account_id=account_id,
-                server_id=server_id, resource_id=resource_id) is True
+                server_id=server_id, resource_id=resource_id,
+                permission=permission) is True
         except Exception:
             return False
 
