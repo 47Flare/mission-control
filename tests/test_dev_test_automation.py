@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from core.local_auth import LocalAuthStore
 from core.standalone import create_standalone_app, initialize_standalone_instance
+from dev.dev_test_agent_client import authenticate_client
 
 
 class DevTestAutomationTests(unittest.TestCase):
@@ -23,7 +24,8 @@ class DevTestAutomationTests(unittest.TestCase):
         self.database = self.root / "standalone.sqlite3"
         self.auth = LocalAuthStore(self.database,
             rate_limit_key=b"synthetic-dev-test-agent-rate-limit-key")
-        self.auth.bootstrap_admin("owner@example.test", "Synthetic-Superadmin-Passphrase-2030!")
+        self.admin_password = secrets.token_urlsafe(32)
+        self.auth.bootstrap_admin("owner@example.test", self.admin_password)
         self.env = patch.dict(os.environ, {"CORE_ENVIRONMENT": "development",
             "CORE_COMMERCIAL_PRODUCTION": "0"})
         self.env.start()
@@ -64,7 +66,7 @@ class DevTestAutomationTests(unittest.TestCase):
             csrf = session["csrf"]
         response = self.admin.post("https://localhost/dashboard/login", data={
             "username": "owner@example.test",
-            "password": "Synthetic-Superadmin-Passphrase-2030!", "csrf": csrf})
+            "password": self.admin_password, "csrf": csrf})
         self.assertEqual(response.status_code, 303)
 
     def _machine(self, method, path, json_body=None, token=None):
@@ -76,20 +78,22 @@ class DevTestAutomationTests(unittest.TestCase):
         account = self._machine("POST", "/accounts", {"name": "SQL-LAB-" + label})
         self.assertEqual(account.status_code, 201, account.get_data(as_text=True))
         account_id = account.json["account_id"]
+        password = secrets.token_urlsafe(32)
         user = self._machine("POST", "/identities", {"account_id": account_id,
             "display_name": "SQL-LAB-" + label, "email": f"sql-lab-{label.lower()}@example.test",
-            "password": "Synthetic-E2E-" + label + "-password-2031!"})
+            "password": password})
         self.assertEqual(user.status_code, 201, user.get_data(as_text=True))
         return account_id, user.json["user_id"], f"sql-lab-{label.lower()}@example.test", \
-            "Synthetic-E2E-" + label + "-password-2031!"
+            password
 
     def _login_client(self, browser, email, password):
-        page = browser.get("https://localhost/dashboard/client/login")
+        page = browser.get("https://localhost/dashboard/login?as=client")
         self.assertEqual(page.status_code, 200)
-        match = re.search(rb'name="csrf" value="([^"]+)"', page.data)
+        match = re.search(rb'name="csrf_token" value="([^"]+)"', page.data)
         self.assertIsNotNone(match)
-        return browser.post("https://localhost/dashboard/client/login", data={
-            "csrf": match.group(1).decode(), "email": email, "password": password})
+        return browser.post("https://localhost/dashboard/login", data={
+            "csrf": match.group(1).decode(), "login_as": "client",
+            "email": email, "password": password})
 
     def test_machine_api_creates_scoped_clients_and_official_login_is_real(self):
         missing = self.machine.post("https://localhost/internal/dev/test-automation/v1/accounts",
@@ -138,13 +142,13 @@ class DevTestAutomationTests(unittest.TestCase):
             "resource_id": "*"}).status_code, 404)
 
         old_password = password_a
-        password_a = "Synthetic-E2E-A-rotated-password-2031!"
+        password_a = secrets.token_urlsafe(32)
         reset = self._machine("POST", "/identities/password-reset", {
             "user_id": user_a, "password": password_a})
         self.assertEqual(reset.status_code, 200)
         revoked_response = self.client_a.get("https://localhost/dashboard/client/")
         self.assertEqual(revoked_response.status_code, 302)
-        self.assertIn("/dashboard/client/login", revoked_response.location)
+        self.assertIn("/dashboard/login?as=client", revoked_response.location)
         self.assertEqual(self._login_client(self.client_b, email_a, old_password).status_code, 401)
         self.client_b.get("https://localhost/dashboard/client/login")
         self.assertEqual(self._login_client(self.client_b, email_a, password_a).status_code, 303)
@@ -168,6 +172,31 @@ class DevTestAutomationTests(unittest.TestCase):
         audit_text = " ".join(str(value) for row in snapshot["audit"] for value in row.values())
         self.assertNotIn(password_a, audit_text)
         self.assertNotIn(old_password, audit_text)
+
+    def test_agent_login_helper_uses_shared_client_login_form(self):
+        from urllib.parse import parse_qs
+
+        seen = []
+
+        def fake_read(_opener, url, *, data=None, headers=None, timeout=20):
+            seen.append((url, data, headers))
+            if data is None:
+                return (200, url,
+                        b'<input type="hidden" name="csrf_token" value="test-csrf-value">', {})
+            return 303, "https://atlas.example/dashboard/client/", b"", {}
+
+        synthetic_password = secrets.token_urlsafe(32)
+        with patch("dev.dev_test_agent_client._read", side_effect=fake_read):
+            client = authenticate_client("https://atlas.example", "lab@example.test",
+                                         synthetic_password)
+
+        self.assertEqual(client.email, "lab@example.test")
+        self.assertEqual(seen[0][0], "https://atlas.example/dashboard/login?as=client")
+        posted = parse_qs(seen[1][1].decode())
+        self.assertEqual(posted["csrf"], ["test-csrf-value"])
+        self.assertEqual(posted["login_as"], ["client"])
+        self.assertEqual(posted["email"], ["lab@example.test"])
+        self.assertEqual(posted["password"], [synthetic_password])
 
     def _csrf(self, browser):
         page = browser.get("https://localhost/dashboard/select-account")

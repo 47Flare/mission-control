@@ -26,7 +26,7 @@ class _CSRFParser(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         attributes = dict(attrs)
-        if (tag == "input" and attributes.get("name") == "csrf"
+        if (tag == "input" and attributes.get("name") in {"csrf", "csrf_token"}
                 and isinstance(attributes.get("value"), str)):
             self.token = attributes["value"]
 
@@ -179,7 +179,10 @@ def authenticate_client(base_url, email, password, *, timeout=20):
     base_url = _https_base(base_url)
     jar = http.cookiejar.CookieJar()
     opener = build_opener(HTTPCookieProcessor(jar), _SameOriginRedirectHandler(base_url))
-    login_url = urljoin(base_url, "dashboard/client/login")
+    # Use the shared login page and select the normal client role explicitly.
+    # The legacy /dashboard/client/login URL is a redirect-only compatibility
+    # route and is not the page that owns the current login form.
+    login_url = urljoin(base_url, "dashboard/login?as=client")
     status, _url, page, _headers = _read(opener, login_url, timeout=timeout)
     if status != 200:
         raise AgentClientError("client_login_page_unavailable")
@@ -187,7 +190,8 @@ def authenticate_client(base_url, email, password, *, timeout=20):
     parser.feed(page.decode("utf-8", errors="replace"))
     if not parser.token:
         raise AgentClientError("csrf_token_unavailable")
-    body = urlencode({"csrf": parser.token, "email": email, "password": password}).encode()
+    body = urlencode({"csrf": parser.token, "login_as": "client",
+                      "email": email, "password": password}).encode()
     status, final_url, _page, _headers = _read(opener, login_url, data=body,
         headers={"Content-Type": "application/x-www-form-urlencoded"}, timeout=timeout)
     if urlsplit(final_url).path not in {"/dashboard/client/", "/dashboard/select-account"}:
