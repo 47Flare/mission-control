@@ -480,7 +480,12 @@ class SqlManagerPlugin:
                     admin_context=selected_admin_context())
                 if registry is None or manager is None:
                     raise RuntimeError("SQL adapter unavailable")
-                resource = registry.get(resource_id, permission="sql-manager:delete")
+                try:
+                    resource = registry.get(resource_id, permission="sql-manager:delete")
+                except PermissionError:
+                    return jsonify({"error": "database_resource_not_authorized"}), 404
+                if resource is None:
+                    return jsonify({"error": "database_resource_not_authorized"}), 404
                 if resource.metadata.get("server_id") != adapter_server_id(manager._adapter):
                     return jsonify({"error": "database_resource_not_authorized"}), 404
                 name = validate_identifier(resource.metadata.get("database_name"), kind="database")
@@ -495,6 +500,12 @@ class SqlManagerPlugin:
             except ValueError as exc:
                 _audit(context, "sql_manager.database_delete", "rejected")
                 return jsonify({"error": str(exc)}), 400
+            except MariaDBError as exc:
+                # MariaDBError subclasses RuntimeError, so this must precede
+                # the generic adapter-unavailable branch. Keep the backend's
+                # stable, sanitized operation code visible to the caller.
+                _audit(context, "sql_manager.database_delete", "failed")
+                return jsonify({"error": exc.code}), 503
             except RuntimeError:
                 _audit(context, "sql_manager.database_delete", "failed")
                 return jsonify({"error": "sql_adapter_unavailable"}), 503
