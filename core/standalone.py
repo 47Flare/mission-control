@@ -415,6 +415,18 @@ def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state
     dev_environment = os.environ.get("CORE_ENVIRONMENT", "").strip().casefold() == "development"
     explicitly_noncommercial = os.environ.get("CORE_COMMERCIAL_PRODUCTION", "").strip() == "0"
     dev_test_users_host_enabled = dev_environment and explicitly_noncommercial
+    dev_test_automation_enabled = (dev_test_users_host_enabled
+        and os.environ.get("CORE_DEV_TEST_AUTOMATION_ENABLED", "").strip() == "1")
+    dev_test_automation_credentials = None
+    if dev_test_automation_enabled:
+        from .dev_test_automation import load_credentials, DevTestAgentCredentialError
+        dev_test_automation_credentials = os.environ.get(
+            "CORE_DEV_TEST_AUTOMATION_CREDENTIALS_FILE", "")
+        try:
+            load_credentials(dev_test_automation_credentials)
+        except DevTestAgentCredentialError as exc:
+            raise StandaloneConfigurationError(
+                "DEV test automation credentials are invalid") from exc
     administration = AdministrationStore(
         database_path, dev_test_users_host_enabled=dev_test_users_host_enabled)
     auth = create_local_auth_components(database_path, rate_limit_key=rate_limit_key,
@@ -568,6 +580,7 @@ def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state
     app.extensions["47flare.standalone.config"] = config
     app.extensions["47flare.administration.store"] = administration
     app.extensions["47flare.dev_test_users.host_enabled"] = dev_test_users_host_enabled
+    app.extensions["47flare.dev_test_automation.enabled"] = dev_test_automation_enabled
     app.extensions["47flare.plugin_configuration.store"] = plugin_config
     app.extensions["47flare.resource_registry"] = resource_registry
     app.extensions["47flare.plugin_event_outbox"] = event_outbox
@@ -659,6 +672,10 @@ def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state
                                  auth.csrf, manager)
     from .administration_routes import register_administration_routes
     register_administration_routes(app, administration, getattr(auth, "client_access", None))
+    if dev_test_automation_enabled:
+        from .dev_test_automation import create_blueprint
+        app.register_blueprint(create_blueprint(
+            store=administration, credentials_path=dev_test_automation_credentials))
     from .phase_b_routes import register_phase_b_routes
     register_phase_b_routes(app, administration)
     if getattr(auth, "client_access", None) is not None:

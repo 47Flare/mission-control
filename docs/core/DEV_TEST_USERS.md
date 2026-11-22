@@ -32,6 +32,47 @@ O endpoint é protegido por sessão Superadmin, `admin:core`, CSRF e as barreira
 
 O login, hash de password, cookies, rate limiting, CSRF, sessão, associação e autorização são os mesmos usados por clientes normais. As contas e utilizadores sintéticos ficam marcados nas tabelas existentes (`core_accounts.is_test`, `core_users.is_test`); `must_change_password` faz parte das credenciais normais. Não existem tabelas paralelas de identidade.
 
+## Automação de agentes DEV
+
+O Core pode compor uma API de máquina restrita para jornadas E2E, sem usar uma sessão Superadmin nem criar sessões de clientes. A API está em `/internal/dev/test-automation/v1` e só é composta quando **todas** as condições seguintes são verdadeiras:
+
+- `CORE_ENVIRONMENT=development` e `CORE_COMMERCIAL_PRODUCTION=0`;
+- `CORE_DEV_TEST_AUTOMATION_ENABLED=1`;
+- `CORE_DEV_TEST_AUTOMATION_CREDENTIALS_FILE` aponta para um ficheiro host-owned regular, não symlink, propriedade do UID do serviço e modo POSIX sem permissões group/other;
+- o Superadmin já ativou **Utilizadores de teste DEV** no armazenamento administrativo.
+
+Se uma condição falhar, as rotas não são registadas ou respondem fail-closed. A política host-owned contém apenas SHA-256 de tokens de máquina aleatórios e scopes/policies explicitamente delimitados; o token bruto fica no secret store privado do agente. Cada pedido lê novamente a política, por isso remover o agente ou trocar o hash revoga-o no pedido seguinte. A política pode limitar `service_keys`, `capabilities` (apenas permissões plugin instaladas/aprovadas, nunca `admin:*` ou `core:*`) e `package_ids`. Alterar a configuração host-owned exige o restart normal da aplicação.
+
+Scopes disponíveis: `dev_test:accounts`, `dev_test:identities`, `dev_test:access`. A API usa apenas `Authorization: Bearer` por HTTPS, não aceita credenciais em query/cookies, exige JSON estrito e não depende da autenticação por cookie. Não relaxa CSRF nas rotas de browser: o cliente E2E obtém CSRF e autentica por GET/POST no formulário normal `/dashboard/client/login`, mantendo cookies do servidor em memória. Não existe emissão de sessão via API.
+
+Operações: listar/criar contas sintéticas; consultar catálogo ativo não sensível; provisionar/resetar/desativar identidades sintéticas; associar packages e serviços explicitamente allowlisted; conceder/revogar capacidades explicitamente permitidas. O backend volta a verificar estado e marca `is_test`, conta ativa, membership exclusiva `member`, catálogo/manifesto e limites por agente antes de cada mutação. As funções existentes de `AdministrationStore` continuam a produzir auditoria; a camada da API também audita resultado do agente sem guardar body, password, bearer ou identificadores arbitrários. Responses são `no-store`. Falhas de autenticação são genéricas.
+
+A criação da identidade chama o provisionamento normal e, em seguida, o reset DEV normal para retirar `must_change_password`, sem gerar cookie. São registadas ambas as operações; o login subsequente continua a verificar hash, rate limit, CSRF e associação pelas rotas normais. Um reset incrementa a versão da sessão e revoga cookies anteriores. A autorização de máquina não é uma identidade Superadmin e não pode chamar operações administrativas gerais.
+
+Rotação: atualizar o SHA-256 no ficheiro host e o segredo no vault do agente; a policy é relida em cada pedido, pelo que o token antigo é recusado imediatamente após substituição atómica. Revogação: remover a entrada do agente (ou desligar `CORE_DEV_TEST_AUTOMATION_ENABLED`); a policy nova é lida no pedido seguinte. O endpoint permanece inacessível quando a instância se declara comercial, mesmo que as variáveis de ativação tenham sido copiadas por engano.
+
+Uma policy pode usar `package_ids: ["*"]` para autorizar qualquer package **ativo** apenas em contas sintéticas. É uma concessão deliberada do operador host e não permite associar packages a contas normais; use IDs concretos quando a jornada não precisar de todos.
+
+Cliente standard-library para a automação: `dev/dev_test_agent_client.py`. Usar `DevTestAutomationClient` para operações tipadas e `authenticate_client(base_url, email, password)` para efetuar o login real. O objeto de sessão mantém `CookieJar` apenas em memória, obtido pela resposta normal do servidor, nunca cria nem injeta cookies. Não imprimir/repr de objetos que contenham credenciais e não guardar cookies em disco. A suite `tests/test_dev_test_automation.py` demonstra criação de A/B, login normal, seleção de conta recusada, pacote/serviço/grant, revogação, rotação, auditoria sem passwords e recusa em configuração comercial.
+
+Configuração de exemplo (guardar fora do Git, modo `0600`, ownership do serviço):
+
+```json
+{
+  "format": "47flare-dev-test-agent-v1",
+  "agents": [{
+    "id": "codex-e2e",
+    "token_sha256": "<SHA-256 do token aleatório, nunca o token bruto>",
+    "scopes": ["dev_test:accounts", "dev_test:identities", "dev_test:access"],
+    "service_keys": ["sql-manager.sql"],
+    "capabilities": ["sql-manager:view", "sql-manager:manage", "sql-manager:delete"],
+    "package_ids": ["<ID de package autorizado para laboratório>"]
+  }]
+}
+```
+
+Não incluir token bruto, password, sessão, credenciais SQL ou chave TLS neste ficheiro nem em Git. Antes de ampliar uma policy, confirmar os serviços/packages sintéticos existentes e limitar as permissões às necessárias para a jornada. A publicação de configuração/segredo no host é uma etapa separada do commit e exige backup privado do ficheiro e rollback.
+
 ## Migração e rollback
 
 A migration administrativa é aditiva: schema 6 → 7, flags `is_test` por omissão `0`, flag de rotação por omissão `0` e configuração administrativa vazia (logo desligada). No standalone, criar o backup consistente da SQLite, depois executar:
