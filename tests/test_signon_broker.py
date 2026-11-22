@@ -197,6 +197,25 @@ class SignonBrokerTests(unittest.TestCase):
             self.broker.issue("missing-receipt", "a_client")
         self.assertEqual(self.adapter.created, [])
 
+    def test_principal_lookup_measures_short_claim_lifetime_after_redemption(self):
+        # The Core starts the five-second claims lifetime after receiving the
+        # mTLS redemption request. Simulate that network/processing latency.
+        self.receipts["L" * 48] = self.claims()
+
+        def delayed_redeem(receipt):
+            self.now += timedelta(seconds=1.5)
+            claims = self.receipts.pop(receipt)
+            claims["broker_claims_expires_at"] = (
+                self.now + timedelta(seconds=5)
+            ).isoformat().replace("+00:00", "Z")
+            return claims
+
+        self.broker._redeem = delayed_redeem
+        result = self.broker.list_principals("L" * 48)
+        self.assertEqual(result["database"], "a_demo")
+        self.assertEqual([item["username"] for item in result["principals"]],
+                         ["a_client"])
+
     def test_receipt_is_one_use(self):
         self.broker.issue("R" * 48, "a_client")
         with self.assertRaises(BrokerError):
