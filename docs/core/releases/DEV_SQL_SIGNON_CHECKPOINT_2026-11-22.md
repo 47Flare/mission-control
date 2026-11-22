@@ -1,9 +1,10 @@
 # Atlas DEV — checkpoint SQL Manager / phpMyAdmin
 
-**Data do registo:** 22-11-2026  
-**Último checkpoint do código funcional:** `atlas-sql-signon-checkpoint-20261121-7fd62cb`  
-**Commit:** `7fd62cb88f9a363b222eb3adee876c653d2afd40`  
-**Release Core observada antes da tentativa de automação:** `atlas-gateway-json-fd14741-20261121T152153Z`
+**Data do registo:** 22-11-2026
+**Último checkpoint do código funcional:** `atlas-sql-signon-checkpoint-20261121-7fd62cb`
+**Commit:** `7fd62cb88f9a363b222eb3adee876c653d2afd40`
+**Release Core funcional antes da automação:** `atlas-gateway-json-fd14741-20261121T152153Z`
+**Candidata de automação atualmente ativa:** `atlas-dev-test-agent-automation-832568a-20261122`
 
 Este documento preserva o estado funcional observado e as causas/correções que permitiram chegar ao phpMyAdmin e executar a consulta de validação. Não contém credenciais, cookies, receipts, certificados nem dados de clientes.
 
@@ -28,7 +29,9 @@ Os diagnósticos de produção foram sanitizados; não se guardaram bodies, pass
 
 Para voltar ao snapshot de código funcional antes da automação DEV, criar uma worktree detached no commit `7fd62cb88f9a363b222eb3adee876c653d2afd40` ou usar a tag `atlas-sql-signon-checkpoint-20261121-7fd62cb`. O estado mais recente da branch contém ainda a automação DEV Test Agent e não deve ser usado como substituto do checkpoint quando se pretende reproduzir apenas o estado anterior.
 
-No CT 47000, a tentativa de publicar a automação DEV foi revertida automaticamente após o primeiro health check imediato responder 502. O runtime foi confirmado novamente na release `atlas-gateway-json-fd14741-20261121T152153Z`; o serviço Core estava ativo e `https://core.47flare.com/core/health` devolveu 200. A rota de automação devolveu 404 após rollback, pelo que a funcionalidade de automação ainda não está ativa no DEV nesse estado registado.
+No CT 47000, a primeira tentativa de publicar a automação DEV foi revertida automaticamente após um health check imediato responder 502. A causa foi o check sem período de aquecimento: numa segunda aplicação, com polling, a release candidata estabilizou. O Core ficou ativo, `https://core.47flare.com/core/health` devolveu 200 e a rota machine-only sem credencial devolveu 401 (confirmando que está montada e protegida).
+
+O pedido autenticado de catálogo ainda devolve 401 genérico. A política host-owned contém o hash correspondente ao token local (comparação em memória, sem revelar o hash/token), pelo que continua por distinguir se o header de autenticação está a ser removido no percurso público ou se existe outra incompatibilidade de autenticação. Não foram criadas contas/utilizadores nem realizadas operações SQL por esta API. A funcionalidade DEV Test Agent não deve ser considerada validada até resolver esse 401 e completar login normal e operações A/B.
 
 Backup consistente da tentativa encontra-se preservado no armazenamento privado host-owned, separado do Git. Inclui release anterior, drop-ins, registo do target e cópias SQLite online verificadas (`integrity_check=ok`, sem violações de foreign keys). O artefacto candidato da automação tem SHA-256 `31c66fe1efe30ac79a6d5e0c7baeadf53493167cb05184287e27722317dc6a44`; não contém segredos. A candidata foi extraída em diretório de releases, mas não ficou ativa. A política e a credencial machine DEV permanecem fora do Git e devem ser preservadas/revogadas apenas pelo fluxo administrativo host-owned.
 
@@ -44,6 +47,6 @@ A API exige ambiente DEV explícito, configuração host-owned e identidade de m
 
 ## Estado funcional ainda por validar
 
-Antes de considerar fechada a missão de autonomia e E2E, falta ativar e validar a release candidata com polling de health após restart (em vez de tratar a primeira resposta transitória 502 como falha final), confirmar a rota machine-authenticated, criar as identidades sintéticas por API, e completar SQL Manager: operações de escrita no MariaDB descartável CT 47003, isolamento A/B, revogação, expiração, limpeza de leases e limpeza apenas dos recursos criados pela jornada.
+Antes de considerar fechada a missão de autonomia e E2E, falta resolver o 401 da chamada machine-authenticated, criar as identidades sintéticas por API, e completar SQL Manager: operações de escrita no MariaDB descartável CT 47003, isolamento A/B, revogação, expiração, limpeza de leases e limpeza apenas dos recursos criados pela jornada.
 
 Não alterar CT 247 nem serviços reais.
