@@ -258,6 +258,9 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
 
     def test_core_enforces_authz_csrf_and_allowed_operations(self):
         app = self.create_app()
+        manager = app.extensions["47flare.plugin_manager"]
+        self.assertIn("sql-manager:sql-write", manager.permissions)
+        self.assertEqual(manager.permission_owners["sql-manager:sql-write"], {"sql-manager"})
         client, token = self.client_with_csrf(app)
         self.assertEqual(client.get("/sql-manager").status_code, 200)
         self.assertEqual(client.post("/sql-manager/databases", json={"name": "acctadb_new"}).status_code, 400)

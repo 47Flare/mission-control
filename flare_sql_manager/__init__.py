@@ -13,6 +13,11 @@ from .errors import MariaDBError
 
 class SqlManagerPlugin:
     def register(self, context):
+        # The write permission is a separate Gateway capability. It is not
+        # implied by view/manage/delete and must be registered so the Core's
+        # approved permission catalog can authorize synthetic E2E write leases.
+        context.add_permission("sql-manager:sql-write")
+
         def body():
             value = request.get_json(silent=True)
             return value if isinstance(value, dict) else {}
