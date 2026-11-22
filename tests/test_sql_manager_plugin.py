@@ -12,6 +12,7 @@ from core.plugin_registry import manifest_from_mapping
 from core.plugins import PluginSource
 from core.resource_registry import SQLiteResourceRegistry
 from flare_sql_manager.mariadb import MariaDBConfig
+from flare_sql_manager.errors import MariaDBError
 from flare_sql_manager import create_plugin
 
 
@@ -433,6 +434,26 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
                               headers={"X-CSRF-Token": token})
         self.assertEqual(deleted.status_code, 200, deleted.get_json())
         self.assertNotIn("acctadb_delete", self.provider.adapters["account-a"].databases)
+
+    def test_database_delete_preserves_sanitized_mariadb_error_code(self):
+        app = self.create_app()
+        client, token = self.client_with_csrf(app)
+        self.authorization.allowed.update({"sql-manager:manage", "sql-manager:delete"})
+        created = client.post("/sql-manager/databases", json={"name": "acctadb_delete_error"},
+                              headers={"X-CSRF-Token": token})
+        self.assertEqual(created.status_code, 201, created.get_json())
+
+        def denied_drop(_name, *, confirm_name):
+            raise MariaDBError("sql_permission_denied")
+
+        self.provider.adapters["account-a"].delete_database = denied_drop
+        response = client.post(
+            "/sql-manager/databases/delete",
+            json={"resource_id": created.json["id"], "confirm_name": "acctadb_delete_error"},
+            headers={"X-CSRF-Token": token})
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.get_json(), {"error": "sql_permission_denied"})
+        self.assertIn("acctadb_delete_error", self.provider.adapters["account-a"].databases)
 
     def test_unauthenticated_and_permission_denial(self):
         app = self.create_app()

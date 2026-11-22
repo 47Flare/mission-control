@@ -495,6 +495,12 @@ class SqlManagerPlugin:
             except ValueError as exc:
                 _audit(context, "sql_manager.database_delete", "rejected")
                 return jsonify({"error": str(exc)}), 400
+            except MariaDBError as exc:
+                # MariaDBError subclasses RuntimeError, so this must precede
+                # the generic adapter-unavailable branch. Keep the backend's
+                # stable, sanitized operation code visible to the caller.
+                _audit(context, "sql_manager.database_delete", "failed")
+                return jsonify({"error": exc.code}), 503
             except RuntimeError:
                 _audit(context, "sql_manager.database_delete", "failed")
                 return jsonify({"error": "sql_adapter_unavailable"}), 503
