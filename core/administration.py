@@ -917,29 +917,43 @@ class AdministrationStore:
         finally:
             db.close()
 
-    def bootstrap_google_superadmin(self, user_id, google_subject):
-        """Consume an owner-configured, subject-bound bootstrap exactly once."""
-        if (not isinstance(user_id, str) or not user_id or len(user_id) > 128
-                or not isinstance(google_subject, str) or not 1 <= len(google_subject) <= 255
+    def resolve_or_link_verified_google(self, google_subject, email):
+        """Resolve a verified subject or atomically link a unique active email."""
+        if (not isinstance(google_subject, str) or not 1 <= len(google_subject) <= 255
                 or any(ord(ch) < 33 for ch in google_subject)):
-            return False
+            return None
         now = _now()
         db = self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
-            user = db.execute("SELECT 1 FROM core_users u JOIN standalone_admins a ON a.admin_id=u.id WHERE u.id=? AND u.role='superadmin' AND u.status='active' AND a.active=1 AND a.role='superadmin'", (user_id,)).fetchone()
-            used = db.execute("SELECT 1 FROM core_admin_audit WHERE event='auth.google_bootstrap_consumed' LIMIT 1").fetchone()
-            existing = db.execute("SELECT 1 FROM core_authentication_methods WHERE (provider='google' AND provider_subject=?) OR (provider='google' AND user_id=?)", (google_subject, user_id)).fetchone()
-            if not user or used or existing:
+            existing = db.execute("SELECT u.id,u.role,u.status FROM core_authentication_methods m JOIN core_users u ON u.id=m.user_id WHERE m.provider='google' AND m.provider_subject=?", (google_subject,)).fetchone()
+            if existing:
+                db.commit()
+                return {"user_id": existing['id'], "role": existing['role']} if existing['status'] == 'active' and existing['role'] in {'superadmin', 'client'} else None
+            try:
+                email = _email(email)
+            except ValueError:
                 db.rollback()
-                return False
+                return None
+            users = db.execute("SELECT id,role,status FROM core_users WHERE email=? COLLATE NOCASE", (email,)).fetchall()
+            if len(users) != 1 or users[0]['status'] != 'active' or users[0]['role'] not in {'superadmin', 'client'}:
+                db.rollback()
+                return None
+            user = users[0]
+            user_id = user['id']
+            if db.execute("SELECT 1 FROM core_authentication_methods WHERE provider='google' AND user_id=?", (user_id,)).fetchone():
+                db.rollback()
+                return None
+            if user['role'] == 'superadmin' and not db.execute("SELECT 1 FROM standalone_admins WHERE admin_id=? AND active=1 AND role='superadmin'", (user_id,)).fetchone():
+                db.rollback()
+                return None
             db.execute("INSERT INTO core_authentication_methods(id,user_id,provider,provider_subject,created_at) VALUES(?,?,'google',?,?)", ('google_'+uuid4().hex, user_id, google_subject, now))
-            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,'auth.google_bootstrap_consumed','user',?)", (now, user_id, user_id))
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,'auth.google_verified_email_linked','user',?)", (now, user_id, user_id))
             db.commit()
-            return True
+            return {'user_id': user_id, 'role': user['role']}
         except sqlite3.IntegrityError:
             db.rollback()
-            return False
+            return None
         except Exception:
             db.rollback()
             raise

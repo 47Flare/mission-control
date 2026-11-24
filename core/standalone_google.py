@@ -24,24 +24,6 @@ GOOGLE_CALLBACK = "https://mc.47flare.com/auth/google/callback"
 AUTHLIB_GOOGLE_STATE_PREFIX = "_state_core_google_"
 
 
-def _load_google_bootstrap(root):
-    """Read an optional owner-provisioned Google subject and Core admin ID."""
-    path = Path(root) / "google-bootstrap.json"
-    if not path.exists():
-        return None
-    from .standalone import _check_private_path
-    _check_private_path(path)
-    try:
-        config = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError):
-        raise RuntimeError("google_bootstrap_configuration_invalid") from None
-    if (not isinstance(config, dict) or set(config) != {"admin_user_id", "google_subject"}
-            or any(not isinstance(config[k], str) or not config[k] or len(config[k]) > 255
-                   or not config[k].isascii() for k in config)):
-        raise RuntimeError("google_bootstrap_configuration_invalid")
-    return config
-
-
 def _clear_pending_google_authorizations():
     """Bound the browser session to one fresh Google transaction at a time."""
     for key in tuple(session):
@@ -225,14 +207,8 @@ def register_standalone_google(app, *, root, database_path, store, services,
                                                        verified.email or "")
                 if user_id is None:
                     return "O convite não está disponível para esta conta Google.", 403
-            resolved = store.resolve_google_subject(verified.subject_id)
-            if resolved is None:
-                bootstrap = _load_google_bootstrap(root)
-                if (bootstrap is not None and verified.subject_id.isascii() and compare_digest(
-                        bootstrap["google_subject"], verified.subject_id)
-                        and store.bootstrap_google_superadmin(
-                            bootstrap["admin_user_id"], verified.subject_id)):
-                    resolved = store.resolve_google_subject(verified.subject_id)
+            resolved = store.resolve_or_link_verified_google(verified.subject_id,
+                                                              verified.email or "")
             if not resolved or resolved["role"] not in {"superadmin", "client"}:
                 auth_store.emit("auth.google_login", {"actor_hash": "anonymous", "result": "denied"})
                 return "Conta Google não associada a um utilizador ativo.", 403

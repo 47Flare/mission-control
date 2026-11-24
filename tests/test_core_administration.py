@@ -48,14 +48,28 @@ class CoreAdministrationStoreTests(unittest.TestCase):
         self.assertIsNone(self.store.activate_client_google(hashlib.sha256(token.encode('ascii')).hexdigest(), 'subject-a', 'client@example.test'))
         self.assertIsNone(self.store.resolve_google_subject('subject-a'))
 
-    def test_google_bootstrap_only_active_existing_admin_and_once(self):
+    def test_google_verified_email_links_existing_admin_once(self):
         auth = LocalAuthStore(self.path)
         admin = auth.bootstrap_admin('owner@example.test', 'Synthetic-Long-Test-Passphrase-2030!')
         self.store.synchronize_local_admins()
-        self.assertFalse(self.store.bootstrap_google_superadmin('missing', 'subject-b'))
-        self.assertTrue(self.store.bootstrap_google_superadmin(admin, 'subject-a'))
-        self.assertFalse(self.store.bootstrap_google_superadmin(admin, 'subject-b'))
+        self.store.set_superadmin_email(admin, 'owner@example.test', expected_login='owner@example.test')
+        self.assertIsNone(self.store.resolve_or_link_verified_google('subject-b', 'missing@example.test'))
+        self.assertEqual(self.store.resolve_or_link_verified_google('subject-a', 'owner@example.test')['user_id'], admin)
+        self.assertIsNone(self.store.resolve_or_link_verified_google('subject-b', 'owner@example.test'))
+        self.assertEqual(self.store.resolve_or_link_verified_google('subject-a', 'changed@example.test')['user_id'], admin)
         self.assertEqual(self.store.resolve_google_subject('subject-a')['role'], 'superadmin')
+
+    def test_google_verified_email_rejects_pending_disabled_and_subject_conflicts(self):
+        account = self.add_account()
+        user = self.store.mutate(self.actor, 'user_create', {'display_name':'Client','email':'client@example.test'})
+        self.store.mutate(self.actor, 'membership_add', {'user_id':user,'account_id':account,'role':'member'})
+        self.assertIsNone(self.store.resolve_or_link_verified_google('subject-client','client@example.test'))
+        token = self.store.issue_activation(user, self.actor)
+        self.assertTrue(self.store.activate_client(token, 'Synthetic-Passphrase-2030!'))
+        self.assertEqual(self.store.resolve_or_link_verified_google('subject-client','client@example.test')['user_id'], user)
+        self.store.mutate(self.actor, 'user_disable', {'id':user})
+        self.assertIsNone(self.store.resolve_or_link_verified_google('subject-client','client@example.test'))
+        self.assertIsNone(self.store.resolve_or_link_verified_google('subject-new','client@example.test'))
 
     def test_account_user_membership_grant_and_audit_persist(self):
         account = self.add_account()

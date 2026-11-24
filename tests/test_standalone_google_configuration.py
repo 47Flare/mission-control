@@ -10,11 +10,11 @@ from flask import Flask, session
 
 from core.local_auth import LocalAuthStore
 from core.standalone import create_standalone_app, initialize_standalone_instance
-from core.standalone_google import _clear_pending_google_authorizations, _load_google_bootstrap
+from core.standalone_google import _clear_pending_google_authorizations
 
 
 class StandaloneGoogleConfigurationTests(unittest.TestCase):
-    def test_google_bootstrap_callback_and_subsequent_login(self):
+    def test_google_verified_email_callback_and_subsequent_login(self):
         from core.oauth import VerifiedOAuthIdentity
         from urllib.parse import urlencode
         with tempfile.TemporaryDirectory(prefix='atlas-google-admin-') as temp:
@@ -22,10 +22,8 @@ class StandaloneGoogleConfigurationTests(unittest.TestCase):
             initialize_standalone_instance(root)
             admin = LocalAuthStore(root / 'standalone.sqlite3').bootstrap_admin('owner@example.test', 'Synthetic-Google-Passphrase-2031!')
             (root / 'google-oauth.json').write_text(json.dumps({'client_id':'synthetic-client-id.apps.googleusercontent.com','client_secret':'Synthetic-OAuth-Client-Secret-Not-Real-2031!','redirect_uri':'https://mc.47flare.com/auth/google/callback'}), encoding='utf-8')
-            config = root / 'google-bootstrap.json'
-            config.write_text(json.dumps({'admin_user_id':admin,'google_subject':'subject-approved'}), encoding='utf-8')
-            config.chmod(0o600)
             app = create_standalone_app(root)
+            app.extensions['47flare.client_access'].store.set_superadmin_email(admin, 'owner@example.test', expected_login='owner@example.test')
             client = app.test_client()
             flow = app.extensions['47flare.identity.google_oidc']
             verified = VerifiedOAuthIdentity('https://accounts.google.com', 'subject-approved', 'n'*43, True, ('synthetic-client-id.apps.googleusercontent.com',), 'owner@example.test')
@@ -39,18 +37,6 @@ class StandaloneGoogleConfigurationTests(unittest.TestCase):
                 self.assertEqual(second.status_code, 303)
                 with client.session_transaction() as sess:
                     self.assertEqual(sess['standalone_admin_id'], admin)
-
-    def test_bootstrap_config_is_explicit_and_rejects_invalid_subject(self):
-        with tempfile.TemporaryDirectory(prefix='atlas-google-bootstrap-') as temp:
-            root = Path(temp)
-            self.assertIsNone(_load_google_bootstrap(root))
-            path = root / 'google-bootstrap.json'
-            path.write_text(json.dumps({'admin_user_id':'admin-1','google_subject':'subject-1'}), encoding='utf-8')
-            path.chmod(0o600)
-            self.assertEqual(_load_google_bootstrap(root)['admin_user_id'], 'admin-1')
-            path.write_text(json.dumps({'admin_user_id':'admin-1','google_subject':'é'}), encoding='utf-8')
-            with self.assertRaisesRegex(RuntimeError, 'google_bootstrap_configuration_invalid'):
-                _load_google_bootstrap(root)
 
     def test_google_invite_http_requires_csrf_and_binds_state_to_invite(self):
         from core.administration import AdministrationStore

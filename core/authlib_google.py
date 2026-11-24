@@ -22,7 +22,8 @@ class AuthlibGoogleProvider:
 
     def authorization_url(self, configuration, state, nonce):
         response = self._remote.authorize_redirect(configuration.redirect_uri,
-                                                   state=state, nonce=nonce)
+                                                   state=state, nonce=nonce,
+                                                   prompt="select_account")
         location = getattr(response, "location", None)
         if not isinstance(location, str) or not location:
             raise ValueError("Authlib did not return an authorization URL")
