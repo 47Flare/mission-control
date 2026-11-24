@@ -71,6 +71,14 @@ _G47_ROUTE_CLASSES = {
         "auth_migration_gap",
         "Legacy Google login route has no same-path modular route; provider flow is unverified.",
     ),
+    "/dashboard/client/login": (
+        "auth_migration_gap",
+        "Legacy client login route has no same-path modular route.",
+    ),
+    "/dashboard/client/login/google": (
+        "auth_migration_gap",
+        "Legacy client Google login route has no same-path modular route.",
+    ),
     "/dashboard/domains": (
         "missing_feature",
         "Legacy monitoring overview is not mounted by the modular composition.",
@@ -98,6 +106,8 @@ _G48_ROUTE_GROUPS = {
     "/dashboard/logout": "lab_logout_substitution",
     "/dashboard/login": "legacy_auth_routes",
     "/dashboard/login/google": "legacy_auth_routes",
+    "/dashboard/client/login": "legacy_auth_routes",
+    "/dashboard/client/login/google": "legacy_auth_routes",
     "/dashboard/domains": "domains_read",
     "/dashboard/domains/alerts": "domains_alerts",
     "/dashboard/domains/recipients": "domains_recipients",
