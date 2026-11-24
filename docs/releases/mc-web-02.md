@@ -36,7 +36,7 @@ O site institucional não tem checkout Git no CT. O aplicador reprodutível e li
 
 - Branch: `feature/mc-web-02`, criada sobre `feature/mc-auth-02` em `db37af8`.
 - Commit do aplicador: `8d23794` (`Add scoped institutional login update`).
-- Commit deste relatório: registado após a publicação.
+- Commit deste relatório: `67718aa` (`Record MC web login integration`).
 - Rollback do site: repor, com `cp --preserve=all`, os três ficheiros correspondentes a partir de `/root/mc-web-02-20261124T054434Z`, verificando depois a página institucional. Não é necessário reiniciar Caddy ou PHP-FPM.
 
-O envio GitHub da branch é independente da publicação do site; o estado será anotado após a tentativa normal sem force-push.
+O `git push origin feature/mc-web-02` foi tentado sem force e falhou antes da autenticação porque o credential helper do GitHub não conseguiu iniciar no processo Windows actual. A branch e os dois commits permanecem locais e limpos; nenhum push ou merge ocorreu.
