@@ -4,34 +4,56 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>47Flare Mission Control — Iniciar sessão</title>
+  <title>47Flare Mission Control — {{ 'Sign in' if language == 'en' else 'Iniciar sessão' }}</title>
   <style>
     :root{color-scheme:light dark;font:16px/1.5 system-ui,sans-serif;--page:#f2f7f5;--surface:#fff;--text:#132c27;--muted:#526e67;--accent:#087e76;--button:#086f66;--button-text:#fff;--border:#b4cbc4}
     @media(prefers-color-scheme:dark){:root{--page:#071210;--surface:#13221e;--text:#eff6f4;--muted:#a8bbb7;--accent:#8bded2;--button:#90dfd2;--button-text:#06251f;--border:#29453e}}
     *{box-sizing:border-box}body{min-height:100vh;margin:0;padding:24px;display:grid;place-items:center;color:var(--text);background:radial-gradient(ellipse at top left,#d2efe6,var(--page) 60%)}
-    .panel{width:min(100%,440px);padding:clamp(24px,7vw,36px);border:1px solid var(--border);border-radius:20px;background:var(--surface)}.brand{color:var(--accent);font-weight:700}h1{margin:24px 0 8px;font-size:2rem}p{color:var(--muted)}label{display:block;margin-top:16px;font-weight:600}input{display:block;width:100%;margin-top:6px;padding:12px;border:1px solid var(--border);border-radius:8px;font:inherit;background:var(--surface);color:var(--text)}button{margin-top:20px;padding:12px 18px;border:0;border-radius:9px;background:var(--button);color:var(--button-text);font:inherit;font-weight:700;cursor:pointer}button:focus-visible,input:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+    .panel{width:min(100%,460px);padding:clamp(24px,7vw,36px);border:1px solid var(--border);border-radius:20px;background:var(--surface)}.brand{color:var(--accent);font-weight:700}h1{margin:24px 0 8px;font-size:2rem}p{color:var(--muted)}label{display:block;margin-top:16px;font-weight:600}input,select{display:block;width:100%;margin-top:6px;padding:12px;border:1px solid var(--border);border-radius:8px;font:inherit;background:var(--surface);color:var(--text)}button,.button{display:inline-block;margin-top:20px;padding:12px 18px;border:0;border-radius:9px;background:var(--button);color:var(--button-text);font:inherit;font-weight:700;text-decoration:none;cursor:pointer}button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid var(--accent);outline-offset:3px}.error{padding:10px;border-radius:8px;color:#9f1d1d;background:#ffe4e4}.status{padding:10px;border-radius:8px;background:color-mix(in srgb,var(--accent) 12%,transparent)}.secondary{margin:18px 0 0;font-size:.94rem}.secondary a{color:var(--accent)}
   </style>
 </head>
 <body><main class="panel" aria-labelledby="login-title">
   <div class="brand">47Flare Mission Control</div>
-  {% if password_changed %}<p role="status">Password alterada. Inicia sessão novamente com a nova password.</p>{% endif %}
-  {% if language == 'en' %}
-    <h1 id="login-title">Sign in</h1><p>Standalone administrator access.</p>
-    <form method="post" action="/dashboard/login">
-      <input type="hidden" name="csrf_token" value="{{ csrf }}">
-      <label for="username">Email</label><input id="username" name="username" type="email" autocomplete="username" required maxlength="254">
-      <label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required maxlength="1024">
-      <button type="submit">Sign in</button>
-    </form>
-    {% if google_enabled %}<p><a href="/dashboard/login/google">Continue with Google</a></p>{% endif %}
-  {% else %}
-    <h1 id="login-title">Iniciar sessão</h1><p>Acesso administrativo standalone.</p>
-    <form method="post" action="/dashboard/login">
-      <input type="hidden" name="csrf_token" value="{{ csrf }}">
-      <label for="username">Email de login</label><input id="username" name="username" type="email" autocomplete="username" required maxlength="254">
-      <label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required maxlength="1024">
-      <button type="submit">Iniciar sessão</button>
-    </form>
-    {% if google_enabled %}<p><a href="/dashboard/login/google">Continuar com Google</a></p>{% endif %}
+  {% if password_changed %}<p class="status" role="status">{{ 'Password changed. Sign in again with the new password.' if language == 'en' else 'Password alterada. Inicia sessão novamente com a nova password.' }}</p>{% endif %}
+  {% if activated %}<p class="status" role="status">{{ 'Account activated. You can now sign in.' if language == 'en' else 'Conta activada. Já podes iniciar sessão.' }}</p>{% endif %}
+  {% if error == 'invalid_credentials' %}<p class="error" role="alert">{{ 'Invalid credentials or account unavailable.' if language == 'en' else 'Credenciais inválidas ou conta indisponível.' }}</p>{% endif %}
+  <h1 id="login-title">{{ 'Sign in' if language == 'en' else 'Iniciar sessão' }}</h1>
+  <p>{{ 'Use the same sign-in page for customer and Superadmin access.' if language == 'en' else 'A mesma página de entrada serve clientes e Superadmin.' }}</p>
+  <form method="post" action="/dashboard/login">
+    <input type="hidden" name="csrf_token" value="{{ csrf }}">
+    <label for="login_as">{{ 'Access type' if language == 'en' else 'Tipo de acesso' }}</label>
+    <select id="login_as" name="login_as">
+      <option value="client" {% if login_as == 'client' %}selected{% endif %}>{{ 'Customer' if language == 'en' else 'Cliente' }}</option>
+      <option value="superadmin" {% if login_as != 'client' %}selected{% endif %}>Superadmin</option>
+    </select>
+    <label id="identifier-label" for="username">{{ 'Email' if login_as == 'client' else ('Superadmin username' if language == 'en' else 'Utilizador Superadmin') }}</label>
+    <input id="username" name="username" type="text" inputmode="email" autocomplete="username" required maxlength="254">
+    <label for="password">{{ 'Password' if language == 'en' else 'Password' }}</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="1024">
+    <button type="submit">{{ 'Sign in' if language == 'en' else 'Iniciar sessão' }}</button>
+  </form>
+  {% if google_enabled %}
+    <p class="secondary">{{ 'Or use Google:' if language == 'en' else 'Ou utiliza o Google:' }}
+      <a href="/dashboard/login/google?as=client">{{ 'Customer' if language == 'en' else 'Cliente' }}</a> ·
+      <a href="/dashboard/login/google?as=superadmin">Superadmin</a>
+    </p>
   {% endif %}
-</main></body></html>
+</main>
+<script>
+  (() => {
+    const access = document.getElementById('login_as');
+    const label = document.getElementById('identifier-label');
+    const identifier = document.getElementById('username');
+    const language = document.documentElement.lang.startsWith('en') ? 'en' : 'pt';
+    const update = () => {
+      const client = access.value === 'client';
+      label.textContent = client
+        ? (language === 'en' ? 'Email' : 'Email')
+        : (language === 'en' ? 'Superadmin username' : 'Utilizador Superadmin');
+      identifier.inputMode = client ? 'email' : 'text';
+    };
+    access.addEventListener('change', update);
+    update();
+  })();
+</script>
+</body></html>
