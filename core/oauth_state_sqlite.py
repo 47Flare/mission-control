@@ -21,6 +21,7 @@ from flask import session
 class OAuthStateConsumeResult:
     consumed: bool
     nonce: str | None = None
+    reason: str | None = None
 
 
 class SQLiteOAuthStateStore:
@@ -95,11 +96,16 @@ class SQLiteOAuthStateStore:
                 raise
 
     def consume(self, state, binding_id) -> OAuthStateConsumeResult:
+        result = self.consume_diagnostic(state, binding_id)
+        return OAuthStateConsumeResult(result.consumed, result.nonce)
+
+    def consume_diagnostic(self, state, binding_id) -> OAuthStateConsumeResult:
+        """Consume state and return a bounded diagnostic reason on failure."""
         try:
             state_hash = self._hash(state, "state")
             binding_hash = self._hash(binding_id, "binding")
         except ValueError:
-            return OAuthStateConsumeResult(False)
+            return OAuthStateConsumeResult(False, reason="invalid_state_format")
         now = self._now()
         with closing(self._connect()) as db:
             db.execute("BEGIN IMMEDIATE")
@@ -110,22 +116,22 @@ class SQLiteOAuthStateStore:
                 ).fetchone()
                 if row is None:
                     db.commit()
-                    return OAuthStateConsumeResult(False)
+                    return OAuthStateConsumeResult(False, reason="state_not_found")
                 nonce, expected_binding, issued_at, expiry = row
                 if now >= expiry or now < issued_at:
                     db.execute(f"DELETE FROM {self.TABLE} WHERE state_hash=?", (state_hash,))
                     db.commit()
-                    return OAuthStateConsumeResult(False)
+                    return OAuthStateConsumeResult(False, reason="state_expired")
                 if not compare_digest(expected_binding, binding_hash):
                     db.commit()
-                    return OAuthStateConsumeResult(False)
+                    return OAuthStateConsumeResult(False, reason="binding_mismatch")
                 db.execute(f"DELETE FROM {self.TABLE} WHERE state_hash=?", (state_hash,))
                 db.commit()
             except Exception:
                 db.rollback()
                 raise
         if not self._valid_nonce(nonce):
-            return OAuthStateConsumeResult(False)
+            return OAuthStateConsumeResult(False, reason="invalid_nonce")
         return OAuthStateConsumeResult(True, nonce)
 
     def discard(self, state, binding_id) -> bool:
@@ -175,16 +181,19 @@ class FlaskSessionBoundOAuthStateStore:
             raise
 
     def consume(self, state):
+        result = self.consume_diagnostic(state)
+        return result.nonce if result.consumed else None
+
+    def consume_diagnostic(self, state):
         try:
             key = self._session_key(state)
         except ValueError:
-            return None
+            return OAuthStateConsumeResult(False, reason="invalid_state_format")
         binding_id = session.get(key)
         if not isinstance(binding_id, str):
-            return None
+            return OAuthStateConsumeResult(False, reason="session_binding_missing")
         try:
-            result = self.backend.consume(state, binding_id)
-            return result.nonce if result.consumed else None
+            return self.backend.consume_diagnostic(state, binding_id)
         finally:
             session.pop(key, None)
 

@@ -159,7 +159,13 @@ def register_standalone_google(app, *, root, database_path, store, services,
                 return redirect("/dashboard/client/", code=303)
             return redirect("/dashboard/select-account", code=303)
         except OAuthFlowError as exc:
-            if exc.diagnostic_type:
+            if exc.code == "invalid_state":
+                cookie_name = current_app.config.get("SESSION_COOKIE_NAME", "session")
+                current_app.logger.warning(
+                    "Google callback rejected (invalid_state; state_failure=%s; session_cookie_present=%s)",
+                    exc.diagnostic_reason or "unspecified",
+                    bool(request.cookies.get(cookie_name)))
+            elif exc.diagnostic_type:
                 current_app.logger.warning(
                     "Google callback rejected (%s; provider_type=%s; provider_code=%s)",
                     exc.code, exc.diagnostic_type,

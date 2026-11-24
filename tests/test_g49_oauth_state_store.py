@@ -85,14 +85,19 @@ class G49OAuthStateStoreTests(unittest.TestCase):
         state, nonce, binding = "w" * 48, "x" * 48, "y" * 48
         self.store.store(state, nonce, binding)
         self.assertEqual(self.store.consume(state, "z" * 48), OAuthStateConsumeResult(False))
+        self.assertEqual(self.store.consume_diagnostic(state, "z" * 48).reason,
+                         "binding_mismatch")
         self.assertEqual(self.store.consume(state, binding), OAuthStateConsumeResult(True, nonce))
         self.assertEqual(self.store.consume(state, binding), OAuthStateConsumeResult(False))
+        self.assertEqual(self.store.consume_diagnostic(state, binding).reason,
+                         "state_not_found")
 
     def test_expiry_is_rejected_and_removed(self):
         state, nonce, binding = "e" * 48, "f" * 48, "g" * 48
         self.store.store(state, nonce, binding)
         self.now += 60
-        self.assertEqual(self.store.consume(state, binding), OAuthStateConsumeResult(False))
+        self.assertEqual(self.store.consume_diagnostic(state, binding).reason,
+                         "state_expired")
         with closing(sqlite3.connect(self.database)) as db:
             count = db.execute("SELECT count(*) FROM core_oauth_state").fetchone()[0]
         self.assertEqual(count, 0)
@@ -128,7 +133,8 @@ class G49OAuthStateStoreTests(unittest.TestCase):
         with app.test_request_context("/callback"):
             self.assertIsNone(wrapper.consume(state))
         with app.test_request_context("/callback"):
-            self.assertIsNone(wrapper.consume(state))
+            self.assertEqual(wrapper.consume_diagnostic(state).reason,
+                             "session_binding_missing")
 
     def test_store_failure_is_raised_without_logging_secrets(self):
         state, nonce, binding = "l" * 48, "m" * 48, "n" * 48

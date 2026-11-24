@@ -38,13 +38,15 @@ class OAuthIdentityResolver(Protocol):
 class OAuthFlowError(RuntimeError):
     """Sanitized OAuth outcome; contains no provider exception or token data."""
 
-    def __init__(self, code, *, diagnostic_type=None, diagnostic_provider_code=None):
+    def __init__(self, code, *, diagnostic_type=None, diagnostic_provider_code=None,
+                 diagnostic_reason=None):
         self.code = code
         # These optional fields are deliberately metadata-only. The original
         # exception, description, response body and tokens never cross this
         # boundary.
         self.diagnostic_type = diagnostic_type
         self.diagnostic_provider_code = diagnostic_provider_code
+        self.diagnostic_reason = diagnostic_reason
         super().__init__(code)
 
 
@@ -217,8 +219,15 @@ class CoreOAuthFlow:
 
     def verify_callback(self, *, state, code):
         """Consume and validate provider state/claims without resolving or logging in."""
+        state_failure = None
         try:
-            nonce = self.state_store.consume(state)
+            consume_diagnostic = getattr(self.state_store, "consume_diagnostic", None)
+            if callable(consume_diagnostic):
+                result = consume_diagnostic(state)
+                nonce = result.nonce if result.consumed else None
+                state_failure = result.reason
+            else:
+                nonce = self.state_store.consume(state)
         except Exception as exc:
             self._audit("auth.oauth_failed", {
                 "stage": "state_store", "reason": "state_store_unavailable",
@@ -226,8 +235,17 @@ class CoreOAuthFlow:
             })
             raise OAuthFlowError("state_store_unavailable") from None
         if nonce is None:
-            self._audit("auth.oauth_failed", {"stage": "callback", "reason": "invalid_state"})
-            raise OAuthFlowError("invalid_state")
+            safe_reasons = {
+                "invalid_state_format", "session_binding_missing", "state_not_found",
+                "state_expired", "binding_mismatch", "invalid_nonce",
+            }
+            fields = {"stage": "callback", "reason": "invalid_state"}
+            if state_failure in safe_reasons:
+                fields["state_failure"] = state_failure
+            self._audit("auth.oauth_failed", fields)
+            raise OAuthFlowError(
+                "invalid_state",
+                diagnostic_reason=state_failure if state_failure in safe_reasons else None)
         if not isinstance(code, str) or not code or len(code) > 4096:
             self._audit("auth.oauth_failed", {"stage": "callback", "reason": "invalid_code"})
             raise OAuthFlowError("invalid_code")
