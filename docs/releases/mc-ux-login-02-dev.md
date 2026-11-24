@@ -31,3 +31,11 @@ O contrato MC-AUTH-04 exige validar entrega SMTP numa caixa sintética controlad
 ## Rollback
 
 A release anterior `atlas-mc-auth-04-f3faccc` foi preservada. Para reverter, apontar atomicamente `/opt/47flare-core-standalone/current` para essa release e reiniciar apenas `47flare-core-standalone.service`. A SQLite não foi migrada nem restaurada; o backup acima é preservado fora do repositório.
+
+## Correção do envio SMTP
+
+- Causa: `mx.47flare.com` é encaminhado dentro do CT 47000 para o endereço privado `10.20.20.5` pela WireGuard. As portas SMTP 465 e 587 nesse destino expiravam.
+- Correção: o Core passou a usar `smtp.47flare.com`, o nome público dedicado ao envio SMTP. A porta configurada continua 465 com `SMTP_SSL` e validação normal da cadeia e do nome do certificado. STARTTLS em 587 também foi verificado.
+- Validação: hostname público, certificado TLS, EHLO, autenticação SMTP e remetente `support@47flare.com` foram confirmados. A validação de remetente usou `RSET`; não foi enviada mensagem durante o teste de transporte.
+- A origem HTTPS do reset continua `https://mc.47flare.com`. DNS, firewall, Stalwart, Maily e WireGuard não foram alterados.
+- O ciclo real de recuperação permanece por validar até existir uma identidade sintética ativa ligada a uma inbox de teste entregável. As identidades locais E2E atuais usam `example.test` e não recebem correio; não foi alterada nenhuma identidade real.

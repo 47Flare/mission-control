@@ -19,7 +19,11 @@ from uuid import uuid4
 
 
 SUPPORT_ADDRESS = "support@47flare.com"
-SMTP_HOST = "mx.47flare.com"
+# `mx.47flare.com` is intentionally mapped to the private WireGuard address
+# inside the Core container for service-to-service mail APIs. SMTP is exposed
+# on the public MX endpoint and has its own DNS name so outbound mail does not
+# depend on the private route.
+SMTP_HOST = "smtp.47flare.com"
 SMTP_PORT = 465
 PUBLIC_BASE_URL = "https://core.47flare.com"
 

@@ -37,6 +37,9 @@ class FakeSMTP:
 
 
 class CoreTransactionalMailTests(unittest.TestCase):
+    def test_smtp_uses_the_public_mail_submission_hostname(self):
+        self.assertEqual(SMTP_HOST, "smtp.47flare.com")
+
     def test_invitation_uses_verified_tls_and_support_identity(self):
         calls = []
         smtp = FakeSMTP()

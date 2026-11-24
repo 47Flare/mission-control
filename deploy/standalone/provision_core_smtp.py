@@ -13,7 +13,7 @@ import tempfile
 import warnings
 
 
-SMTP_HOST = "mx.47flare.com"
+SMTP_HOST = "smtp.47flare.com"
 SMTP_PORT = 465
 SUPPORT_ADDRESS = "support@47flare.com"
 ENV_DIR = Path("/etc/47flare-core-standalone")
