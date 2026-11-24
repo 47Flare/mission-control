@@ -5,7 +5,7 @@
 Implementação e testes focados concluídos na branch `feature/mc-login-01`.
 **Ainda não publicada no DEV.** O DNS de `mc.47flare.com` já resolve para o mesmo edge de `47flare.com`, mas o processo atual não tem a identidade SSH autorizada para alterar CT 47000/47001. A tentativa SSH em modo batch, com validação estrita do host, foi recusada por falta de credenciais (`Permission denied (publickey,password)`). Não foi usado wrapper nem alterada a infraestrutura.
 
-O commit local desta alteração é `ee1fdfe`. O `git fetch`/`git push` normal também não conseguiu iniciar o GitHub credential helper neste processo. O commit-base local `620a052` não existe no remoto consultado; a branch remota de integração tem uma árvore diferente nos ficheiros de autenticação. Não forcei nem reconstruí a branch contra uma base diferente, para evitar perder alterações recentes.
+Commit de implementação: `ee1fdfe`; os registos de estado estão também versionados na mesma branch. O `git fetch`/`git push` normal não conseguiu iniciar o GitHub credential helper neste processo. O commit-base local `620a052` não existe no remoto consultado; a branch remota de integração tem uma árvore diferente nos ficheiros de autenticação. Não forcei nem reconstruí a branch contra uma base diferente, para evitar perder alterações recentes.
 
 ## Diagnóstico
 
