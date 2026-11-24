@@ -14,6 +14,7 @@ import re
 import smtplib
 import socket
 import ssl
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 
@@ -86,6 +87,42 @@ class CoreTransactionalMailer:
             f"Set your password using this link, valid for 48 hours:\n{link}\n\n"
             "If you were not expecting this invitation, ignore this message.\n"
         )
+        return self.submit(message)
+
+    def send_password_reset(self, *, recipient: str, reset_url: str) -> MailSubmission:
+        """Send a short-lived local-password reset link, never the password."""
+        if not self.configured:
+            return MailSubmission("unavailable", "smtp_not_configured")
+        if (not isinstance(recipient, str) or not recipient or len(recipient) > 254
+                or "\n" in recipient or "\r" in recipient
+                or not isinstance(reset_url, str) or len(reset_url) > 2048
+                or "\n" in reset_url or "\r" in reset_url):
+            return MailSubmission("failed", "message_invalid")
+        try:
+            parsed = urlsplit(reset_url)
+            if (parsed.scheme != "https" or not parsed.hostname or parsed.username
+                    or parsed.password or parsed.port not in (None, 443)
+                    or parsed.path != "/dashboard/reset-password"
+                    or not parsed.fragment.startswith("token=")):
+                return MailSubmission("failed", "reset_url_invalid")
+        except ValueError:
+            return MailSubmission("failed", "reset_url_invalid")
+        message = EmailMessage()
+        message["From"] = formataddr(("47Flare Mission Control", SUPPORT_ADDRESS))
+        message["To"] = recipient
+        message["Subject"] = "Recuperação de password — 47Flare Mission Control"
+        message["Date"] = datetime.now(timezone.utc)
+        message["Message-ID"] = f"<password-reset-{uuid4().hex}@core.47flare.com>"
+        message.set_content(
+            "Foi pedido um link para redefinir a password local do Mission Control.\n\n"
+            f"Abre esta ligação nos próximos 30 minutos:\n{reset_url}\n\n"
+            "A ligação só pode ser utilizada uma vez. Se não pediste esta alteração, "
+            "ignora esta mensagem; a password não foi alterada.\n\n"
+            "--- English ---\n"
+            "A link was requested to reset your local Mission Control password.\n\n"
+            f"Open this link within 30 minutes:\n{reset_url}\n\n"
+            "The link can only be used once. If you did not request this, ignore this "
+            "message; your password has not changed.\n")
         return self.submit(message)
 
     def send_notification(self, *, recipient: str, title: str, summary: str,

@@ -637,6 +637,14 @@ def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state
     from .transactional_mail import CoreTransactionalMailer
     mailer = CoreTransactionalMailer.from_environment()
     app.extensions["47flare.core_transactional_mailer"] = mailer
+    from .password_recovery import (PasswordRecoveryStore,
+                                    configured_public_origin,
+                                    register_password_recovery)
+    recovery_store = PasswordRecoveryStore(database_path, key=rate_limit_key)
+    recovery_store.initialize_schema()
+    register_password_recovery(
+        app, store=recovery_store, csrf=auth.csrf, mailer=mailer,
+        public_origin=configured_public_origin())
     from .notifications import NotificationDispatcher
     notification_policies = {
         plugin_id: source.manifest.notification_events

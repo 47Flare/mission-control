@@ -112,6 +112,29 @@ class CoreTransactionalMailTests(unittest.TestCase):
         self.assertEqual((result.state, result.error_code), ("failed", "smtp_auth_rejected"))
         self.assertIsNone(smtp.sent)
 
+    def test_password_recovery_message_uses_https_fragment_and_never_sends_password(self):
+        smtp = FakeSMTP()
+        mailer = CoreTransactionalMailer(
+            "synthetic-only", smtp_factory=lambda *a, **k: smtp)
+        result = mailer.send_password_reset(
+            recipient="synthetic@example.invalid",
+            reset_url="https://mc.47flare.com/dashboard/reset-password#token=opaque-test-token")
+        self.assertEqual((result.state, result.error_code), ("sent", None))
+        message = smtp.sent[0]
+        self.assertIn("https://mc.47flare.com/dashboard/reset-password#token=opaque-test-token",
+                      message.get_content())
+        self.assertNotIn("password=", message.get_content())
+        self.assertEqual(message["To"], "synthetic@example.invalid")
+
+    def test_password_recovery_rejects_non_https_or_wrong_path(self):
+        mailer = CoreTransactionalMailer("synthetic-only", smtp_factory=lambda *a, **k: self.fail())
+        for url in ("http://mc.47flare.com/dashboard/reset-password#token=x",
+                    "https://mc.47flare.com/other#token=x",
+                    "https://mc.47flare.com/dashboard/reset-password?token=x"):
+            result = mailer.send_password_reset(
+                recipient="synthetic@example.invalid", reset_url=url)
+            self.assertEqual((result.state, result.error_code), ("failed", "reset_url_invalid"))
+
 
 if __name__ == "__main__":
     unittest.main()
