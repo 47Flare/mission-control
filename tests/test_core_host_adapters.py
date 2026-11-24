@@ -99,10 +99,28 @@ class CoreHostAdapterTests(unittest.TestCase):
             url = flow.start()
             state = parse_qs(urlsplit(url).query)["state"][0]
             remote.nonce = session[SessionOAuthStateStore.KEY]["nonce"]
+            saved_session = dict(session)
+        with app.test_request_context(
+                "/auth/callback?state=" + state + "&code=synthetic-code"):
+            session.update(saved_session)
             identity = flow.callback(state=state, code="synthetic-code")
             self.assertEqual(identity.subject_id, "synthetic-user")
             self.assertEqual(session["user_id"], "synthetic-user")
         self.assertEqual([item[0] for item in remote.calls], ["start", "callback"])
+        callback_kwargs = remote.calls[-1][1]
+        self.assertNotIn("code", callback_kwargs)
+        self.assertIn("claims_options", callback_kwargs)
+
+    def test_authlib_adapter_rejects_code_not_bound_to_request(self):
+        remote = _Remote()
+        provider = AuthlibGoogleProvider(remote)
+        config = OAuthConfiguration("https://issuer.invalid", "synthetic-client",
+                                    "https://dashboard.invalid/callback")
+        app = Flask("synthetic-authlib-code-binding")
+        with app.test_request_context("/auth/callback?code=code-from-request"):
+            with self.assertRaisesRegex(ValueError, "does not match callback request"):
+                provider.exchange_and_validate("different-code", config, "n" * 32)
+        self.assertEqual(remote.calls, [])
 
     def test_authlib_adapter_rejects_invalid_remote_shape(self):
         with self.assertRaisesRegex(ValueError, "authorize_redirect"):
@@ -119,8 +137,10 @@ class CoreHostAdapterTests(unittest.TestCase):
         provider = AuthlibGoogleProvider(UnverifiedRemote())
         config = OAuthConfiguration("https://issuer.invalid", "synthetic-client",
                                     "https://dashboard.invalid/callback")
-        with self.assertRaisesRegex(ValueError, "validated identity claims"):
-            provider.exchange_and_validate("synthetic-code", config, "n" * 32)
+        app = Flask("synthetic-authlib-unverified-claims")
+        with app.test_request_context("/?code=synthetic-code"):
+            with self.assertRaisesRegex(ValueError, "validated identity claims"):
+                provider.exchange_and_validate("synthetic-code", config, "n" * 32)
 
     def test_authlib_adapter_rejects_wrong_audience(self):
         class WrongAudienceRemote(_Remote):
@@ -133,8 +153,10 @@ class CoreHostAdapterTests(unittest.TestCase):
         provider = AuthlibGoogleProvider(WrongAudienceRemote())
         config = OAuthConfiguration("https://issuer.invalid", "synthetic-client",
                                     "https://dashboard.invalid/callback")
-        with self.assertRaisesRegex(ValueError, "invalid identity claims"):
-            provider.exchange_and_validate("synthetic-code", config, "n" * 32)
+        app = Flask("synthetic-authlib-wrong-audience")
+        with app.test_request_context("/?code=synthetic-code"):
+            with self.assertRaisesRegex(ValueError, "invalid identity claims"):
+                provider.exchange_and_validate("synthetic-code", config, "n" * 32)
 
     def test_legacy_and_lab_lifecycles_reuse_the_shared_transition_methods(self):
         from core.lab_auth import LabSessionLifecycle
@@ -148,3 +170,4 @@ class CoreHostAdapterTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
