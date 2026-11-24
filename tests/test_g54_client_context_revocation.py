@@ -17,8 +17,9 @@ class _SyntheticClientFlow:
         self.pending = None
 
     def start(self):
-        from flask import session
-        self.pending = session.get("login_mode")
+        # This test provider is configured with a client fixture. The unified
+        # login intentionally has no browser-selected role parameter.
+        self.pending = "client"
         return "/auth/google/callback?state=g54&code=synthetic"
 
     def callback(self, *, state, code):

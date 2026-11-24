@@ -22,8 +22,9 @@ class _SyntheticCoreOAuthFlow:
         self.pending = None
 
     def start(self):
-        from flask import session
-        self.pending = session.get("login_mode")
+        # This parity journey exercises a configured client identity. Role
+        # selection is not a browser-controlled input in the unified login.
+        self.pending = "client"
         return "/auth/google/callback?state=g54-state&code=synthetic-only"
 
     def callback(self, *, state, code):

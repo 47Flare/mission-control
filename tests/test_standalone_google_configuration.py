@@ -14,6 +14,185 @@ from core.standalone_google import _clear_pending_google_authorizations
 
 
 class StandaloneGoogleConfigurationTests(unittest.TestCase):
+    def test_active_clients_link_by_verified_email_keep_account_scope_and_relogin_by_subject(self):
+        from core.administration import AdministrationStore
+        from core.oauth import VerifiedOAuthIdentity
+        from urllib.parse import urlencode
+
+        with tempfile.TemporaryDirectory(prefix="atlas-google-client-") as temp:
+            root = Path(temp) / "instance"
+            initialize_standalone_instance(root)
+            auth = LocalAuthStore(root / "standalone.sqlite3")
+            auth.bootstrap_admin("owner@example.test", "Synthetic-Google-Passphrase-2031!")
+            (root / "google-oauth.json").write_text(json.dumps({
+                "client_id": "synthetic-client-id.apps.googleusercontent.com",
+                "client_secret": "Synthetic-OAuth-Client-Secret-Not-Real-2031!",
+                "redirect_uri": "https://mc.47flare.com/auth/google/callback",
+            }), encoding="utf-8")
+            app = create_standalone_app(root)
+            store = AdministrationStore(root / "standalone.sqlite3")
+            account_a = store.mutate("owner@example.test", "account_create", {
+                "name": "Synthetic Google A"})
+            account_b = store.mutate("owner@example.test", "account_create", {
+                "name": "Synthetic Google B"})
+
+            def active_client(email, name, account):
+                user_id = store.mutate("owner@example.test", "user_create", {
+                    "display_name": name, "email": email})
+                store.mutate("owner@example.test", "membership_add", {
+                    "user_id": user_id, "account_id": account, "role": "member"})
+                token = store.issue_activation(user_id, "owner@example.test")
+                self.assertTrue(store.activate_client(
+                    token, "Synthetic-Activation-Passphrase-2031!"))
+                server_id = store.mutate("owner@example.test", "server_create", {
+                    "account_id": account, "name": name + " server"})
+                store.mutate("owner@example.test", "permission_grant", {
+                    "user_id": user_id, "account_id": account,
+                    "capability": "servers:view", "resource_id": "*"})
+                return user_id, server_id
+
+            user_a, server_a = active_client(
+                "client-a@example.test", "Client A", account_a)
+            _user_b, server_b = active_client(
+                "client-b@example.test", "Client B", account_b)
+            flow = app.extensions["47flare.identity.google_oidc"]
+            identity_a = VerifiedOAuthIdentity(
+                "https://accounts.google.com", "client-google-sub-a", "n" * 43,
+                True, ("synthetic-client-id.apps.googleusercontent.com",),
+                "client-a@example.test")
+            identity_b = VerifiedOAuthIdentity(
+                "https://accounts.google.com", "client-google-sub-b", "m" * 43,
+                True, ("synthetic-client-id.apps.googleusercontent.com",),
+                "client-b@example.test")
+            browser_a, browser_b = app.test_client(), app.test_client()
+
+            with patch.object(flow, "verify_callback", return_value=identity_a):
+                first_login = browser_a.get("/auth/google/callback?" + urlencode({
+                    "state": "s" * 43, "code": "synthetic-client-a"}))
+            self.assertEqual(first_login.status_code, 303)
+            self.assertEqual(first_login.headers["Location"], "/dashboard/client/")
+            self.assertEqual(store.resolve_google_subject("client-google-sub-a"), {
+                "user_id": user_a, "role": "client"})
+            self.assertEqual(browser_a.get("/dashboard/client/").status_code, 200)
+            resources = browser_a.get("/dashboard/client/resources")
+            self.assertEqual(resources.status_code, 200)
+            self.assertIn(b"Client A server", resources.data)
+            self.assertNotIn(b"Client B server", resources.data)
+            self.assertEqual(browser_a.get(
+                "/dashboard/client/resources/" + server_b).status_code, 404)
+            self.assertEqual(browser_a.get("/dashboard/admin/core").status_code, 403)
+
+            with browser_a.session_transaction() as values:
+                csrf = values["csrf"]
+            self.assertEqual(browser_a.post("/dashboard/select-account", data={
+                "csrf": csrf, "context_client_id": account_b,
+                "access_client_id": account_b}).status_code, 403)
+            self.assertEqual(browser_a.post("/dashboard/logout", data={
+                "csrf": csrf}).status_code, 303)
+            self.assertNotEqual(browser_a.get("/dashboard/client/").status_code, 200)
+
+            # A second authorization resolves by the stored subject, not email
+            # linking, and restores the same client permissions and account.
+            with patch.object(flow, "verify_callback", return_value=identity_a):
+                second_login = browser_a.get("/auth/google/callback?" + urlencode({
+                    "state": "t" * 43, "code": "synthetic-client-a-2"}))
+            self.assertEqual(second_login.status_code, 303)
+            self.assertEqual(browser_a.get("/dashboard/client/resources").status_code, 200)
+
+            with patch.object(flow, "verify_callback", return_value=identity_b):
+                client_b_login = browser_b.get("/auth/google/callback?" + urlencode({
+                    "state": "u" * 43, "code": "synthetic-client-b"}))
+            self.assertEqual(client_b_login.status_code, 303)
+            self.assertEqual(browser_b.get("/dashboard/client/resources/" + server_a).status_code,
+                             404)
+
+            # A previously linked subject cannot be rebound to another
+            # account by changing the verified email claim; unknown Google
+            # identities remain unassociated and receive no session.
+            conflict_identity = VerifiedOAuthIdentity(
+                "https://accounts.google.com", "client-google-sub-b", "q" * 43,
+                True, ("synthetic-client-id.apps.googleusercontent.com",),
+                "client-a@example.test")
+            unknown_identity = VerifiedOAuthIdentity(
+                "https://accounts.google.com", "unknown-google-sub", "r" * 43,
+                True, ("synthetic-client-id.apps.googleusercontent.com",),
+                "unknown-client@example.test")
+            for candidate in (conflict_identity, unknown_identity):
+                browser = app.test_client()
+                with patch.object(flow, "verify_callback", return_value=candidate):
+                    denied = browser.get("/auth/google/callback?" + urlencode({
+                        "state": "w" * 43, "code": "synthetic-client-denied"}))
+                self.assertEqual(denied.status_code, 403)
+                self.assertNotEqual(browser.get("/dashboard/client/").status_code, 200)
+
+            store.mutate("owner@example.test", "user_disable", {"id": user_a})
+            self.assertNotEqual(browser_a.get("/dashboard/client/").status_code, 200)
+            with patch.object(flow, "verify_callback", return_value=identity_a):
+                disabled_login = browser_a.get("/auth/google/callback?" + urlencode({
+                    "state": "v" * 43, "code": "synthetic-client-disabled"}))
+            self.assertEqual(disabled_login.status_code, 403)
+
+    def test_google_invitation_email_subject_expiry_replay_and_conflict_rules(self):
+        import hashlib
+        import sqlite3
+        from core.administration import AdministrationStore
+
+        with tempfile.TemporaryDirectory(prefix="atlas-google-invite-cases-") as temp:
+            root = Path(temp) / "instance"
+            initialize_standalone_instance(root)
+            auth = LocalAuthStore(root / "standalone.sqlite3")
+            auth.bootstrap_admin("owner@example.test", "Synthetic-Google-Passphrase-2031!")
+            store = AdministrationStore(root / "standalone.sqlite3")
+            account = store.mutate("owner@example.test", "account_create", {
+                "name": "Synthetic invite account"})
+
+            def pending_client(email, name):
+                user_id = store.mutate("owner@example.test", "user_create", {
+                    "display_name": name, "email": email})
+                store.mutate("owner@example.test", "membership_add", {
+                    "user_id": user_id, "account_id": account, "role": "member"})
+                token = store.issue_activation(user_id, "owner@example.test")
+                return user_id, token, hashlib.sha256(token.encode("ascii")).hexdigest()
+
+            user_a, token_a, digest_a = pending_client(
+                "invite-a@example.test", "Invite A")
+            self.assertIsNone(store.activate_client_google(
+                digest_a, "invite-google-sub-a", "someone-else@example.test"))
+            snapshot = store.snapshot()
+            self.assertEqual(next(row for row in snapshot["users"]
+                                  if row["id"] == user_a)["status"], "pending")
+
+            # The same still-valid invite activates only when the verified
+            # provider email is the invited address.
+            self.assertEqual(store.activate_client_google(
+                digest_a, "invite-google-sub-a", "invite-a@example.test"), user_a)
+            self.assertIsNone(store.activate_client_google(
+                digest_a, "invite-google-sub-a", "invite-a@example.test"))
+            self.assertEqual(store.resolve_google_subject("invite-google-sub-a"), {
+                "user_id": user_a, "role": "client"})
+
+            user_b, _token_b, digest_b = pending_client(
+                "invite-b@example.test", "Invite B")
+            self.assertIsNone(store.activate_client_google(
+                digest_b, "invite-google-sub-a", "invite-b@example.test"))
+
+            user_expired, _token_expired, digest_expired = pending_client(
+                "invite-expired@example.test", "Expired Invite")
+            db = sqlite3.connect(root / "standalone.sqlite3")
+            try:
+                db.execute("UPDATE core_activation_tokens SET expires_at=? WHERE token_hash=?",
+                           ("2000-01-01T00:00:00+00:00", digest_expired))
+                db.commit()
+            finally:
+                db.close()
+            self.assertIsNone(store.activate_client_google(
+                digest_expired, "invite-google-sub-expired",
+                "invite-expired@example.test"))
+            snapshot = store.snapshot()
+            statuses = {row["id"]: row["status"] for row in snapshot["users"]}
+            self.assertEqual(statuses[user_b], "pending")
+            self.assertEqual(statuses[user_expired], "pending")
+
     def test_google_verified_email_callback_and_subsequent_login(self):
         from core.oauth import VerifiedOAuthIdentity
         from urllib.parse import urlencode
@@ -80,7 +259,7 @@ class StandaloneGoogleConfigurationTests(unittest.TestCase):
             self.assertNotIn("_state_core_google_old-state", session)
             self.assertEqual(session["unrelated_session_value"], "preserved")
 
-    def test_private_google_config_enables_oidc_routes_but_not_email_autolinking(self):
+    def test_private_google_config_enables_oidc_routes_without_linking_unknown_users(self):
         with tempfile.TemporaryDirectory(prefix="atlas-google-") as temp:
             root = Path(temp) / "instance"
             initialize_standalone_instance(root)
