@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import hashlib
+from hmac import compare_digest
+from urllib.parse import parse_qs, urlsplit
 from pathlib import Path
 
 from flask import Blueprint, abort, current_app, redirect, request, session
@@ -19,6 +22,24 @@ from .oauth_state_sqlite import FlaskSessionBoundOAuthStateStore, SQLiteOAuthSta
 GOOGLE_ISSUER = "https://accounts.google.com"
 GOOGLE_CALLBACK = "https://mc.47flare.com/auth/google/callback"
 AUTHLIB_GOOGLE_STATE_PREFIX = "_state_core_google_"
+
+
+def _load_google_bootstrap(root):
+    """Read an optional owner-provisioned Google subject and Core admin ID."""
+    path = Path(root) / "google-bootstrap.json"
+    if not path.exists():
+        return None
+    from .standalone import _check_private_path
+    _check_private_path(path)
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        raise RuntimeError("google_bootstrap_configuration_invalid") from None
+    if (not isinstance(config, dict) or set(config) != {"admin_user_id", "google_subject"}
+            or any(not isinstance(config[k], str) or not config[k] or len(config[k]) > 255
+                   or not config[k].isascii() for k in config)):
+        raise RuntimeError("google_bootstrap_configuration_invalid")
+    return config
 
 
 def _clear_pending_google_authorizations():
@@ -86,6 +107,7 @@ def register_standalone_google(app, *, root, database_path, store, services,
         # The account linked to the verified provider subject determines the
         # role. Never store or trust a browser-selected role for login.
         _clear_pending_google_authorizations()
+        session.pop("standalone_google_invite_hash", None)
         session.pop("standalone_google_login_role", None)
         try:
             return redirect(flow.start())
@@ -95,6 +117,32 @@ def register_standalone_google(app, *, root, database_path, store, services,
     @bp.get("/dashboard/client/login/google")
     def client_login_start():
         return redirect("/dashboard/login/google", code=303)
+
+    @bp.post("/dashboard/activate/google")
+    def google_invite_start():
+        if csrf.validate_current_request() is not True:
+            abort(400)
+        token = request.form.get("token", "")
+        if not isinstance(token, str) or not 1 <= len(token) <= 256:
+            abort(400)
+        try:
+            digest = hashlib.sha256(token.encode("ascii")).hexdigest()
+        except UnicodeError:
+            abort(400)
+        _clear_pending_google_authorizations()
+        session.pop("standalone_google_link_user_id", None)
+        session.pop("standalone_google_link_role", None)
+        try:
+            url = flow.start()
+            state = parse_qs(urlsplit(url).query)["state"][0]
+            session["standalone_google_invite_hash"] = {
+                "state_hash": hashlib.sha256(state.encode("utf-8")).hexdigest(),
+                "invite_hash": digest,
+            }
+            return redirect(url)
+        except OAuthFlowError:
+            session.pop("standalone_google_invite_hash", None)
+            return "Não foi possível iniciar a autenticação Google.", 503
 
     @bp.post("/dashboard/account/google/link")
     def google_link_start():
@@ -111,6 +159,7 @@ def register_standalone_google(app, *, root, database_path, store, services,
         # Store only the canonical internal User ID and role in this session.
         session["standalone_google_link_user_id"] = identity.subject_id
         session["standalone_google_link_role"] = identity.role
+        session.pop("standalone_google_invite_hash", None)
         _clear_pending_google_authorizations()
         try:
             response = redirect(flow.start())
@@ -148,6 +197,15 @@ def register_standalone_google(app, *, root, database_path, store, services,
         try:
             verified = flow.verify_callback(state=request.args.get("state"),
                                             code=request.args.get("code"))
+            pending_invite = session.get("standalone_google_invite_hash")
+            invite_hash = None
+            if isinstance(pending_invite, dict):
+                callback_state = request.args.get("state", "")
+                state_hash = hashlib.sha256(callback_state.encode("utf-8")).hexdigest()
+                expected = pending_invite.get("state_hash")
+                if isinstance(expected, str) and compare_digest(expected, state_hash):
+                    invite_hash = pending_invite.get("invite_hash")
+                    session.pop("standalone_google_invite_hash", None)
             if isinstance(link_user_id, str):
                 current = services.identity.current_identity()
                 if (not isinstance(current, Identity) or current.authenticated is not True
@@ -162,7 +220,19 @@ def register_standalone_google(app, *, root, database_path, store, services,
                     "actor_hash": current.subject_id, "result": "linked"})
                 return redirect("/dashboard/admin/core/superadmins?google=linked"
                                 if current.role == "superadmin" else "/dashboard/client/", code=303)
+            if invite_hash is not None:
+                user_id = store.activate_client_google(invite_hash, verified.subject_id,
+                                                       verified.email or "")
+                if user_id is None:
+                    return "O convite não está disponível para esta conta Google.", 403
             resolved = store.resolve_google_subject(verified.subject_id)
+            if resolved is None:
+                bootstrap = _load_google_bootstrap(root)
+                if (bootstrap is not None and verified.subject_id.isascii() and compare_digest(
+                        bootstrap["google_subject"], verified.subject_id)
+                        and store.bootstrap_google_superadmin(
+                            bootstrap["admin_user_id"], verified.subject_id)):
+                    resolved = store.resolve_google_subject(verified.subject_id)
             if not resolved or resolved["role"] not in {"superadmin", "client"}:
                 auth_store.emit("auth.google_login", {"actor_hash": "anonymous", "result": "denied"})
                 return "Conta Google não associada a um utilizador ativo.", 403

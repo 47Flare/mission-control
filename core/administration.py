@@ -894,6 +894,35 @@ class AdministrationStore:
         finally:
             db.close()
 
+    def bootstrap_google_superadmin(self, user_id, google_subject):
+        """Consume an owner-configured, subject-bound bootstrap exactly once."""
+        if (not isinstance(user_id, str) or not user_id or len(user_id) > 128
+                or not isinstance(google_subject, str) or not 1 <= len(google_subject) <= 255
+                or any(ord(ch) < 33 for ch in google_subject)):
+            return False
+        now = _now()
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            user = db.execute("SELECT 1 FROM core_users u JOIN standalone_admins a ON a.admin_id=u.id WHERE u.id=? AND u.role='superadmin' AND u.status='active' AND a.active=1 AND a.role='superadmin'", (user_id,)).fetchone()
+            used = db.execute("SELECT 1 FROM core_admin_audit WHERE event='auth.google_bootstrap_consumed' LIMIT 1").fetchone()
+            existing = db.execute("SELECT 1 FROM core_authentication_methods WHERE (provider='google' AND provider_subject=?) OR (provider='google' AND user_id=?)", (google_subject, user_id)).fetchone()
+            if not user or used or existing:
+                db.rollback()
+                return False
+            db.execute("INSERT INTO core_authentication_methods(id,user_id,provider,provider_subject,created_at) VALUES(?,?,'google',?,?)", ('google_'+uuid4().hex, user_id, google_subject, now))
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,'auth.google_bootstrap_consumed','user',?)", (now, user_id, user_id))
+            db.commit()
+            return True
+        except sqlite3.IntegrityError:
+            db.rollback()
+            return False
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
     def resolve_google_subject(self, google_subject):
         """Resolve only a previously linked stable provider sub; email is never a lookup key."""
         db=self._connect()
@@ -1097,6 +1126,54 @@ class AdministrationStore:
             db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?, 'user.activation_issued','user',?)",(now,actor,user_id))
             db.commit()
             return raw
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def activate_client_google(self, token_digest, google_subject, email):
+        """Consume an invitation and link its verified Google identity atomically."""
+        import re
+        import secrets
+        from .local_auth import _hash_password
+        if (not isinstance(token_digest, str) or not re.fullmatch(r'[0-9a-f]{64}', token_digest)
+                or not isinstance(google_subject, str) or not 1 <= len(google_subject) <= 255
+                or any(ord(ch) < 33 for ch in google_subject)):
+            return None
+        try:
+            email = _email(email)
+        except ValueError:
+            return None
+        now = _now()
+        db = self._connect()
+        try:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute("""SELECT t.user_id, u.email FROM core_activation_tokens t
+                JOIN core_users u ON u.id=t.user_id AND u.role='client' AND u.status='pending' AND u.is_test=0
+                JOIN core_memberships m ON m.user_id=u.id
+                JOIN core_accounts a ON a.id=m.account_id AND a.status='active' AND a.is_test=0
+                WHERE t.token_hash=? AND t.consumed_at IS NULL AND t.expires_at>? LIMIT 1""", (token_digest, now)).fetchone()
+            if (row is None or _email(row['email']) != email or db.execute(
+                    "SELECT 1 FROM core_authentication_methods WHERE provider='google' AND provider_subject=?", (google_subject,)).fetchone()):
+                db.rollback()
+                return None
+            user_id = row['user_id']
+            changed = db.execute('UPDATE core_activation_tokens SET consumed_at=? WHERE token_hash=? AND consumed_at IS NULL', (now, token_digest)).rowcount
+            if changed != 1:
+                db.rollback()
+                return None
+            # A random, never-disclosed password hash maintains the existing
+            # session epoch without creating a usable password credential.
+            db.execute('INSERT INTO core_client_credentials(user_id,password_hash,session_version,updated_at) VALUES(?,?,1,?)', (user_id, _hash_password(secrets.token_urlsafe(48)), now))
+            db.execute("INSERT INTO core_authentication_methods(id,user_id,provider,provider_subject,created_at) VALUES(?,?,'google',?,?)", ('google_'+uuid4().hex, user_id, google_subject, now))
+            db.execute("UPDATE core_users SET status='active',updated_at=? WHERE id=? AND status='pending'", (now, user_id))
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,'user.google_activated','user',?)", (now, user_id, user_id))
+            db.commit()
+            return user_id
+        except sqlite3.IntegrityError:
+            db.rollback()
+            return None
         except Exception:
             db.rollback()
             raise

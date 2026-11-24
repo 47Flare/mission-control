@@ -25,6 +25,38 @@ class CoreAdministrationStoreTests(unittest.TestCase):
     def add_account(self, name="Example account"):
         return self.store.mutate(self.actor, "account_create", {"name": name})
 
+    def test_google_invitation_is_scoped_one_use_and_requires_verified_email(self):
+        import hashlib
+        account = self.add_account()
+        user = self.store.mutate(self.actor, "user_create", {"display_name": "Client", "email": "client@example.test"})
+        self.store.mutate(self.actor, "membership_add", {"user_id": user, "account_id": account, "role": "member"})
+        token = self.store.issue_activation(user, self.actor)
+        digest = hashlib.sha256(token.encode('ascii')).hexdigest()
+        self.assertIsNone(self.store.activate_client_google(digest, 'subject-a', 'other@example.test'))
+        self.assertEqual(self.store.activate_client_google(digest, 'subject-a', 'client@example.test'), user)
+        self.assertIsNone(self.store.activate_client_google(digest, 'subject-b', 'client@example.test'))
+        self.assertEqual(self.store.resolve_google_subject('subject-a')['role'], 'client')
+        self.assertEqual(self.store.client_contexts(user)[0]['account_id'], account)
+
+    def test_google_invitation_revoked_before_callback_is_denied(self):
+        import hashlib
+        account = self.add_account()
+        user = self.store.mutate(self.actor, 'user_create', {'display_name':'Client', 'email':'client@example.test'})
+        self.store.mutate(self.actor, 'membership_add', {'user_id':user, 'account_id':account, 'role':'member'})
+        token = self.store.issue_activation(user, self.actor)
+        self.store.revoke_activation_invite(user, self.actor)
+        self.assertIsNone(self.store.activate_client_google(hashlib.sha256(token.encode('ascii')).hexdigest(), 'subject-a', 'client@example.test'))
+        self.assertIsNone(self.store.resolve_google_subject('subject-a'))
+
+    def test_google_bootstrap_only_active_existing_admin_and_once(self):
+        auth = LocalAuthStore(self.path)
+        admin = auth.bootstrap_admin('owner@example.test', 'Synthetic-Long-Test-Passphrase-2030!')
+        self.store.synchronize_local_admins()
+        self.assertFalse(self.store.bootstrap_google_superadmin('missing', 'subject-b'))
+        self.assertTrue(self.store.bootstrap_google_superadmin(admin, 'subject-a'))
+        self.assertFalse(self.store.bootstrap_google_superadmin(admin, 'subject-b'))
+        self.assertEqual(self.store.resolve_google_subject('subject-a')['role'], 'superadmin')
+
     def test_account_user_membership_grant_and_audit_persist(self):
         account = self.add_account()
         user = self.store.mutate(self.actor, "user_create", {

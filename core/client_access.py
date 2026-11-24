@@ -151,7 +151,8 @@ class StandaloneClientAccess:
                 abort(400)
             response = current_app.make_response(render_template(
                 "standalone_client_activate.html", token=token,
-                csrf=csrf.token(), error=None))
+                csrf=csrf.token(), error=None,
+                google_enabled=current_app.extensions.get("47flare.google_oidc.enabled", False)))
             response.headers["Cache-Control"] = "no-store"
             response.headers["Referrer-Policy"] = "no-referrer"
             return response

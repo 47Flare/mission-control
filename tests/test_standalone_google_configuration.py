@@ -3,16 +3,61 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from flask import Flask, session
 
 from core.local_auth import LocalAuthStore
 from core.standalone import create_standalone_app, initialize_standalone_instance
-from core.standalone_google import _clear_pending_google_authorizations
+from core.standalone_google import _clear_pending_google_authorizations, _load_google_bootstrap
 
 
 class StandaloneGoogleConfigurationTests(unittest.TestCase):
+    def test_bootstrap_config_is_explicit_and_rejects_invalid_subject(self):
+        with tempfile.TemporaryDirectory(prefix='atlas-google-bootstrap-') as temp:
+            root = Path(temp)
+            self.assertIsNone(_load_google_bootstrap(root))
+            path = root / 'google-bootstrap.json'
+            path.write_text(json.dumps({'admin_user_id':'admin-1','google_subject':'subject-1'}), encoding='utf-8')
+            path.chmod(0o600)
+            self.assertEqual(_load_google_bootstrap(root)['admin_user_id'], 'admin-1')
+            path.write_text(json.dumps({'admin_user_id':'admin-1','google_subject':'é'}), encoding='utf-8')
+            with self.assertRaisesRegex(RuntimeError, 'google_bootstrap_configuration_invalid'):
+                _load_google_bootstrap(root)
+
+    def test_google_invite_http_requires_csrf_and_binds_state_to_invite(self):
+        from core.administration import AdministrationStore
+        from core.oauth import VerifiedOAuthIdentity
+        from urllib.parse import urlencode
+        with tempfile.TemporaryDirectory(prefix='atlas-google-invite-') as temp:
+            root = Path(temp) / 'instance'
+            initialize_standalone_instance(root)
+            LocalAuthStore(root / 'standalone.sqlite3').bootstrap_admin('owner@example.test', 'Synthetic-Google-Passphrase-2031!')
+            (root / 'google-oauth.json').write_text(json.dumps({'client_id':'synthetic-client-id.apps.googleusercontent.com','client_secret':'Synthetic-OAuth-Client-Secret-Not-Real-2031!','redirect_uri':'https://mc.47flare.com/auth/google/callback'}), encoding='utf-8')
+            app = create_standalone_app(root)
+            store = AdministrationStore(root / 'standalone.sqlite3')
+            account = store.mutate('test-admin', 'account_create', {'name':'Synthetic'})
+            user = store.mutate('test-admin', 'user_create', {'display_name':'Synthetic','email':'client@example.test'})
+            store.mutate('test-admin', 'membership_add', {'user_id':user,'account_id':account,'role':'member'})
+            token = store.issue_activation(user, 'test-admin')
+            client = app.test_client()
+            self.assertEqual(client.post('/dashboard/activate/google', data={'token':token}).status_code, 400)
+            page = client.get('/dashboard/activate')
+            self.assertEqual(page.status_code, 200)
+            with client.session_transaction() as sess:
+                csrf = sess['_core_csrf_token']
+            flow = app.extensions['47flare.identity.google_oidc']
+            state = 's' * 43
+            identity = VerifiedOAuthIdentity('https://accounts.google.com', 'synthetic-subject', 'n' * 43, True, ('synthetic-client-id.apps.googleusercontent.com',), 'client@example.test')
+            with patch.object(flow, 'start', return_value='https://accounts.google.com/auth?' + urlencode({'state':state})), patch.object(flow, 'verify_callback', return_value=identity):
+                start = client.post('/dashboard/activate/google', data={'csrf':csrf,'token':token})
+                self.assertEqual(start.status_code, 302)
+                response = client.get('/auth/google/callback?' + urlencode({'state':state,'code':'synthetic'}))
+                self.assertEqual(response.status_code, 303)
+            self.assertEqual(store.resolve_google_subject('synthetic-subject')['user_id'], user)
+            self.assertEqual(client.get('/dashboard/client/').status_code, 200)
+
     def test_new_google_flow_clears_stale_authlib_transactions(self):
         app = Flask("standalone-google-state-cleanup")
         app.secret_key = "synthetic-test-key-only"
