@@ -366,8 +366,6 @@ def _register_core_auth_blueprint(app, blueprint, *, include_client_routes):
     }
     if include_client_routes:
         proposed.update({
-            ("/dashboard/client/login", "GET"),
-            ("/dashboard/client/login/google", "GET"),
             ("/dashboard/select-account", "GET"),
             ("/dashboard/select-account", "POST"),
         })
@@ -382,8 +380,6 @@ def _register_standalone_auth_blueprint(app, blueprint):
     proposed = {
         ("/dashboard/login", "GET"),
         ("/dashboard/login", "POST"),
-        ("/dashboard/client/login", "GET"),
-        ("/dashboard/client/login", "POST"),
         ("/dashboard/activate", "GET"),
         ("/dashboard/activate", "POST"),
         ("/dashboard/client-activation.js", "GET"),

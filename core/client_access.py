@@ -128,8 +128,7 @@ class StandaloneClientAccess:
         @bp.before_app_request
         def require_temporary_password_rotation():
             if (self.password_change_required()
-                    and request.path not in {"/dashboard/client/password", "/dashboard/client/login",
-                                             "/dashboard/login",
+                    and request.path not in {"/dashboard/client/password", "/dashboard/login",
                                              "/dashboard/logout", "/dashboard/client-activation.js"}):
                 return redirect("/dashboard/client/password", code=303)
 
@@ -165,18 +164,6 @@ class StandaloneClientAccess:
                 return render_template("standalone_client_activate.html", token="",
                                        csrf=csrf.token(), error="activation_invalid"), 400
             return redirect("/dashboard/login?as=client&activated=1", code=303)
-
-        @bp.get("/dashboard/client/login")
-        def client_login_page():
-            identity = self.current_identity()
-            if identity and identity.role == "client":
-                if self.password_change_required():
-                    return redirect("/dashboard/client/password", code=303)
-                return redirect("/dashboard/select-account", code=303)
-            query = "?as=client"
-            if request.args.get("activated") == "1":
-                query += "&activated=1"
-            return redirect("/dashboard/login" + query, code=303)
 
         @bp.get("/dashboard/select-account")
         def account_select_page():

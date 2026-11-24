@@ -773,10 +773,6 @@ def _create_local_login_blueprint(store, identity, sessions, csrf, client_access
     def login_submit():
         return _submit_login()
 
-    @bp.post("/dashboard/client/login")
-    def legacy_client_login_submit():
-        return _submit_login(role_override="client")
-
     def _submit_login(role_override=None):
         if csrf.validate_current_request() is not True:
             abort(400)
