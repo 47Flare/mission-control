@@ -82,7 +82,7 @@ class G53ClientHomeHTTPTests(unittest.TestCase):
             )
 
     def _login(self):
-        started = self.client.get("/dashboard/client/login/google")
+        started = self.client.get("/dashboard/login/google?as=client")
         self.assertEqual(started.status_code, 302)
         callback = self.client.get(started.headers["Location"])
         self.assertEqual(callback.status_code, 303)

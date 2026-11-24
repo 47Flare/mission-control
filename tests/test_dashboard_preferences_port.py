@@ -81,7 +81,7 @@ class DashboardPreferencesPortTests(unittest.TestCase):
     def _login(self, role):
         if role == "client-b":
             self.app.extensions["47flare.identity.oauth_flow"].fixtures["client"] = "subject-b"
-        path = ("/dashboard/client/login/google" if role.startswith("client")
+        path = ("/dashboard/login/google?as=client" if role.startswith("client")
                 else "/dashboard/login/google")
         start = self.http.get(path)
         self.assertEqual(start.status_code, 302)

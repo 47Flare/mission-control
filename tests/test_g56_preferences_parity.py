@@ -140,7 +140,7 @@ class G56PreferencesParityTests(unittest.TestCase):
         self._select_core(self.f.CA, self.f.CA)
 
     def _login_core(self):
-        start = self.core.get("/dashboard/client/login/google")
+        start = self.core.get("/dashboard/login/google?as=client")
         self.assertEqual(start.status_code, 302)
         callback = self.core.get(start.headers["Location"])
         self.assertEqual(callback.status_code, 303)

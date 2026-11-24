@@ -1,4 +1,5 @@
 import unittest
+from html import unescape
 from urllib.parse import parse_qs, urlsplit
 
 from flask import Flask
@@ -11,10 +12,6 @@ class ModularLoginTemplateTests(unittest.TestCase):
         @self.app.get("/dashboard/login/google", endpoint="core_auth.admin_login_start")
         def admin_login():
             return "synthetic admin login endpoint"
-
-        @self.app.get("/dashboard/client/login/google", endpoint="core_auth.client_login_start")
-        def client_login():
-            return "synthetic client login endpoint"
 
     def render(self, role="admin", target="/dashboard/", language="pt"):
         with self.app.test_request_context():
@@ -36,16 +33,17 @@ class ModularLoginTemplateTests(unittest.TestCase):
                 self.assertIn(expected_copy, html)
                 self.assertIn("Continuar com Google" if language == "pt" else "Continue with Google", html)
 
-    def test_uses_existing_role_specific_login_endpoint_and_preserves_target(self):
+    def test_uses_shared_login_endpoint_and_preserves_role_and_target(self):
         for role, path in (
             ("admin", "/dashboard/login/google"),
-            ("client", "/dashboard/client/login/google"),
+            ("client", "/dashboard/login/google"),
         ):
             with self.subTest(role=role):
                 html = self.render(role=role, target="/dashboard/hosting?tab=sites")
                 href = html.split('class="button" href="', 1)[1].split('"', 1)[0]
-                parsed = urlsplit(href)
+                parsed = urlsplit(unescape(href))
                 self.assertEqual(parsed.path, path)
+                self.assertEqual(parse_qs(parsed.query).get("as"), [role])
                 self.assertEqual(parse_qs(parsed.query)["next"], ["/dashboard/hosting?tab=sites"])
                 self.assertIn("Depois de iniciar sessão, continua para:", html)
                 self.assertIn("/dashboard/hosting?tab=sites", html)
@@ -56,7 +54,7 @@ class ModularLoginTemplateTests(unittest.TestCase):
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
         self.assertNotIn("<script>alert(1)</script>", html)
         href = html.split('class="button" href="', 1)[1].split('"', 1)[0]
-        parsed = urlsplit(href)
+        parsed = urlsplit(unescape(href))
         self.assertEqual(parsed.netloc, "")
         self.assertEqual(parsed.path, "/dashboard/login/google")
         self.assertEqual(parse_qs(parsed.query)["next"], [target])

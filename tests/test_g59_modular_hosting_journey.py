@@ -144,7 +144,7 @@ class G59ModularHostingJourneyTests(unittest.TestCase):
         self.assertNotIn("clients.client_dashboard", self.app.view_functions)
         self.assertNotIn("hosting.client_list", self.app.view_functions)
 
-        started = self.browser.get("/dashboard/client/login/google")
+        started = self.browser.get("/dashboard/login/google?as=client")
         self.assertEqual(started.status_code, 302)
         callback = self.browser.get(started.headers["Location"])
         self.assertEqual(callback.status_code, 303)

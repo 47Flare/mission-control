@@ -221,11 +221,11 @@ class Core2PhaseBTests(unittest.TestCase):
         self.assertTrue(self.store.activate_client(
             token, "Synthetic-Infrastructure-Client-Passphrase-2032!"))
         client = self.app.test_client()
-        client.get("/dashboard/client/login")
+        client.get("/dashboard/login?as=client")
         with client.session_transaction() as session:
             csrf = session["csrf"]
-        login = client.post("/dashboard/client/login", data={
-            "email": "infrastructure.client@example.test",
+        login = client.post("/dashboard/login", data={
+            "login_as": "client", "username": "infrastructure.client@example.test",
             "password": "Synthetic-Infrastructure-Client-Passphrase-2032!",
             "csrf": csrf,
         })
@@ -526,11 +526,11 @@ class Core2PhaseBTests(unittest.TestCase):
         token=self.store.issue_activation(result["user_id"],self.actor)
         self.assertTrue(self.store.activate_client(token,"Synthetic-Client-Passphrase-2032-Unique!"))
         client=self.app.test_client()
-        client.get("/dashboard/client/login")
+        client.get("/dashboard/login?as=client")
         with client.session_transaction() as session:
             csrf=session["csrf"]
-        logged=client.post("/dashboard/client/login",data={
-            "email":"service.user@example.test","password":"Synthetic-Client-Passphrase-2032-Unique!",
+        logged=client.post("/dashboard/login",data={
+            "login_as":"client","username":"service.user@example.test","password":"Synthetic-Client-Passphrase-2032-Unique!",
             "csrf":csrf})
         self.assertEqual(logged.status_code,303)
         page=client.get("/dashboard/client/services")

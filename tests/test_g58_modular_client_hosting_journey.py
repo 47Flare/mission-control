@@ -163,7 +163,7 @@ class G58ModularClientHostingJourneyTests(unittest.TestCase):
         self.assertTrue(callable(self.app.config["HOSTING_INVENTORY"]))
         self.assertEqual(self.inventory_calls, [])
 
-        started = self.browser.get("/dashboard/client/login/google")
+        started = self.browser.get("/dashboard/login/google?as=client")
         self.assertEqual(started.status_code, 302)
         callback = self.browser.get(started.headers["Location"])
         self.assertEqual(callback.status_code, 303)

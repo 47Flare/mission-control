@@ -189,7 +189,7 @@ class CoreAuthRoutesTests(unittest.TestCase):
 
     def test_client_callback_selects_from_live_port_and_csrf_protects_selection(self):
         response = self._begin_and_callback(
-            "/dashboard/client/login/google?next=/dashboard/client/incidents/" + "b" * 32)
+            "/dashboard/login/google?as=client&next=/dashboard/client/incidents/" + "b" * 32)
         self.assertEqual(response.status_code, 303)
         self.assertEqual(response.headers["Location"], "/dashboard/select-account")
         with self.client.session_transaction() as browser_session:

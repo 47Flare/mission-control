@@ -164,7 +164,7 @@ class G54ClientJourneyParityTests(unittest.TestCase):
         return selected
 
     def _core_login_and_select(self, context_id, access_id):
-        started = self.core_http.get("/dashboard/client/login/google")
+        started = self.core_http.get("/dashboard/login/google?as=client")
         self.assertEqual(started.status_code, 302)
         callback = self.core_http.get(started.headers["Location"])
         self.assertEqual(callback.status_code, 303)
