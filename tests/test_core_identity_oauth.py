@@ -437,5 +437,38 @@ class CoreIdentityOAuthTests(unittest.TestCase):
             self.assertEqual(db.execute(
                 "SELECT COUNT(*) FROM core_lab_oauth_state").fetchone()[0], 0)
 
+    def test_provider_failure_exposes_only_safe_diagnostic_labels(self):
+        class ProviderFailure(Exception):
+            error = "invalid_client"
+
+        state, nonce = "p" * 48, "n" * 48
+        self.provider.exchange_and_validate = lambda *_args: (_ for _ in ()).throw(
+            ProviderFailure("secret-like response body must not escape"))
+        with self.app.test_request_context("/auth/google/callback"):
+            self.flow.state_store.store(state, nonce)
+            with self.assertRaises(OAuthFlowError) as raised:
+                self.flow.verify_callback(state=state, code="synthetic-one-time-code")
+        self.assertEqual(raised.exception.code, "provider_error")
+        self.assertEqual(raised.exception.diagnostic_type, "ProviderFailure")
+        self.assertEqual(raised.exception.diagnostic_provider_code, "invalid_client")
+        self.assertNotIn("secret-like", str(raised.exception))
+        rows = self._audit_rows()
+        self.assertNotIn("secret-like", json.dumps(rows))
+
+    def test_unknown_provider_error_code_is_not_logged(self):
+        class ProviderFailure(Exception):
+            error = "an_untrusted_description with sensitive details"
+
+        state, nonce = "u" * 48, "v" * 48
+        self.provider.exchange_and_validate = lambda *_args: (_ for _ in ()).throw(
+            ProviderFailure("do not persist"))
+        with self.app.test_request_context("/auth/google/callback"):
+            self.flow.state_store.store(state, nonce)
+            with self.assertRaises(OAuthFlowError) as raised:
+                self.flow.verify_callback(state=state, code="synthetic-one-time-code")
+        self.assertEqual(raised.exception.diagnostic_provider_code, None)
+        self.assertNotIn("sensitive details", json.dumps(self._audit_rows()))
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+

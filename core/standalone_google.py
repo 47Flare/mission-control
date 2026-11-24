@@ -159,9 +159,16 @@ def register_standalone_google(app, *, root, database_path, store, services,
                 return redirect("/dashboard/client/", code=303)
             return redirect("/dashboard/select-account", code=303)
         except OAuthFlowError as exc:
-            current_app.logger.warning("Google callback rejected (%s)", exc.code)
+            if exc.diagnostic_type:
+                current_app.logger.warning(
+                    "Google callback rejected (%s; provider_type=%s; provider_code=%s)",
+                    exc.code, exc.diagnostic_type,
+                    exc.diagnostic_provider_code or "unspecified")
+            else:
+                current_app.logger.warning("Google callback rejected (%s)", exc.code)
             return "Não foi possível validar a autenticação Google.", 403
 
     app.register_blueprint(bp)
     app.extensions["47flare.identity.google_oidc"] = flow
     return True
+

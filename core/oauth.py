@@ -38,9 +38,32 @@ class OAuthIdentityResolver(Protocol):
 class OAuthFlowError(RuntimeError):
     """Sanitized OAuth outcome; contains no provider exception or token data."""
 
-    def __init__(self, code):
+    def __init__(self, code, *, diagnostic_type=None, diagnostic_provider_code=None):
         self.code = code
+        # These optional fields are deliberately metadata-only. The original
+        # exception, description, response body and tokens never cross this
+        # boundary.
+        self.diagnostic_type = diagnostic_type
+        self.diagnostic_provider_code = diagnostic_provider_code
         super().__init__(code)
+
+
+_SAFE_PROVIDER_CODES = frozenset({
+    "access_denied", "invalid_client", "invalid_grant", "invalid_request",
+    "invalid_scope", "redirect_uri_mismatch", "server_error",
+    "temporarily_unavailable", "unauthorized_client",
+})
+
+
+def _provider_diagnostic(exc):
+    """Return bounded diagnostic labels, never exception text or response data."""
+    name = type(exc).__name__
+    if (not isinstance(name, str) or not name.isascii() or not name.isalnum()
+            or len(name) > 64):
+        name = "ProviderException"
+    value = getattr(exc, "error", None)
+    code = value if isinstance(value, str) and value in _SAFE_PROVIDER_CODES else None
+    return name, code
 
 
 @dataclass(frozen=True)
@@ -212,11 +235,14 @@ class CoreOAuthFlow:
             provider_identity = self.provider.exchange_and_validate(
                 code, self.configuration, nonce)
         except Exception as exc:
+            error_type, provider_code = _provider_diagnostic(exc)
             self._audit("auth.oauth_failed", {
                 "stage": "provider", "reason": "provider_error",
-                "error_type": type(exc).__name__,
+                "error_type": error_type,
+                "provider_code": provider_code or "unspecified",
             })
-            raise OAuthFlowError("provider_error") from None
+            raise OAuthFlowError("provider_error", diagnostic_type=error_type,
+                                 diagnostic_provider_code=provider_code) from None
         if (not isinstance(provider_identity, VerifiedOAuthIdentity)
                 or provider_identity.issuer != self.configuration.issuer
                 or provider_identity.email_verified is not True
@@ -281,3 +307,4 @@ class CoreOAuthFlow:
         self.sessions.expire()
         self._audit("auth.session_expired", {
             "actor_hash": self._actor_hash(identity), "result": "expired"})
+
