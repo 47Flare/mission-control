@@ -14,6 +14,32 @@ from core.standalone_google import _clear_pending_google_authorizations, _load_g
 
 
 class StandaloneGoogleConfigurationTests(unittest.TestCase):
+    def test_google_bootstrap_callback_and_subsequent_login(self):
+        from core.oauth import VerifiedOAuthIdentity
+        from urllib.parse import urlencode
+        with tempfile.TemporaryDirectory(prefix='atlas-google-admin-') as temp:
+            root = Path(temp) / 'instance'
+            initialize_standalone_instance(root)
+            admin = LocalAuthStore(root / 'standalone.sqlite3').bootstrap_admin('owner@example.test', 'Synthetic-Google-Passphrase-2031!')
+            (root / 'google-oauth.json').write_text(json.dumps({'client_id':'synthetic-client-id.apps.googleusercontent.com','client_secret':'Synthetic-OAuth-Client-Secret-Not-Real-2031!','redirect_uri':'https://mc.47flare.com/auth/google/callback'}), encoding='utf-8')
+            config = root / 'google-bootstrap.json'
+            config.write_text(json.dumps({'admin_user_id':admin,'google_subject':'subject-approved'}), encoding='utf-8')
+            config.chmod(0o600)
+            app = create_standalone_app(root)
+            client = app.test_client()
+            flow = app.extensions['47flare.identity.google_oidc']
+            verified = VerifiedOAuthIdentity('https://accounts.google.com', 'subject-approved', 'n'*43, True, ('synthetic-client-id.apps.googleusercontent.com',), 'owner@example.test')
+            with patch.object(flow, 'verify_callback', return_value=verified):
+                first = client.get('/auth/google/callback?' + urlencode({'state':'s'*43,'code':'synthetic'}))
+                self.assertEqual(first.status_code, 303)
+                with client.session_transaction() as sess:
+                    self.assertEqual(sess['standalone_admin_id'], admin)
+                    sess.clear()
+                second = client.get('/auth/google/callback?' + urlencode({'state':'t'*43,'code':'synthetic'}))
+                self.assertEqual(second.status_code, 303)
+                with client.session_transaction() as sess:
+                    self.assertEqual(sess['standalone_admin_id'], admin)
+
     def test_bootstrap_config_is_explicit_and_rejects_invalid_subject(self):
         with tempfile.TemporaryDirectory(prefix='atlas-google-bootstrap-') as temp:
             root = Path(temp)

@@ -373,6 +373,29 @@ class AdministrationStore:
         finally:
             db.close()
 
+    def create_dev_test_account(self, actor, name):
+        """Create an explicitly synthetic account atomically in DEV."""
+        actor, name, now = _text(actor, 200), _text(name), _now()
+        account_id = "acc_" + uuid4().hex
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            self._require_dev_test_users(db)
+            db.execute("INSERT INTO core_accounts(id,name,status,created_at,updated_at,is_test) "
+                       "VALUES(?,?,'active',?,?,1)", (account_id, name, now, now))
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) "
+                       "VALUES(?,?,'dev_test_account.created','account',?)", (now, actor, account_id))
+            db.commit()
+            return account_id
+        except sqlite3.IntegrityError as exc:
+            db.rollback()
+            raise ValueError("account_name_already_exists") from exc
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
     def disable_dev_test_user(self, actor, user_id):
         actor, user_id = _text(actor, 200), _text(user_id, 64)
         now, db = _now(), self._connect()
@@ -1426,15 +1449,19 @@ class AdministrationStore:
         except Exception: db.rollback(); raise
         finally: db.close()
 
-    def assign_package(self, actor, account_id, package_id):
+    def assign_package(self, actor, account_id, package_id, *, require_test_account=False):
         actor, account_id, package_id = _text(actor,200), _text(account_id,64), _text(package_id,64)
         now, assignment = _now(), "ap_" + uuid4().hex
         db=self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
+            if require_test_account:
+                self._require_dev_test_users(db)
             row=db.execute("SELECT p.status,MAX(v.version) AS version FROM core_packages p JOIN core_package_versions v ON v.package_id=p.id WHERE p.id=? GROUP BY p.id",(package_id,)).fetchone()
-            account=db.execute("SELECT status FROM core_accounts WHERE id=?",(account_id,)).fetchone()
-            if row is None or row["status"]!="active" or account is None or account[0]!="active": raise ValueError("record_not_available")
+            account=db.execute("SELECT status,is_test FROM core_accounts WHERE id=?",(account_id,)).fetchone()
+            if (row is None or row["status"]!="active" or account is None or account["status"]!="active"
+                    or (require_test_account and account["is_test"] != 1)):
+                raise ValueError("test_account_required" if require_test_account else "record_not_available")
             db.execute("INSERT INTO core_account_packages VALUES(?,?,?,?,'active',?,NULL,?,?)",(assignment,account_id,package_id,row["version"],now,actor,now))
             db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,'package.assigned','account_package',?)",(now,actor,assignment))
             db.commit(); return assignment
@@ -1751,17 +1778,21 @@ class AdministrationStore:
         finally:
             db.close()
 
-    def associate_catalog_service(self, actor, account_id, service_id, *, reference=""):
+    def associate_catalog_service(self, actor, account_id, service_id, *, reference="",
+                                  require_test_account=False):
         actor, account_id, service_id = _text(actor,200), _text(account_id,64), _text(service_id,64)
         reference = _optional_text(reference,254)
         now, association_id, db = _now(), "svc_"+uuid4().hex, self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
-            account = db.execute("SELECT 1 FROM core_accounts WHERE id=? AND status='active'",
+            if require_test_account:
+                self._require_dev_test_users(db)
+            account = db.execute("SELECT status,is_test FROM core_accounts WHERE id=?",
                                  (account_id,)).fetchone()
             service = db.execute("SELECT * FROM core_service_catalog WHERE id=? AND status='active'",
                                  (service_id,)).fetchone()
-            if not account or not service:
+            if (not account or account["status"] != "active" or not service
+                    or (require_test_account and account["is_test"] != 1)):
                 raise ValueError("record_not_available")
             db.execute("""INSERT INTO core_account_services
               (id,account_id,name,service_type,status,plugin_id,reference,created_by,created_at,updated_at,catalog_service_id)
@@ -1800,14 +1831,17 @@ class AdministrationStore:
         finally:
             db.close()
 
-    def remove_account_service(self, actor, association_id):
+    def remove_account_service(self, actor, association_id, *, require_test_account=False):
         actor, association_id, now = _text(actor,200), _text(association_id,64), _now()
         db = self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT id FROM core_account_services WHERE id=?",
+            if require_test_account:
+                self._require_dev_test_users(db)
+            row = db.execute("SELECT s.id,a.is_test FROM core_account_services s JOIN core_accounts a "
+                             "ON a.id=s.account_id WHERE s.id=?",
                              (association_id,)).fetchone()
-            if row is None:
+            if row is None or (require_test_account and row["is_test"] != 1):
                 raise ValueError("record_not_found")
             db.execute("DELETE FROM core_account_services WHERE id=?", (association_id,))
             db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?, 'service.disassociated','account_service',?)",
@@ -1837,13 +1871,20 @@ class AdministrationStore:
         finally:
             db.close()
 
-    def update_package_assignment_status(self, actor, assignment_id, status):
+    def update_package_assignment_status(self, actor, assignment_id, status, *,
+                                         require_test_account=False):
         if status not in {"active", "suspended", "ended"}:
             raise ValueError("package_assignment_state_invalid")
         actor, assignment_id, now = _text(actor,200), _text(assignment_id,64), _now()
         db = self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
+            if require_test_account:
+                self._require_dev_test_users(db)
+            account = db.execute("SELECT a.is_test FROM core_account_packages ap JOIN core_accounts a "
+                                 "ON a.id=ap.account_id WHERE ap.id=?", (assignment_id,)).fetchone()
+            if require_test_account and (account is None or account["is_test"] != 1):
+                raise ValueError("test_account_required")
             changed = db.execute("UPDATE core_account_packages SET status=? WHERE id=?",
                                  (status,assignment_id)).rowcount
             if not changed:
@@ -2423,19 +2464,22 @@ class AdministrationStore:
             elif action == "permission_grant":
                 user_id,account_id=_text(values.get("user_id"),64),_text(values.get("account_id"),64)
                 capability=self._capability(values.get("capability"))
+                resource_id = _text(values.get("resource_id", "*"), 128)
                 if not db.execute("""SELECT 1 FROM core_users u JOIN core_memberships m ON m.user_id=u.id JOIN core_accounts a ON a.id=m.account_id
                     WHERE u.id=? AND u.role='client' AND u.status='active' AND m.account_id=? AND a.status='active'""",(user_id,account_id)).fetchone():
                     raise ValueError("membership_required")
                 require_test_scope(user_id, account_id)
                 table = "core_user_permission_grants" if capability == "servers:view" else "core_plugin_permission_grants"
                 db.execute(f"""INSERT INTO {table}(user_id,account_id,capability,resource_id,granted_by,granted_at,revoked_at)
-                    VALUES(?,?,?,'*',?,?,NULL) ON CONFLICT(user_id,account_id,capability,resource_id) DO UPDATE SET granted_by=excluded.granted_by,granted_at=excluded.granted_at,revoked_at=NULL""",(user_id,account_id,capability,actor,now))
+                    VALUES(?,?,?,?,?,?,NULL) ON CONFLICT(user_id,account_id,capability,resource_id) DO UPDATE SET granted_by=excluded.granted_by,granted_at=excluded.granted_at,revoked_at=NULL""",(user_id,account_id,capability,resource_id,actor,now))
                 entity_id,entity,event=user_id+":"+account_id+":"+capability,"permission","permission.granted"
             elif action == "permission_revoke":
                 user_id,account_id=_text(values.get("user_id"),64),_text(values.get("account_id"),64)
                 capability=self._capability(values.get("capability"))
+                resource_id = _text(values.get("resource_id", "*"), 128)
                 table = "core_user_permission_grants" if capability == "servers:view" else "core_plugin_permission_grants"
-                cur=db.execute(f"UPDATE {table} SET revoked_at=? WHERE user_id=? AND account_id=? AND capability=? AND resource_id='*' AND revoked_at IS NULL",(now,user_id,account_id,capability))
+                require_test_scope(user_id, account_id)
+                cur=db.execute(f"UPDATE {table} SET revoked_at=? WHERE user_id=? AND account_id=? AND capability=? AND resource_id=? AND revoked_at IS NULL",(now,user_id,account_id,capability,resource_id))
                 if not cur.rowcount: raise ValueError("record_not_found")
                 entity_id,entity,event=user_id+":"+account_id+":"+capability,"permission","permission.revoked"
             elif action == "server_create":
