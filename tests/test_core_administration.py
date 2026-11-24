@@ -57,6 +57,8 @@ class CoreAdministrationStoreTests(unittest.TestCase):
         self.assertEqual(self.store.resolve_or_link_verified_google('subject-a', 'owner@example.test')['user_id'], admin)
         self.assertIsNone(self.store.resolve_or_link_verified_google('subject-b', 'owner@example.test'))
         self.assertEqual(self.store.resolve_or_link_verified_google('subject-a', 'changed@example.test')['user_id'], admin)
+        self.store.mutate(self.actor, 'user_create', {'display_name':'Other', 'email':'other@example.test'})
+        self.assertIsNone(self.store.resolve_or_link_verified_google('subject-a', 'other@example.test'))
         self.assertEqual(self.store.resolve_google_subject('subject-a')['role'], 'superadmin')
 
     def test_google_verified_email_rejects_pending_disabled_and_subject_conflicts(self):

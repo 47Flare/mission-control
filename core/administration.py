@@ -928,6 +928,15 @@ class AdministrationStore:
             db.execute("BEGIN IMMEDIATE")
             existing = db.execute("SELECT u.id,u.role,u.status FROM core_authentication_methods m JOIN core_users u ON u.id=m.user_id WHERE m.provider='google' AND m.provider_subject=?", (google_subject,)).fetchone()
             if existing:
+                try:
+                    current_email = _email(email)
+                except ValueError:
+                    db.rollback()
+                    return None
+                matches = db.execute("SELECT id FROM core_users WHERE email=? COLLATE NOCASE", (current_email,)).fetchall()
+                if len(matches) > 1 or (matches and matches[0]['id'] != existing['id']):
+                    db.rollback()
+                    return None
                 db.commit()
                 return {"user_id": existing['id'], "role": existing['role']} if existing['status'] == 'active' and existing['role'] in {'superadmin', 'client'} else None
             try:
