@@ -19,34 +19,30 @@ class ModularLoginTemplateTests(unittest.TestCase):
                 role=role, target=target, language=language
             )
 
-    def test_renders_portuguese_and_english_for_both_roles(self):
+    def test_renders_shared_identity_login_in_portuguese_and_english(self):
         cases = (
-            ("admin", "pt", "pt-PT", "área de administração"),
-            ("client", "pt", "pt-PT", "área de cliente"),
-            ("admin", "en", "en", "administration area"),
-            ("client", "en", "en", "customer area"),
+            ("pt", "pt-PT", "a tua identidade Atlas"),
+            ("en", "en", "your Atlas identity"),
         )
-        for role, language, html_language, expected_copy in cases:
-            with self.subTest(role=role, language=language):
-                html = self.render(role=role, language=language)
+        for language, html_language, expected_copy in cases:
+            with self.subTest(language=language):
+                html = self.render(language=language)
                 self.assertIn(f'<html lang="{html_language}">', html)
                 self.assertIn(expected_copy, html)
                 self.assertIn("Continuar com Google" if language == "pt" else "Continue with Google", html)
+                self.assertNotIn("Superadmin sign-in", html)
+                self.assertNotIn("Customer sign-in", html)
+                self.assertNotIn("?as=", html)
 
-    def test_uses_shared_login_endpoint_and_preserves_role_and_target(self):
-        for role, path in (
-            ("admin", "/dashboard/login/google"),
-            ("client", "/dashboard/login/google"),
-        ):
-            with self.subTest(role=role):
-                html = self.render(role=role, target="/dashboard/hosting?tab=sites")
-                href = html.split('class="button" href="', 1)[1].split('"', 1)[0]
-                parsed = urlsplit(unescape(href))
-                self.assertEqual(parsed.path, path)
-                self.assertEqual(parse_qs(parsed.query).get("as"), [role])
-                self.assertEqual(parse_qs(parsed.query)["next"], ["/dashboard/hosting?tab=sites"])
-                self.assertIn("Depois de iniciar sessão, continua para:", html)
-                self.assertIn("/dashboard/hosting?tab=sites", html)
+    def test_google_login_endpoint_does_not_encode_a_browser_selected_role(self):
+        html = self.render(target="/dashboard/hosting?tab=sites")
+        href = html.split('class="button" href="', 1)[1].split('"', 1)[0]
+        parsed = urlsplit(unescape(href))
+        self.assertEqual(parsed.path, "/dashboard/login/google")
+        self.assertNotIn("as", parse_qs(parsed.query))
+        self.assertEqual(parse_qs(parsed.query)["next"], ["/dashboard/hosting?tab=sites"])
+        self.assertIn("Depois de iniciar sessão, continua para:", html)
+        self.assertIn("/dashboard/hosting?tab=sites", html)
 
     def test_target_is_escaped_when_displayed_and_cannot_change_login_host(self):
         target = '" autofocus onfocus="alert(1) <script>alert(1)</script>'
