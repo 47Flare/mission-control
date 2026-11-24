@@ -18,6 +18,14 @@ from .oauth_state_sqlite import FlaskSessionBoundOAuthStateStore, SQLiteOAuthSta
 
 GOOGLE_ISSUER = "https://accounts.google.com"
 GOOGLE_CALLBACK = "https://mc.47flare.com/auth/google/callback"
+AUTHLIB_GOOGLE_STATE_PREFIX = "_state_core_google_"
+
+
+def _clear_pending_google_authorizations():
+    """Bound the browser session to one fresh Google transaction at a time."""
+    for key in tuple(session):
+        if isinstance(key, str) and key.startswith(AUTHLIB_GOOGLE_STATE_PREFIX):
+            session.pop(key, None)
 
 
 def _load_config(root):
@@ -77,6 +85,7 @@ def register_standalone_google(app, *, root, database_path, store, services,
     def login_start():
         # The account linked to the verified provider subject determines the
         # role. Never store or trust a browser-selected role for login.
+        _clear_pending_google_authorizations()
         session.pop("standalone_google_login_role", None)
         try:
             return redirect(flow.start())
@@ -102,16 +111,16 @@ def register_standalone_google(app, *, root, database_path, store, services,
         # Store only the canonical internal User ID and role in this session.
         session["standalone_google_link_user_id"] = identity.subject_id
         session["standalone_google_link_role"] = identity.role
+        _clear_pending_google_authorizations()
         try:
             response = redirect(flow.start())
-            binding_prefix = getattr(state_store, "KEY_PREFIX", "")
-            binding_count = (sum(1 for key in session if isinstance(key, str)
-                                 and binding_prefix and key.startswith(binding_prefix)))
+            session_binding_present = isinstance(
+                session.get(getattr(state_store, "SESSION_BINDING_KEY", "")), str)
             current_app.logger.info(
-                "Google link start prepared (link_context_present=%s; state_binding_count=%d; session_modified=%s)",
+                "Google link start prepared (link_context_present=%s; session_binding_present=%s; session_modified=%s)",
                 bool(session.get("standalone_google_link_user_id")
                      and session.get("standalone_google_link_role") == "superadmin"),
-                binding_count,
+                session_binding_present,
                 bool(getattr(session, "modified", False)),
             )
             return response
@@ -122,21 +131,17 @@ def register_standalone_google(app, *, root, database_path, store, services,
 
     @bp.get("/auth/google/callback")
     def google_callback():
-        state_value = request.args.get("state")
-        binding_prefix = getattr(state_store, "KEY_PREFIX", "")
-        try:
-            binding_key = state_store._session_key(state_value)
-            state_binding_present = isinstance(session.get(binding_key), str)
-        except (AttributeError, TypeError, ValueError):
-            state_binding_present = False
+        session_binding_present = isinstance(
+            session.get(getattr(state_store, "SESSION_BINDING_KEY", "")), str)
         link_context_present = bool(
             isinstance(session.get("standalone_google_link_user_id"), str)
             and session.get("standalone_google_link_role") == "superadmin")
         admin_session_present = bool(
             isinstance(session.get("standalone_admin_id"), str)
             and type(session.get("standalone_session_version")) is int)
-        binding_count = (sum(1 for key in session if isinstance(key, str)
-                             and binding_prefix and key.startswith(binding_prefix)))
+        legacy_binding_count = (sum(
+            1 for key in session if isinstance(key, str)
+            and key.startswith(getattr(state_store, "LEGACY_KEY_PREFIX", "\0"))))
         link_user_id = session.pop("standalone_google_link_user_id", None)
         link_role = session.pop("standalone_google_link_role", None)
         session.pop("standalone_google_login_role", None)
@@ -188,13 +193,13 @@ def register_standalone_google(app, *, root, database_path, store, services,
             if exc.code == "invalid_state":
                 cookie_name = current_app.config.get("SESSION_COOKIE_NAME", "session")
                 current_app.logger.warning(
-                    "Google callback rejected (invalid_state; state_failure=%s; session_cookie_present=%s; admin_session_present=%s; link_context_present=%s; state_binding_present=%s; state_binding_count=%d)",
+                    "Google callback rejected (invalid_state; state_failure=%s; session_cookie_present=%s; admin_session_present=%s; link_context_present=%s; session_binding_present=%s; legacy_binding_count=%d)",
                     exc.diagnostic_reason or "unspecified",
                     bool(request.cookies.get(cookie_name)),
                     admin_session_present,
                     link_context_present,
-                    state_binding_present,
-                    binding_count)
+                    session_binding_present,
+                    legacy_binding_count)
             elif exc.diagnostic_type:
                 current_app.logger.warning(
                     "Google callback rejected (%s; provider_type=%s; provider_code=%s)",
@@ -207,4 +212,3 @@ def register_standalone_google(app, *, root, database_path, store, services,
     app.register_blueprint(bp)
     app.extensions["47flare.identity.google_oidc"] = flow
     return True
-
