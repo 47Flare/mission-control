@@ -317,6 +317,16 @@ class CoreIdentityOAuthTests(unittest.TestCase):
                 self.flow.start()
             self.assertIsNone(self.sessions.current_identity())
 
+    def test_authorization_url_must_preserve_the_stored_state_exactly_once(self):
+        self.provider.authorization_url = lambda *_args: (
+            "https://oauth.example.invalid/authorize?state=not-the-stored-state")
+        with self.app.test_request_context("/"):
+            with self.assertRaisesRegex(OAuthFlowError, "authorization_state_mismatch"):
+                self.flow.start()
+        serialized = json.dumps(self._audit_rows())
+        self.assertIn("authorization_state_mismatch", serialized)
+        self.assertNotIn("not-the-stored-state", serialized)
+
     def test_oauth_state_store_failures_are_sanitized_and_audited(self):
         for operation in ("store", "consume"):
             flow = CoreOAuthFlow(
@@ -471,4 +481,3 @@ class CoreIdentityOAuthTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
-
