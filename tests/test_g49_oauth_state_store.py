@@ -123,6 +123,23 @@ class G49OAuthStateStoreTests(unittest.TestCase):
             self.assertEqual(wrapper.consume(state_b), nonce_b)
             self.assertNotIn(state_a, repr(dict(session)))
 
+    def test_session_binding_is_stable_and_legacy_per_state_markers_are_removed(self):
+        app = Flask("g49-synthetic-oauth-binding-migration")
+        app.secret_key = "synthetic-test-key-only"
+        wrapper = FlaskSessionBoundOAuthStateStore(self.store)
+        state_a, nonce_a = "m" * 48, "n" * 48
+        state_b, nonce_b = "o" * 48, "p" * 48
+        with app.test_request_context("/start"):
+            session[wrapper.LEGACY_KEY_PREFIX + "a" * 64] = "old-binding-marker"
+            wrapper.store(state_a, nonce_a)
+            binding = session[wrapper.SESSION_BINDING_KEY]
+            wrapper.store(state_b, nonce_b)
+            self.assertEqual(session[wrapper.SESSION_BINDING_KEY], binding)
+            self.assertFalse(any(
+                key.startswith(wrapper.LEGACY_KEY_PREFIX) for key in session))
+            self.assertEqual(wrapper.consume(state_a), nonce_a)
+            self.assertEqual(wrapper.consume(state_b), nonce_b)
+
     def test_session_wrapper_rejects_a_different_session(self):
         app = Flask("g49-synthetic-other-session")
         app.secret_key = "synthetic-test-key-only"
@@ -135,6 +152,8 @@ class G49OAuthStateStoreTests(unittest.TestCase):
         with app.test_request_context("/callback"):
             self.assertEqual(wrapper.consume_diagnostic(state).reason,
                              "session_binding_missing")
+        with app.test_request_context("/callback"):
+            self.assertIsNone(wrapper.consume(state))
 
     def test_store_failure_is_raised_without_logging_secrets(self):
         state, nonce, binding = "l" * 48, "m" * 48, "n" * 48
