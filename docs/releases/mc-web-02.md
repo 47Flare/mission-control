@@ -29,7 +29,7 @@ O site institucional não tem checkout Git no CT. O aplicador reprodutível e li
 - A página pública passou verificações de resposta: um único ícone; destino exacto `mc.47flare.com/dashboard/`; sem markup do modal, `/bo/login` ou `/auth/login.php` no HTML renderizado.
 - Sem sessão Core, `/dashboard/` responde 302 para `/dashboard/login`; o login responde 200 e oferece Google.
 - Em Chrome desktop e na viewport móvel 390×844, cliquei no ícone e cheguei ao Dashboard autorizado com a sessão Superadmin válida.
-- Após logout, a ligação institucional num contexto sem sessão chegou ao login Core. O início Google abriu o fornecedor e o login real terminou no Dashboard Superadmin. O logout tinha devolvido ao login Core; a autenticação foi repetida e terminou correctamente. Nenhuma credencial foi escrita pelo agente.
+- Em contexto sem sessão, a ligação institucional chegou ao login Core, onde a opção Google estava presente. Separadamente, no Chrome com a conta Google já autenticada, o logout devolveu ao login Core; o percurso Google real terminou no Dashboard Superadmin. Nenhuma credencial foi escrita pelo agente.
 - `git diff --check` passou. Não foi alterado nem validado o percurso de login de cliente.
 
 ## Git e recuperação
