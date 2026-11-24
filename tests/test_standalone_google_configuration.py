@@ -43,6 +43,42 @@ class StandaloneGoogleConfigurationTests(unittest.TestCase):
             self.assertEqual(legacy.status_code, 303)
             self.assertEqual(legacy.headers["Location"], "/dashboard/login/google")
 
+    def test_google_callback_invalid_state_logs_only_session_presence_flags(self):
+        with tempfile.TemporaryDirectory(prefix="atlas-google-state-diag-") as temp:
+            root = Path(temp) / "instance"
+            initialize_standalone_instance(root)
+            auth = LocalAuthStore(root / "standalone.sqlite3")
+            admin_id = auth.bootstrap_admin(
+                "owner@example.test", "Synthetic-Google-Passphrase-2031!")
+            config = {
+                "client_id": "synthetic-client-id.apps.googleusercontent.com",
+                "client_secret": "Synthetic-OAuth-Client-Secret-Not-Real-2031!",
+                "redirect_uri": "https://mc.47flare.com/auth/google/callback",
+            }
+            (root / "google-oauth.json").write_text(json.dumps(config), encoding="utf-8")
+            app = create_standalone_app(root)
+            client = app.test_client()
+            with client.session_transaction() as browser_session:
+                browser_session["standalone_admin_id"] = admin_id
+                browser_session["standalone_session_version"] = 1
+                browser_session["standalone_google_link_user_id"] = admin_id
+                browser_session["standalone_google_link_role"] = "superadmin"
+
+            with self.assertLogs(app.logger, level="WARNING") as captured:
+                response = client.get(
+                    "/auth/google/callback?state=" + "s" * 40 + "&code=synthetic-code")
+
+            self.assertEqual(response.status_code, 403)
+            self.assertIn("state_failure=session_binding_missing", captured.output[0])
+            self.assertIn("session_cookie_present=True", captured.output[0])
+            self.assertIn("admin_session_present=True", captured.output[0])
+            self.assertIn("link_context_present=True", captured.output[0])
+            self.assertIn("state_binding_present=False", captured.output[0])
+            self.assertIn("state_binding_count=0", captured.output[0])
+            self.assertNotIn(admin_id, captured.output[0])
+            self.assertNotIn("synthetic-code", captured.output[0])
+
+
 
 if __name__ == "__main__":
     unittest.main()
