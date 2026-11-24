@@ -19,10 +19,23 @@ can request one using the endpoint below. Responses are `no-store` and use
 | `POST /auth/password-recovery` | Form or JSON `{ "email": "…" }`, plus CSRF | Always `202 {"status":"accepted","message":"Se a conta puder recuperar password, receberá uma ligação por email."}` |
 | `POST /auth/password-reset` | Form or JSON `{ "token":"…", "new_password":"…" }`, plus CSRF | `200 {"status":"password_updated"}` or generic `400 {"error":"reset_link_invalid_or_expired"}` |
 
-Seth's page should place the token in the URL fragment, read it in client
-JavaScript, then POST it in the request body. Fragments are not sent to HTTP
-servers, access logs, or the `Referer` header. The backend never accepts reset
-origins from `Host`, query parameters, or the browser.
+## Browser pages
+
+The standalone login links to `GET /dashboard/password-recovery`. That page
+posts the email to the recovery endpoint with the Core session CSRF token and
+always presents the same accepted message. The reset link opens
+`GET /dashboard/reset-password`; its external, same-origin script reads the
+bearer token from the URL fragment, removes the fragment from browser history,
+and submits the token and new password to the reset endpoint. Invalid and
+expired links share the backend's generic error state. Both pages are PT/EN,
+responsive, `no-store`, and `no-referrer`; the login keeps its Google link.
+
+The pages use `/static/standalone-auth.css` and `/static/password-recovery.js`
+under the existing self-only script policy. They do not use inline scripts,
+place the reset token in a query string, or submit a password to a third party.
+Fragments are not sent to HTTP servers, access logs, or the `Referer` header.
+The backend never accepts reset origins from `Host`, query parameters, or the
+browser.
 
 ## Delivery and configuration
 

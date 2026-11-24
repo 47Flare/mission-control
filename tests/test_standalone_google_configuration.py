@@ -26,7 +26,8 @@ class StandaloneGoogleConfigurationTests(unittest.TestCase):
                 "redirect_uri": "https://mc.47flare.com/auth/google/callback",
             }), encoding="utf-8")
             app = create_standalone_app(root)
-            page = app.test_client().get("/dashboard/login")
+            client = app.test_client()
+            page = client.get("/dashboard/login")
             self.assertEqual(page.status_code, 200)
             self.assertIn(b"47Flare Mission Control", page.data)
             self.assertIn(b'action="/dashboard/login"', page.data)
@@ -36,16 +37,19 @@ class StandaloneGoogleConfigurationTests(unittest.TestCase):
             self.assertIn(b'href="/dashboard/login/google"', page.data)
             self.assertIn("Continuar com Google".encode(), page.data)
             self.assertIn(b"google-g.png", page.data)
-            self.assertIn(b".auth-shell", page.data)
+            self.assertIn(b'/static/standalone-auth.css', page.data)
+            with client.get('/static/standalone-auth.css') as css:
+                self.assertEqual(css.status_code, 200)
+                self.assertIn(b'.auth-shell', css.data)
             self.assertIn("Esqueceste-te da password?".encode(), page.data)
-            self.assertIn(b"password-recovery-info", page.data)
+            self.assertIn(b'href="/dashboard/password-recovery"', page.data)
             self.assertNotIn(b"/auth/login.php", page.data)
             self.assertNotIn(b"/dashboard/\"", page.data)
             rules = {rule.rule for rule in app.url_map.iter_rules()}
             self.assertIn("/auth/password-reset/csrf", rules)
             self.assertIn("/auth/password-recovery", rules)
             self.assertIn("/auth/password-reset", rules)
-            for asset in ("standalone-login.js", "google-g.png"):
+            for asset in ("standalone-login.js", "password-recovery.js", "google-g.png"):
                 with app.test_client().get("/static/" + asset) as response:
                     self.assertEqual(response.status_code, 200)
 

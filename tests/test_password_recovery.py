@@ -1,4 +1,5 @@
 import hashlib
+import re
 import secrets
 import sqlite3
 import tempfile
@@ -228,6 +229,57 @@ class PasswordRecoveryTests(unittest.TestCase):
         malformed = client.post("/auth/password-reset", json=["not", "an", "object"],
                                 headers={"X-CSRF-Token": token})
         self.assertEqual(malformed.status_code, 400)
+
+    def test_recovery_pages_are_localized_private_and_use_external_csp_safe_script(self):
+        csrf = SessionCSRF(session_token_key="csrf", form_token_fields=("csrf",))
+        mailer = FakeMailer()
+        app = Flask(__name__, template_folder=str(Path(__file__).parents[1] / "templates"))
+        app.secret_key = "test-only-secret-key"
+        register_password_recovery(app, store=self.store, csrf=csrf, mailer=mailer,
+                                   public_origin="https://mc.47flare.com")
+        client = app.test_client()
+
+        recovery = client.get("/dashboard/password-recovery")
+        reset = client.get("/dashboard/reset-password", headers={"Accept-Language": "en"})
+        self.assertEqual(recovery.status_code, 200)
+        self.assertEqual(recovery.headers["Cache-Control"], "no-store")
+        self.assertEqual(recovery.headers["Referrer-Policy"], "no-referrer")
+        self.assertIn('action="/auth/password-recovery"', recovery.get_data(as_text=True))
+        self.assertIn('href="/dashboard/password-recovery"',
+                      Path(__file__).parents[1].joinpath("templates", "standalone_login.html")
+                      .read_text(encoding="utf-8"))
+        recovery_html = recovery.get_data(as_text=True)
+        self.assertIn("/static/password-recovery.js", recovery_html)
+        self.assertNotIn("<script>", recovery_html)
+        self.assertIn("Set a new password", reset.get_data(as_text=True))
+        self.assertEqual(reset.status_code, 200)
+        self.assertEqual(reset.headers["Cache-Control"], "no-store")
+        self.assertEqual(reset.headers["Referrer-Policy"], "no-referrer")
+        self.assertIn('lang="en"', reset.get_data(as_text=True))
+        self.assertIn('action="/auth/password-reset"', reset.get_data(as_text=True))
+        self.assertIn('minlength="14"', reset.get_data(as_text=True))
+        reset_html = reset.get_data(as_text=True)
+        self.assertIn("/static/password-recovery.js", reset_html)
+        self.assertNotIn("<script>", reset_html)
+        self.assertIn('id="reset-login-link"', reset_html)
+        self.assertIn('href="/dashboard/password-recovery"', reset_html)
+        script = Path(__file__).parents[1].joinpath(
+            "core", "static", "password-recovery.js").read_text(encoding="utf-8")
+        self.assertIn("let token = ''", script)
+        self.assertIn("response.status === 200", script)
+        self.assertIn("response.status === 400", script)
+        self.assertIn("copy.invalidLink", script)
+        self.assertIn("copy.requestError", script)
+        self.assertIn("copy.resetError", script)
+        self.assertIn("window.history.replaceState", script)
+        csrf_match = re.search(r'name="csrf_token" value="([^"]+)"', recovery_html)
+        self.assertIsNotNone(csrf_match)
+        submitted = client.post("/auth/password-recovery",
+            json={"email": "client@example.invalid"},
+            headers={"X-CSRF-Token": csrf_match.group(1)})
+        self.assertEqual(submitted.status_code, 202)
+        self.assertEqual(submitted.json.get("status"), "accepted")
+        self.assertEqual(len(mailer.submissions), 1)
 
     def test_failed_email_cancels_token_and_origin_is_configured_not_host_derived(self):
         mailer = FakeMailer(state="failed")

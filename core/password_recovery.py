@@ -19,7 +19,8 @@ import sqlite3
 import time
 from urllib.parse import quote, urlsplit
 
-from flask import Blueprint, abort, current_app, jsonify, request
+from flask import (Blueprint, abort, current_app, jsonify, render_template,
+                   request)
 
 
 TOKEN_TTL_SECONDS = 30 * 60
@@ -287,6 +288,27 @@ def register_password_recovery(app, *, store, csrf, mailer, public_origin):
         response.headers["Pragma"] = "no-cache"
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
+
+    def private_page(template, language):
+        response = current_app.make_response(render_template(
+            template, language=language, csrf=csrf.token(),
+            recovery_available=current_app.extensions.get(
+                "47flare.password_recovery.enabled") is True,
+            reset_available=bool(public_origin)))
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+    @bp.get("/dashboard/password-recovery")
+    def recovery_page():
+        language = request.accept_languages.best_match(["pt", "en"]) or "pt"
+        return private_page("password_recovery_request.html", language)
+
+    @bp.get("/dashboard/reset-password")
+    def reset_page():
+        language = request.accept_languages.best_match(["pt", "en"]) or "pt"
+        return private_page("password_reset.html", language)
 
     @bp.get("/auth/password-reset/csrf")
     def reset_csrf():
