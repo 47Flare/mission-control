@@ -415,6 +415,18 @@ def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state
     dev_environment = os.environ.get("CORE_ENVIRONMENT", "").strip().casefold() == "development"
     explicitly_noncommercial = os.environ.get("CORE_COMMERCIAL_PRODUCTION", "").strip() == "0"
     dev_test_users_host_enabled = dev_environment and explicitly_noncommercial
+    dev_test_automation_enabled = (dev_test_users_host_enabled
+        and os.environ.get("CORE_DEV_TEST_AUTOMATION_ENABLED", "").strip() == "1")
+    dev_test_automation_credentials = None
+    if dev_test_automation_enabled:
+        from .dev_test_automation import load_credentials, DevTestAgentCredentialError
+        dev_test_automation_credentials = os.environ.get(
+            "CORE_DEV_TEST_AUTOMATION_CREDENTIALS_FILE", "")
+        try:
+            load_credentials(dev_test_automation_credentials)
+        except DevTestAgentCredentialError as exc:
+            raise StandaloneConfigurationError(
+                "DEV test automation credentials are invalid") from exc
     administration = AdministrationStore(
         database_path, dev_test_users_host_enabled=dev_test_users_host_enabled)
     auth = create_local_auth_components(database_path, rate_limit_key=rate_limit_key,
@@ -451,12 +463,14 @@ def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state
         audit=auth.services.audit)
     gateway_readiness = {}
 
-    def sql_gateway_target_ready(*, target_id, account_id, server_id, resource_id):
+    def sql_gateway_target_ready(*, target_id, account_id, server_id, resource_id,
+                                 permission="sql-manager:view"):
         check = gateway_readiness.get("check")
         if not callable(check):
             return False
         return check(target_id=target_id, account_id=account_id,
-                     server_id=server_id, resource_id=resource_id)
+                     server_id=server_id, resource_id=resource_id,
+                     permission=permission)
 
     from .sql_manager_port import SqlManagerHostPort
     sql_manager_port = SqlManagerHostPort(
@@ -568,6 +582,7 @@ def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state
     app.extensions["47flare.standalone.config"] = config
     app.extensions["47flare.administration.store"] = administration
     app.extensions["47flare.dev_test_users.host_enabled"] = dev_test_users_host_enabled
+    app.extensions["47flare.dev_test_automation.enabled"] = dev_test_automation_enabled
     app.extensions["47flare.plugin_configuration.store"] = plugin_config
     app.extensions["47flare.resource_registry"] = resource_registry
     app.extensions["47flare.plugin_event_outbox"] = event_outbox
@@ -589,16 +604,21 @@ def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state
     except Exception as exc:
         raise StandaloneConfigurationError("standalone application gateway configuration is invalid") from exc
     if gateway_host is not None:
-        def check_sql_gateway_target(*, target_id, account_id, server_id, resource_id):
+        def check_sql_gateway_target(*, target_id, account_id, server_id, resource_id,
+                                     permission="sql-manager:view"):
             policies = [policy for (_gateway, target), policy in gateway_host.policies.items()
                         if target == target_id]
             if len(policies) != 1:
                 return False
             policy = policies[0]
+            expected_required = (("sql-manager:view",)
+                                 if permission == "sql-manager:sql-write" else ())
             if (policy.plugin_id != "sql-manager"
                     or policy.service_key != "sql-manager.sql"
-                    or policy.permission != "sql-manager:view"
                     or policy.resource_type != "database"
+                    or policy.permission != permission
+                    or tuple(policy.required_permissions) != expected_required
+                    or permission not in manager.permissions
                     or policy.broker_id is None
                     or policy.gateway_id not in set(gateway_host.certificates.values())
                     or policy.broker_id not in set(gateway_host.broker_certificates.values())
@@ -667,6 +687,10 @@ def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state
                                  auth.csrf, manager)
     from .administration_routes import register_administration_routes
     register_administration_routes(app, administration, getattr(auth, "client_access", None))
+    if dev_test_automation_enabled:
+        from .dev_test_automation import create_blueprint
+        app.register_blueprint(create_blueprint(
+            store=administration, credentials_path=dev_test_automation_credentials))
     from .phase_b_routes import register_phase_b_routes
     register_phase_b_routes(app, administration)
     if getattr(auth, "client_access", None) is not None:
@@ -699,7 +723,9 @@ def _serve_application_gateway_host(instance_root: str | Path, bind: str, port: 
                                     client_ca: str | Path) -> int:
     from .application_gateway import (create_gateway_authorization_app,
                                       create_mtls_server)
-    core_app = create_standalone_app(instance_root)
+    # This isolated mTLS authorization service must never acknowledge plugin
+    # composition on behalf of the separately running Dashboard process.
+    core_app = create_standalone_app(instance_root, acknowledge_plugin_state=False)
     host = core_app.extensions.get("47flare.application_gateway.host")
     if host is None:
         raise SystemExit("application gateway host allowlist is not configured")

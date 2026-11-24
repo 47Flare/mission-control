@@ -14,6 +14,65 @@ from core.standalone_google import _clear_pending_google_authorizations
 
 
 class StandaloneGoogleConfigurationTests(unittest.TestCase):
+    def test_login_experience_keeps_core_auth_contract_and_registers_recovery_api(self):
+        with tempfile.TemporaryDirectory(prefix="atlas-login-ui-") as temp:
+            root = Path(temp) / "instance"
+            initialize_standalone_instance(root)
+            LocalAuthStore(root / "standalone.sqlite3").bootstrap_admin(
+                "owner@example.test", "Synthetic-Login-Passphrase-2031!")
+            (root / "google-oauth.json").write_text(json.dumps({
+                "client_id": "synthetic-client-id.apps.googleusercontent.com",
+                "client_secret": "Synthetic-OAuth-Client-Secret-Not-Real-2031!",
+                "redirect_uri": "https://mc.47flare.com/auth/google/callback",
+            }), encoding="utf-8")
+            app = create_standalone_app(root)
+            page = app.test_client().get("/dashboard/login")
+            self.assertEqual(page.status_code, 200)
+            self.assertIn(b"47Flare Mission Control", page.data)
+            self.assertIn(b'action="/dashboard/login"', page.data)
+            self.assertIn(b'name="csrf_token"', page.data)
+            self.assertIn(b'autocomplete="username"', page.data)
+            self.assertIn(b'autocomplete="current-password"', page.data)
+            self.assertIn(b'href="/dashboard/login/google"', page.data)
+            self.assertIn("Continuar com Google".encode(), page.data)
+            self.assertIn(b"google-g.png", page.data)
+            self.assertIn(b".auth-shell", page.data)
+            self.assertIn("Esqueceste-te da password?".encode(), page.data)
+            self.assertIn(b"password-recovery-info", page.data)
+            self.assertNotIn(b"/auth/login.php", page.data)
+            self.assertNotIn(b"/dashboard/\"", page.data)
+            rules = {rule.rule for rule in app.url_map.iter_rules()}
+            self.assertIn("/auth/password-reset/csrf", rules)
+            self.assertIn("/auth/password-recovery", rules)
+            self.assertIn("/auth/password-reset", rules)
+            for asset in ("standalone-login.js", "google-g.png"):
+                with app.test_client().get("/static/" + asset) as response:
+                    self.assertEqual(response.status_code, 200)
+
+    def test_login_copy_supports_english_and_generic_invalid_credentials(self):
+        with tempfile.TemporaryDirectory(prefix="atlas-login-copy-") as temp:
+            root = Path(temp) / "instance"
+            initialize_standalone_instance(root)
+            LocalAuthStore(root / "standalone.sqlite3").bootstrap_admin(
+                "owner@example.test", "Synthetic-Login-Passphrase-2031!")
+            (root / "google-oauth.json").write_text(json.dumps({
+                "client_id": "synthetic-client-id.apps.googleusercontent.com",
+                "client_secret": "Synthetic-OAuth-Client-Secret-Not-Real-2031!",
+                "redirect_uri": "https://mc.47flare.com/auth/google/callback",
+            }), encoding="utf-8")
+            app = create_standalone_app(root)
+            english = app.test_client().get(
+                "/dashboard/login", headers={"Accept-Language": "en"})
+            self.assertIn(b"Continue with Google", english.data)
+            self.assertIn(b"Forgot your password?", english.data)
+            with app.test_request_context("/", headers={"Accept-Language": "en"}):
+                from core.local_auth import _invalid_credentials
+                from core.csrf import SessionCSRF
+                response = _invalid_credentials(SessionCSRF())
+            self.assertEqual(response.status_code, 401)
+            self.assertIn(b"Invalid credentials or account unavailable.", response.data)
+            self.assertNotIn(b"owner@example.test", response.data)
+
     def test_active_clients_link_by_verified_email_keep_account_scope_and_relogin_by_subject(self):
         from core.administration import AdministrationStore
         from core.oauth import VerifiedOAuthIdentity
