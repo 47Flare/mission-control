@@ -665,6 +665,8 @@ def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state
     register_password_recovery(
         app, store=recovery_store, csrf=auth.csrf, mailer=mailer,
         public_origin=configured_public_origin())
+    from .password_recovery_pages import register_password_recovery_pages
+    register_password_recovery_pages(app, csrf=auth.csrf)
     from .notifications import NotificationDispatcher
     notification_policies = {
         plugin_id: source.manifest.notification_events

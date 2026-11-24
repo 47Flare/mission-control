@@ -38,7 +38,7 @@ class StandaloneGoogleConfigurationTests(unittest.TestCase):
             self.assertIn(b"google-g.png", page.data)
             self.assertIn(b".auth-shell", page.data)
             self.assertIn("Esqueceste-te da password?".encode(), page.data)
-            self.assertIn(b"password-recovery-info", page.data)
+            self.assertIn(b"/dashboard/forgot-password", page.data)
             self.assertNotIn(b"/auth/login.php", page.data)
             self.assertNotIn(b"/dashboard/\"", page.data)
             rules = {rule.rule for rule in app.url_map.iter_rules()}
@@ -48,6 +48,36 @@ class StandaloneGoogleConfigurationTests(unittest.TestCase):
             for asset in ("standalone-login.js", "google-g.png"):
                 with app.test_client().get("/static/" + asset) as response:
                     self.assertEqual(response.status_code, 200)
+            with app.test_client().get("/static/password-recovery.js") as response:
+                self.assertEqual(response.status_code, 200)
+
+    def test_password_recovery_pages_follow_core_contract_and_protect_token_fragment(self):
+        with tempfile.TemporaryDirectory(prefix="atlas-password-recovery-pages-") as temp:
+            root = Path(temp) / "instance"
+            initialize_standalone_instance(root)
+            LocalAuthStore(root / "standalone.sqlite3").bootstrap_admin(
+                "owner@example.test", "Synthetic-Recovery-Passphrase-2031!")
+            app = create_standalone_app(root)
+            client = app.test_client()
+            request_page = client.get("/dashboard/forgot-password")
+            self.assertEqual(request_page.status_code, 200)
+            self.assertEqual(request_page.headers["Cache-Control"], "no-store")
+            self.assertEqual(request_page.headers["Referrer-Policy"], "no-referrer")
+            self.assertIn(b'action="/auth/password-recovery"', request_page.data)
+            self.assertIn(b'name="csrf_token"', request_page.data)
+            self.assertIn(b'autocomplete="email"', request_page.data)
+            self.assertIn(b"password-recovery.js", request_page.data)
+            self.assertIn(b"/dashboard/login", request_page.data)
+
+            reset_page = client.get("/dashboard/reset-password")
+            self.assertEqual(reset_page.status_code, 200)
+            self.assertEqual(reset_page.headers["Cache-Control"], "no-store")
+            self.assertEqual(reset_page.headers["Referrer-Policy"], "no-referrer")
+            self.assertIn(b'action="/auth/password-reset"', reset_page.data)
+            self.assertIn(b'autocomplete="new-password"', reset_page.data)
+            js = client.get("/static/password-recovery.js")
+            self.assertIn(b"/auth/password-reset/csrf", js.data)
+            self.assertIn(b"X-CSRF-Token", js.data)
 
     def test_login_copy_supports_english_and_generic_invalid_credentials(self):
         with tempfile.TemporaryDirectory(prefix="atlas-login-copy-") as temp:
