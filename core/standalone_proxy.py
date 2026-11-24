@@ -28,15 +28,29 @@ def resolve_trusted_proxy(value: str) -> frozenset[str]:
 class TrustedHttpsProxy:
     """Trust scheme/host metadata only from the configured reverse-proxy host."""
 
-    def __init__(self, app, *, trusted_addresses, public_host):
+    def __init__(self, app, *, trusted_addresses, public_host, public_hosts=None):
         if not trusted_addresses or not isinstance(public_host, str):
             raise ValueError("trusted_proxy_configuration_invalid")
         normalized_host = public_host.strip().lower().rstrip(".")
-        if not normalized_host or "/" in normalized_host or ":" in normalized_host:
+        if (not normalized_host or "/" in normalized_host or ":" in normalized_host
+                or len(normalized_host) > 253
+                or any(not label or len(label) > 63 for label in normalized_host.split("."))):
             raise ValueError("public_host_invalid")
         self.app = app
         self.trusted_addresses = frozenset(trusted_addresses)
         self.public_host = normalized_host
+        hosts = {normalized_host}
+        if public_hosts is not None:
+            for value in public_hosts:
+                if not isinstance(value, str):
+                    raise ValueError("public_host_invalid")
+                candidate = value.strip().lower().rstrip(".")
+                if (not candidate or "/" in candidate or ":" in candidate
+                        or any(not label or len(label) > 63 for label in candidate.split("."))
+                        or len(candidate) > 253):
+                    raise ValueError("public_host_invalid")
+                hosts.add(candidate)
+        self.public_hosts = frozenset(hosts)
 
     @staticmethod
     def _reject(start_response, status, message):
@@ -61,9 +75,10 @@ class TrustedHttpsProxy:
         forwarded_host = environ.get("HTTP_X_FORWARDED_HOST", "").strip().lower().rstrip(".")
         if forwarded_proto != "https":
             return self._reject(start_response, "400 Bad Request", "HTTPS required")
-        if host not in {self.public_host, self.public_host + ":443"}:
+        accepted_hosts = self.public_hosts | frozenset(item + ":443" for item in self.public_hosts)
+        if host not in accepted_hosts:
             return self._reject(start_response, "421 Misdirected Request", "Invalid host")
-        if forwarded_host and forwarded_host not in {self.public_host, self.public_host + ":443"}:
+        if forwarded_host and forwarded_host not in accepted_hosts:
             return self._reject(start_response, "421 Misdirected Request", "Invalid forwarded host")
 
         # Caddy appends the actual peer to X-Forwarded-For. Use only the
@@ -103,8 +118,11 @@ def create_profile_app(app_factory, environment):
         raise RuntimeError("HTTPS profile requires FLAREBO_STANDALONE_PUBLIC_HOST")
     addresses = resolve_trusted_proxy(
         environment.get("FLAREBO_STANDALONE_TRUSTED_PROXY", ""))
+    compat_value = environment.get("FLAREBO_STANDALONE_PUBLIC_COMPAT_HOSTS", "")
+    compat_hosts = tuple(item.strip() for item in compat_value.split(",") if item.strip())
     app = app_factory(instance_root)
     app.config["SESSION_COOKIE_SECURE"] = True
     app.wsgi_app = TrustedHttpsProxy(
-        app.wsgi_app, trusted_addresses=addresses, public_host=public_host)
+        app.wsgi_app, trusted_addresses=addresses, public_host=public_host,
+        public_hosts=compat_hosts)
     return app

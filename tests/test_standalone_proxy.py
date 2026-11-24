@@ -92,11 +92,35 @@ class StandaloneProxyBoundaryTests(unittest.TestCase):
             "FLAREBO_STANDALONE_PROFILE": "proxy-https",
             "FLAREBO_STANDALONE_TRUSTED_PROXY": "192.0.2.10",
             "FLAREBO_STANDALONE_PUBLIC_HOST": "core.47flare.com",
+            "FLAREBO_STANDALONE_PUBLIC_COMPAT_HOSTS": "mc.47flare.com",
         })
         self.assertIs(result, app)
         self.assertIs(result.config["SESSION_COOKIE_SECURE"], True)
         self.assertIsInstance(result.wsgi_app, TrustedHttpsProxy)
         self.assertIs(result.wsgi_app.app, inner)
+        self.assertEqual(result.wsgi_app.public_hosts,
+                         frozenset({"core.47flare.com", "mc.47flare.com"}))
+
+    def test_proxy_profile_accepts_only_explicit_compatibility_hosts(self):
+        proxy = TrustedHttpsProxy(
+            self.proxy.app, trusted_addresses={"192.0.2.10"},
+            public_host="mc.47flare.com", public_hosts=("core.47flare.com",))
+        result = {}
+
+        def start_response(status, _headers):
+            result["status"] = status
+
+        base = {"REMOTE_ADDR": "192.0.2.10", "HTTP_X_FORWARDED_PROTO": "https",
+                "HTTP_X_FORWARDED_FOR": "198.51.100.20", "wsgi.url_scheme": "http"}
+        for host in ("mc.47flare.com", "mc.47flare.com:443",
+                     "core.47flare.com", "core.47flare.com:443"):
+            proxy({**base, "HTTP_HOST": host}, start_response)
+            self.assertEqual(result["status"], "200 OK")
+        before = len(self.calls)
+        for host in ("47flare.com", "evil.example", "core.47flare.com.evil.example"):
+            proxy({**base, "HTTP_HOST": host}, start_response)
+            self.assertTrue(result["status"].startswith("421"))
+        self.assertEqual(len(self.calls), before)
 
     def test_unknown_profile_fails_closed(self):
         with self.assertRaisesRegex(RuntimeError, "explicit supported profile"):

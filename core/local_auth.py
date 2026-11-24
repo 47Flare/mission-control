@@ -528,6 +528,77 @@ class LocalAuthStore:
         """Public integration spelling for credential verification."""
         return self.authenticate(username, password, remote_addr)
 
+    def authenticate_identity(self, username: str, password: str,
+                              remote_addr: str | None, *,
+                              client_store=None, allow_test_users=False):
+        """Authenticate without accepting a browser-selected role.
+
+        Both stored credential candidates are checked against the shared
+        persistent throttle. Exactly one active identity must match; an
+        identifier collision that validates for both roles fails closed.
+        """
+        normalized = (username.strip().casefold()
+                      if isinstance(username, str) and 0 < len(username) <= 254
+                      and not any(ord(ch) < 32 for ch in username) else None)
+        keys = self._bucket_keys(normalized, remote_addr)
+        try:
+            admitted = self._reserve_attempt(keys)
+        except Exception:
+            _dummy_verify(password)
+            _dummy_verify(password)
+            raise
+        if not admitted:
+            _dummy_verify(password)
+            _dummy_verify(password)
+            return None
+
+        admin = None
+        if normalized is not None:
+            connection = self._connect()
+            try:
+                admin = connection.execute(
+                    "SELECT admin_id,username,password_hash,role,active,session_version "
+                    "FROM standalone_admins WHERE username=? COLLATE NOCASE",
+                    (normalized,)).fetchone()
+            finally:
+                connection.close()
+        client = None
+        if client_store is not None:
+            db = client_store._connect()
+            try:
+                test_enabled = (allow_test_users is True
+                                and client_store.dev_test_users_enabled())
+                client = db.execute(
+                    "SELECT u.id,u.status,u.is_test,c.password_hash,c.session_version,"
+                    "c.must_change_password "
+                    "FROM core_users u JOIN core_client_credentials c ON c.user_id=u.id "
+                    "WHERE u.email=? COLLATE NOCASE AND u.role='client' "
+                    "AND (u.is_test=0 OR ?=1)",
+                    (normalized or "", 1 if test_enabled else 0)).fetchone()
+            finally:
+                db.close()
+
+        admin_password_ok = (_verify_password(password, admin["password_hash"])
+                             if admin is not None else _dummy_verify(password))
+        client_password_ok = (_verify_password(password, client["password_hash"])
+                              if client is not None else _dummy_verify(password))
+        admin_matches = bool(admin is not None and admin_password_ok
+                             and admin["active"] == 1 and admin["role"] == "superadmin")
+        client_matches = bool(client is not None and client_password_ok
+                              and client["status"] == "active"
+                              and (client["is_test"] == 0 or allow_test_users is True))
+        if admin_matches == client_matches:
+            self._record_auth_failure(normalized)
+            return None
+
+        self._clear_attempts(keys)
+        if admin_matches:
+            return VerifiedLogin(Identity(str(admin["admin_id"]), None,
+                                          "superadmin", True))
+        return VerifiedLogin(Identity(str(client["id"]), None, "client", True),
+                             int(client["session_version"]),
+                             bool(client["must_change_password"]))
+
     def revoke_admin_sessions(self, admin_id: str, *, expected_session_version: int) -> bool:
         """Advance the epoch only when the signed session still has the current version."""
         if type(expected_session_version) is not int or expected_session_version < 1:
@@ -657,6 +728,13 @@ class _LocalAuthorization:
 
 
 @dataclass(frozen=True)
+class VerifiedLogin:
+    identity: Identity
+    client_session_version: int | None = None
+    client_must_change_password: bool = False
+
+
+@dataclass(frozen=True)
 class LocalAuthComponents:
     services: CoreServices
     login_blueprint: Blueprint
@@ -716,11 +794,8 @@ def _create_local_login_blueprint(store, identity, sessions, csrf, client_access
                                 else "/dashboard/select-account", code=303)
             return redirect("/dashboard/", code=303)
         language = request.accept_languages.best_match(["pt", "en"]) or "pt"
-        role = request.args.get("as", "client")
-        if role not in {"superadmin", "client"}:
-            role = "superadmin"
         response = current_app.make_response(render_template(
-            "standalone_login.html", csrf=csrf.token(), language=language, login_as=role,
+            "standalone_login.html", csrf=csrf.token(), language=language,
             password_changed=request.args.get("password_changed") == "1",
             activated=request.args.get("activated") == "1", error=None,
             google_enabled=current_app.extensions.get("47flare.google_oidc.enabled") is True))
@@ -731,7 +806,7 @@ def _create_local_login_blueprint(store, identity, sessions, csrf, client_access
     def password_change_page():
         active = identity.current_identity()
         if active is None:
-            return redirect("/dashboard/login?as=superadmin", code=303)
+            return redirect("/dashboard/login", code=303)
         if active.role != "superadmin":
             abort(403)
         return render_template("standalone_password_change.html", csrf=csrf.token())
@@ -767,7 +842,7 @@ def _create_local_login_blueprint(store, identity, sessions, csrf, client_access
         if gateway_host is not None:
             gateway_host.revoke_binding(session.get("standalone_gateway_binding"))
         sessions.invalidate()
-        return redirect("/dashboard/login?as=superadmin&password_changed=1", code=303)
+        return redirect("/dashboard/login?password_changed=1", code=303)
 
     @bp.post("/dashboard/login")
     def login_submit():
@@ -775,47 +850,40 @@ def _create_local_login_blueprint(store, identity, sessions, csrf, client_access
 
     @bp.post("/dashboard/client/login")
     def legacy_client_login_submit():
-        return _submit_login(role_override="client")
+        return _submit_login()
 
-    def _submit_login(role_override=None):
+    def _submit_login():
         if csrf.validate_current_request() is not True:
-            abort(400)
-        login_as = role_override or request.form.get("login_as", "superadmin")
-        if login_as not in {"superadmin", "client"}:
             abort(400)
         username = request.form.get("username", request.form.get("email", ""))
         password = request.form.get("password", "")
         if len(username) > 254 or len(password) > _PASSWORD_MAX:
             _dummy_verify(password)
-            return _invalid_credentials(csrf, login_as)
-        if login_as == "client":
-            if client_access is None:
-                _dummy_verify(password)
-                return _invalid_credentials(csrf, login_as)
+            return _invalid_credentials(csrf)
+        try:
+            authenticated = store.authenticate_identity(
+                username, password, request.remote_addr,
+                client_store=(client_access.store if client_access else None),
+                allow_test_users=True)
+        except Exception:
+            current_app.logger.error("standalone identity authentication unavailable")
+            return "O serviço de autenticação está indisponível.", 503
+        if authenticated is None:
+            store.emit("auth.login", {"actor_hash": "anonymous", "result": "denied"})
+            return _invalid_credentials(csrf)
+        if authenticated.identity.role == "client":
+            identity_value = authenticated.identity
             try:
-                authenticated = client_access.store.authenticate_client(
-                    username, password, auth_store=store, remote_addr=request.remote_addr)
+                if client_access is None or not client_access.establish_identity(
+                        identity_value.subject_id,
+                        expected_session_version=authenticated.client_session_version):
+                    store.emit("auth.login", {"actor_hash": "anonymous", "result": "denied"})
+                    return _invalid_credentials(csrf)
             except Exception:
-                current_app.logger.error("standalone client authentication unavailable")
+                current_app.logger.error("standalone client session establishment failed")
                 return "O serviço de autenticação está indisponível.", 503
-            if authenticated is None:
-                store.emit("auth.client_login", {"actor_hash": "anonymous", "result": "denied"})
-                return _invalid_credentials(csrf, login_as)
-            old_binding = session.get("standalone_gateway_binding")
-            gateway_host = current_app.extensions.get("47flare.application_gateway.host")
-            if gateway_host is not None:
-                gateway_host.revoke_binding(old_binding)
-            session.clear()
-            session.permanent = True
-            session["standalone_client_id"], session["standalone_client_version"] = authenticated
-            session["standalone_gateway_binding"] = secrets.token_urlsafe(32)
-            if gateway_host is not None:
-                gateway_host.activate_binding(
-                    session_binding=session["standalone_gateway_binding"],
-                    subject_id=authenticated[0], role="client",
-                    session_version=authenticated[1])
-            store.emit("auth.client_login", {
-                "actor_hash": authenticated[0], "result": "authenticated"})
+            store.emit("auth.login", {
+                "actor_hash": identity_value.subject_id, "result": "authenticated"})
             if client_access.password_change_required():
                 return redirect("/dashboard/client/password", code=303)
             contexts = client_access.contexts()
@@ -828,21 +896,14 @@ def _create_local_login_blueprint(store, identity, sessions, csrf, client_access
                 client_access.select(contexts[0]["account_id"])
                 return redirect("/dashboard/client/", code=303)
             return redirect("/dashboard/select-account", code=303)
+        identity_value = authenticated.identity
         try:
-            authenticated = store.verify_login(username, password, request.remote_addr)
-        except Exception:
-            current_app.logger.error("standalone local authentication unavailable")
-            return "O serviço de autenticação está indisponível.", 503
-        if authenticated is None:
-            store.emit("auth.local_login", {"actor_hash": "anonymous", "result": "denied"})
-            return _invalid_credentials(csrf, login_as)
-        try:
-            sessions.establish(authenticated)
-            _activate_gateway_binding(session, authenticated.subject_id,
-                                      authenticated.role,
+            sessions.establish(identity_value)
+            _activate_gateway_binding(session, identity_value.subject_id,
+                                      identity_value.role,
                                       session.get("standalone_session_version"))
-            store.emit("auth.local_login", {
-                "actor_hash": authenticated.subject_id, "result": "authenticated"})
+            store.emit("auth.login", {
+                "actor_hash": identity_value.subject_id, "result": "authenticated"})
         except Exception:
             sessions.invalidate()
             current_app.logger.error("standalone session establishment failed")
@@ -865,7 +926,7 @@ def _create_local_login_blueprint(store, identity, sessions, csrf, client_access
                     or expected_session_version < 1):
                 sessions.invalidate()
                 current_app.logger.error("standalone logout identity is invalid")
-                return redirect("/dashboard/login?as=superadmin", code=303)
+                return redirect("/dashboard/login", code=303)
             try:
                 # The signed cookie supplies only the target key. The store
                 # checks the live role and epoch before advancing authority.
@@ -881,17 +942,16 @@ def _create_local_login_blueprint(store, identity, sessions, csrf, client_access
         store.emit("auth.local_logout", {
             "actor_hash": admin_id if isinstance(admin_id, str) else "anonymous",
             "result": "revoked" if revoked else "already_invalid"})
-        return redirect("/dashboard/login?as=client" if was_client
-                        else "/dashboard/login?as=superadmin", code=303)
+        return redirect("/dashboard/login", code=303)
 
     return bp
 
 
-def _invalid_credentials(csrf, login_as):
+def _invalid_credentials(csrf):
     language = request.accept_languages.best_match(["pt", "en"]) or "pt"
     response = current_app.make_response((render_template(
         "standalone_login.html", csrf=csrf.token(), language=language,
-        login_as=login_as, password_changed=False, activated=False,
+        password_changed=False, activated=False,
         error="invalid_credentials",
         google_enabled=current_app.extensions.get("47flare.google_oidc.enabled") is True), 401))
     response.headers["Cache-Control"] = "no-store"

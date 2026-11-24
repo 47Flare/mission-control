@@ -19,7 +19,7 @@ class StandaloneGoogleConfigurationTests(unittest.TestCase):
             config = {
                 "client_id": "synthetic-client-id.apps.googleusercontent.com",
                 "client_secret": "Synthetic-OAuth-Client-Secret-Not-Real-2031!",
-                "redirect_uri": "https://core.47flare.com/auth/google/callback",
+                "redirect_uri": "https://mc.47flare.com/auth/google/callback",
             }
             (root / "google-oauth.json").write_text(json.dumps(config), encoding="utf-8")
             app = create_standalone_app(root)
@@ -36,10 +36,12 @@ class StandaloneGoogleConfigurationTests(unittest.TestCase):
             page = app.test_client().get("/dashboard/login")
             self.assertEqual(page.status_code, 200)
             self.assertIn(b"/dashboard/login/google", page.data)
+            self.assertNotIn(b"name=\"login_as\"", page.data)
+            self.assertNotIn(b"?as=", page.data)
             self.assertNotIn(admin_id.encode(), page.data)
             legacy = app.test_client().get("/dashboard/client/login/google")
             self.assertEqual(legacy.status_code, 303)
-            self.assertEqual(legacy.headers["Location"], "/dashboard/login/google?as=client")
+            self.assertEqual(legacy.headers["Location"], "/dashboard/login/google")
 
 
 if __name__ == "__main__":

@@ -29,6 +29,7 @@ class LocalAuthTests(unittest.TestCase):
         self.db = self.root / "standalone.sqlite3"
         self.store = LocalAuthStore(self.db, rate_limit_key=RATE_KEY)
         self.store.initialize_schema()
+        AdministrationStore(self.db).initialize_schema()
         self.components = create_local_auth_components(
             self.db, rate_limit_key=RATE_KEY)
         self.app = Flask(__name__, template_folder=str(Path(__file__).resolve().parents[1] / "templates"))

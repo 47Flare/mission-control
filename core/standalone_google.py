@@ -17,7 +17,7 @@ from .oauth_state_sqlite import FlaskSessionBoundOAuthStateStore, SQLiteOAuthSta
 
 
 GOOGLE_ISSUER = "https://accounts.google.com"
-GOOGLE_CALLBACK = "https://core.47flare.com/auth/google/callback"
+GOOGLE_CALLBACK = "https://mc.47flare.com/auth/google/callback"
 
 
 def _load_config(root):
@@ -75,19 +75,17 @@ def register_standalone_google(app, *, root, database_path, store, services,
 
     @bp.get("/dashboard/login/google")
     def login_start():
-        role = request.args.get("as", "superadmin")
-        if role not in {"superadmin", "client"}:
-            abort(400)
-        session["standalone_google_login_role"] = role
+        # The account linked to the verified provider subject determines the
+        # role. Never store or trust a browser-selected role for login.
+        session.pop("standalone_google_login_role", None)
         try:
             return redirect(flow.start())
         except OAuthFlowError:
-            session.pop("standalone_google_login_role", None)
             return "Não foi possível iniciar a autenticação Google.", 503
 
     @bp.get("/dashboard/client/login/google")
     def client_login_start():
-        return redirect("/dashboard/login/google?as=client", code=303)
+        return redirect("/dashboard/login/google", code=303)
 
     @bp.post("/dashboard/account/google/link")
     def google_link_start():
@@ -115,7 +113,7 @@ def register_standalone_google(app, *, root, database_path, store, services,
     def google_callback():
         link_user_id = session.pop("standalone_google_link_user_id", None)
         link_role = session.pop("standalone_google_link_role", None)
-        login_role = session.pop("standalone_google_login_role", None)
+        session.pop("standalone_google_login_role", None)
         try:
             verified = flow.verify_callback(state=request.args.get("state"),
                                             code=request.args.get("code"))
@@ -133,10 +131,8 @@ def register_standalone_google(app, *, root, database_path, store, services,
                     "actor_hash": current.subject_id, "result": "linked"})
                 return redirect("/dashboard/admin/core/superadmins?google=linked"
                                 if current.role == "superadmin" else "/dashboard/client/", code=303)
-            if login_role not in {"superadmin", "client"}:
-                abort(403)
             resolved = store.resolve_google_subject(verified.subject_id)
-            if not resolved or resolved["role"] != login_role:
+            if not resolved or resolved["role"] not in {"superadmin", "client"}:
                 auth_store.emit("auth.google_login", {"actor_hash": "anonymous", "result": "denied"})
                 return "Conta Google não associada a um utilizador ativo.", 403
             identity = Identity(resolved["user_id"], None, resolved["role"], True)

@@ -72,29 +72,16 @@
   <main class="panel" aria-labelledby="login-title">
     <div class="brand">47Flare Mission Control</div>
     <h1 id="login-title">{{ 'Sign in' if language == 'en' else 'Iniciar sessão' }}</h1>
-    {% if role == 'client' %}
-      <p>{{ 'Access your customer area.' if language == 'en' else 'Acede à tua área de cliente.' }}</p>
-    {% else %}
-      <p>{{ 'Access the administration area.' if language == 'en' else 'Acede à área de administração.' }}</p>
-    {% endif %}
+    <p>{{ 'Sign in with your account. Your access is determined by your Atlas identity.' if language == 'en' else 'Inicia sessão com a tua conta. O acesso é determinado pela tua identidade Atlas.' }}</p>
     {% if target %}
       <p class="target">
         <span>{{ 'After sign-in, continue to:' if language == 'en' else 'Depois de iniciar sessão, continua para:' }}</span>
         <code>{{ target }}</code>
       </p>
     {% endif %}
-    <a class="button" href="{{ url_for('core_auth.admin_login_start', **{'as': ('client' if role == 'client' else 'admin'), 'next': target}) }}">
+    <a class="button" href="{{ url_for('core_auth.admin_login_start', next=target) }}">
       {{ 'Continue with Google' if language == 'en' else 'Continuar com Google' }}
     </a>
-    <p class="target">
-      {% if role == 'client' %}
-        {{ 'Looking for administration?' if language == 'en' else 'Procuras a administração?' }}
-        <a href="/dashboard/login?as=admin">{{ 'Superadmin sign-in' if language == 'en' else 'Entrada Superadmin' }}</a>
-      {% else %}
-        {{ 'Looking for your customer area?' if language == 'en' else 'Procuras a tua área de cliente?' }}
-        <a href="/dashboard/login?as=client">{{ 'Customer sign-in' if language == 'en' else 'Entrada de cliente' }}</a>
-      {% endif %}
-    </p>
     <a class="back" href="/">{{ 'Back to site' if language == 'en' else 'Voltar ao site' }}</a>
   </main>
 </body>

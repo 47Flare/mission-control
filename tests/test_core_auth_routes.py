@@ -114,6 +114,7 @@ class CoreAuthRoutesTests(unittest.TestCase):
         self.identity = _IdentityService()
         self.sessions = _Sessions(self.csrf)
         self.provider = _Provider()
+        self.resolved_role = "superadmin"
         self.store = _StateStore()
         self.accounts = _Accounts([
             {"context_client_id": "account-a", "access_client_id": "account-a",
@@ -128,11 +129,7 @@ class CoreAuthRoutesTests(unittest.TestCase):
         )
 
         def resolve(verified):
-            if session.get("login_mode") == "admin":
-                return Identity(verified.subject_id, None, "superadmin")
-            if session.get("login_mode") == "client":
-                return Identity(verified.subject_id, None, "client")
-            return None
+            return Identity(verified.subject_id, None, self.resolved_role)
 
         self.flow = CoreOAuthFlow(
             configuration=configuration, provider=self.provider,
@@ -168,14 +165,14 @@ class CoreAuthRoutesTests(unittest.TestCase):
                 ("/dashboard/logout", "POST")):
             self.assertIn((route, method), rules)
         page = self.client.get("/dashboard/login")
-        self.assertIn(b"admin|/dashboard/|pt", page.data)
+        self.assertIn(b"account||pt", page.data)
         self.assertEqual(self.provider.starts, 0)
         self.assertEqual(self.client.get("/dashboard/login/google?next=https://evil.test").status_code, 302)
         self.assertEqual(self.provider.starts, 1)
 
     def test_admin_callback_keeps_safe_target_and_rotates_csrf_after_establish(self):
         started = self.client.get(
-            "/dashboard/login/google?next=/dashboard/incidents/" + "a" * 32)
+            "/dashboard/login/google?as=client&next=/dashboard/incidents/" + "a" * 32)
         state = parse_qs(urlsplit(started.headers["Location"]).query)["state"][0]
         response = self.client.get("/auth/google/callback", query_string={
             "state": state, "code": "synthetic-code"})
@@ -188,8 +185,9 @@ class CoreAuthRoutesTests(unittest.TestCase):
         self.assertEqual(self.provider.exchanges, 1)
 
     def test_client_callback_selects_from_live_port_and_csrf_protects_selection(self):
+        self.resolved_role = "client"
         response = self._begin_and_callback(
-            "/dashboard/login/google?as=client&next=/dashboard/client/incidents/" + "b" * 32)
+            "/dashboard/login/google?as=admin&next=/dashboard/client/incidents/" + "b" * 32)
         self.assertEqual(response.status_code, 303)
         self.assertEqual(response.headers["Location"], "/dashboard/select-account")
         with self.client.session_transaction() as browser_session:
@@ -248,7 +246,7 @@ class CoreAuthRoutesTests(unittest.TestCase):
             account_selection=self.accounts))
         response = app.test_client().get("/dashboard/login")
         self.assertEqual(response.status_code, 200)
-        self.assertIn(b"admin|/dashboard/|pt", response.data)
+        self.assertIn(b"account||pt", response.data)
 
     def test_factory_rejects_identity_or_session_authority_mismatches(self):
         with self.assertRaisesRegex(ValueError, "share one identity service"):

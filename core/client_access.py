@@ -14,16 +14,23 @@ class StandaloneClientAccess:
     def __init__(self, store, auth_store, rate_limit_key):
         self.store, self.auth_store, self.rate_limit_key = store, auth_store, rate_limit_key
 
-    def establish_google_identity(self, user_id):
-        """Start a client session only for an active Core user with an existing linked sub."""
+    def establish_identity(self, user_id, *, expected_session_version=None):
+        """Start a normal client session after an official credential check.
+
+        The current user status, synthetic-user gate and session epoch are
+        revalidated before a signed Core session is created.
+        """
         db = self.store._connect()
         try:
+            test_enabled = 1 if self.store.dev_test_users_enabled() else 0
             row = db.execute("SELECT c.session_version FROM core_users u "
                 "JOIN core_client_credentials c ON c.user_id=u.id "
-                "WHERE u.id=? AND u.role='client' AND u.status='active'", (user_id,)).fetchone()
+                "WHERE u.id=? AND u.role='client' AND u.status='active' "
+                "AND (u.is_test=0 OR ?=1)", (user_id, test_enabled)).fetchone()
         finally:
             db.close()
-        if row is None:
+        if (row is None or (expected_session_version is not None
+                            and row["session_version"] != expected_session_version)):
             return False
         old_binding = session.get("standalone_gateway_binding")
         host = current_app.extensions.get("47flare.application_gateway.host")
@@ -40,6 +47,10 @@ class StandaloneClientAccess:
                                   subject_id=user_id, role="client",
                                   session_version=int(row["session_version"]))
         return True
+
+    def establish_google_identity(self, user_id):
+        """Compatibility entry point for a previously resolved Google identity."""
+        return self.establish_identity(user_id)
 
     def current_identity(self):
         admin_id = session.get("standalone_admin_id")
@@ -164,7 +175,7 @@ class StandaloneClientAccess:
             if not self.store.activate_client(token, password):
                 return render_template("standalone_client_activate.html", token="",
                                        csrf=csrf.token(), error="activation_invalid"), 400
-            return redirect("/dashboard/login?as=client&activated=1", code=303)
+            return redirect("/dashboard/login?activated=1", code=303)
 
         @bp.get("/dashboard/client/login")
         def client_login_page():
@@ -173,9 +184,9 @@ class StandaloneClientAccess:
                 if self.password_change_required():
                     return redirect("/dashboard/client/password", code=303)
                 return redirect("/dashboard/select-account", code=303)
-            query = "?as=client"
+            query = ""
             if request.args.get("activated") == "1":
-                query += "&activated=1"
+                query = "?activated=1"
             return redirect("/dashboard/login" + query, code=303)
 
         @bp.get("/dashboard/select-account")
@@ -208,7 +219,7 @@ class StandaloneClientAccess:
         def client_password_page():
             identity = self.current_identity()
             if identity is None or identity.role != "client":
-                return redirect("/dashboard/login?as=client", code=303)
+                return redirect("/dashboard/login", code=303)
             if not self.password_change_required():
                 return redirect("/dashboard/select-account", code=303)
             response = current_app.make_response(render_template(
@@ -239,13 +250,13 @@ class StandaloneClientAccess:
                 current_app.logger.error("standalone client password rotation failed")
                 return "A alteração da password não está disponível.", 503
             session.clear()
-            return redirect("/dashboard/login?as=client&password_changed=1", code=303)
+            return redirect("/dashboard/login?password_changed=1", code=303)
 
         @bp.get("/dashboard/client/resources")
         def client_resources():
             identity = self.current_identity()
             if identity is None or identity.role != "client":
-                return redirect("/dashboard/login?as=client", code=303)
+                return redirect("/dashboard/login", code=303)
             decision = self.authorize(AuthorizationRequest(identity, "servers:view"))
             if not decision.allowed:
                 abort(403)
