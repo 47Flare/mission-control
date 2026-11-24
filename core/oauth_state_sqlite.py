@@ -100,7 +100,7 @@ class SQLiteOAuthStateStore:
         return OAuthStateConsumeResult(result.consumed, result.nonce)
 
     def consume_diagnostic(self, state, binding_id) -> OAuthStateConsumeResult:
-        """Consume state and return a bounded diagnostic reason on failure."""
+        """Consume state and return only a bounded diagnostic reason on failure."""
         try:
             state_hash = self._hash(state, "state")
             binding_hash = self._hash(binding_id, "binding")
@@ -157,52 +157,48 @@ class SQLiteOAuthStateStore:
 class FlaskSessionBoundOAuthStateStore:
     """Adapt the bound persistent store to Core's legacy ``store/consume`` API.
 
-    Each state digest has its own session key, so independent tabs retain
-    independent pending bindings. The binding itself is random and never logged.
+    OAuth states remain one-use records in the host store. A stable random
+    binding per Flask session avoids growing the signed browser cookie for every
+    authorization attempt; each state is still independently hashed and consumed.
     """
 
-    KEY_PREFIX = "_core_oauth_state_binding_"
+    SESSION_BINDING_KEY = "_core_oauth_session_binding"
+    LEGACY_KEY_PREFIX = "_core_oauth_state_binding_"
+    KEY_PREFIX = LEGACY_KEY_PREFIX
 
     def __init__(self, backend: SQLiteOAuthStateStore):
         self.backend = backend
 
     @classmethod
-    def _session_key(cls, state):
-        return cls.KEY_PREFIX + SQLiteOAuthStateStore._hash(state, "state")
+    def _session_binding(cls):
+        for key in tuple(session):
+            if isinstance(key, str) and key.startswith(cls.LEGACY_KEY_PREFIX):
+                session.pop(key, None)
+        binding_id = session.get(cls.SESSION_BINDING_KEY)
+        if not isinstance(binding_id, str) or not 32 <= len(binding_id) <= 512:
+            binding_id = secrets.token_urlsafe(32)
+            session[cls.SESSION_BINDING_KEY] = binding_id
+        return binding_id
 
     def store(self, state, nonce) -> None:
-        key = self._session_key(state)
-        binding_id = secrets.token_urlsafe(32)
-        session[key] = binding_id
-        try:
-            self.backend.store(state, nonce, binding_id)
-        except Exception:
-            session.pop(key, None)
-            raise
+        self.backend.store(state, nonce, self._session_binding())
 
     def consume(self, state):
         result = self.consume_diagnostic(state)
         return result.nonce if result.consumed else None
 
     def consume_diagnostic(self, state):
-        try:
-            key = self._session_key(state)
-        except ValueError:
+        if not isinstance(state, str) or not 32 <= len(state) <= 512:
             return OAuthStateConsumeResult(False, reason="invalid_state_format")
-        binding_id = session.get(key)
-        if not isinstance(binding_id, str):
+        binding_id = session.get(self.SESSION_BINDING_KEY)
+        if not isinstance(binding_id, str) or not 32 <= len(binding_id) <= 512:
             return OAuthStateConsumeResult(False, reason="session_binding_missing")
-        try:
-            return self.backend.consume_diagnostic(state, binding_id)
-        finally:
-            session.pop(key, None)
+        return self.backend.consume_diagnostic(state, binding_id)
 
     def discard(self, state) -> bool:
-        try:
-            key = self._session_key(state)
-        except ValueError:
+        if not isinstance(state, str) or not 32 <= len(state) <= 512:
             return False
-        binding_id = session.pop(key, None)
-        if not isinstance(binding_id, str):
+        binding_id = session.get(self.SESSION_BINDING_KEY)
+        if not isinstance(binding_id, str) or not 32 <= len(binding_id) <= 512:
             return False
         return self.backend.discard(state, binding_id)
