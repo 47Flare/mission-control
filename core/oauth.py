@@ -12,7 +12,7 @@ from hashlib import sha256
 import secrets
 from hmac import compare_digest
 from typing import Protocol
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from flask import session
 
@@ -191,6 +191,10 @@ class CoreOAuthFlow:
             parsed = urlsplit(url) if isinstance(url, str) else None
             if parsed is None or parsed.scheme != "https" or not parsed.netloc:
                 raise OAuthFlowError("invalid_authorization_url")
+            provider_states = parse_qs(parsed.query, keep_blank_values=True).get("state", [])
+            if (len(provider_states) != 1
+                    or not compare_digest(provider_states[0], state)):
+                raise OAuthFlowError("authorization_state_mismatch")
         except OAuthFlowError as exc:
             self._discard_state(state)
             self._audit("auth.oauth_failed", {"stage": "start", "reason": exc.code})
@@ -243,9 +247,9 @@ class CoreOAuthFlow:
             if state_failure in safe_reasons:
                 fields["state_failure"] = state_failure
             self._audit("auth.oauth_failed", fields)
-            raise OAuthFlowError(
-                "invalid_state",
-                diagnostic_reason=state_failure if state_failure in safe_reasons else None)
+            raise OAuthFlowError("invalid_state",
+                                 diagnostic_reason=state_failure if state_failure in safe_reasons
+                                 else None)
         if not isinstance(code, str) or not code or len(code) > 4096:
             self._audit("auth.oauth_failed", {"stage": "callback", "reason": "invalid_code"})
             raise OAuthFlowError("invalid_code")
@@ -325,4 +329,3 @@ class CoreOAuthFlow:
         self.sessions.expire()
         self._audit("auth.session_expired", {
             "actor_hash": self._actor_hash(identity), "result": "expired"})
-
