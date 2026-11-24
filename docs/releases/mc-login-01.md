@@ -5,6 +5,8 @@
 Implementação e testes focados concluídos na branch `feature/mc-login-01`.
 **Ainda não publicada no DEV.** O DNS de `mc.47flare.com` já resolve para o mesmo edge de `47flare.com`, mas o processo atual não tem a identidade SSH autorizada para alterar CT 47000/47001. A tentativa SSH em modo batch, com validação estrita do host, foi recusada por falta de credenciais (`Permission denied (publickey,password)`). Não foi usado wrapper nem alterada a infraestrutura.
 
+O commit local desta alteração é `ee1fdfe`. O `git fetch`/`git push` normal também não conseguiu iniciar o GitHub credential helper neste processo. O commit-base local `620a052` não existe no remoto consultado; a branch remota de integração tem uma árvore diferente nos ficheiros de autenticação. Não forcei nem reconstruí a branch contra uma base diferente, para evitar perder alterações recentes.
+
 ## Diagnóstico
 
 - O login local autónomo permitia escolher `Superadmin` ou `Cliente` no parâmetro `as` e no formulário. O backend ainda validava cada função contra a sua própria store, mas a apresentação sugeria que a escolha podia determinar o perfil. O novo fluxo ignora essa escolha e autentica contra as credenciais existentes; exige uma correspondência ativa e inequívoca e falha fechado em colisões.
@@ -46,4 +48,4 @@ O rollback do código é regressar ao release Core anterior e restaurar a config
 
 ## Intervenção necessária para continuar
 
-Disponibilizar ao processo Codex uma das vias SSH **já autorizadas** para o node1: a identidade previamente aprovada carregada num agente ou o acesso à chave por mecanismo seguro existente, juntamente com a chave de host validada. Não enviar nem colocar a chave privada no Git/chat. Depois disso, a publicação pode prosseguir sem alterar DNS e sem tocar em CT 247 ou nas lojas.
+Restabelecer no processo Codex a identidade Git autorizada e a via SSH **já autorizada** para o node1, incluindo a chave de host validada. Não enviar nem colocar chave privada no Git/chat. Depois disso, confirmar/sincronizar a base correta com o release ativo, publicar a branch sem force, e só então aplicar as alterações no edge/Core com backup e rollback. O DNS não necessita de alteração segundo a resolução observada. Não tocar em CT 247 nem nas lojas.
