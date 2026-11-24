@@ -5,11 +5,24 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from flask import Flask, session
+
 from core.local_auth import LocalAuthStore
 from core.standalone import create_standalone_app, initialize_standalone_instance
+from core.standalone_google import _clear_pending_google_authorizations
 
 
 class StandaloneGoogleConfigurationTests(unittest.TestCase):
+    def test_new_google_flow_clears_stale_authlib_transactions(self):
+        app = Flask("standalone-google-state-cleanup")
+        app.secret_key = "synthetic-test-key-only"
+        with app.test_request_context("/"):
+            session["_state_core_google_old-state"] = {"data": {}, "exp": 9999999999}
+            session["unrelated_session_value"] = "preserved"
+            _clear_pending_google_authorizations()
+            self.assertNotIn("_state_core_google_old-state", session)
+            self.assertEqual(session["unrelated_session_value"], "preserved")
+
     def test_private_google_config_enables_oidc_routes_but_not_email_autolinking(self):
         with tempfile.TemporaryDirectory(prefix="atlas-google-") as temp:
             root = Path(temp) / "instance"
@@ -73,11 +86,10 @@ class StandaloneGoogleConfigurationTests(unittest.TestCase):
             self.assertIn("session_cookie_present=True", captured.output[0])
             self.assertIn("admin_session_present=True", captured.output[0])
             self.assertIn("link_context_present=True", captured.output[0])
-            self.assertIn("state_binding_present=False", captured.output[0])
-            self.assertIn("state_binding_count=0", captured.output[0])
+            self.assertIn("session_binding_present=False", captured.output[0])
+            self.assertIn("legacy_binding_count=0", captured.output[0])
             self.assertNotIn(admin_id, captured.output[0])
             self.assertNotIn("synthetic-code", captured.output[0])
-
 
 
 if __name__ == "__main__":
