@@ -1,6 +1,10 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Email outbox</title></head><body>
-<h1>Email outbox</h1><p>Accepted means accepted by SMTP, not delivered. Uncertain messages are never resent automatically.</p>
-<ul>{% for item in items %}<li>{{ item.id }} · {{ item.state }} · {{ item.recipient }} · {{ item.attempts }} attempts
-{% if item.state == 'pending' %}<form method="post" action="/ticker/outbox/{{ item.id }}/dispatch"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button>Send once now</button></form>{% endif %}
-{% if item.state == 'uncertain' %}<form method="post" action="/ticker/outbox/{{ item.id }}/reconcile"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><select name="decision"><option value="accepted">Accepted</option><option value="rejected">Rejected</option></select><input name="evidence" maxlength="500" required><button>Reconcile (no resend)</button></form>{% endif %}</li>{% else %}<li>No messages</li>{% endfor %}</ul>
-</body></html>
+{% extends 'ticker/base.html' %}
+{% set pt=request.accept_languages.best_match(['pt','en']) == 'pt' %}
+{% block title %}{{ 'Outbox avançada' if pt else 'Advanced email outbox' }}{% endblock %}
+{% block content %}
+<p class="ticker-muted"><a href="/ticker/">← Tickets</a> · {{ 'Administração avançada' if pt else 'Advanced administration' }}</p>
+<h1>{{ 'Outbox avançada de email' if pt else 'Advanced email outbox' }}</h1><section class="ticker-panel"><p>{{ 'Ferramenta operacional interna. “Aceite” significa aceite pelo servidor SMTP, não entrega. Um resultado incerto nunca é reenviado automaticamente; reconcilie apenas com evidência.' if pt else 'Internal operational tool. “Accepted” means accepted by the SMTP server, not delivered. An uncertain result is never resent automatically; reconcile only with evidence.' }}</p><p class="ticker-muted">{{ 'Os envios operacionais permanecem desativados até haver configuração e autorização.' if pt else 'Operational sending remains disabled until configured and authorized.' }}</p></section>
+<ul>{% for item in items %}<li class="ticker-panel">{{ item.id }} · {{ item.state }} · {{ item.recipient }} · {{ item.attempts }} {{ 'tentativas' if pt else 'attempts' }}
+{% if item.state == 'pending' %}<form method="post" action="/ticker/outbox/{{ item.id }}/dispatch"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="ticker-button">{{ 'Enviar uma vez agora' if pt else 'Send once now' }}</button></form>{% endif %}
+{% if item.state == 'uncertain' %}<form class="ticker-row" method="post" action="/ticker/outbox/{{ item.id }}/reconcile"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><select name="decision"><option value="accepted">{{ 'Aceite' if pt else 'Accepted' }}</option><option value="rejected">{{ 'Rejeitado' if pt else 'Rejected' }}</option></select><input name="evidence" maxlength="500" required><button class="ticker-button">{{ 'Reconciliar (sem reenvio)' if pt else 'Reconcile (no resend)' }}</button></form>{% endif %}</li>{% else %}<li class="ticker-panel">{{ 'Não existem mensagens.' if pt else 'No messages.' }}</li>{% endfor %}</ul>
+{% endblock %}

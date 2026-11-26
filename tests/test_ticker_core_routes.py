@@ -4,6 +4,7 @@ import unittest
 from types import SimpleNamespace
 
 from flask import Flask
+from jinja2 import ChoiceLoader, DictLoader
 
 from ticker_gateway.ticket_routes import create_ticket_blueprint
 from ticker_gateway.tickets import SQLiteTicketRepository, TicketActor, TicketService
@@ -23,6 +24,8 @@ class TicketCoreRouteTests(unittest.TestCase):
         self.identity = SimpleNamespace(subject_id='u1', account_id='acct1', role='client', authenticated=True)
         app = Flask(__name__)
         app.secret_key = 'test-secret-key-that-is-long-enough-123456'
+        # Contract fixture for the Core-owned shell partial used by the plugin.
+        app.jinja_loader = ChoiceLoader([DictLoader({'_nav.html': '''<nav class="dock"><a href="/dashboard/">Mission Control</a><div class="command-search">Search{% for tool in dashboard_shell_tools|default(dashboard_tools|default([])) %}<a href="{{ tool.path }}">{{ tool.name[0] }}</a>{% endfor %}</div></nav>'''}), app.jinja_loader])
         class CSRF:
             def token(self): return 't' * 40
         app.extensions['47flare.csrf'] = CSRF()
@@ -43,6 +46,27 @@ class TicketCoreRouteTests(unittest.TestCase):
     def test_client_cannot_view_another_account_ticket(self):
         ticket = self.service.create(TicketActor('other', 'acct2'), 'acct2', 'Private', 'Body')
         self.assertEqual(self.client.get('/ticker/' + ticket.id).status_code, 404)
+
+    def test_ticket_page_uses_shell_navigation_without_exposing_admin_tools_to_clients(self):
+        client_page = self.client.get('/ticker/')
+        self.assertEqual(client_page.status_code, 200)
+        self.assertIn(b'class="dock"', client_page.data)
+        self.assertIn(b'class="command-search"', client_page.data)
+        self.assertNotIn(b'Advanced email triage', client_page.data)
+
+        self.identity = SimpleNamespace(subject_id='admin', account_id=None, role='superadmin', authenticated=True)
+        admin_page = self.client.get('/ticker/')
+        self.assertEqual(admin_page.status_code, 200)
+        self.assertIn(b'Advanced email triage', admin_page.data)
+        self.assertIn(b'Email gateway status', admin_page.data)
+
+        class ViewOnly(AllowAll):
+            def authorize_ticket(self, actor, permission, owner_account_id=None):
+                return permission != 'ticker:manage'
+        self.service.authorization = ViewOnly()
+        restricted_admin_page = self.client.get('/ticker/')
+        self.assertEqual(restricted_admin_page.status_code, 200)
+        self.assertNotIn(b'Advanced email triage', restricted_admin_page.data)
 
     def test_superadmin_note_never_shown_to_client(self):
         ticket = self.service.create(TicketActor('u1', 'acct1'), 'acct1', 'Subject', 'Public')
@@ -78,6 +102,8 @@ class TicketCoreRouteTests(unittest.TestCase):
         triage=self.client.get('/ticker/triage')
         self.assertEqual(triage.status_code,200)
         self.assertIn(b'unknown@example.test',triage.data)
+        self.assertIn(b'Internal tool for messages without a safe match',triage.data)
+        self.assertIn(b'IMAP intake and automatic workers are disabled',triage.data)
         self.assertEqual(self.client.get('/ticker/outbox').status_code,200)
 
 

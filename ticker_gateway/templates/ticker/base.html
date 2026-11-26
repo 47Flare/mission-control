@@ -1,0 +1,26 @@
+{% set pt=request.accept_languages.best_match(['pt','en']) == 'pt' %}
+<!doctype html>
+<html lang="{{ 'pt' if pt else 'en' }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>{% block title %}{{ 'Tickets' if pt else 'Tickets' }}{% endblock %} · 47Flare Mission Control</title>
+  <style>
+    :root{color-scheme:dark;--bg:#06100f;--panel:#101b19;--line:rgba(155,209,200,.18);--text:#eff6f4;--muted:#a8bbb7;--accent:#86d5fa}
+    html[data-theme=light]{color-scheme:light;--bg:#f2f7f5;--panel:#fff;--line:rgba(20,71,61,.18);--text:#132c27;--muted:#526e67;--accent:#087e76}
+    *{box-sizing:border-box}body{margin:0;color:var(--text);font:15px/1.5 system-ui,sans-serif;background:radial-gradient(ellipse at 0 0,rgba(0,199,182,.2),transparent 42%),var(--bg)}
+    main{width:min(1180px,100%);margin:auto;padding:30px 22px 150px}.brand{font-weight:700;color:var(--muted);font-size:.85rem}.ticker-content{margin-top:30px}.ticker-content h1{font-size:clamp(1.8rem,4vw,3rem);line-height:1.1}.ticker-content h2{font-size:1.15rem}.ticker-panel{margin:18px 0;padding:18px;border:1px solid var(--line);border-radius:16px;background:#ffffff08}html[data-theme=light] .ticker-panel{background:#ffffffd9}.ticker-muted{color:var(--muted)}.ticker-row{display:flex;flex-wrap:wrap;gap:12px;align-items:center}.ticker-tools{display:flex;flex-wrap:wrap;gap:10px;margin:18px 0}.ticker-tools a,.ticker-button{display:inline-block;border:1px solid var(--line);border-radius:10px;padding:10px 14px;background:var(--panel);color:var(--text);text-decoration:none;font:inherit}.ticker-tools a:hover,.ticker-button:hover{border-color:var(--accent)}.ticker-content input,.ticker-content select,.ticker-content textarea{max-width:100%;padding:9px 11px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--text);font:inherit}.ticker-content textarea{display:block;width:min(700px,100%);min-height:120px;margin:10px 0}.ticker-content label{display:inline-flex;flex-direction:column;gap:5px}.ticker-content pre{white-space:pre-wrap;overflow-wrap:anywhere}
+    .dock{position:fixed;z-index:6;bottom:calc(14px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);width:min(300px,calc(100% - 32px));height:64px;border:1px solid var(--line);border-radius:50px;background:var(--panel);box-shadow:0 18px 40px #0005;display:flex;align-items:center;justify-content:space-around}.dock details{position:relative}.dock summary{list-style:none;width:60px;height:54px;display:grid;place-items:center;border-radius:30px;cursor:pointer}.dock summary::-webkit-details-marker{display:none}.dock summary:hover,.dock a:hover{background:#8882}.dock svg{width:23px;height:23px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}.dock .mark{width:60px;height:60px;display:grid;place-items:center;border-radius:50%}.dock img{width:55px;height:55px}.popup{position:absolute;bottom:64px;min-width:250px;max-height:min(70vh,600px);overflow:auto;background:var(--panel);border:1px solid var(--line);box-shadow:0 12px 35px #0006;padding:10px;border-radius:18px}.popup.menu{left:0}.popup.account{right:0}.popup a,.popup button{display:block;width:100%;text-align:left;padding:12px;border:0;border-radius:10px;background:none;color:var(--text);text-decoration:none}.popup a:hover,.popup button:hover{background:#8882}.popup form{margin:0}.command-pt{display:inline}.command-en{display:none}html[lang=en] .command-pt{display:none}html[lang=en] .command-en{display:inline}html[data-theme=light] .dock{box-shadow:0 14px 35px #22443b33}html[data-theme=light] .popup{box-shadow:0 12px 35px #22443b33}
+    @media(max-width:700px){main{padding:22px 16px 155px}.dock{height:60px;width:min(340px,calc(100% - 32px))}.dock .mark{height:58px}.dock img{width:53px;height:53px}.popup{bottom:56px}}
+  </style>
+  <script src="/dashboard/preferences.js" defer></script>
+</head>
+<body>
+  <main>
+    <div class="brand">47Flare Mission Control <span aria-hidden="true">/</span> <span class="command-pt">Tickets</span><span class="command-en">Tickets</span></div>
+    <section class="ticker-content">{% block content %}{% endblock %}</section>
+  </main>
+  {% set dashboard_tools=[] %}{% set dashboard_logout_enabled=true %}{% set client_context=none %}{% set ticket_unread_count=0 %}{% set csrf=csrf_token|default('') %}
+  {% include '_nav.html' %}
+</body>
+</html>

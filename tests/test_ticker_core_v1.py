@@ -58,7 +58,7 @@ class CoreV1PluginContractTests(unittest.TestCase):
     def test_manifest_matches_core_v1_shape_and_peers_are_optional(self):
         manifest = self.manifest()
         self.assertEqual(manifest['name'], 'ticker')
-        self.assertEqual(manifest['version'], '1.4.1')
+        self.assertEqual(manifest['version'], '1.4.3')
         self.assertEqual(manifest['entrypoint'], 'ticker_gateway:create_plugin')
         self.assertEqual(manifest['api_min'], '1.1.0')
         self.assertEqual(manifest['api_max'], '1.1.0')
@@ -95,7 +95,7 @@ class CoreV1PluginContractTests(unittest.TestCase):
         self.assertEqual(ticket_policies['ticket_create'], {'POST': 'ticker:create'})
         self.assertEqual(ticket_policies['ticket_reply'], {'POST': 'ticker:reply'})
         self.assertEqual(ticket_policies['triage_resolve'], {'POST': 'ticker:manage'})
-        self.assertEqual({item['key'] for item in context.menus}, {'ticker.tickets', 'ticker.email_gateway', 'ticker.triage', 'ticker.outbox'})
+        self.assertEqual({item['key'] for item in context.menus}, {'ticker.tickets'})
         # The Core PluginContext owns the before-request authorization guard.
         self.assertIn('/admin/ticker/status', {rule.rule for rule in context.app.url_map.iter_rules()})
         self.assertEqual(plugin.lifecycle_state, 'registered')

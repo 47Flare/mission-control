@@ -35,6 +35,7 @@ def create_ticket_blueprint(service, identity_provider, smtp_transport=None):
         except ValueError:
             abort(400)
         return render_template('ticker/tickets.html', tickets=rows, admin=current.is_superadmin,
+                               can_manage=(current.is_superadmin and service.authorization.authorize_ticket(current,'ticker:manage')),
                                csrf_token=current_app.jinja_env.globals['core_csrf_token']())
 
     @bp.get('/new')
@@ -71,6 +72,7 @@ def create_ticket_blueprint(service, identity_provider, smtp_transport=None):
             abort(404)
         return render_template('ticker/ticket_detail.html', ticket=ticket,
                                messages=service.messages(current, ticket_id), admin=current.is_superadmin,
+                               can_manage=(current.is_superadmin and service.authorization.authorize_ticket(current,'ticker:manage')),
                                csrf_token=current_app.jinja_env.globals['core_csrf_token'](),
                                events=service.events(current,ticket_id))
 

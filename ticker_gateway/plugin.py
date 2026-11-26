@@ -135,28 +135,10 @@ class TickerPlugin:
             'outbox_dispatch': {'POST': 'ticker:manage'},
         })
         context.add_menu_item({
-            'key': 'ticker.email_gateway',
-            'label': {'pt': 'Gateway de Email', 'en': 'Email Gateway'},
-            'endpoint': 'ticker_gateway.status',
-            'permission': 'ticker:manage',
-        })
-        context.add_menu_item({
             'key': 'ticker.tickets',
             'label': {'pt': 'Tickets', 'en': 'Tickets'},
             'endpoint': 'ticker_tickets.ticket_list',
             'permission': 'ticker:view',
-        })
-        context.add_menu_item({
-            'key': 'ticker.triage',
-            'label': {'pt': 'Triagem de email', 'en': 'Email triage'},
-            'endpoint': 'ticker_tickets.triage_list',
-            'permission': 'ticker:manage',
-        })
-        context.add_menu_item({
-            'key': 'ticker.outbox',
-            'label': {'pt': 'Envios de email', 'en': 'Email outbox'},
-            'endpoint': 'ticker_tickets.outbox_list',
-            'permission': 'ticker:manage',
         })
         self._routes_registered = True
         self.lifecycle_state = 'registered'
