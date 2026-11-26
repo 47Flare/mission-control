@@ -121,7 +121,9 @@ class DatabaseRegistry:
         rows = self._read("discover", RESOURCE_TYPE, permission=permission)
         visible = []
         for resource in rows:
-            if resource.service_id != self._service_id or resource.type != RESOURCE_TYPE:
+            if (resource.account_id != self._account_id
+                    or resource.service_id != self._service_id
+                    or resource.type != RESOURCE_TYPE):
                 continue
             metadata = resource.metadata
             visible.append({

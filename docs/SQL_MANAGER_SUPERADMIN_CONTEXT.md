@@ -56,6 +56,66 @@ Sem `core.account_context`, `core.account_directory`, o scope `database`, o serv
 `admin:accounts:view`, a consulta administrativa falha fechadamente. A extensão administrativa de leitura não
 concede autorização de escrita no Registry nem operações MariaDB.
 
+## MC-SQL-UX-01 — estado administrativo (0.7.15)
+
+A página `/sql-manager` não assume uma conta por omissão. O Superadmin escolhe explicitamente um cliente; o plugin
+resolve de novo o contexto através de `core.account_context`, valida a associação ativa `sql-manager.sql` e lista
+apenas recursos `database` do serviço/conta escolhidos através de `context.resources`. Esta página é de consulta
+do Registry: não abre uma ligação MariaDB nem apresenta formulários de mutação ou lançamento phpMyAdmin.
+
+As operações Superadmin de SQL e Gateway continuam a falhar fechadamente. As operações e APIs atuais do Core não
+fornecem uma autorização administrativa operacional, granular por serviço/recurso e revalidada a cada pedido.
+O `LegacyAuthorization` aceitar uma permissão canónica para papel Superadmin não constitui grant explícito por
+conta, e `core.account_context` apenas valida `admin:accounts:view`. O Resource Registry Administrative Read
+Context v1 permite descoberta/leitura; não deve ser interpretado como autorização SQL ou de escrita. O phpMyAdmin
+continua visível apenas no percurso de cliente com grants SQL efetivos e autorização Gateway.
+
+### Capacidade host-owned necessária
+
+Antes de desbloquear mutações ou phpMyAdmin para Superadmin, o Atlas terá de aprovar uma capacidade genérica que:
+
+- derive o ator da sessão autenticada e valide novamente a conta ativa selecionada;
+- emita decisão explícita para a permissão/plugin, associação ativa ao serviço, recurso/servidor e operação pedida;
+- aplique grants/deny administrativos aprovados, sem conceder autorização apenas pelo papel ou pelo ID de conta;
+- registe ator, conta, recurso, operação, resultado e revisão em auditoria sanitizada;
+- seja chamada pelo plugin em cada operação e pelo Gateway em cada lançamento/renovação/revalidação de sessão;
+- permita revogação imediata do acesso HTTP e expiração/revogação das credenciais SQL limitadas;
+- mantenha CSRF e os privilégios SQL efetivos da base selecionada.
+
+Não se propõe nem se ativa uma permissão/scope concreto nesta branch. O nome e a política do grant têm de ser
+definidos pelo proprietário do Core, para não criar um scope local não aprovado. Com uma decisão positiva host-owned,
+o plugin pode usar o `service_id` resolvido para o contexto selecionado e atualizar os recursos que fornece; não é
+necessário consultar a SQLite do Core nem de outros plugins.
+
+### Conta sintética de auditoria
+
+O relatório de auditoria Core DEV de 13-11-2026 classifica os registos `Atlas Admin Audit … 20261113` como dados
+sintéticos de QA, pendentes, sem convite e sem grants. Não foi possível verificar pela porta pública do diretório
+se `Atlas Admin Audit Account 20261113` tem atualmente associação SQL ativa ou dependências: `list_active()` só
+expõe ID/nome das contas ativas. A conta não é pré-selecionada (o seletor começa vazio) e não é eliminada nem
+ocultada por nome. A inclusão ou exclusão do inventário deve seguir estado/associações consultados por APIs
+administrativas oficiais, não uma regra especial no plugin.
+
+### Interface e regressões
+
+- Referências verificadas: Plugin Contract v1.0, Core API 1.1.0, Resource Registry v1 / Administrative Read Context v1
+  e Host Capabilities v1 do Core branch `feature/atlas-admin-plugin-contracts` (`c833ac3`).
+- A página do Superadmin usa o template `client_base.html` e o shell Dashboard do host. «Validar contexto» foi
+  substituído por «Selecionar cliente»; a lista de bases mostra nome, servidor e estado do Registry. Os textos novos
+  acompanham a alternância PT/EN do shell.
+- As mensagens descrevem a capacidade disponível sem pedir login artificial como cliente. Operações sem grant
+  não são apresentadas como disponíveis.
+- A interface de cliente oculta controlos de mutação quando faltam os grants `sql-manager:manage` ou
+  `sql-manager:delete`; o backend Core e a validação existente continuam a ser autoridade final.
+- `DatabaseRegistry.discover()` também confere localmente o `account_id` de cada resultado para defesa adicional
+  contra respostas inesperadas do provider.
+- Testes locais usam o Core da branch `feature/atlas-admin-plugin-contracts` e contas A/B sintéticas. A suite SQL,
+  Registry e broker passou (72 testes); os 4 testes PHP foram ignorados por ausência de PHP CLI. A suite SSH teve
+  4 testes aprovados e 1 erro `ModuleNotFoundError: paramiko`; a dependência opcional não existe na wheelhouse
+  aprovada. O resolver oficial aceitou a wheel 0.7.15 e confirmou lifecycle ativo/inativo e falha fechada sem provider.
+- Nenhuma instalação ou operação de SQL foi realizada no Atlas DEV. A validação visual real, phpMyAdmin, leitura,
+  escrita e revogação continuam por executar após existir autorização administrativa host-owned.
+
 ## Validação da versão 0.6.2 (histórico)
 
 - Suite SQL Manager: 43 testes passaram, incluindo rotas, autorização, CSRF, lifecycle, isolamento, seleção de servidor,

@@ -1,28 +1,82 @@
 {% extends 'client_base.html' %}
-{% block title %}Selecionar conta · SQL Manager{% endblock %}
+{% block title %}SQL Manager{% endblock %}
 {% block content %}
 <link rel="stylesheet" href="{{ url_for('flare_sql_manager.static', filename='sql_manager.css') }}">
 <div class="sql-manager sql-manager-account-selection">
-  <p class="sql-breadcrumb"><a href="/dashboard/">← Visão geral</a></p>
-  <header class="top"><div><p class="eyebrow">Atlas · SQL</p><h1>Gestor SQL</h1><p>A sessão Superadmin não seleciona automaticamente uma conta cliente.</p></div></header>
+  <p class="sql-breadcrumb"><a href="/dashboard/"><span class="command-pt">← Visão geral</span><span class="command-en">← Overview</span></a></p>
+  <header class="top">
+    <div>
+      <p class="eyebrow">Atlas · <span class="command-pt">Administração</span><span class="command-en">Administration</span></p>
+      <h1>Gestor SQL</h1>
+      <p><span class="command-pt">Escolha um cliente para consultar as bases associadas ao serviço SQL Manager.</span><span class="command-en">Choose a client to view databases associated with the SQL Manager service.</span></p>
+    </div>
+  </header>
+
   <section class="panel">
-    <h2>Selecionar conta</h2>
-    {% if error %}<p class="notice visible error" role="status">{{ error }}</p>{% endif %}
-    <form class="inline-form" method="get" action="{{ url_for('flare_sql_manager.index') }}">
-      <label>Conta ativa<select name="account_id" required>
-        <option value="">Selecionar…</option>
-        {% for account in accounts %}<option value="{{ account.id }}" {% if selected_account and selected_account.id == account.id %}selected{% endif %}>{{ account.name }}</option>{% endfor %}
-      </select></label>
-      <button class="button secondary">Validar contexto</button>
-    </form>
-    {% if selected_account %}
-    <p>Associação ativa ao serviço SQL Manager: <strong>{{ 'Sim' if service_associated else 'Não' }}</strong>.</p>
-    {% if service_associated and not error %}
-    <p>Contexto administrativo validado. A descoberta do Registry está disponível; a gestão SQL permanece reservada a uma sessão cliente, pois o Core só autoriza leituras administrativas.</p>
-    <p><a class="button" href="{{ url_for('flare_sql_manager.superadmin_database_list', account_id=selected_account.id) }}">Consultar bases no Registry</a></p>
+    <h2>Selecionar cliente</h2>
+    {% if error %}
+      {% set error_messages = {
+        'account_context_unavailable': {'pt': 'A seleção administrativa não está disponível neste momento.', 'en': 'Administrative account selection is currently unavailable.'},
+        'account_directory_unavailable': {'pt': 'Não foi possível carregar a lista de clientes.', 'en': 'The client list could not be loaded.'},
+        'resource_registry_context_selection_unavailable': {'pt': 'A consulta de serviços não está disponível neste momento.', 'en': 'Service information is currently unavailable.'},
+        'sql_manager_service_not_active': {'pt': 'Este cliente não tem um serviço SQL Manager ativo.', 'en': 'This client does not have an active SQL Manager service.'},
+        'resource_registry_unavailable': {'pt': 'Não foi possível consultar as bases associadas.', 'en': 'Associated databases could not be loaded.'}
+      } %}
+      {% set error_message = error_messages.get(error, {'pt': 'Não foi possível concluir a seleção do cliente.', 'en': 'The client selection could not be completed.'}) %}
+      <p class="notice visible error" role="status"><span class="command-pt">{{ error_message.pt }}</span><span class="command-en">{{ error_message.en }}</span></p>
     {% endif %}
+    <form class="inline-form" method="get" action="{{ url_for('flare_sql_manager.index') }}">
+      <label><span class="command-pt">Cliente ativo</span><span class="command-en">Active client</span>
+        <select name="account_id" required>
+          <option value="">Selecionar cliente / Select a client…</option>
+          {% for account in accounts %}
+            <option value="{{ account.id }}" {% if selected_account and selected_account.id == account.id %}selected{% endif %}>{{ account.name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <button class="button secondary" type="submit"><span class="command-pt">Selecionar cliente</span><span class="command-en">Select client</span></button>
+    </form>
+
+    {% if selected_account %}
+      <div class="section-title">
+        <div>
+          <h2><span class="command-pt">Cliente selecionado</span><span class="command-en">Selected client</span></h2>
+          <p><strong>{{ selected_account.name }}</strong></p>
+        </div>
+        <span class="pill"><span class="command-pt">Serviço SQL Manager: {{ 'Ativo' if service_associated and not error else 'Indisponível' }}</span><span class="command-en">SQL Manager service: {{ 'Active' if service_associated and not error else 'Unavailable' }}</span></span>
+      </div>
     {% endif %}
   </section>
-  <footer>Para gerir bases de dados, utilize uma sessão Atlas autenticada como membro da conta selecionada.</footer>
+
+  {% if selected_account and service_associated and not error %}
+    <section class="panel">
+      <div class="section-title">
+        <div><h2><span class="command-pt">Bases associadas</span><span class="command-en">Associated databases</span></h2><p><span class="command-pt">Lista consultada no Resource Registry para o cliente selecionado.</span><span class="command-en">Registry results for the selected client.</span></p></div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th><span class="command-pt">Base de dados</span><span class="command-en">Database</span></th><th><span class="command-pt">Servidor SQL</span><span class="command-en">SQL server</span></th><th><span class="command-pt">Estado</span><span class="command-en">Status</span></th></tr></thead>
+          <tbody>
+            {% for database in databases %}
+              <tr>
+                <td><strong>{{ database.name }}</strong></td>
+                <td>{{ database.server_id }}</td>
+                <td><span class="pill">{{ database.status }}</span></td>
+              </tr>
+            {% else %}
+              <tr><td colspan="3" class="empty"><span class="command-pt">Não há bases ativas registadas para este serviço.</span><span class="command-en">No active databases are registered for this service.</span></td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="admin-permissions-title">
+      <h2 id="admin-permissions-title"><span class="command-pt">Acesso desta sessão</span><span class="command-en">Available to this session</span></h2>
+      <p><span class="command-pt">Disponível: selecionar o cliente e consultar as bases associadas.</span><span class="command-en">Available: select a client and view its associated databases.</span></p>
+      <p><span class="command-pt">Criação, alteração, eliminação e abertura do phpMyAdmin exigem autorização operacional explícita para Superadmin. O contrato host atual só fornece contexto administrativo de leitura; por isso estas operações estão bloqueadas.</span><span class="command-en">Creating, changing or deleting SQL resources and opening phpMyAdmin require explicit Superadmin operation authorization. The current host contract provides read-only administrative context, so these operations are blocked.</span></p>
+      <p><span class="command-pt">Não é criada nem simulada uma sessão de membro do cliente.</span><span class="command-en">No client-member session is created or simulated.</span></p>
+    </section>
+  {% endif %}
 </div>
 {% endblock %}
