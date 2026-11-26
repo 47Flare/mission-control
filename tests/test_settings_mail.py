@@ -60,8 +60,28 @@ class SettingsMailTests(unittest.TestCase):
         self.assertEqual(row['result'],'ok')
         self.assertEqual(row['capabilities'],'account:urn:stalwart:jmap\nglobal:urn:stalwart:jmap')
         self.assertNotIn('internal.example.test',str(tuple(row)))
-        page=self.admin.get('/dashboard/settings/infrastructure/mail',headers=f.H)
+        with patch.dict('os.environ',{'STALWART_API_KEY':'synthetic-key',
+                                      'STALWART_API_URL':'https://mx.47flare.com'}):
+            page=self.admin.get('/dashboard/settings/infrastructure/mail',headers=f.H)
         self.assertIn(b'urn:stalwart:jmap',page.data)
+        self.assertIn('Diagnóstico avançado'.encode(),page.data)
+        self.assertIn(b'<details class="mail-advanced">',page.data)
+        self.assertNotIn(b'<details class="mail-advanced" open',page.data)
+        self.assertIn('Ligação disponível'.encode(),page.data)
+        self.assertIn('Validada no último teste'.encode(),page.data)
+
+    def test_server_page_shows_clear_unconfigured_status_and_keeps_shell(self):
+        with patch.dict('os.environ',{},clear=True):
+            page=self.admin.get('/dashboard/settings/infrastructure/mail',headers=f.H)
+        self.assertEqual(page.status_code,200)
+        self.assertIn('Estado da ligação'.encode(),page.data)
+        self.assertIn('Não configurado'.encode(),page.data)
+        self.assertIn('Credencial administrativa'.encode(),page.data)
+        self.assertIn('Não configurada'.encode(),page.data)
+        self.assertIn('Endpoint configurado'.encode(),page.data)
+        self.assertIn(b'class="shell"',page.data)
+        self.assertIn(b'class="dock"',page.data)
+        self.assertIn(b'preferences.js',page.data)
 
     def test_missing_flag_fails_closed_even_with_credentials(self):
         with patch.dict(settings.__dict__):

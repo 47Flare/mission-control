@@ -3,7 +3,7 @@
 ## Artifact
 
 - Distribution: `47flare-maily-plugin` (Core allowlist)
-- Version: `1.6.8`
+- Version: `1.6.9`
 - Python: `>=3.11`
 - Core API: exactly `1.1.0`
 - Typed plugin configuration schema version: `1` (Core admin metadata)
@@ -133,3 +133,15 @@ the published DEV host or a live Stalwart test.
   `/opt/47flare-core-standalone/backups/maily-1.6.8-preinstall-20261118T164146Z`.
   All three SQLite backups passed `integrity_check` and `foreign_key_check`;
   the 1.6.7 rollback wheel is included.
+
+## Release 1.6.9 — mail server diagnostics UX
+
+- The server settings page presents connection, endpoint, administrative
+  authentication, last test and issues before the diagnostic details.
+- The complete scoped JMAP capability list remains available in a collapsed
+  “Diagnóstico avançado / Advanced diagnostics” section.
+- Page-local responsive styles wrap long technical identifiers and constrain
+  the status grid on mobile without changing the Core Dashboard shell.
+- No connection test is triggered by page rendering; diagnostic and write
+  gates remain unchanged.
+- Validation and DEV release evidence will be recorded after packaging.

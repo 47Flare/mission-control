@@ -1,6 +1,6 @@
 {
   "distribution": "47flare-maily-plugin",
-  "version": "1.6.8",
+  "version": "1.6.9",
   "core_api": {
     "minimum": "1.1.0",
     "maximum": "1.1.0"
@@ -15,6 +15,7 @@
     "Core-scoped administrative operation journal and execution",
     "Operation ID is the persisted correlation key across mailbox creation audit and structured logs",
     "Quota formatting for binary MiB/GiB values and explicit unknown account permission state",
+    "Responsive Stalwart status cards and expandable, complete JMAP capability diagnostics",
     "M6.3 request-bound allowlist for the named synthetic account, service, lab domain, mailbox and alias",
     "Superadmin provider authorization uses the active Maily-owned association and Core service context without calling the client-only Resource Registry get port",
     "transactional engine and use cases",

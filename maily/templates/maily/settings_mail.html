@@ -1,9 +1,96 @@
-{% extends 'client_base.html' %}{% block title %}{{ maily_text('Servidor de email', 'Mail server') }}{% endblock %}{% block content %}{% include 'maily/_language.html' %}
-<p><a href="/dashboard/settings">← {{ maily_text('Definições', 'Settings') }}</a></p><h1>{{ maily_text('Servidor de email', 'Mail server') }}</h1>
+{% extends 'client_base.html' %}
+{% block title %}{{ maily_text('Servidor de email', 'Mail server') }}{% endblock %}
+{% block content %}
+{% include 'maily/_language.html' %}
+<style>
+.mail-server-settings,.mail-server-settings *{min-width:0}
+.mail-server-settings{max-width:100%;}
+.mail-status-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.mail-status-card{border:1px solid var(--line);border-radius:12px;padding:14px;overflow-wrap:anywhere;word-break:break-word}
+.mail-status-card h2{font-size:1rem;margin:0 0 6px}
+.mail-status-card p{margin:0}
+.mail-status-value{color:var(--text);font-weight:600}
+.mail-advanced{margin-top:16px;border-top:1px solid var(--line);padding-top:14px}
+.mail-advanced summary{cursor:pointer;font-weight:650;padding:8px 0}
+.mail-advanced-content{max-width:100%;overflow-wrap:anywhere;word-break:break-word}
+.mail-capabilities{padding-inline-start:1.25rem;max-width:100%;overflow-wrap:anywhere;word-break:break-word}
+.mail-capabilities li{padding-block:2px;overflow-wrap:anywhere;word-break:break-word}
+.mail-server-settings form{margin-top:16px}
+@media(max-width:560px){.mail-status-grid{grid-template-columns:minmax(0,1fr)}.mail-server-settings.group{padding:16px}}
+</style>
+<div class="mail-server-settings">
+<p><a href="/dashboard/settings">← {{ maily_text('Definições', 'Settings') }}</a></p>
+<h1>{{ maily_text('Servidor de email', 'Mail server') }}</h1>
 {% if message %}<p role="status">{{ maily_message(message) }}</p>{% endif %}
-<section class="group"><p>{{ maily_text('Endpoint configurado:', 'Configured endpoint:') }} {{ maily_status(endpoint) }}</p><p>{{ maily_text('Credencial administrativa:', 'Administrative credential:') }} {{ maily_text('Configurada', 'Configured') if credential_available else maily_text('Não configurado', 'Not configured') }}</p>
-{% if not credential_available %}<p>{{ maily_text('O Stalwart ainda não está configurado. Para guardar o endpoint e a credencial existente, abre as definições do plugin no Core. A chave fica cifrada no Secret Store e nunca é mostrada novamente.', 'Stalwart is not configured yet. To save the endpoint and existing credential, open the plugin settings in Core. The key is encrypted in the Secret Store and is never shown again.') }} <a href="/dashboard/admin/plugins/maily/settings">{{ maily_text('Configurar Maily no Core', 'Configure Maily in Core') }}</a></p>{% endif %}
-{% if last %}<p>{{ maily_text('Último teste:', 'Last test:') }} {{ last.tested_at|maily_local_time }} · {{ maily_text('Ligação disponível', 'Connection available') if last.result == 'ok' else maily_text('Ligação indisponível', 'Connection unavailable') }}{% if last.diagnostic_code %} · {{ last.diagnostic_code }}{% endif %}</p>{% if last.capability_list %}<p>{{ maily_text('Capacidades JMAP por escopo:', 'JMAP capabilities by scope:') }}</p><ul>{% for capability in last.capability_list %}<li>{{ capability }}</li>{% endfor %}</ul>{% endif %}{% else %}<p>{{ maily_text('Sem testes registados.', 'No tests recorded.') }}</p>{% endif %}
-{% if diagnostic_enabled %}<form method="post" action="/dashboard/settings/infrastructure/mail/test"><input type="hidden" name="csrf" value="{{ csrf }}"><button>{{ maily_text('Testar ligação', 'Test connection') }}</button></form>{% else %}<p>{{ maily_text('Diagnóstico de ligação desativado. Nenhum pedido será enviado ao Stalwart.', 'Connection diagnostics are disabled. No request will be sent to Stalwart.') }}</p><button disabled>{{ maily_text('Testar ligação', 'Test connection') }}</button>{% endif %}
-<p>{{ maily_text('O diagnóstico consulta a prontidão, descobre a sessão JMAP e, quando autorizada, consulta domínios e contas apenas para leitura. Não confirma a edição/licença do servidor nem testa IMAP/SMTP. A configuração de endpoints e a substituição da credencial ainda dependem de contratos do Core.', 'The diagnostic checks readiness, discovers the JMAP session and, when authorized, reads domains and accounts. It does not confirm the server edition or licence, or test IMAP/SMTP. Endpoint configuration and credential replacement still depend on Core contracts.') }}</p></section>
+<section class="group" aria-label="{{ maily_text('Estado do servidor de email', 'Mail server status') }}">
+  <div class="mail-status-grid">
+    <article class="mail-status-card">
+      <h2>{{ maily_text('Estado da ligação', 'Connection status') }}</h2>
+      <p class="mail-status-value">
+        {% if not credential_available or endpoint == 'indisponível' %}
+          {{ maily_text('Não configurado', 'Not configured') }}
+        {% elif last and last.result == 'ok' %}
+          {{ maily_text('Disponível', 'Available') }}
+        {% elif last and last.result == 'unavailable' %}
+          {{ maily_text('Indisponível', 'Unavailable') }}
+        {% else %}
+          {{ maily_text('Ainda não testada', 'Not tested yet') }}
+        {% endif %}
+      </p>
+    </article>
+    <article class="mail-status-card">
+      <h2>{{ maily_text('Endpoint configurado', 'Configured endpoint') }}</h2>
+      <p class="mail-status-value">{{ maily_status(endpoint) }}</p>
+    </article>
+    <article class="mail-status-card">
+      <h2>{{ maily_text('Credencial administrativa · autenticação administrativa', 'Administrative credential · authentication') }}</h2>
+      <p class="mail-status-value">
+        {% if not credential_available %}{{ maily_text('Não configurada', 'Not configured') }}
+        {% elif last and last.result == 'ok' %}{{ maily_text('Validada no último teste', 'Validated by the last test') }}
+        {% elif last and last.result == 'unavailable' %}{{ maily_text('Não validada', 'Not validated') }}
+        {% else %}{{ maily_text('Configurada, ainda não validada', 'Configured, not yet validated') }}{% endif %}
+      </p>
+    </article>
+    <article class="mail-status-card">
+      <h2>{{ maily_text('Último teste', 'Last test') }}</h2>
+      {% if last %}
+      <p class="mail-status-value">{{ last.tested_at|maily_local_time }}</p>
+      <p>{% if last.result == 'ok' %}{{ maily_text('Resultado: Ligação disponível', 'Result: Connection available') }}{% else %}{{ maily_text('Resultado: Ligação indisponível', 'Result: Connection unavailable') }}{% endif %}</p>
+      {% else %}<p class="mail-status-value">{{ maily_text('Sem testes registados', 'No tests recorded') }}</p>{% endif %}
+    </article>
+  </div>
+
+  {% if not credential_available %}
+  <p>{{ maily_text('O Stalwart ainda não está configurado. Para guardar o endpoint e a credencial existente, abre as definições do plugin no Core. A chave fica cifrada no Secret Store e nunca é mostrada novamente.', 'Stalwart is not configured yet. To save the endpoint and existing credential, open the plugin settings in Core. The key is encrypted in the Core Secret Store and is never shown again.') }} <a href="/dashboard/admin/plugins/maily/settings">{{ maily_text('Configurar Maily no Core', 'Configure Maily in Core') }}</a></p>
+  {% endif %}
+  {% if last and last.result == 'unavailable' %}
+  <p role="status"><strong>{{ maily_text('Problema detetado:', 'Issue detected:') }}</strong>
+    {% if last.diagnostic_code %}<code>{{ last.diagnostic_code }}</code>
+    {% else %}{{ maily_text('O teste não conseguiu validar a ligação. Consulte o diagnóstico avançado.', 'The test could not validate the connection. See advanced diagnostics.') }}{% endif %}
+  </p>
+  {% endif %}
+
+  {% if diagnostic_enabled %}<form method="post" action="/dashboard/settings/infrastructure/mail/test"><input type="hidden" name="csrf" value="{{ csrf }}"><button>{{ maily_text('Testar ligação', 'Test connection') }}</button></form>{% else %}<p>{{ maily_text('Diagnóstico de ligação desativado. Nenhum pedido será enviado ao Stalwart.', 'Connection diagnostics are disabled. No request will be sent to Stalwart.') }}</p><button disabled>{{ maily_text('Testar ligação', 'Test connection') }}</button>{% endif %}
+  <p>{{ maily_text('O diagnóstico consulta a prontidão, descobre a sessão JMAP e, quando autorizada, consulta domínios e contas apenas para leitura. Não confirma a edição/licença do servidor nem testa IMAP/SMTP. A configuração de endpoints e a substituição da credencial ainda dependem de contratos do Core.', 'The diagnostic checks readiness, discovers the JMAP session and, when authorized, reads domains and accounts. It does not confirm the server edition or licence, or test IMAP/SMTP. Endpoint configuration and credential replacement still depend on Core contracts.') }}</p>
+
+  <details class="mail-advanced">
+    <summary>{{ maily_text('Diagnóstico avançado', 'Advanced diagnostics') }}</summary>
+    <div class="mail-advanced-content">
+      {% if last %}
+        <p>{{ maily_text('Resultado técnico do último teste:', 'Last test technical result:') }} {{ 'ok' if last.result == 'ok' else 'unavailable' }}{% if last.diagnostic_code %} · <code>{{ last.diagnostic_code }}</code>{% endif %}</p>
+        {% if last.capability_list %}
+          <p>{{ maily_text('Capacidades JMAP por escopo:', 'JMAP capabilities by scope:') }}</p>
+          <ul class="mail-capabilities">{% for capability in last.capability_list %}<li><code>{{ capability }}</code></li>{% endfor %}</ul>
+        {% elif last.result == 'ok' %}
+          <p>{{ maily_text('O último teste não registou capacidades JMAP.', 'The last test did not record JMAP capabilities.') }}</p>
+        {% else %}
+          <p>{{ maily_text('Não há capacidades disponíveis para apresentar.', 'No capabilities are available to display.') }}</p>
+        {% endif %}
+      {% else %}
+        <p>{{ maily_text('Não existem resultados técnicos registados.', 'No technical results are recorded.') }}</p>
+      {% endif %}
+    </div>
+  </details>
+</section>
+</div>
 {% endblock %}
