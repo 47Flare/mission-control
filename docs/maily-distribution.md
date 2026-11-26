@@ -144,4 +144,25 @@ the published DEV host or a live Stalwart test.
   the status grid on mobile without changing the Core Dashboard shell.
 - No connection test is triggered by page rendering; diagnostic and write
   gates remain unchanged.
-- Validation and DEV release evidence will be recorded after packaging.
+- Source commit: `7bd5ae5e9ff966d09932ff9a685521164e001c9d` on
+  `agent/maily-plugin`.
+- Wheel SHA-256:
+  `c2e091c4d05e5ae225669473328559953715107a560ff0f332dd26ca803f8ac6`.
+- Validation: 11 settings tests, 9 Plugin Source Catalog tests and 70 Maily
+  tests passed. The wheel was installed offline, its package and manifest both
+  reported 1.6.9, and `pip check` passed.
+- DEV installation: CT 47000 standalone runtime, Core release
+  `mc-ux-03-61d59b2`. The service is active; `/core/health` returned HTTP 200.
+  Plugin desired/applied states are both enabled for Maily and all six other
+  plugins, in composition `a8b8a494dfa44ecf82704b0ac8e16add`.
+- Pre-install backup and rollback artifacts are stored at
+  `/opt/47flare-core-standalone/backups/maily-1.6.9-preinstall-20261126T210500Z`.
+  Five SQLite online backups passed integrity and foreign-key checks; the
+  previous 1.6.8 wheel and approved plugin catalog snapshot are included.
+- Anonymous access to the server settings page returned HTTP 401; an
+  authenticated visual review in DEV was therefore unavailable in this
+  session. Desktop/mobile rendering was not measured in a real browser because
+  the available browser surfaces could not reach the local synthetic preview.
+  Synthetic route tests confirm that the shared Core shell, dock, preference
+  script, status cards, and collapsed advanced section are present. No live
+  Stalwart diagnostic or write was issued.
