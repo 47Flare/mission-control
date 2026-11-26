@@ -1,5 +1,19 @@
 # Domain Watcher — requisitos do Core e do Registry
 
+## MC-PLUGIN-AUTONOMY-01 — atualização DEV (26-11-2026)
+
+Verificação read-only no Plugin Manager oficial `mc.47flare.com`: versão atual 0.2.4, Current/Desired/Applied = Active. A wheel 0.2.5 é apenas candidata local (SHA-256 `ebeef7c1469c0b67a7ca80c66a574998a74d9a64ba816b0e39ce3a6410f047ba`). Não instalar sem aprovação do hash/catálogo host-owned, confirmação da release e do lock concorrente, backup e executor host autorizado.
+
+### Contrato operacional mínimo para autonomia de instalação
+
+Isto não é uma capability de runtime do plugin nem justifica API privada no Core. É um requisito de operação host-owned ainda não demonstrado neste ambiente:
+
+1. Um lock exclusivo de deploy observável, com owner/lease/expiração e verificação de nenhuma operação concorrente; o procedimento de instalação consultado não define esse lock.
+2. Uma identidade delegada, auditada e de privilégio mínimo para o artefacto `47flare-domain-watcher` aprovado (staging offline com hashes, backup consistente dos stores que o host vá alterar, edição restrita da respetiva entrada privada do catálogo, pedido de lifecycle pelo Manager e restart apenas da unidade standalone). Não conceder SSH root geral nem acesso a outros plugins/serviços.
+3. Snapshot verificável da release Core ativa, distribuição/hash instalados e estados Current/Desired/Applied; composição nova e plano de rollback testável antes de encerrar o lock.
+
+O operador local `node1.ps1` disponível usa autenticação `root` e shell SSH arbitrário; não foi invocado por não satisfazer o requisito de privilégio mínimo. A rota pública antiga `47flare.com/dashboard/admin/plugins` devolveu 404; o Manager foi confirmado no host correto `mc.47flare.com`. Não houve instalação, backup operacional ou restart. A captura da página ativa não mostra o Dashboard Shell; validar menu/pesquisa/dock após a publicação da candidata 0.2.5.
+
 ## Situação atual DW-10 — 15-11-2026
 
 Estado DW-10 em 15-11-2026: wheel `0.2.4`, SHA-256 `9818b3bcb451aa4e6c406958dee618dff6385f02144edafbb69c2097b47f3d40`, instalada pelo fluxo aprovado e Current=Desired=Applied=Active. Core API 1.1.0. O manifesto passou a declarar quatro policies `in_app`; porém a composição aprovada não entrega `context.events` ao worker. A sequência real abriu e recuperou incidente; os dois eventos correspondentes continuam na outbox do plugin, e a vista administrativa N01 mostra zero eventos recebidos. A integração de notificação não está operacional.

@@ -1,5 +1,14 @@
 # Domain Watcher — manual técnico e estado
 
+## MC-PLUGIN-AUTONOMY-01 — verificação de instalação DEV (26-11-2026)
+
+- Plugin Manager em `https://mc.47flare.com/dashboard/admin/plugins`: `domain-watcher` instalado, compatível e `Atual=Ativo`, `Pretendido=Ativo`, `Aplicado=Ativo`, versão **0.2.4**. A candidata local 0.2.5 não está instalada.
+- O dashboard do plugin em `https://mc.47flare.com/domain-watcher/` carregou dados reais (plugin/worker/scheduler ativos, três controlos configurados, dois monitores; última verificação `example.com` HTTP 200, 91 ms). A vista apresentada não contém menu, pesquisa nem dock do Dashboard Shell; a integração visual candidata de 0.2.5 não foi validada nem publicada.
+- A wheel local 0.2.5 tem SHA-256 `ebeef7c1469c0b67a7ca80c66a574998a74d9a64ba816b0e39ce3a6410f047ba`; o hash não foi aprovado pelo host nem comparado com artefacto instalado.
+- A instalação **não foi iniciada**. A documentação de instalação standalone exige artefacto aprovado e hash, backup SQLite Online Backup API, alteração host-owned do catálogo, ação autenticada no Plugin Manager e nova composição/restart. A G62 permanece explicitamente laboratorial. Não foi encontrado nos contratos consultados um mecanismo de lock exclusivo de deploy. A release Core ativa e a ausência de outro deploy não foram confirmadas por canal host; por isso não foram feitos backup operacional, escrita, restart ou alteração de catálogo.
+- O procedimento local de acesso ao node1 invoca `plink` como `root` com uma chave privilegiada e shell remoto arbitrário. Não foi utilizado: não corresponde a privilégios limitados ao plugin. O pedido mínimo ao operador/host é uma identidade de deploy supervisionada e auditada, limitada a staging/aprovação desta wheel, backup consistente, alteração da entrada do `domain-watcher`, solicitação no Manager e restart apenas do standalone; deve existir um lock exclusivo observável ou acordo de coordenação com todos os deployers. Sem isso, manter 0.2.4 ativo.
+- Não houve teste automatizado nesta missão; foram feitas inspeções read-only da página do Manager e do Dashboard e cálculo local do SHA-256. Esta candidata permanece não instalada.
+
 ## MC-DOMAIN-UX-01 — integração visual do Shell (26-11-2026)
 
 - Distribuição candidata: `0.2.5` (manifesto e `pyproject.toml` alinhados). Wheel construída e inspecionada em `devdata/wheels/47flare_domain_watcher-0.2.5-py3-none-any.whl`; SHA-256 `ebeef7c1469c0b67a7ca80c66a574998a74d9a64ba816b0e39ce3a6410f047ba`. Os três templates (incluindo o partial de estilos) estão no artefacto. Não instalada nem ativa no DEV; `0.2.4` continua a ser a versão previamente instalada segundo o histórico de integração.
