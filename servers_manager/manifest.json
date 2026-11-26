@@ -1,6 +1,6 @@
 {
   "name": "servers-manager",
-  "version": "1.5.1",
+  "version": "1.5.2",
   "entrypoint": "servers_manager:create_plugin",
   "api_min": "1.1.0",
   "api_max": "1.1.0",

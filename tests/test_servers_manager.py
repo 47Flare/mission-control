@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from core import create_core_app
 from core.contracts import (AuthorizationDecision, ClientContext, CoreConfig,
@@ -1137,10 +1138,60 @@ class PluginIntegrationTests(unittest.TestCase):
                               port_keys=("core.account_context", "core.account_directory"))
         app = create_core_app(secret_key="synthetic-session-key-for-tests-only",
                               services=host, sources=(source,), enabled_plugins=(manifest.name,),
-                              trusted_plugins=(manifest.name,), config=CoreConfig())
+                              trusted_plugins=(manifest.name,), config=CoreConfig(),
+                              template_folder=str(Path(__import__("core").__file__).resolve().parents[1] / "templates"))
         app.testing = True
         app.extensions["test_registry"] = registry
         return app, state, registry
+
+    def test_pages_render_inside_official_dashboard_shell_once(self):
+        from core.dashboard_shell import install_modular_dashboard_shell
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app, _, _ = self._app(tmp)
+            app.extensions["47flare.dashboard.read_model"] = SimpleNamespace(read=lambda identity: SimpleNamespace(
+                tools=(), client_links=(), client_context=None, ticket_access=False,
+                ticket_manage=False, unread=0, context_count=0,
+                admin=identity.role == "superadmin"))
+            install_modular_dashboard_shell(app)
+
+            client = app.test_client()
+            import re
+            new_page = client.get("/servers-manager/new")
+            token = re.search(r'name="csrf_token" value="([^"]+)"',
+                              new_page.get_data(as_text=True)).group(1)
+            synthetic = form(name="Synthetic shell target")
+            synthetic.update(csrf_token=token, account_ids=["acct_a"])
+            self.assertEqual(client.post("/servers-manager", data=synthetic).status_code, 303)
+            page_paths = (
+                "/servers-manager", "/servers-manager/instances",
+                "/servers-manager/hostings", "/servers-manager/sites",
+                "/servers-manager/directories", "/servers-manager/database-services",
+                "/servers-manager/databases",
+            )
+            for path in page_paths:
+                with self.subTest(path=path):
+                    response = client.get(path)
+                    body = response.get_data(as_text=True)
+                    self.assertEqual(response.status_code, 200)
+                    self.assertIn('class="shell"', body)
+                    if path == "/servers-manager":
+                        self.assertIn("Synthetic shell target", body)
+                    self.assertEqual(body.count('class="dock"'), 1)
+                    self.assertEqual(body.count('class="command-search"'), 1)
+                    # One menu entry and one search result, both supplied by
+                    # the host's authorized PluginContext navigation registry.
+                    self.assertEqual(body.count('href="/servers-manager"'),
+                                     2 if path == "/servers-manager" else 3)
+                    self.assertIn('/dashboard/preferences.js', body)
+
+            for path, expected_status in (("/servers-manager/missing-resource", 404),
+                                          ("/servers-manager?type=invalid", 400)):
+                response = client.get(path)
+                body = response.get_data(as_text=True)
+                self.assertEqual(response.status_code, expected_status)
+                self.assertIn('class="shell"', body)
+                self.assertEqual(body.count('class="dock"'), 1)
 
     def test_route_requires_superadmin_even_if_policy_would_be_granted(self):
         with tempfile.TemporaryDirectory() as tmp:

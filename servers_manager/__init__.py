@@ -1,6 +1,7 @@
 """Independent Atlas plugin for operational server inventory."""
 
 from pathlib import Path
+import re
 import sys
 
 from flask import (Blueprint, abort, current_app, redirect, render_template_string,
@@ -66,6 +67,33 @@ def _outbox_count(store):
                    for name in names if name in tables)
     finally:
         db.close()
+
+
+def _shell_template(source):
+    """Turn a legacy full-page fragment into a child of the host Dashboard shell."""
+    style = re.search(r"<style>(.*?)</style>", source, re.DOTALL)
+    opening = re.search(r"<main(?:\s[^>]*)?>", source, re.IGNORECASE)
+    closing = source.lower().rfind("</main>")
+    if not opening or closing < opening.end():
+        raise RuntimeError("servers_manager_shell_template_invalid")
+
+    css = style.group(1) if style else ""
+    # client_base.html owns the palette, page frame, typography, controls and
+    # responsive shell. Keep only inventory-specific presentation rules here.
+    for selector in (r":root", r"html\[data-theme=light\]", r"\*", r"body", r"main"):
+        css = re.sub(selector + r"\s*\{[^{}]*\}", "", css, flags=re.IGNORECASE)
+    body = source[opening.end():closing]
+    return (
+        "{% extends 'client_base.html' %}"
+        "{% block title %}{{ title }}{% endblock %}"
+        "{% block content %}<style>" + css + "</style>" + body + "{% endblock %}"
+    )
+
+
+def _render_shell(source, **values):
+    """Render plugin content inside the official host shell and its navigation."""
+    values.setdefault("csrf", current_app.extensions["47flare.csrf"].token())
+    return render_template_string(_shell_template(source), **values)
 
 
 _PAGE = r"""<!doctype html><html lang="{{ lang }}"><meta charset="utf-8">
@@ -197,7 +225,7 @@ class ServersManagerPlugin:
         @bp.errorhandler(400)
         def invalid_request(_error):
             pt = localized() != "en"
-            return render_template_string("<!doctype html><html lang='{{ lang }}'><meta charset='utf-8'><main><h1>{{ title }}</h1><p role='alert'>{{ message }}</p><a href='/servers-manager'>{{ back }}</a></main></html>",
+            return _render_shell("<main><h1>{{ title }}</h1><p role='alert'>{{ message }}</p><a href='/servers-manager'>{{ back }}</a></main>",
                 lang="pt" if pt else "en", title="Gestor de Servidores" if pt else "Servers Manager",
                 message="Os dados ou a associação indicada são inválidos. Verifique os campos e tente novamente." if pt else "The submitted data or association is invalid. Check the fields and try again.",
                 back="Voltar ao inventário" if pt else "Back to inventory"), 400
@@ -205,7 +233,7 @@ class ServersManagerPlugin:
         @bp.errorhandler(404)
         def missing_resource(_error):
             pt = localized() != "en"
-            return render_template_string("<!doctype html><html lang='{{ lang }}'><meta charset='utf-8'><main><h1>{{ title }}</h1><p role='status'>{{ message }}</p><a href='/servers-manager'>{{ back }}</a></main></html>",
+            return _render_shell("<main><h1>{{ title }}</h1><p role='status'>{{ message }}</p><a href='/servers-manager'>{{ back }}</a></main>",
                 lang="pt" if pt else "en", title="Gestor de Servidores" if pt else "Servers Manager",
                 message="O recurso solicitado não existe ou já não está disponível." if pt else "The requested resource does not exist or is no longer available.",
                 back="Voltar ao inventário" if pt else "Back to inventory"), 404
@@ -228,7 +256,7 @@ class ServersManagerPlugin:
             labels = {"name": t["name"], "type": t["type"], "environment": t["environment"], "status": t["status"], "hostname": t["hostname"], "ip": t["ip"], "port": t["port"], "protocol": t["protocol"], "os": t["os"], "ownership": t["ownership"], "description": t["description"], "fingerprint": t["fingerprint"], "accounts": t["accounts"], "account_hint": t["account_hint"], "save": t["save"], "registry": t["registry"], "edit": t["edit"], "archive": t["archive"]}
             common = dict(mode=mode, lang=lang, title=t["title"], subtitle=t["subtitle"], add_label=t["add"], empty=t["empty"], back=t["back"], labels=labels, types=[("physical", t["physical"]), ("virtual", t["virtual"]), ("vps", t["vps"]), ("external", t["external"])], environments=[("production", t["production"]), ("staging", t["staging"]), ("development", t["development"])], statuses=[("active", t["active"]), ("inactive", t["inactive"]), ("archived", t["archived_status"])], ownerships=[("internal", t["internal"]), ("client", t["client"]), ("third_party", t["third_party"])], headers=[t["name"], t["type"], t["environment"], t["status"], t["hostname"], t["accounts"], t["registry"]], summary=[], filters={"q":"", "status":"", "environment":"", "account_id":"", "type":""}, filter_types=[], accounts=[])
             common.update(values)
-            return render_template_string(_PAGE, **common)
+            return _render_shell(_PAGE, **common)
 
         def account_options():
             if self._account_directory is None:
@@ -290,7 +318,7 @@ class ServersManagerPlugin:
             values.setdefault("filter_types", [])
             values.setdefault("filters", {"q":"", "status":"", "environment":"", "account_id":"", "host":"", "type":""})
             values.setdefault("accounts", account_options())
-            return render_template_string(_INSTANCE_PAGE, **values)
+            return _render_shell(_INSTANCE_PAGE, **values)
 
         def parse_host_ref(raw):
             if not isinstance(raw, str) or ":" not in raw:
@@ -355,7 +383,7 @@ class ServersManagerPlugin:
             values.setdefault("filter_types", [])
             values.setdefault("filters", {"q":"", "status":"", "environment":"", "account_id":"", "host":"", "type":""})
             values.setdefault("accounts", account_options())
-            return render_template_string(_LOGICAL_PAGE, **values)
+            return _render_shell(_LOGICAL_PAGE, **values)
 
         def logical_rows(kind):
             rows = self._store.list_hostings() if kind == "hosting" else self._store.list_sites()
@@ -825,7 +853,7 @@ class ServersManagerPlugin:
                 sites=[row for row in self._store.list_sites() if row["status"] == "active"],
                 accounts=account_options())
             values.setdefault("filters", {"q":"", "status":"", "environment":"", "account_id":"", "host":"", "type":""})
-            return render_template_string(_DIRECTORY_PAGE, **values)
+            return _render_shell(_DIRECTORY_PAGE, **values)
 
         @bp.get("/servers-manager/directories")
         def directory_index():
@@ -979,7 +1007,7 @@ class ServersManagerPlugin:
                 values["filter_types"] = type_values
                 values["filters"] = {"q":request.args.get("q", ""), "status":request.args.get("status", ""),
                     "environment":request.args.get("environment", ""), "account_id":selected, "host":request.args.get("host", ""), "type":selected_type}
-            return render_template_string(_DATABASE_PAGE, **values)
+            return _render_shell(_DATABASE_PAGE, **values)
 
         @bp.get("/servers-manager/database-services")
         def database_service_index():

@@ -1,4 +1,4 @@
-# Servers Manager — plugin Atlas 1.5.1
+# Servers Manager — plugin Atlas 1.5.2
 
 Package independente para inventário administrativo de servidores, máquinas virtuais e containers. Compatibilidade: Plugin Contract v1.0, Core API 1.1.0, Resource Registry v1 e contratos administrativos Atlas para diretório/contexto de contas e resolução de associações. A implementação acrescenta funcionalidades à S01 sem alterar os modelos ou os tipos de Registry existentes para servidores.
 
@@ -61,6 +61,10 @@ A versão 1.5.0 mantém schema 5 e os tipos/relações Registry existentes. O re
 
 Os contratos e lacunas de descoberta/integração para SQL Manager, Filer, SFTP Manager e Domainer estão documentados em [`docs/servers-manager-interoperability-s05.md`](../docs/servers-manager-interoperability-s05.md). O plano e os limites de validação estão em [`docs/servers-manager-s05-plan.md`](../docs/servers-manager-s05-plan.md). Não existem operações operacionais nos plugins especialistas nem migrações S05.
 
-A suite da S05.1 contém 43 testes, incluindo descoberta através do Registry real do Core com isolamento entre duas contas, filtros por tipo e filtros combinados, mensagens de erro PT/EN, CSRF, persistência e publicação/revogação. A instalação DEV continua reservada ao fluxo host-owned do Atlas.
+A suite da S05.1 contém 44 testes, incluindo descoberta através do Registry real do Core com isolamento entre duas contas, filtros por tipo e filtros combinados, mensagens de erro PT/EN, CSRF, persistência e publicação/revogação. A integração visual usa o template partilhado `client_base.html` do Mission Control; o shell fornece o CSS base, tema, dock, menu e pesquisa, sem uma navegação global duplicada pelo plugin.
 
 O filtro `type` usa os valores efetivos das entidades em cada listagem (servidores, VMs/containers, alojamentos, aplicações, diretórios, motores SQL e motores das bases associadas). Valores não presentes nessa listagem são rejeitados com HTTP 400; pesquisa, estado, ambiente, conta e anfitrião mantêm-se independentes.
+
+## MC-SERVERS-UX-01 — shell Mission Control
+
+Todas as páginas administrativas e erros esperados herdam o template partilhado `client_base.html`. O catálogo `dashboard_shell_tools` e o menu registado pelo plugin são fornecidos/autorizados pelo Core; o plugin não cria dock, pesquisa nem navegação global próprios. Os estilos locais ficam limitados aos componentes de inventário e herdam cores, tema, largura e responsividade do Mission Control.
