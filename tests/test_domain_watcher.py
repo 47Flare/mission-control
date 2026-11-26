@@ -342,8 +342,11 @@ class DomainWatcherTests(unittest.TestCase):
     def test_manifest_declares_only_supported_notification_policies(self):
         import json
         from pathlib import Path
-        manifest = json.loads((Path(__file__).parents[1] /
-                               "domain_watcher" / "manifest.json").read_text(encoding="utf-8"))
+        package = Path(__file__).parents[1] / "domain_watcher"
+        manifest = json.loads((package / "manifest.json").read_text(encoding="utf-8"))
+        project = (package / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertEqual(manifest["version"], "0.2.5")
+        self.assertIn(f'version = "{manifest["version"]}"', project)
         policies = {item["event"]: item for item in manifest["notification_events"]}
         self.assertEqual(set(policies), set(manifest["events"]))
         self.assertEqual(set(policies), {
@@ -423,6 +426,10 @@ class DomainWatcherTests(unittest.TestCase):
         app = Flask("domain-watcher-test")
         app.secret_key = "test-only"
         app.jinja_env.globals["core_csrf_token"] = lambda: "c" * 43
+        app.context_processor(lambda: {"dashboard_shell_tools": [{
+            "path": "/domain-watcher/", "name": ("Domínios e monitorização", "Domains and monitoring"),
+            "description": ("Monitorização de domínios", "Domain monitoring"),
+            "category": ("Extensões", "Extensions")}]})
         blueprint, options, _permission, _policies = stage.blueprints[0]
         app.register_blueprint(blueprint, **options)
         client = app.test_client()
@@ -438,6 +445,13 @@ class DomainWatcherTests(unittest.TestCase):
         self.assertIn("Adicionar domínio de demonstração", body)
         self.assertIn("Resource Registry", body)
         self.assertIn('name="csrf_token"', body)
+        self.assertEqual(body.count('class="command-search"'), 1)
+        self.assertEqual(body.count('class="dock"'), 1)
+        self.assertIn('id="command-input"', body)
+        self.assertIn('href="/domain-watcher/"', body)
+        self.assertIn('src="/dashboard/preferences.js"', body)
+        self.assertIn(".dw-content section", body)
+        self.assertNotIn(":root{", body)
         self.assertNotIn("Os adapters de monitorização ou o scheduler ainda não estão operacionais.", body)
         self.clock.value = datetime.now(timezone.utc)
         self.assertEqual(scheduler.job[2]()[0:], ())
@@ -471,6 +485,10 @@ class DomainWatcherTests(unittest.TestCase):
         self.assertEqual(html_history.status_code, 200)
         self.assertIn("Histórico do monitor", html_history.get_data(as_text=True))
         self.assertIn("inc-test-1", html_history.get_data(as_text=True))
+        history_body = html_history.get_data(as_text=True)
+        self.assertEqual(history_body.count('class="command-search"'), 1)
+        self.assertEqual(history_body.count('class="dock"'), 1)
+        self.assertIn('class="dw-content"', history_body)
         context.services.identity.current_identity = lambda: type("Identity", (), {
             "authenticated": True, "role": "client", "account_id": None,
             "subject_id": "synthetic-client"})()

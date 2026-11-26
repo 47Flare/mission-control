@@ -1,16 +1,12 @@
 <!doctype html>
 <html lang="{{ lang }}">
 <head>
-  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <title>{{ labels.title }} · 47Flare</title>
-  <style>
-    :root{color-scheme:light dark;--bg:#f4f6f8;--card:#fff;--ink:#18212b;--line:#dce2e8;--accent:#135f9b;--ok:#147847;--bad:#b42318;--warn:#8a6100}
-    @media(prefers-color-scheme:dark){:root{--bg:#12171c;--card:#1c242c;--ink:#edf2f7;--line:#34404c;--accent:#80bfff;--ok:#65d397;--bad:#ff8e85;--warn:#ffd166}}
-    *{box-sizing:border-box}body{font:16px system-ui,sans-serif;margin:0;background:var(--bg);color:var(--ink)}main{max-width:1180px;margin:auto;padding:1rem}section{background:var(--card);margin:1rem 0;padding:1rem;border:1px solid var(--line);border-radius:.7rem}a{color:var(--accent)}h1{font-size:1.5rem}h2{font-size:1.2rem}.table-wrap{overflow-x:auto}table{border-collapse:collapse;width:100%;min-width:650px}th,td{text-align:left;padding:.55rem;border-bottom:1px solid var(--line);vertical-align:top}.ONLINE{color:var(--ok)}.OFFLINE{color:var(--bad)}.UNKNOWN,.PAUSED{color:var(--warn)}.muted{opacity:.75;font-size:.9rem}.state{font-weight:700}code{overflow-wrap:anywhere}
-    @media(max-width:600px){main{padding:.6rem}section{padding:.7rem}}
-  </style>
+  {% include 'domain_watcher_shell_styles.html' %}
+  <script src="/dashboard/preferences.js" defer></script>
 </head>
-<body><main>
+<body class="dw-shell-page"><main class="dw-content">
   <p><a href="{{ url_for('domain_watcher.index', lang=lang) }}">← {{ labels.dashboard }}</a></p>
   <h1>{{ labels.title }} · {{ domain.name if domain else monitor.domain_id }}</h1>
   <p><a href="{{ monitor.url }}" rel="noreferrer">{{ monitor.url }}</a></p>
@@ -33,4 +29,6 @@
     </tbody></table></div>
     <p class="muted">{{ 'Events shown here are pending in the plugin outbox only; no email is implied.' if lang == 'en' else 'Esta lista inclui apenas eventos pendentes no outbox do plugin; não significa que tenha sido enviado email.' }}</p>
   </section>
-</main></body></html>
+</main>
+{% include '_nav.html' %}
+</body></html>

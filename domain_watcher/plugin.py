@@ -298,6 +298,33 @@ class DomainWatcherPlugin:
                 return None
             return lookup(account_id, "domain-watcher")
 
+        def shared_shell_context(item, csrf_token):
+            # The shared Core navigation partial is a presentation component;
+            # pass it only the authenticated account context and shell values
+            # available through the public Core services. Never infer account
+            # context from request parameters.
+            client_context = None
+            client_context_resolver = getattr(context.services, "client_context", None)
+            if item.role == "client" and callable(client_context_resolver):
+                resolved_context = client_context_resolver()
+                if resolved_context is not None:
+                    client_context = {
+                        "client": {"name": getattr(
+                            resolved_context, "owner_account_id", "") or "Conta atual"},
+                        "access_client": {"name": getattr(
+                            resolved_context, "access_account_id", "") or "Conta selecionada"},
+                        "delegated": bool(getattr(resolved_context, "delegated", False)),
+                    }
+            auth_extensions = current_app.extensions
+            shell_logout_enabled = bool(
+                callable(current_app.jinja_env.globals.get("core_path_available"))
+                and current_app.jinja_env.globals["core_path_available"]("/dashboard/logout")
+                and ("47flare.identity.local_auth" in auth_extensions
+                     or "47flare.lab.oauth_flow" in auth_extensions
+                     or "47flare.identity.oauth_flow" in auth_extensions))
+            return {"ticket_unread_count": 0, "client_context": client_context,
+                    "csrf": csrf_token, "dashboard_logout_enabled": shell_logout_enabled}
+
         def render_index(item):
             admin = item.role == "superadmin"
             now = clock.now()
@@ -471,6 +498,7 @@ class DomainWatcherPlugin:
                 resource_publication=resource_publication,
                 manageable_domains=[domain for domain in domains if not domain.archived],
                 maintenance_windows=maintenance_windows,
+                **shared_shell_context(item, csrf_token),
                 notices=__import__("flask").get_flashed_messages(with_categories=True))
 
         @bp.get("/")
@@ -845,9 +873,11 @@ class DomainWatcherPlugin:
                            "latency": "Latência", "error": "Erro", "outbox": "Outbox pendente",
                            "event_type": "Evento", "key": "Chave de idempotência", "attempts": "Tentativas",
                            "dashboard": "Dashboard"})
+                csrf_factory = current_app.jinja_env.globals.get("core_csrf_token")
                 return render_template("domain_watcher_history.html", lang=language,
                     labels=labels, monitor=monitor, domain=domain, incident=incident,
-                    results=results, outbox=outbox)
+                    results=results, outbox=outbox,
+                    **shared_shell_context(item, csrf_factory() if callable(csrf_factory) else ""))
             return jsonify({"monitor_id": monitor_id,
                             "results": [r.__dict__ for r in results],
                             "incident": incident, "pending_outbox_events": outbox})
