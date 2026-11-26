@@ -1,9 +1,9 @@
 # Ticker — requisitos para integração Atlas
 
-**Estado:** alinhamento com os contratos públicos Atlas validado localmente; integração operacional real no DEV ainda não validada.
+**Estado (2026-11-26):** wheel 1.4.3 instalada no Core standalone DEV CT 47000; a validação autenticada do Plugin Manager e do fluxo de tickets continua pendente de sessão Superadmin.
 **Branch:** `agent/ticker`
 **Commit inicial da auditoria:** `ab18f91d1bd9b422b5382c3a10b7b22f6defe9ae`; implementação atual continuada nos commits posteriores da mesma branch.
-**Contratos consultados:** Core Plugin Contract v1.0 / API `1.1.0`, Resource Registry v1, Configuration v1 e Generic Plugin Host Capabilities v1 em `feature/atlas-generic-plugin-host-capabilities`, commit `59f77b64ebc822129f52534307232389a0e620a1`. O documento Atlas diz que as host capabilities ainda não estão publicadas no DEV. A worktree Ticker e os seus commits foram preservados.
+**Contratos consultados:** Core Plugin Contract v1.0 / API `1.1.0`, Resource Registry v1, Configuration v1 e Generic Plugin Host Capabilities v1 em `feature/atlas-generic-plugin-host-capabilities`, commit `59f77b64ebc822129f52534307232389a0e620a1`. No release DEV atualmente ativo, o catálogo do loader aprova as host capabilities Ticker descritas abaixo.
 
 ## Resumo da auditoria e estado
 
@@ -18,7 +18,7 @@ O checkout contém dois níveis que não devem ser confundidos:
 | B — reutilizável após adaptação | regras históricas de número público `47FL-…`, threading por `Message-ID`/`In-Reply-To`/`References`, deduplicação, cursores IMAP, triagem e reconciliação; lógica de tickets/mensagens/notas/estados em `support.py`; templates e interação no Dashboard | Recuperar regras e casos de teste, reimplementar contra portas do plugin e identidade/contexto fornecidos pelo Core. Validar transações, isolamento, mensagens públicas versus notas e autorização no momento da operação. |
 | C — obsoleto/incompatível | inicialização Flask/BO, autenticação/sessão, autorização, configuração e segredos legacy; rotas ligadas diretamente ao Dashboard; SQL/tabelas partilhadas do módulo Support; execução automática não supervisionada | Não transportar para o plugin. Substituir por lifecycle/PluginContext e portas aprovadas pelo host. |
 
-Na auditoria inicial G41, o package ainda não fornecia UI, store de tickets nem transportes. A continuação implementou domínio, UI, migrations SQLite plugin-owned, adapters IMAP/SMTP, outbox, triagem e templates. Esta missão valida localmente a composição contra os contratos host capabilities, mas não comprova instalação no CT DEV ou transporte real.
+Na auditoria inicial G41, o package ainda não fornecia UI, store de tickets nem transportes. A continuação implementou domínio, UI, migrations SQLite plugin-owned, adapters IMAP/SMTP, outbox, triagem e templates. A atualização DEV abaixo confirma a instalação e a composição do loader; não comprova o fluxo autenticado de tickets nem qualquer transporte real.
 
 ## Lacunas genéricas do Core
 
@@ -26,11 +26,11 @@ Na auditoria inicial G41, o package ainda não fornecia UI, store de tickets nem
 
 **Disponível no contrato consultado:** Configuration v1 valida `configuration_schema`, gera a UI do Core e fornece uma vista scoped em `context.settings`. O manifesto Ticker declara os 14 campos IMAP/SMTP e segredos opcionais; o plugin usa apenas `get()` e `get_secret()`. A composição local testou guardar e recuperar valores sintéticos; configuração de host e transportes reais permanecem inativos.
 
-**Limite operacional:** a configuração não ativa fontes, grants, polling ou envio. A branch Atlas consultada declara a extensão de host não publicada no DEV; o round-trip foi validado apenas no Core sintético.
+**Limite operacional:** a configuração não ativa fontes, grants, polling ou envio. A wheel declara os 14 campos; a UI de configuração live requer sessão Superadmin para validação visual. O round-trip dos segredos foi testado apenas com dados sintéticos.
 
 ### 2. Persistência isolada por plugin
 
-**Disponível na branch Atlas:** `core.plugin_storage` entrega ao Ticker apenas a sua SQLite privada. O Core não armazena conteúdo de tickets, e o Ticker não abre bases internas do Core nem reutiliza tabelas de outros plugins. A extensão ainda não está publicada no DEV.
+**Contrato no Core DEV:** o catálogo estático do loader ativo aprova `core.plugin_storage` e `core.account_context` para o Ticker. A wheel não abre bases internas do Core nem reutiliza tabelas de outros plugins. A instalação não foi usada para ler registos operacionais nem criar tickets live.
 
 **Implementação Ticker:** usa o handle scoped do host, executa migrations versionadas em transação `IMMEDIATE` e mantém constraints/locking duráveis. A reinicialização sintética mantém os dados; desativação não limpa a store conforme o contrato. Política de backups/purge é do host.
 
@@ -60,13 +60,13 @@ O manifesto mantido em `ticker_gateway/manifest.json` é a referência atual par
 
 ## Dependências e passos host-side para o DEV
 
-O checkout Atlas `59f77b6` declara as capacidades ainda não publicadas no DEV. Para completar a instalação no CT 47000, o host deve:
+No início desta integração, as capacidades eram apenas declaradas na branch Atlas. A verificação do release ativo mostrou entretanto o catálogo do loader com as portas Ticker aprovadas. Estado e pendências atuais:
 
-1. Publicar no DEV a revisão Atlas que contém `PLUGIN_HOST_CAPABILITIES_V1.md`.
-2. No catálogo host-owned do plugin Ticker, aprovar `core.plugin_storage` e `core.account_context`, e aprovar `resource_read_types=("ticket",)` para que consultas autorizadas do Registry sejam disponibilizadas ao Ticker.
-3. Associar um serviço Ticker ativo às contas sintéticas de teste (o plugin só consulta a sua própria associação; não provisiona serviços).
-4. Instalar o wheel 1.4.3 e ativar o plugin pelo Plugin Manager oficial, com grants sintéticos explícitos para os testes Dashboard.
-5. Disponibilizar uma conta/tenant sintético e janela de teste no DEV; executar o fluxo e validar persistência/reinício antes de qualquer integração com caixas reais.
+1. A distribuição 1.4.3 está instalada no venv standalone; o loader Core resolveu o manifesto e entry point oficiais com as portas aprovadas.
+2. O serviço `47flare-core-standalone.service` reiniciou e permaneceu ativo na mesma release Core. O `/core/health` público respondeu 200.
+3. Sem sessão, as rotas `/ticker/`, `/ticker/triage` e `/dashboard/admin/plugins/ticker/settings` responderam 401. Isto confirma a exigência de autenticação, mas não substitui a leitura autenticada de `Desired`/`Applied`, permissões efetivas, navegação e conteúdo da UI.
+4. Continua pendente validar o Plugin Manager e o fluxo completo com uma conta sintética isolada, sem consultar tickets de clientes. É necessária sessão Superadmin e identidade/conta de teste autorizada.
+5. IMAP/SMTP reais e workers continuam inativos; não foram introduzidas configurações nem enviados emails.
 
 O contrato de workers supervisionados continua indisponível. Manter IMAP/SMTP e workers desligados. O Ticker conserva adapters e templates locais, sem dependência de Maily ou Stalwart.
 
@@ -78,10 +78,9 @@ O contrato de workers supervisionados continua indisponível. Manter IMAP/SMTP e
 - Limite de contrato visual: o SDK não fornece atualmente uma API pública de layout/template para plugins. A composição usa o partial do Shell do host e o contexto autorizado existente; uma API pública de composição de layout permitiria eliminar a dependência do nome do template interno.
 - Build local de 2026-11-26: wheel `47flare_ticker_plugin-1.4.3-py3-none-any.whl`, CPython 3.11.9, `pip check` limpo, loader Atlas local aprovado; composição sintética do Shell devolveu `/ticker/` e `/ticker/triage` com 200, dock e pesquisa presentes e transportes IMAP/SMTP inativos. SHA-256: `cbf088d144efd10d894aac58f6a1c1a3f06122aee6ac8e98e494e5ea8500cb42`.
 - Sonda DEV read-only de 2026-11-26: `https://47flare.com/dashboard/` e `https://core.47flare.com/core/health` responderam 200; `/ticker/` e `/dashboard/admin/plugins` no Core responderam 401 sem sessão. Não foi possível validar a UI autenticada nem executar instalação/ativação. Nenhuma escrita foi feita no host. A reversão do artefacto é reinstalar a wheel anterior 1.4.1; esta mudança não altera esquema nem dados.
-- O catálogo base mantém a distribuição `47flare-ticker-plugin`, entry point `ticker = ticker_gateway:create_plugin`, manifesto em `ticker_gateway/manifest.json`, módulo `ticker_gateway` e `port_keys=("ticker",)`. O contrato host capabilities requer aprovação host-side adicional para `core.plugin_storage` e `core.account_context`; o manifesto não os autoaprova.
+- O catálogo base mantém a distribuição `47flare-ticker-plugin`, entry point `ticker = ticker_gateway:create_plugin`, manifesto em `ticker_gateway/manifest.json`, módulo `ticker_gateway` e as portas host `core.plugin_storage` e `core.account_context`. A aprovação é mantida pelo loader host, não pelo manifesto.
 - O Ticker usa o handle isolado fornecido em `core.plugin_storage`, com migrations versionadas e transacionais, e o resolver oficial `core.account_context`. Falta storage implica ausência de operações ticket (sem fallback para caminho local). O Resource Registry é utilizado através de `context.resources.own_services(...)`; o manifesto declara tipo `ticket` com metadados limitados a número/status/prioridade.
 - O Plugin Manager exige correspondência entre navegação declarada e registada. O Ticker regista Tickets como entrada global; Gateway, Triagem e Outbox são destinos internos avançados, acessíveis apenas através da interface Superadmin.
-- O documento Atlas `PLUGIN_HOST_CAPABILITIES_V1.md` marca as novas capacidades como implementadas/testadas na branch, mas **não publicadas no DEV**. Não foi feita instalação, escrita de dados nem deploy no host `core.47flare.com`; por isso, o fluxo do Dashboard e a persistência após reinício não estão verificados operacionalmente no CT.
 - Sonda pública read-only em 2026-11-13: `https://core.47flare.com/core/health` respondeu 200 (`{"status":"ok"}`); `/ticker/` e `/admin/ticker/status` responderam 404 (rotas do Ticker não montadas); `/dashboard/admin/plugins/ticker/settings` e o índice de plugins responderam 401 sem autenticação. Não foram usadas credenciais nem efetuadas escritas.
 
 - O contrato Atlas `PLUGIN_HOST_CAPABILITIES_V1.md` (commit `59f77b64ebc822129f52534307232389a0e620a1`) está integrado: o Ticker utiliza `core.plugin_storage` como handle plugin-scoped, `core.account_context` para ações Superadmin por conta e `context.resources.own_services(...)` para obter associações próprias. As tabelas de domínio migram com versão dentro de transação `IMMEDIATE`; ativação sem a capacidade de storage não usa fallback local.
@@ -93,16 +92,26 @@ O contrato de workers supervisionados continua indisponível. Manter IMAP/SMTP e
 - O Resource Registry v1 é integrado via `context.resources.own_services(...)`. O Ticker obtém o `service_id` associado ao próprio plugin, declara tipo `ticket` e regista só a referência opaca e metadados allowlisted (número público, estado e prioridade). A store privada mantém o conteúdo/histórico. Sem associação válida, o registo falha de forma controlada e não inventa IDs.
 - O plugin agora tem rotas próprias para tickets, mas a declaração de capacidades não cria grants. A composição e a política de grants precisam de permitir `ticker:view/create/reply/manage/admin`; o Core deve revalidar cada pedido e resolver contexto da conta. O worker continua desativado: falta o contrato de tarefas supervisionadas.
 - As respostas públicas são gravadas numa outbox durável; a submissão SMTP só ocorre por dispatch explícito, após autorização atual do destinatário. Não há despacho automático, retry automático ou worker. A recuperação de submissões ambíguas exige reconciliação manual com evidência e nunca reenvia automaticamente.
-- O contrato host capabilities está validado por composição sintética local contra o checkout `59f77b6`; não houve integração autenticada no Core DEV nem operação real de IMAP/SMTP. A documentação Atlas indica que as novas capacidades ainda não foram publicadas no DEV.
+- O contrato host capabilities está validado por composição sintética local contra o checkout `59f77b6`; a wheel foi instalada no Core DEV e resolvida pelo loader oficial. Continua sem integração autenticada nem operação real de IMAP/SMTP.
 
 ## Trabalho independente já executado
 
 - Domínio de tickets, store SQLite isolada com outbox/triagem/cursor, reservas e estados duráveis, templates de email, UI cliente/admin, UI de triagem/outbox, adapters IMAP/SMTP TLS e testes concorrentes/recuperação.
 - Nenhum transporte real ou worker foi iniciado; configuração ausente mantém as capacidades inertes. O package não importa o Core internamente.
-- A integração operacional depende de o host publicar e allowlistar `core.plugin_storage` e `core.account_context` para Ticker no CT 47000. Até então, a composição publicada b4 sem essas capacidades não pode servir operações de ticket.
+- A instalação standalone já ocorreu. A integração autenticada de UI e os testes de fluxo live permanecem pendentes; a composição sintética local continua a cobrir tickets, autorização, Shell e estado desativado.
 
-## Decisões Atlas solicitadas
+## Instalação host-owned DEV — 2026-11-26
 
-1. Publicar no CT 47000 e allowlistar para Ticker `core.plugin_storage` e `core.account_context`, conforme `PLUGIN_HOST_CAPABILITIES_V1.md`.
-2. Aprovar mecanismo de tarefas supervisionadas/leases para polling IMAP e despacho da outbox. O Ticker mantém workers automáticos desligados até então.
-3. Confirmar os grants individuais disponibilizados no Core para `ticker:view/create/reply/manage/admin`; declarar permissões não concede grants.
+- Branch do plugin: `agent/ticker`, commit de código `58953f1858971f690f2061b6d82781ec7c27bbda`; distribuição instalada `47flare-ticker-plugin` 1.4.3.
+- Antes da alteração, sob `/run/lock/47flare-plugin-install.lock`, confirmou-se a release Core `mc-ux-03-61d59b2`, serviço ativo e Python 3.11.2. Não se alterou `current`, o catálogo privado nem o Core.
+- SHA-256 da wheel instalada: `cbf088d144efd10d894aac58f6a1c1a3f06122aee6ac8e98e494e5ea8500cb42`. O loader oficial resolveu `ticker_gateway:create_plugin`, versão 1.4.3, com `core.plugin_storage` e `core.account_context`.
+- Backup privado anterior: `/var/backups/47flare-core-standalone/ticker-1.4.3-before-20261126T214428Z/`. Contém as wheels 1.4.1/1.4.3 e cópias consistentes `standalone.sqlite3.backup` e `plugin-state.sqlite.backup`; ambas passaram `PRAGMA integrity_check=ok`. Hashes das cópias SQLite: `8a7acd549bb173f0ca2aa0bf065f57fc285b37c2f08e446b116ca77f2d75843d` e `17f4f59e5d81a220c2cdee0dc6a8ebda19f91557984dc778f7fe1b6e59e36024`.
+- `pip check` no venv DEV não encontrou dependências quebradas. Após restart, a unidade permaneceu ativa, a release Core manteve-se `mc-ux-03-61d59b2` e o pacote reportou versão 1.4.3.
+- Rollback do artefacto: sob o mesmo lock, reinstalar a wheel 1.4.1 preservada com `pip install --no-index --no-deps --force-reinstall <wheel-1.4.1>` na venv standalone e reiniciar apenas `47flare-core-standalone.service`; depois verificar health e rotas. Não restaurar as SQLite se não houve escrita posterior; reconciliar primeiro qualquer escrita nova.
+- A sessão browser disponível não estava autenticada. Por isso não foi possível confirmar `Desired`/`Applied`, grants, Shell, nem executar ações de tickets no DEV. É a única validação bloqueada por acesso; o artefacto, loader, serviço, health e exigência de autenticação foram verificados.
+
+## Pendências operacionais
+
+1. Obter uma sessão Superadmin no host `core.47flare.com` para verificar `Desired`/`Applied`, grants individuais e a UI visual; a sessão de browser atual recebeu 401.
+2. Depois dessa validação, executar o fluxo Dashboard apenas com conta sintética isolada e autorizada. Nenhum ticket live foi criado ou consultado nesta instalação.
+3. Aprovar mecanismo de tarefas supervisionadas/leases antes de qualquer polling IMAP ou despacho de outbox. IMAP/SMTP e workers permanecem desligados.
