@@ -158,6 +158,26 @@ reverter para v1.0.0 e retirar o plugin da composição. O Core manteve health
 HTTP 200; após a remoção lógica a rota do plugin devolveu 404. Estado pretendido
 e aplicado só convergiram depois da confirmação de cada composição.
 
+## Coordenação de operações MC-PLUGIN-INFRA-01
+
+O Core standalone passa a usar `plugin-operations.lock`, um lock advisory de
+ficheiro separado do `plugin-scheduler.lock`. A mesma primitiva exclusiva é
+usada durante a composição standalone, alterações de estado pretendido, batches
+do worker e promoção do executor de artefactos. Assim, callbacks não correm
+simultaneamente com uma composição/instalação cooperante e duas promoções não
+alteram a seleção em paralelo. O lock tem aquisição sem espera no caminho de
+mutação HTTP (`plugin_operation_busy`) e timeout limitado na composição; é
+libertado automaticamente pelo sistema operativo se o processo terminar.
+
+O lock não muda o estado de confiança do G62: o executor, API de lifecycle e
+worker continuam limitados a configuração laboratorial. O lock não transforma
+o worker num sandbox, não aprova publicadores e não liga a seleção de venvs ao
+catálogo `plugins.json` do runtime standalone. A publicação operacional exige
+um serviço host-owned configurado com catálogo aprovado, permissões de sistema
+operativo mínimas, diretório de artefactos privado, alvo de instalação explícito,
+transação de catálogo/composição e procedimento de backup/rollback. Até esse
+wiring existir e ser validado no host, a UI não oferece upload nem instalação.
+
 ## Fora do âmbito / não alegações
 
 - O executor e a API estão limitados a configuração laboratorial; não integram

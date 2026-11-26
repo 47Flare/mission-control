@@ -8,6 +8,13 @@ Antes de carregar handlers, o worker compõe o catálogo aprovado e compara cada
 
 O worker usa o mesmo catálogo privado, distribuições verificadas, portas host-approved e lifecycle da composição standalone. Não pode executar plugins fora do catálogo, nem operar diretamente sobre stores de plugins. Plugins devem declarar tarefas periódicas no manifesto e usar adapters/serviços injetados. Tarefas não devem depender de uma sessão de browser aberta.
 
+O worker usa também `plugin-operations.lock`, separado de `plugin-scheduler.lock`.
+Mantém-no durante cada batch de tarefas/dispatch para impedir concorrência com
+composição e promoção de artefactos. O lock não substitui o singleton do
+scheduler: `plugin-scheduler.lock` continua a impedir dois workers, enquanto o
+lock de operações coordena workers com o processo de composição e com um
+executor de instalação cooperante.
+
 ## Restart e diagnóstico
 
 O systemd supervisiona o processo com `Restart=on-failure`, atraso entre tentativas e limite de arranques consecutivos. Isso evita ciclos rápidos quando uma release ou catálogo é inválido. Os detalhes técnicos ficam no journal privado; estados para UI devem usar códigos administrativos sanitizados. Ao falhar a composição, preservar Desired/Applied reais e corrigir primeiro release/configuração; não editar a SQLite para forçar ativação.

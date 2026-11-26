@@ -398,8 +398,9 @@ class _StandalonePreferences:
         self.store.update_dashboard_pin(scope, path, action, visible, visible[:4])
 
 
-def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state=True,
-                          worker_mode=False, application_gateway_broker_lease_revoker=None):
+def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_plugin_state=True,
+                                    worker_mode=False,
+                                    application_gateway_broker_lease_revoker=None):
     """Compose the real Core Dashboard with host-approved installed plugins."""
     root = _absolute_instance_root(instance_root)
     config, key = _load_instance(root)
@@ -622,6 +623,19 @@ def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state
         return {"core_identity_role": identity.role if identity else None}
 
     return app
+
+
+def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state=True,
+                          worker_mode=False, application_gateway_broker_lease_revoker=None):
+    """Compose under the same host lock used by plugin operations and workers."""
+    root = _absolute_instance_root(instance_root)
+    from .plugin_operation_lock import PluginOperationLock
+    with PluginOperationLock(root, timeout=30).exclusive():
+        return _create_standalone_app_unlocked(
+            root, acknowledge_plugin_state=acknowledge_plugin_state,
+            worker_mode=worker_mode,
+            application_gateway_broker_lease_revoker=
+                application_gateway_broker_lease_revoker)
 
 
 def _serve(instance_root: str | Path, port: int) -> int:

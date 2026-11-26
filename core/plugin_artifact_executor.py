@@ -26,6 +26,7 @@ import shutil
 import stat
 import tempfile
 import threading
+from functools import wraps
 import zipfile
 from dataclasses import dataclass
 from email.parser import BytesParser
@@ -80,6 +81,16 @@ class EnvironmentInstallerPort(Protocol):
     def install(self, registration: ArtifactApproval, staged_wheel: Path,
                 operation_id: str) -> str: ...
     def verify_slot(self, registration: ArtifactApproval, slot: Path) -> bool: ...
+
+
+def _operation_locked(method):
+    """Guard every artifact journal/pointer mutation with the host lock."""
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        from .plugin_operation_lock import PluginOperationLock
+        with PluginOperationLock(self.operation_lock_root, timeout=0).exclusive():
+            return method(self, *args, **kwargs)
+    return wrapped
 
 
 _ID = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
@@ -470,6 +481,7 @@ class PluginArtifactExecutor:
                  state_root: str | os.PathLike[str],
                  operation_store: LifecycleStorePort,
                  environment_installer: EnvironmentInstallerPort,
+                 operation_lock_root: str | os.PathLike[str] | None = None,
                  core_api_version: str = CORE_API_VERSION):
         self.catalog = _approval_map(catalog)
         self.artifact_root = Path(artifact_root)
@@ -482,6 +494,12 @@ class PluginArtifactExecutor:
         if self.artifact_root == self.state_root or self.artifact_root.is_relative_to(self.state_root) or self.state_root.is_relative_to(self.artifact_root):
             raise ArtifactLifecycleError("artifact_and_state_roots_must_be_separate")
         self.operation_store = operation_store
+        self.operation_lock_root = Path(operation_lock_root or self.state_root)
+        if (not self.operation_lock_root.is_absolute()
+                or self.operation_lock_root.is_symlink()
+                or not self.operation_lock_root.is_dir()):
+            raise ArtifactLifecycleError("operation_lock_root_invalid")
+        self.operation_lock_root = self.operation_lock_root.resolve(strict=True)
         if environment_installer is None:
             raise ArtifactLifecycleError("offline_environment_installer_required")
         self.environment_installer = environment_installer
@@ -515,6 +533,7 @@ class PluginArtifactExecutor:
                 raise ArtifactLifecycleError("selected_environment_slot_invalid")
         return pointer
 
+    @_operation_locked
     def execute_next(self, *, worker_id: str) -> dict[str, Any] | None:
         if not isinstance(worker_id, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", worker_id):
             raise ArtifactLifecycleError("invalid_worker_identity")
@@ -522,13 +541,11 @@ class PluginArtifactExecutor:
         if operation is None:
             return None
         command = getattr(operation, "command", operation)
-        operation_id = _field(operation, "operation_id")
         plugin_id = _field(command, "plugin_id")
         if not isinstance(plugin_id, str) or not _ID.fullmatch(plugin_id):
             return self._fail(operation, "invalid_operation")
         # The selection document is shared by every plugin, so all mutations
-        # serialize on one host-owned lock (a per-plugin lock would lose updates
-        # when two plugins promote concurrently).
+        # serialize on one host-owned lock (a per-plugin lock loses updates).
         with _plugin_lock(self.state_root, "selection"):
             try:
                 return self._execute_claimed(operation, command)
@@ -641,6 +658,7 @@ class PluginArtifactExecutor:
             "composition_pending": True,
         }
 
+    @_operation_locked
     def confirm_composition(self, operation_id: str, *, applied_artifact_id: str | None,
                             expected_operation_revision: int,
                             expected_selection_sha256: str) -> dict[str, Any]:
@@ -688,6 +706,7 @@ class PluginArtifactExecutor:
             return {"operation_id": operation_id, "state": _field(new, "state"),
                     "applied_artifact_id": expected_applied}
 
+    @_operation_locked
     def fail_composition(self, operation_id: str, *, expected_operation_revision: int,
                          expected_selection_sha256: str,
                          error_code: str = "composition_failed") -> dict[str, Any]:
@@ -738,6 +757,7 @@ class PluginArtifactExecutor:
             })
         return tuple(result)
 
+    @_operation_locked
     def recover_interrupted(self, operation_id: str, *, worker_id: str) -> dict[str, Any]:
         """Resume only when journal snapshots make the next action unambiguous.
 

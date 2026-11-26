@@ -9,6 +9,7 @@ import hashlib
 import hmac
 import logging
 import re
+from functools import wraps
 from pathlib import Path
 
 from flask import (Blueprint, abort, current_app, jsonify, render_template,
@@ -18,6 +19,7 @@ from werkzeug.exceptions import HTTPException
 from .contracts import AuthorizationDecision, AuthorizationRequest
 from .plugin_registry import PluginRegistry
 from .plugin_state import PluginStateConflict, PluginStateValidationError
+from .plugin_operation_lock import PluginOperationBusy, PluginOperationLock
 
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -246,6 +248,34 @@ def _composition_defaults(manager, catalog_ids):
             for plugin_id in catalog_ids}
 
 
+def _serialize_plugin_operation(view):
+    """Serialize authorized desired-state changes with composition/worker work."""
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        # Reject unauthenticated/CSRF-invalid requests before contending on the
+        # host lock, avoiding both information leakage and lock starvation.
+        _require_superadmin()
+        csrf = current_app.extensions.get("47flare.csrf")
+        if csrf is None or not csrf.validate_current_request():
+            return _error("csrf_invalid", 400)
+        root = current_app.extensions.get("47flare.standalone.root")
+        if root is None:
+            state_store = current_app.extensions.get("47flare.plugin_state.store")
+            store_path = getattr(state_store, "path", None)
+            if isinstance(store_path, Path):
+                root = store_path.parent
+        if root is None:
+            return _error("plugin_operation_lock_unavailable", 503)
+        try:
+            with PluginOperationLock(root, timeout=0).exclusive():
+                return view(*args, **kwargs)
+        except PluginOperationBusy:
+            return _error("plugin_operation_busy", 409)
+        except (OSError, ValueError):
+            return _error("plugin_operation_lock_unavailable", 503)
+    return wrapped
+
+
 def register_core_plugin_admin_routes(app, *, state_store):
     """Add Superadmin plugin controls to an explicit lab or standalone host.
 
@@ -353,6 +383,7 @@ def register_core_plugin_admin_routes(app, *, state_store):
     _register_configuration_views(blueprint)
 
     @blueprint.post("/plugins/<plugin_id>/state")
+    @_serialize_plugin_operation
     def request_plugin_state(plugin_id):
         identity = _require_superadmin()
         csrf = current_app.extensions.get("47flare.csrf")

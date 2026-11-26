@@ -136,25 +136,34 @@ def run(instance_root: str | Path, *, stop_event=None, poll_seconds=2):
         while not stop_event.is_set():
             if not state.acquire_leader(owner, lease_seconds=30):
                 raise RuntimeError("scheduler_worker_lease_lost")
-            for key, result in runner.run_once():
-                log.info("plugin_task_finished", extra={"task": key, "result": result})
-            if dispatcher is not None:
-                try:
-                    _assert_applied_composition(state_store, catalog_ids, manager.states)
-                    result = dispatcher.run_once()
-                    dispatcher.store.record_worker_heartbeat("ok")
-                    if result.events_processed or result.deliveries_attempted:
-                        log.info("notification_dispatch_batch", extra={
-                            "events_processed": result.events_processed,
-                            "deliveries_attempted": result.deliveries_attempted,
-                            "state": result.state})
-                except Exception as exc:
-                    log.error("notification_dispatch_batch_failed", extra={
-                        "error_type": type(exc).__name__, "error_code": "dispatcher_unavailable"})
-                    try:
-                        dispatcher.store.record_worker_heartbeat("error")
-                    except Exception:
-                        pass
+            from .plugin_operation_lock import PluginOperationBusy, PluginOperationLock
+            try:
+                # Hold the host operation lock for the entire callback batch so
+                # an installer/composer cannot race code that is executing.
+                with PluginOperationLock(root, timeout=0).exclusive():
+                    for key, result in runner.run_once():
+                        log.info("plugin_task_finished", extra={"task": key, "result": result})
+                    if dispatcher is not None:
+                        try:
+                            _assert_applied_composition(state_store, catalog_ids, manager.states)
+                            result = dispatcher.run_once()
+                            dispatcher.store.record_worker_heartbeat("ok")
+                            if result.events_processed or result.deliveries_attempted:
+                                log.info("notification_dispatch_batch", extra={
+                                    "events_processed": result.events_processed,
+                                    "deliveries_attempted": result.deliveries_attempted,
+                                    "state": result.state})
+                        except Exception as exc:
+                            log.error("notification_dispatch_batch_failed", extra={
+                                "error_type": type(exc).__name__, "error_code": "dispatcher_unavailable"})
+                            try:
+                                dispatcher.store.record_worker_heartbeat("error")
+                            except Exception:
+                                pass
+            except PluginOperationBusy:
+                # An install or composition owns the lock. Skip this poll; the
+                # task remains due and will be retried on the next cycle.
+                log.info("plugin_worker_operation_lock_busy")
             stop_event.wait(poll_seconds)
     finally:
         if manager is not None:

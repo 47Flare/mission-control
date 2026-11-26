@@ -452,6 +452,7 @@ def open_executor_from_worker_config(config_path: str | os.PathLike[str]) -> Plu
         state_root=state_root,
         operation_store=store,
         environment_installer=installer,
+        operation_lock_root=lab_root,
     )
 
 
