@@ -631,6 +631,33 @@ class _LocalAuthorization:
         if (current is None or not isinstance(supplied, Identity)
                 or supplied.authenticated is not True or supplied != current):
             return AuthorizationDecision(False, "superadmin_required")
+        return self._authorize_identity(current, request)
+
+    def authorize_admin_subject(self, subject_id: str, session_version: int,
+                                request: AuthorizationRequest) -> AuthorizationDecision:
+        """Reauthorize a Gateway-bound Superadmin without fabricating a browser session.
+
+        The caller must provide the subject/version already bound to an active
+        Core session. This method independently reloads that active principal
+        from the canonical auth store before evaluating the normal admin policy.
+        """
+        store = getattr(self.identity_service, "store", None)
+        if (not isinstance(subject_id, str) or type(session_version) is not int
+                or not isinstance(request, AuthorizationRequest)
+                or request.identity != Identity(subject_id, None, "superadmin", True)
+                or store is None):
+            return AuthorizationDecision(False, "superadmin_required")
+        try:
+            row = store.get_active_admin(subject_id)
+        except Exception:
+            return AuthorizationDecision(False, "authorization_unavailable")
+        if (row is None or row["role"] != "superadmin"
+                or row["session_version"] != session_version):
+            return AuthorizationDecision(False, "superadmin_required")
+        return self._authorize_identity(request.identity, request)
+
+    def _authorize_identity(self, current: Identity,
+                            request: AuthorizationRequest) -> AuthorizationDecision:
         if current.role == "client":
             return (self.client_access.authorize(request) if self.client_access
                     else AuthorizationDecision(False, "client_authorization_unavailable"))

@@ -171,6 +171,100 @@ class ApplicationGatewayContractTests(unittest.TestCase):
                          "sql-manager:view")
         self.assertEqual(host.broker_certificates, {"b" * 64: "sql-manager-broker"})
 
+    def test_host_policy_rejection_reports_the_exact_manifest_mismatch(self):
+        instance = Path(self.temp.name) / "policy-preflight"
+        instance.mkdir()
+        base = {
+            "format": 1,
+            "gateways": [{
+                "gateway_id": "gateway-sql", "certificate_sha256": "a" * 64,
+                "target_id": "sql-manager.database", "plugin_id": "sql-manager",
+                "service_key": "sql-manager.sql", "permission": "sql-manager:view",
+                "resource_type": "database", "allowed_origins": ["https://db.example.test"],
+                "launch_origins": ["https://core.example.test"],
+            }],
+        }
+        declared = types.SimpleNamespace(
+            name="sql-manager", services=("sql-manager.sql",),
+            permissions=("sql-manager:view",), resource_types=({"id": "database"},))
+        cases = (
+            ("plugin_not_in_composition", None),
+            ("plugin_identity_mismatch", types.SimpleNamespace(
+                name="other-plugin", services=declared.services,
+                permissions=declared.permissions, resource_types=declared.resource_types)),
+            ("service_not_declared", types.SimpleNamespace(
+                name="sql-manager", services=(), permissions=declared.permissions,
+                resource_types=declared.resource_types)),
+            ("permission_not_declared", types.SimpleNamespace(
+                name="sql-manager", services=declared.services, permissions=(),
+                resource_types=declared.resource_types)),
+            ("resource_not_declared", types.SimpleNamespace(
+                name="sql-manager", services=declared.services,
+                permissions=declared.permissions, resource_types=())),
+        )
+        for reason, manifest in cases:
+            with self.subTest(reason=reason):
+                (instance / "application-gateway.json").write_text(
+                    json.dumps(base), encoding="utf-8")
+                sources = ({} if manifest is None else {
+                    "sql-manager": types.SimpleNamespace(manifest=manifest)})
+                manager = types.SimpleNamespace(sources=sources)
+                with self.assertRaises(GatewayContractError) as captured:
+                    load_standalone_gateway_host(
+                        instance_root=instance, administration=types.SimpleNamespace(),
+                        auth_store=types.SimpleNamespace(), plugin_manager=manager,
+                        resource_registry=types.SimpleNamespace())
+                self.assertEqual(str(captured.exception.__cause__),
+                                 "gateway_policy_" + reason)
+
+    def test_host_policy_requires_explicit_admin_operation_mapping(self):
+        instance = Path(self.temp.name) / "admin-policy-preflight"
+        instance.mkdir()
+        entry = {
+            "gateway_id": "gateway-sql", "certificate_sha256": "a" * 64,
+            "target_id": "sql-manager.database", "plugin_id": "sql-manager",
+            "service_key": "sql-manager.sql", "permission": "sql-manager:view",
+            "required_permissions": ["sql-manager:view"],
+            "resource_type": "database", "admin_operation": "view",
+            "methods": ["GET", "HEAD"],
+            "allowed_origins": ["https://db.example.test"],
+            "launch_origins": ["https://core.example.test"],
+        }
+        (instance / "application-gateway.json").write_text(
+            json.dumps({"format": 1, "gateways": [entry]}), encoding="utf-8")
+        manifest = types.SimpleNamespace(
+            name="sql-manager", services=("sql-manager.sql",),
+            permissions=("sql-manager:view",),
+            resource_types=({"id": "database"},))
+        manager = types.SimpleNamespace(sources={
+            "sql-manager": types.SimpleNamespace(manifest=manifest)})
+        scoped_policy = types.SimpleNamespace(
+            validate_gateway_policy=lambda policy: (
+                policy.admin_operation == "view"
+                and policy.methods == ("GET", "HEAD")
+                and policy.required_permissions == ("sql-manager:view",)),
+            revalidate_gateway=lambda **_kwargs: True,
+            revoke_binding=lambda *_args: 0)
+        host = load_standalone_gateway_host(
+            instance_root=instance, administration=types.SimpleNamespace(),
+            auth_store=types.SimpleNamespace(), plugin_manager=manager,
+            resource_registry=types.SimpleNamespace(),
+            admin_resource_authorization=scoped_policy)
+        self.assertEqual(host.policies[("gateway-sql", "sql-manager.database")]
+                         .admin_operation, "view")
+
+        entry["methods"].append("POST")
+        (instance / "application-gateway.json").write_text(
+            json.dumps({"format": 1, "gateways": [entry]}), encoding="utf-8")
+        with self.assertRaises(GatewayContractError) as captured:
+            load_standalone_gateway_host(
+                instance_root=instance, administration=types.SimpleNamespace(),
+                auth_store=types.SimpleNamespace(), plugin_manager=manager,
+                resource_registry=types.SimpleNamespace(),
+                admin_resource_authorization=scoped_policy)
+        self.assertEqual(str(captured.exception.__cause__),
+                         "gateway_admin_operation_not_approved")
+
     def test_gateway_v11_schema_keeps_v10_session_table_insert_compatible(self):
         db = sqlite3.connect(self.host.path)
         try:
@@ -668,7 +762,110 @@ class ApplicationGatewayContractTests(unittest.TestCase):
             gateway_server.server_close()
             with self.assertRaises(requests.RequestException):
                 requests.get(base + "/health", verify=str(ca_path), timeout=2)
-        self.assertEqual(APPLICATION_GATEWAY_AUTHORIZATION_VERSION, "1.1.0")
+        self.assertEqual(APPLICATION_GATEWAY_AUTHORIZATION_VERSION, "1.2.0")
+
+    def test_superadmin_gateway_requires_and_revalidates_explicit_resource_grant(self):
+        policy = GatewayTargetPolicy(
+            gateway_id="gateway-lab", target_id="sql-manager.database",
+            plugin_id="sql-manager", service_key="sql-manager.sql",
+            permission="sql-manager:view", resource_type="database",
+            allowed_origins=("https://db-gateway.example.test",),
+            launch_origins=("https://core.example.test",),
+            methods=("GET", "HEAD"),
+            session_ttl_seconds=300, admin_operation="view",
+            broker_id="sql-manager-broker")
+        grant_live = {"allowed": True}
+        callback_calls = []
+
+        def admin_grant_is_live(*, authorization_ref, context, policy, request_method):
+            callback_calls.append((authorization_ref, context, policy.target_id,
+                                   request_method))
+            return (grant_live["allowed"] is True
+                    and authorization_ref == "G" * 40
+                    and context["role"] == "superadmin"
+                    and context["account_id"] == "acct-a"
+                    and context["resource_id"] == "db-resource-a"
+                    and policy.admin_operation == "view"
+                    and request_method in {"POST", "GET"})
+
+        host = GatewayAuthorizationHost(
+            Path(self.temp.name) / "admin-gateway.sqlite3", policies=(policy,),
+            certificate_gateway_ids={self.gateway_fingerprint: "gateway-lab"},
+            certificate_broker_ids={"b" * 64: "sql-manager-broker"},
+            identity_is_live=self.authority.identity,
+            membership_is_live=self.authority.membership,
+            resolve_service_id=self.authority.resolve_service,
+            service_is_live=self.authority.service_live,
+            plugin_is_live=self.authority.plugin_live,
+            authorize=self.authority.authorize,
+            resource_is_live=self.authority.resource_live,
+            broker_lease_revoker=self.authority.revoke_leases,
+            admin_resource_authorization_is_live=admin_grant_is_live,
+            clock=lambda: self.now)
+        admin_context = GatewaySessionContext(
+            "usr-test", "admin-binding", "acct-a", 4, "db-resource-a",
+            "superadmin")
+        host.activate_binding(session_binding=admin_context.session_binding,
+                              subject_id=admin_context.subject_id, role="superadmin",
+                              session_version=4, account_id="acct-a")
+
+        with self.assertRaises(GatewayContractError):
+            host.create_handoff(gateway_id="gateway-lab",
+                                target_id="sql-manager.database",
+                                context=admin_context,
+                                origin="https://db-gateway.example.test")
+
+        scoped = GatewaySessionContext(
+            "usr-test", "admin-binding", "acct-a", 4, "db-resource-a",
+            "superadmin", "G" * 40, "view")
+        handoff = host.create_handoff(
+            gateway_id="gateway-lab", target_id="sql-manager.database",
+            context=scoped, origin="https://db-gateway.example.test")
+        exchanged = host.exchange_handoff(
+            peer_certificate_sha256=self.gateway_fingerprint,
+            target_id="sql-manager.database", code=handoff["code"],
+            origin="https://db-gateway.example.test")
+        self.authority.calls.clear()
+        result = host.authorize(
+            peer_certificate_sha256=self.gateway_fingerprint,
+            request_=GatewayAuthorizationRequest(
+                gateway_id="gateway-lab", request_id="admin-request-001",
+                timestamp=int(self.now.timestamp()),
+                session_handle=exchanged["session_handle"],
+                target_id="sql-manager.database", method="GET", path="/",
+                origin="https://db-gateway.example.test",
+                resource_id="db-resource-a"))
+        self.assertTrue(result.allowed)
+        self.assertEqual(self.authority.calls.count("permission"), 0)
+        self.assertTrue(callback_calls)
+        self.assertIsNotNone(result.broker_receipt)
+        admin_claims = host.redeem_broker_receipt(
+            peer_certificate_sha256="b" * 64, receipt=result.broker_receipt)
+        self.assertEqual(admin_claims["actor_role"], "superadmin")
+        self.assertEqual(admin_claims["authorization_mode"], "admin_scoped")
+        self.assertEqual(admin_claims["operation"], "view")
+        self.assertEqual(admin_claims["resource_id"], "db-resource-a")
+
+        grant_live["allowed"] = False
+        denied = host.authorize(
+            peer_certificate_sha256=self.gateway_fingerprint,
+            request_=GatewayAuthorizationRequest(
+                gateway_id="gateway-lab", request_id="admin-request-002",
+                timestamp=int(self.now.timestamp()),
+                session_handle=exchanged["session_handle"],
+                target_id="sql-manager.database", method="GET", path="/",
+                origin="https://db-gateway.example.test",
+                resource_id="db-resource-a"))
+        self.assertFalse(denied.allowed)
+
+        other_resource = GatewaySessionContext(
+            "usr-test", "admin-binding", "acct-a", 4, "db-resource-b",
+            "superadmin", "G" * 40, "view")
+        with self.assertRaises(GatewayContractError):
+            host.create_handoff(gateway_id="gateway-lab",
+                                target_id="sql-manager.database",
+                                context=other_resource,
+                                origin="https://db-gateway.example.test")
 
 
 if __name__ == "__main__":

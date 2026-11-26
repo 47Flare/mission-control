@@ -425,6 +425,12 @@ class PluginManager:
                     allowed[key] = scope(source.manifest.name,
                                          source.manifest.permissions,
                                          source.manifest.services)
+                elif callable(scope) and key == "core.resource_authorization":
+                    allowed[key] = scope(source.manifest.name,
+                                         source.manifest.permissions,
+                                         source.manifest.services,
+                                         tuple(item.get("id") for item in
+                                               source.manifest.resource_types))
                 else:
                     allowed[key] = scope(source.manifest.name) if callable(scope) else capability
         configuration = getattr(self.services, "plugin_configuration", None)

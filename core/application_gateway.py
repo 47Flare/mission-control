@@ -24,7 +24,7 @@ from flask import Flask, jsonify, request
 from werkzeug.serving import make_server
 
 
-APPLICATION_GATEWAY_AUTHORIZATION_VERSION = "1.1.0"
+APPLICATION_GATEWAY_AUTHORIZATION_VERSION = "1.2.0"
 _ID = re.compile(r"^[a-z][a-z0-9_.:-]{0,127}$")
 _OPAQUE = re.compile(r"^[A-Za-z0-9_-]{40,128}$")
 _METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
@@ -70,6 +70,10 @@ class GatewayTargetPolicy:
     session_ttl_seconds: int = 900
     request_skew_seconds: int = 30
     broker_id: str | None = None
+    # Superadmin access requires an explicit host-approved operation and a
+    # session-bound Core authorization grant. Missing means admin deny.
+    admin_operation: str | None = None
+    required_permissions: tuple[str, ...] = ()
 
     def __post_init__(self):
         for field in ("gateway_id", "target_id", "plugin_id", "service_key",
@@ -77,6 +81,9 @@ class GatewayTargetPolicy:
             _identifier(getattr(self, field), field)
         if self.broker_id is not None:
             _identifier(self.broker_id, "broker_id")
+        if self.admin_operation is not None and not re.fullmatch(
+                r"[a-z][a-z0-9_.-]{0,63}", self.admin_operation):
+            raise ValueError("gateway_admin_operation_invalid")
         if not isinstance(self.permission, str) or not re.fullmatch(
                 r"[a-z][a-z0-9_-]*:[a-z][a-z0-9_.-]*", self.permission):
             raise ValueError("permission_invalid")
@@ -97,6 +104,16 @@ class GatewayTargetPolicy:
         if (not isinstance(self.methods, tuple) or not self.methods
                 or any(method not in _METHODS for method in self.methods)):
             raise ValueError("gateway_methods_invalid")
+        if (not isinstance(self.required_permissions, tuple)
+                or any(not isinstance(item, str) or not re.fullmatch(
+                    r"[a-z][a-z0-9_-]*:[a-z][a-z0-9_.-]*", item)
+                       for item in self.required_permissions)
+                or len(set(self.required_permissions)) != len(self.required_permissions)):
+            raise ValueError("gateway_required_permissions_invalid")
+        required_permissions = self.required_permissions or (self.permission,)
+        if self.permission not in required_permissions:
+            raise ValueError("gateway_required_permissions_invalid")
+        object.__setattr__(self, "required_permissions", required_permissions)
         if type(self.session_ttl_seconds) is not int or not 30 <= self.session_ttl_seconds <= 3600:
             raise ValueError("gateway_session_ttl_invalid")
         if type(self.request_skew_seconds) is not int or not 5 <= self.request_skew_seconds <= 120:
@@ -112,6 +129,8 @@ class GatewaySessionContext:
     session_version: int
     resource_id: str
     role: str = "client"
+    admin_authorization_ref: str | None = None
+    admin_operation: str | None = None
 
 
 @dataclass(frozen=True)
@@ -161,12 +180,17 @@ class GatewayAuthorizationHost:
                  resource_is_live: Callable, audit: Callable | None = None,
                  certificate_broker_ids: Mapping[str, str] | None = None,
                  broker_lease_revoker: Callable | None = None,
+                 admin_resource_authorization_is_live: Callable | None = None,
+                 admin_resource_authorization_revoke_binding: Callable | None = None,
                  clock: Callable = _now):
         self.path = Path(database_path)
         self.policies = {(p.gateway_id, p.target_id): p for p in policies}
         self.certificates = dict(certificate_gateway_ids)
         self.broker_certificates = dict(certificate_broker_ids or {})
         self.broker_lease_revoker = broker_lease_revoker
+        self.admin_resource_authorization_is_live = admin_resource_authorization_is_live
+        self.admin_resource_authorization_revoke_binding = (
+            admin_resource_authorization_revoke_binding)
         if len(self.policies) != len(policies) or not self.policies:
             raise ValueError("gateway_policies_invalid")
         if any(not re.fullmatch(r"[0-9a-f]{64}", fp) for fp in self.certificates):
@@ -183,6 +207,9 @@ class GatewayAuthorizationHost:
         if any(policy.broker_id is not None for policy in policies) and not callable(
                 self.broker_lease_revoker):
             raise ValueError("gateway_broker_revocation_required")
+        if any(policy.admin_operation is not None for policy in policies) and not callable(
+                self.admin_resource_authorization_is_live):
+            raise ValueError("gateway_admin_authorization_required")
         callbacks = (identity_is_live, membership_is_live, resolve_service_id, service_is_live,
                      plugin_is_live, authorize, resource_is_live)
         if any(not callable(item) for item in callbacks):
@@ -259,10 +286,21 @@ class GatewayAuthorizationHost:
                     session_version INTEGER NOT NULL, session_ref TEXT NOT NULL,
                     account_id TEXT NOT NULL, service_id TEXT NOT NULL,
                     resource_id TEXT NOT NULL, permission TEXT NOT NULL,
-                    expires_at TEXT NOT NULL, redeemed_at TEXT
+                    expires_at TEXT NOT NULL, redeemed_at TEXT,
+                    role TEXT NOT NULL DEFAULT 'client',
+                    admin_authorization_ref TEXT, admin_operation TEXT,
+                    request_method TEXT NOT NULL DEFAULT 'GET'
                 );
                 CREATE TABLE IF NOT EXISTS gateway_session_refs (
                     handle_hash TEXT PRIMARY KEY, session_ref TEXT NOT NULL UNIQUE
+                );
+                CREATE TABLE IF NOT EXISTS gateway_admin_handoffs (
+                    code_hash TEXT PRIMARY KEY, authorization_ref TEXT NOT NULL,
+                    operation TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS gateway_admin_sessions (
+                    handle_hash TEXT PRIMARY KEY, authorization_ref TEXT NOT NULL,
+                    operation TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS gateway_broker_revocations (
                     broker_id TEXT NOT NULL, session_ref TEXT NOT NULL,
@@ -274,11 +312,27 @@ class GatewayAuthorizationHost:
             receipt_columns = {row[1] for row in db.execute("PRAGMA table_info(gateway_broker_receipts)")}
             if "gateway_handle_hash" not in receipt_columns:
                 db.execute("ALTER TABLE gateway_broker_receipts ADD COLUMN gateway_handle_hash TEXT")
+            for column, declaration in (
+                    ("role", "TEXT NOT NULL DEFAULT 'client'"),
+                    ("admin_authorization_ref", "TEXT"),
+                    ("admin_operation", "TEXT"),
+                    ("request_method", "TEXT NOT NULL DEFAULT 'GET'")):
+                if column not in receipt_columns:
+                    db.execute(f"ALTER TABLE gateway_broker_receipts ADD COLUMN {column} {declaration}")
             db.execute("CREATE INDEX IF NOT EXISTS gateway_broker_receipts_expiry "
                        "ON gateway_broker_receipts(expires_at,redeemed_at)")
             db.execute("DELETE FROM gateway_session_refs WHERE NOT EXISTS "
                        "(SELECT 1 FROM gateway_sessions WHERE gateway_sessions.handle_hash="
                        "gateway_session_refs.handle_hash)")
+            now = _iso(self.clock())
+            db.execute("DELETE FROM gateway_admin_handoffs WHERE NOT EXISTS "
+                       "(SELECT 1 FROM gateway_handoffs h WHERE "
+                       "h.code_hash=gateway_admin_handoffs.code_hash "
+                       "AND h.redeemed_at IS NULL AND h.expires_at>?)", (now,))
+            db.execute("DELETE FROM gateway_admin_sessions WHERE NOT EXISTS "
+                       "(SELECT 1 FROM gateway_sessions s WHERE "
+                       "s.handle_hash=gateway_admin_sessions.handle_hash "
+                       "AND s.revoked_at IS NULL AND s.expires_at>?)", (now,))
             columns = {row[1] for row in db.execute("PRAGMA table_info(gateway_active_bindings)")}
             if "account_id" not in columns:
                 db.execute("ALTER TABLE gateway_active_bindings ADD COLUMN account_id TEXT")
@@ -303,7 +357,8 @@ class GatewayAuthorizationHost:
                     or not context.account_id or type(context.session_version) is not int
                     or context.session_version < 1 or not context.resource_id):
                 raise GatewayContractError("handoff_denied")
-            if self._live_context(context, policy, None) is None:
+            if self._live_context(context, policy, context.resource_id,
+                                  method="POST") is None:
                 raise GatewayContractError("handoff_denied")
         except Exception:
             self._audit(gateway_id, target_id, None, None, "denied", "handoff_denied", "POST")
@@ -312,11 +367,16 @@ class GatewayAuthorizationHost:
         expires = self.clock() + timedelta(seconds=60)
         db = self._connect()
         try:
+            code_hash = self._handle_hash(code)
             db.execute("INSERT INTO gateway_handoffs VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL)",
-                       (self._handle_hash(code), gateway_id, target_id,
+                       (code_hash, gateway_id, target_id,
                         context.subject_id, context.session_binding,
                         context.session_version, context.account_id, context.resource_id, context.role,
                         clean_origin, _iso(expires)))
+            if context.role == "superadmin":
+                db.execute("INSERT INTO gateway_admin_handoffs VALUES(?,?,?)",
+                           (code_hash, context.admin_authorization_ref,
+                            context.admin_operation))
         finally:
             db.close()
         self._audit(gateway_id, target_id, context.subject_id, context.account_id,
@@ -344,10 +404,16 @@ class GatewayAuthorizationHost:
                     raise GatewayContractError("handoff_invalid")
                 db.execute("UPDATE gateway_handoffs SET redeemed_at=? WHERE code_hash=? AND redeemed_at IS NULL",
                            (_iso(self.clock()), self._handle_hash(code)))
+                admin_scope = db.execute(
+                    "SELECT authorization_ref,operation FROM gateway_admin_handoffs "
+                    "WHERE code_hash=?", (self._handle_hash(code),)).fetchone()
                 context = GatewaySessionContext(row["subject_id"], row["session_binding"],
                                                 row["account_id"], row["session_version"],
-                                                row["resource_id"], row["role"])
-                if self._live_context(context, policy, context.resource_id) is None:
+                                                row["resource_id"], row["role"],
+                                                admin_scope["authorization_ref"] if admin_scope else None,
+                                                admin_scope["operation"] if admin_scope else None)
+                if self._live_context(context, policy, context.resource_id,
+                                      method="POST") is None:
                     db.rollback()
                     raise GatewayContractError("handoff_invalid")
                 handle = secrets.token_urlsafe(48)
@@ -361,6 +427,12 @@ class GatewayAuthorizationHost:
                             context.subject_id, context.session_binding,
                             context.session_version, context.account_id, context.resource_id, context.role,
                             _iso(expires)))
+                if context.role == "superadmin":
+                    db.execute("INSERT INTO gateway_admin_sessions VALUES(?,?,?)",
+                               (self._handle_hash(handle), context.admin_authorization_ref,
+                                context.admin_operation))
+                db.execute("DELETE FROM gateway_admin_handoffs WHERE code_hash=?",
+                           (self._handle_hash(code),))
                 if policy.broker_id is not None:
                     db.execute("INSERT INTO gateway_session_refs(handle_hash,session_ref) VALUES(?,?)",
                                (self._handle_hash(handle), session_ref))
@@ -410,6 +482,10 @@ class GatewayAuthorizationHost:
                                  "AND target_id=? AND revoked_at IS NULL",
                                  (self._handle_hash(request_.session_handle), gateway_id,
                                   request_.target_id)).fetchone()
+                admin_scope = (db.execute(
+                    "SELECT authorization_ref,operation FROM gateway_admin_sessions "
+                    "WHERE handle_hash=?", (self._handle_hash(request_.session_handle),)).fetchone()
+                    if row is not None else None)
             except sqlite3.IntegrityError as exc:
                 reason = "replay"
                 raise GatewayContractError(reason) from exc
@@ -420,11 +496,14 @@ class GatewayAuthorizationHost:
                 raise GatewayContractError(reason)
             account_id, subject_id = row["account_id"], row["subject_id"]
             context = GatewaySessionContext(subject_id, row["session_binding"], account_id,
-                                            row["session_version"], row["resource_id"], row["role"])
+                                            row["session_version"], row["resource_id"], row["role"],
+                                            admin_scope["authorization_ref"] if admin_scope else None,
+                                            admin_scope["operation"] if admin_scope else None)
             if request_.resource_id is not None and request_.resource_id != context.resource_id:
                 reason = "authorization_revoked"
                 raise GatewayContractError(reason)
-            service_id = self._live_context(context, policy, context.resource_id)
+            service_id = self._live_context(context, policy, context.resource_id,
+                                            method=request_.method)
             if service_id is None:
                 reason = "authorization_revoked"
                 raise GatewayContractError(reason)
@@ -432,7 +511,7 @@ class GatewayAuthorizationHost:
                                             create=policy.broker_id is not None)
             receipt = self._create_broker_receipt(
                 policy, gateway_id, context, session_ref, service_id,
-                request_.session_handle)
+                request_.session_handle, request_method=request_.method)
             reason = "authorized"
             self._audit(gateway_id, request_.target_id, subject_id, account_id,
                         "allowed", reason, request_.method)
@@ -448,7 +527,7 @@ class GatewayAuthorizationHost:
                             "denied", reason, getattr(request_, "method", "UNKNOWN"))
             return GatewayAuthorizationResult(False, 403, reason)
 
-    def _live_context(self, context, policy, resource_id):
+    def _live_context(self, context, policy, resource_id, *, method=None):
         # Every callback is deliberately called per exchange/request. Any
         # exception is converted by callers to a denial.
         if context.role not in ("client", "superadmin"):
@@ -481,10 +560,31 @@ class GatewayAuthorizationHost:
             return None
         if self.plugin_is_live(policy.plugin_id) is not True:
             return None
-        if self.authorize_callback(context.subject_id, context.role,
-                                   context.account_id, policy.permission,
-                                   resource_id) is not True:
-            return None
+        if context.role == "superadmin":
+            if (not context.admin_authorization_ref
+                    or context.admin_operation != policy.admin_operation
+                    or policy.admin_operation is None
+                    or not callable(self.admin_resource_authorization_is_live)):
+                return None
+            admin_context = {
+                "subject_id": context.subject_id,
+                "session_binding": context.session_binding,
+                "session_version": context.session_version,
+                "account_id": context.account_id,
+                "resource_id": resource_id,
+                "role": context.role,
+            }
+            if self.admin_resource_authorization_is_live(
+                    authorization_ref=context.admin_authorization_ref,
+                    context=admin_context, policy=policy,
+                    request_method=method) is not True:
+                return None
+        else:
+            for permission in policy.required_permissions:
+                if self.authorize_callback(context.subject_id, context.role,
+                                           context.account_id, permission,
+                                           resource_id) is not True:
+                    return None
         if resource_id is not None and self.resource_is_live(
                 context.account_id, policy.plugin_id, service_id,
                 # The registry stores the resolved association ID, not the
@@ -506,8 +606,10 @@ class GatewayAuthorizationHost:
             db.close()
 
     def _create_broker_receipt(self, policy, gateway_id, context, session_ref,
-                               service_id, session_handle):
-        if policy.broker_id is None or context.role != "client" or not session_ref:
+                               service_id, session_handle, *, request_method="GET"):
+        if (policy.broker_id is None or not session_ref
+                or context.role not in ("client", "superadmin")
+                or (context.role == "superadmin" and not context.admin_authorization_ref)):
             return None
         receipt = secrets.token_urlsafe(40)
         expires = self.clock() + timedelta(seconds=15)
@@ -519,12 +621,15 @@ class GatewayAuthorizationHost:
                        "(receipt_hash,broker_id,gateway_id,target_id,gateway_handle_hash,"
                        "subject_id,session_binding,"
                        "session_version,session_ref,account_id,service_id,resource_id,permission,"
-                       "expires_at,redeemed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)",
+                       "expires_at,redeemed_at,role,admin_authorization_ref,admin_operation,"
+                       "request_method) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?,?,?,?)",
                        (self._handle_hash(receipt), policy.broker_id, gateway_id, policy.target_id,
                         self._handle_hash(session_handle), context.subject_id,
                         context.session_binding, context.session_version,
                         session_ref, context.account_id, service_id, context.resource_id,
-                        policy.permission, _iso(expires)))
+                        policy.permission, _iso(expires), context.role,
+                        context.admin_authorization_ref, context.admin_operation,
+                        request_method))
         finally:
             db.close()
         return receipt
@@ -566,9 +671,14 @@ class GatewayAuthorizationHost:
             policy = self.policies.get((row["gateway_id"], row["target_id"]))
             context = GatewaySessionContext(row["subject_id"], row["session_binding"],
                                             row["account_id"], row["session_version"],
-                                            row["resource_id"], "client")
+                                            row["resource_id"], row["role"],
+                                            row["admin_authorization_ref"],
+                                            row["admin_operation"])
             if (policy is None or policy.broker_id != broker_id
-                    or self._live_context(context, policy, row["resource_id"]) != row["service_id"]):
+                    or self._live_context(context, policy, row["resource_id"],
+                                          method=row["request_method"]) is None
+                    or self.resolve_service_id(row["account_id"], policy.plugin_id,
+                                               policy.service_key) != row["service_id"]):
                 db.execute("UPDATE gateway_broker_receipts SET redeemed_at=? WHERE receipt_hash=?",
                            (_iso(self.clock()), self._handle_hash(receipt)))
                 db.commit()
@@ -582,7 +692,7 @@ class GatewayAuthorizationHost:
                 db.rollback()
                 raise GatewayContractError("broker_receipt_denied")
             db.commit()
-            return {"broker_id": broker_id, "gateway_id": row["gateway_id"],
+            claims = {"broker_id": broker_id, "gateway_id": row["gateway_id"],
                     "target_id": row["target_id"], "plugin_id": policy.plugin_id,
                     "service_key": policy.service_key, "service_id": row["service_id"],
                     "subject_id": row["subject_id"], "account_id": row["account_id"],
@@ -590,6 +700,11 @@ class GatewayAuthorizationHost:
                     "permission": row["permission"], "gateway_session_ref": row["session_ref"],
                     "broker_claims_expires_at": _iso(self.clock() + timedelta(seconds=5)),
                     "gateway_session_expires_at": gateway_session["expires_at"]}
+            if row["role"] == "superadmin":
+                claims.update({"actor_role": "superadmin",
+                               "authorization_mode": "admin_scoped",
+                               "operation": row["admin_operation"]})
+            return claims
         finally:
             db.close()
 
@@ -629,6 +744,9 @@ class GatewayAuthorizationHost:
         finally:
             db.close()
         self._revoke_broker_refs(refs, "core_session_revoked")
+        if callable(self.admin_resource_authorization_revoke_binding):
+            self.admin_resource_authorization_revoke_binding(
+                session_binding, "core_session_revoked")
         return count
 
     def activate_binding(self, *, session_binding: str, subject_id: str, role: str,
@@ -683,6 +801,9 @@ class GatewayAuthorizationHost:
             db.close()
         if row["account_id"] != account_id:
             self._revoke_broker_refs(refs, "account_context_changed")
+            if callable(self.admin_resource_authorization_revoke_binding):
+                self.admin_resource_authorization_revoke_binding(
+                    session_binding, "account_context_changed")
 
     def invalidate_binding_sessions(self, session_binding: str):
         """Revoke external handles after account switch, preserving Core login."""
@@ -703,6 +824,9 @@ class GatewayAuthorizationHost:
         finally:
             db.close()
         self._revoke_broker_refs(refs, "gateway_session_revoked")
+        if callable(self.admin_resource_authorization_revoke_binding):
+            self.admin_resource_authorization_revoke_binding(
+                session_binding, "gateway_session_revoked")
         return count
 
     def _notify_broker_revocation(self, broker_id, session_ref, reason):
@@ -1271,7 +1395,8 @@ def serve_mtls(app, *, host, port, certificate, private_key, client_ca,
 
 def load_standalone_gateway_host(*, instance_root, administration, auth_store,
                                  plugin_manager, resource_registry,
-                                 broker_lease_revoker=None):
+                                 broker_lease_revoker=None,
+                                 admin_resource_authorization=None):
     """Compose the generic contract against canonical standalone Core stores.
 
     Returns `None` if the host-owned private allowlist is not installed. The
@@ -1316,7 +1441,8 @@ def load_standalone_gateway_host(*, instance_root, administration, auth_store,
                     "service_key", "permission", "resource_type", "allowed_origins",
                     "launch_origins"}
         optional = {"methods", "session_ttl_seconds", "request_skew_seconds",
-                    "gateway_path", "broker_id"}
+                        "gateway_path", "broker_id", "admin_operation",
+                        "required_permissions"}
         for entry in document["gateways"]:
             if (not isinstance(entry, dict) or not required.issubset(entry)
                     or set(entry) - required - optional):
@@ -1332,15 +1458,29 @@ def load_standalone_gateway_host(*, instance_root, administration, auth_store,
             certificates[fingerprint] = entry["gateway_id"]
             source = plugin_manager.sources.get(entry["plugin_id"])
             manifest = getattr(source, "manifest", None)
-            if (manifest is None or entry["service_key"] not in manifest.services
-                    or entry["permission"] not in manifest.permissions
-                    or entry["resource_type"] not in {
-                        item.get("id") for item in manifest.resource_types}):
-                raise ValueError("gateway_policy_not_declared_by_plugin")
+            if manifest is None:
+                raise ValueError("gateway_policy_plugin_not_in_composition")
+            if manifest.name != entry["plugin_id"]:
+                raise ValueError("gateway_policy_plugin_identity_mismatch")
+            if entry["service_key"] not in manifest.services:
+                raise ValueError("gateway_policy_service_not_declared")
+            if entry["permission"] not in manifest.permissions:
+                raise ValueError("gateway_policy_permission_not_declared")
+            required_permissions = entry.get("required_permissions", [entry["permission"]])
+            if (not isinstance(required_permissions, list) or not required_permissions
+                    or any(not isinstance(permission, str)
+                           or permission not in manifest.permissions
+                           for permission in required_permissions)
+                    or len(set(required_permissions)) != len(required_permissions)
+                    or entry["permission"] not in required_permissions):
+                raise ValueError("gateway_policy_required_permissions_not_declared")
+            if entry["resource_type"] not in {
+                    item.get("id") for item in manifest.resource_types}:
+                raise ValueError("gateway_policy_resource_not_declared")
             broker_id = entry.get("broker_id")
             if broker_id is not None and broker_id not in set(broker_certificates.values()):
                 raise ValueError("gateway_broker_not_approved")
-            policies.append(GatewayTargetPolicy(
+            gateway_policy = GatewayTargetPolicy(
                 gateway_id=entry["gateway_id"], target_id=entry["target_id"],
                 plugin_id=entry["plugin_id"], service_key=entry["service_key"],
                 permission=entry["permission"], resource_type=entry["resource_type"],
@@ -1349,7 +1489,15 @@ def load_standalone_gateway_host(*, instance_root, administration, auth_store,
                 methods=tuple(entry.get("methods", ("GET", "HEAD", "POST"))),
                 session_ttl_seconds=entry.get("session_ttl_seconds", 900),
                 request_skew_seconds=entry.get("request_skew_seconds", 30),
-                gateway_path=entry.get("gateway_path", ""), broker_id=broker_id))
+                gateway_path=entry.get("gateway_path", ""), broker_id=broker_id,
+                admin_operation=entry.get("admin_operation"),
+                required_permissions=tuple(required_permissions))
+            if gateway_policy.admin_operation is not None:
+                validator = getattr(admin_resource_authorization,
+                                    "validate_gateway_policy", None)
+                if not callable(validator) or validator(gateway_policy) is not True:
+                    raise ValueError("gateway_admin_operation_not_approved")
+            policies.append(gateway_policy)
     except (OSError, UnicodeError, json.JSONDecodeError, TypeError, ValueError) as exc:
         raise GatewayContractError("gateway_config_invalid") from exc
 
@@ -1378,7 +1526,9 @@ def load_standalone_gateway_host(*, instance_root, administration, auth_store,
 
     def authorize(subject, role, account_id, permission, resource_id):
         if role == "superadmin":
-            return True
+            # Superadmin access is handled only by the explicit scoped grant
+            # path below; never treat the role itself as plugin permission.
+            return False
         return (permission in plugin_manager.permissions
                 and administration.has_permission(subject, account_id, permission, resource_id))
 
@@ -1396,12 +1546,20 @@ def load_standalone_gateway_host(*, instance_root, administration, auth_store,
         identity_is_live=identity_live, membership_is_live=membership_live,
         resolve_service_id=resolve_service_id, service_is_live=service_live,
         plugin_is_live=plugin_live, authorize=authorize,
-        resource_is_live=resource_live)
+        resource_is_live=resource_live,
+        admin_resource_authorization_is_live=(
+            admin_resource_authorization.revalidate_gateway
+            if admin_resource_authorization is not None else None),
+        admin_resource_authorization_revoke_binding=(
+            admin_resource_authorization.revoke_binding
+            if admin_resource_authorization is not None else None))
 
 
 def standalone_launch_context(*, session_data, target_id, account_id, resource_id,
                               host, identity_service, administration,
-                              plugin_manager, resource_registry):
+                              plugin_manager, resource_registry,
+                              admin_resource_authorization=None,
+                              issue_admin_authorization=True):
     """Derive a launch context from the current signed Core session and live records."""
     policy = next((policy for (_gateway, target), policy in host.policies.items()
                    if target == target_id), None)
@@ -1421,6 +1579,8 @@ def standalone_launch_context(*, session_data, target_id, account_id, resource_i
     binding = session_data.get("standalone_gateway_binding")
     if not isinstance(binding, str) or type(version) is not int:
         raise GatewayContractError("gateway_session_unavailable")
+    admin_authorization_ref = None
+    admin_operation = None
     service_rows = [item for item in administration.resource_services_for_account(account_id)
                     if item["plugin_id"] == policy.plugin_id
                     and item["service_key"] == policy.service_key]
@@ -1431,10 +1591,11 @@ def standalone_launch_context(*, session_data, target_id, account_id, resource_i
             or administration.resource_service_is_active(account_id, service_id,
                                                          policy.plugin_id) is not True):
         raise GatewayContractError("gateway_service_unavailable")
-    if identity.role == "client" and (
-            policy.permission not in plugin_manager.permissions
+    if identity.role == "client" and any(
+            permission not in plugin_manager.permissions
             or administration.has_permission(identity.subject_id, account_id,
-                                             policy.permission, resource_id) is not True):
+                                             permission, resource_id) is not True
+            for permission in policy.required_permissions):
         raise GatewayContractError("gateway_permission_denied")
     if resource_registry.is_active_resource(
             account_id=account_id, plugin_id=policy.plugin_id,
@@ -1442,8 +1603,27 @@ def standalone_launch_context(*, session_data, target_id, account_id, resource_i
             resource_id=resource_id,
             active_plugin=lambda plugin_id: plugin_manager.states.get(plugin_id) == "enabled") is not True:
         raise GatewayContractError("gateway_resource_unavailable")
+    if identity.role == "superadmin" and issue_admin_authorization:
+        if admin_resource_authorization is None or policy.admin_operation is None:
+            raise GatewayContractError("gateway_admin_authorization_required")
+        operation = request.form.get("operation", "")
+        if operation != policy.admin_operation:
+            raise GatewayContractError("gateway_admin_operation_required")
+        try:
+            grant = admin_resource_authorization.issue_gateway(
+                context={"subject_id": identity.subject_id,
+                         "account_id": account_id, "resource_id": resource_id,
+                         "role": identity.role},
+                policy=policy, operation=operation,
+                session_binding=binding, session_version=version,
+                request_method=request.method)
+        except Exception as exc:
+            raise GatewayContractError("gateway_admin_authorization_denied") from exc
+        admin_authorization_ref = grant.authorization_ref
+        admin_operation = operation
     return GatewaySessionContext(identity.subject_id, binding, account_id, version,
-                                 resource_id, identity.role)
+                                 resource_id, identity.role,
+                                 admin_authorization_ref, admin_operation)
 
 
 def create_mtls_server(app, *, host, port, certificate, private_key,

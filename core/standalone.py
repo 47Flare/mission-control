@@ -19,7 +19,8 @@ import secrets
 import stat
 import sys
 
-from .contracts import ClientContext, DashboardPreferencesSnapshot, DashboardReadData
+from .contracts import (AuthorizationRequest, ClientContext,
+                        DashboardPreferencesSnapshot, DashboardReadData)
 from .account_context import SuperadminAccountContextResolver
 from .account_directory import SuperadminAccountDirectory
 from .plugin_state import SQLitePluginStateStore
@@ -441,6 +442,87 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
     account_context = SuperadminAccountContextResolver(
         auth.services.identity, auth.services.authorization,
         administration.account_is_active)
+    plugin_manager_ref = {}
+    from .resource_authorization import (
+        PluginResourceAuthorizationPolicy, ResourceOperationPolicy,
+        SQLiteResourceAuthorizationProvider)
+    sql_admin_operations = {
+        "view": ResourceOperationPolicy(
+            permission="sql-manager:view",
+            required_permissions=("sql-manager:view",),
+            methods=("POST",), gateway_methods=("GET", "HEAD"),
+            max_ttl_seconds=900,
+            gateway_targets=("sql-manager.database",)),
+        "manage": ResourceOperationPolicy(
+            permission="sql-manager:manage",
+            required_permissions=("sql-manager:manage",), methods=("POST",)),
+        "delete": ResourceOperationPolicy(
+            permission="sql-manager:delete",
+            required_permissions=("sql-manager:delete",), methods=("POST",)),
+        "sql-write": ResourceOperationPolicy(
+            permission="sql-manager:sql-write",
+            required_permissions=("sql-manager:view", "sql-manager:sql-write"),
+            methods=("POST",), gateway_methods=("GET", "HEAD", "POST"),
+            max_ttl_seconds=900,
+            gateway_targets=("sql-manager.database.write",)),
+    }
+    sql_admin_policy = PluginResourceAuthorizationPolicy(
+        plugin_id="sql-manager", service_key="sql-manager.sql",
+        resource_type="database", operations=sql_admin_operations)
+
+    def resource_admin_authorize(identity, context, policy, operation, resource_id):
+        decision = auth.services.authorization.authorize(AuthorizationRequest(
+            identity=identity, permission="admin:resources:authorize", client=context,
+            resource_id=resource_id, resource_type=policy.resource_type))
+        return getattr(decision, "allowed", False) is True
+
+    def resource_admin_authorization_live(*, actor_id, session_version, account_id,
+                                          plugin_policy, operation_policy, resource_id):
+        # Gateway mTLS requests have no browser cookie. Rebuild only the active
+        # Superadmin identity from the canonical auth store, then re-run Core
+        # authorization for the exact account/resource on every protected call.
+        row = auth.store.get_active_admin(actor_id)
+        if (not row or row["role"] != "superadmin"
+                or row["session_version"] != session_version):
+            return False
+        context = account_context(account_id)
+        if context is None:
+            return False
+        identity = Identity(actor_id, None, "superadmin", True)
+        authorize_subject = getattr(auth.services.authorization,
+                                    "authorize_admin_subject", None)
+        if not callable(authorize_subject):
+            return False
+        decision = authorize_subject(actor_id, session_version, AuthorizationRequest(
+            identity=identity, permission="admin:resources:authorize", client=context,
+            resource_id=resource_id, resource_type=plugin_policy.resource_type))
+        return getattr(decision, "allowed", False) is True
+
+    def resource_plugin_active(plugin_id):
+        manager = plugin_manager_ref.get("manager")
+        return bool(manager is not None and manager.states.get(plugin_id) == "enabled")
+
+    def resource_permission_declared(plugin_id, permission):
+        manager = plugin_manager_ref.get("manager")
+        source = manager.sources.get(plugin_id) if manager is not None else None
+        return bool(source and manager.states.get(plugin_id) == "enabled"
+                    and permission in source.manifest.permissions)
+
+    resource_authorization = SQLiteResourceAuthorizationProvider(
+        root / "resource-authorizations.sqlite3",
+        policies={"sql-manager": sql_admin_policy},
+        identity=auth.services.identity,
+        account_context_resolver=account_context,
+        account_is_active=administration.account_is_active,
+        services_for_account=administration.resource_services_for_account,
+        service_is_active=administration.resource_service_is_active,
+        plugin_is_active=resource_plugin_active,
+        resource_is_active=lambda **values: resource_registry.is_active_resource(
+            **values, active_plugin=resource_plugin_active),
+        admin_authorize=resource_admin_authorize,
+        admin_authorization_is_live=resource_admin_authorization_live,
+        plugin_permission_is_declared=resource_permission_declared,
+        audit=lambda event, fields: auth.services.audit.emit(event, fields))
     client_context = getattr(auth.services, "client_context", None)
     if not callable(client_context):
         client_context = lambda: _standalone_client_context(
@@ -499,6 +581,7 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
             "core.account_directory": account_directory,
             "core.events": event_outbox,
             "core.service_entitlements": service_entitlements,
+            "core.resource_authorization": resource_authorization,
             "core.dns_resolver": DNSResolver(),
             "sql-manager.sql": sql_manager_port,
         })
@@ -536,6 +619,7 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
     )
 
     manager = app.extensions.get("47flare.plugin_manager")
+    plugin_manager_ref["manager"] = manager
     expected_ids = {spec.name for spec in plugin_specs}
     if (manager is None or set(manager.trusted_plugins) != approved_source_ids
             or set(manager.sources) != approved_source_ids):
@@ -567,6 +651,7 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
             instance_root=root, administration=administration,
             auth_store=auth.store, plugin_manager=manager,
             resource_registry=resource_registry,
+            admin_resource_authorization=resource_authorization,
             broker_lease_revoker=application_gateway_broker_lease_revoker)
     except Exception as exc:
         raise StandaloneConfigurationError("standalone application gateway configuration is invalid") from exc
@@ -580,7 +665,8 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
                     account_id=account_id, resource_id=resource_id,
                     host=gateway_host, identity_service=manager.services.identity,
                     administration=administration, plugin_manager=manager,
-                    resource_registry=resource_registry),
+                    resource_registry=resource_registry,
+                    admin_resource_authorization=resource_authorization),
             csrf_validate=auth.csrf.validate_current_request)
     from .transactional_mail import CoreTransactionalMailer
     mailer = CoreTransactionalMailer.from_environment()

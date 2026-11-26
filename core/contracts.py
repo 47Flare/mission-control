@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Literal, Mapping, Protocol, Sequence
 
 CORE_API_VERSION = "1.1.0"
+RESOURCE_AUTHORIZATION_CONTRACT_VERSION = "1.0.0"
 
 
 @dataclass(frozen=True)
@@ -75,6 +76,27 @@ class ClientContextResolver(Protocol):
 class AccountContextResolver(Protocol):
     """Resolve an active account for the currently authenticated Superadmin."""
     def __call__(self, account_id: str) -> ClientContext | None: ...
+
+
+@dataclass(frozen=True)
+class ResourceAuthorizationGrant:
+    """Opaque Core-issued grant scoped to one admin operation and resource."""
+
+    authorization_ref: str
+    expires_at: str
+    operation: str
+    permission: str
+
+
+class ResourceAuthorizationView(Protocol):
+    """Plugin-scoped request API for explicit Superadmin resource operations."""
+
+    def authorize(self, *, account_id: str, resource_type: str,
+                  resource_id: str, operation: str, service_key: str,
+                  ttl_seconds: int = 60) -> ResourceAuthorizationGrant: ...
+    def revalidate(self, authorization_ref: str, *, operation: str,
+                   resource_id: str) -> bool: ...
+    def revoke(self, authorization_ref: str) -> bool: ...
 
 
 class PluginStorage(Protocol):

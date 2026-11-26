@@ -1,6 +1,8 @@
-# Atlas Application Gateway Authorization v1.0.0 + extensão v1.1.0
+# Atlas Application Gateway Authorization v1.0.0 + extensões v1.1.0/v1.2.0
 
 **Estado:** A extensão Gateway 1.1.0 está publicada no Atlas DEV com o upstream sintético. Acrescenta `service_id` resolvido, cookies de aplicação particionados por sessão e recibos mTLS opt-in para brokers. Mantém Plugin Contract v1.0, Core API 1.1.0 e Resource Registry v1. Consultar o [contrato Signon/Broker v1.1.0](APPLICATION_GATEWAY_SQL_SIGNON_V1_1.md) para a integração SQL. A política operacional continua sem broker/target SQL; phpMyAdmin não está integrado. Qualquer upstream real exige aprovação host-owned e prova própria de isolamento.
+
+Esta branch acrescenta a extensão candidata **1.2.0** para autorização Superadmin por recurso (ver [Core Resource Authorization v1](ADMIN_RESOURCE_AUTHORIZATION_V1.md)). A release DEV continua em 1.1.0 até publicação. A política Superadmin exige `admin_operation`, grant host-owned temporário, ligação à sessão/conta/recurso e revalidação por pedido. O target sem essa política mantém Superadmin recusado; não há fallback por papel.
 
 Este contrato permite a um gateway externo, autorizado pelo host, encaminhar pedidos para uma aplicação configurada depois de obter uma decisão atual do Core. O gateway não lê a SQLite do Core, não recebe cookies Atlas e não escolhe identidade, conta, serviço ou upstream a partir de valores do browser.
 
@@ -10,6 +12,7 @@ Este contrato permite a um gateway externo, autorizado pelo host, encaminhar ped
 - Core API: `1.1.0`.
 - Resource Registry: `v1`.
 - Extensão base: `application-gateway-authorization/1.0.0`; extensão broker: `application-gateway-authorization/1.1.0` (`core/application_gateway.py`).
+- Extensão candidata nesta branch: `application-gateway-authorization/1.2.0`; acrescenta `required_permissions`, `admin_operation`, binding do grant administrativo aos handoffs/sessões e claims broker admin-scoped. A extensão 1.2 não está publicada no DEV até uma release identificada.
 - Operação DEV: consultar [`APPLICATION_GATEWAY_DEV_OPERATIONS.md`](APPLICATION_GATEWAY_DEV_OPERATIONS.md) e o respetivo registo de release.
 - A extensão é separada do manifesto de plugin. A política que liga um target a uma distribuição, serviço declarativo, permissão e tipo de recurso é aprovada pelo host numa allowlist privada.
 - A extensão não cria sessões de browser Atlas para o gateway. O gateway mantém o seu cookie seguro e um handle opaco server-side.
