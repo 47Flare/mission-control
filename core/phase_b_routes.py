@@ -25,6 +25,53 @@ CORE_CAPABILITIES = {
     "servers:view": ("Consultar inventário de servidores", "View server inventory"),
 }
 
+# Labels and scopes below are backed by the active plugin route policies and
+# service ownership. Unmapped capabilities stay verbatim in the advanced area.
+_CAPABILITY_UI = {
+    "email:view": ("Email", "Consultar", "Consulta os domínios e caixas associados à conta. Não permite alterações."),
+    "email:manage": ("Email", "Gerir", "Permite gerir os recursos de email associados à conta, dentro das operações disponíveis."),
+    "sql-manager:view": ("Bases de dados", "Consultar", "Consulta apenas as bases associadas à conta. Cada pedido volta a validar a autorização."),
+    "sql-manager:manage": ("Bases de dados", "Gerir", "Permite operações de gestão suportadas nas bases associadas à conta."),
+    "sql-manager:delete": ("Bases de dados", "Remover", "Permite remover recursos SQL associados à conta, quando a operação está disponível."),
+    "sql-manager:sql-write": ("Bases de dados", "Alterar dados", "Permite executar operações de escrita nas bases autorizadas. Não concede acesso a outras contas."),
+    "domain-watcher:view": ("Domínios", "Consultar", "Consulta os domínios incluídos no âmbito autorizado da conta."),
+    "domain-watcher:add": ("Domínios", "Adicionar", "Permite adicionar domínios ao âmbito da conta, sujeito às validações do módulo."),
+    "domain-watcher:manage": ("Domínios", "Gerir", "Permite gerir os domínios autorizados da conta."),
+    "sftp-manager:view": ("SFTP", "Consultar", "Consulta o acesso SFTP associado à conta."),
+    "sftp-manager:create": ("SFTP", "Criar", "Permite criar acessos SFTP no âmbito autorizado da conta."),
+    "sftp-manager:replace-key": ("SFTP", "Substituir chave", "Permite substituir a chave de um acesso SFTP autorizado."),
+    "sftp-manager:revoke": ("SFTP", "Revogar", "Permite revogar um acesso SFTP autorizado."),
+    "ticker:view": ("Suporte", "Consultar pedidos", "Consulta pedidos de suporte da conta autorizada."),
+    "ticker:create": ("Suporte", "Criar pedidos", "Permite abrir pedidos de suporte em nome da conta autorizada."),
+    "ticker:reply": ("Suporte", "Responder", "Permite responder a pedidos pertencentes à conta autorizada."),
+}
+
+# These capabilities are administrative or are not fully described by active
+# client routes. Keep them available without presenting them as routine access.
+_ADVANCED_CAPABILITIES = {
+    "settings:infrastructure-view": "maily",
+    "settings:infrastructure-manage": "maily",
+    "domain-watcher:admin": "domain-watcher",
+    "domain-watcher:preferences": "domain-watcher",
+    "sftp-manager:admin": "sftp-manager",
+    "sftp-manager:agents": "sftp-manager",
+    "sql-manager:admin": "sql-manager",
+    "ticker:manage": "ticker",
+    "ticker:admin": "ticker",
+}
+
+_FEATURE_OWNERS = {
+    "reference.status": "core2-reference", "email-domain-catalogue": "maily",
+    "mailbox-catalogue": "maily", "read-only-stalwart-diagnostics": "maily",
+    "servers.inventory": "servers-manager", "servers.instances": "servers-manager",
+    "servers.hostings": "servers-manager", "servers.sites": "servers-manager",
+    "servers.directories": "servers-manager", "servers.databases": "servers-manager",
+    "sftp.access.manage": "sftp-manager", "sql-manager.databases": "sql-manager",
+    "sql-manager.users": "sql-manager", "sql-manager.quotas": "sql-manager",
+    "sql-manager.phpmyadmin_signon": "sql-manager", "sql-manager.phpmyadmin_write": "sql-manager",
+    "ticker.support": "ticker",
+}
+
 
 def _context():
     manager = current_app.extensions.get("47flare.plugin_manager")
@@ -153,45 +200,47 @@ _RESOURCE_STATUS_LABELS = {
 }
 
 
-def _human_permission_label(value):
-    known = {
-        "servers:view": "Consultar servidores",
-        "maily:view": "Consultar email",
-        "maily:manage": "Gerir email",
-        "sql-manager:view": "Consultar bases de dados",
-        "sql-manager:manage": "Gerir bases de dados",
-        "sql-manager:sql-write": "Alterar dados SQL",
-        "sftp-manager:view": "Consultar acesso SFTP",
-        "sftp-manager:manage": "Gerir acesso SFTP",
-        "domain-watcher:view": "Consultar domínios",
-        "domain-watcher:manage": "Gerir domínios",
+def _module_label(plugin_id, language="pt"):
+    labels = {
+        "maily": ("Email", "Email"), "sql-manager": ("Bases de dados", "Databases"),
+        "domain-watcher": ("Domínios", "Domains"), "sftp-manager": ("SFTP", "SFTP"),
+        "servers-manager": ("Sites e alojamento", "Sites and hosting"),
+        "ticker": ("Suporte", "Support"), "core2-reference": ("Core", "Core"),
     }
-    if value in known:
-        return known[value]
-    namespace, _, action = value.partition(":")
-    areas = {"email": "email", "maily": "email", "sql-manager": "bases de dados",
-             "sftp-manager": "SFTP", "domain-watcher": "domínios",
-             "servers": "servidores"}
-    actions = {"view": "Consultar", "manage": "Gerir", "create": "Criar",
-               "delete": "Remover", "admin": "Administrar", "add": "Adicionar",
-               "reply": "Responder"}
-    if namespace in areas and action in actions:
-        return f"{actions[action]} {areas[namespace]}"
-    return "Acesso a funcionalidade adicional"
+    return labels.get(plugin_id, (plugin_id, plugin_id))[1 if language == "en" else 0]
 
 
-def _human_feature_label(value):
-    known = {"core.client_services": "Área de serviços do cliente",
-             "core.account_selection": "Escolha de conta",
-             "maily.email": "Serviço de email",
-             "sql-manager.sql": "Serviço de bases de dados",
-             "servers.inventory": "Inventário de servidores"}
-    if value in known:
-        return known[value]
-    namespace = value.split(".", 1)[0]
-    return {"maily": "Funcionalidade de email", "sql-manager": "Funcionalidade de bases de dados",
-            "sftp-manager": "Funcionalidade de acesso SFTP", "domain-watcher": "Funcionalidade de domínios"}.get(
-                namespace, "Funcionalidade adicional")
+def _service_owner(manager, service_key, declared_plugins):
+    if not isinstance(service_key, str) or not service_key:
+        return None
+    for declared in declared_plugins:
+        plugin_id = (declared.get("id") if isinstance(declared, dict)
+                     else declared)
+        if not isinstance(plugin_id, str) or not plugin_id:
+            continue
+        source = manager.sources.get(plugin_id)
+        if (source is not None and manager.states.get(plugin_id) == "enabled"
+                and service_key in source.manifest.services):
+            return plugin_id
+    return None
+
+
+def _human_permission_label(value):
+    known = _CAPABILITY_UI.get(value)
+    return known[1] if known else value
+
+
+def _service_is_laboratory(service):
+    """Classify only explicit provenance in existing service metadata."""
+    text = " ".join((service.get("description") or "").casefold().split())
+    explicit = (
+        "serviço sintético temporário para validar o fluxo administrativo; sem provisionamento.",
+        "dw-08 demo; account-scoped domain monitoring only; no infrastructure provisioning.",
+        "synthetic dev inventory service for servers manager validation",
+        "discardable synthetic service for ct 47003 sql manager validation over private tls; no production database.",
+        "synthetic ticker service association for dev checks; no email or external resources.",
+    )
+    return text in explicit
 
 
 def _safe_service_label(service):
@@ -219,15 +268,46 @@ def register_phase_b_routes(app, store):
 
     def render_page(template, section):
         identity, manager, snapshot, capabilities, features, plugins = snapshot_context()
-        capabilities = {key: (_human_permission_label(key), _human_permission_label(key))
-                        for key in capabilities}
-        features = {key: (_human_feature_label(key), _human_feature_label(key))
-                    for key in features}
         language = request.args.get("lang") if request.args.get("lang") in {"pt", "en"} else (
             request.accept_languages.best_match(["pt", "en"]) or "pt")
+        feature_rows = [{"id": key, "owner": _FEATURE_OWNERS.get(key),
+                         "owner_label": _module_label(_FEATURE_OWNERS.get(key) or "", language),
+                         "fundamental": key in CORE_FEATURES}
+                        for key in features]
+        permission_rows = [{"id": key,
+                            "group": _CAPABILITY_UI.get(key, (None, None, None))[0],
+                            "label": _CAPABILITY_UI.get(key, (None, key, None))[1],
+                            "help": _CAPABILITY_UI.get(key, (None, None, None))[2],
+                            "owner": _ADVANCED_CAPABILITIES.get(key)}
+                           for key in capabilities]
+        permission_owners = {
+            "Email": "maily", "Bases de dados": "sql-manager",
+            "Domínios": "domain-watcher", "SFTP": "sftp-manager", "Suporte": "ticker",
+        }
+        for row in permission_rows:
+            row["owner"] = _ADVANCED_CAPABILITIES.get(row["id"]) or permission_owners.get(row["group"])
+            row["owner_label"] = _module_label(row["owner"] or "", language)
+            row["advanced"] = row["id"] in _ADVANCED_CAPABILITIES or not row["group"]
+            if row["id"] == "servers:view":
+                row.update(group="Sites e alojamento", label="Consultar inventário", help=
+                           "Consulta o inventário visível no âmbito autorizado; não altera recursos.",
+                           owner="servers-manager", owner_label=_module_label("servers-manager", language),
+                           advanced=False)
+        # Core features are platform navigation/authentication primitives, not
+        # commercial selections. Other features remain metadata-only until their
+        # owner supplies a description suitable for customers.
+        feature_rows = [row for row in feature_rows if not row["fundamental"]]
+        service_catalog = [dict(row, owner_id=_service_owner(manager, row.get("service_key"), plugins),
+                                owner_label=_module_label(
+                                    _service_owner(manager, row.get("service_key"), plugins) or "",
+                                    language))
+                           for row in snapshot["service_catalog"]]
         response = current_app.make_response(render_template(
             template, data=snapshot, csrf=current_app.extensions["47flare.csrf"].token(),
             capabilities=capabilities, features=features, plugins=plugins,
+            permission_rows=permission_rows, feature_rows=feature_rows,
+            service_is_laboratory=_service_is_laboratory,
+            service_catalog=service_catalog,
             section=section, language=language,
             error=request.args.get("error"),
             success=request.args.get("success"),

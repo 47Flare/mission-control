@@ -5,6 +5,22 @@
   const custom = document.getElementById("custom-package");
   const preview = document.getElementById("package-feature-preview");
   const search = document.getElementById("customer-search");
+  const showLab = document.getElementById("show-lab-services");
+  if (showLab) {
+    const cards = [...document.querySelectorAll(".service-card[data-laboratory]")];
+    const empty = document.getElementById("lab-services-empty");
+    const updateServices = () => {
+      let visibleLab = 0;
+      cards.forEach((card) => {
+        const isLab = card.dataset.laboratory === "true";
+        card.hidden = isLab && !showLab.checked;
+        if (isLab) visibleLab += 1;
+      });
+      if (empty) empty.hidden = !showLab.checked || visibleLab > 0;
+    };
+    showLab.addEventListener("change", updateServices);
+    updateServices();
+  }
   if (search) {
     const cards = [...document.querySelectorAll("[data-customer-name]")];
     const empty = document.getElementById("customer-empty-filter");
