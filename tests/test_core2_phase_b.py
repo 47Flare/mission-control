@@ -165,6 +165,7 @@ class Core2PhaseBTests(unittest.TestCase):
         self.assertEqual(page.status_code, 200)
         self.assertIn(b"Dados e contactos", page.data)
         self.assertIn(b"Planos", page.data)
+        self.assertIn(b"Ativo", page.data)
         csrf = self.csrf(self.admin, path)
         response = self.admin.post("/dashboard/admin/core", data={
             "csrf": csrf, "action": "account_update", "id": account_id,
