@@ -106,6 +106,12 @@ def _collect_zone(domain, zone_text, expected):
     if not isinstance(zone_text, str) or not zone_text or len(zone_text) > 128 * 1024:
         raise ValueError("invalid_zone")
     origin = dns.name.from_text(domain + ".")
+    # Stalwart's JMAP dnsZoneFile projection can omit the default TTL even
+    # though every record is valid for its managed zone. dnspython requires a
+    # default when record lines do not carry individual TTLs. The injected
+    # value is parser metadata only; it is never displayed or published.
+    if not re.search(r"(?im)^\s*\$TTL(?:\s|$)", zone_text):
+        zone_text = "$TTL 3600\n" + zone_text
     zone = dns.zone.from_text(zone_text, origin=origin, relativize=False,
                               check_origin=False, rdclass=dns.rdataclass.IN)
     for owner, node in zone.nodes.items():

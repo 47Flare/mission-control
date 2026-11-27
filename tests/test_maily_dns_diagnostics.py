@@ -34,6 +34,22 @@ class SanitizedDNSError(RuntimeError):
 
 
 class MailyDnsDiagnosticsTests(unittest.TestCase):
+    def test_stalwart_zone_without_default_ttl_keeps_expected_records(self):
+        domain = 'meireles.47flare.com'
+        zone = '\n'.join((
+            f'{domain}. IN MX 10 mx.47flare.com.',
+            f'{domain}. IN TXT "v=spf1 mx -all"',
+            f'_dmarc.{domain}. IN TXT "v=DMARC1; p=reject"',
+            f's1._domainkey.{domain}. IN TXT "v=DKIM1; k=rsa; p=SafePublicKey"',
+        ))
+        checks = diagnose_domain_dns(domain, zone)
+        self.assertEqual([item['kind'] for item in checks], ['MX', 'SPF', 'DMARC', 'DKIM'])
+        self.assertEqual([item['zone_status'] for item in checks], ['available'] * 4)
+        self.assertEqual(checks[0]['expected'], ['10 mx.47flare.com'])
+        self.assertEqual(checks[1]['expected'], ['v=spf1 mx -all'])
+        self.assertEqual(checks[2]['expected'], ['v=DMARC1; p=reject'])
+        self.assertEqual(checks[3]['expected'], ['v=DKIM1; k=rsa; p=SafePublicKey'])
+
     def test_reports_expected_zone_and_only_uses_supplied_resolver(self):
         checks = diagnose_domain_dns('example.test', ZONE)
         self.assertEqual([item['kind'] for item in checks], ['MX', 'SPF', 'DMARC', 'DKIM'])
