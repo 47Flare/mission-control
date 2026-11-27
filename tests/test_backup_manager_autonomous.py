@@ -237,11 +237,30 @@ class AutonomousBackupTests(unittest.TestCase):
             "synthetic-hosting", {"name": "Synthetic hosting"})
         site = servers_manager.register("acct-a", "servers-manager.inventory", "site",
             "synthetic-site", {"name": "acct-a.example.test"})
+        site2 = servers_manager.register("acct-a", "servers-manager.inventory", "site",
+            "synthetic-site-2", {"name": "site2.example.test"})
+        site3 = servers_manager.register("acct-a", "servers-manager.inventory", "site",
+            "synthetic-site-3", {"name": "site3.example.test"})
         database = servers_manager.register("acct-a", "servers-manager.inventory", "database",
             "synthetic-database", {"name": "Synthetic database"})
+        database2 = servers_manager.register("acct-a", "servers-manager.inventory", "database",
+            "synthetic-database-2", {"name": "Synthetic database 2"})
+        database3 = servers_manager.register("acct-a", "servers-manager.inventory", "database",
+            "synthetic-database-3", {"name": "Synthetic database 3"})
+        database4 = servers_manager.register("acct-a", "servers-manager.inventory", "database",
+            "synthetic-database-4", {"name": "Synthetic database 4"})
         servers_manager.relate(server.id, "servers-manager.server.hosts_hosting", hosting.id)
         servers_manager.relate(hosting.id, "servers-manager.hosting.contains_site", site.id)
+        servers_manager.relate(hosting.id, "servers-manager.hosting.contains_site", site2.id)
+        servers_manager.relate(hosting.id, "servers-manager.hosting.contains_site", site3.id)
         servers_manager.relate(site.id, "servers-manager.site.uses_database", database.id)
+        servers_manager.relate(site.id, "servers-manager.site.uses_database", database2.id)
+        servers_manager.relate(site2.id, "servers-manager.site.uses_database", database3.id)
+        servers_manager.relate(site3.id, "servers-manager.site.uses_database", database4.id)
+        for folder, content in (("acct-a2", b"synthetic site two"), ("acct-a3", b"synthetic site three")):
+            path = self.sites / folder
+            path.mkdir()
+            (path / "index.html").write_bytes(content)
         foreign_hosting = servers_manager.register("acct-b", "servers-manager.inventory", "hosting",
             "foreign-hosting", {"name": "Foreign hosting"})
         foreign_site = servers_manager.register("acct-b", "servers-manager.inventory", "site",
@@ -250,7 +269,7 @@ class AutonomousBackupTests(unittest.TestCase):
             "foreign-database", {"name": "Foreign database"})
         servers_manager.relate(foreign_hosting.id, "servers-manager.hosting.contains_site", foreign_site.id)
         servers_manager.relate(foreign_site.id, "servers-manager.site.uses_database", foreign_database.id)
-        backup_manifest = manifest_from_mapping({"name": "backup-manager", "version": "1.2.1",
+        backup_manifest = manifest_from_mapping({"name": "backup-manager", "version": "1.3.0",
             "entrypoint": "backup_manager:create_plugin", "api_min": "1.1.0",
             "api_max": "1.1.0", "dependencies": [],
             "permissions": ["backup:view", "backup:manage"], "services": [],})
@@ -266,9 +285,14 @@ class AutonomousBackupTests(unittest.TestCase):
             output.write(data)
             return len(data)
         executor = BackupExecutor(config={"sites_root": str(self.sites),
-            "credentials_root": str(self.creds), "sites": {site.id: {
-                "path": "acct-a", "databases": {database.id: {
-                    "name": "synthetic_a", "credentials_file": "db-a.cnf"}}}}},
+            "credentials_root": str(self.creds), "sites": {
+                site.id: {"path": "acct-a", "databases": {
+                    database.id: {"name": "synthetic_a", "credentials_file": "db-a.cnf"},
+                    database2.id: {"name": "synthetic_a_aux", "credentials_file": "db-a.cnf"}}},
+                site2.id: {"path": "acct-a2", "databases": {
+                    database3.id: {"name": "synthetic_b", "credentials_file": "db-a.cnf"}}},
+                site3.id: {"path": "acct-a3", "databases": {
+                    database4.id: {"name": "synthetic_c", "credentials_file": "db-a.cnf"}}}}},
             hmac_key=self.key, state_dir=self.state, dump_runner=dump)
         cert_pem, key_pem = self._certificate()
         (self.tmp / "flow.crt").write_bytes(cert_pem)
@@ -294,7 +318,8 @@ class AutonomousBackupTests(unittest.TestCase):
             settings=Settings(), add_blueprint=lambda bp, policies:
                 (permissions.update(policies), app.register_blueprint(bp)),
             add_menu_item=lambda _item: None, register_periodic_task=lambda *_: None)
-        plugin = BackupManagerPlugin(store=PrivateArtifactStore(self.tmp / "customer-store"))
+        store = PrivateArtifactStore(self.tmp / "customer-store")
+        plugin = BackupManagerPlugin(store=store)
         plugin.register(context)
         @app.before_request
         def core_route_guard():
@@ -322,6 +347,50 @@ class AutonomousBackupTests(unittest.TestCase):
                 self.assertIn(b"CREATE TABLE synthetic_site", archive.read(
                     "database/" + database.id + ".sql"))
             downloaded.close()
+            missing_site_config = executor.sites.pop(site3.id)
+            failed_bundle = http.post("/dashboard/client/backups/all",
+                headers={"X-CSRF-Token": "synthetic-csrf"})
+            self.assertEqual(failed_bundle.status_code, 503)
+            self.assertEqual(store.count(account_id="acct-a"), 1)
+            executor.sites[site3.id] = missing_site_config
+            resolver = plugin._resolve_site
+            resolution_count = {"value": 0}
+            def revoke_during_generation(*args, **kwargs):
+                resolution_count["value"] += 1
+                if resolution_count["value"] == 4:
+                    raise LookupError("synthetic_permission_revoked_during_generation")
+                return resolver(*args, **kwargs)
+            plugin._resolve_site = revoke_during_generation
+            denied_partial = http.post("/dashboard/client/backups/all",
+                headers={"X-CSRF-Token": "synthetic-csrf"})
+            self.assertEqual(denied_partial.status_code, 404)
+            self.assertEqual(store.count(account_id="acct-a"), 1)
+            plugin._resolve_site = resolver
+            bundle_response = http.post("/dashboard/client/backups/all",
+                headers={"X-CSRF-Token": "synthetic-csrf"})
+            self.assertEqual(bundle_response.status_code, 303)
+            bundle_download_url = bundle_response.headers["Location"]
+            bundle_download = http.get(bundle_download_url)
+            self.assertEqual(bundle_download.status_code, 200)
+            with zipfile.ZipFile(io.BytesIO(bundle_download.data)) as archive:
+                names = set(archive.namelist())
+                self.assertEqual(archive.testzip(), None)
+                self.assertIn("acct-a.example.test/files/index.html", names)
+                self.assertIn("acct-a.example.test/synthetic-database.sql", names)
+                self.assertIn("acct-a.example.test/synthetic-database-2.sql", names)
+                self.assertIn("site2.example.test/files/index.html", names)
+                self.assertIn("site2.example.test/database.sql", names)
+                self.assertIn("site3.example.test/files/index.html", names)
+                self.assertNotIn("acct-b.example.test/files/index.html", names)
+                self.assertEqual(len([name for name in names if name.endswith(".sql")]), 4)
+            bundle_download.close()
+            bundle_artifact_id = bundle_download_url.rsplit("/", 1)[-1]
+            identity = Identity("synthetic-admin", None, "superadmin")
+            self.assertEqual(http.post(
+                f"/dashboard/admin/backups/artifacts/{bundle_artifact_id}/revoke",
+                headers={"X-CSRF-Token": "synthetic-csrf"}).status_code, 204)
+            identity = Identity("customer-a", "acct-a", "client")
+            self.assertEqual(http.get(bundle_download_url).status_code, 404)
             artifact_id = requested.json["id"]
             identity = Identity("synthetic-admin", None, "superadmin")
             revoked = http.post(f"/dashboard/admin/backups/artifacts/{artifact_id}/revoke",

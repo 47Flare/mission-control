@@ -1,15 +1,34 @@
 {
   "name": "backup-manager",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "entrypoint": "backup_manager:create_plugin",
   "api_min": "1.1.0",
   "api_max": "1.1.0",
   "dependencies": [],
-  "features": ["backup-manager.client", "backup-manager.executor"],
-  "permissions": ["backup:view", "backup:manage"],
-  "services": ["backup-manager.archives"],
+  "features": [
+    "backup-manager.client",
+    "backup-manager.executor"
+  ],
+  "permissions": [
+    "backup:view",
+    "backup:manage"
+  ],
+  "services": [
+    "backup-manager.archives"
+  ],
   "navigation": [
-    {"key": "backup.client", "path": "/dashboard/client/backups", "label": {"pt": "Backups", "en": "Backups"}, "permission": "backup:view", "roles": ["client"]}
+    {
+      "key": "backup.client",
+      "path": "/dashboard/client/backups",
+      "label": {
+        "pt": "Backups",
+        "en": "Backups"
+      },
+      "permission": "backup:view",
+      "roles": [
+        "client"
+      ]
+    }
   ],
   "configuration": [
     "backup-manager.executor_map",
@@ -22,14 +41,107 @@
     "backup-manager.max_concurrent_jobs"
   ],
   "configuration_schema": [
-    {"key": "backup-manager.executor_map", "type": "string", "label": {"pt": "Executores por servidor (JSON secreto)", "en": "Executors by server (secret JSON)"}, "required": false, "secret": true, "max_length": 4096},
-    {"key": "backup-manager.artifact_ttl_seconds", "type": "integer", "label": {"pt": "Validade do backup (segundos)", "en": "Backup lifetime (seconds)"}, "required": false, "default": 3600, "minimum": 60, "maximum": 86400},
-    {"key": "backup-manager.max_archive_bytes", "type": "integer", "label": {"pt": "Limite ZIP (bytes)", "en": "ZIP size limit (bytes)"}, "required": false, "default": 1073741824, "minimum": 1048576, "maximum": 1073741824},
-    {"key": "backup-manager.max_account_bytes", "type": "integer", "label": {"pt": "Quota por conta (bytes)", "en": "Per-account quota (bytes)"}, "required": false, "default": 2147483648, "minimum": 1048576, "maximum": 4294967296},
-    {"key": "backup-manager.max_service_bytes", "type": "integer", "label": {"pt": "Quota por serviço (bytes)", "en": "Per-service quota (bytes)"}, "required": false, "default": 2147483648, "minimum": 1048576, "maximum": 4294967296},
-    {"key": "backup-manager.max_global_bytes", "type": "integer", "label": {"pt": "Quota global (bytes)", "en": "Global quota (bytes)"}, "required": false, "default": 8589934592, "minimum": 1048576, "maximum": 17179869184},
-    {"key": "backup-manager.max_artifacts", "type": "integer", "label": {"pt": "Backups por conta", "en": "Backups per account"}, "required": false, "default": 8, "minimum": 1, "maximum": 32},
-    {"key": "backup-manager.max_concurrent_jobs", "type": "integer", "label": {"pt": "Tarefas simultâneas", "en": "Concurrent jobs"}, "required": false, "default": 2, "minimum": 1, "maximum": 8}
+    {
+      "key": "backup-manager.executor_map",
+      "type": "string",
+      "label": {
+        "pt": "Executores por servidor (JSON secreto)",
+        "en": "Executors by server (secret JSON)"
+      },
+      "required": false,
+      "secret": true,
+      "max_length": 4096
+    },
+    {
+      "key": "backup-manager.artifact_ttl_seconds",
+      "type": "integer",
+      "label": {
+        "pt": "Validade do backup (segundos)",
+        "en": "Backup lifetime (seconds)"
+      },
+      "required": false,
+      "default": 3600,
+      "minimum": 60,
+      "maximum": 86400
+    },
+    {
+      "key": "backup-manager.max_archive_bytes",
+      "type": "integer",
+      "label": {
+        "pt": "Limite ZIP (bytes)",
+        "en": "ZIP size limit (bytes)"
+      },
+      "required": false,
+      "default": 1073741824,
+      "minimum": 1048576,
+      "maximum": 1073741824
+    },
+    {
+      "key": "backup-manager.max_account_bytes",
+      "type": "integer",
+      "label": {
+        "pt": "Quota por conta (bytes)",
+        "en": "Per-account quota (bytes)"
+      },
+      "required": false,
+      "default": 2147483648,
+      "minimum": 1048576,
+      "maximum": 4294967296
+    },
+    {
+      "key": "backup-manager.max_service_bytes",
+      "type": "integer",
+      "label": {
+        "pt": "Quota por serviço (bytes)",
+        "en": "Per-service quota (bytes)"
+      },
+      "required": false,
+      "default": 2147483648,
+      "minimum": 1048576,
+      "maximum": 4294967296
+    },
+    {
+      "key": "backup-manager.max_global_bytes",
+      "type": "integer",
+      "label": {
+        "pt": "Quota global (bytes)",
+        "en": "Global quota (bytes)"
+      },
+      "required": false,
+      "default": 8589934592,
+      "minimum": 1048576,
+      "maximum": 17179869184
+    },
+    {
+      "key": "backup-manager.max_artifacts",
+      "type": "integer",
+      "label": {
+        "pt": "Backups por conta",
+        "en": "Backups per account"
+      },
+      "required": false,
+      "default": 8,
+      "minimum": 1,
+      "maximum": 32
+    },
+    {
+      "key": "backup-manager.max_concurrent_jobs",
+      "type": "integer",
+      "label": {
+        "pt": "Tarefas simultâneas",
+        "en": "Concurrent jobs"
+      },
+      "required": false,
+      "default": 2,
+      "minimum": 1,
+      "maximum": 8
+    }
   ],
-  "periodic_tasks": [{"id": "backup.cleanup", "interval_seconds": 60, "timeout_seconds": 30}]
+  "periodic_tasks": [
+    {
+      "id": "backup.cleanup",
+      "interval_seconds": 60,
+      "timeout_seconds": 30
+    }
+  ]
 }

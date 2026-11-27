@@ -4,10 +4,16 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from importlib.resources import files
 import json
+import os
+from pathlib import Path
 import re
 import secrets
+import shutil
+import stat
+import tempfile
 import threading
 import time
+import zipfile
 
 from flask import Blueprint, abort, current_app, jsonify, redirect, render_template, request, send_file
 
@@ -23,6 +29,7 @@ _MAX_REGISTRY_RESOURCES = 2048
 _SERVER_HOSTING_RELATION = "servers-manager.server.hosts_hosting"
 _HOSTING_SITE_RELATION = "servers-manager.hosting.contains_site"
 _SITE_DATABASE_RELATION = "servers-manager.site.uses_database"
+_MAX_BUNDLE_SITES = 50
 
 
 def _identity_scope(context):
@@ -85,8 +92,41 @@ class BackupManagerPlugin:
                 abort(403)
             try:
                 sites = self._eligible_sites(context)
+                history = []
+                for record in self._store.list_metadata(account_id=scope[1].access_account_id):
+                    try:
+                        if record.get("bundle_json"):
+                            bundle = json.loads(record["bundle_json"])
+                            if not isinstance(bundle, list) or not bundle or len(bundle) > _MAX_BUNDLE_SITES:
+                                continue
+                            labels = []
+                            for item in bundle:
+                                checked, _dbs, _server = self._resolve_site(
+                                    context, item["site_id"],
+                                    expected_database_ids=set(item["database_ids"]),
+                                    expected_server_id=item["server_id"])
+                                if checked.service_id != item["service_id"]:
+                                    raise LookupError("backup_service_changed")
+                                labels.append(item["domain"])
+                            label = f"{len(labels)} sites"
+                        else:
+                            checked, _dbs, _server = self._resolve_site(
+                                context, record["site_id"],
+                                expected_database_ids=set(json.loads(record["database_ids"])))
+                            if checked.service_id != record["service_id"]:
+                                raise LookupError("backup_service_changed")
+                            label = self._safe_label(_metadata(checked).get("name"), checked.id)
+                        history.append({"label": label, "size_bytes": record["size_bytes"],
+                                        "created_at": datetime.fromtimestamp(record["created_at"], timezone.utc),
+                                        "expires_at": datetime.fromtimestamp(record["expires_at"], timezone.utc),
+                                        "download_url": f"/dashboard/client/backups/download/{record['id']}"})
+                    except Exception:
+                        # A removed grant/resource hides the artifact; download rechecks again.
+                        continue
                 return render_template("backup_manager/client.html", sites=sites,
-                                       unavailable=False, expires_minutes=self._config["artifact_ttl_seconds"] // 60)
+                                       unavailable=False, expires_minutes=self._config["artifact_ttl_seconds"] // 60,
+                                       all_executor_ready=bool(sites) and all(item["executor_ready"] for item in sites),
+                                       history=history)
             except Exception as exc:
                 current_app.logger.warning("backup_site_listing_failed reason=%s",
                                            type(exc).__name__)
@@ -151,9 +191,101 @@ class BackupManagerPlugin:
                 if isinstance(exc, (PermissionError, LookupError)):
                     abort(404)
                 if isinstance(exc, ArtifactStoreError) and "quota" in str(exc):
-                    abort(429)
+                    return self._user_error(429, "A quota de backups foi atingida. Aguarda a expiração ou contacta o suporte.",
+                                            "Backup quota reached. Wait for an existing archive to expire or contact support.")
+                if isinstance(exc, ArtifactStoreError) and "size_limit" in str(exc):
+                    return self._user_error(413, "Este backup excede o limite contratado.",
+                                            "This backup exceeds the contracted size limit.")
                 if isinstance(exc, (ArtifactStoreError, ExecutorTransportError, ValueError)):
                     abort(503)
+                abort(503)
+            finally:
+                close_chunks = getattr(chunks, "close", None)
+                if callable(close_chunks):
+                    close_chunks()
+                self._slots.release()
+
+        @bp.post("/dashboard/client/backups/all")
+        def request_all_backups():
+            scope = _identity_scope(context)
+            if scope is None:
+                abort(403)
+            if not self._slots.acquire(blocking=False):
+                abort(429)
+            chunks = None
+            site_ids = []
+            try:
+                # Re-discover on submission; browser-provided resource lists are never trusted.
+                listed = self._eligible_sites(context)
+                site_ids = sorted({item["id"] for item in listed})
+                if not site_ids or len(site_ids) > _MAX_BUNDLE_SITES:
+                    abort(400 if not site_ids else 413)
+                bundle = []
+                for site_id in site_ids:
+                    site, databases, server = self._resolve_site(context, site_id)
+                    if not databases or len(databases) > 32:
+                        abort(403)
+                    executor_config = self._executor_map.get(server.id)
+                    if executor_config is None:
+                        abort(503)
+                    bundle.append({"site_id": site.id, "service_id": site.service_id,
+                                   "server_id": server.id,
+                                   "database_ids": [item.id for item in databases],
+                                   "domain": self._safe_label(_metadata(site).get("name"), site.id),
+                                   "database_names": [self._safe_label(_metadata(db).get("name"), db.id)
+                                                      for db in databases]})
+                if len({row["service_id"] for row in bundle}) != 1:
+                    abort(403)
+                self._make_bundle_names_unique(bundle)
+                service_id = bundle[0]["service_id"]
+                layout = self._bundle_layout(bundle)
+                chunks = self._bundle_chunks(bundle)
+                expires = self._now() + self._config["artifact_ttl_seconds"]
+                self._audit_event("backup.bundle_requested", {
+                    "account_id": scope[1].access_account_id, "site_count": len(bundle),
+                    "service_id": service_id})
+
+                def before_publish():
+                    if _identity_scope(context) != scope:
+                        raise PermissionError("backup_scope_changed")
+                    for record in bundle:
+                        site, _dbs, server = self._resolve_site(
+                            context, record["site_id"],
+                            expected_database_ids=set(record["database_ids"]),
+                            expected_server_id=record["server_id"])
+                        if site.service_id != record["service_id"]:
+                            raise LookupError("backup_service_changed")
+
+                artifact_id = self._store.create(
+                    account_id=scope[1].access_account_id, service_id=service_id,
+                    site_id="bundle", database_ids=[db for row in bundle for db in row["database_ids"]],
+                    expires_at=expires, chunks=chunks,
+                    max_archive_bytes=self._config["max_archive_bytes"],
+                    max_account_bytes=self._config["max_account_bytes"],
+                    max_service_bytes=self._config["max_service_bytes"],
+                    max_global_bytes=self._config["max_global_bytes"],
+                    max_artifacts=self._config["max_artifacts"], before_publish=before_publish,
+                    bundle=bundle, expected_layout=layout)
+                self._audit_event("backup.bundle_created", {
+                    "account_id": scope[1].access_account_id, "site_count": len(bundle),
+                    "service_id": service_id, "artifact_id": artifact_id,
+                    "expires_at": datetime.fromtimestamp(expires, timezone.utc).isoformat()})
+                return redirect(f"/dashboard/client/backups/download/{artifact_id}", code=303)
+            except Exception as exc:
+                self._audit_event("backup.bundle_failed", {
+                    "account_id": scope[1].access_account_id,
+                    "site_count": len(site_ids), "reason": type(exc).__name__})
+                from werkzeug.exceptions import HTTPException
+                if isinstance(exc, HTTPException):
+                    raise
+                if isinstance(exc, (PermissionError, LookupError)):
+                    abort(404)
+                if isinstance(exc, ArtifactStoreError) and "quota" in str(exc):
+                    return self._user_error(429, "A quota de backups foi atingida. Aguarda a expiração ou contacta o suporte.",
+                                            "Backup quota reached. Wait for an existing archive to expire or contact support.")
+                if isinstance(exc, ArtifactStoreError) and "size_limit" in str(exc):
+                    return self._user_error(413, "O backup completo excede o limite contratado.",
+                                            "The complete backup exceeds the contracted size limit.")
                 abort(503)
             finally:
                 close_chunks = getattr(chunks, "close", None)
@@ -173,23 +305,45 @@ class BackupManagerPlugin:
                 metadata = self._store.metadata(artifact_id, account_id=scope[1].access_account_id)
                 if metadata is None:
                     abort(404)
-                site, databases, _server = self._resolve_site(
-                    context, metadata["site_id"],
-                    expected_database_ids=set(json.loads(metadata["database_ids"])))
-                if site.service_id != metadata["service_id"]:
-                    abort(404)
+                if metadata.get("bundle_json"):
+                    bundle = json.loads(metadata["bundle_json"])
+                    if not isinstance(bundle, list) or not bundle or len(bundle) > _MAX_BUNDLE_SITES:
+                        abort(404)
+                    seen = set()
+                    for record in bundle:
+                        if (not isinstance(record, dict) or record.get("site_id") in seen
+                                or not isinstance(record.get("database_ids"), list)):
+                            abort(404)
+                        seen.add(record["site_id"])
+                        site, _dbs, _server = self._resolve_site(
+                            context, record["site_id"],
+                            expected_database_ids=set(record["database_ids"]),
+                            expected_server_id=record["server_id"])
+                        if site.service_id != record["service_id"]:
+                            abort(404)
+                    if len({r["service_id"] for r in bundle}) != 1 or bundle[0]["service_id"] != metadata["service_id"]:
+                        abort(404)
+                    sites_for_audit = [r["site_id"] for r in bundle]
+                else:
+                    site, _databases, _server = self._resolve_site(
+                        context, metadata["site_id"],
+                        expected_database_ids=set(json.loads(metadata["database_ids"])))
+                    if site.service_id != metadata["service_id"]:
+                        abort(404)
+                    sites_for_audit = [site.id]
                 stream = self._store.open_read(artifact_id, account_id=scope[1].access_account_id)
                 if stream is None:
                     abort(404)
                 self._audit_event("backup.downloaded", {
                     "account_id": scope[1].access_account_id,
-                    "site_id": site.id, "artifact_id": artifact_id})
+                    "site_count": len(sites_for_audit), "artifact_id": artifact_id})
             except Exception:
                 if stream is not None:
                     stream.close()
                 abort(404)
             response = send_file(stream, mimetype="application/zip", as_attachment=True,
-                                 download_name="47flare-backup.zip", max_age=0,
+                                 download_name=(f"backup-completo-{datetime.fromtimestamp(metadata['created_at'], timezone.utc):%Y-%m-%d}.zip"
+                                                if metadata.get("bundle_json") else "47flare-backup.zip"), max_age=0,
                                  conditional=False)
             response.call_on_close(stream.close)
             response.headers["Cache-Control"] = "no-store"
@@ -216,6 +370,7 @@ class BackupManagerPlugin:
         context.add_blueprint(bp, policies={
             "client_home": {"GET": "backup:view"},
             "request_backup": {"POST": "backup:view"},
+            "request_all_backups": {"POST": "backup:view"},
             "download": {"GET": "backup:view"},
             "revoke": {"POST": "backup:manage"},
         })
@@ -273,6 +428,126 @@ class BackupManagerPlugin:
             BackupExecutorClient(value)
         return data
 
+    @staticmethod
+    def _safe_label(value, fallback):
+        label = str(value or fallback).strip().lower()
+        label = re.sub(r"[^a-z0-9._-]+", "-", label).strip(".-_")[:100]
+        return label or str(fallback)
+
+    @staticmethod
+    def _make_bundle_names_unique(bundle):
+        used = set()
+        for record in bundle:
+            label = record["domain"]
+            if label in used:
+                label = (label[:88] + "-" + record["site_id"][:10]).strip(".-_")
+            if label in used:
+                raise ValueError("backup_site_name_collision")
+            used.add(label)
+            record["domain"] = label
+            names = set()
+            for index, db_name in enumerate(record["database_names"]):
+                if len(record["database_ids"]) == 1:
+                    safe = "database"
+                else:
+                    safe = db_name
+                    if safe in names:
+                        safe = (safe[:85] + "-" + record["database_ids"][index][:10]).strip(".-_")
+                    if safe in names:
+                        raise ValueError("backup_database_name_collision")
+                    names.add(safe)
+                record["database_names"][index] = safe
+
+    @staticmethod
+    def _bundle_layout(bundle):
+        roots = [record["domain"] for record in bundle]
+        site_sql = {}
+        sql_paths = []
+        for record in bundle:
+            paths = [record["domain"] + "/" + name + ".sql"
+                     for name in record["database_names"]]
+            site_sql[record["domain"]] = paths
+            sql_paths.extend(paths)
+        return {"roots": roots, "site_sql": site_sql, "sql_paths": sql_paths}
+
+    def _bundle_chunks(self, bundle):
+        """Stream per-site executor ZIPs into one private, disk-backed customer ZIP."""
+        root = self._store.root
+        with tempfile.TemporaryDirectory(prefix=".bundle-", dir=root) as temporary:
+            temp_root = Path(temporary)
+            if os.name != "nt":
+                os.chmod(temp_root, 0o700)
+            combined = temp_root / "complete.zip"
+            seen_members = set()
+            total_uncompressed = 0
+            with zipfile.ZipFile(combined, "w", compression=zipfile.ZIP_DEFLATED,
+                                 compresslevel=6, allowZip64=True) as target:
+                for record in bundle:
+                    executor_config = self._executor_map.get(record["server_id"])
+                    if executor_config is None:
+                        raise LookupError("backup_executor_unavailable")
+                    inner = temp_root / (secrets.token_hex(16) + ".zip")
+                    written = 0
+                    with inner.open("xb") as raw:
+                        if os.name != "nt":
+                            os.chmod(inner, 0o600)
+                        for chunk in self._executor_factory(executor_config).stream_backup(
+                                record["site_id"], record["database_ids"]):
+                            written += len(chunk)
+                            if written > self._config["max_archive_bytes"]:
+                                raise ArtifactStoreError("artifact_size_limit")
+                            raw.write(chunk)
+                    with zipfile.ZipFile(inner, "r") as source:
+                        infos = source.infolist()
+                        names = [item.filename for item in infos]
+                        if (len(names) > 5000 or len(set(names)) != len(names)
+                                or source.testzip() is not None):
+                            raise ArtifactStoreError("artifact_zip_invalid")
+                        expected_sql = {"database/" + db_id + ".sql"
+                                        for db_id in record["database_ids"]}
+                        if not expected_sql.issubset(names) or not any(
+                                name.startswith("site/") for name in names):
+                            raise ArtifactStoreError("artifact_zip_incomplete")
+                        if any(not (name.startswith("site/") or name in expected_sql)
+                               or name.startswith(("/", "\\")) or "\\" in name
+                               or ":" in name or "\x00" in name
+                               or any(part in ("", ".", "..") for part in name.split("/"))
+                               for name in names):
+                            raise ArtifactStoreError("artifact_zip_member_invalid")
+                        for info in infos:
+                            mode = info.external_attr >> 16
+                            file_type = stat.S_IFMT(mode)
+                            if (stat.S_ISLNK(mode) or file_type not in
+                                    (0, stat.S_IFREG, stat.S_IFDIR)
+                                    or info.file_size > 512 * 1024 * 1024):
+                                raise ArtifactStoreError("artifact_zip_member_invalid")
+                            total_uncompressed += info.file_size
+                            if total_uncompressed > 2 * 1024**3:
+                                raise ArtifactStoreError("artifact_size_limit")
+                            if info.is_dir():
+                                continue
+                            if info.filename.startswith("site/"):
+                                relative = info.filename[5:]
+                                if not relative:
+                                    continue
+                                destination = record["domain"] + "/files/" + relative
+                            else:
+                                db_id = info.filename[len("database/"):-4]
+                                db_index = record["database_ids"].index(db_id)
+                                destination = record["domain"] + "/" + record["database_names"][db_index] + ".sql"
+                            if destination in seen_members:
+                                raise ArtifactStoreError("artifact_zip_duplicate_member")
+                            seen_members.add(destination)
+                            with source.open(info, "r") as src, target.open(destination, "w") as dst:
+                                shutil.copyfileobj(src, dst, length=64 * 1024)
+                    inner.unlink(missing_ok=True)
+            size = combined.stat().st_size
+            if size > self._config["max_archive_bytes"]:
+                raise ArtifactStoreError("artifact_size_limit")
+            with combined.open("rb") as stream:
+                while chunk := stream.read(64 * 1024):
+                    yield chunk
+
     def _eligible_sites(self, context):
         resources = context.resources
         if resources is None:
@@ -299,7 +574,10 @@ class BackupManagerPlugin:
                               "executor_ready": server.id in self._executor_map})
         if _identity_scope(context) != (identity, client):
             raise PermissionError("backup_scope_changed")
-        return sites
+        unique = {}
+        for item in sites:
+            unique.setdefault(item["id"], item)
+        return list(unique.values())
 
     def _resolve_site(self, context, site_id, expected_database_ids=None, expected_server_id=None):
         resources = context.resources
@@ -439,6 +717,14 @@ class BackupManagerPlugin:
         if not callable(emit):
             raise RuntimeError("backup_audit_unavailable")
         emit(event, dict(fields))
+
+    @staticmethod
+    def _user_error(status, portuguese, english):
+        response = current_app.make_response(render_template(
+            "backup_manager/error.html", status=status,
+            message_pt=portuguese, message_en=english))
+        response.status_code = status
+        return response
 
     def _cleanup_task(self):
         self._store.cleanup_expired(now=self._now())

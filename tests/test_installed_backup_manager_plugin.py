@@ -119,7 +119,7 @@ class InstalledBackupManagerTests(unittest.TestCase):
                          tuple(entry["resource_read_relations"]))
         source = next(item for item in core_plugin_sources(additional_plugin_specs=specs)
                       if item.manifest.name == "backup-manager")
-        self.assertEqual(source.manifest.version, "1.2.1")
+        self.assertEqual(source.manifest.version, "1.3.0")
 
     def test_installed_but_disabled_has_no_route_or_import(self):
         source = installed_source()
@@ -135,6 +135,7 @@ class InstalledBackupManagerTests(unittest.TestCase):
         self.assertIn("backup:view", [menu["permission"] for menu in manager.menus])
         self.assertEqual(app.test_client().get("/core/health").status_code, 200)
         self.assertEqual(app.test_client().get("/dashboard/client/backups").status_code, 403)
+        self.assertEqual(app.test_client().post("/dashboard/client/backups/all").status_code, 400)
         self.assertIn("backup:view", manager.services.identity.permissions)
 
     def test_core_denial_is_enforced_by_real_route_policy(self):

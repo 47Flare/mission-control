@@ -1,4 +1,4 @@
-# 47Flare Backup Manager 1.2.1
+# 47Flare Backup Manager 1.3.0
 
 Plugin modular para Core Plugin Contract v1.0 / Core API 1.1.0. Usa o loader verificado, lifecycle `register` / `initialize` / `shutdown`, rotas Core, políticas de permissões, CSRF do host, navegação PT/EN, configuração secreta e tarefa de limpeza.
 
@@ -21,3 +21,9 @@ O mapa local do executor deve ser provisionado pelo operador e corresponder aos 
 ## Testes e estado da entrega
 
 O harness de loader testa a distribuição no `create_core_app` real. Os testes do executor/store usam exclusivamente recursos temporários sintéticos, HTTPS local e um `dump_runner` de fixture. Isto valida o formato do ZIP e as fronteiras do plugin sem consultar filesystem/SQL de clientes. Não substitui a integração dos fornecedores de recursos, configuração real do executor em alojamentos, aprovação host-owned nem a prova de publicação.
+
+## Backup completo multi-site (1.3.0)
+
+O cliente pode pedir backup individual ou um único bundle de todos os sites distintos descobertos e autorizados na conta. Aliases/domínios não geram cópias quando apontam para o mesmo ID de site. Cada site é exportado pelo executor HTTPS/HMAC e os arquivos são combinados por streaming em disco temporário privado. O bundle coloca os ficheiros e os dumps SQL sob uma pasta de domínio saneada; com várias bases, cada dump usa um nome distinto. Se qualquer site falhar, o artefacto é descartado integralmente.
+
+Os artefactos guardam o conjunto de sites, serviços, servidores e bases que os originaram. A listagem e o download voltam a validar todos os recursos, associação e permissão do utilizador. A página apresenta os artefactos ainda autorizados com tamanho, data, prazo e link autenticado; expirados e revogados deixam de poder ser descarregados. A geração é síncrona e a interface mostra o estado de preparação no formulário enquanto o pedido está em curso.

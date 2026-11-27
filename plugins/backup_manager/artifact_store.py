@@ -39,6 +39,9 @@ class PrivateArtifactStore:
                 state TEXT NOT NULL CHECK(state IN ('writing','ready')),
                 size_bytes INTEGER NOT NULL, reserved_bytes INTEGER NOT NULL,
                 created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)""")
+            columns = {row[1] for row in db.execute("PRAGMA table_info(artifacts)")}
+            if "bundle_json" not in columns:
+                db.execute("ALTER TABLE artifacts ADD COLUMN bundle_json TEXT")
             db.execute("CREATE INDEX IF NOT EXISTS artifacts_account ON artifacts(account_id,state,expires_at)")
             db.commit()
         self._check_private(self.index, directory=False, allow_missing=False)
@@ -71,7 +74,7 @@ class PrivateArtifactStore:
                chunks, max_archive_bytes=1024**3, max_account_bytes=2 * 1024**3,
                max_global_bytes=8 * 1024**3, max_service_bytes=2 * 1024**3,
                max_artifacts=8,
-               before_publish=None):
+               before_publish=None, bundle=None, expected_layout=None):
         if not all(isinstance(value, str) and value for value in (account_id, service_id, site_id)):
             raise ArtifactStoreError("artifact_scope_invalid")
         if (type(max_archive_bytes) is not int or max_archive_bytes < 1
@@ -105,10 +108,12 @@ class PrivateArtifactStore:
                         or service_bytes + max_archive_bytes > max_service_bytes):
                     db.rollback()
                     raise ArtifactStoreError("artifact_quota_exceeded")
-                db.execute("INSERT INTO artifacts VALUES(?,?,?,?,?,?,'writing',0,?,?,?)",
+                db.execute("INSERT INTO artifacts(id,account_id,service_id,site_id,database_ids,filename,state,size_bytes,reserved_bytes,created_at,expires_at,bundle_json) "
+                           "VALUES(?,?,?,?,?,?,'writing',0,?,?,?,?)",
                            (artifact_id, account_id, service_id, site_id,
                             json.dumps(list(database_ids), separators=(",", ":")), filename,
-                            max_archive_bytes, now, expires_at))
+                            max_archive_bytes, now, expires_at,
+                            json.dumps(bundle, separators=(",", ":")) if bundle else None))
                 db.commit()
             finally:
                 db.close()
@@ -138,10 +143,21 @@ class PrivateArtifactStore:
                                for name in names)
                         or sum(info.file_size for info in archive.infolist()) > 2 * 1024**3):
                     raise ArtifactStoreError("artifact_zip_contents_invalid")
-                if (not any(name.startswith("site/") for name in names)
-                        or any("database/" + db_id + ".sql" not in names for db_id in database_ids)):
+                if expected_layout is None:
+                    complete = (any(name.startswith("site/") for name in names)
+                                and all("database/" + db_id + ".sql" in names for db_id in database_ids))
+                else:
+                    roots = expected_layout.get("roots", [])
+                    sql_paths = expected_layout.get("sql_paths", [])
+                    complete = (bool(roots) and all(any(name.startswith(root + "/files/") for name in names)
+                                                     and any(name in names for name in expected_layout["site_sql"][root])
+                                                     for root in roots)
+                                and all(path in names for path in sql_paths)
+                                and all(any(name.startswith(root + "/files/") or name in expected_layout["site_sql"][root]
+                                            for root in roots) for name in names))
+                if not complete:
                     raise ArtifactStoreError("artifact_zip_incomplete")
-                if any(not (name.startswith("site/") or name.startswith("database/"))
+                if expected_layout is None and any(not (name.startswith("site/") or name.startswith("database/"))
                        for name in names):
                     raise ArtifactStoreError("artifact_zip_member_invalid")
                 for item in archive.infolist():
@@ -150,8 +166,8 @@ class PrivateArtifactStore:
                     if (stat.S_ISLNK(mode) or file_type not in (0, stat.S_IFREG, stat.S_IFDIR)
                             or item.file_size > 512 * 1024 * 1024):
                         raise ArtifactStoreError("artifact_zip_member_invalid")
-                    if item.filename.startswith("database/") and item.filename[9:] not in {
-                            item_id + ".sql" for item_id in database_ids}:
+                    if (expected_layout is None and item.filename.startswith("database/") and item.filename[9:] not in {
+                            item_id + ".sql" for item_id in database_ids}):
                         raise ArtifactStoreError("artifact_zip_member_invalid")
                 bad_member = archive.testzip()
                 if bad_member is not None:
@@ -188,6 +204,16 @@ class PrivateArtifactStore:
             row = db.execute("SELECT * FROM artifacts WHERE id=? AND state='ready'",
                              (artifact_id,)).fetchone()
         return None if row is None else dict(row)
+
+    def list_metadata(self, *, account_id, limit=32):
+        if not isinstance(account_id, str) or not account_id or type(limit) is not int or not 1 <= limit <= 32:
+            return []
+        self.cleanup_expired()
+        with closing(self._connect()) as db:
+            rows = db.execute("SELECT * FROM artifacts WHERE account_id=? AND state='ready' AND expires_at>? "
+                              "ORDER BY created_at DESC LIMIT ?",
+                              (account_id, int(time.time()), limit)).fetchall()
+        return [dict(row) for row in rows]
 
     def open_read(self, artifact_id, *, account_id):
         record = self.metadata(artifact_id, account_id=account_id)
