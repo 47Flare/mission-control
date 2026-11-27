@@ -367,9 +367,16 @@ def register_administration_routes(app, store, client_access):
             return no_store(redirect("/dashboard/admin/core/users?success=activation_revoked", code=303))
         if action in {"user_activation_send", "user_activation_retry"}:
             user_id = request.form.get("user_id", "")
+            account_id = request.form.get("account_id", "")
+            account_path = f"/dashboard/admin/core/accounts/{account_id}/infrastructure"
+            on_account = bool(account_id and request.form.get("return_to") == account_path
+                and any(row["id"] == user_id for row in store.account_access_contacts(account_id)))
+            if account_id and not on_account:
+                abort(404)
             mailer = current_app.extensions.get("47flare.core_transactional_mailer")
             if mailer is None or not mailer.configured:
-                return no_store(redirect("/dashboard/admin/core/users?error=mail_not_configured", code=303))
+                target = account_path if on_account else "/dashboard/admin/core/users"
+                return no_store(redirect(target + "?error=mail_not_configured", code=303))
             try:
                 reservation = store.prepare_activation_email(
                     user_id, identity.subject_id,
@@ -378,16 +385,24 @@ def register_administration_routes(app, store, client_access):
                 code = str(exc)
                 if code not in _ADMIN_MESSAGES:
                     code = "activation_unavailable"
-                return no_store(redirect("/dashboard/admin/core/users?error=" + code, code=303))
+                target = account_path if on_account else "/dashboard/admin/core/users"
+                return no_store(redirect(target + "?error=" + code, code=303))
             state = reservation.get("state")
+            account_id = request.form.get("account_id", "")
+            account_path = f"/dashboard/admin/core/accounts/{account_id}/infrastructure"
+            on_account = request.form.get("return_to") == account_path and any(
+                row["id"] == user_id for row in store.account_access_contacts(account_id))
+            def activation_redirect(kind, message):
+                target = account_path if on_account else "/dashboard/admin/core/users"
+                return no_store(redirect(f"{target}?{kind}={message}", code=303))
             if state == "already_sent":
-                return no_store(redirect("/dashboard/admin/core/users?success=activation_already_sent", code=303))
+                return activation_redirect("success", "activation_already_sent")
             if state == "sending":
-                return no_store(redirect("/dashboard/admin/core/users?success=activation_in_progress", code=303))
+                return activation_redirect("success", "activation_in_progress")
             if state == "uncertain":
-                return no_store(redirect("/dashboard/admin/core/users?error=activation_uncertain", code=303))
+                return activation_redirect("error", "activation_uncertain")
             if state == "failed":
-                return no_store(redirect("/dashboard/admin/core/users?error=activation_failed", code=303))
+                return activation_redirect("error", "activation_failed")
             from .transactional_mail import MailSubmission
             try:
                 result = mailer.send_activation_invite(
@@ -402,7 +417,65 @@ def register_administration_routes(app, store, client_access):
             target = "activation_sent" if result.state == "sent" else (
                 "activation_failed" if result.state == "failed" else "activation_uncertain")
             query_key = "success" if result.state == "sent" else "error"
+            if on_account:
+                return no_store(redirect(f"{account_path}?{query_key}={target}", code=303))
             return no_store(redirect(f"/dashboard/admin/core/users?{query_key}={target}", code=303))
+        if action == "user_password_recovery_send":
+            account_id, user_id = request.form.get("account_id", ""), request.form.get("user_id", "")
+            account_path = f"/dashboard/admin/core/accounts/{account_id}/infrastructure"
+            contacts = store.account_access_contacts(account_id) if account_id else ()
+            contact = next((row for row in contacts if row["id"] == user_id), None)
+            recovery = current_app.extensions.get("47flare.password_recovery.store")
+            public_origin = current_app.extensions.get("47flare.password_recovery.public_origin")
+            mailer = current_app.extensions.get("47flare.core_transactional_mailer")
+            result_code = "password_recovery_unavailable"
+            issued = None
+            if (contact and contact["has_local_password"] and recovery is not None
+                    and public_origin
+                    and current_app.extensions.get("47flare.password_recovery.enabled")
+                    and mailer is not None and mailer.configured):
+                try:
+                    issued = recovery.begin(contact["email"], request.remote_addr,
+                                            actor=identity.subject_id)
+                    if issued is not None:
+                        from urllib.parse import quote
+                        reset_url = public_origin + "/dashboard/reset-password#token=" + quote(issued.token, safe="")
+                        submission = mailer.send_password_reset(recipient=issued.recipient,
+                                                                reset_url=reset_url)
+                        if getattr(submission, "state", None) == "sent":
+                            result_code = "password_recovery_sent"
+                        else:
+                            recovery.cancel(issued.token)
+                            result_code = "password_recovery_unavailable"
+                except Exception:
+                    if issued is not None:
+                        try:
+                            recovery.cancel(issued.token)
+                        except Exception:
+                            current_app.logger.error("account password recovery token cancellation failed")
+                    current_app.logger.error("account password recovery delivery failed")
+                    result_code = "password_recovery_unavailable"
+            target = request.form.get("return_to", "")
+            suffix = "success=" if result_code == "password_recovery_sent" else "error="
+            if target == account_path and contact:
+                return no_store(redirect(f"{account_path}?{suffix}{result_code}", code=303))
+            return no_store(redirect(f"/dashboard/admin/core/accounts?error={result_code}", code=303))
+        if action == "client_sessions_revoke":
+            account_id, user_id = request.form.get("account_id", ""), request.form.get("user_id", "")
+            try:
+                store.revoke_client_sessions(identity.subject_id, account_id, user_id)
+                suffix = "success=sessions_revoked"
+            except ValueError as exc:
+                suffix = "error=" + (str(exc) if str(exc) in _ADMIN_MESSAGES else "record_not_available")
+            except Exception:
+                current_app.logger.error("Core client session revocation failed")
+                return "Core client session revocation failed.", 503
+            account_path = f"/dashboard/admin/core/accounts/{account_id}/infrastructure"
+            contacts = store.account_access_contacts(account_id) if account_id else ()
+            if request.form.get("return_to") == account_path and any(
+                    row["id"] == user_id for row in contacts):
+                return no_store(redirect(f"{account_path}?{suffix}", code=303))
+            return no_store(redirect("/dashboard/admin/core/accounts?error=record_not_available", code=303))
         try:
             store.mutate(identity.subject_id, action, request.form)
         except ValueError as exc:
@@ -411,6 +484,8 @@ def register_administration_routes(app, store, client_access):
                 code = "conflict_or_reference_invalid" if code == "conflict_or_reference_invalid" else "invalid_input"
             if action == "user_create" and code == "invalid_input":
                 code = "invalid_input"
+            if action in {"user_password_recovery_send", "client_sessions_revoke"}:
+                return no_store(redirect("/dashboard/admin/core/accounts?error=" + code, code=303))
             if action in {"user_create", "user_recover_pending", "user_activation_revoke"}:
                 return no_store(redirect("/dashboard/admin/core/users?error=" + code, code=303))
             account_id = request.form.get("account_id", "") or (

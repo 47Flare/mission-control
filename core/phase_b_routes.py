@@ -430,6 +430,12 @@ def register_phase_b_routes(app, store):
             resource_groups=grouped, relations=relations, registry_available=registry_available,
             plugin_links=plugin_links, csrf=current_app.extensions["47flare.csrf"].token(),
             memberships=[row for row in snapshot["memberships"] if row["account_id"] == account_id],
+            access_contacts=store.account_access_contacts(account_id),
+            activation_delivery_by_user=snapshot.get("activation_delivery_by_user", {}),
+            recovery_available=bool(current_app.extensions.get(
+                "47flare.password_recovery.enabled")),
+            mail_available=bool(current_app.extensions.get("47flare.core_transactional_mailer")
+                                and current_app.extensions["47flare.core_transactional_mailer"].configured),
             account_services=[row for row in snapshot["account_services"] if row["account_id"] == account_id],
             account_packages=[row for row in snapshot["account_packages"] if row["account_id"] == account_id],
             packages=[row for row in snapshot["packages"] if row["status"] == "active"],

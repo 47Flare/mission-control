@@ -234,9 +234,13 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
 
         csrf = current_app.extensions["47flare.csrf"].token()
         preferences = _dashboard_preferences(identity, tools)
+        administration = current_app.extensions.get("47flare.administration.store")
+        client_auth_methods = (administration.authentication_providers(identity.subject_id)
+                               if identity.role == "client" and administration else ())
         return render_template(
             "dashboard_modular.html",
             csrf=csrf, dashboard_tools=tools,
+            core_identity_role=identity.role,
             dashboard_role_label="Administração" if admin else "Área de cliente",
             dashboard_identity_label=(
                 "Superadmin" if admin and "47flare.standalone.root" in current_app.extensions
@@ -259,6 +263,10 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
             ticket_module_access=data["ticket_access"],
             ticket_unread_count=data["unread"], client_context=data["client_context"],
             client_context_count=data["context_count"],
+            google_link_available=bool(current_app.extensions.get("47flare.google_oidc.enabled")),
+            client_google_linked="google" in client_auth_methods,
+            client_auth_methods=client_auth_methods,
+            client_csrf=csrf,
         )
 
     if include_client_home:
@@ -296,8 +304,12 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
                 current_app, manager, identity, data["tools"])
             csrf = current_app.extensions["47flare.csrf"].token()
             preferences = _dashboard_preferences(identity, tools)
+            administration = current_app.extensions.get("47flare.administration.store")
+            client_auth_methods = (administration.authentication_providers(identity.subject_id)
+                                   if administration else ())
             return render_template(
                 "dashboard_modular.html", csrf=csrf, dashboard_tools=tools,
+                core_identity_role=identity.role,
                 dashboard_role_label="Área de cliente",
                 dashboard_title="A tua conta 47Flare",
                 dashboard_intro="Recursos disponíveis para o contexto de conta selecionado.",
@@ -314,6 +326,10 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
                 ticket_unread_count=data["unread"],
                 client_context=data["client_context"],
                 client_context_count=data["context_count"],
+                google_link_available=bool(current_app.extensions.get("47flare.google_oidc.enabled")),
+                client_google_linked="google" in client_auth_methods,
+                client_auth_methods=client_auth_methods,
+                client_csrf=csrf,
             )
 
     # The modular shell shares the host's mounted-route check with its menu.

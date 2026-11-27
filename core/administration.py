@@ -687,6 +687,71 @@ class AdministrationStore:
         finally:
             db.close()
 
+    def account_access_contacts(self, account_id):
+        """Read access state only for contacts of the requested account."""
+        account_id = _text(account_id, 64)
+        db = self._connect()
+        try:
+            rows = db.execute("""SELECT u.id,u.display_name,u.email,u.role AS user_role,
+                u.status AS user_status,m.role AS membership_role,
+                COALESCE((SELECT group_concat(provider, ',') FROM core_authentication_methods am
+                          WHERE am.user_id=u.id),'') AS authentication_methods,
+                EXISTS(SELECT 1 FROM core_authentication_methods am
+                       WHERE am.user_id=u.id AND am.provider='local_password') AS has_local_password,
+                EXISTS(SELECT 1 FROM core_client_credentials c WHERE c.user_id=u.id) AS has_credentials,
+                d.status AS invitation_status,d.error_code AS invitation_error,
+                t.expires_at AS invitation_expires_at,t.consumed_at AS invitation_consumed_at
+                FROM core_memberships m JOIN core_users u ON u.id=m.user_id
+                JOIN core_accounts a ON a.id=m.account_id
+                LEFT JOIN (SELECT d1.* FROM core_activation_deliveries d1
+                    JOIN (SELECT user_id,MAX(id) AS id FROM core_activation_deliveries GROUP BY user_id) latest
+                    ON latest.id=d1.id) d ON d.user_id=u.id
+                LEFT JOIN core_activation_tokens t ON t.token_hash=d.token_hash
+                WHERE m.account_id=? AND a.status='active' AND u.role='client'
+                ORDER BY u.display_name COLLATE NOCASE,u.id""", (account_id,)).fetchall()
+            return [dict(row) for row in rows]
+        finally:
+            db.close()
+
+    def authentication_providers(self, user_id):
+        user_id = _text(user_id, 64)
+        db = self._connect()
+        try:
+            return tuple(row[0] for row in db.execute(
+                "SELECT provider FROM core_authentication_methods WHERE user_id=? ORDER BY provider",
+                (user_id,)))
+        finally:
+            db.close()
+
+    def revoke_client_sessions(self, actor, account_id, user_id):
+        """Invalidate all client sessions, scoped to an active account membership."""
+        actor, account_id, user_id = (_text(actor, 200), _text(account_id, 64),
+                                      _text(user_id, 64))
+        now, db = _now(), self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("""SELECT u.role,u.status,c.session_version
+                FROM core_memberships m JOIN core_accounts a ON a.id=m.account_id
+                JOIN core_users u ON u.id=m.user_id
+                JOIN core_client_credentials c ON c.user_id=u.id
+                WHERE m.account_id=? AND m.user_id=? AND a.status='active'
+                AND u.role='client' AND u.status='active'""", (account_id, user_id)).fetchone()
+            if row is None:
+                raise ValueError("membership_required")
+            changed = db.execute("UPDATE core_client_credentials SET session_version=session_version+1,updated_at=? WHERE user_id=? AND session_version=?",
+                                 (now, user_id, row["session_version"])).rowcount
+            if changed != 1:
+                raise ValueError("conflict_or_reference_invalid")
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?, 'auth.client_sessions_revoked','user',?)",
+                       (now, actor, user_id))
+            db.commit()
+            return True
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
     def set_superadmin_email(self, user_id, email, *, event="superadmin.login_email_changed",
                              expected_login=None):
         """Change the login address without changing the permanent principal ID."""

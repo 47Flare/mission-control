@@ -130,9 +130,38 @@ class StandaloneGoogleConfigurationTests(unittest.TestCase):
                     "state": "s" * 43, "code": "synthetic-client-a"}))
             self.assertEqual(first_login.status_code, 303)
             self.assertEqual(first_login.headers["Location"], "/dashboard/client/")
+            db = store._connect()
+            try:
+                db.execute("DELETE FROM core_authentication_methods WHERE provider='google' AND user_id=?",
+                           (user_a,))
+            finally:
+                db.close()
+            self.assertIsNone(store.resolve_google_subject("client-google-sub-a"))
+            self.assertEqual(browser_a.get("/dashboard/client/").status_code, 200)
+            self.assertIn(b"Associar conta Google", browser_a.get("/dashboard/client/").data)
+            self.assertEqual(app.test_client().post(
+                "/dashboard/account/google/link").status_code, 401)
+            self.assertEqual(browser_a.post(
+                "/dashboard/account/google/link").status_code, 400)
+            with browser_a.session_transaction() as browser_session:
+                csrf_token = browser_session["csrf"]
+            link_state = "v" * 43
+            with patch.object(flow, "start", return_value="https://accounts.google.com/auth?state=" + link_state), \
+                    patch.object(flow, "verify_callback", return_value=identity_a):
+                link_start = browser_a.post("/dashboard/account/google/link", data={
+                    "csrf": csrf_token})
+                self.assertEqual(link_start.status_code, 302)
+                self.assertIn("state=" + link_state, link_start.location)
+                linked = browser_a.get("/auth/google/callback?" + urlencode({
+                    "state": link_state, "code": "synthetic-link-confirmation"}))
+            self.assertEqual(linked.status_code, 303)
+            self.assertEqual(linked.location, "/dashboard/client/?google=linked")
             self.assertEqual(store.resolve_google_subject("client-google-sub-a"), {
                 "user_id": user_a, "role": "client"})
-            self.assertEqual(browser_a.get("/dashboard/client/").status_code, 200)
+            dashboard_after_link = browser_a.get("/dashboard/client/")
+            self.assertIn("A tua conta Google já está associada.".encode(),
+                          dashboard_after_link.data)
+            self.assertNotIn(b"Associar conta Google", dashboard_after_link.data)
             resources = browser_a.get("/dashboard/client/resources")
             self.assertEqual(resources.status_code, 200)
             self.assertIn(b"Client A server", resources.data)

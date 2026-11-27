@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import secrets
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -152,6 +153,97 @@ class Core2PhaseBTests(unittest.TestCase):
         self.assertIn("Ainda não há recursos registados para esta conta".encode(), response.data)
         self.assertEqual(self.admin.get(
             "/dashboard/admin/core/accounts/unknown-account/infrastructure").status_code, 404)
+
+    def test_account_access_management_invite_recovery_and_session_revocation_are_scoped(self):
+        from core.password_recovery import PasswordRecoveryStore
+        from core.transactional_mail import MailSubmission
+
+        class Mailer(FakeMailer):
+            def send_password_reset(inner, **values):
+                inner.calls.append(values)
+                return MailSubmission("sent")
+
+        account = self.store.mutate(self.actor, "account_create", {"name": "Synthetic Access A"})
+        other = self.store.mutate(self.actor, "account_create", {"name": "Synthetic Access B"})
+        user = self.store.mutate(self.actor, "user_create", {
+            "display_name": "Synthetic Access User", "email": "access@example.test"})
+        self.store.mutate(self.actor, "membership_add_by_email", {
+            "account_id": account, "email": "ACCESS@example.test", "role": "member"})
+        self.assertEqual(len(self.store.snapshot()["users"]), 1)
+        mailer = Mailer()
+        self.app.extensions["47flare.core_transactional_mailer"] = mailer
+        self.app.extensions["47flare.password_recovery.enabled"] = True
+        self.app.extensions["47flare.password_recovery.public_origin"] = "https://mc.47flare.com"
+        page_path = f"/dashboard/admin/core/accounts/{account}/infrastructure"
+        page = self.admin.get(page_path)
+        self.assertIn(b"Utilizadores e acessos", page.data)
+        self.assertIn(b"Enviar convite", page.data)
+        self.assertNotIn(b"password provis\xc3\xb3ria", page.data.lower())
+        csrf = self.csrf(self.admin, page_path)
+        sent = self.admin.post("/dashboard/admin/core", data={
+            "csrf": csrf, "action": "user_activation_send", "user_id": user,
+            "account_id": account, "return_to": page_path})
+        self.assertEqual(sent.status_code, 303)
+        self.assertEqual(sent.location, page_path + "?success=activation_sent")
+        self.assertEqual(len(mailer.calls), 1)
+        raw_token = mailer.calls[0]["token"]
+        db = sqlite3.connect(self.db)
+        try:
+            stored_hash = db.execute(
+                "SELECT token_hash FROM core_activation_tokens WHERE user_id=?", (user,)
+            ).fetchone()[0]
+        finally:
+            db.close()
+        import hashlib
+        self.assertEqual(stored_hash, hashlib.sha256(raw_token.encode()).hexdigest())
+        self.assertTrue(self.store.activate_client(raw_token,
+            "Synthetic-Access-Passphrase-2032!"))
+        self.assertFalse(self.store.activate_client(raw_token,
+            "Synthetic-Access-Passphrase-2033!"))
+        self.assertEqual(self.store.account_access_contacts(account)[0]["has_local_password"], 1)
+        active_page = self.admin.get(page_path)
+        self.assertIn(b"Enviar liga\xc3\xa7\xc3\xa3o para repor password", active_page.data)
+        self.assertIn(b"Revogar sess\xc3\xb5es", active_page.data)
+        csrf = self.csrf(self.admin, page_path)
+        reset_sent = self.admin.post("/dashboard/admin/core", data={
+            "csrf": csrf, "action": "user_password_recovery_send", "user_id": user,
+            "account_id": account, "return_to": page_path})
+        self.assertEqual(reset_sent.location, page_path + "?success=password_recovery_sent")
+        self.assertEqual(mailer.calls[-1]["recipient"], "access@example.test")
+        reset_token = mailer.calls[-1]["reset_url"].split("#token=", 1)[1]
+        recovery = self.app.extensions["47flare.password_recovery.store"]
+        self.assertTrue(recovery.consume(reset_token, "Synthetic-Recovered-Passphrase-2032!"))
+        self.assertFalse(recovery.consume(reset_token, "Synthetic-Replayed-Passphrase-2032!"))
+        reset_audit = [row for row in self.store.snapshot()["audit"]
+                       if row["event"] == "auth.password_recovery_requested.issued"]
+        self.assertEqual(reset_audit[-1]["actor_id"], self.actor)
+        client_browser = self.app.test_client()
+        csrf = self.csrf(client_browser, "/dashboard/login")
+        login = client_browser.post("/dashboard/client/login", data={
+            "csrf": csrf, "email": "access@example.test",
+            "password": "Synthetic-Recovered-Passphrase-2032!"})
+        self.assertEqual(login.status_code, 303)
+        self.assertEqual(client_browser.get("/dashboard/client/").status_code, 200)
+
+        # Revoke is scoped to this account and invalidates the prior credential epoch.
+        db = sqlite3.connect(self.db)
+        try:
+            old_version = db.execute(
+                "SELECT session_version FROM core_client_credentials WHERE user_id=?", (user,)
+            ).fetchone()[0]
+        finally:
+            db.close()
+        csrf = self.csrf(self.admin, page_path)
+        revoked = self.admin.post("/dashboard/admin/core", data={
+            "csrf": csrf, "action": "client_sessions_revoke", "user_id": user,
+            "account_id": account, "return_to": page_path})
+        self.assertIn("success=sessions_revoked", revoked.location)
+        self.assertIsNone(self.store.client_identity(user, old_version, account))
+        self.assertNotEqual(client_browser.get("/dashboard/client/").status_code, 200)
+        with self.assertRaises(ValueError):
+            self.store.revoke_client_sessions(self.actor, other, user)
+        self.assertEqual(sum(row["event"] == "auth.client_sessions_revoked"
+                             for row in self.store.snapshot()["audit"]), 1)
 
     def test_customer_ficha_uses_shell_and_existing_core_operations(self):
         account_id = self.store.mutate(self.actor, "account_create", {"name": "Synthetic Managed Account"})

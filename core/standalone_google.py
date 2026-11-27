@@ -131,11 +131,11 @@ def register_standalone_google(app, *, root, database_path, store, services,
         identity = services.identity.current_identity()
         if not isinstance(identity, Identity) or identity.authenticated is not True:
             abort(401)
-        if identity.role != "superadmin":
+        if identity.role not in {"superadmin", "client"}:
             abort(403)
         if csrf.validate_current_request() is not True:
             abort(400)
-        if not auth_store.verify_reauthentication(
+        if identity.role == "superadmin" and not auth_store.verify_reauthentication(
                 identity.subject_id, request.form.get("current_password", "")):
             abort(403)
         # Store only the canonical internal User ID and role in this session.
@@ -150,7 +150,7 @@ def register_standalone_google(app, *, root, database_path, store, services,
             current_app.logger.info(
                 "Google link start prepared (link_context_present=%s; session_binding_present=%s; session_modified=%s)",
                 bool(session.get("standalone_google_link_user_id")
-                     and session.get("standalone_google_link_role") == "superadmin"),
+                     and session.get("standalone_google_link_role") == identity.role),
                 session_binding_present,
                 bool(getattr(session, "modified", False)),
             )
@@ -166,7 +166,7 @@ def register_standalone_google(app, *, root, database_path, store, services,
             session.get(getattr(state_store, "SESSION_BINDING_KEY", "")), str)
         link_context_present = bool(
             isinstance(session.get("standalone_google_link_user_id"), str)
-            and session.get("standalone_google_link_role") == "superadmin")
+            and session.get("standalone_google_link_role") in {"superadmin", "client"})
         admin_session_present = bool(
             isinstance(session.get("standalone_admin_id"), str)
             and type(session.get("standalone_session_version")) is int)
@@ -201,7 +201,8 @@ def register_standalone_google(app, *, root, database_path, store, services,
                 auth_store.emit("auth.google_linked", {
                     "actor_hash": current.subject_id, "result": "linked"})
                 return redirect("/dashboard/admin/core/superadmins?google=linked"
-                                if current.role == "superadmin" else "/dashboard/client/", code=303)
+                                if current.role == "superadmin" else
+                                "/dashboard/client/?google=linked", code=303)
             if invite_hash is not None:
                 user_id = store.activate_client_google(invite_hash, verified.subject_id,
                                                        verified.email or "")

@@ -93,9 +93,10 @@ class PasswordRecoveryStore:
     def _keyed_hash(self, label: str, value: str) -> str:
         return hmac.new(self.key, (label + value).encode("utf-8"), hashlib.sha256).hexdigest()
 
-    def _audit(self, db, event: str, principal_kind: str, principal_id: str, result: str):
+    def _audit(self, db, event: str, principal_kind: str, principal_id: str, result: str,
+               actor: str = "system:password-recovery"):
         # The audit schema has no result column; keep the identity pseudonymous.
-        actor = "system:password-recovery"
+        actor = actor if isinstance(actor, str) and 1 <= len(actor) <= 200 else "system:password-recovery"
         ref = self._keyed_hash("audit:", principal_kind + ":" + principal_id)
         db.execute("INSERT INTO core_admin_audit"
                    "(occurred_at,actor_id,event,entity_type,entity_id) VALUES(?,?,?,?,?)",
@@ -116,7 +117,7 @@ class PasswordRecoveryStore:
                    "WHERE bucket_hash=?", (bucket,))
         return True
 
-    def begin(self, email: str, remote_addr: str | None) -> RecoveryRequest | None:
+    def begin(self, email: str, remote_addr: str | None, *, actor=None) -> RecoveryRequest | None:
         from .administration import _email
 
         raw = email if isinstance(email, str) else ""
@@ -142,7 +143,7 @@ class PasswordRecoveryStore:
                 db.commit()
                 return None
             if normalized is None:
-                self._audit(db, "auth.password_recovery_requested", "unknown", "unknown", "accepted")
+                self._audit(db, "auth.password_recovery_requested", "unknown", "unknown", "accepted", actor)
                 db.commit()
                 return None
 
@@ -158,7 +159,7 @@ class PasswordRecoveryStore:
             candidates = ([('admin', str(row['admin_id']), str(row['username'])) for row in admins]
                           + [('client', str(row['id']), str(row['email'])) for row in clients])
             if len(candidates) != 1:
-                self._audit(db, "auth.password_recovery_requested", "unknown", "unknown", "accepted")
+                self._audit(db, "auth.password_recovery_requested", "unknown", "unknown", "accepted", actor)
                 db.commit()
                 return None
             kind, principal_id, recipient = candidates[0]
@@ -168,7 +169,7 @@ class PasswordRecoveryStore:
             db.execute("INSERT INTO core_password_recovery_tokens "
                        "(token_hash,principal_kind,principal_id,expires_at,created_at) VALUES(?,?,?,?,?)",
                        (token_hash, kind, principal_id, now + TOKEN_TTL_SECONDS, now))
-            self._audit(db, "auth.password_recovery_requested", kind, principal_id, "issued")
+            self._audit(db, "auth.password_recovery_requested", kind, principal_id, "issued", actor)
             db.commit()
             return RecoveryRequest(token, recipient, kind, principal_id)
         except Exception:
@@ -277,6 +278,7 @@ def configured_public_origin(environment=None) -> str | None:
 def register_password_recovery(app, *, store, csrf, mailer, public_origin):
     bp = Blueprint("standalone_password_recovery", __name__)
     app.extensions["47flare.password_recovery.store"] = store
+    app.extensions["47flare.password_recovery.public_origin"] = public_origin
     app.extensions["47flare.password_recovery.enabled"] = bool(
         public_origin and getattr(mailer, "configured", False))
 
