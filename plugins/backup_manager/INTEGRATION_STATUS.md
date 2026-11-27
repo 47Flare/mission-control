@@ -1,30 +1,28 @@
-# MC-BACKUP-03 — compatibilidade e limites
+# MC-BACKUP-05 — integração com o Registry publicado
 
-## Código-base
+## Versões e contratos
 
-Branch de trabalho `feature/mc-backup-03`, atualmente baseada na HEAD `bf738f6505447f5031b1bc661d9a7eee3234282d` de `feature/mc-admin-simple-01`. A verificação oficial `plugin-dev.ps1 status` identificou a instalação ativa `atlas-mc-admin-simple-01-bf738f6`, composição `2b85c2eae424`, Core/worker ativos e health HTTPS 200. A base inicial `f4c4fc74ab78eedc08fccab8c7dbb5c15508cef4` era ancestral direta; a branch foi avançada seis commits sem conflitos, preservando todos os ficheiros do Backup Manager. A referência antiga `feature/mc-core-baseline-01` / HEAD `157bafc1b2aca22050ba12ab6b8b32db1697e901` não foi usada como base. Código Backup Manager 1.0.0/1.1.0 preservado como origem do plugin.
+- Backup Manager: 1.2.1 (correção de integração da 1.2.0; sem reescrita).
+- Plugin Contract v1.0 / Core API 1.1.0.
+- Resource Registry v1 publicado no Core DEV.
+- Fornecedor proprietário dos recursos: Servers Manager 1.5.4.
 
-## Contratos oficiais usados
+## Resolução e autorização
 
-- Plugin Contract v1.0 / Core API 1.1.0: manifesto, entry point verificado, configuração, políticas por rota, navegação, CSRF do host e lifecycle.
-- Resource Registry v1: `context.resources.discover/get/related`; leituras scoped à conta da sessão e autorizadas pelo Core por recurso.
-- Core identity, `ClientContext`, AuthorizationService e AuditService.
-- Não há dependência de SQL Manager, SFTP Manager ou Filer para obter conteúdo. O executor remoto está incluído no Backup Manager e fala apenas um protocolo HMAC/HTTPS fechado.
+O fluxo cliente parte de `context.resources` e percorre somente relações aprovadas pelo host: `server → hosting` (`servers-manager.server.hosts_hosting`), `hosting → site` (`servers-manager.hosting.contains_site`) e `site → database` (`servers-manager.site.uses_database`). Os IDs são os IDs opacos devolvidos pelo Registry. Cada descoberta/relação é scoped à conta ativa e autorização Core; antes de pedir execução, antes de publicar o artefacto e antes do download, o plugin volta a fazer `get`/`related` dos recursos envolvidos e compara conta, tipos, estados, serviço, servidor e conjunto de bases. Metadata não é usada para inferir associações nem elegibilidade.
 
-## Capacidades disponíveis e em falta
+Scopes mínimos para a aprovação host-owned: tipos `server`, `hosting`, `site`, `database`; as três relações acima. O contrato atual não declara scopes consumidores no manifesto: o parser de manifesto só permite `resource_registry` para declarar tipos/relações que o próprio fornecedor cria, e a documentação SDK reserva `resource_read_types` / `resource_read_relations` à política host-owned `PluginDistributionSpec`. Não foi criada extensão Core nem campo de manifesto não suportado.
 
-O Registry v1 permite aos fornecedores declarar recursos/relações e ao host aprovar `resource_read_types` / `resource_read_relations`. Os manifestos atuais de Filer, Hosting e SQL-Eler não declaram `resource_registry`; a forma `filer.hosting.runs_on` está nos documentos de arquitetura, mas não é publicada por esses pacotes. Não existe atualmente relação consumível alojamento→servidor nem alojamento→base de dados. Os fixtures E2E declaram essas relações/metadados sintéticos, mas não provam adoção pelos fornecedores ativos. Para integração, os fornecedores têm de passar a registar os recursos e ambas as relações através do contrato Registry existente, e o catálogo host-owned tem de aprovar scopes de leitura. Isto não exige contrato novo no Core e não autoriza acesso direto aos dados dos fornecedores.
+## Execução e armazenamento
 
-O Core não fornece execução remota de backup nem armazenamento de objetos temporários. O primeiro foi implementado no plugin. O segundo é um store privado e disk-backed incluído no plugin e sob o seu lifecycle. Nenhuma fonte de dados real ou segredo SQL é lido nos testes.
+O executor HTTPS/HMAC próprio do Backup Manager permanece o único executor. Recebe apenas IDs Registry e resolve-os em mapa local root-owned de sites e bases; o caminho e o nome SQL não são aceites do cliente. Rejeita traversal/symlinks e executa apenas `mariadb-dump` com credenciais técnicas específicas da base. ZIPs são produzidos por streaming e armazenados no store privado do plugin com quotas, expiração, revogação e autorização renovada no download.
 
-## Limites de publicação
+## Estado de publicação
 
-A composição DEV ativa não contém `backup-manager`. O instalador oficial é update-only e compara com a identidade predecessor aprovada e instalada; não cria identidade/catálogo/entitlement para um plugin novo. O catálogo não aprova `backup-manager`, os scopes Resource Registry nem a configuração de executor. Não se altera o Core para contornar esse bloqueio. Logo, esta entrega pode ser preparada e testada localmente, mas não pode ser instalada de forma oficial enquanto o host-owned catalog/provider data não forem aprovados.
+A versão 1.2.0 não foi instalada porque usava relações inexistentes no contrato publicado. A 1.2.1 passa os testes locais contra a implementação SQLite do Registry e o loader atual do Core. No DEV foram criados, pelas páginas administrativas oficiais do Servers Manager, uma conta marcada sintética, servidor, alojamento, site, serviço MariaDB declarativo e base sintética; o Registry apresenta as relações do servidor ao alojamento, alojamento ao site e site à base. Nenhuma relação foi inferida de metadata.
 
-## Validação realizada
+O host tem `/usr/bin/mariadb-dump`, mas o serviço MariaDB está inativo e o servidor `mariadbd`/inicializador não está instalado no CT 47000. Por isso a prova de dump real não está disponível neste ambiente; não foi consultada a base de dados partilhada dos clientes, nem instalada uma MariaDB no Core. O percurso local usa o executor HTTPS/HMAC e um dump SQL fixture sintético, explicitamente marcado como tal.
 
-O fluxo sintético cliente→Dashboard→Resource Registry v1→executor local HTTPS→ZIP em disco→download foi exercitado com um cliente, alojamento, servidor e base sintéticos. O dump SQL é produzido por um `dump_runner` de fixture; não se liga a MariaDB real. O wheel 1.2.0 foi instalado num venv isolado e carregado pelo loader verificado de `create_core_app`.
+A instalação inicial no host pode usar o procedimento oficial `PLUGIN_INSTALL_UNINSTALL_V1.md`: aprovação host-owned no `plugins.json` privado, wheel instalada offline e estado inicial desativado, seguido de ativação pelo Plugin Manager. A aprovação e instalação em DEV, a configuração privada de um executor sintético, a concessão mínima de permissão ao cliente e o teste visual de download continuam pendentes. A criação dos recursos de laboratório alterou apenas o inventário sintético da conta `Backup Manager E2E 20261127`; não alterou recursos comerciais.
 
-Passaram 7 testes autónomos, 7 testes de regressão 1.0.0, 5 testes de loader/distribuição e 22 testes oficiais do Resource Registry. Cobrem autenticação/política Core, isolamento entre contas, HMAC, replay, TLS, associações pelo Registry, ZIP e caminhos, quotas por serviço/conta/global, concorrência, expiração, revogação e ciclo de ativação/desativação. `compileall` passou. A validação real de `mariadb-dump`, grants SQL limitados e executor provisionado num alojamento não foi feita.
-
-O percurso sintético está validado, mas o critério de cliente na instalação principal ainda não está satisfeito: falta a associação base→alojamento no fornecedor SQL, aprovação host-owned da identidade/scopes do plugin e instalação oficial. A administração atual expõe revogação e eventos de auditoria; a listagem/histórico e alteração de elegibilidade por Superadmin não fazem parte desta versão. O executor só deve ser provisionado em alojamento depois da aprovação correspondente, com credenciais MariaDB por schema e firewall limitada ao Core.
+Validação local: 15 testes do Backup Manager (autónomo e regressão) e 5 testes do loader SDK/Core, executados em processos isolados, passaram. O harness de regressão foi corrigido para restaurar `core.contracts` após a importação do plugin legado, evitando que o teste contamine os testes do Registry real.

@@ -1,4 +1,4 @@
-# 47Flare Backup Manager 1.2.0
+# 47Flare Backup Manager 1.2.1
 
 Plugin modular para Core Plugin Contract v1.0 / Core API 1.1.0. Usa o loader verificado, lifecycle `register` / `initialize` / `shutdown`, rotas Core, políticas de permissões, CSRF do host, navegação PT/EN, configuração secreta e tarefa de limpeza.
 
@@ -12,11 +12,11 @@ O transporte Core↔executor exige HTTPS com CA configurada, assinatura HMAC, no
 
 O plugin mantém os ZIPs num diretório privado 0700, cada ficheiro 0600, metadados SQLite privados, escrita em chunks para disco, validação do ZIP, publicação atómica, quota por serviço/conta/global, máximo de artefactos, TTL, limpeza periódica, revogação administrativa, download autenticado com reautorização do site e auditoria. A configuração Core permite ajustar retenção, quotas e concorrência. ZIPs inteiros não são mantidos em memória.
 
-## Associação de recursos e compatibilidade atual
+## Associação de recursos
 
-Resource Registry v1 tem `discover`, `get` e `related` com validação Core por operação. A forma de relação `filer.hosting.runs_on` está documentada como modelo, mas os manifestos atuais de Filer, Hosting e SQL-Eler não declaram `resource_registry`; também não há atualmente relação alojamento→servidor nem alojamento→base publicada. O plugin falha fechado até os fornecedores publicarem recursos e ambas as associações através do contrato Registry existente e o host aprovar os scopes `hosting`, `database`, `server` e as relações. Isto requer adoção do Registry pelos fornecedores; não requer um novo contrato Core nem dá ao plugin acesso direto aos dados dos fornecedores.
+Resource Registry v1 resolve a cadeia `server → hosting → site → database` exclusivamente pelas relações `servers-manager.server.hosts_hosting`, `servers-manager.hosting.contains_site` e `servers-manager.site.uses_database`. O plugin valida conta, tipo, estado e acesso a cada recurso; não usa metadata para inferir associações. O catálogo host-owned aprova os tipos `server`, `hosting`, `site`, `database` e estas três relações. Os scopes de leitura pertencem ao `PluginDistributionSpec` aprovado pelo host, não ao manifesto do fornecedor: o manifesto `resource_registry` serve para declarar recursos e relações que o próprio plugin fornece.
 
-O mapa local do executor deve ser provisionado pelo operador e corresponder aos IDs/associações do Registry; qualquer divergência é negada. Antes da publicação, o catálogo host-owned deve aprovar a nova identidade, manifesto, capacidades e scopes do plugin. A instalação oficial atual só atualiza plugins aprovados e já instalados; não adiciona uma nova identidade. Não foi alterado o Core nem usado qualquer caminho alternativo.
+O mapa local do executor deve ser provisionado pelo operador e corresponder aos IDs/associações do Registry; qualquer divergência é negada. Para uma primeira instalação, o host aprova a identidade, manifesto, capacidades e scopes no catálogo privado através do procedimento `PLUGIN_INSTALL_UNINSTALL_V1.md`; o Plugin Manager gere ativação e desativação. O helper MC-DEVOPS-01 continua reservado a atualizações de identidades previamente instaladas.
 
 ## Testes e estado da entrega
 

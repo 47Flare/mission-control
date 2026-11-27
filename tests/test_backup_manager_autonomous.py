@@ -200,7 +200,7 @@ class AutonomousBackupTests(unittest.TestCase):
         identity = Identity("customer-a", "acct-a", "client")
         client_context = lambda: ClientContext(account["id"], account["id"])
         services_map = {}
-        active = {"core": True, "filer": True, "sql-eler": True, "backup-manager": True}
+        active = {"core": True, "servers-manager": True, "backup-manager": True}
         registry = SQLiteResourceRegistry(self.tmp / "registry.sqlite3",
             service_is_active=lambda acct, service, plugin:
                 services_map.get((acct, service)) == plugin,
@@ -213,38 +213,51 @@ class AutonomousBackupTests(unittest.TestCase):
                 "api_min": "1.1.0", "api_max": "1.1.0", "dependencies": [],
                 "permissions": [], "services": [], "resource_registry": {
                     "version": 1, "types": list(types), "relations": list(relations)}})
-        filer_manifest = reg_manifest("filer", (
-            {"id": "server", "version": "1.0.0", "metadata": {"label": "string"}},
-            {"id": "hosting", "version": "1.0.0", "metadata": {"domain": "string"}},), (
-            {"id": "filer.hosting.runs_on", "source_type": "hosting", "target_type": "server"},))
-        sql_manifest = reg_manifest("sql-eler", ({
-            "id": "database", "version": "1.0.0",
-            "metadata": {"hosting_resource_id": "string", "backup_eligible": "boolean"}},))
+        servers_manager_manifest = reg_manifest("servers-manager", (
+            {"id": "server", "version": "1.0.0", "metadata": {"name": "string"}},
+            {"id": "hosting", "version": "1.0.0", "metadata": {"name": "string"}},
+            {"id": "site", "version": "1.0.0", "metadata": {"name": "string"}},
+            {"id": "database", "version": "1.0.0", "metadata": {"name": "string"}},), (
+            {"id": "servers-manager.server.hosts_hosting", "source_type": "server", "target_type": "hosting"},
+            {"id": "servers-manager.hosting.contains_site", "source_type": "hosting", "target_type": "site"},
+            {"id": "servers-manager.site.uses_database", "source_type": "site", "target_type": "database"},))
         audit = SimpleNamespace(events=[], emit=lambda event, fields:
             audit.events.append((event, dict(fields))))
         authorize = SimpleNamespace(authorize=lambda _req: AuthorizationDecision(True))
         identity_service = SimpleNamespace(current_identity=lambda: identity)
-        for plugin, service in (("filer", "filer-acct-a"), ("sql-eler", "sql-acct-a")):
-            services_map[("acct-a", service)] = plugin
+        for account_id in ("acct-a", "acct-b"):
+            services_map[(account_id, "servers-manager.inventory")] = "servers-manager"
         common = dict(identity=identity_service, client_context=client_context,
             authorization=authorize, account_context_resolver=None,
             active_plugin=lambda plugin: active.get(plugin) is True)
-        filer = registry.for_plugin("filer", filer_manifest, **common)
-        sql = registry.for_plugin("sql-eler", sql_manifest, **common)
-        server = filer.register("acct-a", "filer-acct-a", "server", "synthetic-server",
-                                {"label": "Synthetic server"})
-        hosting = filer.register("acct-a", "filer-acct-a", "hosting", "synthetic-site",
-                                 {"domain": "acct-a.example.test"})
-        filer.relate(hosting.id, "filer.hosting.runs_on", server.id)
-        database = sql.register("acct-a", "sql-acct-a", "database", "synthetic-database",
-            {"hosting_resource_id": hosting.id, "backup_eligible": True})
-        backup_manifest = manifest_from_mapping({"name": "backup-manager", "version": "1.2.0",
+        servers_manager = registry.for_plugin("servers-manager", servers_manager_manifest, **common)
+        server = servers_manager.register("acct-a", "servers-manager.inventory", "server",
+            "synthetic-server", {"name": "Synthetic server"})
+        hosting = servers_manager.register("acct-a", "servers-manager.inventory", "hosting",
+            "synthetic-hosting", {"name": "Synthetic hosting"})
+        site = servers_manager.register("acct-a", "servers-manager.inventory", "site",
+            "synthetic-site", {"name": "acct-a.example.test"})
+        database = servers_manager.register("acct-a", "servers-manager.inventory", "database",
+            "synthetic-database", {"name": "Synthetic database"})
+        servers_manager.relate(server.id, "servers-manager.server.hosts_hosting", hosting.id)
+        servers_manager.relate(hosting.id, "servers-manager.hosting.contains_site", site.id)
+        servers_manager.relate(site.id, "servers-manager.site.uses_database", database.id)
+        foreign_hosting = servers_manager.register("acct-b", "servers-manager.inventory", "hosting",
+            "foreign-hosting", {"name": "Foreign hosting"})
+        foreign_site = servers_manager.register("acct-b", "servers-manager.inventory", "site",
+            "foreign-site", {"name": "acct-b.example.test"})
+        foreign_database = servers_manager.register("acct-b", "servers-manager.inventory", "database",
+            "foreign-database", {"name": "Foreign database"})
+        servers_manager.relate(foreign_hosting.id, "servers-manager.hosting.contains_site", foreign_site.id)
+        servers_manager.relate(foreign_site.id, "servers-manager.site.uses_database", foreign_database.id)
+        backup_manifest = manifest_from_mapping({"name": "backup-manager", "version": "1.2.1",
             "entrypoint": "backup_manager:create_plugin", "api_min": "1.1.0",
             "api_max": "1.1.0", "dependencies": [],
             "permissions": ["backup:view", "backup:manage"], "services": [],})
         resources = registry.for_plugin("backup-manager", backup_manifest,
-            readable_types=("hosting", "database", "server"),
-            readable_relations=("filer.hosting.runs_on",), **common)
+            readable_types=("server", "hosting", "site", "database"),
+            readable_relations=("servers-manager.server.hosts_hosting",
+                "servers-manager.hosting.contains_site", "servers-manager.site.uses_database"), **common)
 
         def dump(db, output, remaining):
             data = b"CREATE TABLE synthetic_site(id INT);\n"
@@ -253,7 +266,7 @@ class AutonomousBackupTests(unittest.TestCase):
             output.write(data)
             return len(data)
         executor = BackupExecutor(config={"sites_root": str(self.sites),
-            "credentials_root": str(self.creds), "sites": {hosting.id: {
+            "credentials_root": str(self.creds), "sites": {site.id: {
                 "path": "acct-a", "databases": {database.id: {
                     "name": "synthetic_a", "credentials_file": "db-a.cnf"}}}}},
             hmac_key=self.key, state_dir=self.state, dump_runner=dump)
@@ -296,9 +309,10 @@ class AutonomousBackupTests(unittest.TestCase):
             page = http.get("/dashboard/client/backups")
             self.assertEqual(page.status_code, 200)
             self.assertIn(b"acct-a.example.test", page.data)
-            self.assertEqual(http.post("/dashboard/client/backups/site-from-other-account",
+            self.assertNotIn(b"acct-b.example.test", page.data)
+            self.assertEqual(http.post(f"/dashboard/client/backups/{foreign_site.id}",
                 headers={"X-CSRF-Token": "synthetic-csrf"}).status_code, 404)
-            requested = http.post(f"/dashboard/client/backups/{hosting.id}",
+            requested = http.post(f"/dashboard/client/backups/{site.id}",
                 headers={"X-CSRF-Token": "synthetic-csrf"})
             self.assertEqual(requested.status_code, 201, requested.data)
             downloaded = http.get(requested.json["download"])

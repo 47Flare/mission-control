@@ -3,12 +3,13 @@
 The Core imports are from the modular Core checkout; plugin import is resolved
 from the installed wheel by Core's real verified distribution loader.
 """
+import os
 import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-CORE_ROOT = Path(__file__).resolve().parents[1]
+CORE_ROOT = Path(os.environ.get("MC_MODULAR_CORE_ROOT", Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(CORE_ROOT))
 
 from core.app import create_core_app
@@ -40,8 +41,12 @@ def plugin_spec():
         entry_point_value="backup_manager:create_plugin",
         module_name="backup_manager",
         manifest_path="backup_manager/manifest.json",
-        resource_read_types=("hosting", "database", "server"),
-        resource_read_relations=("filer.hosting.runs_on",),
+        resource_read_types=("server", "hosting", "site", "database"),
+        resource_read_relations=(
+            "servers-manager.server.hosts_hosting",
+            "servers-manager.hosting.contains_site",
+            "servers-manager.site.uses_database",
+        ),
     )
 
 

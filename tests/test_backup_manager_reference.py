@@ -13,6 +13,8 @@ from jinja2 import ChoiceLoader, FileSystemLoader
 
 # The production SDK is supplied by the modular host, so the legacy-base test
 # harness provides its public request value object without importing host code.
+_previous_core = sys.modules.get("core")
+_previous_contracts = sys.modules.get("core.contracts")
 core = types.ModuleType("core")
 core.__path__ = []
 contracts = types.ModuleType("core.contracts")
@@ -44,6 +46,17 @@ plugin_module = module_from_spec(plugin_spec)
 sys.modules[plugin_spec.name] = plugin_module
 plugin_spec.loader.exec_module(plugin_module)
 BackupManagerPlugin = plugin_module.BackupManagerPlugin
+
+# Keep the legacy harness local to this module.  Replacing the process-wide
+# modular Core contracts breaks tests that exercise the current Registry.
+if _previous_contracts is None:
+    sys.modules.pop("core.contracts", None)
+else:
+    sys.modules["core.contracts"] = _previous_contracts
+if _previous_core is None:
+    sys.modules.pop("core", None)
+else:
+    sys.modules["core"] = _previous_core
 
 
 @dataclass

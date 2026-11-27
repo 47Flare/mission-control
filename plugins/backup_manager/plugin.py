@@ -9,7 +9,7 @@ import secrets
 import threading
 import time
 
-from flask import Blueprint, abort, jsonify, redirect, render_template, request, send_file
+from flask import Blueprint, abort, current_app, jsonify, redirect, render_template, request, send_file
 
 from .artifact_store import ArtifactStoreError, PrivateArtifactStore
 from .transport import BackupExecutorClient, ExecutorTransportError
@@ -19,7 +19,10 @@ _ARTIFACT_ID = re.compile(r"[A-Za-z0-9_-]{32,64}\Z")
 _MAX_CONFIG_BYTES = 64 * 1024
 _MAX_TTL = 24 * 60 * 60
 _MAX_ARCHIVE_BYTES = 1024 * 1024 * 1024
-_HOSTING_SERVER_RELATION = "filer.hosting.runs_on"
+_MAX_REGISTRY_RESOURCES = 2048
+_SERVER_HOSTING_RELATION = "servers-manager.server.hosts_hosting"
+_HOSTING_SITE_RELATION = "servers-manager.hosting.contains_site"
+_SITE_DATABASE_RELATION = "servers-manager.site.uses_database"
 
 
 def _identity_scope(context):
@@ -84,7 +87,9 @@ class BackupManagerPlugin:
                 sites = self._eligible_sites(context)
                 return render_template("backup_manager/client.html", sites=sites,
                                        unavailable=False, expires_minutes=self._config["artifact_ttl_seconds"] // 60)
-            except Exception:
+            except Exception as exc:
+                current_app.logger.warning("backup_site_listing_failed reason=%s",
+                                           type(exc).__name__)
                 abort(503)
 
         @bp.post("/dashboard/client/backups/<site_id>")
@@ -276,21 +281,22 @@ class BackupManagerPlugin:
         self._authorize(context, identity, client, "backup:view")
         try:
             hostings = resources.discover("hosting", permission="backup:view")
-            databases = resources.discover("database", permission="backup:view")
         except Exception as exc:
             raise RuntimeError("backup_resource_scope_unavailable") from exc
-        if not isinstance(hostings, (list, tuple)) or not isinstance(databases, (list, tuple)):
+        if not isinstance(hostings, (list, tuple)):
             raise RuntimeError("backup_resource_registry_invalid")
+        if len(hostings) > _MAX_REGISTRY_RESOURCES:
+            raise RuntimeError("backup_resource_limit")
+        servers = self._discover_servers(resources)
         sites = []
         for hosting in hostings:
-            record = self._resolve_site_record(resources, hosting.id, databases)
-            if record is None:
-                continue
-            site, related, server = record
-            sites.append({"id": site.id,
-                          "domain": str(_metadata(site).get("domain", _metadata(site).get("name", site.id)))[:253],
-                          "database_count": len(related),
-                          "executor_ready": server.id in self._executor_map})
+            for site, related, server in self._resolve_hosting_sites(
+                    resources, hosting, servers):
+                meta = _metadata(site)
+                sites.append({"id": site.id,
+                              "domain": str(meta.get("name", site.id))[:253],
+                              "database_count": len(related),
+                              "executor_ready": server.id in self._executor_map})
         if _identity_scope(context) != (identity, client):
             raise PermissionError("backup_scope_changed")
         return sites
@@ -302,18 +308,28 @@ class BackupManagerPlugin:
         identity, client = _identity_scope(context)
         if identity is None:
             raise PermissionError("authentication_required")
-        self._authorize(context, identity, client, "backup:view", site_id, "hosting")
+        self._authorize(context, identity, client, "backup:view", site_id, "site")
         site = resources.get(site_id, permission="backup:view")
-        if site is None or site.type != "hosting" or site.account_id != client.access_account_id:
-            raise LookupError("hosting_not_found")
+        if (site is None or site.type != "site" or site.status != "active"
+                or site.account_id != client.access_account_id):
+            raise LookupError("site_not_found")
         try:
-            databases = resources.discover("database", permission="backup:view")
+            hostings = resources.discover("hosting", permission="backup:view")
         except Exception as exc:
-            raise LookupError("database_registry_unavailable") from exc
-        result = self._resolve_site_record(resources, site_id, databases)
-        if result is None:
-            raise LookupError("hosting_associations_unavailable")
-        site, related, server = result
+            raise LookupError("hosting_registry_unavailable") from exc
+        if (not isinstance(hostings, (list, tuple))
+                or len(hostings) > _MAX_REGISTRY_RESOURCES):
+            raise LookupError("hosting_registry_invalid")
+        servers = self._discover_servers(resources)
+        matches = []
+        for hosting in hostings:
+            for candidate, databases, server in self._resolve_hosting_sites(
+                    resources, hosting, servers):
+                if candidate.id == site_id:
+                    matches.append((candidate, databases, server))
+        if len(matches) != 1:
+            raise LookupError("site_associations_unavailable")
+        site, related, server = matches[0]
         if expected_database_ids is not None and {item.id for item in related} != set(expected_database_ids):
             raise LookupError("database_association_changed")
         if expected_server_id is not None and server.id != expected_server_id:
@@ -333,29 +349,73 @@ class BackupManagerPlugin:
         return site, related_checked, checked_server
 
     @staticmethod
-    def _resolve_site_record(resources, site_id, databases):
-        site = resources.get(site_id, permission="backup:view")
-        if site is None or getattr(site, "type", None) != "hosting" or getattr(site, "status", None) != "active":
-            return None
+    def _discover_servers(resources):
         try:
-            servers = resources.related(site_id, _HOSTING_SERVER_RELATION,
-                                        permission="backup:view")
-        except Exception:
-            return None
-        if not isinstance(servers, (list, tuple)) or len(servers) != 1:
-            return None
-        server = servers[0]
-        if getattr(server, "type", None) != "server" or getattr(server, "account_id", None) != site.account_id:
-            return None
-        related = []
-        for database in databases:
-            meta = _metadata(database)
-            if (getattr(database, "type", None) == "database"
-                    and getattr(database, "account_id", None) == site.account_id
-                    and meta.get("hosting_resource_id") == site_id
-                    and meta.get("backup_eligible") is True):
-                related.append(database)
-        return (site, related, server) if related else None
+            servers = resources.discover("server", permission="backup:view")
+        except Exception as exc:
+            raise RuntimeError("backup_server_scope_unavailable") from exc
+        if (not isinstance(servers, (list, tuple))
+                or len(servers) > _MAX_REGISTRY_RESOURCES):
+            raise RuntimeError("backup_server_registry_invalid")
+        return servers
+
+    @staticmethod
+    def _resolve_hosting_sites(resources, hosting, servers):
+        """Resolve site/database/server only through authorized Registry edges."""
+        if (getattr(hosting, "type", None) != "hosting"
+                or getattr(hosting, "status", None) != "active"):
+            return ()
+        checked_hosting = resources.get(hosting.id, permission="backup:view")
+        if (checked_hosting is None or checked_hosting.type != "hosting"
+                or checked_hosting.account_id != hosting.account_id):
+            return ()
+        sites = resources.related(checked_hosting.id, _HOSTING_SITE_RELATION,
+                                  permission="backup:view")
+        if not isinstance(sites, (list, tuple)) or len(sites) > _MAX_REGISTRY_RESOURCES:
+            raise RuntimeError("backup_site_registry_invalid")
+        server_matches = []
+        for server in servers:
+            if (getattr(server, "type", None) != "server"
+                    or getattr(server, "status", None) != "active"
+                    or getattr(server, "account_id", None) != checked_hosting.account_id):
+                continue
+            hosted = resources.related(server.id, _SERVER_HOSTING_RELATION,
+                                       permission="backup:view")
+            if any(item.id == checked_hosting.id for item in hosted):
+                checked_server = resources.get(server.id, permission="backup:view")
+                if (checked_server is not None and checked_server.type == "server"
+                        and checked_server.account_id == checked_hosting.account_id):
+                    server_matches.append(checked_server)
+        if len(server_matches) != 1:
+            return ()
+        server = server_matches[0]
+        resolved = []
+        for site in sites:
+            if (getattr(site, "type", None) != "site"
+                    or getattr(site, "status", None) != "active"
+                    or getattr(site, "account_id", None) != checked_hosting.account_id):
+                continue
+            checked_site = resources.get(site.id, permission="backup:view")
+            if (checked_site is None or checked_site.type != "site"
+                    or checked_site.account_id != checked_hosting.account_id):
+                continue
+            databases = resources.related(checked_site.id, _SITE_DATABASE_RELATION,
+                                          permission="backup:view")
+            if not isinstance(databases, (list, tuple)) or len(databases) > 32:
+                raise RuntimeError("backup_database_registry_invalid")
+            checked_databases = []
+            for database in databases:
+                if (getattr(database, "type", None) != "database"
+                        or getattr(database, "status", None) != "active"
+                        or getattr(database, "account_id", None) != checked_site.account_id):
+                    continue
+                checked = resources.get(database.id, permission="backup:view")
+                if (checked is not None and checked.type == "database"
+                        and checked.account_id == checked_site.account_id):
+                    checked_databases.append(checked)
+            if checked_databases:
+                resolved.append((checked_site, tuple(checked_databases), server))
+        return tuple(resolved)
 
     @staticmethod
     def _authorize(context, identity, client, permission, resource_id=None, resource_type=None):
