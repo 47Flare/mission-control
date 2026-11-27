@@ -73,6 +73,7 @@ class GatewayPreflightTests(unittest.TestCase):
         self.assertEqual(result["targets"][0]["target_id"], "sql-manager.database")
         self.assertEqual(result["targets"][0]["composition_id"], "composition-test")
         self.assertEqual(result["targets"][0]["permission"], "sql-manager:view")
+        self.assertIsNone(result["targets"][0]["admin_operation"])
         self.assertRegex(result["gateway_config_sha256"], r"^[0-9a-f]{64}$")
         self.assertRegex(result["plugin_catalog_sha256"], r"^[0-9a-f]{64}$")
 
@@ -85,6 +86,34 @@ class GatewayPreflightTests(unittest.TestCase):
                     candidate_catalog=self.catalog_path)
         self.assertEqual(str(captured.exception.__cause__),
                          "gateway_policy_permission_not_declared")
+
+    def test_preflight_accepts_only_host_approved_admin_operation(self):
+        config = json.loads(self.gateway_path.read_text(encoding="utf-8"))
+        entry = config["gateways"][0]
+        entry.update({
+            "permission": "sql-manager:view",
+            "required_permissions": ["sql-manager:view"],
+            "admin_operation": "view",
+            "methods": ["GET", "HEAD"],
+        })
+        self.gateway_path.write_text(json.dumps(config), encoding="utf-8")
+        with patch("core.plugin_sources.core_plugin_sources", return_value=(self.source,)):
+            result = run_preflight(
+                instance_root=self.root, candidate_config=self.gateway_path,
+                candidate_catalog=self.catalog_path)
+        self.assertEqual(result["status"], "pass")
+        self.assertEqual(result["targets"][0]["admin_operation"], "view")
+        self.assertEqual(result["targets"][0]["methods"], ["GET", "HEAD"])
+
+        entry["methods"] = ["GET", "HEAD", "POST"]
+        self.gateway_path.write_text(json.dumps(config), encoding="utf-8")
+        with patch("core.plugin_sources.core_plugin_sources", return_value=(self.source,)):
+            with self.assertRaises(Exception) as captured:
+                run_preflight(
+                    instance_root=self.root, candidate_config=self.gateway_path,
+                    candidate_catalog=self.catalog_path)
+        self.assertEqual(str(captured.exception.__cause__),
+                         "gateway_admin_operation_not_approved")
 
 
 if __name__ == "__main__":

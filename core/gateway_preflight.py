@@ -69,6 +69,7 @@ def run_preflight(*, instance_root: Path, candidate_config: Path,
     from .application_gateway import load_standalone_gateway_host
     from .plugin_sources import core_plugin_sources
     from .plugin_state import SQLitePluginStateStore
+    from .resource_authorization import standalone_sql_manager_authorization_policy
     from .standalone import _INSTANCE_CONFIG, _load_plugin_catalog, _absolute_instance_root
     from .contracts import CORE_API_VERSION
 
@@ -99,7 +100,13 @@ def run_preflight(*, instance_root: Path, candidate_config: Path,
         host = load_standalone_gateway_host(
             instance_root=temp_root, administration=object(), auth_store=object(),
             plugin_manager=SimpleNamespace(sources=source_map, states={}),
-            resource_registry=object(), broker_lease_revoker=lambda *_: True)
+            resource_registry=object(), broker_lease_revoker=lambda *_: True,
+            admin_resource_authorization=SimpleNamespace(
+                validate_gateway_policy=(
+                    standalone_sql_manager_authorization_policy()
+                    .validate_gateway_policy),
+                revalidate_gateway=lambda **_kwargs: False,
+                revoke_binding=lambda *_args: 0))
 
     state_store = SQLitePluginStateStore(root / _INSTANCE_CONFIG["plugin_state_database"])
     targets = []
@@ -131,6 +138,9 @@ def run_preflight(*, instance_root: Path, candidate_config: Path,
             "service_key": policy.service_key,
             "permission": policy.permission,
             "resource_type": policy.resource_type,
+            "admin_operation": policy.admin_operation,
+            "methods": list(policy.methods),
+            "required_permissions": list(policy.required_permissions),
             "desired_active": desired.enabled,
             "applied_active": applied["enabled"],
             "composition_id": applied["composition_id"],

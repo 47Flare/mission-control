@@ -444,31 +444,9 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         administration.account_is_active)
     plugin_manager_ref = {}
     from .resource_authorization import (
-        PluginResourceAuthorizationPolicy, ResourceOperationPolicy,
-        SQLiteResourceAuthorizationProvider)
-    sql_admin_operations = {
-        "view": ResourceOperationPolicy(
-            permission="sql-manager:view",
-            required_permissions=("sql-manager:view",),
-            methods=("POST",), gateway_methods=("GET", "HEAD"),
-            max_ttl_seconds=900,
-            gateway_targets=("sql-manager.database",)),
-        "manage": ResourceOperationPolicy(
-            permission="sql-manager:manage",
-            required_permissions=("sql-manager:manage",), methods=("POST",)),
-        "delete": ResourceOperationPolicy(
-            permission="sql-manager:delete",
-            required_permissions=("sql-manager:delete",), methods=("POST",)),
-        "sql-write": ResourceOperationPolicy(
-            permission="sql-manager:sql-write",
-            required_permissions=("sql-manager:view", "sql-manager:sql-write"),
-            methods=("POST",), gateway_methods=("GET", "HEAD", "POST"),
-            max_ttl_seconds=900,
-            gateway_targets=("sql-manager.database.write",)),
-    }
-    sql_admin_policy = PluginResourceAuthorizationPolicy(
-        plugin_id="sql-manager", service_key="sql-manager.sql",
-        resource_type="database", operations=sql_admin_operations)
+        SQLiteResourceAuthorizationProvider,
+        standalone_sql_manager_authorization_policy)
+    sql_admin_policy = standalone_sql_manager_authorization_policy()
 
     def resource_admin_authorize(identity, context, policy, operation, resource_id):
         decision = auth.services.authorization.authorize(AuthorizationRequest(

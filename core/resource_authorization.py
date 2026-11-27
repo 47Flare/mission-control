@@ -93,6 +93,49 @@ class PluginResourceAuthorizationPolicy:
             raise ValueError("resource_authorization_policy_invalid")
         object.__setattr__(self, "operations", MappingProxyType(dict(self.operations)))
 
+    def validate_gateway_policy(self, policy):
+        """Check a host Gateway target against this plugin's operation contract."""
+        operation_name = getattr(policy, "admin_operation", None)
+        operation = self.operations.get(operation_name) if operation_name else None
+        return bool(operation is not None
+                    and self.plugin_id == getattr(policy, "plugin_id", None)
+                    and self.service_key == getattr(policy, "service_key", None)
+                    and self.resource_type == getattr(policy, "resource_type", None)
+                    and operation.permission == getattr(policy, "permission", None)
+                    and tuple(operation.required_permissions)
+                    == tuple(getattr(policy, "required_permissions", ()))
+                    and bool(operation.gateway_methods)
+                    and set(getattr(policy, "methods", ())).issubset(
+                        set(operation.gateway_methods))
+                    and getattr(policy, "target_id", None) in operation.gateway_targets)
+
+
+def standalone_sql_manager_authorization_policy():
+    """Return the host-owned SQL operation map shared by runtime and preflight."""
+    sql_admin_operations = {
+        "view": ResourceOperationPolicy(
+            permission="sql-manager:view",
+            required_permissions=("sql-manager:view",),
+            methods=("POST",), gateway_methods=("GET", "HEAD"),
+            max_ttl_seconds=900,
+            gateway_targets=("sql-manager.database",)),
+        "manage": ResourceOperationPolicy(
+            permission="sql-manager:manage",
+            required_permissions=("sql-manager:manage",), methods=("POST",)),
+        "delete": ResourceOperationPolicy(
+            permission="sql-manager:delete",
+            required_permissions=("sql-manager:delete",), methods=("POST",)),
+        "sql-write": ResourceOperationPolicy(
+            permission="sql-manager:sql-write",
+            required_permissions=("sql-manager:view", "sql-manager:sql-write"),
+            methods=("POST",), gateway_methods=("GET", "HEAD", "POST"),
+            max_ttl_seconds=900,
+            gateway_targets=("sql-manager.database.write",)),
+    }
+    return PluginResourceAuthorizationPolicy(
+        plugin_id="sql-manager", service_key="sql-manager.sql",
+        resource_type="database", operations=sql_admin_operations)
+
 
 class ResourceAuthorizationDenied(PermissionError):
     """Sanitized fail-closed authorization error."""
@@ -204,18 +247,8 @@ class SQLiteResourceAuthorizationProvider:
         return _PluginResourceAuthorization(self, policy, frozenset(permissions))
 
     def validate_gateway_policy(self, policy):
-        operation_name = getattr(policy, "admin_operation", None)
         configured = self.policies.get(getattr(policy, "plugin_id", None))
-        operation = (configured.operations.get(operation_name)
-                     if configured is not None and operation_name else None)
-        return bool(operation is not None
-                    and configured.service_key == policy.service_key
-                    and configured.resource_type == policy.resource_type
-                    and operation.permission == policy.permission
-                    and tuple(operation.required_permissions) == tuple(policy.required_permissions)
-                    and bool(operation.gateway_methods)
-                    and set(policy.methods).issubset(set(operation.gateway_methods))
-                    and policy.target_id in operation.gateway_targets)
+        return bool(configured and configured.validate_gateway_policy(policy))
 
     def issue_gateway(self, *, context, policy, operation, session_binding,
                       session_version, request_method="POST"):
