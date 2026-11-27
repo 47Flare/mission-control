@@ -1,6 +1,6 @@
 # Desenvolvimento e publicação de plugins no Mission Control DEV
 
-**Estado em 27-11-2026:** o acesso SSH ao CT 47000 e o lock de composição/worker estão operacionais. O push GitHub e a instalação autónoma de wheels ainda não estão disponíveis nesta sessão. Este documento distingue comandos testados de operações que exigem desbloqueio; não autoriza contornar o Plugin Manager.
+**Estado em 27-11-2026:** o acesso SSH ao CT 47000, o push GitHub e o lock de composição/worker estão operacionais. A instalação autónoma de wheels ainda não está disponível. Este documento distingue comandos testados de operações que exigem desbloqueio; não autoriza contornar o Plugin Manager.
 
 ## Ambiente e identidade
 
@@ -27,7 +27,7 @@ Após commit numa branch de tarefa limpa, o comando implementado para publicaç�
 .\dev\plugin-dev.ps1 publish -Repository C:\Users\Montas\Documents\47flare\worktrees\mc-devops-01
 ```
 
-O comando recusa `main`/`develop` e worktrees sujas, faz apenas push normal e compara o HEAD remoto com o local. **Nesta sessão o comando não pode completar:** `gh auth status` informa token inválido para a conta configurada, e os helpers Git falham com `NtCreateDirectoryObject ... 0xC0000022`. Reautorizar a identidade GitHub na estação de forma protegida e repetir o comando; não escrever token no repositório, URL ou chat. Uma branch local não publicada não é uma entrega GitHub.
+O comando recusa `main`/`develop` e worktrees sujas, faz apenas push normal e compara o HEAD remoto com o local. Nesta sessão, o sandbox de execução devolveu `NtCreateDirectoryObject ... 0xC0000022` e apresentou a credencial GitHub como inválida; **a mesma identidade já autorizada no keyring funcionou quando a execução foi aprovada fora desse sandbox**. Em sessões Codex com a mesma restrição, solicitar a elevação da execução do comando oficial através de `exec_command` com `sandbox_permissions: require_escalated`; não criar outro helper nem copiar tokens. O primeiro push normal criou `feature/mc-devops-01` em `50e0f1f58bbc0325d72edc9506a9445b80455efd`; uma segunda execução do comando oficial devolveu `Everything up-to-date` e confirmou o mesmo HEAD remoto. Uma branch local não publicada não é uma entrega GitHub.
 
 ## Composição e concorrência
 
@@ -48,7 +48,7 @@ Até existir um executor standalone que aceite apenas artefactos previamente apr
 - `404 Not Found`: confirmar versão realmente carregada, Desired/Applied e rota declarada.
 - `integration_not_configured`: identificar a configuração host-owned em falta; não criar credenciais no plugin.
 - SSH falha: verificar alias, identidade, `StrictHostKeyChecking` e fingerprint confiável. Não aceitar uma chave nova automaticamente.
-- GitHub falha: executar `gh auth status` sem mostrar segredos; se a credencial estiver inválida ou o helper não arrancar, parar o push e preservar o commit local.
+- GitHub falha: executar `gh auth status` sem mostrar segredos. Se a falha for restrita ao sandbox, testar a identidade já autorizada por execução elevada aprovada e repetir o comando oficial. Se também falhar fora dele, parar o push e preservar o commit local; nunca copiar tokens.
 - Lock ocupado: esperar que a operação existente termine e revalidar versão/composição antes de repetir; não remover o ficheiro de lock.
 - Wheel incompatível: comparar manifesto, Core API, entry point, dependências, port keys e hash aprovado antes de qualquer instalação.
 - Composição pendente: consultar Desired/Applied/Current e logs do Core/worker; nunca escrever estados diretamente nas SQLite.
@@ -57,4 +57,4 @@ Até existir um executor standalone que aceite apenas artefactos previamente apr
 
 No CT 47000, o lock foi testado entre processos e entre `flarecore` e um executor privilegiado. A release acima arrancou com Core/Gateway HTTPS 200, worker ativo e heartbeat `ok`; sete plugins tinham Desired=Applied=Ativo sob um único ID de composição. O backup anterior à publicação contém 13 SQLite operacionais em `/opt/47flare-core-standalone/backups/mc-devops-lock-20261127T-before`. O rollback de código aponta `current` para `atlas-mc-core-admin-01-b68047f` e reinicia apenas Core e worker.
 
-O primeiro deploy autónomo de uma nova wheel e a execução da jornada por um Luna permanecem por validar. A prova requer credencial GitHub funcional e um executor standalone com aprovação/proveniência e autorização limitada ao plugin.
+O primeiro deploy autónomo de uma nova wheel permanece por validar. Um agente Luna executou `status` e `verify`; o seu teste de `publish` dentro do sandbox reproduziu a falha do helper. O teste elevado e o resultado final do handoff Luna devem ser registados separadamente. A prova completa requer um executor standalone com aprovação/proveniência e autorização limitada ao plugin.
