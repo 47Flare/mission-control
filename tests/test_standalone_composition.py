@@ -17,6 +17,7 @@ from core.plugin_state import SQLitePluginStateStore
 from core.standalone import (StandaloneConfigurationError,
                              _validate_standalone_imports,
                              _standalone_client_context,
+                             _sql_gateway_policy_is_ready,
                              create_standalone_app,
                              initialize_standalone_instance)
 
@@ -141,6 +142,27 @@ def _fake_local_auth_module():
 
 
 class StandaloneCompositionTests(unittest.TestCase):
+    def test_sql_gateway_readiness_recognizes_both_host_approved_targets(self):
+        gateway = types.SimpleNamespace(
+            certificates={"cert": "gateway-sql"},
+            broker_certificates={"broker-cert": "sql-manager-broker"})
+        manager = types.SimpleNamespace(states={"sql-manager": "enabled"})
+        for target, permission, operation in (
+                ("sql-manager.database", "sql-manager:view", "view"),
+                ("sql-manager.database.write", "sql-manager:sql-write", "sql-write")):
+            policy = types.SimpleNamespace(
+                target_id=target, plugin_id="sql-manager",
+                service_key="sql-manager.sql", permission=permission,
+                resource_type="database", admin_operation=operation,
+                broker_id="sql-manager-broker", gateway_id="gateway-sql")
+            self.assertTrue(_sql_gateway_policy_is_ready(
+                policy=policy, target_id=target, gateway_host=gateway,
+                broker_client=object(), plugin_manager=manager))
+            policy.permission = "sql-manager:manage"
+            self.assertFalse(_sql_gateway_policy_is_ready(
+                policy=policy, target_id=target, gateway_host=gateway,
+                broker_client=object(), plugin_manager=manager))
+
     def test_local_client_context_is_typed_and_bound_to_selected_identity_account(self):
         identity = types.SimpleNamespace(current_identity=lambda: Identity(
             "synthetic-user", "account-a", "client", True))

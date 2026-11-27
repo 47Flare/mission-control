@@ -102,6 +102,29 @@ def _standalone_client_context(identity_service, client_access):
     return ClientContext(account_id, account_id)
 
 
+def _sql_gateway_policy_is_ready(*, policy, target_id, gateway_host,
+                                 broker_client, plugin_manager):
+    expected = {
+        "sql-manager.database": ("sql-manager:view", "view"),
+        "sql-manager.database.write": ("sql-manager:sql-write", "sql-write"),
+    }.get(target_id)
+    if expected is None:
+        return False
+    permission, operation = expected
+    return bool(
+        policy.target_id == target_id
+        and policy.plugin_id == "sql-manager"
+        and policy.service_key == "sql-manager.sql"
+        and policy.permission == permission
+        and policy.resource_type == "database"
+        and policy.admin_operation == operation
+        and policy.broker_id is not None
+        and policy.gateway_id in set(gateway_host.certificates.values())
+        and policy.broker_id in set(gateway_host.broker_certificates.values())
+        and broker_client is not None
+        and plugin_manager.states.get("sql-manager") == "enabled")
+
+
 class StandaloneConfigurationError(RuntimeError):
     """The standalone instance is absent, unsafe, or incomplete."""
 
@@ -659,15 +682,9 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
             if len(policies) != 1:
                 return False
             policy = policies[0]
-            if (policy.plugin_id != "sql-manager"
-                    or policy.service_key != "sql-manager.sql"
-                    or policy.permission != "sql-manager:view"
-                    or policy.resource_type != "database"
-                    or policy.broker_id is None
-                    or policy.gateway_id not in set(gateway_host.certificates.values())
-                    or policy.broker_id not in set(gateway_host.broker_certificates.values())
-                    or broker_client is None
-                    or manager.states.get("sql-manager") != "enabled"):
+            if not _sql_gateway_policy_is_ready(
+                    policy=policy, target_id=target_id, gateway_host=gateway_host,
+                    broker_client=broker_client, plugin_manager=manager):
                 return False
             try:
                 from flask import session as current_session
@@ -676,7 +693,8 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
                     account_id=account_id, resource_id=resource_id,
                     host=gateway_host, identity_service=manager.services.identity,
                     administration=administration, plugin_manager=manager,
-                    resource_registry=resource_registry)
+                    resource_registry=resource_registry,
+                    issue_admin_authorization=False)
                 # The configured private SQL endpoint must be a server
                 # assigned to this account; _config_resolver above also
                 # revalidates its service entitlement and private settings.
