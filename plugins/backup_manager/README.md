@@ -14,7 +14,7 @@ O plugin mantém os ZIPs num diretório privado 0700, cada ficheiro 0600, metada
 
 ## Associação de recursos e compatibilidade atual
 
-Resource Registry v1 tem `discover`, `get` e `related` com validação Core por operação. O plugin usa a relação publicada `filer.hosting.runs_on` para localizar o servidor. O fornecedor de bases de dados não publica relação alojamento→base nem metadados allowlisted equivalentes; por isso o plugin falha fechado até essa associação ser publicada pelo fornecedor e o host aprovar os scopes `hosting`, `database`, `server` e a relação de alojamento/servidor.
+Resource Registry v1 tem `discover`, `get` e `related` com validação Core por operação. A forma de relação `filer.hosting.runs_on` está documentada como modelo, mas os manifestos atuais de Filer, Hosting e SQL-Eler não declaram `resource_registry`; também não há atualmente relação alojamento→servidor nem alojamento→base publicada. O plugin falha fechado até os fornecedores publicarem recursos e ambas as associações através do contrato Registry existente e o host aprovar os scopes `hosting`, `database`, `server` e as relações. Isto requer adoção do Registry pelos fornecedores; não requer um novo contrato Core nem dá ao plugin acesso direto aos dados dos fornecedores.
 
 O mapa local do executor deve ser provisionado pelo operador e corresponder aos IDs/associações do Registry; qualquer divergência é negada. Antes da publicação, o catálogo host-owned deve aprovar a nova identidade, manifesto, capacidades e scopes do plugin. A instalação oficial atual só atualiza plugins aprovados e já instalados; não adiciona uma nova identidade. Não foi alterado o Core nem usado qualquer caminho alternativo.
 
