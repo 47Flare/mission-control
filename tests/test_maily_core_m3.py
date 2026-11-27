@@ -213,7 +213,7 @@ class MailyCoreM3Tests(unittest.TestCase):
         self.assertIn(b's1', response.data)
         self.assertIn('Diagnóstico DNS público'.encode(), response.data)
         self.assertIn(b'Conta A', response.data)
-        self.assertIn("1 / 3 caixas associadas / máximo contratado".encode(), response.data)
+        self.assertIn("1 / 3 caixas associadas / máximo do pacote".encode(), response.data)
         self.assertIn("512 MiB / 3 GiB quota atribuída / armazenamento contratado".encode(), response.data)
         self.assertIn("2,5 GiB".encode(), response.data)
         self.assertIn("Conta A · associada".encode(), response.data)
@@ -229,9 +229,144 @@ class MailyCoreM3Tests(unittest.TestCase):
             db.execute("UPDATE maily_mailbox_service_links SET state='revoked'")
         with patch.object(email_manager, 'adapter', return_value=provider):
             response = app.test_client().get('/dashboard/email/a.example')
-        self.assertIn("0 / 3 caixas associadas / máximo contratado".encode(), response.data)
+        self.assertIn("0 / 3 caixas associadas / máximo do pacote".encode(), response.data)
         self.assertIn("0 B / 3 GiB quota atribuída / armazenamento contratado".encode(), response.data)
         self.assertIn("disponível: 3 GiB".encode(), response.data)
+
+    def test_superadmin_customer_view_scopes_domains_mailboxes_and_contract_totals(self):
+        from unittest.mock import patch
+        from maily.handlers import email_manager
+
+        class CustomerResources:
+            def own_services(self, *, permission=None, context=None):
+                return ({'id': 'svc-a', 'service_key': 'maily.email', 'name': 'Email A'},) \
+                    if context.access_account_id == 'account-a' else (
+                        ({'id': 'svc-b', 'service_key': 'maily.email', 'name': 'Email B'},)
+                        if context.access_account_id == 'account-b' else ())
+
+        class CustomerEntitlements:
+            def limits_for_service(self, _key, *, permission, context=None):
+                return {'mailboxes': {'value': 3, 'unit': 'count'},
+                        'storage': {'value': 3 * 1024**3, 'unit': 'bytes'}}
+
+        self.services.resource_context = CustomerResources()
+        self.services.entitlements = CustomerEntitlements()
+        self.services.configuration = SimpleNamespace(
+            get_secret=lambda _key: 'fixture-only', get=lambda _key, default=None: default)
+        self.services.account_context = lambda account_id: ClientContext(
+            account_id, account_id, False)
+        self.services.account_directory = SimpleNamespace(list_active=lambda: [
+            {'id': 'account-a', 'name': 'Cliente A'},
+            {'id': 'account-b', 'name': 'Cliente B'},
+            {'id': 'account-c', 'name': 'Cliente sem email'},
+        ])
+        with self.storage.transaction() as db:
+            db.execute("""INSERT INTO maily_domain_service_links
+                (domain,account_id,service_id,created_at,state)
+                VALUES(?,?,?,?, 'active')""",
+                ('a2.example', 'account-a', 'svc-a', 'now'))
+            db.execute("""INSERT INTO maily_mailbox_service_links
+                (association_id,domain,remote_id,address,account_id,service_id,state,created_at)
+                VALUES(?,?,?,?,?,?,?,?)""",
+                ('2' * 32, 'a2.example', 'mail-a2', 'second@a2.example',
+                 'account-a', 'svc-a', 'active', 'now'))
+        self.services.identity = SimpleNamespace(csrf_token=lambda: 'fixture-csrf')
+        self.services.authorization = SimpleNamespace(require_superadmin=lambda: None)
+        app = Flask(__name__, template_folder='../templates')
+        app.testing = True
+        app.jinja_env.globals['dashboard_shell_tools'] = []
+        app.extensions['maily.core'] = self.services
+        read, manage = email_manager.create_plugin_blueprints()
+        app.register_blueprint(read)
+        app.register_blueprint(manage)
+
+        class CustomerInventory:
+            def read_only_inventory(self):
+                return {
+                    'domains': [{'id': 'domain-a', 'name': 'a.example'},
+                                {'id': 'domain-a2', 'name': 'a2.example'},
+                                {'id': 'domain-b', 'name': 'b.example'}],
+                    'accounts': [
+                        {'id': 'mail-a', 'name': 'user@a.example',
+                         'emails': ['user@a.example'], 'quota': 512 * 1024**2,
+                         'usedQuota': 64 * 1024**2},
+                        {'id': 'mail-b', 'name': 'other@b.example',
+                         'emails': ['other@b.example'], 'quota': 256 * 1024**2,
+                         'usedQuota': 32 * 1024**2},
+                        {'id': 'mail-a2', 'name': 'second@a2.example',
+                         'emails': ['second@a2.example'], 'quota': 256 * 1024**2,
+                         'usedQuota': 32 * 1024**2},
+                    ],
+                }
+
+        with patch.object(email_manager, 'adapter', return_value=CustomerInventory()):
+            client = app.test_client()
+            response = client.get('/dashboard/email?account_id=account-a')
+            no_service = client.get('/dashboard/email?account_id=account-c')
+            wrong_service = client.get(
+                '/dashboard/email?account_id=account-a&service_id=svc-b')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b'Cliente A', response.data)
+        self.assertIn(b'a.example', response.data)
+        self.assertIn(b'a2.example', response.data)
+        self.assertIn(b'user@a.example', response.data)
+        self.assertIn(b'second@a2.example', response.data)
+        self.assertNotIn(b'b.example', response.data)
+        self.assertNotIn(b'other@b.example', response.data)
+        self.assertIn('2 / 3'.encode(), response.data)
+        self.assertIn('768 MiB / 3 GiB'.encode(), response.data)
+        self.assertIn('96 MiB / 2,3 GiB'.encode(), response.data)
+        self.assertIn(b'command-search', response.data)
+        self.assertEqual(no_service.status_code, 200)
+        self.assertIn('não tem um serviço maily.email ativo'.encode(), no_service.data)
+        self.assertEqual(wrong_service.status_code, 404)
+
+    def test_customer_view_never_shows_unlinked_mailboxes_for_assigned_domain(self):
+        from unittest.mock import patch
+        from maily.handlers import email_manager
+
+        class CustomerResources:
+            def own_services(self, *, permission=None, context=None):
+                return ({'id': 'svc-a', 'service_key': 'maily.email', 'name': 'Email A'},)
+
+        self.services.resource_context = CustomerResources()
+        self.services.entitlements = SimpleNamespace(limits_for_service=lambda *_a, **_k: {
+            'mailboxes': {'value': 3, 'unit': 'count'},
+            'storage': {'value': 3 * 1024**3, 'unit': 'bytes'},
+        })
+        self.services.configuration = SimpleNamespace(
+            get_secret=lambda _key: 'fixture-only', get=lambda _key, default=None: default)
+        self.services.account_context = lambda account_id: ClientContext(
+            account_id, account_id, False)
+        self.services.account_directory = SimpleNamespace(list_active=lambda: [
+            {'id': 'account-a', 'name': 'Cliente A'}])
+        self.services.identity = SimpleNamespace(csrf_token=lambda: 'fixture-csrf')
+        self.services.authorization = SimpleNamespace(require_superadmin=lambda: None)
+        app = Flask(__name__, template_folder='../templates')
+        app.testing = True
+        app.jinja_env.globals['dashboard_shell_tools'] = []
+        app.extensions['maily.core'] = self.services
+        read, manage = email_manager.create_plugin_blueprints()
+        app.register_blueprint(read)
+        app.register_blueprint(manage)
+
+        class CustomerInventory:
+            def read_only_inventory(self):
+                return {
+                    'domains': [{'id': 'domain-a', 'name': 'a.example'}],
+                    'accounts': [{'id': 'mail-unlinked', 'name': 'stranger@a.example',
+                                  'emails': ['stranger@a.example'], 'quota': 100, 'usedQuota': 1}],
+                }
+
+        with patch.object(email_manager, 'adapter', return_value=CustomerInventory()):
+            response = app.test_client().get('/dashboard/email?account_id=account-a')
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b'a.example', response.data)
+        self.assertNotIn(b'stranger@a.example', response.data)
+        self.assertIn(b'1 / 3', response.data)
+        self.assertIn('métricas de armazenamento são apresentadas como desconhecidas'.encode(),
+                      response.data)
 
     def _association_app(self, storage, resources, entitlements=None):
         from maily.handlers import email_manager

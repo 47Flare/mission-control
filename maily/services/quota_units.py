@@ -1,5 +1,6 @@
 """Strict binary quota-unit conversion shared by forms and tests."""
 import re
+from decimal import Decimal, ROUND_HALF_UP
 
 from maily.domain import MAX_QUOTA, validate_quota_value
 
@@ -35,14 +36,16 @@ def format_binary_bytes(value, *, decimal_separator="."):
     if decimal_separator not in (".", ","):
         decimal_separator = "."
     if value >= GIBIBYTE:
-        amount = value / GIBIBYTE
-        rounded = round(amount, 1)
-        text = f"{int(rounded)}" if rounded.is_integer() else f"{rounded:.1f}"
+        rounded = (Decimal(value) / Decimal(GIBIBYTE)).quantize(
+            Decimal("0.1"), rounding=ROUND_HALF_UP)
+        text = (str(int(rounded)) if rounded == rounded.to_integral()
+                else f"{rounded:.1f}")
         return f"{text.replace('.', decimal_separator)} GiB"
     if value >= MEBIBYTE:
-        amount = value / MEBIBYTE
-        rounded = round(amount, 1)
-        text = f"{int(rounded)}" if rounded.is_integer() else f"{rounded:.1f}"
+        rounded = (Decimal(value) / Decimal(MEBIBYTE)).quantize(
+            Decimal("0.1"), rounding=ROUND_HALF_UP)
+        text = (str(int(rounded)) if rounded == rounded.to_integral()
+                else f"{rounded:.1f}")
         return f"{text.replace('.', decimal_separator)} MiB"
     if value == 0:
         return "0 B"

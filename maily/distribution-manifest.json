@@ -1,6 +1,6 @@
 {
   "distribution": "47flare-maily-plugin",
-  "version": "1.6.9",
+  "version": "1.7.0",
   "core_api": {
     "minimum": "1.1.0",
     "maximum": "1.1.0"
@@ -8,6 +8,12 @@
   "entry_point_group": "47flare.core.plugins",
   "entry_point": "maily.plugin:create_plugin",
   "included": [
+    "Core-native Superadmin customer and email-service selector on the existing /dashboard/email route",
+    "Customer inventory limited to explicitly active domain and mailbox associations",
+    "Service-wide package mailbox/storage limits with aggregate allocation, usage and availability",
+    "Informative empty-service, missing-package and partial-remote-inventory states",
+    "Responsive customer summary cards and readable binary storage units",
+    "Existing authorized create/change/suspend/reactivate, DKIM and DNS workflows retained",
     "maily plugin lifecycle and contracts",
     "Email and Settings handlers",
     "Explicit revocable domain and mailbox associations",

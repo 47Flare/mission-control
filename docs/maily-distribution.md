@@ -3,7 +3,7 @@
 ## Artifact
 
 - Distribution: `47flare-maily-plugin` (Core allowlist)
-- Version: `1.6.9`
+- Version: `1.7.0`
 - Python: `>=3.11`
 - Core API: exactly `1.1.0`
 - Typed plugin configuration schema version: `1` (Core admin metadata)
@@ -166,3 +166,30 @@ the published DEV host or a live Stalwart test.
   Synthetic route tests confirm that the shared Core shell, dock, preference
   script, status cards, and collapsed advanced section are present. No live
   Stalwart diagnostic or write was issued.
+
+## Candidate 1.7.0 — Superadmin client email management
+
+- The existing `/dashboard/email` route now includes account and active
+  `maily.email` service selection from Core-owned account, service and
+  entitlement ports. It does not add a second shell, route or navigation item.
+- Customer-scoped inventories show only active Maily domain and mailbox
+  associations. Unassociated remote mailboxes remain hidden, mismatched service
+  identifiers are rejected, and selecting a customer never creates links.
+- Package mailbox and storage ceilings are shown with service-wide associated
+  mailbox, quota and usage totals. Per-domain allocations no longer imply that
+  each domain receives the entire package limit. Missing remote readings and
+  missing package ceilings have explicit informational states.
+- The existing domain detail continues to provide mailbox operations,
+  authorization-aware forms, DKIM and DNS diagnostics. The customer list now
+  names those actions as the next step. Dashboard Shell, dock and search remain
+  Core-rendered.
+- Binary quota display uses round-half-up to avoid rounding exact halfway
+  amounts down. No remote mailbox/domain, contract or Stalwart setting was
+  changed.
+- Branch: `feature/maily-client-admin-ux`. This candidate is prepared locally;
+  it was **not installed or published to DEV**, per the mission scope.
+- Validation: synthetic route tests cover multi-domain package aggregation,
+  customer isolation, service ownership rejection, a customer without an email
+  service, no implicit mailbox association, readable quota formatting and the
+  shared Dashboard Shell. The complete Maily-focused suite result and wheel
+  SHA-256 are recorded in the task handoff.

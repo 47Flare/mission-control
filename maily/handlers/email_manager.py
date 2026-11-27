@@ -3,6 +3,7 @@ import re
 import sqlite3
 import secrets
 import uuid
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from importlib.resources import files
 
@@ -816,10 +817,18 @@ def all_domains(q='', owner='', owner_index=None):
 
 @bp.get('/dashboard/email')
 def admin_list():
-    core.authorization.require_superadmin();q=request.args.get('q','').strip().lower();owner=request.args.get('owner','')
-    if len(q)>100 or owner not in ('','assigned','unassigned'): abort(400)
+    core.authorization.require_superadmin()
+    q=request.args.get('q','').strip().lower();owner=request.args.get('owner','')
+    account_id=request.args.get('account_id','').strip()
+    service_id=request.args.get('service_id','').strip()
+    if (len(q)>100 or owner not in ('','assigned','unassigned')
+            or len(account_id)>128 or len(service_id)>128
+            or (service_id and not account_id)):
+        abort(400)
     if getattr(core, "resource_context", None) is not None:
-        return _core_admin_list(q, owner)
+        return _core_admin_list(q, owner, account_id, service_id)
+    if account_id or service_id:
+        abort(400)
     customer_rows=[dict(row) for row in core.clients.active_clients()]
     owners=_email_owner_index()
     all_local_rows = {row['domain']: row for row in all_domains(q, '', owners)}
@@ -888,8 +897,8 @@ def lab_domain_preflight():
                                status='unavailable', counts=None), 503
 
 
-def _core_admin_list(query, owner_filter):
-    """Core-native read view plus explicit account/service association choices."""
+def _core_admin_list(query, owner_filter, account_filter="", service_filter=""):
+    """Core-native inventory, optionally scoped to a Core account and service."""
     stage = "configuration"
     try:
         configured = bool(core.configuration.get_secret('STALWART_API_KEY'))
@@ -906,6 +915,11 @@ def _core_admin_list(query, owner_filter):
                                 for value in usage_values) else None)
         stage = "core_account_directory"
         accounts = core.account_directory.list_active()
+        accounts_by_id = {str(item.get("id")): item for item in accounts
+                          if isinstance(item, Mapping) and isinstance(item.get("id"), str)}
+        if account_filter and account_filter not in accounts_by_id:
+            abort(404)
+        selected_account = accounts_by_id.get(account_filter)
         service_choices = []
         for account in accounts:
             stage = "core_account_context"
@@ -940,6 +954,33 @@ def _core_admin_list(query, owner_filter):
                 "FROM maily_domain_service_links")}
         names = {account["id"]: account["name"] for account in accounts}
         services_by_domain = {choice["service_id"]: choice for choice in service_choices}
+        account_services = [choice for choice in service_choices
+                            if choice["account_id"] == account_filter] if account_filter else []
+        selected_service = None
+        if service_filter:
+            selected_service = next((item for item in account_services
+                                     if item["service_id"] == service_filter), None)
+            if selected_service is None:
+                abort(404)
+        elif len(account_services) == 1:
+            selected_service = account_services[0]
+        elif len(account_services) > 1:
+            stage = "core_service_selection_required"
+
+        mailbox_links_by_domain = {}
+        if selected_service is not None:
+            stage = "maily_private_storage"
+            with core.plugin_storage.transaction() as db:
+                mailbox_links = [dict(row) for row in db.execute(
+                    "SELECT domain,remote_id,address FROM maily_mailbox_service_links "
+                    "WHERE account_id=? AND service_id=? AND state='active'",
+                    (selected_service["account_id"], selected_service["service_id"]))]
+            for mailbox_link in mailbox_links:
+                mailbox_links_by_domain.setdefault(
+                    mailbox_link["domain"].casefold(), set()).add((
+                        str(mailbox_link["remote_id"]),
+                        str(mailbox_link["address"]).casefold()))
+
         rows = []
         for remote in snapshot["domains"]:
             domain = remote["name"].casefold()
@@ -949,6 +990,11 @@ def _core_admin_list(query, owner_filter):
             choice = services_by_domain.get(link["service_id"]) if link else None
             active_link = bool(link and link["state"] == "active" and choice
                                and choice["account_id"] == link["account_id"])
+            if account_filter and (
+                    selected_service is None or not active_link
+                    or link["account_id"] != selected_service["account_id"]
+                    or link["service_id"] != selected_service["service_id"]):
+                continue
             with core.plugin_storage.transaction() as db:
                 mailbox_count = db.execute(
                     "SELECT COUNT(*) FROM maily_mailbox_service_links "
@@ -956,23 +1002,88 @@ def _core_admin_list(query, owner_filter):
                     (domain, link["account_id"], link["service_id"])
                 ).fetchone()[0] if link else 0
             assigned = active_link
-            if owner_filter == "assigned" and not assigned or owner_filter == "unassigned" and assigned:
-                continue
+            if not account_filter:
+                if owner_filter == "assigned" and not assigned:
+                    continue
+                if owner_filter == "unassigned" and assigned:
+                    continue
+            observed_for_domain = [item for item in snapshot["accounts"]
+                                   if item.get("domain", "").casefold() == domain]
+            if selected_service is not None:
+                linked_keys = mailbox_links_by_domain.get(domain, set())
+                observed_for_domain = [item for item in observed_for_domain
+                    if (str(item.get("principal_id") or item.get("id")),
+                        str(item.get("address") or item.get("name", "")).casefold())
+                    in linked_keys]
             rows.append({
                 "domain": domain, "client_name": names.get(link["account_id"]) if active_link else None,
-                "accounts": sum(1 for item in snapshot["accounts"]
-                                if item.get("domain", "").casefold() == domain),
-                "remote": True, "observed": [
-                    item for item in snapshot["accounts"]
-                    if item.get("domain", "").casefold() == domain],
+                "accounts": (len(observed_for_domain) if selected_service is not None
+                             else len([item for item in snapshot["accounts"]
+                                       if item.get("domain", "").casefold() == domain])),
+                "remote": True, "observed": observed_for_domain,
                 "association_stale": bool(link and not active_link),
                 "association_id": link.get("association_id") if link else None,
                 "association_state": link.get("state") if link else None,
                 "mailbox_associations": mailbox_count,
             })
+
+        selected_summary = None
+        if selected_account is not None and selected_service is not None:
+            associated_domains = {domain for domain, link_row in links.items()
+                                  if link_row["state"] == "active"
+                                  and link_row["account_id"] == selected_service["account_id"]
+                                  and link_row["service_id"] == selected_service["service_id"]}
+            associated_keys = {(domain, remote_id, address)
+                               for domain, links_for_domain in mailbox_links_by_domain.items()
+                               for remote_id, address in links_for_domain
+                               if domain in associated_domains}
+            observed_by_key = {
+                (str(item.get("domain", "")).casefold(),
+                 str(item.get("principal_id") or item.get("id")),
+                 str(item.get("address") or item.get("name", "")).casefold()): item
+                for item in snapshot["accounts"]}
+            linked_remote = [observed_by_key[key] for key in associated_keys
+                             if key in observed_by_key]
+            quota_complete = len(linked_remote) == len(associated_keys) and all(
+                type(item.get("quota")) is int and item["quota"] >= 0
+                for item in linked_remote)
+            usage_complete = len(linked_remote) == len(associated_keys) and all(
+                type(item.get("used")) is int and item["used"] >= 0
+                for item in linked_remote)
+            allocated = sum(item["quota"] for item in linked_remote) if quota_complete else None
+            used = sum(item["used"] for item in linked_remote) if usage_complete else None
+            storage_limit = selected_service["storage_limit"]
+            selected_summary = {
+                "domain_count": len(associated_domains),
+                "mailbox_count": len(associated_keys),
+                "observed_mailbox_count": len(linked_remote),
+                "mailbox_limit": selected_service["mailbox_limit"],
+                "allocated_bytes": allocated,
+                "storage_limit": storage_limit,
+                "used_bytes": used,
+                "available_bytes": (max(0, storage_limit - allocated)
+                                    if type(storage_limit) is int
+                                    and type(allocated) is int else None),
+                "limits_configured": (type(selected_service["mailbox_limit"]) is int
+                                      and type(storage_limit) is int),
+            }
         domain_create_target = _core_domain_create_target(snapshot)
         return render_template(
             'maily/email.html', domains=rows, customers=[], service_choices=service_choices,
+            account_choices=[{"id": item["id"], "name": item["name"]}
+                             for item in accounts if isinstance(item, Mapping)
+                             and isinstance(item.get("id"), str)
+                             and isinstance(item.get("name"), str)],
+            selected_account_id=account_filter,
+            selected_account_name=(selected_account.get("name") if selected_account else None),
+            selected_service_id=(selected_service["service_id"] if selected_service else ""),
+            selected_service_name=(selected_service["service_name"] if selected_service else None),
+            selected_service_choices=account_services,
+            selected_summary=selected_summary,
+            selected_has_domains=bool(account_filter and selected_service and rows),
+            service_selection_required=bool(account_filter and len(account_services) > 1
+                                            and selected_service is None),
+            selected_has_service=bool(selected_service),
             q=query, owner=owner_filter, csrf=core.identity.csrf_token(),
             observed_domain_count=len(snapshot["domains"]),
             observed_mailbox_count=len(snapshot["accounts"]),
@@ -1483,6 +1594,7 @@ def _core_admin_domain(domain):
     """Core-native detail view; use only Maily storage and approved Core ports."""
     domain = validate_domain(domain)
     live_accounts=[]; live_dns=[]; live_dkim=[]; dns_checks=[]; live_mailing_lists=[]
+    live_inventory=None
     remote_domain=None; sync_status='Não configurado'; dns_status='unknown'
     dkim_status='unknown'; dns_diagnostic_status='unknown'; mailing_lists_status='unknown'
     service_label=None; client_name=None; limits={}
@@ -1490,14 +1602,14 @@ def _core_admin_domain(domain):
     if configured:
         try:
             provider = adapter()
-            live = inventory(provider)
-            matches = [item for item in live['domains']
+            live_inventory = inventory(provider)
+            matches = [item for item in live_inventory['domains']
                        if item.get('name', '').casefold() == domain.casefold()]
             if len(matches) != 1:
                 abort(404)
             remote_domain = matches[0]
             sync_status = 'available'
-            live_accounts = live['accounts_by_domain'].get(domain.casefold(), [])
+            live_accounts = live_inventory['accounts_by_domain'].get(domain.casefold(), [])
             live_dns, dns_status = safe_dns_snapshot(provider, domain)
             live_dkim, dkim_status = safe_dkim_snapshot(provider, remote_domain.get('id'))
             dns_checks, dns_diagnostic_status = safe_dns_diagnostics(domain, live_dns, live_dkim)
@@ -1541,6 +1653,17 @@ def _core_admin_domain(domain):
                     limits = {}
 
     with core.plugin_storage.transaction() as db:
+        if domain_association_active:
+            service_domain_rows = db.execute(
+                "SELECT domain FROM maily_domain_service_links "
+                "WHERE account_id=? AND service_id=? AND state='active'",
+                (link['account_id'], link['service_id'])).fetchall()
+            service_mailbox_rows = db.execute(
+                "SELECT domain,remote_id,address FROM maily_mailbox_service_links "
+                "WHERE account_id=? AND service_id=? AND state='active'",
+                (link['account_id'], link['service_id'])).fetchall()
+        else:
+            service_domain_rows=[]; service_mailbox_rows=[]
         mailbox_rows = db.execute(
             "SELECT association_id,remote_id,address,account_id,service_id,resource_id,"
             "resource_revision,registry_state,state FROM maily_mailbox_service_links "
@@ -1549,6 +1672,42 @@ def _core_admin_domain(domain):
         audit_rows = [dict(row) for row in db.execute(
             "SELECT at,action,resource_type,resource_ref FROM maily_association_audit "
             "WHERE resource_ref=? ORDER BY id DESC LIMIT 30", (domain,))]
+    service_domains = {str(item['domain']).casefold() for item in service_domain_rows}
+    service_mailbox_links = {
+        (str(item['domain']).casefold(), str(item['remote_id']),
+         str(item['address']).casefold()) for item in service_mailbox_rows}
+    service_observed = {}
+    if live_inventory is not None:
+        service_observed = {
+            (str(item.get('domain', '')).casefold(),
+             str(item.get('principal_id') or item.get('id')),
+             str(item.get('address') or item.get('name', '')).casefold()): item
+            for item in live_inventory['accounts']
+            if str(item.get('domain', '')).casefold() in service_domains}
+    linked_service_accounts = [service_observed[key] for key in service_mailbox_links
+                               if key in service_observed]
+    service_quota_complete = (len(linked_service_accounts) == len(service_mailbox_links)
+                              and all(type(item.get('quota')) is int
+                                      and item['quota'] >= 0
+                                      for item in linked_service_accounts))
+    service_usage_complete = (len(linked_service_accounts) == len(service_mailbox_links)
+                              and all(type(item.get('used')) is int
+                                      and item['used'] >= 0
+                                      for item in linked_service_accounts))
+    service_summary = {
+        'domain_count': len(service_domains),
+        'mailbox_count': len(service_mailbox_links),
+        'observed_mailbox_count': len(linked_service_accounts),
+        'allocated_bytes': (sum(item['quota'] for item in linked_service_accounts)
+                            if service_quota_complete else None),
+        'used_bytes': (sum(item['used'] for item in linked_service_accounts)
+                       if service_usage_complete else None),
+    } if domain_association_active else None
+    if service_summary is not None:
+        service_summary['available_bytes'] = (
+            max(0, limits['storage']['value'] - service_summary['allocated_bytes'])
+            if service_summary['allocated_bytes'] is not None
+            and type(limits.get('storage', {}).get('value')) is int else None)
     link_by_remote = {str(row["remote_id"]): dict(row) for row in mailbox_rows
                       if domain_association_active
                       and row["state"] == "active"
@@ -1639,6 +1798,7 @@ def _core_admin_domain(domain):
         operation_keys=operation_keys, new_account_key=secrets.token_hex(16), mailing_list_create_key='',
         domain_operation_key='', domain_delete_key='',
         mailbox_associations=mailbox_rows, domain_association_active=domain_association_active,
+        service_summary=service_summary,
         assigned_live_accounts=assigned_live_accounts)
 
 
