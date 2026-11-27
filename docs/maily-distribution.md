@@ -193,3 +193,75 @@ the published DEV host or a live Stalwart test.
   service, no implicit mailbox association, readable quota formatting and the
   shared Dashboard Shell. The complete Maily-focused suite result and wheel
   SHA-256 are recorded in the task handoff.
+- This release improves administration by customer and Core email service. It
+  does **not** provision mailboxes automatically when a package is assigned;
+  mailbox creation still requires an explicit, separately authorized Maily
+  operation.
+
+## Upgrade runbook — 1.6.9 to 1.7.0
+
+### Compatibility and artifact checks
+
+- Confirm the active predecessor is Maily 1.6.9 and the standalone Core
+  composition supports Core API 1.1.0. The candidate requires Python `>=3.11`
+  and has no new runtime dependencies.
+- The change contains no Maily or Core schema migration, permission change,
+  configuration change or Stalwart gate change. Preserve the existing private
+  storage and service associations.
+- Verify the wheel's SHA-256 before transfer/install:
+  `71797c752c4e9253c474642d7cf23928e2663f6e03216cec78e6e45d547ea2ba`.
+  Install only the host-approved artifact using the host's pinned lock and
+  offline `pip --no-index --no-deps --no-compile`; do not resolve dependencies
+  or use the Plugin Manager request as a package-upload interface.
+
+### Concurrency gate and backup
+
+- Obtain the existing exclusive DEV installation/release lock before changing
+  any host package, allowlist, release pointer or service. Recheck that the Core
+  release and both `47flare-core-standalone` and
+  `47flare-core-plugin-worker` are stable after acquiring it. Do not replace
+  `current`, reload or restart either service while another installation owns
+  the lock. If the host has no supported lock mechanism available, stop before
+  installation and hand the lock request to the DEV operator.
+- Confirm the Plugin Manager's installed 1.6.9 version, compatibility,
+  Desired/Applied state and other plugins. Record the Core release and
+  composition ID.
+- Make consistent SQLite Online Backup API backups of the standalone Core and
+  plugin state stores; verify `integrity_check` and preserve the 1.6.9 wheel,
+  private approved catalog snapshot and prior release/drop-ins. Record backup
+  location and hashes in the deployment record. Do not copy secrets into Git.
+
+### Update and validation
+
+- Stage only the verified 1.7.0 wheel and exact dependencies already approved
+  for Core API 1.1.0. The host owner must register/approve its artifact in the
+  private host catalog; plugin metadata cannot approve itself.
+- Request the normal host lifecycle update from 1.6.9 to 1.7.0, retaining the
+  existing Maily Desired state and permissions. The published Plugin Lifecycle
+  journal/executor is laboratory-only; use it only if the host confirms an
+  operational supported integration. Otherwise use the approved standalone
+  operator workflow, with the lock held throughout.
+- Apply a new Core composition using the host's normal mechanism. Restart the
+  standalone web and plugin worker together only if required by that workflow.
+  Confirm Core health, Maily 1.7.0 Desired/Applied Active under the same new
+  composition ID, and unchanged active state for every other plugin.
+- With an authenticated Superadmin session, verify `/dashboard/email`,
+  customer/service filtering, associated domains and mailboxes, package limits,
+  mailbox detail, DKIM/DNS and Dashboard Shell navigation. Verify gates remain
+  unchanged and no remote Stalwart write is emitted. Package assignment alone
+  must not create a domain or mailbox.
+- Record the approved wheel hash, backup path, previous/current Core release,
+  composition ID, Plugin Manager state, health and route checks before
+  releasing the lock.
+
+### Rollback
+
+- If wheel install or composition fails, hold the same lock, restore the
+  previous approved 1.6.9 wheel/catalog entry and apply a new Core composition
+  through the normal host workflow. Confirm Core health, Maily 1.6.9
+  Desired/Applied state and unchanged other plugins before releasing the lock.
+- Preserve Maily storage, associations, operation journal and audit history.
+  This version has no schema change, so code rollback does not require restoring
+  a database backup. Never restore an older SQLite snapshot over later writes;
+  reconcile later state first. Do not roll back Stalwart configuration or data.
+- Record the rollback artifact hash, composition ID, health and route result.
