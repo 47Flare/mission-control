@@ -167,7 +167,7 @@ def _human_permission_label(value):
     if value in known:
         return known[value]
     namespace, _, action = value.partition(":")
-    areas = {"maily": "email", "sql-manager": "bases de dados",
+    areas = {"email": "email", "maily": "email", "sql-manager": "bases de dados",
              "sftp-manager": "SFTP", "domain-watcher": "domínios",
              "servers": "servidores"}
     actions = {"view": "Consultar", "manage": "Gerir", "create": "Criar",
@@ -176,6 +176,20 @@ def _human_permission_label(value):
     if namespace in areas and action in actions:
         return f"{actions[action]} {areas[namespace]}"
     return "Acesso a funcionalidade adicional"
+
+
+def _human_feature_label(value):
+    known = {"core.client_services": "Área de serviços do cliente",
+             "core.account_selection": "Escolha de conta",
+             "maily.email": "Serviço de email",
+             "sql-manager.sql": "Serviço de bases de dados",
+             "servers.inventory": "Inventário de servidores"}
+    if value in known:
+        return known[value]
+    namespace = value.split(".", 1)[0]
+    return {"maily": "Funcionalidade de email", "sql-manager": "Funcionalidade de bases de dados",
+            "sftp-manager": "Funcionalidade de acesso SFTP", "domain-watcher": "Funcionalidade de domínios"}.get(
+                namespace, "Funcionalidade adicional")
 
 
 def _safe_service_label(service):
@@ -203,6 +217,10 @@ def register_phase_b_routes(app, store):
 
     def render_page(template, section):
         identity, manager, snapshot, capabilities, features, plugins = snapshot_context()
+        capabilities = {key: (_human_permission_label(key), _human_permission_label(key))
+                        for key in capabilities}
+        features = {key: (_human_feature_label(key), _human_feature_label(key))
+                    for key in features}
         language = request.args.get("lang") if request.args.get("lang") in {"pt", "en"} else (
             request.accept_languages.best_match(["pt", "en"]) or "pt")
         response = current_app.make_response(render_template(

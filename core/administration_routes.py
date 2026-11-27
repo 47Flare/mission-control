@@ -416,10 +416,14 @@ def register_administration_routes(app, store, client_access):
             account_id = request.form.get("account_id", "") or (
                 request.form.get("id", "") if action == "account_update" else "")
             target = (f"/dashboard/admin/core/accounts/{account_id}/infrastructure"
-                      if action == "membership_add_by_email" and account_id else
+                      if account_id and action in {"account_update", "membership_add_by_email",
+                                                   "membership_role_update", "membership_remove",
+                                                   "permission_grant", "permission_revoke"} else
                       "/dashboard/admin/core/accounts" if action == "membership_add_by_email"
                       else "/dashboard/admin/core?error=" + code)
-            if action == "membership_add_by_email":
+            if account_id and action in {"account_update", "membership_add_by_email",
+                                         "membership_role_update", "membership_remove",
+                                         "permission_grant", "permission_revoke"}:
                 return no_store(redirect(target + "?error=" + code, code=303))
             return no_store(redirect(target, code=303))
         except Exception:

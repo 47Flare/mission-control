@@ -187,6 +187,26 @@ class Core2PhaseBTests(unittest.TestCase):
         self.assertEqual(snapshot["accounts"][0]["name"], "Synthetic Managed Account Updated")
         self.assertEqual(snapshot["account_packages"][0]["package_id"], package_id)
         self.assertEqual(snapshot["account_services"][0]["catalog_service_id"], service_id)
+        csrf = self.csrf(self.admin, path)
+        response = self.admin.post("/dashboard/admin/core", data={
+            "csrf": csrf, "action": "membership_add_by_email", "account_id": account_id,
+            "display_name": "Synthetic Contact", "email": "contact@example.test",
+            "role": "manager"})
+        self.assertEqual(response.status_code, 303)
+        self.assertIn(path, response.headers["Location"])
+        user_id = next(row["id"] for row in self.store.snapshot()["users"]
+                       if row["email"] == "contact@example.test")
+        activation = self.store.issue_activation(user_id, self.actor)
+        self.assertTrue(self.store.activate_client(activation, "Synthetic-Contact-Passphrase-2032!"))
+        csrf = self.csrf(self.admin, path)
+        response = self.admin.post("/dashboard/admin/core", data={
+            "csrf": csrf, "action": "permission_grant", "account_id": account_id,
+            "user_id": user_id, "capability": "servers:view", "resource_id": "*"})
+        self.assertEqual(response.status_code, 303)
+        self.assertIn(path, response.headers["Location"])
+        self.assertTrue(any(row["account_id"] == account_id and row["user_id"] == user_id
+                            and row["capability"] == "servers:view"
+                            for row in self.store.snapshot()["grants"]))
 
     def test_customer_infrastructure_view_renders_registry_relations_without_private_metadata(self):
         account_id = self.store.mutate(self.actor, "account_create",
