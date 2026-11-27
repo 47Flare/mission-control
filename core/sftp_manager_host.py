@@ -11,6 +11,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import stat
 from collections.abc import Mapping
 
@@ -18,7 +19,8 @@ from collections.abc import Mapping
 _CONFIG_NAME = "sftp-manager-host.json"
 _CONFIG_KEYS = {"format", "agent_config", "bindings"}
 _AGENT_ID = "sharedhost-demo6-dev"
-_AGENT_PROFILES = {"demo6-dev": {"hosting_id": "demo6"}}
+_PROFILE_REF_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
+_MAX_HOSTING_PROFILES = 32
 _SFTP_ENDPOINT = "192.168.1.101"
 _SFTP_PORT = 2222
 _HOST_KEY_FINGERPRINT = "SHA256:r2WGXM8s9aneHp24tj5RRBYxZ+p2jOvWcdHMX6/QMV4"
@@ -66,9 +68,21 @@ def load_sftp_host_configuration(instance_root: str | Path):
     agent_config = payload.get("agent_config")
     if (not isinstance(agent_config, dict)
             or set(agent_config) != {"server_id", "hostings"}
-            or agent_config["server_id"] != _AGENT_ID
-            or agent_config["hostings"] != _AGENT_PROFILES):
+            or agent_config["server_id"] != _AGENT_ID):
         raise SftpHostConfigurationError("sftp_host_agent_projection_invalid")
+    profiles = agent_config.get("hostings")
+    if (not isinstance(profiles, dict) or not profiles
+            or len(profiles) > _MAX_HOSTING_PROFILES):
+        raise SftpHostConfigurationError("sftp_host_profiles_invalid")
+    agent_hosting_ids = set()
+    for profile_ref, profile in profiles.items():
+        if (not isinstance(profile_ref, str)
+                or not _PROFILE_REF_RE.fullmatch(profile_ref)
+                or not isinstance(profile, dict) or set(profile) != {"hosting_id"}
+                or not _valid_registry_id(profile.get("hosting_id"))
+                or profile["hosting_id"] in agent_hosting_ids):
+            raise SftpHostConfigurationError("sftp_host_profile_invalid")
+        agent_hosting_ids.add(profile["hosting_id"])
     bindings = payload.get("bindings")
     if not isinstance(bindings, list) or len(bindings) > 32:
         raise SftpHostConfigurationError("sftp_host_bindings_invalid")
@@ -78,17 +92,20 @@ def load_sftp_host_configuration(instance_root: str | Path):
             raise SftpHostConfigurationError("sftp_host_binding_invalid")
         key = (binding.get("account_id"), binding.get("hosting_id"),
                binding.get("server_resource_id"))
-        if (not all(isinstance(item, str) and item for item in key)
+        if (not all(_valid_registry_id(item) for item in key)
                 or key in seen):
             raise SftpHostConfigurationError("sftp_host_binding_invalid")
         seen.add(key)
         capabilities = binding.get("capabilities")
+        administrative_ref = binding.get("administrative_ref")
+        profile = (profiles.get(administrative_ref)
+                   if isinstance(administrative_ref, str) else None)
         if (not isinstance(capabilities, (list, tuple, set, frozenset))
                 or any(not isinstance(item, str) for item in capabilities)
                 or set(capabilities) != _CAPABILITIES
                 or binding.get("agent_id") != _AGENT_ID
-                or binding.get("agent_hosting_id") != "demo6"
-                or binding.get("administrative_ref") != "demo6-dev"
+                or not isinstance(profile, dict)
+                or binding.get("agent_hosting_id") != profile.get("hosting_id")
                 or binding.get("endpoint") != _SFTP_ENDPOINT
                 or type(binding.get("port")) is not int
                 or binding["port"] != _SFTP_PORT
@@ -96,6 +113,11 @@ def load_sftp_host_configuration(instance_root: str | Path):
                 or binding.get("status") not in {"active", "revoked"}):
             raise SftpHostConfigurationError("sftp_host_binding_target_invalid")
     return {"agent_config": agent_config, "bindings": bindings}
+
+
+def _valid_registry_id(value):
+    return (isinstance(value, str) and 1 <= len(value) <= 160
+            and not any(character.isspace() for character in value))
 
 
 def build_sftp_manager_bundle(instance_root: str | Path, *, resources, identity,
