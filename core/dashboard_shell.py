@@ -17,6 +17,24 @@ from werkzeug.routing import BuildError
 from .contracts import AuthorizationRequest
 
 
+def apply_modular_dashboard_security_headers(response, *, endpoint):
+    """Apply the shared Dashboard headers, preserving the trusted launch CSP."""
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    is_gateway_launch = (
+        endpoint == "launch_application_gateway"
+        and response.mimetype == "text/html"
+        and response.status_code == 200)
+    response.headers["Referrer-Policy"] = (
+        "strict-origin" if is_gateway_launch else "no-referrer")
+    if not is_gateway_launch:
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'none'; img-src 'self'; script-src 'self'; "
+            "connect-src 'self'; style-src 'unsafe-inline'; form-action 'self'; "
+            "base-uri 'none'; frame-ancestors 'none'")
+    return response
+
+
 def _dashboard_data(identity):
     # The shell owns rendering and route-level filtering. Reading client,
     # Support and catalogue data belongs to a host-injected Core port so this
@@ -252,7 +270,7 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
             identity = manager.services.identity.current_identity()
             if identity is None:
                 if _path_available(current_app, "/dashboard/client/login"):
-                    return redirect("/dashboard/client/login")
+                    return redirect("/dashboard/login")
                 if _path_available(current_app, "/dashboard/login"):
                     return redirect("/dashboard/login")
                 return "Authentication routes must be supplied by the host.", 401
@@ -392,14 +410,8 @@ def install_modular_dashboard_shell(app, *, include_client_home=False):
 
     @app.after_request
     def modular_dashboard_headers(response):
-        response.headers["Cache-Control"] = "no-store"
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Referrer-Policy"] = "no-referrer"
-        response.headers["Content-Security-Policy"] = (
-            "default-src 'none'; img-src 'self'; script-src 'self'; "
-            "connect-src 'self'; style-src 'unsafe-inline'; form-action 'self'; "
-            "base-uri 'none'; frame-ancestors 'none'")
-        return response
+        return apply_modular_dashboard_security_headers(
+            response, endpoint=request.endpoint)
 
     app.extensions["47flare.dashboard.shell"] = "core-host"
     return app

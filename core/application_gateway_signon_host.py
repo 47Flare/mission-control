@@ -124,6 +124,33 @@ def _gateway_broker_fingerprints(root):
         return set()
 
 
+class _BrokerConfigResolver:
+    """Expose the account/server resolver protocol required by the SQL provider."""
+    def __init__(self, host_port):
+        self._host = host_port
+
+    def server_ids_for_account(self, account_id):
+        assignment = self._host._read_configuration()["accounts"].get(account_id)
+        if not isinstance(assignment, dict):
+            raise PermissionError("sql_server_not_authorized")
+        return tuple(assignment.get("server_ids", ()))
+
+    def for_server(self, account_id, server_id):
+        config = self._host._read_configuration()
+        assignment = config["accounts"].get(account_id)
+        server = config["servers"].get(server_id)
+        if (not isinstance(assignment, dict) or server_id not in assignment.get("server_ids", ())
+                or not isinstance(server, dict)):
+            raise PermissionError("sql_server_not_authorized")
+        return self._host._mariadb_config(server_id, server, assignment)
+
+    def __call__(self, account_id):
+        ids = self.server_ids_for_account(account_id)
+        if len(ids) != 1:
+            raise PermissionError("sql_server_selection_required")
+        return self.for_server(account_id, ids[0])
+
+
 class _BrokerSQLProvider:
     """Host-only provider; it never enters PluginContext.
 
@@ -220,18 +247,8 @@ def build_signon_broker(instance_root, core_app):
             return None
         return resource
 
-    def config_resolver(account_id, server_id):
-        sql_config = host_port._read_configuration()
-        assignment = sql_config["accounts"].get(account_id)
-        server = sql_config["servers"].get(server_id)
-        if (not isinstance(assignment, dict) or server_id not in assignment.get("server_ids", ())
-                or not isinstance(server, dict)):
-            raise PermissionError("sql_server_not_authorized")
-        # Host validation constrains the server endpoint, CA, credentials and
-        # non-overlapping account namespaces before a MariaDB adapter exists.
-        return host_port._mariadb_config(server_id, server, assignment)
     sql_provider = _BrokerSQLProvider(
-        host_port, MariaDBAdapterProvider(config_resolver))
+        host_port, MariaDBAdapterProvider(_BrokerConfigResolver(host_port)))
     storage = SQLiteLeaseStorage(storage_provider.for_plugin("sql-manager"))
     receipt = GatewayReceiptClient(
         endpoint=config["gateway_receipt_endpoint"], ca_file=config["gateway_ca"],

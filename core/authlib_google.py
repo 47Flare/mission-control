@@ -5,6 +5,8 @@ network calls until one of its methods is invoked and owns no identity policy.
 """
 from __future__ import annotations
 
+from flask import request
+
 from .oauth import VerifiedOAuthIdentity
 
 
@@ -20,7 +22,8 @@ class AuthlibGoogleProvider:
 
     def authorization_url(self, configuration, state, nonce):
         response = self._remote.authorize_redirect(configuration.redirect_uri,
-                                                   state=state, nonce=nonce)
+                                                   state=state, nonce=nonce,
+                                                   prompt="select_account")
         location = getattr(response, "location", None)
         if not isinstance(location, str) or not location:
             raise ValueError("Authlib did not return an authorization URL")
@@ -29,8 +32,13 @@ class AuthlibGoogleProvider:
     def exchange_and_validate(self, code, configuration, nonce):
         # Authlib parses/validates the ID token with the registered discovery
         # metadata and nonce. A userinfo dict alone is never a proof of origin.
+        # Authlib's Flask client reads the authorization code from the current
+        # request itself. Check that it is the same code validated by Core,
+        # then do not pass it again as a keyword (which duplicates the
+        # request-derived ``code`` in Authlib 1.9.x).
+        if request.method != "GET" or request.args.get("code") != code:
+            raise ValueError("authorization code does not match callback request")
         token = self._remote.authorize_access_token(
-            code=code,
             claims_options={
                 "iss": {"essential": True, "value": configuration.issuer},
                 "aud": {"essential": True, "value": configuration.client_id},

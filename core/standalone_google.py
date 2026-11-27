@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import hashlib
+from hmac import compare_digest
+from urllib.parse import parse_qs, urlsplit
 from pathlib import Path
 
 from flask import Blueprint, abort, current_app, redirect, request, session
@@ -17,7 +20,15 @@ from .oauth_state_sqlite import FlaskSessionBoundOAuthStateStore, SQLiteOAuthSta
 
 
 GOOGLE_ISSUER = "https://accounts.google.com"
-GOOGLE_CALLBACK = "https://core.47flare.com/auth/google/callback"
+GOOGLE_CALLBACK = "https://mc.47flare.com/auth/google/callback"
+AUTHLIB_GOOGLE_STATE_PREFIX = "_state_core_google_"
+
+
+def _clear_pending_google_authorizations():
+    """Bound the browser session to one fresh Google transaction at a time."""
+    for key in tuple(session):
+        if isinstance(key, str) and key.startswith(AUTHLIB_GOOGLE_STATE_PREFIX):
+            session.pop(key, None)
 
 
 def _load_config(root):
@@ -74,21 +85,45 @@ def register_standalone_google(app, *, root, database_path, store, services,
     bp = Blueprint("standalone_google_auth", __name__)
 
     @bp.get("/dashboard/login/google")
-    def admin_login_start():
-        session["standalone_google_login_role"] = "superadmin"
+    def login_start():
+        # The account linked to the verified provider subject determines the
+        # role. Never store or trust a browser-selected role for login.
+        _clear_pending_google_authorizations()
+        session.pop("standalone_google_invite_hash", None)
+        session.pop("standalone_google_login_role", None)
         try:
             return redirect(flow.start())
         except OAuthFlowError:
-            session.pop("standalone_google_login_role", None)
             return "Não foi possível iniciar a autenticação Google.", 503
 
     @bp.get("/dashboard/client/login/google")
     def client_login_start():
-        session["standalone_google_login_role"] = "client"
+        return redirect("/dashboard/login/google", code=303)
+
+    @bp.post("/dashboard/activate/google")
+    def google_invite_start():
+        if csrf.validate_current_request() is not True:
+            abort(400)
+        token = request.form.get("token", "")
+        if not isinstance(token, str) or not 1 <= len(token) <= 256:
+            abort(400)
         try:
-            return redirect(flow.start())
+            digest = hashlib.sha256(token.encode("ascii")).hexdigest()
+        except UnicodeError:
+            abort(400)
+        _clear_pending_google_authorizations()
+        session.pop("standalone_google_link_user_id", None)
+        session.pop("standalone_google_link_role", None)
+        try:
+            url = flow.start()
+            state = parse_qs(urlsplit(url).query)["state"][0]
+            session["standalone_google_invite_hash"] = {
+                "state_hash": hashlib.sha256(state.encode("utf-8")).hexdigest(),
+                "invite_hash": digest,
+            }
+            return redirect(url)
         except OAuthFlowError:
-            session.pop("standalone_google_login_role", None)
+            session.pop("standalone_google_invite_hash", None)
             return "Não foi possível iniciar a autenticação Google.", 503
 
     @bp.post("/dashboard/account/google/link")
@@ -106,8 +141,20 @@ def register_standalone_google(app, *, root, database_path, store, services,
         # Store only the canonical internal User ID and role in this session.
         session["standalone_google_link_user_id"] = identity.subject_id
         session["standalone_google_link_role"] = identity.role
+        session.pop("standalone_google_invite_hash", None)
+        _clear_pending_google_authorizations()
         try:
-            return redirect(flow.start())
+            response = redirect(flow.start())
+            session_binding_present = isinstance(
+                session.get(getattr(state_store, "SESSION_BINDING_KEY", "")), str)
+            current_app.logger.info(
+                "Google link start prepared (link_context_present=%s; session_binding_present=%s; session_modified=%s)",
+                bool(session.get("standalone_google_link_user_id")
+                     and session.get("standalone_google_link_role") == "superadmin"),
+                session_binding_present,
+                bool(getattr(session, "modified", False)),
+            )
+            return response
         except OAuthFlowError:
             session.pop("standalone_google_link_user_id", None)
             session.pop("standalone_google_link_role", None)
@@ -115,12 +162,32 @@ def register_standalone_google(app, *, root, database_path, store, services,
 
     @bp.get("/auth/google/callback")
     def google_callback():
+        session_binding_present = isinstance(
+            session.get(getattr(state_store, "SESSION_BINDING_KEY", "")), str)
+        link_context_present = bool(
+            isinstance(session.get("standalone_google_link_user_id"), str)
+            and session.get("standalone_google_link_role") == "superadmin")
+        admin_session_present = bool(
+            isinstance(session.get("standalone_admin_id"), str)
+            and type(session.get("standalone_session_version")) is int)
+        legacy_binding_count = (sum(
+            1 for key in session if isinstance(key, str)
+            and key.startswith(getattr(state_store, "LEGACY_KEY_PREFIX", "\0"))))
         link_user_id = session.pop("standalone_google_link_user_id", None)
         link_role = session.pop("standalone_google_link_role", None)
-        login_role = session.pop("standalone_google_login_role", None)
+        session.pop("standalone_google_login_role", None)
         try:
             verified = flow.verify_callback(state=request.args.get("state"),
                                             code=request.args.get("code"))
+            pending_invite = session.get("standalone_google_invite_hash")
+            invite_hash = None
+            if isinstance(pending_invite, dict):
+                callback_state = request.args.get("state", "")
+                state_hash = hashlib.sha256(callback_state.encode("utf-8")).hexdigest()
+                expected = pending_invite.get("state_hash")
+                if isinstance(expected, str) and compare_digest(expected, state_hash):
+                    invite_hash = pending_invite.get("invite_hash")
+                    session.pop("standalone_google_invite_hash", None)
             if isinstance(link_user_id, str):
                 current = services.identity.current_identity()
                 if (not isinstance(current, Identity) or current.authenticated is not True
@@ -135,10 +202,14 @@ def register_standalone_google(app, *, root, database_path, store, services,
                     "actor_hash": current.subject_id, "result": "linked"})
                 return redirect("/dashboard/admin/core/superadmins?google=linked"
                                 if current.role == "superadmin" else "/dashboard/client/", code=303)
-            if login_role not in {"superadmin", "client"}:
-                abort(403)
-            resolved = store.resolve_google_subject(verified.subject_id)
-            if not resolved or resolved["role"] != login_role:
+            if invite_hash is not None:
+                user_id = store.activate_client_google(invite_hash, verified.subject_id,
+                                                       verified.email or "")
+                if user_id is None:
+                    return "O convite não está disponível para esta conta Google.", 403
+            resolved = store.resolve_or_link_verified_google(verified.subject_id,
+                                                              verified.email or "")
+            if not resolved or resolved["role"] not in {"superadmin", "client"}:
                 auth_store.emit("auth.google_login", {"actor_hash": "anonymous", "result": "denied"})
                 return "Conta Google não associada a um utilizador ativo.", 403
             identity = Identity(resolved["user_id"], None, resolved["role"], True)
@@ -165,7 +236,23 @@ def register_standalone_google(app, *, root, database_path, store, services,
                 return redirect("/dashboard/client/", code=303)
             return redirect("/dashboard/select-account", code=303)
         except OAuthFlowError as exc:
-            current_app.logger.warning("Google callback rejected (%s)", exc.code)
+            if exc.code == "invalid_state":
+                cookie_name = current_app.config.get("SESSION_COOKIE_NAME", "session")
+                current_app.logger.warning(
+                    "Google callback rejected (invalid_state; state_failure=%s; session_cookie_present=%s; admin_session_present=%s; link_context_present=%s; session_binding_present=%s; legacy_binding_count=%d)",
+                    exc.diagnostic_reason or "unspecified",
+                    bool(request.cookies.get(cookie_name)),
+                    admin_session_present,
+                    link_context_present,
+                    session_binding_present,
+                    legacy_binding_count)
+            elif exc.diagnostic_type:
+                current_app.logger.warning(
+                    "Google callback rejected (%s; provider_type=%s; provider_code=%s)",
+                    exc.code, exc.diagnostic_type,
+                    exc.diagnostic_provider_code or "unspecified")
+            else:
+                current_app.logger.warning("Google callback rejected (%s)", exc.code)
             return "Não foi possível validar a autenticação Google.", 403
 
     app.register_blueprint(bp)

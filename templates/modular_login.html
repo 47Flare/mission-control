@@ -72,18 +72,14 @@
   <main class="panel" aria-labelledby="login-title">
     <div class="brand">47Flare Mission Control</div>
     <h1 id="login-title">{{ 'Sign in' if language == 'en' else 'Iniciar sessão' }}</h1>
-    {% if role == 'client' %}
-      <p>{{ 'Access your customer area.' if language == 'en' else 'Acede à tua área de cliente.' }}</p>
-    {% else %}
-      <p>{{ 'Access the administration area.' if language == 'en' else 'Acede à área de administração.' }}</p>
-    {% endif %}
+    <p>{{ 'Sign in with your account. Your access is determined by your Atlas identity.' if language == 'en' else 'Inicia sessão com a tua conta. O acesso é determinado pela tua identidade Atlas.' }}</p>
     {% if target %}
       <p class="target">
         <span>{{ 'After sign-in, continue to:' if language == 'en' else 'Depois de iniciar sessão, continua para:' }}</span>
         <code>{{ target }}</code>
       </p>
     {% endif %}
-    <a class="button" href="{{ url_for('core_auth.client_login_start' if role == 'client' else 'core_auth.admin_login_start', next=target) }}">
+    <a class="button" href="{{ url_for('core_auth.admin_login_start', next=target) }}">
       {{ 'Continue with Google' if language == 'en' else 'Continuar com Google' }}
     </a>
     <a class="back" href="/">{{ 'Back to site' if language == 'en' else 'Voltar ao site' }}</a>

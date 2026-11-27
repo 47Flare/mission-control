@@ -12,7 +12,7 @@ from hashlib import sha256
 import secrets
 from hmac import compare_digest
 from typing import Protocol
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from flask import session
 
@@ -38,9 +38,34 @@ class OAuthIdentityResolver(Protocol):
 class OAuthFlowError(RuntimeError):
     """Sanitized OAuth outcome; contains no provider exception or token data."""
 
-    def __init__(self, code):
+    def __init__(self, code, *, diagnostic_type=None, diagnostic_provider_code=None,
+                 diagnostic_reason=None):
         self.code = code
+        # These optional fields are deliberately metadata-only. The original
+        # exception, description, response body and tokens never cross this
+        # boundary.
+        self.diagnostic_type = diagnostic_type
+        self.diagnostic_provider_code = diagnostic_provider_code
+        self.diagnostic_reason = diagnostic_reason
         super().__init__(code)
+
+
+_SAFE_PROVIDER_CODES = frozenset({
+    "access_denied", "invalid_client", "invalid_grant", "invalid_request",
+    "invalid_scope", "redirect_uri_mismatch", "server_error",
+    "temporarily_unavailable", "unauthorized_client",
+})
+
+
+def _provider_diagnostic(exc):
+    """Return bounded diagnostic labels, never exception text or response data."""
+    name = type(exc).__name__
+    if (not isinstance(name, str) or not name.isascii() or not name.isalnum()
+            or len(name) > 64):
+        name = "ProviderException"
+    value = getattr(exc, "error", None)
+    code = value if isinstance(value, str) and value in _SAFE_PROVIDER_CODES else None
+    return name, code
 
 
 @dataclass(frozen=True)
@@ -166,6 +191,10 @@ class CoreOAuthFlow:
             parsed = urlsplit(url) if isinstance(url, str) else None
             if parsed is None or parsed.scheme != "https" or not parsed.netloc:
                 raise OAuthFlowError("invalid_authorization_url")
+            provider_states = parse_qs(parsed.query, keep_blank_values=True).get("state", [])
+            if (len(provider_states) != 1
+                    or not compare_digest(provider_states[0], state)):
+                raise OAuthFlowError("authorization_state_mismatch")
         except OAuthFlowError as exc:
             self._discard_state(state)
             self._audit("auth.oauth_failed", {"stage": "start", "reason": exc.code})
@@ -194,8 +223,15 @@ class CoreOAuthFlow:
 
     def verify_callback(self, *, state, code):
         """Consume and validate provider state/claims without resolving or logging in."""
+        state_failure = None
         try:
-            nonce = self.state_store.consume(state)
+            consume_diagnostic = getattr(self.state_store, "consume_diagnostic", None)
+            if callable(consume_diagnostic):
+                result = consume_diagnostic(state)
+                nonce = result.nonce if result.consumed else None
+                state_failure = result.reason
+            else:
+                nonce = self.state_store.consume(state)
         except Exception as exc:
             self._audit("auth.oauth_failed", {
                 "stage": "state_store", "reason": "state_store_unavailable",
@@ -203,8 +239,17 @@ class CoreOAuthFlow:
             })
             raise OAuthFlowError("state_store_unavailable") from None
         if nonce is None:
-            self._audit("auth.oauth_failed", {"stage": "callback", "reason": "invalid_state"})
-            raise OAuthFlowError("invalid_state")
+            safe_reasons = {
+                "invalid_state_format", "session_binding_missing", "state_not_found",
+                "state_expired", "binding_mismatch", "invalid_nonce",
+            }
+            fields = {"stage": "callback", "reason": "invalid_state"}
+            if state_failure in safe_reasons:
+                fields["state_failure"] = state_failure
+            self._audit("auth.oauth_failed", fields)
+            raise OAuthFlowError("invalid_state",
+                                 diagnostic_reason=state_failure if state_failure in safe_reasons
+                                 else None)
         if not isinstance(code, str) or not code or len(code) > 4096:
             self._audit("auth.oauth_failed", {"stage": "callback", "reason": "invalid_code"})
             raise OAuthFlowError("invalid_code")
@@ -212,11 +257,14 @@ class CoreOAuthFlow:
             provider_identity = self.provider.exchange_and_validate(
                 code, self.configuration, nonce)
         except Exception as exc:
+            error_type, provider_code = _provider_diagnostic(exc)
             self._audit("auth.oauth_failed", {
                 "stage": "provider", "reason": "provider_error",
-                "error_type": type(exc).__name__,
+                "error_type": error_type,
+                "provider_code": provider_code or "unspecified",
             })
-            raise OAuthFlowError("provider_error") from None
+            raise OAuthFlowError("provider_error", diagnostic_type=error_type,
+                                 diagnostic_provider_code=provider_code) from None
         if (not isinstance(provider_identity, VerifiedOAuthIdentity)
                 or provider_identity.issuer != self.configuration.issuer
                 or provider_identity.email_verified is not True

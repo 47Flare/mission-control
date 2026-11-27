@@ -158,9 +158,10 @@ class CoreIdentityOAuthTests(unittest.TestCase):
             enabled_plugins=(), oauth_flow=self.flow,
             account_selection=_AccountSelection(), template_folder=template_folder,
         )
-        response = app.test_client().get("/dashboard/client/login")
+        response = app.test_client().get("/dashboard/login?as=client")
         self.assertEqual(response.status_code, 200)
-        self.assertIn(b"/dashboard/client/login/google?next=", response.data)
+        self.assertIn(b"/dashboard/login/google?", response.data)
+        self.assertNotIn(b"?as=", response.data)
 
     def test_injected_core_logout_uses_shared_csrf_guard(self):
         client = self.app.test_client()
@@ -316,6 +317,16 @@ class CoreIdentityOAuthTests(unittest.TestCase):
                 self.flow.start()
             self.assertIsNone(self.sessions.current_identity())
 
+    def test_authorization_url_must_preserve_the_stored_state_exactly_once(self):
+        self.provider.authorization_url = lambda *_args: (
+            "https://oauth.example.invalid/authorize?state=not-the-stored-state")
+        with self.app.test_request_context("/"):
+            with self.assertRaisesRegex(OAuthFlowError, "authorization_state_mismatch"):
+                self.flow.start()
+        serialized = json.dumps(self._audit_rows())
+        self.assertIn("authorization_state_mismatch", serialized)
+        self.assertNotIn("not-the-stored-state", serialized)
+
     def test_oauth_state_store_failures_are_sanitized_and_audited(self):
         for operation in ("store", "consume"):
             flow = CoreOAuthFlow(
@@ -435,6 +446,38 @@ class CoreIdentityOAuthTests(unittest.TestCase):
         with closing(sqlite3.connect(store.path)) as db:
             self.assertEqual(db.execute(
                 "SELECT COUNT(*) FROM core_lab_oauth_state").fetchone()[0], 0)
+
+    def test_provider_failure_exposes_only_safe_diagnostic_labels(self):
+        class ProviderFailure(Exception):
+            error = "invalid_client"
+
+        state, nonce = "p" * 48, "n" * 48
+        self.provider.exchange_and_validate = lambda *_args: (_ for _ in ()).throw(
+            ProviderFailure("secret-like response body must not escape"))
+        with self.app.test_request_context("/auth/google/callback"):
+            self.flow.state_store.store(state, nonce)
+            with self.assertRaises(OAuthFlowError) as raised:
+                self.flow.verify_callback(state=state, code="synthetic-one-time-code")
+        self.assertEqual(raised.exception.code, "provider_error")
+        self.assertEqual(raised.exception.diagnostic_type, "ProviderFailure")
+        self.assertEqual(raised.exception.diagnostic_provider_code, "invalid_client")
+        self.assertNotIn("secret-like", str(raised.exception))
+        rows = self._audit_rows()
+        self.assertNotIn("secret-like", json.dumps(rows))
+
+    def test_unknown_provider_error_code_is_not_logged(self):
+        class ProviderFailure(Exception):
+            error = "an_untrusted_description with sensitive details"
+
+        state, nonce = "u" * 48, "v" * 48
+        self.provider.exchange_and_validate = lambda *_args: (_ for _ in ()).throw(
+            ProviderFailure("do not persist"))
+        with self.app.test_request_context("/auth/google/callback"):
+            self.flow.state_store.store(state, nonce)
+            with self.assertRaises(OAuthFlowError) as raised:
+                self.flow.verify_callback(state=state, code="synthetic-one-time-code")
+        self.assertEqual(raised.exception.diagnostic_provider_code, None)
+        self.assertNotIn("sensitive details", json.dumps(self._audit_rows()))
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -65,7 +65,8 @@ def _require_csrf(csrf):
 
 def _clear_pending_login():
     """Discard OAuth routing context without logging out a valid session."""
-    for key in ("login_mode", "login_target", "client_target", "context_target"):
+    for key in ("login_mode", "login_target", "client_target", "context_target",
+                "login_admin_target", "login_client_target"):
         session.pop(key, None)
 
 
@@ -113,16 +114,17 @@ def create_auth_blueprint(*, oauth_flow, identity_service, sessions, csrf,
 
     @bp.get("/dashboard/login")
     def admin_login_page():
-        return render_login("admin", _admin_target(request.args.get("next", "")),
+        target = request.args.get("next", "")
+        return render_login("account", target,
                             request.accept_languages.best_match(["pt", "en"]) or "pt")
 
     @bp.get("/dashboard/login/google")
     def admin_login_start():
-        target = _admin_target(request.args.get("next", ""))
         _clear_pending_login()
         session.permanent = True
-        session["login_target"] = target
-        session["login_mode"] = "admin"
+        requested_target = request.args.get("next", "")
+        session["login_admin_target"] = _admin_target(requested_target)
+        session["login_client_target"] = _client_target(requested_target)
         try:
             return redirect(oauth_flow.start())
         except OAuthFlowError:
@@ -132,40 +134,36 @@ def create_auth_blueprint(*, oauth_flow, identity_service, sessions, csrf,
     if include_client_routes:
         @bp.get("/dashboard/client/login")
         def client_login_page():
-            return render_login(
-                "client", _client_target(request.args.get("next", "")),
-                request.accept_languages.best_match(["pt", "en"]) or "pt")
+            return redirect("/dashboard/login", code=303)
 
         @bp.get("/dashboard/client/login/google")
         def client_login_start():
-            target = _client_target(request.args.get("next", ""))
-            _clear_pending_login()
-            session.permanent = True
-            session["client_target"] = target
-            session["login_mode"] = "client"
-            try:
-                return redirect(oauth_flow.start())
-            except OAuthFlowError:
-                _clear_pending_login()
-                return "Não foi possível iniciar a autenticação. Tenta novamente.", 503
+            from urllib.parse import urlencode
+            next_url = request.args.get("next", "")
+            query = urlencode({"next": next_url}) if next_url else ""
+            return redirect("/dashboard/login/google" + ("?" + query if query else ""), code=303)
 
     @bp.get("/auth/google/callback")
     def oauth_callback():
-        mode = session.get("login_mode")
-        if mode not in (("admin", "client") if include_client_routes else ("admin",)):
-            _clear_pending_login()
-            return "Autenticação inválida.", 403
-        target = (_client_target(session.get("client_target", "/dashboard/client/"))
-                  if mode == "client" else
-                  _admin_target(session.get("login_target", "/dashboard/")))
+        admin_target = _admin_target(
+            session.pop("login_admin_target", "/dashboard/"))
+        client_target = _client_target(
+            session.pop("login_client_target", "/dashboard/client/"))
         try:
             identity = oauth_flow.callback(state=request.args.get("state"),
                                            code=request.args.get("code"))
-            expected_role = "client" if mode == "client" else "superadmin"
-            if identity.role != expected_role:
+            if (not isinstance(identity, Identity) or identity.authenticated is not True
+                    or identity.role not in (("superadmin", "client")
+                                             if include_client_routes else ("superadmin",))):
                 sessions.invalidate()
                 return "Conta não autorizada.", 403
-            if mode == "client":
+            current = _signed_in(identity_service)
+            if (current is None or current.subject_id != identity.subject_id
+                    or current.role != identity.role):
+                sessions.invalidate()
+                return "Conta não autorizada.", 403
+            if identity.role == "client":
+                target = client_target
                 contexts = account_selection.contexts()
                 if not contexts:
                     sessions.invalidate()
@@ -177,9 +175,9 @@ def create_auth_blueprint(*, oauth_flow, identity_service, sessions, csrf,
                     return redirect(target, code=303)
                 session["context_target"] = target
                 return redirect("/dashboard/select-account", code=303)
-            return redirect(target, code=303)
+            return redirect(admin_target, code=303)
         except OAuthFlowError as exc:
-            if exc.code == "identity_not_authorized":
+            if exc.code in {"identity_not_authorized", "invalid_state", "invalid_code"}:
                 _clear_pending_login()
                 return "Conta não autorizada.", 403
             current_app.logger.warning("Authentication callback failed (%s)", exc.code)

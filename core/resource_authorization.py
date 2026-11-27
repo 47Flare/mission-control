@@ -94,7 +94,6 @@ class PluginResourceAuthorizationPolicy:
         object.__setattr__(self, "operations", MappingProxyType(dict(self.operations)))
 
     def validate_gateway_policy(self, policy):
-        """Check a host Gateway target against this plugin's operation contract."""
         operation_name = getattr(policy, "admin_operation", None)
         operation = self.operations.get(operation_name) if operation_name else None
         return bool(operation is not None

@@ -104,6 +104,7 @@ def _standalone_client_context(identity_service, client_access):
 
 def _sql_gateway_policy_is_ready(*, policy, target_id, gateway_host,
                                  broker_client, plugin_manager):
+    """Fail closed unless the selected SQL policy has its host operation and certificates."""
     expected = {
         "sql-manager.database": ("sql-manager:view", "view"),
         "sql-manager.database.write": ("sql-manager:sql-write", "sql-write"),
@@ -440,6 +441,18 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
     dev_environment = os.environ.get("CORE_ENVIRONMENT", "").strip().casefold() == "development"
     explicitly_noncommercial = os.environ.get("CORE_COMMERCIAL_PRODUCTION", "").strip() == "0"
     dev_test_users_host_enabled = dev_environment and explicitly_noncommercial
+    dev_test_automation_enabled = (dev_test_users_host_enabled
+        and os.environ.get("CORE_DEV_TEST_AUTOMATION_ENABLED", "").strip() == "1")
+    dev_test_automation_credentials = None
+    if dev_test_automation_enabled:
+        from .dev_test_automation import load_credentials, DevTestAgentCredentialError
+        dev_test_automation_credentials = os.environ.get(
+            "CORE_DEV_TEST_AUTOMATION_CREDENTIALS_FILE", "")
+        try:
+            load_credentials(dev_test_automation_credentials)
+        except DevTestAgentCredentialError as exc:
+            raise StandaloneConfigurationError(
+                "DEV test automation credentials are invalid") from exc
     administration = AdministrationStore(
         database_path, dev_test_users_host_enabled=dev_test_users_host_enabled)
     auth = create_local_auth_components(database_path, rate_limit_key=rate_limit_key,
@@ -535,12 +548,14 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         audit=auth.services.audit)
     gateway_readiness = {}
 
-    def sql_gateway_target_ready(*, target_id, account_id, server_id, resource_id):
+    def sql_gateway_target_ready(*, target_id, account_id, server_id, resource_id,
+                                 permission="sql-manager:view"):
         check = gateway_readiness.get("check")
         if not callable(check):
             return False
         return check(target_id=target_id, account_id=account_id,
-                     server_id=server_id, resource_id=resource_id)
+                     server_id=server_id, resource_id=resource_id,
+                     permission=permission)
 
     from .sql_manager_port import SqlManagerHostPort
     sql_manager_port = SqlManagerHostPort(
@@ -654,6 +669,7 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
     app.extensions["47flare.standalone.config"] = config
     app.extensions["47flare.administration.store"] = administration
     app.extensions["47flare.dev_test_users.host_enabled"] = dev_test_users_host_enabled
+    app.extensions["47flare.dev_test_automation.enabled"] = dev_test_automation_enabled
     app.extensions["47flare.plugin_configuration.store"] = plugin_config
     app.extensions["47flare.resource_registry"] = resource_registry
     app.extensions["47flare.plugin_event_outbox"] = event_outbox
@@ -676,15 +692,22 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
     except Exception as exc:
         raise StandaloneConfigurationError("standalone application gateway configuration is invalid") from exc
     if gateway_host is not None:
-        def check_sql_gateway_target(*, target_id, account_id, server_id, resource_id):
+        def check_sql_gateway_target(*, target_id, account_id, server_id, resource_id,
+                                     permission="sql-manager:view"):
             policies = [policy for (_gateway, target), policy in gateway_host.policies.items()
                         if target == target_id]
             if len(policies) != 1:
                 return False
             policy = policies[0]
-            if not _sql_gateway_policy_is_ready(
+            expected_required = (("sql-manager:view", "sql-manager:sql-write")
+                                 if permission == "sql-manager:sql-write"
+                                 else ("sql-manager:view",))
+            if (not _sql_gateway_policy_is_ready(
                     policy=policy, target_id=target_id, gateway_host=gateway_host,
-                    broker_client=broker_client, plugin_manager=manager):
+                    broker_client=broker_client, plugin_manager=manager)
+                    or policy.permission != permission
+                    or tuple(policy.required_permissions) != expected_required
+                    or permission not in manager.permissions):
                 return False
             try:
                 from flask import session as current_session
@@ -694,6 +717,7 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
                     host=gateway_host, identity_service=manager.services.identity,
                     administration=administration, plugin_manager=manager,
                     resource_registry=resource_registry,
+                    admin_resource_authorization=resource_authorization,
                     issue_admin_authorization=False)
                 # The configured private SQL endpoint must be a server
                 # assigned to this account; _config_resolver above also
@@ -720,6 +744,16 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
     from .transactional_mail import CoreTransactionalMailer
     mailer = CoreTransactionalMailer.from_environment()
     app.extensions["47flare.core_transactional_mailer"] = mailer
+    from .password_recovery import (PasswordRecoveryStore,
+                                    configured_public_origin,
+                                    register_password_recovery)
+    recovery_store = PasswordRecoveryStore(database_path, key=rate_limit_key)
+    recovery_store.initialize_schema()
+    register_password_recovery(
+        app, store=recovery_store, csrf=auth.csrf, mailer=mailer,
+        public_origin=configured_public_origin())
+    from .password_recovery_pages import register_password_recovery_pages
+    register_password_recovery_pages(app, csrf=auth.csrf)
     from .notifications import NotificationDispatcher
     notification_policies = {
         plugin_id: source.manifest.notification_events
@@ -742,6 +776,10 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
                                  auth.csrf, manager)
     from .administration_routes import register_administration_routes
     register_administration_routes(app, administration, getattr(auth, "client_access", None))
+    if dev_test_automation_enabled:
+        from .dev_test_automation import create_blueprint
+        app.register_blueprint(create_blueprint(
+            store=administration, credentials_path=dev_test_automation_credentials))
     from .phase_b_routes import register_phase_b_routes
     register_phase_b_routes(app, administration)
     if getattr(auth, "client_access", None) is not None:
@@ -787,7 +825,9 @@ def _serve_application_gateway_host(instance_root: str | Path, bind: str, port: 
                                     client_ca: str | Path) -> int:
     from .application_gateway import (create_gateway_authorization_app,
                                       create_mtls_server)
-    core_app = create_standalone_app(instance_root)
+    # This isolated mTLS authorization service must never acknowledge plugin
+    # composition on behalf of the separately running Dashboard process.
+    core_app = create_standalone_app(instance_root, acknowledge_plugin_state=False)
     host = core_app.extensions.get("47flare.application_gateway.host")
     if host is None:
         raise SystemExit("application gateway host allowlist is not configured")
