@@ -1271,6 +1271,47 @@ class PluginIntegrationTests(unittest.TestCase):
             state["identity"] = Identity("synthetic-client", "acct_a", "client", True)
             self.assertEqual(client.post("/servers-manager/databases", data={"csrf_token": token}).status_code, 403)
 
+    def test_admin_can_read_synced_server_registry_id_for_hosting_account_only(self):
+        import re
+        with tempfile.TemporaryDirectory() as tmp:
+            app, state, registry = self._app(tmp)
+            client = app.test_client()
+            page = client.get("/servers-manager/new")
+            token = re.search(r'name="csrf_token" value="([^\"]+)"', page.get_data(as_text=True)).group(1)
+            server_form = form(name="Synthetic Registry host")
+            server_form.update(csrf_token=token, account_ids=["acct_a"])
+            self.assertEqual(client.post("/servers-manager", data=server_form).status_code, 303)
+            store = InventoryStore(str(Path(tmp) / "inventory.sqlite3"))
+            server_id = store.list_servers()[0]["id"]
+
+            page = client.get("/servers-manager/hostings/new")
+            token = re.search(r'name="csrf_token" value="([^\"]+)"', page.get_data(as_text=True)).group(1)
+            hosting_form = {"csrf_token": token, "name": "Synthetic Registry hosting",
+                "hosting_type": "shared", "status": "active", "environment": "development",
+                "host_ref": f"server:{server_id}", "account_ids": ["acct_a"], "description": "synthetic"}
+            response = client.post("/servers-manager/hostings", data=hosting_form)
+            self.assertEqual(response.status_code, 303)
+            hosting_id = response.headers["Location"].rstrip("/").split("/")[-1]
+
+            response = client.get(f"/servers-manager/hostings/{hosting_id}/registry-server-id?account_id=acct_a")
+            self.assertEqual(response.status_code, 200)
+            payload = response.get_json()
+            self.assertEqual(payload["account_id"], "acct_a")
+            self.assertEqual(payload["relation_type"], "servers-manager.server.hosts_hosting")
+            self.assertTrue(payload["server_registry_id"].startswith("res_"))
+            self.assertNotEqual(payload["server_registry_id"], server_id)
+            self.assertTrue(payload["hosting_registry_id"].startswith("res_"))
+            self.assertTrue(any(call[0] == "relate"
+                                and call[1] == payload["server_registry_id"]
+                                and call[3] == payload["hosting_registry_id"]
+                                for call in registry.calls))
+            self.assertEqual(client.get(
+                f"/servers-manager/hostings/{hosting_id}/registry-server-id?account_id=acct_b").status_code, 404)
+
+            state["identity"] = Identity("synthetic-client-b", "acct_b", "client", True)
+            self.assertEqual(client.get(
+                f"/servers-manager/hostings/{hosting_id}/registry-server-id?account_id=acct_a").status_code, 403)
+
     def test_database_pages_support_admin_create_edit_and_core_csrf(self):
         import re
         with tempfile.TemporaryDirectory() as tmp:

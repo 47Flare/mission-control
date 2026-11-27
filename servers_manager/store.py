@@ -1311,6 +1311,34 @@ class InventoryStore:
         item["sites"] = [row for row in self.list_sites() if row["hosting_id"] == ident]
         return item
 
+    def hosting_server_registry_identity(self, ident, account_id):
+        """Return the server Registry ID only for a fully synced account edge."""
+        hosting = self._logical_get("hosting", ident)
+        if (hosting is None or hosting["status"] != "active"
+                or account_id not in hosting["accounts"]
+                or hosting["host_kind"] != "server"):
+            return None
+        server = self.get(hosting["host_id"])
+        if (server is None or server["status"] != "active"
+                or account_id not in self.accounts(server["id"])):
+            return None
+        if any(row["account_id"] == account_id for row in self._logical_pending("hosting", ident)):
+            return None
+        if any(row["account_id"] == account_id for row in self._pending(server["id"])):
+            return None
+        server_ref = self._ref(server["id"], account_id)
+        hosting_ref = self._logical_ref("hosting", ident, account_id)
+        relation = self._logical_relation("hosting", ident, account_id)
+        if not server_ref or not hosting_ref or not relation:
+            return None
+        if (relation["relation_type"] != "servers-manager.server.hosts_hosting"
+                or relation["host_kind"] != "server"
+                or relation["host_id"] != server["id"]
+                or relation["source_resource_id"] != server_ref["resource_id"]
+                or relation["target_resource_id"] != hosting_ref["resource_id"]):
+            return None
+        return server_ref["resource_id"]
+
     def _create_logical(self, kind, form, parent_id, host_kind, host_id, account_ids):
         values = self._normalize_logical(kind, _mapping(form))
         accounts = self._accounts(account_ids)

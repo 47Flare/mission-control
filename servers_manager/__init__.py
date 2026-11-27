@@ -5,7 +5,7 @@ import re
 import sys
 
 from flask import (Blueprint, abort, current_app, redirect, render_template_string,
-                   request, url_for)
+                   jsonify, request, url_for)
 
 from .store import (InventoryStore, InventoryValidationError, RegistryRelationFailure,
                     RegistrySyncError)
@@ -728,6 +728,27 @@ class ServersManagerPlugin:
                 archive_url=url_for("servers_manager.hosting_archive", hosting_key=hosting_key),
                 children=item["sites"])
 
+        @bp.get("/servers-manager/hostings/<hosting_key>/registry-server-id")
+        def hosting_registry_server_id(hosting_key):
+            _identity(context)
+            account_id = request.args.get("account_id", "").strip()
+            if not account_id:
+                abort(400)
+            item = self._store._logical_get("hosting", hosting_key)
+            if item is None or account_id not in item["accounts"]:
+                abort(404)
+            server_registry_id = self._store.hosting_server_registry_identity(hosting_key, account_id)
+            if server_registry_id is None:
+                abort(409)
+            relation = self._store._logical_relation("hosting", hosting_key, account_id)
+            hosting_ref = self._store._logical_ref("hosting", hosting_key, account_id)
+            return jsonify({
+                "account_id": account_id,
+                "hosting_registry_id": hosting_ref["resource_id"],
+                "server_registry_id": server_registry_id,
+                "relation_type": relation["relation_type"],
+            })
+
         @bp.get("/servers-manager/hostings/<hosting_key>/edit")
         def hosting_edit(hosting_key):
             _identity(context)
@@ -1264,6 +1285,7 @@ class ServersManagerPlugin:
             "hosting_new": {"GET": "core:authenticated"},
             "hosting_create": {"POST": "core:authenticated"},
             "hosting_detail": {"GET": "core:authenticated"},
+            "hosting_registry_server_id": {"GET": "core:authenticated"},
             "hosting_edit": {"GET": "core:authenticated"},
             "hosting_update": {"POST": "core:authenticated"},
             "hosting_archive": {"POST": "core:authenticated"},
