@@ -7,7 +7,29 @@ import sys
 from flask import (Blueprint, abort, current_app, redirect, render_template_string,
                    request, url_for)
 
-from .store import InventoryStore, InventoryValidationError, RegistrySyncError
+from .store import (InventoryStore, InventoryValidationError, RegistryRelationFailure,
+                    RegistrySyncError)
+
+
+def _sync_error_fields(exc):
+    """Return only validated error identifiers for operational logs."""
+    if isinstance(exc, RegistryRelationFailure):
+        return exc.registry_error_class, exc.registry_error_code
+    error_class = type(exc).__name__
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", error_class):
+        error_class = "UnknownError"
+    error_code = "unclassified"
+    if isinstance(exc, RegistrySyncError):
+        candidate = str(exc)
+        if re.fullmatch(r"[a-z][a-z0-9_]{0,79}", candidate):
+            error_code = candidate
+    return error_class, error_code
+
+
+def _log_sync_pending(event, exc):
+    error_class, error_code = _sync_error_fields(exc)
+    current_app.logger.warning("%s error_class=%s error_code=%s",
+                               event, error_class, error_code)
 
 
 def _package_root():
@@ -355,8 +377,8 @@ class ServersManagerPlugin:
             for label, retry in stages:
                 try:
                     retry()
-                except Exception:
-                    current_app.logger.warning("servers_manager_%s_retry_pending", label)
+                except Exception as exc:
+                    _log_sync_pending("servers_manager_%s_retry_pending" % label, exc)
 
         def logical_page(kind, mode, **values):
             lang = localized()
@@ -459,8 +481,8 @@ class ServersManagerPlugin:
                 return redirect(url_for("servers_manager.detail", server_id=server["id"], message="created"), code=303)
             except InventoryValidationError:
                 abort(400)
-            except Exception:
-                current_app.logger.warning("servers_manager_create_sync_pending")
+            except Exception as exc:
+                _log_sync_pending("servers_manager_create_sync_pending", exc)
                 return redirect(url_for("servers_manager.index", error="sync"), code=303)
 
         @bp.get("/servers-manager/<server_id>")
@@ -522,8 +544,8 @@ class ServersManagerPlugin:
                 abort(400)
             except KeyError:
                 abort(404)
-            except Exception:
-                current_app.logger.warning("servers_manager_update_sync_pending")
+            except Exception as exc:
+                _log_sync_pending("servers_manager_update_sync_pending", exc)
                 return redirect(url_for("servers_manager.detail", server_id=server_id, error="sync"), code=303)
 
         @bp.post("/servers-manager/<server_id>/archive")
@@ -537,8 +559,8 @@ class ServersManagerPlugin:
                 return redirect(url_for("servers_manager.detail", server_id=server_id, message="archived"), code=303)
             except KeyError:
                 abort(404)
-            except Exception:
-                current_app.logger.warning("servers_manager_archive_sync_pending")
+            except Exception as exc:
+                _log_sync_pending("servers_manager_archive_sync_pending", exc)
                 return redirect(url_for("servers_manager.detail", server_id=server_id, error="sync"), code=303)
 
         @bp.get("/servers-manager/instances")
@@ -574,8 +596,8 @@ class ServersManagerPlugin:
                 return redirect(url_for("servers_manager.instance_detail", instance_id=item["id"]), code=303)
             except InventoryValidationError:
                 abort(400)
-            except Exception:
-                current_app.logger.warning("servers_manager_instance_create_sync_pending")
+            except Exception as exc:
+                _log_sync_pending("servers_manager_instance_create_sync_pending", exc)
                 return redirect(url_for("servers_manager.instance_index"), code=303)
 
         @bp.get("/servers-manager/instances/<instance_id>")
@@ -631,8 +653,8 @@ class ServersManagerPlugin:
                 abort(400)
             except KeyError:
                 abort(404)
-            except Exception:
-                current_app.logger.warning("servers_manager_instance_update_sync_pending")
+            except Exception as exc:
+                _log_sync_pending("servers_manager_instance_update_sync_pending", exc)
                 return redirect(url_for("servers_manager.instance_detail", instance_id=instance_id), code=303)
 
         @bp.post("/servers-manager/instances/<instance_id>/archive")
@@ -647,8 +669,8 @@ class ServersManagerPlugin:
                 abort(400)
             except KeyError:
                 abort(404)
-            except Exception:
-                current_app.logger.warning("servers_manager_instance_archive_sync_pending")
+            except Exception as exc:
+                _log_sync_pending("servers_manager_instance_archive_sync_pending", exc)
                 return redirect(url_for("servers_manager.instance_detail", instance_id=instance_id), code=303)
 
         @bp.get("/servers-manager/hostings")
@@ -681,8 +703,8 @@ class ServersManagerPlugin:
                 return redirect(url_for("servers_manager.hosting_detail", hosting_key=item["id"]), code=303)
             except InventoryValidationError:
                 abort(400)
-            except Exception:
-                current_app.logger.warning("servers_manager_hosting_create_sync_pending")
+            except Exception as exc:
+                _log_sync_pending("servers_manager_hosting_create_sync_pending", exc)
                 return redirect(url_for("servers_manager.hosting_index"), code=303)
 
         @bp.get("/servers-manager/hostings/<hosting_key>")
@@ -731,8 +753,8 @@ class ServersManagerPlugin:
                 abort(400)
             except KeyError:
                 abort(404)
-            except Exception:
-                current_app.logger.warning("servers_manager_hosting_update_sync_pending")
+            except Exception as exc:
+                _log_sync_pending("servers_manager_hosting_update_sync_pending", exc)
                 return redirect(url_for("servers_manager.hosting_detail", hosting_key=hosting_key), code=303)
 
         @bp.post("/servers-manager/hostings/<hosting_key>/archive")
@@ -747,8 +769,8 @@ class ServersManagerPlugin:
                 abort(400)
             except KeyError:
                 abort(404)
-            except Exception:
-                current_app.logger.warning("servers_manager_hosting_archive_sync_pending")
+            except Exception as exc:
+                _log_sync_pending("servers_manager_hosting_archive_sync_pending", exc)
                 return redirect(url_for("servers_manager.hosting_detail", hosting_key=hosting_key), code=303)
 
         @bp.get("/servers-manager/sites")
@@ -780,8 +802,8 @@ class ServersManagerPlugin:
                 return redirect(url_for("servers_manager.site_detail", site_id=item["id"]), code=303)
             except InventoryValidationError:
                 abort(400)
-            except Exception:
-                current_app.logger.warning("servers_manager_site_create_sync_pending")
+            except Exception as exc:
+                _log_sync_pending("servers_manager_site_create_sync_pending", exc)
                 return redirect(url_for("servers_manager.site_index"), code=303)
 
         @bp.get("/servers-manager/sites/<site_id>")
@@ -835,8 +857,8 @@ class ServersManagerPlugin:
                 abort(400)
             except KeyError:
                 abort(404)
-            except Exception:
-                current_app.logger.warning("servers_manager_site_update_sync_pending")
+            except Exception as exc:
+                _log_sync_pending("servers_manager_site_update_sync_pending", exc)
                 return redirect(url_for("servers_manager.site_detail", site_id=site_id), code=303)
 
         @bp.post("/servers-manager/sites/<site_id>/archive")
@@ -851,8 +873,8 @@ class ServersManagerPlugin:
                 abort(400)
             except KeyError:
                 abort(404)
-            except Exception:
-                current_app.logger.warning("servers_manager_site_archive_sync_pending")
+            except Exception as exc:
+                _log_sync_pending("servers_manager_site_archive_sync_pending", exc)
                 return redirect(url_for("servers_manager.site_detail", site_id=site_id), code=303)
 
         def directory_page(mode, **values):
@@ -896,8 +918,8 @@ class ServersManagerPlugin:
                 return redirect(url_for("servers_manager.directory_detail", directory_key=item["id"]), code=303)
             except InventoryValidationError:
                 abort(400)
-            except Exception:
-                current_app.logger.warning("servers_manager_directory_create_sync_pending")
+            except Exception as exc:
+                _log_sync_pending("servers_manager_directory_create_sync_pending", exc)
                 return redirect(url_for("servers_manager.directory_index"), code=303)
 
         @bp.get("/servers-manager/directories/<directory_key>")
@@ -960,8 +982,8 @@ class ServersManagerPlugin:
                 abort(400)
             except KeyError:
                 abort(404)
-            except Exception:
-                current_app.logger.warning("servers_manager_directory_update_sync_pending")
+            except Exception as exc:
+                _log_sync_pending("servers_manager_directory_update_sync_pending", exc)
                 return redirect(url_for("servers_manager.directory_detail", directory_key=directory_key), code=303)
 
         @bp.post("/servers-manager/directories/<directory_key>/archive")
@@ -974,8 +996,8 @@ class ServersManagerPlugin:
                 return redirect(url_for("servers_manager.directory_index"), code=303)
             except KeyError:
                 abort(404)
-            except Exception:
-                current_app.logger.warning("servers_manager_directory_archive_sync_pending")
+            except Exception as exc:
+                _log_sync_pending("servers_manager_directory_archive_sync_pending", exc)
                 return redirect(url_for("servers_manager.directory_detail", directory_key=directory_key), code=303)
 
         def database_page(kind, mode, **values):
@@ -1051,8 +1073,8 @@ class ServersManagerPlugin:
                 return redirect(url_for("servers_manager.database_service_detail", service_key=item["id"]), code=303)
             except InventoryValidationError:
                 abort(400)
-            except Exception:
-                current_app.logger.warning("servers_manager_database_service_create_sync_pending")
+            except Exception as exc:
+                _log_sync_pending("servers_manager_database_service_create_sync_pending", exc)
                 return redirect(url_for("servers_manager.database_service_index"), code=303)
 
         @bp.get("/servers-manager/database-services/<service_key>")
@@ -1106,8 +1128,8 @@ class ServersManagerPlugin:
                 abort(400)
             except KeyError:
                 abort(404)
-            except Exception:
-                current_app.logger.warning("servers_manager_database_service_update_sync_pending")
+            except Exception as exc:
+                _log_sync_pending("servers_manager_database_service_update_sync_pending", exc)
                 return redirect(url_for("servers_manager.database_service_detail", service_key=service_key), code=303)
 
         @bp.post("/servers-manager/database-services/<service_key>/archive")
@@ -1122,8 +1144,8 @@ class ServersManagerPlugin:
                 abort(400)
             except KeyError:
                 abort(404)
-            except Exception:
-                current_app.logger.warning("servers_manager_database_service_archive_sync_pending")
+            except Exception as exc:
+                _log_sync_pending("servers_manager_database_service_archive_sync_pending", exc)
                 return redirect(url_for("servers_manager.database_service_detail", service_key=service_key), code=303)
 
         @bp.get("/servers-manager/databases")
@@ -1151,8 +1173,8 @@ class ServersManagerPlugin:
                 return redirect(url_for("servers_manager.database_detail", db_key=item["id"]), code=303)
             except InventoryValidationError:
                 abort(400)
-            except Exception:
-                current_app.logger.warning("servers_manager_database_create_sync_pending")
+            except Exception as exc:
+                _log_sync_pending("servers_manager_database_create_sync_pending", exc)
                 return redirect(url_for("servers_manager.database_index"), code=303)
 
         @bp.get("/servers-manager/databases/<db_key>")
@@ -1205,8 +1227,8 @@ class ServersManagerPlugin:
                 abort(400)
             except KeyError:
                 abort(404)
-            except Exception:
-                current_app.logger.warning("servers_manager_database_update_sync_pending")
+            except Exception as exc:
+                _log_sync_pending("servers_manager_database_update_sync_pending", exc)
                 return redirect(url_for("servers_manager.database_detail", db_key=db_key), code=303)
 
         @bp.post("/servers-manager/databases/<db_key>/archive")
@@ -1219,8 +1241,8 @@ class ServersManagerPlugin:
                 return redirect(url_for("servers_manager.database_index"), code=303)
             except KeyError:
                 abort(404)
-            except Exception:
-                current_app.logger.warning("servers_manager_database_archive_sync_pending")
+            except Exception as exc:
+                _log_sync_pending("servers_manager_database_archive_sync_pending", exc)
                 return redirect(url_for("servers_manager.database_detail", db_key=db_key), code=303)
 
         context.add_blueprint(bp, policies={

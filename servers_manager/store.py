@@ -19,6 +19,31 @@ class RegistrySyncError(RuntimeError):
     pass
 
 
+class RegistryRelationFailure(RegistrySyncError):
+    """Safe diagnostic envelope for a failed host Registry relation call."""
+
+    def __init__(self, exc):
+        error_class = type(exc).__name__
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", error_class):
+            error_class = "UnknownRegistryError"
+        error_code = "unclassified"
+        if error_class in {"ResourceRegistryError", "ResourceRegistryDenied",
+                           "ResourceRegistryConflict"}:
+            candidate = str(exc)
+            if re.fullmatch(r"[a-z][a-z0-9_]{0,79}", candidate):
+                error_code = candidate
+        self.registry_error_class = error_class
+        self.registry_error_code = error_code
+        super().__init__("registry_relation_publish_failed")
+
+
+def _registry_relate(registry, source_id, relation_type, target_id):
+    try:
+        return registry.relate(source_id, relation_type, target_id)
+    except Exception as exc:
+        raise RegistryRelationFailure(exc) from exc
+
+
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}\Z")
 _TEXT = {
     "name": 120, "description": 1000, "server_type": 32,
@@ -1068,7 +1093,8 @@ class InventoryStore:
                             raise
                     self._drop_relation(ident, account)
                     relation = None
-                linked = registry.relate(resource_id, relation_type, host_ref["resource_id"])
+                linked = _registry_relate(registry, resource_id, relation_type,
+                                          host_ref["resource_id"])
                 self._save_instance(task, resource_id, revision, linked)
             else:
                 if relation:
@@ -1909,7 +1935,8 @@ class InventoryStore:
                                      row["source_resource_id"] == edge["source_id"] and
                                      row["target_resource_id"] == edge["target_id"]), None)
                     if existing is None:
-                        linked = registry.relate(edge["source_id"], edge["relation_type"], edge["target_id"])
+                        linked = _registry_relate(registry, edge["source_id"],
+                                                  edge["relation_type"], edge["target_id"])
                         self._directory_checkpoint_relation(task, edge, linked)
                 if self._directory_intent_matches(task, "active"):
                     self._directory_finish_active(task)
@@ -2551,7 +2578,8 @@ class InventoryStore:
                 for edge in desired_edges:
                     existing = current_by_key.get(edge["key"])
                     if existing is None:
-                        linked = registry.relate(edge["source_id"], edge["relation_type"], edge["target_id"])
+                        linked = _registry_relate(registry, edge["source_id"],
+                                                  edge["relation_type"], edge["target_id"])
                         self._database_checkpoint_relation(kind, ident, task, edge, linked)
                 if self._database_intent_matches(kind, ident, task, "active"):
                     self._database_finish_active(kind, ident, task)
@@ -2747,7 +2775,7 @@ class InventoryStore:
                         if not (type(exc).__name__ == "ResourceRegistryDenied" and str(exc) == "relation_not_owned"):
                             raise
                     self._drop_logical_relation(kind, ident, account)
-                linked = registry.relate(source_id, relation_type, target_id)
+                linked = _registry_relate(registry, source_id, relation_type, target_id)
                 self._logical_checkpoint(kind, task, resource_id, revision, linked, source_id, target_id)
             else:
                 if kind == "site":

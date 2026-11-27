@@ -13,8 +13,9 @@ from core.resource_registry import (ResourceRegistryDenied,
                                     SQLiteResourceRegistry)
 from core.administration import AdministrationStore
 from core.account_context import SuperadminAccountContextResolver
-from servers_manager import create_plugin
-from servers_manager.store import InventoryStore, InventoryValidationError
+from servers_manager import _sync_error_fields, create_plugin
+from servers_manager.store import (InventoryStore, InventoryValidationError,
+                                   RegistryRelationFailure)
 
 
 def form(name="edge-01", **changes):
@@ -84,6 +85,14 @@ class InventoryStoreTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.store = InventoryStore(str(Path(self.temp.name) / "store" / "inventory.sqlite3"))
         self.registry = FakeRegistry()
+
+    def test_relation_failure_logs_only_validated_class_and_code(self):
+        safe = RegistryRelationFailure(ResourceRegistryDenied("relation_not_declared"))
+        self.assertEqual(_sync_error_fields(safe),
+                         ("ResourceRegistryDenied", "relation_not_declared"))
+        unsafe = RegistryRelationFailure(RuntimeError("token=secret_value"))
+        self.assertEqual(_sync_error_fields(unsafe), ("RuntimeError", "unclassified"))
+        self.assertNotIn("secret_value", repr(_sync_error_fields(unsafe)))
 
     def test_create_has_stable_id_and_own_timestamps(self):
         item = self.store.create(form(), "acct_a")
@@ -653,8 +662,10 @@ class PluginIntegrationTests(unittest.TestCase):
                 def relate(self, *args, **kwargs): raise RuntimeError("relation temporarily unavailable")
                 def invalidate(self, *args, **kwargs): return view.invalidate(*args, **kwargs)
                 def unrelate(self, *args, **kwargs): return view.unrelate(*args, **kwargs)
-            with self.assertRaisesRegex(RuntimeError, "temporarily unavailable"):
+            with self.assertRaises(RegistryRelationFailure) as failure:
                 inventory.sync_instance(vm["id"], RelationUnavailable(), resolver)
+            self.assertEqual(failure.exception.registry_error_class, "RuntimeError")
+            self.assertEqual(failure.exception.registry_error_code, "unclassified")
             self.assertIsNotNone(inventory._instance_ref(vm["id"], account_a))
             self.assertEqual(inventory.get_instance(vm["id"])["registry_sync"], "pending")
             inventory.sync_instance(vm["id"], view, resolver)
@@ -692,15 +703,17 @@ class PluginIntegrationTests(unittest.TestCase):
                 def relate(self, source_id, relation_type, target_id):
                     if relation_type == self.relation_type and not self.failed:
                         self.failed = True
-                        raise RuntimeError("synthetic relation interruption")
+                        raise ResourceRegistryDenied("resource_relation_not_authorized")
                     return view.relate(source_id, relation_type, target_id)
             hosting = inventory.create_hosting({"name": "Synthetic Hosting", "hosting_type": "shared",
                                                 "status": "active", "environment": "development",
                                                 "description": "not published"},
                                                "virtual_machine", vm["id"], account_a)
             hosting_sync = FailRelationOnce("servers-manager.virtual_machine.hosts_hosting")
-            with self.assertRaisesRegex(RuntimeError, "synthetic relation interruption"):
+            with self.assertRaises(RegistryRelationFailure) as failure:
                 inventory.sync_logical("hosting", hosting["id"], hosting_sync, resolver)
+            self.assertEqual(failure.exception.registry_error_class, "ResourceRegistryDenied")
+            self.assertEqual(failure.exception.registry_error_code, "resource_relation_not_authorized")
             hosting_ref = inventory._logical_ref("hosting", hosting["id"], account_a)
             self.assertEqual(inventory._logical_get("hosting", hosting["id"])["registry_sync"], "pending")
             inventory.sync_logical("hosting", hosting["id"], view, resolver)
@@ -736,8 +749,10 @@ class PluginIntegrationTests(unittest.TestCase):
                                           "status": "active", "environment": "development",
                                           "description": "private notes"}, hosting["id"], account_a)
             site_sync = FailRelationOnce("servers-manager.hosting.contains_site")
-            with self.assertRaisesRegex(RuntimeError, "synthetic relation interruption"):
+            with self.assertRaises(RegistryRelationFailure) as failure:
                 inventory.sync_logical("site", site["id"], site_sync, resolver)
+            self.assertEqual(failure.exception.registry_error_class, "ResourceRegistryDenied")
+            self.assertEqual(failure.exception.registry_error_code, "resource_relation_not_authorized")
             site_ref = inventory._logical_ref("site", site["id"], account_a)
             self.assertEqual(inventory._logical_get("site", site["id"])["registry_sync"], "pending")
             inventory.sync_logical("site", site["id"], view, resolver)
@@ -842,8 +857,10 @@ class PluginIntegrationTests(unittest.TestCase):
                 "database_name": "private_schema", "status": "active", "environment": "development",
                 "description": "private"}, database_service["id"], account_a, [site_two["id"], remote_site["id"]])
             database_sync = FailRelationOnce("servers-manager.site.uses_database")
-            with self.assertRaisesRegex(RuntimeError, "synthetic relation interruption"):
+            with self.assertRaises(RegistryRelationFailure) as failure:
                 inventory.sync_database_resource("database", database["id"], database_sync, resolver)
+            self.assertEqual(failure.exception.registry_error_class, "ResourceRegistryDenied")
+            self.assertEqual(failure.exception.registry_error_code, "resource_relation_not_authorized")
             self.assertIsNotNone(inventory._database_ref("database", database["id"], account_a))
             self.assertEqual(inventory.get_database(database["id"])["registry_sync"], "pending")
             inventory.sync_database_resource("database", database["id"], view, resolver)
