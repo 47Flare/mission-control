@@ -6,11 +6,20 @@ private DEV configuration.
 
 ## Compatibility
 
-The loader continues to accept `format: 1` with the original fixed
-`sharedhost-demo6-dev` / `demo6-dev` projection. It normalizes that legacy
-configuration in memory to one agent and one profile. The existing private
-configuration therefore needs no migration and the existing demo6 binding is
-unchanged.
+The loader accepts `format: 1` with the existing fixed agent
+`sharedhost-demo6-dev` and its host-owned control/listener pins. Its
+`agent_config.hostings` map may contain up to 32 explicitly authorized
+profiles; each entry retains the legacy shape `profile-ref: {"hosting_id":
+"agent-side-hosting-id"}`. The original `demo6-dev` / `demo6` entry remains
+valid without migration. Each top-level binding must reference one configured
+profile and exactly match that profile's agent-side hosting ID. Registry
+account, hosting and server IDs are taken only from the explicit binding tuple;
+the configured target resolver revalidates account context, Registry
+resources, relations and permission on each resolution. Unknown or ambiguous
+profiles, mismatched IDs, and cross-account/resource requests fail closed.
+
+`format: 2` remains the multi-agent format described below. It is still
+available when separate agent control endpoints or listener pins are needed.
 
 ## v2 shape
 
@@ -53,8 +62,7 @@ host-owned; callers cannot supply or select either.
 
 ## Deployment note
 
-The current private DEV file remains format 1 and still has only the demo6
-agent/profile/binding. A second agent, profile and synthetic Registry binding
-must be provisioned separately by the SFTP/host operator after this Core
-support is published. No second agent was contacted or configured by this
-change.
+The private DEV file was not changed by this Core update. A second profile and
+synthetic Registry binding must be provisioned separately by the SFTP/host
+operator after this support is published. No second profile was contacted or
+configured by this change.

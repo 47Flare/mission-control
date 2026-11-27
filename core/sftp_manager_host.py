@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 _CONFIG_NAME = "sftp-manager-host.json"
 _CONFIG_KEYS = {"format", "agent_config", "bindings"}
 _AGENT_ID = "sharedhost-demo6-dev"
-_AGENT_PROFILES = {"demo6-dev": {"hosting_id": "demo6"}}
+_LEGACY_PROFILE_LIMIT = 32
 _SFTP_ENDPOINT = "192.168.1.101"
 _SFTP_PORT = 2222
 _CONTROL_ENDPOINT = "https://10.50.0.101:9443"
@@ -101,31 +101,55 @@ def load_sftp_host_configuration(instance_root: str | Path):
 
 
 def _normalize_legacy_agent_config(agent_config, bindings):
-    """Keep the original demo6-only instance file valid without edits."""
+    """Normalize the legacy single-agent format with explicit profiles.
+
+    ``agent_config.hostings`` is a host-owned allowlist. Each binding carries
+    the exact Registry account/hosting/server tuple and must select one of
+    these profile references and its exact agent-side hosting ID.
+    """
     if (not isinstance(agent_config, dict)
             or set(agent_config) != {"server_id", "hostings"}
-            or agent_config["server_id"] != _AGENT_ID
-            or agent_config["hostings"] != _AGENT_PROFILES):
+            or agent_config["server_id"] != _AGENT_ID):
         raise SftpHostConfigurationError("sftp_host_agent_projection_invalid")
-    server_ids = sorted({item.get("server_resource_id") for item in bindings
-                         if isinstance(item, dict)
-                         and isinstance(item.get("server_resource_id"), str)})
-    hosting_ids = sorted({item.get("hosting_id") for item in bindings
-                          if isinstance(item, dict)
-                          and isinstance(item.get("hosting_id"), str)})
-    profile = {
-        "hosting_id": "demo6",
-        "registry_server_ids": server_ids,
-        "registry_hosting_ids": hosting_ids,
-        "endpoint": _SFTP_ENDPOINT,
-        "port": _SFTP_PORT,
-        "host_key_fingerprint": _HOST_KEY_FINGERPRINT,
-        "capabilities": sorted(_CAPABILITIES),
-    }
+    raw_profiles = agent_config.get("hostings")
+    if (not isinstance(raw_profiles, dict) or not raw_profiles
+            or len(raw_profiles) > _LEGACY_PROFILE_LIMIT):
+        raise SftpHostConfigurationError("sftp_host_profiles_invalid")
+    profiles = {}
+    agent_hosting_ids = set()
+    for profile_ref, item in raw_profiles.items():
+        if (not isinstance(profile_ref, str)
+                or not _PROFILE_REF_RE.fullmatch(profile_ref)
+                or not isinstance(item, dict) or set(item) != {"hosting_id"}
+                or not _valid_identifier(item.get("hosting_id"))
+                or item["hosting_id"] in agent_hosting_ids):
+            raise SftpHostConfigurationError("sftp_host_profile_invalid")
+        agent_hosting_ids.add(item["hosting_id"])
+        profile_bindings = [binding for binding in bindings
+                            if isinstance(binding, dict)
+                            and binding.get("agent_id") == _AGENT_ID
+                            and binding.get("administrative_ref") == profile_ref
+                            and binding.get("agent_hosting_id") == item["hosting_id"]]
+        profiles[profile_ref] = {
+            "hosting_id": item["hosting_id"],
+            "registry_account_ids": sorted({binding["account_id"]
+                for binding in profile_bindings
+                if _valid_identifier(binding.get("account_id"))}),
+            "registry_server_ids": sorted({binding["server_resource_id"]
+                for binding in profile_bindings
+                if _valid_identifier(binding.get("server_resource_id"))}),
+            "registry_hosting_ids": sorted({binding["hosting_id"]
+                for binding in profile_bindings
+                if _valid_identifier(binding.get("hosting_id"))}),
+            "endpoint": _SFTP_ENDPOINT,
+            "port": _SFTP_PORT,
+            "host_key_fingerprint": _HOST_KEY_FINGERPRINT,
+            "capabilities": sorted(_CAPABILITIES),
+        }
     return {"agents": {
         _AGENT_ID: {
             "control_endpoint": _CONTROL_ENDPOINT,
-            "profiles": {"demo6-dev": profile},
+            "profiles": profiles,
         }
     }}
 
@@ -187,11 +211,20 @@ def _binding_matches_agent_profile(binding, agent_config):
             or set(capabilities) != _CAPABILITIES):
         return False
     agent_id = binding.get("agent_id")
+    if not isinstance(agent_id, str):
+        return False
     agent = agent_config["agents"].get(agent_id)
     if not isinstance(agent, dict):
         return False
-    profile = agent["profiles"].get(binding.get("administrative_ref"))
+    administrative_ref = binding.get("administrative_ref")
+    if not isinstance(administrative_ref, str):
+        return False
+    profile = agent["profiles"].get(administrative_ref)
     if not isinstance(profile, dict):
+        return False
+    registry_accounts = profile.get("registry_account_ids")
+    if (registry_accounts is not None
+            and binding.get("account_id") not in registry_accounts):
         return False
     return (
         binding.get("agent_hosting_id") == profile["hosting_id"]
