@@ -23,4 +23,7 @@ venv/
 *.zip
 backups/
 devdata/
+artifacts/
+build/
+*.egg-info/
 .pytest_cache/

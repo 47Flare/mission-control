@@ -1,0 +1,24 @@
+{
+  "name": "backup-manager",
+  "version": "1.1.0",
+  "entrypoint": "backup_manager:create_plugin",
+  "api_min": "1.1.0",
+  "api_max": "1.1.0",
+  "dependencies": [],
+  "features": ["backup-manager.client", "backup-manager.admin"],
+  "permissions": ["backup:view", "backup:manage"],
+  "services": ["backup-manager.site-backups"],
+  "navigation": [
+    {"key": "backup.client", "path": "/dashboard/client/backups", "label": {"pt": "Backups", "en": "Backups"}, "permission": "backup:view", "roles": ["client"]},
+    {"key": "backup.admin", "path": "/dashboard/admin/backups", "label": {"pt": "Gestor de backups", "en": "Backup Manager"}, "permission": "backup:manage", "roles": ["superadmin"]}
+  ],
+  "configuration": ["backup-manager.max_archive_bytes", "backup-manager.artifact_ttl_seconds", "backup-manager.max_concurrent_jobs", "backup-manager.max_stored_artifacts"],
+  "configuration_schema": [
+    {"key": "backup-manager.max_archive_bytes", "type": "integer", "label": {"pt": "Tamanho máximo do arquivo (bytes)", "en": "Maximum archive size (bytes)"}, "required": false, "default": 67108864, "minimum": 1048576, "maximum": 1073741824},
+    {"key": "backup-manager.artifact_ttl_seconds", "type": "integer", "label": {"pt": "Validade do backup (segundos)", "en": "Backup lifetime (seconds)"}, "required": false, "default": 900, "minimum": 60, "maximum": 86400},
+    {"key": "backup-manager.max_concurrent_jobs", "type": "integer", "label": {"pt": "Tarefas simultâneas", "en": "Concurrent jobs"}, "required": false, "default": 2, "minimum": 1, "maximum": 8},
+    {"key": "backup-manager.max_stored_artifacts", "type": "integer", "label": {"pt": "Backups guardados por conta", "en": "Stored backups per account"}, "required": false, "default": 4, "minimum": 1, "maximum": 32}
+  ],
+  "resource_registry": {"version": 1, "types": [{"id": "backup-artifact", "version": "1.0.0", "metadata": {"site_id": "string", "status": "string", "expires_at": "string"}}], "relations": []},
+  "periodic_tasks": [{"id": "backup.cleanup", "interval_seconds": 60, "timeout_seconds": 30}]
+}
