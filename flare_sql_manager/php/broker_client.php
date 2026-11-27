@@ -94,21 +94,38 @@ function sql_manager_signon_start_session(array $config): void
     if (!session_start() || session_status() !== PHP_SESSION_ACTIVE) {
         throw new RuntimeException('signon_unavailable');
     }
+    if (($_SESSION['lease_revocation_pending'] ?? false) === true) {
+        $pendingLease = $_SESSION['lease_id'] ?? '';
+        try {
+            if (!is_string($pendingLease)) {
+                throw new RuntimeException('signon_unavailable');
+            }
+            sql_manager_revoke_lease($config, $pendingLease);
+            unset($_SESSION['lease_id'], $_SESSION['lease_revocation_pending']);
+        } catch (Throwable $error) {
+            sql_manager_clear_signon_credentials_keep_lease();
+        }
+    }
     if (!isset($_SESSION['last_activity'])) {
         $_SESSION['last_activity'] = time();
     }
     if (!is_int($_SESSION['last_activity']) || time() - $_SESSION['last_activity'] > 900) {
         $leaseId = $_SESSION['lease_id'] ?? '';
+        $revocationPending = false;
         if (is_string($leaseId) && preg_match('/^[A-Za-z0-9_-]{32,128}$/D', $leaseId)) {
             try {
-                sql_manager_broker_post($config, '/v1/leases/revoke', ['lease_id' => $leaseId]);
+                sql_manager_revoke_lease($config, $leaseId);
             } catch (Throwable $error) {
-                // Expired local session is still cleared; the lease reaper is the fallback.
+                $revocationPending = true;
             }
         }
         $_SESSION = [];
         session_regenerate_id(true);
         $_SESSION['last_activity'] = time();
+        if ($revocationPending) {
+            $_SESSION['lease_id'] = $leaseId;
+            $_SESSION['lease_revocation_pending'] = true;
+        }
     }
     $_SESSION['last_activity'] = time();
 }
@@ -173,11 +190,17 @@ function sql_manager_read_signon_lease_from_private_directory(array $config, str
         $lastActivity = $_SESSION['last_activity'] ?? null;
         if (!is_int($lastActivity) || time() - $lastActivity > 900) {
             $candidateLeaseId = $_SESSION['lease_id'] ?? '';
+            $validLeaseId = is_string($candidateLeaseId)
+                && preg_match('/^[A-Za-z0-9_-]{32,128}$/D', $candidateLeaseId);
             if (is_string($candidateLeaseId)
-                && preg_match('/^[A-Za-z0-9_-]{32,128}$/D', $candidateLeaseId)) {
+                && $validLeaseId) {
                 $expiredLeaseId = $candidateLeaseId;
             }
-            $_SESSION = [];
+            $_SESSION = ['last_activity' => time()];
+            if ($validLeaseId) {
+                $_SESSION['lease_id'] = $candidateLeaseId;
+                $_SESSION['lease_revocation_pending'] = true;
+            }
             session_regenerate_id(true);
             return $lease;
         }
@@ -202,6 +225,13 @@ function sql_manager_read_signon_lease_from_private_directory(array $config, str
         }
         if ($expires <= new DateTimeImmutable('now', new DateTimeZone('UTC'))) {
             $expiredLeaseId = $lease['lease_id'];
+            sql_manager_clear_signon_credentials_keep_lease();
+            if (preg_match('/^[A-Za-z0-9_-]{32,128}$/D', $expiredLeaseId)) {
+                $_SESSION['lease_revocation_pending'] = true;
+            } else {
+                unset($_SESSION['lease_id'], $_SESSION['lease_revocation_pending']);
+                $expiredLeaseId = '';
+            }
             $lease = ['username' => '', 'password' => '', 'expires_at' => '', 'lease_id' => ''];
         }
         return $lease;
@@ -228,9 +258,9 @@ function sql_manager_read_signon_lease_from_private_directory(array $config, str
         }
         if ($expiredLeaseId !== '' && preg_match('/^[A-Za-z0-9_-]{32,128}$/D', $expiredLeaseId)) {
             try {
-                sql_manager_broker_post($config, '/v1/leases/revoke', ['lease_id' => $expiredLeaseId]);
+                sql_manager_revoke_lease($config, $expiredLeaseId);
             } catch (Throwable $error) {
-                // The broker's bounded expiry worker is the retry path.
+                // Keep only the lease ID in the private session for a synchronous retry.
             }
         }
     }
@@ -309,10 +339,72 @@ function sql_manager_store_signon_lease(array $result): void
 
 function sql_manager_revoke_current_lease(array $config): void
 {
+    if (!sql_manager_revoke_session_lease($config, 'sql_manager_revoke_lease')) {
+        throw new RuntimeException('signon_revoke_pending');
+    }
+}
+
+/** Revoke this exact browser session's lease; retain only its ID if retry is needed. */
+function sql_manager_revoke_session_lease(array $config, callable $revoke): bool
+{
     $lease = $_SESSION['lease_id'] ?? '';
-    if (is_string($lease) && preg_match('/^[A-Za-z0-9_-]{32,128}$/D', $lease)) {
-        sql_manager_broker_post($config, '/v1/leases/revoke', ['lease_id' => $lease]);
+    if (!is_string($lease) || $lease === '') {
+        unset($_SESSION['pma_user'], $_SESSION['pma_password'], $_SESSION['expires_at'],
+            $_SESSION['resource_database'], $_SESSION['PMA_single_signon_HMAC_secret']);
+        return true;
+    }
+    if (!preg_match('/^[A-Za-z0-9_-]{32,128}$/D', $lease)) {
+        sql_manager_clear_signon_credentials_keep_lease();
+        $_SESSION['lease_revocation_pending'] = true;
+        return false;
+    }
+    try {
+        $revoke($config, $lease);
+    } catch (Throwable $error) {
+        unset($_SESSION['pma_user'], $_SESSION['pma_password'], $_SESSION['expires_at'],
+            $_SESSION['resource_database'], $_SESSION['PMA_single_signon_HMAC_secret']);
+        $_SESSION['lease_revocation_pending'] = true;
+        return false;
     }
     unset($_SESSION['pma_user'], $_SESSION['pma_password'], $_SESSION['lease_id'],
-        $_SESSION['expires_at'], $_SESSION['resource_database'], $_SESSION['PMA_single_signon_HMAC_secret']);
+        $_SESSION['expires_at'], $_SESSION['resource_database'], $_SESSION['PMA_single_signon_HMAC_secret'],
+        $_SESSION['lease_revocation_pending']);
+    return true;
+}
+
+function sql_manager_revoke_lease(array $config, string $lease): void
+{
+    if (!preg_match('/^[A-Za-z0-9_-]{32,128}$/D', $lease)) {
+        throw new RuntimeException('signon_unavailable');
+    }
+    $result = sql_manager_broker_post($config, '/v1/leases/revoke', ['lease_id' => $lease]);
+    if (($result['status'] ?? null) !== 'revoked') {
+        throw new RuntimeException('signon_revoke_pending');
+    }
+}
+
+function sql_manager_clear_signon_credentials_keep_lease(): void
+{
+    unset($_SESSION['pma_user'], $_SESSION['pma_password'], $_SESSION['expires_at'],
+        $_SESSION['resource_database'], $_SESSION['PMA_single_signon_HMAC_secret']);
+}
+
+/** Clear only the current Atlas Signon session and its scoped cookie. */
+function sql_manager_destroy_signon_session(array $config): void
+{
+    if (session_status() !== PHP_SESSION_ACTIVE || session_name() !== 'AtlasPmaSignon') {
+        throw new RuntimeException('signon_unavailable');
+    }
+    $_SESSION = [];
+    if (!session_destroy()) {
+        throw new RuntimeException('signon_unavailable');
+    }
+    setcookie('AtlasPmaSignon', '', [
+        'expires' => time() - 3600,
+        'path' => $config['cookie_path'],
+        'secure' => true,
+        'httponly' => true,
+        'samesite' => 'Strict',
+    ]);
+    session_id('');
 }

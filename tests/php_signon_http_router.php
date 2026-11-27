@@ -50,6 +50,60 @@ if ($path === '/prepare' || $path === '/prepare-expired' || $path === '/prepare-
     exit;
 }
 
+if ($path === '/prepare-logout') {
+    ini_set('session.save_path', $atlasSessionPath);
+    start_test_session('AtlasPmaSignon');
+    $_SESSION = [
+        'pma_user' => 'synthetic_logout_user',
+        'pma_password' => 'synthetic_logout_password_not_for_output',
+        'lease_id' => str_repeat('c', 43),
+        'expires_at' => gmdate('Y-m-d\\TH:i:s\\+00:00', time() + 300),
+        'resource_database' => 'synthetic_logout_database',
+        'last_activity' => time(),
+        'PMA_single_signon_HMAC_secret' => str_repeat('d', 64),
+    ];
+    session_write_close();
+    http_response_code(204);
+    exit;
+}
+
+if ($path === '/logout-success' || $path === '/logout-pending' || $path === '/inspect-logout') {
+    $config = ['session_path' => $atlasSessionPath, 'cookie_path' => '/'];
+    if ($path === '/inspect-logout') {
+        ini_set('session.save_path', $atlasSessionPath);
+        start_test_session('AtlasPmaSignon');
+        $state = [
+            'has_password' => isset($_SESSION['pma_password']),
+            'has_lease' => isset($_SESSION['lease_id']),
+            'revocation_pending' => ($_SESSION['lease_revocation_pending'] ?? false) === true,
+        ];
+        session_write_close();
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode($state, JSON_THROW_ON_ERROR);
+        exit;
+    }
+    sql_manager_signon_start_session($config);
+
+    $expectedLease = str_repeat('c', 43);
+    $success = sql_manager_revoke_session_lease($config, function ($ignoredConfig, $lease)
+        use ($path, $expectedLease): void {
+            if ($lease !== $expectedLease || $path === '/logout-pending') {
+                throw new RuntimeException('synthetic_revoke_pending');
+            }
+        });
+    if ($success) {
+        sql_manager_destroy_signon_session($config);
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode(['revoked' => true], JSON_THROW_ON_ERROR);
+        exit;
+    }
+    session_write_close();
+    http_response_code(503);
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode(['revoked' => false], JSON_THROW_ON_ERROR);
+    exit;
+}
+
 if ($path === '/phpmyadmin-auth') {
     $pmaCookie = $_COOKIE['phpMyAdmin'] ?? '';
     if (!is_string($pmaCookie) || $pmaCookie === '') {

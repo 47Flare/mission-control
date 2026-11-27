@@ -18,15 +18,15 @@ function fail_safely(): never
 try {
     $config = sql_manager_signon_config();
     sql_manager_signon_start_session($config);
+    if (($_SESSION['lease_revocation_pending'] ?? false) === true) {
+        fail_safely();
+    }
     $receipt = sql_manager_atlas_receipt();
     if (!in_array($_SERVER['REQUEST_METHOD'] ?? '', ['GET', 'POST'], true)) {
         http_response_code(405);
         header('Allow: GET, POST');
         exit;
     }
-    // phpMyAdmin returns to SignonURL after logout. Revoke the previous SQL
-    // principal before presenting another login choice.
-    sql_manager_revoke_current_lease($config);
     if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $token = $_POST['csrf'] ?? '';
         $username = $_POST['source_username'] ?? '';
@@ -36,6 +36,9 @@ try {
             http_response_code(400);
             exit('Pedido inválido. Volte ao SQL Manager.');
         }
+        // Re-authentication in the same browser session must retire only its
+        // prior lease before a replacement can be issued.
+        sql_manager_revoke_current_lease($config);
         $result = sql_manager_broker_post($config, '/v1/credentials', [
             'receipt' => $receipt,
             'source_username' => $username,

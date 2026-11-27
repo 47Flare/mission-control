@@ -82,6 +82,27 @@ class PhpSignonHttpTests(unittest.TestCase):
         self.assertEqual(set(cookies), {"phpMyAdmin", "AtlasPmaSignon"})
         return "; ".join(f"{name}={value}" for name, value in cookies.items())
 
+    def _prepare_logout_cookie(self):
+        connection = HTTPConnection("127.0.0.1", self.port, timeout=3)
+        connection.request("GET", "/prepare-logout")
+        response = connection.getresponse()
+        self.assertEqual(response.status, 204)
+        response.read()
+        atlas = next(value.split(";", 1)[0] for value in response.headers.get_all("Set-Cookie", [])
+                     if value.startswith("AtlasPmaSignon="))
+        connection.close()
+        return atlas
+
+    def _request_json(self, path, cookie):
+        connection = HTTPConnection("127.0.0.1", self.port, timeout=3)
+        connection.request("GET", path, headers={"Cookie": cookie})
+        response = connection.getresponse()
+        body = response.read()
+        headers = response.headers
+        status = response.status
+        connection.close()
+        return status, json.loads(body), headers
+
     def test_credentials_are_read_with_active_pma_session_restored(self):
         cookie = self._prepare_cookies()
         connection = HTTPConnection("127.0.0.1", self.port, timeout=3)
@@ -149,6 +170,35 @@ class PhpSignonHttpTests(unittest.TestCase):
         self.assertTrue(result["credentials_match"])
         self.assertTrue(result["pma_session_restored"])
         self.assertNotIn(b"synthetic_signon_password_not_for_output", body)
+
+    def test_logout_revokes_only_the_current_session_and_expires_its_cookie(self):
+        first_cookie = self._prepare_logout_cookie()
+        second_cookie = self._prepare_logout_cookie()
+
+        status, body, headers = self._request_json("/logout-success", first_cookie)
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {"revoked": True})
+        expired = next(value for value in headers.get_all("Set-Cookie", [])
+                       if value.startswith("AtlasPmaSignon="))
+        self.assertIn("expires=", expired.lower())
+        self.assertNotIn("synthetic_logout_password_not_for_output", str(body))
+
+        status, other_state, _ = self._request_json("/inspect-logout", second_cookie)
+        self.assertEqual(status, 200)
+        self.assertEqual(other_state, {
+            "has_password": True, "has_lease": True, "revocation_pending": False,
+        })
+
+    def test_failed_logout_clears_password_but_keeps_exact_lease_for_retry(self):
+        cookie = self._prepare_logout_cookie()
+        status, body, _ = self._request_json("/logout-pending", cookie)
+        self.assertEqual(status, 503)
+        self.assertEqual(body, {"revoked": False})
+        status, state, _ = self._request_json("/inspect-logout", cookie)
+        self.assertEqual(status, 200)
+        self.assertEqual(state, {
+            "has_password": False, "has_lease": True, "revocation_pending": True,
+        })
 
 
 if __name__ == "__main__":

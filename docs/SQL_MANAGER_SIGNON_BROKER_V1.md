@@ -1,6 +1,6 @@
 # SQL Manager Signon Broker v1
 
-**Plugin version:** 0.7.13 (write authorization introduced in 0.7.11)
+**Plugin version:** 0.7.17 (dedicated phpMyAdmin logout and synchronous lease revoke)
 **Gateway contract:** Application Gateway SQL Signon v1.1.0 + cumulative permission extension v1.2.0
 **Plugin Contract / Core API:** 1.0 / 1.1.0
 **Registry:** Resource Registry v1
@@ -100,7 +100,7 @@ The broker writes internal warning events with only a fixed operation, validatio
 
 ## phpMyAdmin 5.2.3 setup
 
-Install/update phpMyAdmin separately from the plugin wheel. Configure `auth_type='signon'`, `SignonScript` as `flare_sql_manager/php/signon_script.php`, `SignonURL` as `signon_login.php`, and `LogoutURL` to the Gateway-protected login/revocation path. Keep one fixed `$cfg['Servers'][$i]['host']`, enable TLS with CA and hostname verification, set `AllowArbitraryServer=false`, and hide connection errors. Keep PHP sessions in a service-owned directory with mode 0700; signon config and client private key with mode 0600. Use Secure, HttpOnly, SameSite cookies scoped to the Gateway target. The direct phpMyAdmin upstream must be blocked from browsers and accept requests only through the Gateway.
+Install/update phpMyAdmin separately from the plugin wheel. Configure `auth_type='signon'`, `SignonScript` as `flare_sql_manager/php/signon_script.php`, `SignonURL` as the Gateway-protected `signon_login.php`, and `LogoutURL` as the separate Gateway-protected `signon_logout.php` endpoint (absolute HTTPS URL at the same protected application prefix). Do not point `LogoutURL` back to `SignonURL`: phpMyAdmin treats it as a post-logout redirect, and the login picker can return HTTP 200 without proving that a lease remains authorized. The logout endpoint revokes only the lease ID from that browser's private Signon session, requires broker response `{"status":"revoked"}`, destroys that session cookie, and redirects to the configured Atlas URL. On broker failure it returns 503, clears the local SQL password, and retains only the lease ID for retry; it never reports successful logout while revocation is pending. Keep one fixed `$cfg['Servers'][$i]['host']`, enable TLS with CA and hostname verification, set `AllowArbitraryServer=false`, and hide connection errors. Keep PHP sessions in a service-owned directory with mode 0700; signon config and client private key with mode 0600. Use Secure, HttpOnly, SameSite cookies scoped to the Gateway target. The direct phpMyAdmin upstream must be blocked from browsers and accept requests only through the Gateway.
 
 The SignonScript returns only `[$username, $password]` to phpMyAdmin as documented for 5.2.3. It does not implement a separate HTTP authentication scheme. The login PHP handler has its own CSRF token because it is an upstream form; the Gateway also revalidates Atlas authorization on that request.
 

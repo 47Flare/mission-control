@@ -382,11 +382,67 @@ class SignonBrokerTests(unittest.TestCase):
         self.assertTrue(self.broker.revoke_session("S" * 48))
         self.assertEqual(len(self.adapter.revoked), 1)
 
+    def test_revoking_one_browser_lease_does_not_invalidate_another_session(self):
+        first = self.broker.issue("R" * 48, "a_client")
+        other_claims = {**self.claims(), "subject_id": "user-b",
+                        "gateway_session_ref": "T" * 48}
+        self.receipts["U" * 48] = other_claims
+        second = self.broker.issue("U" * 48, "a_client")
+
+        self.assertTrue(self.broker.revoke_lease(first["lease_id"]))
+
+        self.assertEqual(self.storage.get(first["lease_id"])["state"], "revoked")
+        self.assertEqual(self.storage.get(second["lease_id"])["state"], "active")
+        self.assertEqual(self.adapter.revoked, [first["username"]])
+        self.assertTrue(self.broker.revoke_session("T" * 48))
+        self.assertEqual(self.storage.get(second["lease_id"])["state"], "revoked")
+
+    def test_phpmyadmin_lease_revoke_http_is_idempotent_and_fails_closed(self):
+        result = self.broker.issue("R" * 48, "a_client")
+        pma_der = b"synthetic phpMyAdmin lease revoke certificate"
+
+        class PeerSocket:
+            def getpeercert(self, binary_form=False):
+                return pma_der if binary_form else {}
+
+        app = create_broker_app(
+            broker=self.broker,
+            phpmyadmin_fingerprints={hashlib.sha256(pma_der).hexdigest()},
+            core_fingerprints={hashlib.sha256(b"core").hexdigest()},
+        )
+        client = app.test_client()
+        first = client.post("/v1/leases/revoke", json={"lease_id": result["lease_id"]},
+                            environ_overrides={"werkzeug.socket": PeerSocket()})
+        second = client.post("/v1/leases/revoke", json={"lease_id": result["lease_id"]},
+                             environ_overrides={"werkzeug.socket": PeerSocket()})
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.json, {"status": "revoked"})
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(second.json, {"status": "revoked"})
+        self.assertEqual(self.storage.get(result["lease_id"])["state"], "revoked")
+        self.assertEqual(self.adapter.revoked, [result["username"]])
+
+        failing = type("PendingBroker", (), {
+            "revoke_lease": lambda _self, _lease_id: False,
+        })()
+        pending_app = create_broker_app(
+            broker=failing,
+            phpmyadmin_fingerprints={hashlib.sha256(pma_der).hexdigest()},
+            core_fingerprints={hashlib.sha256(b"core").hexdigest()},
+        )
+        pending = pending_app.test_client().post(
+            "/v1/leases/revoke", json={"lease_id": result["lease_id"]},
+            environ_overrides={"werkzeug.socket": PeerSocket()},
+        )
+        self.assertEqual(pending.status_code, 503)
+        self.assertEqual(pending.json, {"error": "revoke_pending"})
+
     def test_expiry_reaper_revokes_expired_lease(self):
         result = self.broker.issue("R" * 48, "a_client")
         self.now += timedelta(minutes=2)
         self.assertEqual(self.broker.cleanup_expired(), 1)
         self.assertEqual(self.storage.get(result["lease_id"])["state"], "revoked")
+        self.assertEqual(self.adapter.revoked, [result["username"]])
 
     def test_database_failure_is_generic_and_attempts_cleanup(self):
         self.adapter.fail_create = True
