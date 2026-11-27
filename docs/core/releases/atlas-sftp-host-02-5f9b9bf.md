@@ -1,8 +1,8 @@
 # SFTP Manager host integration — DEV status
 
-Release Core: `atlas-sftp-host-02-5f9b9bf`  
-Branch: `feature/mc-sftp-host-02`  
-SFTP Manager: `0.3.0`  
+Release Core: `atlas-sftp-host-02-5f9b9bf`
+Branch: `feature/mc-sftp-host-02`
+SFTP Manager: `0.3.0`
 Servers Manager: `1.5.4`
 
 ## Published host integration
