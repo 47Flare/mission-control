@@ -440,9 +440,12 @@ class SqlManagerPlugin:
                 return jsonify({"error": "database_resource_not_authorized"}), 404
             except AdminResourceAuthorizationError as exc:
                 denied_status = 503 if "unavailable" in exc.code else 403
-                _audit(context, "sql_manager.admin_resource_operation", "denied", resource_id)
+                _audit(context, "sql_manager.admin_resource_operation", "denied", resource_id,
+                       authorization_stage=exc.stage,
+                       authorization_code=exc.code)
                 return jsonify({"error": "admin_operation_unavailable" if denied_status == 503
-                                else "admin_operation_denied"}), denied_status
+                                else "admin_operation_denied",
+                                "diagnostic": {"stage": exc.stage, "code": exc.code}}), denied_status
             except (ValueError, MariaDBError) as exc:
                 return jsonify({"error": getattr(exc, "code", str(exc))}), 400
             except Exception:
@@ -877,11 +880,28 @@ class SqlManagerPlugin:
         return None
 
 
-def _audit(context, event, result, resource_id=None):
+def _audit(context, event, result, resource_id=None, *, authorization_stage=None,
+           authorization_code=None):
     try:
         fields = {"result": result}
         if resource_id:
             fields["resource_id"] = resource_id
+        # These two values are constrained enums; no exception message or grant data
+        # can enter the audit stream through this diagnostic path.
+        safe_stages = {"authorize", "grant_response", "revalidate", "operation"}
+        safe_codes = {
+            "admin_resource_authorization_denied", "admin_resource_authorization_unavailable",
+            "superadmin_session_required", "admin_authorization_denied",
+            "authentication_required", "account_context_invalid",
+            "authorization_capability_not_approved", "authorization_store_unavailable",
+            "plugin_unavailable", "permission_not_declared",
+            "service_association_unavailable", "service_unavailable", "resource_unavailable",
+            "operation_not_approved", "gateway_operation_not_approved", "authorization_unavailable",
+            "authorization_grant_invalid", "authorization_revalidation_denied",
+        }
+        if authorization_stage in safe_stages and authorization_code in safe_codes:
+            fields["authorization_stage"] = authorization_stage
+            fields["authorization_code"] = authorization_code
         context.services.audit.emit(event, fields)
         return True
     except Exception:

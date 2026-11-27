@@ -705,6 +705,8 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
             "account_id": "account-a", "resource_id": created["account-a"], "operation": "view"},
             headers={"X-CSRF-Token": token})
         self.assertEqual(revoked_before_effect.status_code, 403)
+        self.assertEqual(revoked_before_effect.json["diagnostic"], {
+            "stage": "revalidate", "code": "authorization_revalidation_denied"})
         self.assertEqual(self.provider.adapters["account-a"].list_user_calls, calls_before_revoke)
         facade.fail_revalidation_at = None
 
@@ -721,6 +723,8 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
             "operation": "manage", "action": "grant", "username": "acctausr_reader",
             "privileges": ["SELECT"]}, headers={"X-CSRF-Token": token})
         self.assertEqual(denied_manage.status_code, 403)
+        self.assertEqual(denied_manage.json["diagnostic"], {
+            "stage": "authorize", "code": "admin_authorization_denied"})
         facade.allowed.add("manage")
         managed = client.post("/sql-manager/admin/database", json={
             "account_id": "account-a", "resource_id": created["account-a"],
@@ -741,6 +745,36 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
         self.assertNotIn("acctadb_admin_a", self.provider.adapters["account-a"].databases)
         self.assertIn("acctbdb_admin_b", self.provider.adapters["account-b"].databases)
         self.assertIn(("account-a", created["account-a"], "delete"), facade.calls)
+
+    def test_admin_authorization_diagnostic_redacts_unknown_provider_errors(self):
+        app = self.create_app()
+        client, token = self.client_with_csrf(app)
+        self.authorization.allowed.add("sql-manager:manage")
+        self.identity.account = "account-a"
+        created = client.post("/sql-manager/databases", json={"name": "acctadb_diag"},
+                              headers={"X-CSRF-Token": token})
+        self.assertEqual(created.status_code, 201)
+        resource_id = created.json["id"]
+        facade = self.services.plugin_ports["core.resource_authorization"]
+        facade.owners[resource_id] = "account-a"
+        self.identity.account = "superadmin"
+        self.identity.role = "superadmin"
+
+        secretish = "authorization backend failed with private detail"
+        facade.authorize = lambda **_kwargs: (_ for _ in ()).throw(RuntimeError(secretish))
+        denied = client.post("/sql-manager/admin/database", json={
+            "account_id": "account-a", "resource_id": resource_id, "operation": "view"},
+            headers={"X-CSRF-Token": token})
+        self.assertEqual(denied.status_code, 503)
+        self.assertEqual(denied.json["error"], "admin_operation_unavailable")
+        self.assertEqual(denied.json["diagnostic"], {
+            "stage": "authorize", "code": "authorization_unavailable"})
+        self.assertNotIn(secretish, denied.get_data(as_text=True))
+        self.assertNotIn(secretish, repr(self.audit.events))
+        event = next(fields for name, fields in reversed(self.audit.events)
+                     if name == "sql_manager.admin_resource_operation")
+        self.assertEqual(event["authorization_stage"], "authorize")
+        self.assertEqual(event["authorization_code"], "authorization_unavailable")
 
     def test_superadmin_registry_reads_are_account_scoped_and_revalidated(self):
         app = self.create_app()
