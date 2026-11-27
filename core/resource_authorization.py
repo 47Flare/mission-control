@@ -350,7 +350,11 @@ class SQLiteResourceAuthorizationProvider:
                         and row["resource_type"] == policy.resource_type
                         and row["permission"] == policy.permission
                         and row["gateway_target"] == policy.target_id
-                        and request_method in operation_policy.gateway_methods
+                        # Handoff redemption is a control-plane check, not an
+                        # upstream request. The actual Gateway request passes
+                        # its HTTP method and is checked against this allowlist.
+                        and (request_method is None
+                             or request_method in operation_policy.gateway_methods)
                         and policy.target_id in operation_policy.gateway_targets)
             if not expected or not self._row_live(row, operation_policy):
                 return False

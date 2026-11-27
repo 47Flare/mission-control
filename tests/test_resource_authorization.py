@@ -243,6 +243,38 @@ class ResourceAuthorizationTests(unittest.TestCase):
             admin_operation="sql-write")
         self.assertFalse(self.provider.validate_gateway_policy(write_policy))
 
+    def test_gateway_handoff_revalidation_does_not_confuse_control_post_with_upstream_method(self):
+        from core.application_gateway import GatewayTargetPolicy
+
+        policy = GatewayTargetPolicy(
+            gateway_id="gateway-lab", target_id="sql-manager.database",
+            plugin_id="sql-manager", service_key="sql-manager.sql",
+            permission="sql-manager:view", resource_type="database",
+            allowed_origins=("https://db.example.test",),
+            launch_origins=("https://core.example.test",),
+            methods=("GET", "HEAD"), admin_operation="view")
+        context = {
+            "subject_id": "admin-1", "account_id": "acct-a",
+            "resource_id": "db-a", "role": "superadmin",
+        }
+        with self.app.test_request_context("/dashboard/application-gateway/launch", method="POST"):
+            self._admin_session()
+            grant = self.provider.issue_gateway(
+                context=context, policy=policy, operation="view",
+                session_binding="synthetic-binding", session_version=7,
+                request_method="POST")
+        binding = {**context, "session_binding": "synthetic-binding",
+                   "session_version": 7}
+        self.assertTrue(self.provider.revalidate_gateway(
+            authorization_ref=grant.authorization_ref, context=binding,
+            policy=policy, request_method=None))
+        self.assertTrue(self.provider.revalidate_gateway(
+            authorization_ref=grant.authorization_ref, context=binding,
+            policy=policy, request_method="GET"))
+        self.assertFalse(self.provider.revalidate_gateway(
+            authorization_ref=grant.authorization_ref, context=binding,
+            policy=policy, request_method="POST"))
+
     def test_gateway_reauthorization_uses_active_admin_store_without_browser_session(self):
         from core.local_auth import _LocalAuthorization
 

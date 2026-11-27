@@ -39,6 +39,14 @@ def _connect_only_to_loopback(sock, address):
     return _socket.socket.connect(sock, address)
 
 
+def _write_gateway_config(instance, document):
+    path = Path(instance) / "application-gateway.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    if os.name != "nt":
+        path.chmod(0o600)
+    return path
+
+
 class Authority:
     def __init__(self):
         self.active_subject = "usr-test"
@@ -155,7 +163,7 @@ class ApplicationGatewayContractTests(unittest.TestCase):
             }],
             "brokers": [{"broker_id": "sql-manager-broker", "certificate_sha256": "b" * 64}],
         }
-        (instance / "application-gateway.json").write_text(json.dumps(config), encoding="utf-8")
+        _write_gateway_config(instance, config)
         manifest = types.SimpleNamespace(
             services=("sql-manager.sql",), permissions=("sql-manager:view",),
             resource_types=({"id": "database"},))
@@ -204,8 +212,7 @@ class ApplicationGatewayContractTests(unittest.TestCase):
         )
         for reason, manifest in cases:
             with self.subTest(reason=reason):
-                (instance / "application-gateway.json").write_text(
-                    json.dumps(base), encoding="utf-8")
+                _write_gateway_config(instance, base)
                 sources = ({} if manifest is None else {
                     "sql-manager": types.SimpleNamespace(manifest=manifest)})
                 manager = types.SimpleNamespace(sources=sources)
@@ -230,8 +237,7 @@ class ApplicationGatewayContractTests(unittest.TestCase):
             "allowed_origins": ["https://db.example.test"],
             "launch_origins": ["https://core.example.test"],
         }
-        (instance / "application-gateway.json").write_text(
-            json.dumps({"format": 1, "gateways": [entry]}), encoding="utf-8")
+        _write_gateway_config(instance, {"format": 1, "gateways": [entry]})
         manifest = types.SimpleNamespace(
             name="sql-manager", services=("sql-manager.sql",),
             permissions=("sql-manager:view",),
@@ -254,8 +260,7 @@ class ApplicationGatewayContractTests(unittest.TestCase):
                          .admin_operation, "view")
 
         entry["methods"].append("POST")
-        (instance / "application-gateway.json").write_text(
-            json.dumps({"format": 1, "gateways": [entry]}), encoding="utf-8")
+        _write_gateway_config(instance, {"format": 1, "gateways": [entry]})
         with self.assertRaises(GatewayContractError) as captured:
             load_standalone_gateway_host(
                 instance_root=instance, administration=types.SimpleNamespace(),
@@ -264,6 +269,34 @@ class ApplicationGatewayContractTests(unittest.TestCase):
                 admin_resource_authorization=scoped_policy)
         self.assertEqual(str(captured.exception.__cause__),
                          "gateway_admin_operation_not_approved")
+
+    def test_host_policy_normalizes_legacy_additional_permissions(self):
+        instance = Path(self.temp.name) / "legacy-permission-policy"
+        instance.mkdir()
+        entry = {
+            "gateway_id": "gateway-sql", "certificate_sha256": "a" * 64,
+            "target_id": "sql-manager.database.write", "plugin_id": "sql-manager",
+            "service_key": "sql-manager.sql", "permission": "sql-manager:sql-write",
+            "required_permissions": ["sql-manager:view"],
+            "resource_type": "database",
+            "allowed_origins": ["https://db.example.test"],
+            "launch_origins": ["https://core.example.test"],
+        }
+        _write_gateway_config(instance, {"format": 1, "gateways": [entry]})
+        manifest = types.SimpleNamespace(
+            name="sql-manager", services=("sql-manager.sql",),
+            permissions=("sql-manager:view", "sql-manager:sql-write"),
+            resource_types=({"id": "database"},))
+        manager = types.SimpleNamespace(sources={
+            "sql-manager": types.SimpleNamespace(manifest=manifest)})
+        host = load_standalone_gateway_host(
+            instance_root=instance, administration=types.SimpleNamespace(),
+            auth_store=types.SimpleNamespace(), plugin_manager=manager,
+            resource_registry=types.SimpleNamespace())
+        self.assertEqual(
+            host.policies[("gateway-sql", "sql-manager.database.write")]
+                .required_permissions,
+            ("sql-manager:view", "sql-manager:sql-write"))
 
     def test_gateway_v11_schema_keeps_v10_session_table_insert_compatible(self):
         db = sqlite3.connect(self.host.path)
@@ -645,12 +678,14 @@ class ApplicationGatewayContractTests(unittest.TestCase):
             browser = requests.Session()
             base = origin + "/application-gateway/sql-manager"
             rejected = browser.post(base + "/__atlas/handoff",
-                data={"code": launch["code"], "target_id": "sql-manager.database"},
+                data={"code": launch["code"], "target_id": "sql-manager.database",
+                      "request_id": "a" * 24},
                 headers={"Origin": "https://attacker.example.test"},
                 verify=str(ca_path), timeout=5)
             self.assertEqual(rejected.status_code, 400)
             response = browser.post(base + "/__atlas/handoff",
-                data={"code": launch["code"], "target_id": "sql-manager.database"},
+                data={"code": launch["code"], "target_id": "sql-manager.database",
+                      "request_id": "b" * 24},
                 headers={"Origin": "https://core.example.test"},
                 verify=str(ca_path), timeout=5, allow_redirects=False)
             self.assertEqual(response.status_code, 303)
@@ -728,7 +763,8 @@ class ApplicationGatewayContractTests(unittest.TestCase):
             other_launch = self.host.create_handoff(gateway_id="gateway-lab",
                 target_id="sql-manager.database", context=self.context, origin=origin)
             other_browser.post(base + "/__atlas/handoff",
-                data={"code": other_launch["code"], "target_id": "sql-manager.database"},
+                data={"code": other_launch["code"], "target_id": "sql-manager.database",
+                      "request_id": "c" * 24},
                 headers={"Origin": "https://core.example.test"}, verify=str(ca_path),
                 timeout=5, allow_redirects=False)
             self.assertEqual(other_browser.get(base + "/marker", verify=str(ca_path),
@@ -786,7 +822,7 @@ class ApplicationGatewayContractTests(unittest.TestCase):
                     and context["account_id"] == "acct-a"
                     and context["resource_id"] == "db-resource-a"
                     and policy.admin_operation == "view"
-                    and request_method in {"POST", "GET"})
+                    and request_method in {None, "GET"})
 
         host = GatewayAuthorizationHost(
             Path(self.temp.name) / "admin-gateway.sqlite3", policies=(policy,),

@@ -358,7 +358,7 @@ class GatewayAuthorizationHost:
                     or context.session_version < 1 or not context.resource_id):
                 raise GatewayContractError("handoff_denied")
             if self._live_context(context, policy, context.resource_id,
-                                  method="POST") is None:
+                                  method=None) is None:
                 raise GatewayContractError("handoff_denied")
         except Exception:
             self._audit(gateway_id, target_id, None, None, "denied", "handoff_denied", "POST")
@@ -413,7 +413,7 @@ class GatewayAuthorizationHost:
                                                 admin_scope["authorization_ref"] if admin_scope else None,
                                                 admin_scope["operation"] if admin_scope else None)
                 if self._live_context(context, policy, context.resource_id,
-                                      method="POST") is None:
+                                      method=None) is None:
                     db.rollback()
                     raise GatewayContractError("handoff_invalid")
                 handle = secrets.token_urlsafe(48)
@@ -1466,14 +1466,17 @@ def load_standalone_gateway_host(*, instance_root, administration, auth_store,
                 raise ValueError("gateway_policy_service_not_declared")
             if entry["permission"] not in manifest.permissions:
                 raise ValueError("gateway_policy_permission_not_declared")
-            required_permissions = entry.get("required_permissions", [entry["permission"]])
-            if (not isinstance(required_permissions, list) or not required_permissions
+            required_permissions = entry.get("required_permissions", [])
+            if (not isinstance(required_permissions, list)
                     or any(not isinstance(permission, str)
                            or permission not in manifest.permissions
                            for permission in required_permissions)
-                    or len(set(required_permissions)) != len(required_permissions)
-                    or entry["permission"] not in required_permissions):
+                    or len(set(required_permissions)) != len(required_permissions)):
                 raise ValueError("gateway_policy_required_permissions_not_declared")
+            # Older host policies contain only additional permissions. Accept
+            # that valid shape and normalize it to a complete authorization set.
+            required_permissions = tuple(dict.fromkeys(
+                (*required_permissions, entry["permission"])))
             if entry["resource_type"] not in {
                     item.get("id") for item in manifest.resource_types}:
                 raise ValueError("gateway_policy_resource_not_declared")
