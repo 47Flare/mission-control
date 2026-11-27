@@ -1,6 +1,6 @@
 # Core Resource Authorization v1
 
-**Estado:** contrato implementado nesta branch e coberto por testes locais; ainda não publicado no Atlas DEV.
+**Estado:** contrato integrado na linha atual e publicado no Atlas DEV na release `atlas-mc-core-baseline-01-7e85f93`; coberto por testes locais e preflight da candidata.
 
 **Versão:** `1.0.0` (`core.contracts.RESOURCE_AUTHORIZATION_CONTRACT_VERSION`).
 
@@ -39,7 +39,9 @@ context.services.plugin_ports["core.resource_authorization"].revoke(
 
 O pedido tem de ocorrer numa rota normal do plugin autenticada pelo Core e protegida por CSRF para métodos de escrita. `authorize` aceita apenas Superadmin autenticado e confere que o método HTTP está previsto pela política host-owned. A resposta inclui referência opaca aleatória, expiração, operação e permissão; a referência não deve aparecer em URLs, browser storage, logs, HTML público ou auditoria.
 
-## Política SQL Manager atualmente instalada no Core
+## Mapeamento SQL Manager suportado pelo Core
+
+O Core valida os mapeamentos abaixo, mas a política operacional atualmente carregada em `instance/application-gateway.json` ainda não declara `admin_operation` em nenhum dos dois targets SQL. Portanto, neste momento, as operações administrativas SQL permanecem fechadas e não são emitidos grants utilizáveis pelo Gateway. O SQL Manager operacional continua em 0.7.14; a versão 0.7.16 não foi instalada nesta release.
 
 | Operação | Permissões declaradas requeridas | Emissão (CSRF) | Métodos Gateway | Gateway target |
 |---|---|---|---|---|
@@ -48,7 +50,7 @@ O pedido tem de ocorrer numa rota normal do plugin autenticada pelo Core e prote
 | `delete` | `sql-manager:delete` | POST | — | — |
 | `sql-write` | `sql-manager:view`, `sql-manager:sql-write` | POST | GET, HEAD, POST | `sql-manager.database.write` |
 
-Estes valores são política do host, não entrada do browser ou do plugin. Antes da utilização, a distribuição tem de declarar as mesmas permissões/serviço/tipo; falta ou divergência falha fechadamente. A autoridade administrativa-base é `admin:resources:authorize`, avaliada pelo serviço de autorização Core com o `ClientContext` resolvido pelo host. Não se gera qualquer grant SQL global; privilégios efetivos no MariaDB continuam sob responsabilidade do provider/broker e do plugin.
+Estes valores descrevem o contrato que o Core aceita; não significam que a política operacional os tenha ativado. Quando configurados pelo host, não são entrada do browser ou do plugin. Antes da utilização, a distribuição tem de declarar as mesmas permissões/serviço/tipo; falta ou divergência falha fechadamente. A autoridade administrativa-base é `admin:resources:authorize`, avaliada pelo serviço de autorização Core com o `ClientContext` resolvido pelo host. Não se gera qualquer grant SQL global; privilégios efetivos no MariaDB continuam sob responsabilidade do provider/broker e do plugin.
 
 ## Ciclo de vida e revalidação
 
