@@ -7,12 +7,15 @@ the existing protected host locations used by the plugin's DEV adapter.
 from __future__ import annotations
 
 import importlib
+import ipaddress
 import json
 import logging
 import os
 from pathlib import Path
+import re
 import stat
 from collections.abc import Mapping
+from urllib.parse import urlsplit
 
 
 _CONFIG_NAME = "sftp-manager-host.json"
@@ -21,8 +24,15 @@ _AGENT_ID = "sharedhost-demo6-dev"
 _AGENT_PROFILES = {"demo6-dev": {"hosting_id": "demo6"}}
 _SFTP_ENDPOINT = "192.168.1.101"
 _SFTP_PORT = 2222
+_CONTROL_ENDPOINT = "https://10.50.0.101:9443"
 _HOST_KEY_FINGERPRINT = "SHA256:r2WGXM8s9aneHp24tj5RRBYxZ+p2jOvWcdHMX6/QMV4"
 _CAPABILITIES = {"sftp", "public_key_auth", "restricted_account"}
+_FINGERPRINT_RE = re.compile(r"SHA256:[A-Za-z0-9+/]{43}")
+_AGENT_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+_PROFILE_REF_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+_MAX_AGENTS = 16
+_MAX_PROFILES_PER_AGENT = 32
+_MAX_BINDINGS = 128
 _REQUIRED_PORT_KEYS = {
     "sftp-manager", "core.account_context", "core.account_directory",
     "core.service_entitlements",
@@ -61,17 +71,19 @@ def load_sftp_host_configuration(instance_root: str | Path):
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise SftpHostConfigurationError("sftp_host_config_invalid") from exc
     if (not isinstance(payload, dict) or set(payload) != _CONFIG_KEYS
-            or type(payload.get("format")) is not int or payload["format"] != 1):
+            or type(payload.get("format")) is not int
+            or payload["format"] not in {1, 2}):
         raise SftpHostConfigurationError("sftp_host_config_invalid")
-    agent_config = payload.get("agent_config")
-    if (not isinstance(agent_config, dict)
-            or set(agent_config) != {"server_id", "hostings"}
-            or agent_config["server_id"] != _AGENT_ID
-            or agent_config["hostings"] != _AGENT_PROFILES):
-        raise SftpHostConfigurationError("sftp_host_agent_projection_invalid")
-    bindings = payload.get("bindings")
-    if not isinstance(bindings, list) or len(bindings) > 32:
+    raw_bindings = payload.get("bindings")
+    if (not isinstance(raw_bindings, list)
+            or len(raw_bindings) > _MAX_BINDINGS):
         raise SftpHostConfigurationError("sftp_host_bindings_invalid")
+    if payload["format"] == 1:
+        agent_config = _normalize_legacy_agent_config(
+            payload.get("agent_config"), raw_bindings)
+    else:
+        agent_config = _validate_multi_agent_config(payload.get("agent_config"))
+    bindings = raw_bindings
     seen = set()
     for binding in bindings:
         if not isinstance(binding, dict) or set(binding) != _BINDING_KEYS:
@@ -82,20 +94,154 @@ def load_sftp_host_configuration(instance_root: str | Path):
                 or key in seen):
             raise SftpHostConfigurationError("sftp_host_binding_invalid")
         seen.add(key)
-        capabilities = binding.get("capabilities")
-        if (not isinstance(capabilities, (list, tuple, set, frozenset))
-                or any(not isinstance(item, str) for item in capabilities)
-                or set(capabilities) != _CAPABILITIES
-                or binding.get("agent_id") != _AGENT_ID
-                or binding.get("agent_hosting_id") != "demo6"
-                or binding.get("administrative_ref") != "demo6-dev"
-                or binding.get("endpoint") != _SFTP_ENDPOINT
-                or type(binding.get("port")) is not int
-                or binding["port"] != _SFTP_PORT
-                or binding.get("host_key_fingerprint") != _HOST_KEY_FINGERPRINT
-                or binding.get("status") not in {"active", "revoked"}):
+        if (binding.get("status") not in {"active", "revoked"}
+                or not _binding_matches_agent_profile(binding, agent_config)):
             raise SftpHostConfigurationError("sftp_host_binding_target_invalid")
     return {"agent_config": agent_config, "bindings": bindings}
+
+
+def _normalize_legacy_agent_config(agent_config, bindings):
+    """Keep the original demo6-only instance file valid without edits."""
+    if (not isinstance(agent_config, dict)
+            or set(agent_config) != {"server_id", "hostings"}
+            or agent_config["server_id"] != _AGENT_ID
+            or agent_config["hostings"] != _AGENT_PROFILES):
+        raise SftpHostConfigurationError("sftp_host_agent_projection_invalid")
+    server_ids = sorted({item.get("server_resource_id") for item in bindings
+                         if isinstance(item, dict)
+                         and isinstance(item.get("server_resource_id"), str)})
+    hosting_ids = sorted({item.get("hosting_id") for item in bindings
+                          if isinstance(item, dict)
+                          and isinstance(item.get("hosting_id"), str)})
+    profile = {
+        "hosting_id": "demo6",
+        "registry_server_ids": server_ids,
+        "registry_hosting_ids": hosting_ids,
+        "endpoint": _SFTP_ENDPOINT,
+        "port": _SFTP_PORT,
+        "host_key_fingerprint": _HOST_KEY_FINGERPRINT,
+        "capabilities": sorted(_CAPABILITIES),
+    }
+    return {"agents": {
+        _AGENT_ID: {
+            "control_endpoint": _CONTROL_ENDPOINT,
+            "profiles": {"demo6-dev": profile},
+        }
+    }}
+
+
+def _validate_multi_agent_config(agent_config):
+    """Validate the host-owned v2 agent/profile allowlist, never client input."""
+    if not isinstance(agent_config, dict) or set(agent_config) != {"agents"}:
+        raise SftpHostConfigurationError("sftp_host_agent_projection_invalid")
+    agents = agent_config.get("agents")
+    if (not isinstance(agents, dict) or not agents
+            or len(agents) > _MAX_AGENTS):
+        raise SftpHostConfigurationError("sftp_host_agents_invalid")
+    normalized = {}
+    for agent_id, raw_agent in agents.items():
+        if (not isinstance(agent_id, str) or not _AGENT_ID_RE.fullmatch(agent_id)
+                or not isinstance(raw_agent, dict)
+                or set(raw_agent) != {"control_endpoint", "profiles"}
+                or not _valid_control_endpoint(raw_agent.get("control_endpoint"))):
+            raise SftpHostConfigurationError("sftp_host_agent_invalid")
+        raw_profiles = raw_agent.get("profiles")
+        if (not isinstance(raw_profiles, dict) or not raw_profiles
+                or len(raw_profiles) > _MAX_PROFILES_PER_AGENT):
+            raise SftpHostConfigurationError("sftp_host_profiles_invalid")
+        profiles = {}
+        for profile_ref, profile in raw_profiles.items():
+            required = {"hosting_id", "registry_server_ids",
+                        "registry_hosting_ids", "endpoint", "port",
+                        "host_key_fingerprint", "capabilities"}
+            if (not isinstance(profile_ref, str)
+                    or not _PROFILE_REF_RE.fullmatch(profile_ref)
+                    or not isinstance(profile, dict) or set(profile) != required):
+                raise SftpHostConfigurationError("sftp_host_profile_invalid")
+            if (not _valid_identifier(profile.get("hosting_id"))
+                    or not _valid_identifier_list(profile.get("registry_server_ids"))
+                    or not _valid_identifier_list(profile.get("registry_hosting_ids"))
+                    or not _valid_private_ip(profile.get("endpoint"))
+                    or type(profile.get("port")) is not int
+                    or not 1 <= profile["port"] <= 65535
+                    or not isinstance(profile.get("host_key_fingerprint"), str)
+                    or not _FINGERPRINT_RE.fullmatch(profile["host_key_fingerprint"])
+                    or not isinstance(profile.get("capabilities"), list)
+                    or any(not isinstance(item, str)
+                           for item in profile["capabilities"])
+                    or set(profile["capabilities"]) != _CAPABILITIES
+                    or len(profile["capabilities"]) != len(_CAPABILITIES)):
+                raise SftpHostConfigurationError("sftp_host_profile_invalid")
+            profiles[profile_ref] = dict(profile)
+        normalized[agent_id] = {
+            "control_endpoint": raw_agent["control_endpoint"],
+            "profiles": profiles,
+        }
+    return {"agents": normalized}
+
+
+def _binding_matches_agent_profile(binding, agent_config):
+    capabilities = binding.get("capabilities")
+    if (not isinstance(capabilities, (list, tuple, set, frozenset))
+            or any(not isinstance(item, str) for item in capabilities)
+            or set(capabilities) != _CAPABILITIES):
+        return False
+    agent_id = binding.get("agent_id")
+    agent = agent_config["agents"].get(agent_id)
+    if not isinstance(agent, dict):
+        return False
+    profile = agent["profiles"].get(binding.get("administrative_ref"))
+    if not isinstance(profile, dict):
+        return False
+    return (
+        binding.get("agent_hosting_id") == profile["hosting_id"]
+        and binding.get("server_resource_id") in profile["registry_server_ids"]
+        and binding.get("hosting_id") in profile["registry_hosting_ids"]
+        and binding.get("endpoint") == profile["endpoint"]
+        and binding.get("port") == profile["port"]
+        and binding.get("host_key_fingerprint") == profile["host_key_fingerprint"]
+        and set(capabilities) == set(profile["capabilities"])
+        and all(_valid_identifier(binding.get(key)) for key in
+                ("account_id", "hosting_id", "server_resource_id"))
+        and type(binding.get("port")) is int
+    )
+
+
+def _valid_identifier(value):
+    return (isinstance(value, str) and 1 <= len(value) <= 160
+            and not any(character.isspace() for character in value))
+
+
+def _valid_identifier_list(value):
+    return (isinstance(value, list) and 0 < len(value) <= _MAX_BINDINGS
+            and all(_valid_identifier(item) for item in value)
+            and len(value) == len(set(value)))
+
+
+def _valid_private_ip(value):
+    if not isinstance(value, str):
+        return False
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return address.is_private and not (address.is_loopback or address.is_link_local
+        or address.is_multicast or address.is_unspecified)
+
+
+def _valid_control_endpoint(value):
+    if not isinstance(value, str) or len(value) > 255:
+        return False
+    try:
+        parsed = urlsplit(value)
+        return (
+            parsed.scheme == "https" and not parsed.username and not parsed.password
+            and not parsed.query and not parsed.fragment and parsed.path in {"", "/"}
+            and parsed.port is not None and 1 <= parsed.port <= 65535
+            and _valid_private_ip(parsed.hostname)
+        )
+    except (ValueError, TypeError):
+        return False
 
 
 def build_sftp_manager_bundle(instance_root: str | Path, *, resources, identity,
@@ -116,23 +262,83 @@ def build_sftp_manager_bundle(instance_root: str | Path, *, resources, identity,
     if (not isinstance(bundle, Mapping)
             or bundle.get("repository") is None or bundle.get("agent") is None):
         raise SftpHostConfigurationError("sftp_host_agent_bundle_invalid")
+    agent = bundle["agent"]
+    if not isinstance(getattr(agent, "endpoints", None), dict):
+        raise SftpHostConfigurationError("sftp_host_agent_endpoint_map_unavailable")
+    agent.endpoints = {
+        agent_id: item["control_endpoint"]
+        for agent_id, item in config["agent_config"]["agents"].items()
+    }
 
     def current_config():
         return load_sftp_host_configuration(instance_root)
 
-    resolver = target_resolver_class(
+    resolver = _ConfiguredAgentTargetResolver(
         resources=resources,
         identity=identity,
         client_context=client_context,
         account_context=account_context,
-        agent_config=lambda: (current_config() or {}).get("agent_config"),
-        bindings=lambda: (current_config() or {}).get("bindings", ()),
+        config_loader=current_config,
+        target_resolver_class=target_resolver_class,
     )
     composed = dict(bundle)
     composed.pop("hosting_resolver", None)
     composed["hosting_target_resolver"] = _AuditedTargetResolver(
         resolver, identity, audit)
     return composed
+
+
+class _ConfiguredAgentTargetResolver:
+    """Bind a request to one configured Registry binding, agent and profile.
+
+    The official Servers Manager resolver remains responsible for current
+    identity, account context, Registry resource/relation and permission checks.
+    This host-owned adapter gives it only the selected agent's projection and
+    the exact matching binding; it never presents a global agent list to the
+    plugin resolver.
+    """
+
+    def __init__(self, *, resources, identity, client_context, account_context,
+                 config_loader, target_resolver_class):
+        self._resources = resources
+        self._identity = identity
+        self._client_context = client_context
+        self._account_context = account_context
+        self._config_loader = config_loader
+        self._target_resolver_class = target_resolver_class
+
+    def resolve(self, hosting_id, server_resource_id, account_id):
+        try:
+            config = self._config_loader()
+            if not config:
+                return None
+            matching = [item for item in config["bindings"]
+                        if item["account_id"] == account_id
+                        and item["hosting_id"] == hosting_id
+                        and item["server_resource_id"] == server_resource_id
+                        and item["status"] == "active"]
+            if len(matching) != 1:
+                return None
+            binding = matching[0]
+            agent = config["agent_config"]["agents"].get(binding["agent_id"])
+            if not isinstance(agent, dict):
+                return None
+            hostings = {
+                profile_ref: {"hosting_id": profile["hosting_id"]}
+                for profile_ref, profile in agent["profiles"].items()
+            }
+            resolver = self._target_resolver_class(
+                resources=self._resources,
+                identity=self._identity,
+                client_context=self._client_context,
+                account_context=self._account_context,
+                agent_config={"server_id": binding["agent_id"],
+                              "hostings": hostings},
+                bindings=(binding,),
+            )
+            return resolver.resolve(hosting_id, server_resource_id, account_id)
+        except Exception:
+            return None
 
 
 def compose_verified_sftp_manager_port(instance_root: str | Path, *,

@@ -6,6 +6,7 @@ import unittest
 
 from core.sftp_manager_host import (
     SftpHostConfigurationError,
+    _ConfiguredAgentTargetResolver,
     _validate_sftp_integration_approval,
     build_sftp_manager_bundle,
     load_sftp_host_configuration,
@@ -16,6 +17,14 @@ ACCOUNT = "acc_0ab5a4537ff940148326ba5f1cdaacb8"
 HOSTING = "95afb93a4c8b4707b67e81ed835ac35c"
 CONTAINER = "3f52a04449b84bf2a348adb7cb7d9f38"
 FINGERPRINT = "SHA256:r2WGXM8s9aneHp24tj5RRBYxZ+p2jOvWcdHMX6/QMV4"
+AGENT_B = "sftp-lab-b"
+PROFILE_B = "lab-b"
+HOSTING_B = "hosting-lab-b"
+CONTAINER_B = "container-lab-b"
+ACCOUNT_B = "account-lab-b"
+ENDPOINT_B = "192.168.1.102"
+CONTROL_B = "https://10.50.0.102:9443"
+FINGERPRINT_B = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 
 
 def payload():
@@ -39,6 +48,58 @@ def payload():
             "status": "active",
         }],
     }
+
+
+def multi_payload():
+    legacy = payload()["bindings"][0]
+    second = {
+        "account_id": ACCOUNT_B,
+        "hosting_id": HOSTING_B,
+        "server_resource_id": CONTAINER_B,
+        "agent_id": AGENT_B,
+        "agent_hosting_id": "isolated-b",
+        "administrative_ref": PROFILE_B,
+        "endpoint": ENDPOINT_B,
+        "port": 2223,
+        "host_key_fingerprint": FINGERPRINT_B,
+        "capabilities": ["sftp", "public_key_auth", "restricted_account"],
+        "status": "active",
+    }
+    return {
+        "format": 2,
+        "agent_config": {"agents": {
+            "sharedhost-demo6-dev": {
+                "control_endpoint": "https://10.50.0.101:9443",
+                "profiles": {"demo6-dev": {
+                    "hosting_id": "demo6",
+                    "registry_server_ids": [CONTAINER],
+                    "registry_hosting_ids": [HOSTING],
+                    "endpoint": "192.168.1.101",
+                    "port": 2222,
+                    "host_key_fingerprint": FINGERPRINT,
+                    "capabilities": ["sftp", "public_key_auth", "restricted_account"],
+                }},
+            },
+            AGENT_B: {
+                "control_endpoint": CONTROL_B,
+                "profiles": {PROFILE_B: {
+                    "hosting_id": "isolated-b",
+                    "registry_server_ids": [CONTAINER_B],
+                    "registry_hosting_ids": [HOSTING_B],
+                    "endpoint": ENDPOINT_B,
+                    "port": 2223,
+                    "host_key_fingerprint": FINGERPRINT_B,
+                    "capabilities": ["sftp", "public_key_auth", "restricted_account"],
+                }},
+            },
+        }},
+        "bindings": [legacy, second],
+    }
+
+
+class FakeAgent:
+    def __init__(self):
+        self.endpoints = {"legacy": "https://unused.invalid"}
 
 
 class FakeResolver:
@@ -84,6 +145,75 @@ class SftpManagerHostTests(unittest.TestCase):
         self.assertEqual(result["bindings"][0]["account_id"], ACCOUNT)
         self.assertEqual(result["bindings"][0]["hosting_id"], HOSTING)
         self.assertEqual(result["bindings"][0]["server_resource_id"], CONTAINER)
+        self.assertEqual(tuple(result["agent_config"]["agents"]),
+                         ("sharedhost-demo6-dev",))
+
+    def test_two_agents_and_profiles_are_explicitly_allowed(self):
+        value = multi_payload()
+        self.write_config(value)
+        result = load_sftp_host_configuration(self.root)
+        self.assertEqual(set(result["agent_config"]["agents"]),
+                         {"sharedhost-demo6-dev", AGENT_B})
+        self.assertEqual(len(result["bindings"]), 2)
+
+    def test_unknown_agent_profile_and_registry_identity_are_rejected(self):
+        for mutate in (
+            lambda value: value["bindings"][1].update(agent_id="unknown-agent"),
+            lambda value: value["bindings"][1].update(administrative_ref="unknown-profile"),
+            lambda value: value["bindings"][1].update(server_resource_id="other-server"),
+            lambda value: value["bindings"][1].update(hosting_id="other-hosting"),
+            lambda value: value["bindings"][1].update(agent_hosting_id="other-profile"),
+            lambda value: value["bindings"][1].update(endpoint="203.0.113.1"),
+            lambda value: value["bindings"][1].update(port=22),
+        ):
+            value = multi_payload()
+            mutate(value)
+            self.write_config(value)
+            with self.assertRaises(SftpHostConfigurationError):
+                load_sftp_host_configuration(self.root)
+
+    def test_invalid_control_endpoint_and_capabilities_fail_closed(self):
+        for endpoint in ("http://10.50.0.2:9443", "https://example.com:9443",
+                         "https://10.50.0.2:9443/path", "https://user@10.50.0.2:9443"):
+            value = multi_payload()
+            value["agent_config"]["agents"][AGENT_B]["control_endpoint"] = endpoint
+            self.write_config(value)
+            with self.assertRaises(SftpHostConfigurationError):
+                load_sftp_host_configuration(self.root)
+        value = multi_payload()
+        value["agent_config"]["agents"][AGENT_B]["profiles"][PROFILE_B]["capabilities"] = [{"x": 1}]
+        self.write_config(value)
+        with self.assertRaises(SftpHostConfigurationError):
+            load_sftp_host_configuration(self.root)
+
+    def test_resolver_exposes_only_exact_agent_binding_to_registry_resolver(self):
+        self.write_config(multi_payload())
+        class CapturingResolver(FakeResolver):
+            def resolve(self, hosting_id, server_resource_id, account_id):
+                return {"agent": self.kwargs["agent_config"]["server_id"],
+                        "binding": self.kwargs["bindings"][0],
+                        "account": account_id}
+
+        bundle = build_sftp_manager_bundle(
+            self.root, resources=object(), identity=FakeIdentity(),
+            client_context=lambda: None, account_context=lambda _account: None,
+            audit=Audit(),
+            demo_bundle_builder=lambda _account, _fingerprint: {
+                "repository": object(), "agent": FakeAgent(),
+                "hosting_resolver": object(),
+            },
+            target_resolver_class=CapturingResolver)
+        agent = bundle["agent"]
+        self.assertEqual(agent.endpoints, {
+            "sharedhost-demo6-dev": "https://10.50.0.101:9443",
+            AGENT_B: CONTROL_B,
+        })
+        resolver = bundle["hosting_target_resolver"]._resolver
+        allowed = resolver.resolve(HOSTING_B, CONTAINER_B, ACCOUNT_B)
+        self.assertEqual(allowed["agent"], AGENT_B)
+        self.assertEqual(allowed["binding"]["administrative_ref"], PROFILE_B)
+        self.assertIsNone(resolver.resolve(HOSTING_B, CONTAINER, ACCOUNT_B))
+        self.assertIsNone(resolver.resolve(HOSTING_B, CONTAINER_B, ACCOUNT))
 
     def test_unknown_fields_and_nonapproved_target_fail_closed(self):
         value = payload()
@@ -153,13 +283,14 @@ class SftpManagerHostTests(unittest.TestCase):
             client_context=lambda: None, account_context=lambda _account: None,
             audit=audit,
             demo_bundle_builder=lambda _account, _fingerprint: {
-                "repository": object(), "agent": object(),
+                "repository": object(), "agent": FakeAgent(),
                 "hosting_resolver": object(), "clock": None,
             },
             target_resolver_class=FakeResolver)
         self.assertNotIn("hosting_resolver", bundle)
         resolver = bundle["hosting_target_resolver"]
-        self.assertIsInstance(resolver._resolver, FakeResolver)
+        self.assertIsInstance(resolver._resolver, _ConfiguredAgentTargetResolver)
+        self.assertIs(resolver._resolver._target_resolver_class, FakeResolver)
         self.assertEqual(resolver.resolve(HOSTING, CONTAINER, ACCOUNT)["account_id"], ACCOUNT)
         self.assertEqual(audit.events[0][0], "sftp.host_target.resolve")
         self.assertTrue(audit.events[0][1]["allowed"])
@@ -178,7 +309,7 @@ class SftpManagerHostTests(unittest.TestCase):
             client_context=lambda: None, account_context=lambda _account: None,
             audit=BrokenAudit(),
             demo_bundle_builder=lambda _account, _fingerprint: {
-                "repository": object(), "agent": object(),
+                "repository": object(), "agent": FakeAgent(),
                 "hosting_resolver": object(),
             },
             target_resolver_class=FakeResolver)
@@ -201,7 +332,7 @@ class SftpManagerHostTests(unittest.TestCase):
             client_context=lambda: None, account_context=lambda _account: None,
             audit=audit,
             demo_bundle_builder=lambda _account, _fingerprint: {
-                "repository": object(), "agent": object(),
+                "repository": object(), "agent": FakeAgent(),
                 "hosting_resolver": object(),
             },
             target_resolver_class=DeniedResolver)
