@@ -20,6 +20,7 @@ from werkzeug.serving import make_server
 
 from core.application_gateway import (
     APPLICATION_GATEWAY_AUTHORIZATION_VERSION,
+    GatewayContractError,
     GatewayAuthorizationHost,
     GatewayAuthorizationRequest,
     GatewaySessionContext,
@@ -165,6 +166,7 @@ class ApplicationGatewayContractTests(unittest.TestCase):
         }
         _write_gateway_config(instance, config)
         manifest = types.SimpleNamespace(
+            name="sql-manager",
             services=("sql-manager.sql",), permissions=("sql-manager:view",),
             resource_types=({"id": "database"},))
         host = load_standalone_gateway_host(
