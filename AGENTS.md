@@ -1,5 +1,7 @@
 # 47Flare Mission Control — instruções específicas
 
+Para o estado operacional dos plugins e os comandos já verificados no DEV, consultar [Desenvolvimento e publicação de plugins](docs/AGENT_PLUGIN_DEVELOPMENT_AND_DEPLOY.md). O guia assinala explicitamente as operações ainda bloqueadas; uma wheel construída ou um commit local não demonstram publicação.
+
 ## Plugins Atlas — leitura obrigatória antes de desenvolver
 
 Qualquer agente que crie ou adapte um plugin tem de começar por [`docs/core/PLUGIN_AGENT_START_HERE.md`](docs/core/PLUGIN_AGENT_START_HERE.md) e seguir [`docs/core/PLUGIN_CONTRACT_V1.md`](docs/core/PLUGIN_CONTRACT_V1.md) e [`docs/core/PLUGIN_SDK_V1.md`](docs/core/PLUGIN_SDK_V1.md), além das extensões aí referenciadas, incluindo [`docs/core/PLUGIN_ASSISTANT_ACTIONS_EXPERIMENTAL.md`](docs/core/PLUGIN_ASSISTANT_ACTIONS_EXPERIMENTAL.md) quando aplicável. Esta secção é um índice obrigatório; os detalhes técnicos permanecem nesses documentos.
