@@ -1,0 +1,236 @@
+"""Private, bounded, disk-backed ZIP storage for customer downloads."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import secrets
+import sqlite3
+import stat
+import tempfile
+import threading
+import time
+import zipfile
+from contextlib import closing
+
+
+class ArtifactStoreError(RuntimeError):
+    pass
+
+
+class PrivateArtifactStore:
+    def __init__(self, root: str | Path | None = None):
+        base = Path(root) if root is not None else Path(tempfile.gettempdir()) / "47flare-backup-manager"
+        if base.is_symlink():
+            raise ArtifactStoreError("artifact_root_invalid")
+        base.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not base.is_dir() or base.is_symlink():
+            raise ArtifactStoreError("artifact_root_invalid")
+        self.root = base.resolve(strict=True)
+        self._check_private(self.root, directory=True)
+        self.index = self.root / "artifacts.sqlite3"
+        if self.index.is_symlink():
+            raise ArtifactStoreError("artifact_index_invalid")
+        self._lock = threading.RLock()
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""CREATE TABLE IF NOT EXISTS artifacts (
+                id TEXT PRIMARY KEY, account_id TEXT NOT NULL, service_id TEXT NOT NULL,
+                site_id TEXT NOT NULL, database_ids TEXT NOT NULL, filename TEXT NOT NULL,
+                state TEXT NOT NULL CHECK(state IN ('writing','ready')),
+                size_bytes INTEGER NOT NULL, reserved_bytes INTEGER NOT NULL,
+                created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)""")
+            db.execute("CREATE INDEX IF NOT EXISTS artifacts_account ON artifacts(account_id,state,expires_at)")
+            db.commit()
+        self._check_private(self.index, directory=False, allow_missing=False)
+
+    @staticmethod
+    def _check_private(path: Path, *, directory: bool, allow_missing=False):
+        if path.is_symlink():
+            raise ArtifactStoreError("artifact_path_invalid")
+        if allow_missing and not path.exists():
+            return
+        info = path.stat()
+        if directory != stat.S_ISDIR(info.st_mode):
+            raise ArtifactStoreError("artifact_path_invalid")
+        if os.name != "nt" and (info.st_uid != os.geteuid()
+                                 or stat.S_IMODE(info.st_mode) & 0o077):
+            raise ArtifactStoreError("artifact_permissions_invalid")
+
+    def _connect(self):
+        old = os.umask(0o077) if os.name != "nt" else None
+        try:
+            db = sqlite3.connect(self.index, timeout=10, isolation_level=None)
+        finally:
+            if old is not None:
+                os.umask(old)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA busy_timeout=10000")
+        return db
+
+    def create(self, *, account_id, service_id, site_id, database_ids, expires_at,
+               chunks, max_archive_bytes=1024**3, max_account_bytes=2 * 1024**3,
+               max_global_bytes=8 * 1024**3, max_service_bytes=2 * 1024**3,
+               max_artifacts=8,
+               before_publish=None):
+        if not all(isinstance(value, str) and value for value in (account_id, service_id, site_id)):
+            raise ArtifactStoreError("artifact_scope_invalid")
+        if (type(max_archive_bytes) is not int or max_archive_bytes < 1
+                or type(max_account_bytes) is not int or max_account_bytes < max_archive_bytes
+                or type(max_global_bytes) is not int or max_global_bytes < max_archive_bytes
+                or type(max_service_bytes) is not int or max_service_bytes < max_archive_bytes
+                or type(max_artifacts) is not int or max_artifacts < 1):
+            raise ArtifactStoreError("artifact_limit_invalid")
+        if type(expires_at) is not int or expires_at <= int(time.time()):
+            raise ArtifactStoreError("artifact_expiry_invalid")
+        import json
+        artifact_id = secrets.token_urlsafe(32)
+        filename = artifact_id + ".zip"
+        temporary = self.root / (artifact_id + ".partial")
+        final = self.root / filename
+        now = int(time.time())
+        self.cleanup_expired(now=now)
+        with self._lock:
+            db = self._connect()
+            try:
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("DELETE FROM artifacts WHERE expires_at<=?", (now,))
+                account = db.execute("SELECT COUNT(*) count,COALESCE(SUM(reserved_bytes),0) bytes FROM artifacts WHERE account_id=?",
+                                     (account_id,)).fetchone()
+                global_bytes = db.execute("SELECT COALESCE(SUM(reserved_bytes),0) FROM artifacts").fetchone()[0]
+                service_bytes = db.execute("SELECT COALESCE(SUM(reserved_bytes),0) FROM artifacts WHERE service_id=?",
+                                           (service_id,)).fetchone()[0]
+                if (account["count"] >= max_artifacts
+                        or account["bytes"] + max_archive_bytes > max_account_bytes
+                        or global_bytes + max_archive_bytes > max_global_bytes
+                        or service_bytes + max_archive_bytes > max_service_bytes):
+                    db.rollback()
+                    raise ArtifactStoreError("artifact_quota_exceeded")
+                db.execute("INSERT INTO artifacts VALUES(?,?,?,?,?,?,'writing',0,?,?,?)",
+                           (artifact_id, account_id, service_id, site_id,
+                            json.dumps(list(database_ids), separators=(",", ":")), filename,
+                            max_archive_bytes, now, expires_at))
+                db.commit()
+            finally:
+                db.close()
+        try:
+            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            written = 0
+            with os.fdopen(fd, "wb") as stream:
+                for chunk in chunks:
+                    if not isinstance(chunk, bytes) or not chunk:
+                        if chunk == b"":
+                            continue
+                        raise ArtifactStoreError("artifact_chunk_invalid")
+                    written += len(chunk)
+                    if written > max_archive_bytes:
+                        raise ArtifactStoreError("artifact_size_limit")
+                    stream.write(chunk)
+                stream.flush()
+                os.fsync(stream.fileno())
+            if written < 22:
+                raise ArtifactStoreError("artifact_zip_invalid")
+            with zipfile.ZipFile(temporary, "r") as archive:
+                names = archive.namelist()
+                if (not names or len(names) > 6000 or len(set(names)) != len(names)
+                        or any(name.startswith(("/", "\\")) or "\\" in name
+                               or ":" in name or "\x00" in name
+                               or any(part in ("", ".", "..") for part in name.split("/"))
+                               for name in names)
+                        or sum(info.file_size for info in archive.infolist()) > 2 * 1024**3):
+                    raise ArtifactStoreError("artifact_zip_contents_invalid")
+                if (not any(name.startswith("site/") for name in names)
+                        or any("database/" + db_id + ".sql" not in names for db_id in database_ids)):
+                    raise ArtifactStoreError("artifact_zip_incomplete")
+                if any(not (name.startswith("site/") or name.startswith("database/"))
+                       for name in names):
+                    raise ArtifactStoreError("artifact_zip_member_invalid")
+                for item in archive.infolist():
+                    mode = item.external_attr >> 16
+                    file_type = stat.S_IFMT(mode)
+                    if (stat.S_ISLNK(mode) or file_type not in (0, stat.S_IFREG, stat.S_IFDIR)
+                            or item.file_size > 512 * 1024 * 1024):
+                        raise ArtifactStoreError("artifact_zip_member_invalid")
+                    if item.filename.startswith("database/") and item.filename[9:] not in {
+                            item_id + ".sql" for item_id in database_ids}:
+                        raise ArtifactStoreError("artifact_zip_member_invalid")
+                bad_member = archive.testzip()
+                if bad_member is not None:
+                    raise ArtifactStoreError("artifact_zip_crc_invalid")
+            if callable(before_publish):
+                before_publish()
+            os.replace(temporary, final)
+            self._check_private(final, directory=False)
+            with closing(self._connect()) as db:
+                db.execute("UPDATE artifacts SET state='ready',size_bytes=?,reserved_bytes=? WHERE id=? AND state='writing'",
+                           (written, written, artifact_id))
+                db.commit()
+            return artifact_id
+        except Exception:
+            temporary.unlink(missing_ok=True)
+            final.unlink(missing_ok=True)
+            with closing(self._connect()) as db:
+                db.execute("DELETE FROM artifacts WHERE id=?", (artifact_id,))
+                db.commit()
+            raise
+
+    def metadata(self, artifact_id, *, account_id):
+        if not isinstance(artifact_id, str) or not artifact_id:
+            return None
+        self.cleanup_expired()
+        with closing(self._connect()) as db:
+            row = db.execute("SELECT * FROM artifacts WHERE id=? AND account_id=? AND state='ready'",
+                             (artifact_id, account_id)).fetchone()
+        return None if row is None else dict(row)
+
+    def metadata_for_admin(self, artifact_id):
+        self.cleanup_expired()
+        with closing(self._connect()) as db:
+            row = db.execute("SELECT * FROM artifacts WHERE id=? AND state='ready'",
+                             (artifact_id,)).fetchone()
+        return None if row is None else dict(row)
+
+    def open_read(self, artifact_id, *, account_id):
+        record = self.metadata(artifact_id, account_id=account_id)
+        if record is None:
+            return None
+        path = self.root / record["filename"]
+        if path.parent.resolve() != self.root:
+            raise ArtifactStoreError("artifact_path_invalid")
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or (os.name != "nt" and
+                (info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077)):
+            os.close(fd)
+            raise ArtifactStoreError("artifact_permissions_invalid")
+        return os.fdopen(fd, "rb")
+
+    def revoke(self, artifact_id, *, actor_id, reason):
+        del actor_id, reason
+        with self._lock, closing(self._connect()) as db:
+            row = db.execute("SELECT filename FROM artifacts WHERE id=?", (artifact_id,)).fetchone()
+            if row is None:
+                return False
+            db.execute("DELETE FROM artifacts WHERE id=?", (artifact_id,))
+            db.commit()
+        (self.root / row["filename"]).unlink(missing_ok=True)
+        return True
+
+    def cleanup_expired(self, *, now=None):
+        stamp = int(time.time() if now is None else now)
+        with self._lock:
+            with closing(self._connect()) as db:
+                db.execute("BEGIN IMMEDIATE")
+                rows = db.execute("SELECT id,filename FROM artifacts WHERE expires_at<=? "
+                                  "OR (state='writing' AND created_at<=?)",
+                                  (stamp, stamp - 4 * 60 * 60)).fetchall()
+                db.executemany("DELETE FROM artifacts WHERE id=?", ((row["id"],) for row in rows))
+                db.commit()
+            for row in rows:
+                (self.root / row["filename"]).unlink(missing_ok=True)
+                (self.root / (row["id"] + ".partial")).unlink(missing_ok=True)
+            return len(rows)
+
+    def count(self, *, account_id):
+        with closing(self._connect()) as db:
+            return db.execute("SELECT COUNT(*) FROM artifacts WHERE account_id=? AND state='ready' AND expires_at>?",
+                              (account_id, int(time.time()))).fetchone()[0]

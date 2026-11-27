@@ -1,0 +1,343 @@
+import hashlib
+import hmac
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import ssl
+import tempfile
+import threading
+import time
+import unittest
+import zipfile
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
+
+ROOT = Path(__file__).resolve().parents[1]
+import sys
+sys.path.insert(0, str(ROOT / "plugins"))
+
+from backup_manager.artifact_store import ArtifactStoreError, PrivateArtifactStore
+from backup_manager.executor_agent import (BackupAgentHandler, BackupExecutor,
+    BackupAgentHTTPServer, ExecutorError, canonical_json)
+from backup_manager.transport import BackupExecutorClient
+from backup_manager.plugin import BackupManagerPlugin
+from core.contracts import (AuthorizationDecision, AuthorizationRequest,
+    ClientContext, Identity)
+from core.plugin_registry import manifest_from_mapping
+from core.resource_registry import SQLiteResourceRegistry
+from flask import Flask, abort, request
+
+
+def make_zip():
+    target = io.BytesIO()
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("site/index.html", b"synthetic website")
+        archive.writestr("database/db-a.sql", b"CREATE TABLE synthetic(id INT);\n")
+    return target.getvalue()
+
+
+class AutonomousBackupTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="mc-backup-autonomous-"))
+        self.sites = self.tmp / "sites"
+        self.creds = self.tmp / "credentials"
+        self.state = self.tmp / "executor-state"
+        self.sites.mkdir()
+        self.creds.mkdir()
+        (self.sites / "acct-a").mkdir()
+        (self.sites / "acct-a" / "index.html").write_bytes(b"synthetic site")
+        (self.sites / "acct-a" / ".env").write_text("synthetic-secret")
+        (self.sites / "acct-a" / "wp-config.php").write_text("synthetic-secret")
+        (self.creds / "db-a.cnf").write_text("[client]\nuser=synthetic\n")
+        self.key = b"synthetic-backup-key-0123456789abcdef"
+        self.config = {"sites_root": str(self.sites),
+            "credentials_root": str(self.creds),
+            "sites": {"site-a": {"path": "acct-a", "databases": {
+                "db-a": {"name": "synthetic_a", "credentials_file": "db-a.cnf"}}}}}
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_signed_executor_streams_synthetic_site_and_sql_over_tls(self):
+        def dump(db, output, remaining):
+            data = b"CREATE TABLE synthetic(id INT);\n"
+            if len(data) > remaining:
+                raise ExecutorError("database_dump_limit")
+            output.write(data)
+            return len(data)
+
+        executor = BackupExecutor(config=self.config, hmac_key=self.key,
+            state_dir=self.state, dump_runner=dump)
+        cert_pem, key_pem = self._certificate()
+        (self.tmp / "tls.crt").write_bytes(cert_pem)
+        (self.tmp / "tls.key").write_bytes(key_pem)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(self.tmp / "tls.crt", self.tmp / "tls.key")
+        BackupAgentHandler.executor = executor
+        server = BackupAgentHTTPServer(("127.0.0.1", 0), BackupAgentHandler)
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            client = BackupExecutorClient({"url": f"https://localhost:{server.server_port}",
+                "ca_pem": cert_pem.decode(), "hmac_key": self.key.hex()})
+            archive_data = b"".join(client.stream_backup("site-a", ["db-a"]))
+            with zipfile.ZipFile(io.BytesIO(archive_data)) as archive:
+                self.assertEqual(archive.namelist(), ["site/index.html", "database/db-a.sql"])
+                self.assertEqual(archive.read("site/index.html"), b"synthetic site")
+                self.assertIn(b"CREATE TABLE synthetic", archive.read("database/db-a.sql"))
+                self.assertEqual(archive.testzip(), None)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+    def test_request_signature_replay_scope_and_fixed_path_are_enforced(self):
+        executor = BackupExecutor(config=self.config, hmac_key=self.key,
+                                  state_dir=self.state, dump_runner=lambda *_: 0)
+        request = {"version": 1, "nonce": "n" * 32, "timestamp": int(time.time()),
+                   "site_id": "site-a", "database_ids": ["db-a"]}
+        body = canonical_json(request)
+        signature = hmac.new(self.key, body, hashlib.sha256).hexdigest()
+        self.assertEqual(executor.verify_request(body, signature), request)
+        with self.assertRaises(ExecutorError):
+            executor.verify_request(body, signature)
+        request["nonce"] = "x" * 32
+        body = canonical_json(request)
+        with self.assertRaises(ExecutorError):
+            executor.verify_request(body, "0" * 64)
+        with self.assertRaises(ExecutorError):
+            executor.create_archive({"site_id": "site-a", "database_ids": ["foreign-db"]})
+        invalid = {**self.config, "sites": {"site-a": {"path": "../outside",
+            "databases": {}}}}
+        with self.assertRaises(ExecutorError):
+            BackupExecutor(config=invalid, hmac_key=self.key,
+                           state_dir=self.tmp / "bad-state", dump_runner=lambda *_: 0)
+
+    def test_executor_concurrency_limit_is_enforced(self):
+        executor = BackupExecutor(config=self.config, hmac_key=self.key,
+                                  state_dir=self.state, dump_runner=lambda *_: 0)
+        self.assertTrue(executor.capacity.acquire(blocking=False))
+        self.assertTrue(executor.capacity.acquire(blocking=False))
+        try:
+            with self.assertRaises(ExecutorError):
+                executor.create_archive({"site_id": "site-a", "database_ids": ["db-a"]})
+        finally:
+            executor.capacity.release()
+            executor.capacity.release()
+
+    def test_disk_store_isolation_quota_revocation_and_expiry(self):
+        store = PrivateArtifactStore(self.tmp / "archive-store")
+        payload = make_zip()
+        artifact = store.create(account_id="acct-a", service_id="svc-a", site_id="site-a",
+            database_ids=["db-a"], expires_at=int(time.time()) + 60,
+            chunks=(payload[index:index + 11] for index in range(0, len(payload), 11)),
+            max_archive_bytes=len(payload), max_account_bytes=len(payload),
+            max_global_bytes=len(payload), max_artifacts=3)
+        metadata = store.metadata(artifact, account_id="acct-a")
+        self.assertEqual(metadata["size_bytes"], len(payload))
+        self.assertIsNone(store.metadata(artifact, account_id="acct-b"))
+        with store.open_read(artifact, account_id="acct-a") as stream:
+            self.assertEqual(stream.read(), payload)
+        with self.assertRaises(ArtifactStoreError):
+            store.create(account_id="acct-a", service_id="svc-a", site_id="site-a",
+                database_ids=["db-a"], expires_at=int(time.time()) + 60,
+                chunks=(payload,), max_archive_bytes=len(payload),
+                max_account_bytes=len(payload), max_global_bytes=len(payload), max_artifacts=3)
+        self.assertTrue(store.revoke(artifact, actor_id="synthetic-admin", reason="test"))
+        self.assertIsNone(store.open_read(artifact, account_id="acct-a"))
+        expired = store.create(account_id="acct-a", service_id="svc-a", site_id="site-a",
+            database_ids=["db-a"], expires_at=int(time.time()) + 60,
+            chunks=(payload,), max_archive_bytes=len(payload),
+            max_account_bytes=len(payload), max_global_bytes=len(payload), max_artifacts=3)
+        self.assertEqual(store.cleanup_expired(now=int(time.time()) + 61), 1)
+        self.assertIsNone(store.metadata(expired, account_id="acct-a"))
+
+    def test_store_rejects_zip_slip_and_unlisted_database(self):
+        store = PrivateArtifactStore(self.tmp / "archive-store")
+        payload = io.BytesIO()
+        with zipfile.ZipFile(payload, "w") as archive:
+            archive.writestr("site/../../outside.txt", b"escape")
+            archive.writestr("database/db-a.sql", b"SELECT 1")
+        data = payload.getvalue()
+        with self.assertRaises(ArtifactStoreError):
+            store.create(account_id="acct-a", service_id="svc-a", site_id="site-a",
+                database_ids=["db-a"], expires_at=int(time.time()) + 60,
+                chunks=(data,), max_archive_bytes=len(data),
+                max_account_bytes=len(data), max_global_bytes=len(data))
+
+    def test_store_rejects_archive_over_size_limit(self):
+        store = PrivateArtifactStore(self.tmp / "archive-size-store")
+        payload = make_zip()
+        with self.assertRaises(ArtifactStoreError):
+            store.create(account_id="acct-a", service_id="svc-a", site_id="site-a",
+                database_ids=["db-a"], expires_at=int(time.time()) + 60,
+                chunks=(payload,), max_archive_bytes=len(payload) - 1,
+                max_account_bytes=len(payload), max_global_bytes=len(payload))
+
+    def test_service_quota_is_shared_across_accounts(self):
+        store = PrivateArtifactStore(self.tmp / "service-quota-store")
+        payload = make_zip()
+        kwargs = dict(service_id="shared-service", site_id="site-a", database_ids=["db-a"],
+            expires_at=int(time.time()) + 60, chunks=(payload,),
+            max_archive_bytes=len(payload), max_account_bytes=2 * len(payload),
+            max_global_bytes=3 * len(payload), max_service_bytes=len(payload), max_artifacts=3)
+        store.create(account_id="acct-a", **kwargs)
+        with self.assertRaises(ArtifactStoreError):
+            store.create(account_id="acct-b", **kwargs)
+
+    def test_customer_dashboard_registry_authorization_and_download_flow(self):
+        from types import SimpleNamespace
+        from flask import jsonify
+
+        account = {"id": "acct-a"}
+        identity = Identity("customer-a", "acct-a", "client")
+        client_context = lambda: ClientContext(account["id"], account["id"])
+        services_map = {}
+        active = {"core": True, "filer": True, "sql-eler": True, "backup-manager": True}
+        registry = SQLiteResourceRegistry(self.tmp / "registry.sqlite3",
+            service_is_active=lambda acct, service, plugin:
+                services_map.get((acct, service)) == plugin,
+            services_for_account=lambda _acct: (), core_servers_for_account=lambda _acct: ())
+        registry.initialize_schema()
+        registry.synchronize_lifecycle(active)
+        def reg_manifest(name, types=(), relations=()):
+            return manifest_from_mapping({"name": name, "version": "1.0.0",
+                "entrypoint": f"{name.replace('-', '_')}:create_plugin",
+                "api_min": "1.1.0", "api_max": "1.1.0", "dependencies": [],
+                "permissions": [], "services": [], "resource_registry": {
+                    "version": 1, "types": list(types), "relations": list(relations)}})
+        filer_manifest = reg_manifest("filer", (
+            {"id": "server", "version": "1.0.0", "metadata": {"label": "string"}},
+            {"id": "hosting", "version": "1.0.0", "metadata": {"domain": "string"}},), (
+            {"id": "filer.hosting.runs_on", "source_type": "hosting", "target_type": "server"},))
+        sql_manifest = reg_manifest("sql-eler", ({
+            "id": "database", "version": "1.0.0",
+            "metadata": {"hosting_resource_id": "string", "backup_eligible": "boolean"}},))
+        audit = SimpleNamespace(events=[], emit=lambda event, fields:
+            audit.events.append((event, dict(fields))))
+        authorize = SimpleNamespace(authorize=lambda _req: AuthorizationDecision(True))
+        identity_service = SimpleNamespace(current_identity=lambda: identity)
+        for plugin, service in (("filer", "filer-acct-a"), ("sql-eler", "sql-acct-a")):
+            services_map[("acct-a", service)] = plugin
+        common = dict(identity=identity_service, client_context=client_context,
+            authorization=authorize, account_context_resolver=None,
+            active_plugin=lambda plugin: active.get(plugin) is True)
+        filer = registry.for_plugin("filer", filer_manifest, **common)
+        sql = registry.for_plugin("sql-eler", sql_manifest, **common)
+        server = filer.register("acct-a", "filer-acct-a", "server", "synthetic-server",
+                                {"label": "Synthetic server"})
+        hosting = filer.register("acct-a", "filer-acct-a", "hosting", "synthetic-site",
+                                 {"domain": "acct-a.example.test"})
+        filer.relate(hosting.id, "filer.hosting.runs_on", server.id)
+        database = sql.register("acct-a", "sql-acct-a", "database", "synthetic-database",
+            {"hosting_resource_id": hosting.id, "backup_eligible": True})
+        backup_manifest = manifest_from_mapping({"name": "backup-manager", "version": "1.2.0",
+            "entrypoint": "backup_manager:create_plugin", "api_min": "1.1.0",
+            "api_max": "1.1.0", "dependencies": [],
+            "permissions": ["backup:view", "backup:manage"], "services": [],})
+        resources = registry.for_plugin("backup-manager", backup_manifest,
+            readable_types=("hosting", "database", "server"),
+            readable_relations=("filer.hosting.runs_on",), **common)
+
+        def dump(db, output, remaining):
+            data = b"CREATE TABLE synthetic_site(id INT);\n"
+            if len(data) > remaining:
+                raise ExecutorError("database_dump_limit")
+            output.write(data)
+            return len(data)
+        executor = BackupExecutor(config={"sites_root": str(self.sites),
+            "credentials_root": str(self.creds), "sites": {hosting.id: {
+                "path": "acct-a", "databases": {database.id: {
+                    "name": "synthetic_a", "credentials_file": "db-a.cnf"}}}}},
+            hmac_key=self.key, state_dir=self.state, dump_runner=dump)
+        cert_pem, key_pem = self._certificate()
+        (self.tmp / "flow.crt").write_bytes(cert_pem)
+        (self.tmp / "flow.key").write_bytes(key_pem)
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(self.tmp / "flow.crt", self.tmp / "flow.key")
+        BackupAgentHandler.executor = executor
+        server_http = BackupAgentHTTPServer(("127.0.0.1", 0), BackupAgentHandler)
+        server_http.socket = tls.wrap_socket(server_http.socket, server_side=True)
+        worker = threading.Thread(target=server_http.serve_forever, daemon=True)
+        worker.start()
+        executor_map = {server.id: {"url": f"https://localhost:{server_http.server_port}",
+            "ca_pem": cert_pem.decode(), "hmac_key": self.key.hex()}}
+        class Settings:
+            def get(self, _key): return None
+            def get_secret(self, _key): return json.dumps(executor_map)
+        app = Flask("backup-manager-e2e", template_folder=str(ROOT / "templates"))
+        app.secret_key = "synthetic-only"
+        app.jinja_env.globals["core_csrf_token"] = lambda: "synthetic-csrf"
+        permissions = {}
+        context = SimpleNamespace(services=SimpleNamespace(identity=identity_service, client_context=client_context,
+            authorization=authorize, audit=audit), resources=resources,
+            settings=Settings(), add_blueprint=lambda bp, policies:
+                (permissions.update(policies), app.register_blueprint(bp)),
+            add_menu_item=lambda _item: None, register_periodic_task=lambda *_: None)
+        plugin = BackupManagerPlugin(store=PrivateArtifactStore(self.tmp / "customer-store"))
+        plugin.register(context)
+        @app.before_request
+        def core_route_guard():
+            if request.endpoint and request.endpoint.startswith("backup_manager."):
+                policy = permissions.get(request.endpoint.rsplit(".", 1)[-1], {})
+                if request.method not in policy:
+                    abort(403)
+                if request.method == "POST" and request.headers.get("X-CSRF-Token") != "synthetic-csrf":
+                    abort(400)
+        http = app.test_client()
+        try:
+            page = http.get("/dashboard/client/backups")
+            self.assertEqual(page.status_code, 200)
+            self.assertIn(b"acct-a.example.test", page.data)
+            self.assertEqual(http.post("/dashboard/client/backups/site-from-other-account",
+                headers={"X-CSRF-Token": "synthetic-csrf"}).status_code, 404)
+            requested = http.post(f"/dashboard/client/backups/{hosting.id}",
+                headers={"X-CSRF-Token": "synthetic-csrf"})
+            self.assertEqual(requested.status_code, 201, requested.data)
+            downloaded = http.get(requested.json["download"])
+            self.assertEqual(downloaded.status_code, 200)
+            with zipfile.ZipFile(io.BytesIO(downloaded.data)) as archive:
+                self.assertEqual(archive.read("site/index.html"), b"synthetic site")
+                self.assertIn(b"CREATE TABLE synthetic_site", archive.read(
+                    "database/" + database.id + ".sql"))
+            downloaded.close()
+            artifact_id = requested.json["id"]
+            identity = Identity("synthetic-admin", None, "superadmin")
+            revoked = http.post(f"/dashboard/admin/backups/artifacts/{artifact_id}/revoke",
+                headers={"X-CSRF-Token": "synthetic-csrf"})
+            self.assertEqual(revoked.status_code, 204)
+            identity = Identity("customer-a", "acct-a", "client")
+            self.assertEqual(http.get(requested.json["download"]).status_code, 404)
+            account["id"] = "acct-b"
+            self.assertEqual(http.get(requested.json["download"]).status_code, 404)
+        finally:
+            server_http.shutdown()
+            server_http.server_close()
+            worker.join(timeout=2)
+            plugin.shutdown(context)
+
+    def _certificate(self):
+        private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
+        from datetime import datetime, timedelta, timezone
+        cert = (x509.CertificateBuilder().subject_name(subject).issuer_name(subject)
+            .public_key(private_key.public_key()).serial_number(x509.random_serial_number())
+            .not_valid_before(datetime.now(timezone.utc) - timedelta(minutes=1))
+            .not_valid_after(datetime.now(timezone.utc) + timedelta(days=1))
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost")]), False)
+            .sign(private_key, hashes.SHA256()))
+        return (cert.public_bytes(serialization.Encoding.PEM),
+                private_key.private_bytes(serialization.Encoding.PEM,
+                    serialization.PrivateFormat.TraditionalOpenSSL,
+                    serialization.NoEncryption()))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
