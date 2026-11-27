@@ -1,8 +1,10 @@
 # Core Resource Authorization v1
 
-**Estado:** contrato implementado nesta branch e coberto por testes locais; ainda não publicado no Atlas DEV.  
-**Versão:** `1.0.0` (`core.contracts.RESOURCE_AUTHORIZATION_CONTRACT_VERSION`).  
-**Core API:** `1.1.0`.  
+**Estado:** contrato implementado nesta branch e coberto por testes locais; ainda não publicado no Atlas DEV.
+
+**Versão:** `1.0.0` (`core.contracts.RESOURCE_AUTHORIZATION_CONTRACT_VERSION`).
+
+**Core API:** `1.1.0`.
 **Application Gateway Authorization:** `1.2.0`.
 
 ## Objetivo e fronteira

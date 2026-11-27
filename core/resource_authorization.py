@@ -481,7 +481,7 @@ class SQLiteResourceAuthorizationProvider:
         account_hash = digest(account)
         resource_hash = digest(resource)
         db.execute("INSERT INTO resource_authorization_audit "
-                   "(occurred_at,actor_hash,account_hash,plugin_id,service_key," 
+                   "(occurred_at,actor_hash,account_hash,plugin_id,service_key,"
                    "resource_type,resource_hash,operation,permission,result,reason) "
                    "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                    (_iso(self.clock()), actor_hash, account_hash, plugin,
