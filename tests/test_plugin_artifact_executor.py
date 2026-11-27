@@ -361,6 +361,7 @@ class ForgeStoreExecutorIntegrationTests(unittest.TestCase):
         self.artifact_root.mkdir()
         self.state_root = self.root / "state"
         self.state_root.mkdir()
+        self.state_root.chmod(0o700)
         self.a_path, self.a_hash = make_wheel(self.artifact_root, version="1.0.0", artifact_id="demo-a")
         self.b_path, self.b_hash = make_wheel(self.artifact_root, version="2.0.0", artifact_id="demo-b")
         self.a = self._approved("demo-a", "1.0.0", self.a_path, self.a_hash, None)

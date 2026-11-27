@@ -65,7 +65,8 @@ class PluginOperationLock:
         self.root = root.resolve(strict=True)
         if os.name != "nt":
             root_info = self.root.stat()
-            if root_info.st_uid != os.geteuid() or root_info.st_mode & 0o077:
+            if (root_info.st_uid != os.geteuid() and os.geteuid() != 0
+                    or root_info.st_mode & 0o077):
                 raise ValueError("plugin_operation_root_permissions_invalid")
         if type(timeout) not in (int, float) or timeout < 0 or timeout > 300:
             raise ValueError("plugin_operation_timeout_invalid")
@@ -86,7 +87,13 @@ class PluginOperationLock:
         try:
             if self.path.is_symlink():
                 raise ValueError("plugin_operation_lock_invalid")
-            flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+            # A privileged installer may lock the private runtime directory,
+            # but must not create a root-owned file that the web/worker UID
+            # could not subsequently open.
+            if os.name != "nt" and os.geteuid() == 0 and self.root.stat().st_uid != 0:
+                flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+            else:
+                flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
             if hasattr(os, "O_CLOEXEC"):
                 flags |= os.O_CLOEXEC
             fd = os.open(self.path, flags, 0o600)
@@ -94,7 +101,8 @@ class PluginOperationLock:
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                 raise ValueError("plugin_operation_lock_invalid")
             if os.name != "nt":
-                if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+                permitted_owner = self.root.stat().st_uid if os.geteuid() == 0 else os.geteuid()
+                if info.st_uid != permitted_owner or info.st_mode & 0o077:
                     raise ValueError("plugin_operation_lock_permissions_invalid")
             while not _try_os_lock(fd):
                 if time.monotonic() >= deadline:

@@ -489,7 +489,7 @@ class PluginArtifactExecutor:
         if not self.artifact_root.is_absolute() or not self.state_root.is_absolute():
             raise ArtifactLifecycleError("roots_must_be_absolute")
         self.artifact_root = self.artifact_root.resolve(strict=True)
-        self.state_root.mkdir(parents=True, exist_ok=True)
+        self.state_root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.state_root = self.state_root.resolve(strict=True)
         if self.artifact_root == self.state_root or self.artifact_root.is_relative_to(self.state_root) or self.state_root.is_relative_to(self.artifact_root):
             raise ArtifactLifecycleError("artifact_and_state_roots_must_be_separate")
