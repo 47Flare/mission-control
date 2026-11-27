@@ -1,0 +1,60 @@
+{% extends 'client_base.html' %}
+{% block title %}<span class="command-pt">Backups</span><span class="command-en">Backups</span>{% endblock %}
+{% block content %}
+<p><a href="/dashboard/client/"><span class="command-pt">← Área de cliente</span><span class="command-en">← Client dashboard</span></a></p>
+<h1>Backups</h1>
+<p><span class="command-pt">Escolhe um site ou prepara um único ZIP com todos os sites autorizados.</span><span class="command-en">Choose a site or prepare one ZIP with all authorized sites.</span></p>
+{% if unavailable %}
+<section class="group"><p><span class="command-pt">O serviço de backups ainda não está disponível nesta instalação.</span><span class="command-en">The backup service is not available in this installation yet.</span></p></section>
+{% elif not sites %}
+<p><span class="command-pt">Não há sites elegíveis associados a esta conta.</span><span class="command-en">There are no eligible sites associated with this account.</span></p>
+{% else %}
+<form method="post" action="/dashboard/client/backups/all" class="group" data-backup-form>
+  <input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}">
+  <button type="submit" {% if not all_executor_ready %}disabled{% endif %}><span class="command-pt">Fazer backup de todos os sites</span><span class="command-en">Back up all sites</span></button>
+  <p data-backup-status role="status" aria-live="polite"><span class="command-pt">O ZIP só fica disponível quando todos os sites e bases terminarem.</span><span class="command-en">The ZIP is available only after every site and database completes.</span></p>
+</form>
+<div class="list">
+{% for site in sites %}
+  <section class="group">
+    <h2>{{ site.domain }}</h2>
+    <p><span class="command-pt">{{ site.database_count }} base(s) de dados associada(s)</span><span class="command-en">{{ site.database_count }} associated database(s)</span></p>
+    {% if site.executor_ready %}
+    <form method="post" action="/dashboard/client/backups/{{ site.id }}" data-backup-form>
+      <input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}">
+      <button type="submit"><span class="command-pt">Descarregar backup</span><span class="command-en">Download backup</span></button>
+      <p data-backup-status role="status" aria-live="polite"></p>
+    </form>
+    {% else %}
+    <p><span class="command-pt">Executor de backup indisponível para este alojamento.</span><span class="command-en">Backup executor unavailable for this hosting account.</span></p>
+    {% endif %}
+  </section>
+{% endfor %}
+</div>
+{% endif %}
+{% if history %}
+<h2><span class="command-pt">Backups disponíveis</span><span class="command-en">Available backups</span></h2>
+<div class="list">
+{% for artifact in history %}
+  <section class="group">
+    <h3>{{ artifact.label }}</h3>
+    <p><span class="command-pt">Gerado: {{ artifact.created_at.strftime('%Y-%m-%d %H:%M UTC') }} · Tamanho: {{ artifact.size_bytes|filesizeformat }} · Disponível até: {{ artifact.expires_at.strftime('%Y-%m-%d %H:%M UTC') }}</span><span class="command-en">Created: {{ artifact.created_at.strftime('%Y-%m-%d %H:%M UTC') }} · Size: {{ artifact.size_bytes|filesizeformat }} · Available until: {{ artifact.expires_at.strftime('%Y-%m-%d %H:%M UTC') }}</span></p>
+    <a href="{{ artifact.download_url }}"><span class="command-pt">Descarregar ZIP</span><span class="command-en">Download ZIP</span></a>
+  </section>
+{% endfor %}
+</div>
+{% endif %}
+<script>
+for (const form of document.querySelectorAll('[data-backup-form]')) {
+  form.addEventListener('submit', () => {
+    const button = form.querySelector('button[type="submit"]');
+    const status = form.querySelector('[data-backup-status]');
+    if (button) button.disabled = true;
+    if (status) status.textContent = document.documentElement.lang === 'en'
+      ? 'Preparing backup. The download will start when it is ready.'
+      : 'A preparar o backup. A transferência começa quando estiver pronto.';
+    form.setAttribute('aria-busy', 'true');
+  });
+}
+</script>
+{% endblock %}

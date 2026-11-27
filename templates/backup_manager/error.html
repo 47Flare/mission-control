@@ -1,0 +1,6 @@
+{% extends 'client_base.html' %}
+{% block title %}<span class="command-pt">Backup indisponível</span><span class="command-en">Backup unavailable</span>{% endblock %}
+{% block content %}
+<h1><span class="command-pt">Não foi possível preparar o backup</span><span class="command-en">Could not prepare the backup</span></h1>
+<section class="group"><p><span class="command-pt">{{ message_pt }}</span><span class="command-en">{{ message_en }}</span></p><a href="/dashboard/client/backups"><span class="command-pt">Voltar a Backups</span><span class="command-en">Back to Backups</span></a></section>
+{% endblock %}
