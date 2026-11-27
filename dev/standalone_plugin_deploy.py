@@ -34,6 +34,21 @@ STAGING = ROOT / "staging"
 SERVICES = ("47flare-core-standalone.service", "47flare-core-plugin-worker.service")
 HEALTH = "https://mc.47flare.com/core/health"
 MAX_WHEEL = 25 * 1024 * 1024
+SFTP_030_WHEEL_SHA256 = (
+    "7613cec9daae96f9ffa88c36d330e1d70f76d5662ea4884baa37cc04df3cba42"
+)
+SFTP_030_REQUIRED_PORTS = {
+    "sftp-manager", "core.account_context", "core.account_directory",
+    "core.service_entitlements",
+}
+SFTP_030_REQUIRED_RESOURCE_TYPES = {
+    "sftp_access", "hosting", "server", "virtual_machine", "container",
+}
+SFTP_030_REQUIRED_RESOURCE_RELATIONS = {
+    "servers-manager.server.hosts_hosting",
+    "servers-manager.virtual_machine.hosts_hosting",
+    "servers-manager.container.hosts_hosting",
+}
 
 
 def fail(code: str) -> None:
@@ -54,6 +69,44 @@ def digest(path: Path) -> str:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             h.update(block)
     return h.hexdigest()
+
+
+def _approved_sftp_030_contract_update(plugin: str, version: str, sha256: str,
+                                       spec: dict, previous: dict,
+                                       candidate: dict) -> bool:
+    """Allow only the owner-approved SFTP 0.2.6 -> 0.3.0 manifest delta.
+
+    The wheel digest and exact expected manifest are pinned here; host catalog
+    scopes must also be present before this compatibility approval is usable.
+    All unrelated contract changes remain rejected by the normal preflight.
+    """
+    if (plugin != "sftp-manager" or version != "0.3.0"
+            or sha256 != SFTP_030_WHEEL_SHA256
+            or previous.get("name") != "sftp-manager"
+            or previous.get("version") != "0.2.6"):
+        return False
+    expected = json.loads(json.dumps(previous))
+    expected["version"] = "0.3.0"
+    expected["services"] = list(previous.get("services", ())) + [
+        "sftp-manager.access"
+    ]
+    registry = expected.get("resource_registry")
+    if not isinstance(registry, dict) or registry.get("relations") != []:
+        return False
+    registry["relations"] = [{
+        "id": "sftp-manager.access.on_hosting",
+        "source_type": "sftp_access",
+        "target_type": "hosting",
+    }]
+    if candidate != expected:
+        return False
+    return (
+        SFTP_030_REQUIRED_PORTS.issubset(set(spec.get("port_keys", ())))
+        and SFTP_030_REQUIRED_RESOURCE_TYPES.issubset(
+            set(spec.get("resource_read_types", ())))
+        and SFTP_030_REQUIRED_RESOURCE_RELATIONS.issubset(
+            set(spec.get("resource_read_relations", ())))
+    )
 
 
 def wheel_preflight(wheel: Path, *, plugin: str, version: str, sha256: str) -> str:
@@ -110,7 +163,11 @@ def wheel_preflight(wheel: Path, *, plugin: str, version: str, sha256: str) -> s
     previous_manifest = json.loads(installed.locate_file(spec["manifest_path"]).read_text(encoding="utf-8"))
     contract_fields = ("permissions", "services", "resource_registry", "dependencies",
                        "configuration", "configuration_schema", "entrypoint", "api_min", "api_max")
-    if any(previous_manifest.get(field) != manifest.get(field) for field in contract_fields):
+    contract_changed = any(
+        previous_manifest.get(field) != manifest.get(field)
+        for field in contract_fields)
+    if (contract_changed and not _approved_sftp_030_contract_update(
+            plugin, version, sha256, spec, previous_manifest, manifest)):
         fail("wheel_contract_change_requires_host_approval")
     if (installed.requires or []) != (metadata.get_all("Requires-Dist") or []):
         fail("wheel_dependency_change_requires_host_approval")
