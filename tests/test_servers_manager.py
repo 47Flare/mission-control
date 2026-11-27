@@ -1227,6 +1227,7 @@ class PluginIntegrationTests(unittest.TestCase):
             self.assertEqual(client.post("/servers-manager/database-services", data={}).status_code, 400)
             response = client.get("/servers-manager/database-services/new")
             self.assertEqual(response.status_code, 200)
+            self.assertIn("Cada conta selecionada tem de estar associada ao anfitrião escolhido", response.get_data(as_text=True))
             token = re.search(r'name="csrf_token" value="([^"]+)"', response.get_data(as_text=True)).group(1)
             service_data = {"csrf_token": token, "name": "QA DB service", "engine": "mariadb",
                 "engine_version": "11", "status": "active", "environment": "development",
@@ -1239,8 +1240,13 @@ class PluginIntegrationTests(unittest.TestCase):
             listing = client.get("/servers-manager/database-services")
             self.assertEqual(listing.status_code, 200)
             self.assertIn("QA DB service", listing.get_data(as_text=True))
-            self.assertIn("QA DB service", client.get(service_url).get_data(as_text=True))
+            self.assertIn("Synthetic A (acct_a)", listing.get_data(as_text=True))
+            service_detail = client.get(service_url).get_data(as_text=True)
+            self.assertIn("QA DB service", service_detail)
+            self.assertIn("Synthetic A (acct_a)", service_detail)
             response = client.get("/servers-manager/databases/new")
+            self.assertIn("Cada conta selecionada tem de estar associada ao serviço principal e aos sites escolhidos.",
+                          response.get_data(as_text=True))
             token = re.search(r'name="csrf_token" value="([^"]+)"', response.get_data(as_text=True)).group(1)
             database_data = {"csrf_token": token, "name": "QA database", "database_name": "private_test_schema",
                 "database_service_id": service_id, "status": "active", "environment": "development",
@@ -1252,8 +1258,10 @@ class PluginIntegrationTests(unittest.TestCase):
             listing = client.get("/servers-manager/databases")
             self.assertEqual(listing.status_code, 200)
             self.assertIn("QA database", listing.get_data(as_text=True))
+            self.assertIn("Synthetic A (acct_a)", listing.get_data(as_text=True))
             detail = client.get(db_url).get_data(as_text=True)
             self.assertIn("private_test_schema", detail)
+            self.assertIn("Synthetic A (acct_a)", detail)
             self.assertTrue(any(call[0] == "register" and call[3] == "database_service" for call in registry.calls))
             self.assertTrue(any(call[0] == "register" and call[3] == "database" for call in registry.calls))
             response = client.get(db_url + "/edit")
@@ -1386,10 +1394,14 @@ class PluginIntegrationTests(unittest.TestCase):
             response = client.get("/servers-manager/hostings/new")
             self.assertEqual(response.status_code, 200)
             self.assertIn("Synthetic A (acct_a)", response.get_data(as_text=True))
+            self.assertIn("Cada conta selecionada tem de estar associada ao anfitrião escolhido.",
+                          response.get_data(as_text=True))
             token = re.search(r'name="csrf_token" value="([^\"]+)"', response.get_data(as_text=True)).group(1)
             hosting_data = {"csrf_token": token, "name": "QA Hosting", "hosting_type": "shared",
                             "status": "active", "environment": "development", "host_ref": f"server:{server_id}",
                             "account_ids": "acct_a", "description": "test-only"}
+            invalid_hosting = client.post("/servers-manager/hostings", data={**hosting_data, "account_ids": "acct_b"})
+            self.assertEqual(invalid_hosting.status_code, 400)
             response = client.post("/servers-manager/hostings", data=hosting_data)
             self.assertEqual(response.status_code, 303)
             hosting_url = response.headers["Location"]
@@ -1397,6 +1409,7 @@ class PluginIntegrationTests(unittest.TestCase):
             hosting_detail = client.get(hosting_url)
             self.assertEqual(hosting_detail.status_code, 200, hosting_url)
             self.assertIn("QA Hosting", hosting_detail.get_data(as_text=True))
+            self.assertIn("Synthetic A (acct_a)", hosting_detail.get_data(as_text=True))
             response = client.get(hosting_url + "/edit")
             token = re.search(r'name="csrf_token" value="([^\"]+)"', response.get_data(as_text=True)).group(1)
             hosting_data.update(csrf_token=token, name="QA Hosting Edited")
@@ -1406,10 +1419,14 @@ class PluginIntegrationTests(unittest.TestCase):
 
             response = client.get("/servers-manager/sites/new")
             self.assertEqual(response.status_code, 200)
+            self.assertIn("Cada conta selecionada tem de estar associada ao alojamento escolhido.",
+                          response.get_data(as_text=True))
             token = re.search(r'name="csrf_token" value="([^\"]+)"', response.get_data(as_text=True)).group(1)
             site_data = {"csrf_token": token, "name": "QA Site", "application_type": "CMS",
                          "status": "active", "environment": "development", "hosting_id": hosting_id,
                          "account_ids": "acct_a", "description": "test-only"}
+            invalid_site = client.post("/servers-manager/sites", data={**site_data, "account_ids": "acct_b"})
+            self.assertEqual(invalid_site.status_code, 400)
             response = client.post("/servers-manager/sites", data=site_data)
             self.assertEqual(response.status_code, 303)
             site_url = response.headers["Location"]
@@ -1421,6 +1438,7 @@ class PluginIntegrationTests(unittest.TestCase):
             response = client.post(f"/servers-manager/sites/{site_id}", data=site_data)
             self.assertEqual(response.status_code, 303)
             self.assertIn("QA Site Updated", client.get(response.headers["Location"]).get_data(as_text=True))
+            self.assertIn("Synthetic A (acct_a)", client.get(response.headers["Location"]).get_data(as_text=True))
             site_detail_url = response.headers["Location"]
 
             response = client.get("/servers-manager/directories/new", headers={"Accept-Language": "en"})

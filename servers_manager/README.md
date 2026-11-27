@@ -1,4 +1,4 @@
-# Servers Manager — plugin Atlas 1.5.2
+# Servers Manager — plugin Atlas 1.5.3
 
 Package independente para inventário administrativo de servidores, máquinas virtuais e containers. Compatibilidade: Plugin Contract v1.0, Core API 1.1.0, Resource Registry v1 e contratos administrativos Atlas para diretório/contexto de contas e resolução de associações. A implementação acrescenta funcionalidades à S01 sem alterar os modelos ou os tipos de Registry existentes para servidores.
 
@@ -68,3 +68,7 @@ O filtro `type` usa os valores efetivos das entidades em cada listagem (servidor
 ## MC-SERVERS-UX-01 — shell Mission Control
 
 Todas as páginas administrativas e erros esperados herdam o template partilhado `client_base.html`. O catálogo `dashboard_shell_tools` e o menu registado pelo plugin são fornecidos/autorizados pelo Core; o plugin não cria dock, pesquisa nem navegação global próprios. Os estilos locais ficam limitados aos componentes de inventário e herdam cores, tema, largura e responsividade do Mission Control.
+
+## MC-SERVERS-OPERATIONS-01 — associações administrativas
+
+Na versão 1.5.3, os formulários de alojamentos, sites, serviços e bases explicam o âmbito de conta exigido pelo anfitrião/recurso pai. As listagens e os detalhes apresentam a etiqueta atual `nome (id)` do `core.account_directory`; não há cópia persistente de contas. A validação backend existente continua a confirmar contexto e associação explícita antes de qualquer escrita/publicação. Não há alterações ao schema 5, permissões, tipos/relações Registry ou operações SFTP. Ver [relatório de validação](../docs/mc-servers-operations-01.md).
