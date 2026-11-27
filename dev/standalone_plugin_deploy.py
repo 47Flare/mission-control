@@ -1,0 +1,243 @@
+"""Host-owned, offline wheel update for the standalone DEV runtime.
+
+Run only as root inside CT 47000 after the source commit and artifact digest
+have been independently approved. It never accepts a shell command or plugin
+code path. The web process does not call this module.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import shutil
+import sqlite3
+import stat
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import zipfile
+from email.parser import Parser
+from pathlib import Path
+
+
+ROOT = Path("/opt/47flare-core-standalone")
+INSTANCE = ROOT / "instance"
+VENV = ROOT / "venv"
+STAGING = ROOT / "staging"
+SERVICES = ("47flare-core-standalone.service", "47flare-core-plugin-worker.service")
+HEALTH = "https://mc.47flare.com/core/health"
+MAX_WHEEL = 25 * 1024 * 1024
+
+
+def fail(code: str) -> None:
+    raise RuntimeError(code)
+
+
+def run(*argv: str, cwd: Path | None = None) -> str:
+    completed = subprocess.run(argv, cwd=cwd, capture_output=True, text=True,
+                               timeout=300, check=False)
+    if completed.returncode:
+        fail("command_failed:" + Path(argv[0]).name)
+    return completed.stdout.strip()
+
+
+def digest(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def wheel_preflight(wheel: Path, *, plugin: str, version: str, sha256: str) -> str:
+    if (wheel.parent != STAGING or wheel.is_symlink() or not wheel.is_file()
+            or wheel.stat().st_size > MAX_WHEEL or digest(wheel) != sha256):
+        fail("wheel_not_approved_or_invalid")
+    if wheel.stat().st_uid != 0 or wheel.stat().st_mode & 0o022:
+        fail("wheel_permissions_invalid")
+    catalog_path = INSTANCE / "plugins.json"
+    catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+    specs = [item for item in catalog["plugins"] if item["name"] == plugin]
+    if not specs:
+        # Some first-party distributions are approved in Core's fixed catalogue.
+        # Read that host-owned tuple without importing plugin code.
+        sys.path.insert(0, str(ROOT / "current" / "app"))
+        from core.plugin_sources import _CATALOG
+        specs = [{"name": row[0], "distribution_name": row[1],
+                  "manifest_path": row[2], "entry_point_name": row[4],
+                  "entry_point_value": row[5]}
+                 for row in _CATALOG if row[0] == plugin]
+    if len(specs) != 1:
+        fail("plugin_not_in_host_catalog")
+    spec = specs[0]
+    with zipfile.ZipFile(wheel) as archive:
+        names = archive.namelist()
+        if len(names) != len(set(names)) or any(
+            name.startswith("/") or ".." in Path(name).parts or "\\" in name
+            for name in names
+        ):
+            fail("wheel_member_invalid")
+        manifest = json.loads(archive.read(spec["manifest_path"]))
+        metadata_files = [name for name in names if name.endswith(".dist-info/METADATA")]
+        entry_files = [name for name in names if name.endswith(".dist-info/entry_points.txt")]
+        if len(metadata_files) != 1 or len(entry_files) != 1:
+            fail("wheel_metadata_ambiguous")
+        metadata = Parser().parsestr(archive.read(metadata_files[0]).decode())
+        entries = archive.read(entry_files[0]).decode()
+    if (manifest.get("name") != plugin or manifest.get("version") != version
+            or manifest.get("entrypoint") != spec["entry_point_value"]
+            or manifest.get("api_min") != "1.1.0"
+            or manifest.get("api_max") != "1.1.0"
+            or metadata.get("Name", "").lower().replace("_", "-")
+            != spec["distribution_name"].lower().replace("_", "-")
+            or metadata.get("Version") != version
+            or f"{spec['entry_point_name']} = {spec['entry_point_value']}" not in entries):
+        fail("wheel_manifest_or_catalog_mismatch")
+    return spec["distribution_name"]
+
+
+def sqlite_backups(destination: Path) -> int:
+    count = 0
+    for source in INSTANCE.rglob("*"):
+        if source.suffix not in {".sqlite", ".sqlite3"}:
+            continue
+        if source.is_symlink() or not source.is_file():
+            fail("sqlite_source_invalid")
+        target = destination / source.relative_to(INSTANCE)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(f"file:{source}?mode=ro", uri=True) as src:
+            with sqlite3.connect(target) as dst:
+                src.backup(dst)
+                if dst.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                    fail("sqlite_backup_integrity_failed")
+        count += 1
+    if count < 1:
+        fail("sqlite_backup_empty")
+    return count
+
+
+def healthy() -> bool:
+    for service in SERVICES:
+        if subprocess.run(("systemctl", "is-active", "--quiet", service),
+                          timeout=10).returncode:
+            return False
+    try:
+        with urllib.request.urlopen(HEALTH, timeout=8) as response:
+            return response.status == 200
+    except (OSError, urllib.error.URLError):
+        return False
+
+
+def wait_healthy() -> bool:
+    for _ in range(24):
+        if healthy():
+            return True
+        time.sleep(2)
+    return False
+
+
+@contextlib.contextmanager
+def lock(path: Path, *, create: bool = True):
+    flags = os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW
+    if create:
+        flags |= os.O_CREAT
+    fd = os.open(path, flags, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077:
+            fail("lock_permissions_invalid")
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--plugin", required=True)
+    parser.add_argument("--version", required=True)
+    parser.add_argument("--sha256", required=True)
+    parser.add_argument("--wheel", required=True)
+    parser.add_argument("--predecessor", required=True)
+    parser.add_argument("--check-only", action="store_true")
+    args = parser.parse_args()
+    if os.geteuid() != 0 or not all(path.is_dir() for path in (ROOT, INSTANCE, VENV, STAGING)):
+        fail("host_environment_invalid")
+    if not (len(args.sha256) == 64 and all(c in "0123456789abcdef" for c in args.sha256)):
+        fail("sha256_invalid")
+    wheel = Path(args.wheel)
+    if not wheel.is_absolute():
+        fail("wheel_path_invalid")
+    with lock(Path("/run/lock/47flare-plugin-deploy.lock")):
+        distribution = wheel_preflight(wheel, plugin=args.plugin, version=args.version,
+                                       sha256=args.sha256)
+        current_release = (ROOT / "current").resolve(strict=True)
+        installed = run(str(VENV / "bin/python"), "-c",
+                        "import importlib.metadata as m,sys;print(m.version(sys.argv[1]))",
+                        distribution)
+        if installed != args.predecessor or not healthy():
+            fail("predecessor_or_health_changed")
+        if args.check_only:
+            print(json.dumps({"status": "preflight_ok", "plugin": args.plugin,
+                              "version": args.version, "predecessor": installed,
+                              "sha256": args.sha256}))
+            return 0
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        backup = ROOT / "backups" / f"plugin-{args.plugin}-{stamp}"
+        backup.mkdir(mode=0o700)
+        db_count = sqlite_backups(backup / "sqlite")
+        candidate = ROOT / f".venv-candidate-{args.plugin}-{stamp}"
+        old = backup / "venv-previous"
+        shutil.copytree(VENV, candidate, symlinks=True)
+        run(str(candidate / "bin/python"), "-m", "pip", "--isolated", "install",
+            "--no-index", "--no-deps", "--no-compile", "--upgrade", str(wheel))
+        run(str(candidate / "bin/python"), "-m", "pip", "--isolated", "check")
+        if run(str(candidate / "bin/python"), "-c",
+               "import importlib.metadata as m,sys;print(m.version(sys.argv[1]))",
+               distribution) != args.version:
+            fail("candidate_version_invalid")
+        if (ROOT / "current").resolve(strict=True) != current_release or not healthy():
+            fail("concurrent_runtime_change")
+        for service in reversed(SERVICES):
+            run("systemctl", "stop", service)
+        try:
+            # Services have stopped, so web/worker cannot race the venv swap.
+            with lock(INSTANCE / "plugin-operations.lock", create=False):
+                os.replace(VENV, old)
+                os.replace(candidate, VENV)
+            for service in SERVICES:
+                run("systemctl", "start", service)
+            if not wait_healthy():
+                fail("postdeploy_health_failed")
+            if run(str(VENV / "bin/python"), "-c",
+                   "import importlib.metadata as m,sys;print(m.version(sys.argv[1]))",
+                   distribution) != args.version:
+                fail("postdeploy_version_invalid")
+        except BaseException:
+            for service in reversed(SERVICES):
+                subprocess.run(("systemctl", "stop", service), timeout=30)
+            with lock(INSTANCE / "plugin-operations.lock", create=False):
+                failed = backup / "venv-failed"
+                if VENV.exists():
+                    os.replace(VENV, failed)
+                os.replace(old, VENV)
+            for service in SERVICES:
+                subprocess.run(("systemctl", "start", service), timeout=30)
+            print(json.dumps({"status": "rolled_back", "backup": str(backup),
+                              "health": wait_healthy()}))
+            raise
+        print(json.dumps({"status": "installed", "plugin": args.plugin,
+                          "version": args.version, "sha256": args.sha256,
+                          "backup": str(backup), "sqlite_backups": db_count,
+                          "rollback_venv": str(old), "health": True}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
