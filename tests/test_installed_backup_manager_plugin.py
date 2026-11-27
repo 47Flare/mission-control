@@ -4,7 +4,9 @@ The Core imports are from the modular Core checkout; plugin import is resolved
 from the installed wheel by Core's real verified distribution loader.
 """
 import os
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -15,6 +17,7 @@ sys.path.insert(0, str(CORE_ROOT))
 from core.app import create_core_app
 from core.contracts import AuthorizationDecision, CoreServices, Identity
 from core.plugin_sources import PluginDistributionSpec, core_plugin_sources
+from core.standalone import _load_plugin_catalog
 
 
 class _Host:
@@ -88,6 +91,35 @@ class InstalledBackupManagerTests(unittest.TestCase):
         app = make_app()
         self.assertEqual(app.test_client().get("/core/health").status_code, 200)
         self.assertNotIn("backup-manager", app.extensions["47flare.plugin_manager"].states)
+
+    def test_current_standalone_catalog_parser_approves_only_required_registry_scopes(self):
+        entry = {
+            "name": "backup-manager",
+            "distribution_name": "47flare-backup-manager-plugin",
+            "entry_point_name": "backup-manager",
+            "entry_point_value": "backup_manager:create_plugin",
+            "module_name": "backup_manager",
+            "manifest_path": "backup_manager/manifest.json",
+            "port_keys": [],
+            "initialize_on_startup": True,
+            "resource_read_types": ["server", "hosting", "site", "database"],
+            "resource_read_relations": [
+                "servers-manager.server.hosts_hosting",
+                "servers-manager.hosting.contains_site",
+                "servers-manager.site.uses_database",
+            ],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, "plugins.json").write_text(
+                json.dumps({"format": 1, "plugins": [entry]}), encoding="utf-8")
+            specs = _load_plugin_catalog(Path(directory))
+        self.assertEqual(len(specs), 1)
+        self.assertEqual(specs[0].resource_read_types, tuple(entry["resource_read_types"]))
+        self.assertEqual(specs[0].resource_read_relations,
+                         tuple(entry["resource_read_relations"]))
+        source = next(item for item in core_plugin_sources(additional_plugin_specs=specs)
+                      if item.manifest.name == "backup-manager")
+        self.assertEqual(source.manifest.version, "1.2.1")
 
     def test_installed_but_disabled_has_no_route_or_import(self):
         source = installed_source()
