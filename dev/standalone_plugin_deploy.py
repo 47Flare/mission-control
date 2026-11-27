@@ -7,9 +7,11 @@ code path. The web process does not call this module.
 from __future__ import annotations
 
 import argparse
+import configparser
 import contextlib
 import fcntl
 import hashlib
+import importlib.metadata
 import json
 import os
 import shutil
@@ -76,10 +78,14 @@ def wheel_preflight(wheel: Path, *, plugin: str, version: str, sha256: str) -> s
         fail("plugin_not_in_host_catalog")
     spec = specs[0]
     with zipfile.ZipFile(wheel) as archive:
-        names = archive.namelist()
+        members = archive.infolist()
+        names = [member.filename for member in members]
         if len(names) != len(set(names)) or any(
             name.startswith("/") or ".." in Path(name).parts or "\\" in name
             for name in names
+        ) or len(members) > 10000 or sum(member.file_size for member in members) > 100 * 1024 * 1024 or any(
+            member.file_size > 20 * 1024 * 1024 or stat.S_ISLNK(member.external_attr >> 16)
+            for member in members
         ):
             fail("wheel_member_invalid")
         manifest = json.loads(archive.read(spec["manifest_path"]))
@@ -88,7 +94,8 @@ def wheel_preflight(wheel: Path, *, plugin: str, version: str, sha256: str) -> s
         if len(metadata_files) != 1 or len(entry_files) != 1:
             fail("wheel_metadata_ambiguous")
         metadata = Parser().parsestr(archive.read(metadata_files[0]).decode())
-        entries = archive.read(entry_files[0]).decode()
+        entries = configparser.ConfigParser(interpolation=None)
+        entries.read_string(archive.read(entry_files[0]).decode())
     if (manifest.get("name") != plugin or manifest.get("version") != version
             or manifest.get("entrypoint") != spec["entry_point_value"]
             or manifest.get("api_min") != "1.1.0"
@@ -96,8 +103,17 @@ def wheel_preflight(wheel: Path, *, plugin: str, version: str, sha256: str) -> s
             or metadata.get("Name", "").lower().replace("_", "-")
             != spec["distribution_name"].lower().replace("_", "-")
             or metadata.get("Version") != version
-            or f"{spec['entry_point_name']} = {spec['entry_point_value']}" not in entries):
+            or entries.get("47flare.core.plugins", spec["entry_point_name"], fallback=None)
+            != spec["entry_point_value"]):
         fail("wheel_manifest_or_catalog_mismatch")
+    installed = importlib.metadata.distribution(spec["distribution_name"])
+    previous_manifest = json.loads(installed.locate_file(spec["manifest_path"]).read_text(encoding="utf-8"))
+    contract_fields = ("permissions", "services", "resource_registry", "dependencies",
+                       "configuration", "configuration_schema", "entrypoint", "api_min", "api_max")
+    if any(previous_manifest.get(field) != manifest.get(field) for field in contract_fields):
+        fail("wheel_contract_change_requires_host_approval")
+    if (installed.requires or []) != (metadata.get_all("Requires-Dist") or []):
+        fail("wheel_dependency_change_requires_host_approval")
     return spec["distribution_name"]
 
 

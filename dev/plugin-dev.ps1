@@ -17,10 +17,17 @@ param(
 $ErrorActionPreference = 'Stop'
 
 if ($Action -eq 'status') {
-    $remote = 'sudo -n /usr/local/sbin/codex-ct exec 47000 -- bash -lc "readlink -f /opt/47flare-core-standalone/current; systemctl is-active 47flare-core-standalone.service; systemctl is-active 47flare-core-plugin-worker.service; curl --connect-timeout 5 --max-time 10 --silent --show-error --output /dev/null --write-out %{http_code} https://mc.47flare.com/core/health"'
+    $remote = 'sudo -n /usr/local/sbin/codex-ct exec 47000 -- bash -lc "readlink -f /opt/47flare-core-standalone/current; systemctl is-active 47flare-core-standalone.service; systemctl is-active 47flare-core-plugin-worker.service"'
     & ssh -o BatchMode=yes -o StrictHostKeyChecking=yes 47flare-node1 $remote
     if ($LASTEXITCODE -ne 0) { throw 'plugin_dev_ssh_status_failed' }
-    Write-Output ''
+    $health = ''
+    for ($attempt = 0; $attempt -lt 2; $attempt++) {
+        $health = & curl.exe --silent --show-error --output NUL --write-out '%{http_code}' --connect-timeout 5 --max-time 15 https://mc.47flare.com/core/health
+        if ($LASTEXITCODE -eq 0 -and $health -eq '200') { break }
+        Start-Sleep -Seconds 1
+    }
+    if ($LASTEXITCODE -ne 0 -or $health -ne '200') { throw 'plugin_dev_public_health_failed' }
+    Write-Output ('PUBLIC_HEALTH ' + $health)
     & ssh -o BatchMode=yes -o StrictHostKeyChecking=yes 47flare-node1 'sudo -n /usr/local/sbin/codex-ct exec 47000 -- /opt/47flare-core-standalone/venv/bin/python /usr/local/sbin/47flare-plugin-status.py'
     if ($LASTEXITCODE -ne 0) { throw 'plugin_dev_composition_status_failed' }
     exit 0
