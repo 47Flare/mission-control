@@ -386,7 +386,9 @@ class MailyPluginTests(unittest.TestCase):
             if view == "domain":
                 return render_template("maily/email_domain.html", row={"domain":"example.test","client_name":None},
                     accounts=[],aliases={},live_accounts=[],live_mailing_lists=[],mailing_lists_status="unavailable",
-                    live_dns=[],dns_status="unavailable",sync_status="available",synced_at=None,
+                    live_dns=[{"type":"ZONE","name":"example.test",
+                        "content":"v=DKIM1; p=" + "A" * 400}],dns_status="unavailable",
+                    sync_status="available",synced_at=None,
                     inventory_source="stalwart",dns_status_by_domain={},audit_rows=[],
                     dns_checks=[{"kind":"DKIM","name":"selector._domainkey.example.test",
                         "status":"not_configured","expected":["v=DKIM1; p=" + "A" * 400],
@@ -441,6 +443,7 @@ class MailyPluginTests(unittest.TestCase):
                     self.assertIn(b"The requested quota is below known usage", response.data)
                 if view == "domain":
                     self.assertIn(b'class="maily-dns-diagnostic"', response.data)
+                    self.assertIn(b'class="group maily-dns-zone"', response.data)
                     self.assertIn(b"overflow-wrap: anywhere", response.data)
                     self.assertIn(b"word-break: break-word", response.data)
 
