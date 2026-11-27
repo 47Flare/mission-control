@@ -1,6 +1,6 @@
 # MC-UX-04 — auditoria funcional e percurso administrativo
 
-**Estado:** candidata local; não publicada.  
+**Estado:** candidata na branch GitHub; não publicada.  
 **Branch:** `feature/mc-ux-04`, criada a partir da árvore do MC-UX-03 (`060f322`).  
 **Âmbito:** templates Core e documentação. Sem alterações a RBAC, contratos, esquema, dados, lógica de negócio ou plugins.
 
@@ -46,7 +46,7 @@ Os controlos continuam a usar os mesmos `action`, nomes de campos, métodos HTTP
 
 ## Testes preparados
 
-`tests/test_mc_ux_04_admin_copy.py` valida a sintaxe Jinja das vistas tocadas e protege os destinos/campos de formulário existentes. Lista de QA manual, sem submeter alterações a dados reais:
+`tests/test_mc_ux_04_admin_copy.py` valida a sintaxe Jinja das vistas tocadas e protege os destinos/campos de formulário existentes. A execução pytest ficou pendente: neste ambiente, `python.exe` resolve para o stub WindowsApps, que não inicia. Uma verificação estrutural local confirmou que todos os blocos Jinja `if/for/block` das sete vistas alteradas estão equilibrados; isto não substitui o parser/runtime Jinja. Lista de QA manual, sem submeter alterações a dados reais:
 
 - Abrir Dashboard, Administração, Clientes/contas, Pacotes/limites, Serviços, Recursos da conta e Utilização/limites com identidade Superadmin.
 - Confirmar cartões/links só aparecem para Superadmin e que endpoints mantêm autorização de backend.
