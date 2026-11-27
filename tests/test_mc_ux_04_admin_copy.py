@@ -53,6 +53,17 @@ def test_account_resource_view_remains_read_only():
     assert "<form" not in source
 
 
+def test_admin_and_service_forms_fit_narrow_viewports():
+    administration = (ROOT / "templates/core_administration.html").read_text(encoding="utf-8-sig")
+    services = (ROOT / "templates/core_services.html").read_text(encoding="utf-8-sig")
+    assert "minmax(min(320px,100%),1fr)" in administration
+    assert "min-width:0" in administration
+    assert "max-width:100%" in administration
+    assert "minmax(min(320px,100%),1fr)" in services
+    assert "minmax(min(190px,100%),1fr)" in services
+    assert "max-width:100%" in services
+
+
 def test_dashboard_admin_shortcuts_remain_superadmin_scoped_and_route_checked():
     source = (ROOT / "templates/dashboard_modular.html").read_text(encoding="utf-8-sig")
     assert "{% if core_identity_role == 'superadmin' %}<section class=\"admin-start\"" in source
