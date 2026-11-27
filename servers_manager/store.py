@@ -591,6 +591,52 @@ class InventoryStore:
         finally:
             db.close()
 
+    def _checkpoint_server_ref(self, server_id, account_id, resource_id, revision):
+        db = self._connect()
+        try:
+            db.execute("INSERT INTO registry_refs VALUES(?,?,?,?) ON CONFLICT(server_id,account_id) "
+                       "DO UPDATE SET resource_id=excluded.resource_id,revision=excluded.revision",
+                       (server_id, account_id, resource_id, revision))
+            db.commit()
+        finally:
+            db.close()
+
+    def _refresh_host_ref(self, kind, ident, account, registry, account_context):
+        """Revalidate a direct host before creating a relation that targets it."""
+        if not callable(account_context):
+            raise RegistrySyncError("account_context_unavailable")
+        scoped = account_context(account)
+        if scoped is None:
+            raise RegistrySyncError("account_context_denied")
+        service_id = registry.resolve_service_id("servers-manager.inventory", context=scoped)
+        if not isinstance(service_id, str) or not service_id:
+            raise RegistrySyncError("service_association_unavailable")
+
+        if kind == "server":
+            host = self.get(ident)
+            if host is None or host["status"] != "active" or account not in self.accounts(ident):
+                raise RegistrySyncError("host_registry_reference_unavailable")
+            metadata = {key: host[key] for key in ("name", "server_type", "environment")}
+            resource = registry.register(account, service_id, "server", ident, metadata)
+            resource_id, revision = _value(resource, "id"), _value(resource, "revision")
+            if not isinstance(resource_id, str) or type(revision) is not int:
+                raise RegistrySyncError("registry_result_invalid")
+            self._checkpoint_server_ref(ident, account, resource_id, revision)
+            return {"resource_id": resource_id, "revision": revision}
+
+        host = self.get_instance(ident)
+        if (host is None or host["kind"] != kind or host["status"] != "active"
+                or account not in host["accounts"]):
+            raise RegistrySyncError("host_registry_reference_unavailable")
+        metadata = {key: host[key] for key in
+                    ("name", "environment", "status", "operating_system", "virtualization_technology")}
+        resource = registry.register(account, service_id, kind, ident, metadata)
+        resource_id, revision = _value(resource, "id"), _value(resource, "revision")
+        if not isinstance(resource_id, str) or type(revision) is not int:
+            raise RegistrySyncError("registry_result_invalid")
+        self._save_instance_resource(ident, account, resource_id, revision)
+        return {"resource_id": resource_id, "revision": revision}
+
     def _save_ref(self, server_id, account_id, resource_id, revision, generation):
         db = self._connect()
         try:
@@ -1081,7 +1127,8 @@ class InventoryStore:
                 # Checkpoint before relation creation so a later revoke can
                 # invalidate a resource even if linking the host keeps failing.
                 self._save_instance_resource(ident, account, resource_id, revision)
-                host_ref = self._host_ref(task["host_kind"], task["host_id"], account)
+                host_ref = self._refresh_host_ref(task["host_kind"], task["host_id"],
+                                                  account, registry, account_context)
                 if host_ref is None:
                     raise RegistrySyncError("host_registry_reference_unavailable")
                 relation_type = _RELATIONS[(task["kind"], task["host_kind"])]
@@ -1762,10 +1809,11 @@ class InventoryStore:
         finally:
             db.close()
 
-    def _directory_parent_edges(self, task, directory_resource_id):
+    def _directory_parent_edges(self, task, directory_resource_id, registry, account_context):
         account = task["account_id"]
         edges = []
-        host = self._host_ref(task["host_kind"], task["host_id"], account)
+        host = self._refresh_host_ref(task["host_kind"], task["host_id"],
+                                      account, registry, account_context)
         if not host or not isinstance(host.get("resource_id"), str):
             raise RegistrySyncError("directory_host_registry_reference_unavailable")
         edges.append({"key": "host", "relation_type": _DIRECTORY_RELATIONS[task["host_kind"]],
@@ -1917,7 +1965,8 @@ class InventoryStore:
                 if not isinstance(resource_id, str) or type(revision) is not int:
                     raise RegistrySyncError("registry_result_invalid")
                 self._directory_checkpoint_resource(ident, account, resource_id, revision)
-                desired_edges = self._directory_parent_edges(task, resource_id)
+                desired_edges = self._directory_parent_edges(task, resource_id,
+                                                             registry, account_context)
                 wanted = {edge["key"]: edge for edge in desired_edges}
                 for current in relations:
                     edge = wanted.get(current["edge_key"])
@@ -2426,12 +2475,13 @@ class InventoryStore:
         finally:
             db.close()
 
-    def _database_edges(self, kind, task, target_id):
+    def _database_edges(self, kind, task, target_id, registry, account_context):
         account, ident, edges = task["account_id"], task["object_id"], []
         if kind == "database_service":
             if task["host_kind"] is None:
                 return edges
-            host = self._host_ref(task["host_kind"], task["host_id"], account)
+            host = self._refresh_host_ref(task["host_kind"], task["host_id"],
+                                          account, registry, account_context)
             host_resource_id = (host or {}).get("resource_id") or (host or {}).get("registry_resource_id")
             if not isinstance(host_resource_id, str):
                 raise RegistrySyncError("database_service_host_registry_reference_unavailable")
@@ -2564,7 +2614,8 @@ class InventoryStore:
                 if not isinstance(resource_id, str) or type(revision) is not int:
                     raise RegistrySyncError("registry_result_invalid")
                 self._database_checkpoint_resource(kind, ident, account, resource_id, revision)
-                desired_edges = self._database_edges(kind, task, resource_id)
+                desired_edges = self._database_edges(kind, task, resource_id,
+                                                     registry, account_context)
                 wanted = {edge["key"]: edge for edge in desired_edges}
                 for current in relations:
                     edge = wanted.get(current["edge_key"])
@@ -2753,7 +2804,8 @@ class InventoryStore:
                     raise RegistrySyncError("registry_result_invalid")
                 self._logical_checkpoint_resource(kind, ident, account, resource_id, revision)
                 if kind == "hosting":
-                    parent = self._host_ref(task["host_kind"], task["host_id"], account)
+                    parent = self._refresh_host_ref(task["host_kind"], task["host_id"],
+                                                    account, registry, account_context)
                     relation_type = _HOSTING_RELATIONS[task["host_kind"]]
                     source_id, target_id = (parent or {}).get("resource_id"), resource_id
                     same_target = (relation and relation["relation_type"] == relation_type

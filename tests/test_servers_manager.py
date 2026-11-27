@@ -652,6 +652,44 @@ class PluginIntegrationTests(unittest.TestCase):
             inventory = InventoryStore(str(Path(tmp) / "inventory.sqlite3"))
             host = inventory.create(form(), f"{account_a}\n{account_b}")
             inventory.retry_pending(view, resolver)
+            host_ref_before = inventory._ref(host["id"], account_a)
+            view.update(host_ref_before["resource_id"],
+                        expected_revision=host_ref_before["revision"], status="stale")
+            stale_hosting = inventory.create_hosting({"name": "Stale host retry", "hosting_type": "shared",
+                "status": "active", "environment": "development"}, "server", host["id"], account_a)
+            hosting_preview = view.register(account_a, association_id, "hosting", stale_hosting["id"], {
+                "name": "Stale host retry", "environment": "development", "status": "active",
+                "hosting_type": "shared"})
+            with self.assertRaisesRegex(ResourceRegistryDenied, "resource_relation_not_authorized"):
+                view.relate(host_ref_before["resource_id"], "servers-manager.server.hosts_hosting",
+                            hosting_preview.id)
+            class RelationFailsOnce:
+                failed = False
+                def __getattr__(self, name): return getattr(view, name)
+                def relate(self, source_id, relation_type, target_id):
+                    if not self.failed:
+                        self.failed = True
+                        raise RuntimeError("synthetic relation interruption")
+                    return view.relate(source_id, relation_type, target_id)
+            with self.assertRaises(RegistryRelationFailure) as failure:
+                inventory.sync_logical("hosting", stale_hosting["id"], RelationFailsOnce(), resolver)
+            self.assertEqual(failure.exception.registry_error_class, "RuntimeError")
+            self.assertEqual(failure.exception.registry_error_code, "unclassified")
+            self.assertEqual(inventory.hosting_detail(stale_hosting["id"])["registry_sync"], "pending")
+            refreshed_host_ref = inventory._ref(host["id"], account_a)
+            self.assertEqual(refreshed_host_ref["resource_id"], host_ref_before["resource_id"])
+            self.assertGreater(refreshed_host_ref["revision"], host_ref_before["revision"])
+            inventory.sync_logical("hosting", stale_hosting["id"], view, resolver)
+            self.assertEqual(inventory.hosting_detail(stale_hosting["id"])["registry_sync"], "synced")
+            relation = inventory._logical_relation("hosting", stale_hosting["id"], account_a)
+            self.assertEqual(relation["relation_type"], "servers-manager.server.hosts_hosting")
+            inventory.sync_logical("hosting", stale_hosting["id"], view, resolver)
+            self.assertEqual(inventory._logical_relation("hosting", stale_hosting["id"], account_a), relation)
+            inventory.archive_hosting(stale_hosting["id"])
+            inventory.sync_logical("hosting", stale_hosting["id"], view, resolver)
+            self.assertEqual(inventory.hosting_detail(stale_hosting["id"])["registry_sync"], "synced")
+            self.assertIsNone(inventory._logical_relation("hosting", stale_hosting["id"], account_a))
+            self.assertIsNone(inventory._logical_ref("hosting", stale_hosting["id"], account_a))
             vm = inventory.create_instance({"name": "vm-one", "status": "active", "environment": "production",
                                             "operating_system": "Linux", "virtualization_technology": "KVM",
                                             "description": "private notes", "external_id": "host-secret"},
