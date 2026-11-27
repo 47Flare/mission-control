@@ -9,8 +9,10 @@ from __future__ import annotations
 import json
 import secrets
 import re
+from collections.abc import Mapping
 
 from flask import abort, current_app, jsonify, redirect, render_template, request
+from werkzeug.exceptions import HTTPException
 
 from .contracts import AuthorizationDecision, AuthorizationRequest
 
@@ -357,6 +359,74 @@ def register_phase_b_routes(app, store):
             grants=[row for row in snapshot["grants"] if row["account_id"] == account_id],
             capabilities=[{"id": key, "label": _human_permission_label(key)}
                           for key in _catalog(manager)[0]]))
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+    @app.get("/dashboard/admin/core/accounts/<account_id>/infrastructure/sftp-parent/<hosting_resource_id>")
+    def core_sftp_parent_registry_id(account_id, hosting_resource_id):
+        """Return only the SFTP parent server Registry ID for this account.
+
+        The active SFTP Manager ResourceRegistryView performs the actual read,
+        including its manifest permission, host-approved scopes and per-resource
+        authorization. The selected hosting and parent relation are both
+        resolved within the freshly authorized Superadmin account context.
+        """
+        _identity, manager = _context()
+        snapshot = store.snapshot()
+        if not any(row.get("id") == account_id and row.get("status") == "active"
+                   for row in snapshot.get("accounts", ())):
+            abort(404)
+        resource_view = manager.resource_view_for("sftp-manager")
+        ports = getattr(manager.services, "plugin_ports", {})
+        account_context_resolver = (ports.get("core.account_context")
+                                    if isinstance(ports, Mapping) else None)
+        if resource_view is None or not callable(account_context_resolver):
+            return jsonify({"error": "sftp_registry_lookup_unavailable"}), 503
+        account_context = account_context_resolver(account_id)
+        if (account_context is None
+                or getattr(account_context, "access_account_id", None) != account_id):
+            abort(403)
+
+        permission = "sftp-manager:view"
+        relation_type = "servers-manager.server.hosts_hosting"
+        try:
+            hosting = resource_view.get(
+                hosting_resource_id, permission=permission, context=account_context)
+            if (hosting is None or getattr(hosting, "type", None) != "hosting"
+                    or getattr(hosting, "account_id", None) != account_id):
+                abort(404)
+            parents = []
+            for server in resource_view.discover(
+                    "server", permission=permission, context=account_context):
+                if (getattr(server, "type", None) != "server"
+                        or getattr(server, "account_id", None) != account_id):
+                    continue
+                related = resource_view.related(
+                    server.id, relation_type, permission=permission,
+                    context=account_context)
+                if any(getattr(item, "id", None) == hosting_resource_id
+                       and getattr(item, "type", None) == "hosting"
+                       and getattr(item, "account_id", None) == account_id
+                       for item in related):
+                    parents.append(server)
+        except Exception as exc:
+            # Registry authorization failures are intentionally indistinguishable
+            # from an unavailable/foreign resource; never return internal details.
+            from .resource_registry import ResourceRegistryDenied
+            if isinstance(exc, HTTPException):
+                raise
+            if isinstance(exc, ResourceRegistryDenied):
+                abort(403)
+            current_app.logger.warning("sftp_registry_parent_lookup_failed")
+            return jsonify({"error": "sftp_registry_lookup_unavailable"}), 503
+
+        if not parents:
+            abort(404)
+        if len(parents) != 1:
+            return jsonify({"error": "sftp_parent_relation_ambiguous"}), 409
+        response = jsonify({"parent_server_registry_id": parents[0].id})
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"

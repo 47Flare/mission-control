@@ -798,6 +798,23 @@ class PluginManager:
         self.states[name] = "disabled"
         self.diagnostics[name] = {"code": "disabled_by_configuration"}
 
+    def resource_view_for(self, plugin_id):
+        """Return an active plugin's host-scoped Registry view to Core routes.
+
+        This accessor does not authorize a read itself. Every operation on the
+        returned view still revalidates identity, context, permission, host
+        scopes, resource/service state and audit requirements.
+        """
+        if self.states.get(plugin_id) != "enabled":
+            return None
+        instance = self._instances.get(plugin_id)
+        if instance is None or not isinstance(instance, tuple) or len(instance) != 2:
+            return None
+        context = instance[1]
+        services = getattr(context, "services", None)
+        resources = getattr(services, "resources", None)
+        return resources if resources is not None else None
+
     def shutdown(self):
         for name, (plugin, context) in reversed(tuple(self._instances.items())):
             shutdown = getattr(plugin, "shutdown", None)

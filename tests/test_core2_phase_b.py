@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 from core.administration import AdministrationStore
 from core.local_auth import LocalAuthStore
@@ -278,7 +279,7 @@ class Core2PhaseBTests(unittest.TestCase):
         self.assertTrue(self.store.activate_client(
             token, "Synthetic-Infrastructure-Client-Passphrase-2032!"))
         client = self.app.test_client()
-        client.get("/dashboard/client/login")
+        client.get("/dashboard/login", follow_redirects=True)
         with client.session_transaction() as session:
             csrf = session["csrf"]
         login = client.post("/dashboard/client/login", data={
@@ -293,6 +294,74 @@ class Core2PhaseBTests(unittest.TestCase):
         self.assertEqual(client.get(
             "/dashboard/admin/core/accounts/another-account/infrastructure").status_code,
             403)
+
+    def test_sftp_parent_registry_id_is_resolved_through_scoped_resource_view(self):
+        account_a = self.store.create_customer_operation(
+            self.actor, secrets.token_urlsafe(32),
+            self.make_operation(email="sftp.registry.a@example.test"),
+            available_capabilities=("servers:view",),
+            available_features=("core.client_services",))["account_id"]
+        account_b = self.store.create_customer_operation(
+            self.actor, secrets.token_urlsafe(32),
+            self.make_operation(email="sftp.registry.b@example.test"),
+            available_capabilities=("servers:view",),
+            available_features=("core.client_services",))["account_id"]
+        hosting_a = SimpleNamespace(id="res_hosting_a", type="hosting",
+                                    account_id=account_a, metadata={})
+        hosting_b = SimpleNamespace(id="res_hosting_b", type="hosting",
+                                    account_id=account_b, metadata={})
+        server_a = SimpleNamespace(id="res_server_parent_a", type="server",
+                                   account_id=account_a, metadata={})
+        server_b = SimpleNamespace(id="res_server_parent_b", type="server",
+                                   account_id=account_b, metadata={})
+
+        class ScopedResources:
+            def __init__(self):
+                self.calls = []
+
+            def get(self, resource_id, *, permission, context):
+                self.calls.append(("get", permission, context.access_account_id,
+                                   resource_id))
+                return {hosting_a.id: hosting_a, hosting_b.id: hosting_b}.get(resource_id)
+
+            def discover(self, resource_type, *, permission, context):
+                self.calls.append(("discover", permission, context.access_account_id,
+                                   resource_type))
+                return (server_a, server_b)
+
+            def related(self, resource_id, relation_type, *, permission, context):
+                self.calls.append(("related", permission, context.access_account_id,
+                                   resource_id, relation_type))
+                if resource_id == server_a.id:
+                    return (hosting_a,)
+                return (hosting_b,)
+
+        resources = ScopedResources()
+        manager = self.app.extensions["47flare.plugin_manager"]
+        manager.resource_view_for = lambda plugin_id: resources if plugin_id == "sftp-manager" else None
+
+        response = self.admin.get(
+            f"/dashboard/admin/core/accounts/{account_a}/infrastructure/sftp-parent/{hosting_a.id}")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), {
+            "parent_server_registry_id": "res_server_parent_a"})
+        self.assertEqual(response.headers.get("Cache-Control"), "no-store")
+        self.assertEqual(resources.calls[0], ("get", "sftp-manager:view", account_a,
+                                              hosting_a.id))
+        self.assertIn(("discover", "sftp-manager:view", account_a, "server"),
+                      resources.calls)
+        self.assertIn(("related", "sftp-manager:view", account_a, server_a.id,
+                       "servers-manager.server.hosts_hosting"), resources.calls)
+        self.assertNotIn(("related", "sftp-manager:view", account_a, server_b.id,
+                          "servers-manager.server.hosts_hosting"), resources.calls)
+
+        foreign = self.admin.get(
+            f"/dashboard/admin/core/accounts/{account_a}/infrastructure/sftp-parent/{hosting_b.id}")
+        self.assertEqual(foreign.status_code, 404)
+
+        anonymous = self.app.test_client().get(
+            f"/dashboard/admin/core/accounts/{account_a}/infrastructure/sftp-parent/{hosting_a.id}")
+        self.assertEqual(anonymous.status_code, 401)
 
     def test_infrastructure_service_label_does_not_render_endpoints_or_secrets(self):
         self.assertEqual(_safe_service_label({"name": "Inventory"}), "Inventory")
