@@ -70,8 +70,7 @@ if ($path === '/prepare-logout') {
 if ($path === '/logout-success' || $path === '/logout-pending' || $path === '/inspect-logout') {
     $config = ['session_path' => $atlasSessionPath, 'cookie_path' => '/'];
     if ($path === '/inspect-logout') {
-        ini_set('session.save_path', $atlasSessionPath);
-        start_test_session('AtlasPmaSignon');
+        sql_manager_signon_start_session($config);
         $state = [
             'has_password' => isset($_SESSION['pma_password']),
             'has_lease' => isset($_SESSION['lease_id']),

@@ -1,6 +1,6 @@
 # SQL Manager Signon Broker v1
 
-**Plugin version:** 0.7.17 (dedicated phpMyAdmin logout and synchronous lease revoke)
+**Plugin version:** 0.7.18 (isolated Signon session selection and parallel-session-safe logout)
 **Gateway contract:** Application Gateway SQL Signon v1.1.0 + cumulative permission extension v1.2.0
 **Plugin Contract / Core API:** 1.0 / 1.1.0
 **Registry:** Resource Registry v1

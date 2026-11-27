@@ -178,9 +178,9 @@ class PhpSignonHttpTests(unittest.TestCase):
         status, body, headers = self._request_json("/logout-success", first_cookie)
         self.assertEqual(status, 200)
         self.assertEqual(body, {"revoked": True})
-        expired = next(value for value in headers.get_all("Set-Cookie", [])
-                       if value.startswith("AtlasPmaSignon="))
-        self.assertIn("expires=", expired.lower())
+        expired = [value for value in headers.get_all("Set-Cookie", [])
+                   if value.startswith("AtlasPmaSignon=") and "expires=" in value.lower()]
+        self.assertTrue(expired, "logout must expire the current Atlas signon cookie")
         self.assertNotIn("synthetic_logout_password_not_for_output", str(body))
 
         status, other_state, _ = self._request_json("/inspect-logout", second_cookie)

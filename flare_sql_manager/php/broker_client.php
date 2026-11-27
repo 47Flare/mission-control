@@ -77,6 +77,16 @@ function sql_manager_signon_start_session(array $config): void
     if (session_status() === PHP_SESSION_ACTIVE) {
         session_write_close();
     }
+    // PHP keeps session_id() after session_write_close(). A reused PHP-FPM
+    // worker may therefore carry a phpMyAdmin or previous Signon ID into this
+    // request. Replace it with this request's validated Signon cookie, or
+    // clear it when no cookie exists, before opening the private session.
+    $cookieId = $_COOKIE['AtlasPmaSignon'] ?? '';
+    if (is_string($cookieId) && preg_match('/^[A-Za-z0-9,-]{16,256}$/D', $cookieId)) {
+        session_id($cookieId);
+    } else {
+        session_id('');
+    }
     $sessionPath = sql_manager_private_session_directory($config);
     ini_set('session.use_strict_mode', '1');
     ini_set('session.use_only_cookies', '1');
