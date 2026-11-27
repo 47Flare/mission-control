@@ -1,6 +1,6 @@
 # Desenvolvimento e publicação de plugins no Mission Control DEV
 
-**Estado em 27-11-2026:** o acesso SSH ao CT 47000, o push GitHub e o lock de composição/worker estão operacionais. A instalação autónoma de wheels ainda não está disponível. Este documento distingue comandos testados de operações que exigem desbloqueio; não autoriza contornar o Plugin Manager.
+**Estado em 27-11-2026:** SSH, push GitHub, lock de composição/worker e comando host-owned de instalação/rollback estão operacionais no CT 47000. A validação visual autenticada continua dependente de uma sessão autorizada. Este documento distingue os resultados efetivos dos ensaios locais.
 
 ## Ambiente e identidade
 
@@ -37,9 +37,18 @@ O lock impede intervenientes cooperantes de alterar o estado partilhado ao mesmo
 
 ## Instalação e rollback
 
-O mecanismo de instalação autónoma ainda não está publicado. As atualizações Ticker 1.4.3, Servers Manager 1.5.2 e Domain Watcher 0.2.5 foram concluídas pelo procedimento host-owned anterior, com verificação da wheel, backup SQLite consistente, wheel de rollback, paragem controlada Core/worker, recomposição e health. Este procedimento dependia de execução administrativa no CT 47000 e não é apresentado aqui como comando autónomo para Luna.
+`dev/plugin-dev.ps1 deploy` verifica o SHA-256 local, o commit fonte publicado no branch indicado e a igualdade de conteúdo da wheel reconstruída numa árvore limpa. Depois confirma a versão predecessor, a allowlist host-owned e o manifesto, transfere a wheel por SSH com verificação de hash no node1 e no CT, e invoca `/usr/local/sbin/47flare-plugin-deploy.py` **exclusivamente no CT 47000**. A execução é offline e não corre no processo web. O executor serializa deployments, cria backups consistentes das SQLite, instala numa cópia da venv, troca a venv com Core/worker parados, confirma health e restaura a venv anterior automaticamente em falha. Não modifica `plugins.json`, permissões ou configuração de outros serviços.
 
-Até existir um executor standalone que aceite apenas artefactos previamente aprovados, com identidade de agente vinculada a um plugin, não utilizar o `pip` global ou editar `plugins.json` por iniciativa do plugin. O serviço web não deve executar uploads nem código arbitrário. Rollback exige o artefacto anterior preservado e uma nova composição confirmada; uma SQLite antiga só deve ser restaurada por necessidade de dados demonstrada.
+Exemplo real, na worktree Core, executado com elevação aprovada para o helper GitHub quando necessário:
+
+```powershell
+.\dev\plugin-dev.ps1 deploy -Plugin maily -Version 1.7.0 -Predecessor 1.6.9 -Wheel C:\Users\Montas\Documents\47flare\worktrees\agents\maily-plugin\devdata\maily-1.7.0-wheelhouse\47flare_maily_plugin-1.7.0-py3-none-any.whl -Sha256 71797c752c4e9253c474642d7cf23928e2663f6e03216cec78e6e45d547ea2ba -SourceRepository C:\Users\Montas\Documents\47flare\worktrees\agents\maily-plugin -SourceBranch feature/maily-client-admin-ux -SourceCommit 3f23900ebbd8cfee9bfc8d4a35f7af95bc1788e7
+.\dev\plugin-dev.ps1 status
+```
+
+O instalador exige uma wheel já aprovada pela missão, com digest completo; o commit fonte tem de estar publicado e ser ancestral do HEAD remoto do branch indicado (permitindo rollback). O payload reconstruído deve ser idêntico; carimbos ZIP e os ficheiros gerados `RECORD`/`WHEEL` são ignorados nessa comparação. O catálogo host-owned continua a delimitar identidade, entry point, manifesto e capacidades. Uma alteração de capacidades exige aprovação do catálogo por processo separado. Um predecessor diferente bloqueia o deploy antes de parar os serviços. Os sete plugins permanecem carregados por composição normal; a presença da wheel na venv, por si só, não prova aplicação.
+
+Para rollback, usar o mesmo comando com `-Version` anterior, `-Predecessor` atual, wheel anterior preservada e a proveniência publicada dessa wheel; ou restaurar a `venv-previous` indicada pelo registo de deploy se o executor tiver feito rollback automático. Não restaurar uma SQLite antiga sobre escritas posteriores sem reconciliar. O rollback Maily 1.7.0 → 1.6.9 → 1.7.0 foi executado no DEV com recomposição confirmada. O primeiro ensaio do helper falhou antes da paragem porque um prefixo SHA no nome da wheel é rejeitado pelo pip; o helper foi corrigido para conservar o basename original e o ciclo completo passou.
 
 ## Diagnóstico objetivo
 
@@ -57,10 +66,10 @@ Até existir um executor standalone que aceite apenas artefactos previamente apr
 
 No CT 47000, o lock foi testado entre processos e entre `flarecore` e um executor privilegiado. A release acima arrancou com Core/Gateway HTTPS 200, worker ativo e heartbeat `ok`; sete plugins tinham Desired=Applied=Ativo sob um único ID de composição. O backup anterior à publicação contém 13 SQLite operacionais em `/opt/47flare-core-standalone/backups/mc-devops-lock-20261127T-before`. O rollback de código aponta `current` para `atlas-mc-core-admin-01-b68047f` e reinicia apenas Core e worker.
 
-O primeiro deploy autónomo de uma nova wheel permanece por validar. Um agente GPT-6 Luna executou `status` e `verify`, reproduziu a falha do helper dentro do sandbox e repetiu `publish` com elevação autorizada: `Everything up-to-date`, `PUBLISHED feature/mc-devops-01 50e0f1f58bbc0325d72edc9506a9445b80455efd`. Confirmou o mesmo HEAD remoto com `ls-remote` e o SSH estrito ao CT 47000. O Sol publicou depois esta atualização documental em novo commit; o ensaio Luna demonstra Git e SSH, não instalação.
+O Sol concluiu um deploy real do Maily 1.7.0 e um rollback/redeploy pelo comando acima. Um agente GPT-6 Luna executou `status` e `verify`, reproduziu a falha do helper dentro do sandbox e repetiu `publish` com elevação autorizada: `Everything up-to-date`, `PUBLISHED feature/mc-devops-01 50e0f1f58bbc0325d72edc9506a9445b80455efd`. Confirmou o mesmo HEAD remoto com `ls-remote` e o SSH estrito ao CT 47000. O ensaio Luna ainda não incluiu o deploy; não o contar como um ciclo completo desse agente.
 
 ## Limite de autorização do instalador
 
 O runtime usa a venv partilhada `/opt/47flare-core-standalone/venv`, cujo conteúdo é executado pelo Core e pelo worker. A identidade SSH atual `codex-audit` consegue executar comandos gerais no CT 47000 através de `codex-ct exec`; não constitui uma identidade restrita ao Ticker ou a outro plugin. Todos os agentes desta estação usam o mesmo utilizador Windows, keyring e acesso SSH. Um script local que aceite um nome de plugin não estabelece um limite de segurança, porque o agente poderia invocar diretamente os mesmos privilégios remotos.
 
-Para disponibilizar `plugin-dev deploy` com o âmbito exigido é necessário um executor host-owned que aceite apenas artefactos de proveniência aprovada, selecione a distribuição sem confiar no caminho enviado pelo agente, serialize a operação, confirme a composição carregada e restaure a versão anterior em falha. A credencial que invoca esse executor tem de ser distinta da credencial administrativa geral ou submetida a uma política de autorização externa verificável. Enquanto os agentes partilharem a mesma identidade administrativa, não declarar que a instalação está limitada ao próprio plugin. O G62 atual cria venvs isoladas de laboratório e não altera a venv partilhada nem o loader standalone; ativá-lo com `FLAREBO_LAB=1` no DEV não satisfaz este contrato.
+O proprietário esclareceu que, neste DEV, os prompts dos agentes delimitam o plugin de cada um; não exige uma identidade SSH por plugin. A identidade partilhada continua a ter acesso administrativo geral, portanto o comando operacional não deve ser descrito como um limite de segurança por agente. O novo executor é host-owned, valida catálogo e proveniência e só toca na venv partilhada e no CT 47000. O G62 continua laboratorial e não foi ativado no DEV.

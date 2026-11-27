@@ -1,9 +1,16 @@
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('status', 'verify', 'publish')]
+    [ValidateSet('status', 'verify', 'publish', 'deploy')]
     [string]$Action,
     [string]$Wheel,
     [string]$Sha256,
+    [string]$Plugin,
+    [string]$Version,
+    [string]$Predecessor,
+    [string]$SourceRepository,
+    [string]$SourceBranch,
+    [string]$SourceCommit,
+    [string]$Python = 'C:\Users\Montas\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe',
     [string]$Repository = (Get-Location).Path
 )
 
@@ -13,6 +20,9 @@ if ($Action -eq 'status') {
     $remote = 'sudo -n /usr/local/sbin/codex-ct exec 47000 -- bash -lc "readlink -f /opt/47flare-core-standalone/current; systemctl is-active 47flare-core-standalone.service; systemctl is-active 47flare-core-plugin-worker.service; curl --connect-timeout 5 --max-time 10 --silent --show-error --output /dev/null --write-out %{http_code} https://mc.47flare.com/core/health"'
     & ssh -o BatchMode=yes -o StrictHostKeyChecking=yes 47flare-node1 $remote
     if ($LASTEXITCODE -ne 0) { throw 'plugin_dev_ssh_status_failed' }
+    Write-Output ''
+    & ssh -o BatchMode=yes -o StrictHostKeyChecking=yes 47flare-node1 'sudo -n /usr/local/sbin/codex-ct exec 47000 -- /opt/47flare-core-standalone/venv/bin/python /usr/local/sbin/47flare-plugin-status.py'
+    if ($LASTEXITCODE -ne 0) { throw 'plugin_dev_composition_status_failed' }
     exit 0
 }
 
@@ -25,6 +35,73 @@ if ($Action -eq 'verify') {
     $actual = (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash
     if ($actual -ine $Sha256) { throw 'plugin_dev_wheel_hash_mismatch' }
     Write-Output ('SHA256_OK ' + $actual.ToLowerInvariant())
+    exit 0
+}
+
+if ($Action -eq 'deploy') {
+    if ($Plugin -notmatch '^[a-z][a-z0-9-]{0,62}$' -or
+        $Version -notmatch '^\d+\.\d+\.\d+$' -or
+        $Predecessor -notmatch '^\d+\.\d+\.\d+$' -or
+        $Sha256 -notmatch '^[0-9a-fA-F]{64}$' -or
+        $SourceBranch -notmatch '^[A-Za-z0-9][A-Za-z0-9._/-]*$' -or
+        $SourceCommit -notmatch '^[0-9a-fA-F]{40}$' -or
+        -not (Test-Path -LiteralPath $SourceRepository -PathType Container) -or
+        -not (Test-Path -LiteralPath $Python -PathType Leaf)) {
+        throw 'plugin_dev_deploy_parameters_invalid'
+    }
+    $item = Get-Item -LiteralPath $Wheel -ErrorAction Stop
+    if ($item.PSIsContainer -or $item.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
+        $item.Name -notmatch '^[A-Za-z0-9._-]+\.whl$') { throw 'plugin_dev_wheel_invalid' }
+    $actual = (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actual -ne $Sha256.ToLowerInvariant()) { throw 'plugin_dev_wheel_hash_mismatch' }
+    $remoteCommit = (& git -C $SourceRepository ls-remote origin ("refs/heads/" + $SourceBranch)) -split '\s+' | Select-Object -First 1
+    if ($LASTEXITCODE -ne 0 -or $remoteCommit -notmatch '^[0-9a-f]{40}$') {
+        throw 'plugin_dev_source_commit_not_published'
+    }
+    & git -C $SourceRepository fetch --no-tags origin $SourceBranch | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'plugin_dev_source_fetch_failed' }
+    $fetched = (& git -C $SourceRepository rev-parse FETCH_HEAD).Trim()
+    & git -C $SourceRepository merge-base --is-ancestor $SourceCommit $fetched
+    if ($LASTEXITCODE -ne 0 -or $fetched -ne $remoteCommit) {
+        throw 'plugin_dev_source_commit_not_published'
+    }
+    $proofRoot = Join-Path $env:TEMP ('plugin-proof-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $proofRoot | Out-Null
+    $archive = Join-Path $proofRoot 'source.zip'
+    & git -C $SourceRepository archive --format=zip --output=$archive $SourceCommit
+    if ($LASTEXITCODE -ne 0) { throw 'plugin_dev_source_archive_failed' }
+    $sourceDir = Join-Path $proofRoot 'source'
+    Expand-Archive -LiteralPath $archive -DestinationPath $sourceDir
+    $builtDir = Join-Path $proofRoot 'wheel'
+    New-Item -ItemType Directory -Path $builtDir | Out-Null
+    & $Python -m pip wheel --no-deps --no-build-isolation --wheel-dir $builtDir $sourceDir | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'plugin_dev_source_build_failed' }
+    $built = @(Get-ChildItem -LiteralPath $builtDir -Filter '*.whl')
+    if ($built.Count -ne 1) { throw 'plugin_dev_source_build_ambiguous' }
+    & $Python (Join-Path $PSScriptRoot 'compare_wheel_payload.py') $built[0].FullName $item.FullName
+    if ($LASTEXITCODE -ne 0) { throw 'plugin_dev_source_payload_mismatch' }
+    $hostScript = Join-Path $PSScriptRoot 'standalone_plugin_deploy.py'
+    $localScriptHash = (Get-FileHash -LiteralPath $hostScript -Algorithm SHA256).Hash.ToLowerInvariant()
+    $remoteScript = '/usr/local/sbin/47flare-plugin-deploy.py'
+    $remoteHash = (& ssh -o BatchMode=yes -o StrictHostKeyChecking=yes 47flare-node1 "sudo -n /usr/local/sbin/codex-ct exec 47000 -- sha256sum $remoteScript") -split '\s+' | Select-Object -First 1
+    if ($LASTEXITCODE -ne 0 -or $remoteHash -ne $localScriptHash) {
+        throw 'plugin_dev_host_executor_mismatch'
+    }
+    # pip requires the wheel filename to begin with its distribution name.
+    $stageName = $item.Name
+    $nodePath = '/home/codex-audit/' + $stageName
+    $ctPath = '/opt/47flare-core-standalone/staging/' + $stageName
+    & scp -o BatchMode=yes -o StrictHostKeyChecking=yes $item.FullName ("47flare-node1:" + $nodePath)
+    if ($LASTEXITCODE -ne 0) { throw 'plugin_dev_transfer_failed' }
+    $nodeHash = (& ssh -o BatchMode=yes -o StrictHostKeyChecking=yes 47flare-node1 "sha256sum $nodePath") -split '\s+' | Select-Object -First 1
+    if ($LASTEXITCODE -ne 0 -or $nodeHash -ne $actual) { throw 'plugin_dev_node_hash_mismatch' }
+    & ssh -o BatchMode=yes -o StrictHostKeyChecking=yes 47flare-node1 "cat $nodePath | sudo -n /usr/local/sbin/codex-ct exec 47000 -- tee $ctPath >/dev/null"
+    if ($LASTEXITCODE -ne 0) { throw 'plugin_dev_ct_transfer_failed' }
+    $ctHash = (& ssh -o BatchMode=yes -o StrictHostKeyChecking=yes 47flare-node1 "sudo -n /usr/local/sbin/codex-ct exec 47000 -- sha256sum $ctPath") -split '\s+' | Select-Object -First 1
+    if ($LASTEXITCODE -ne 0 -or $ctHash -ne $actual) { throw 'plugin_dev_ct_hash_mismatch' }
+    $argsRemote = "sudo -n /usr/local/sbin/codex-ct exec 47000 -- /opt/47flare-core-standalone/venv/bin/python $remoteScript --plugin $Plugin --version $Version --predecessor $Predecessor --sha256 $actual --wheel $ctPath"
+    & ssh -o BatchMode=yes -o StrictHostKeyChecking=yes 47flare-node1 $argsRemote
+    if ($LASTEXITCODE -ne 0) { throw 'plugin_dev_deploy_failed_or_rolled_back' }
     exit 0
 }
 
