@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="{{ lang }}">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% if lang == 'pt' %}Operação indisponível{% else %}Operation unavailable{% endif %} · 47Flare</title>
+  <link rel="stylesheet" href="{{ url_for('sftp_manager.static', filename='manager.css') }}">
+</head>
+<body><main class="shell narrow">
+  <header class="top"><div><p class="eyebrow">47FLARE ATLAS</p>
+    <h1>{% if lang == 'pt' %}Operação indisponível{% else %}Operation unavailable{% endif %}</h1>
+    <p class="intro" role="alert">{{ message }}</p></div></header>
+  <p><a class="button" href="{{ url_for('sftp_manager.index', lang=lang) }}">{% if lang == 'pt' %}Voltar aos alojamentos{% else %}Back to hostings{% endif %}</a></p>
+</main></body></html>

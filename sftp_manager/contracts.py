@@ -13,13 +13,14 @@ class SftpHosting:
     primary_domain: str | None
     server_id: str
     server_name: str
-    endpoint: str
-    port: int
+    endpoint: str | None
+    port: int | None
     host_key_fingerprint: str | None
     state: str
     management_state: str
     capabilities: frozenset[str]
-    administrative_ref: str
+    administrative_ref: str | None
+    server_resource_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -33,10 +34,12 @@ class SftpAccess:
     fingerprint: str
     status: str
     created_at: str
+    principal_id: str = ""
     revoked_at: str | None = None
     operation_id: str | None = None
     registry_resource_id: str | None = None
     registry_revision: int | None = None
+    registry_relation_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -48,7 +51,7 @@ class AgentResult:
 
 
 class HostingResolver(Protocol):
-    """Resolves only server-authorized inventory; never accepts a filesystem path."""
+    """Resolves Registry-authorized hosting references and approved SFTP targets."""
 
     def list_authorized(self, identity: object, client_id: str,
                         permission: str) -> Sequence[SftpHosting]: ...
@@ -60,9 +63,11 @@ class AccessRepository(Protocol):
     """Plugin-owned persistence. Implementations must be transactional and durable."""
 
     def list_accesses(self, client_id: str, hosting_id: str,
-                      limit: int = 100) -> Sequence[SftpAccess]: ...
+                      limit: int = 100,
+                      principal_id: str | None = None) -> Sequence[SftpAccess]: ...
     def get_access(self, access_id: str) -> SftpAccess | None: ...
-    def begin_create(self, access: SftpAccess, idempotency_key: str) -> SftpAccess: ...
+    def begin_create(self, access: SftpAccess, idempotency_key: str,
+                     max_active_accesses: int | None = None) -> SftpAccess: ...
     def finish_create(self, access_id: str, result: AgentResult) -> SftpAccess: ...
     def begin_revoke(self, access_id: str, idempotency_key: str) -> SftpAccess: ...
     def finish_revoke(self, access_id: str, result: AgentResult) -> SftpAccess: ...
@@ -72,6 +77,7 @@ class AccessRepository(Protocol):
                        fingerprint: str, result: AgentResult) -> SftpAccess: ...
     def set_registry_reference(self, access_id: str, resource_id: str,
                                revision: int) -> SftpAccess: ...
+    def set_registry_relation(self, access_id: str, relation_id: str) -> SftpAccess: ...
 
 
 class SftpAgent(Protocol):

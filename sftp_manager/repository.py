@@ -18,7 +18,7 @@ class RepositoryUnavailable(RuntimeError):
 class SQLiteAccessRepository:
     """Persistent metadata store. The Core identity/hosting databases are never opened."""
 
-    SCHEMA_VERSION = 2
+    SCHEMA_VERSION = 3
 
     def __init__(self, database_path: str | os.PathLike[str]):
         path = Path(database_path)
@@ -51,11 +51,13 @@ class SQLiteAccessRepository:
                     created_at TEXT NOT NULL,
                     revoked_at TEXT,
                     operation_id TEXT NOT NULL UNIQUE,
+                    principal_id TEXT NOT NULL DEFAULT '',
                     pending_public_key TEXT,
                     pending_fingerprint TEXT,
                     pending_operation_id TEXT,
                     registry_resource_id TEXT,
-                    registry_revision INTEGER
+                    registry_revision INTEGER,
+                    registry_relation_id TEXT
                 );
                 CREATE INDEX IF NOT EXISTS sftp_access_scope
                   ON sftp_accesses(client_id, hosting_id, status);
@@ -77,7 +79,11 @@ class SQLiteAccessRepository:
                 connection.execute("ALTER TABLE sftp_accesses ADD COLUMN registry_resource_id TEXT")
             if "registry_revision" not in columns:
                 connection.execute("ALTER TABLE sftp_accesses ADD COLUMN registry_revision INTEGER")
-            connection.execute("INSERT OR IGNORE INTO sftp_schema(version) VALUES (2)")
+            if "principal_id" not in columns:
+                connection.execute("ALTER TABLE sftp_accesses ADD COLUMN principal_id TEXT NOT NULL DEFAULT ''")
+            if "registry_relation_id" not in columns:
+                connection.execute("ALTER TABLE sftp_accesses ADD COLUMN registry_relation_id TEXT")
+            connection.execute("INSERT OR IGNORE INTO sftp_schema(version) VALUES (3)")
             version = connection.execute("SELECT MAX(version) FROM sftp_schema").fetchone()[0]
             if version != self.SCHEMA_VERSION:
                 raise RepositoryUnavailable("Unsupported SFTP repository schema version.")
@@ -85,13 +91,19 @@ class SQLiteAccessRepository:
         finally:
             connection.close()
 
-    def list_accesses(self, client_id: str, hosting_id: str, limit: int = 100):
+    def list_accesses(self, client_id: str, hosting_id: str, limit: int = 100,
+                      principal_id: str | None = None):
         if not isinstance(limit, int) or not 1 <= limit <= 500:
             raise ValueError("SFTP access page size must be between 1 and 500.")
         with self._connection() as connection:
-            rows = connection.execute(
-                "SELECT * FROM sftp_accesses WHERE client_id=? AND hosting_id=? ORDER BY created_at,access_id LIMIT ?",
-                (client_id, hosting_id, limit)).fetchall()
+            if principal_id is None:
+                rows = connection.execute(
+                    "SELECT * FROM sftp_accesses WHERE client_id=? AND hosting_id=? ORDER BY created_at,access_id LIMIT ?",
+                    (client_id, hosting_id, limit)).fetchall()
+            else:
+                rows = connection.execute(
+                    "SELECT * FROM sftp_accesses WHERE client_id=? AND hosting_id=? AND principal_id=? ORDER BY created_at,access_id LIMIT ?",
+                    (client_id, hosting_id, principal_id, limit)).fetchall()
         return tuple(self._access(row) for row in rows)
 
     def get_access(self, access_id: str):
@@ -99,18 +111,29 @@ class SQLiteAccessRepository:
             row = connection.execute("SELECT * FROM sftp_accesses WHERE access_id=?", (access_id,)).fetchone()
         return self._access(row) if row else None
 
-    def begin_create(self, access: SftpAccess, idempotency_key: str):
+    def begin_create(self, access: SftpAccess, idempotency_key: str,
+                     max_active_accesses: int | None = None):
+        if (max_active_accesses is not None
+                and (type(max_active_accesses) is not int or max_active_accesses < 0)):
+            raise ValueError("SFTP account access limit is invalid.")
         payload = self._hash((access.client_id, access.hosting_id, access.label,
                               access.public_key, access.fingerprint))
         with self._transaction() as connection:
             existing = self._existing_operation(connection, idempotency_key, "create", payload)
             if existing:
                 return self._required_access(connection, existing["access_id"])
+            if max_active_accesses is not None:
+                active = connection.execute(
+                    "SELECT COUNT(*) FROM sftp_accesses WHERE client_id=? AND status!='revoked'",
+                    (access.client_id,)).fetchone()[0]
+                if active >= max_active_accesses:
+                    raise ValueError("The account has reached its SFTP access limit.")
             connection.execute("""INSERT INTO sftp_accesses
-                (access_id,client_id,hosting_id,label,public_key,fingerprint,status,created_at,operation_id)
-                VALUES (?,?,?,?,?,?, 'pending',?,?)""",
+                (access_id,client_id,hosting_id,label,public_key,fingerprint,status,created_at,operation_id,principal_id)
+                VALUES (?,?,?,?,?,?, 'pending',?,?,?)""",
                 (access.access_id, access.client_id, access.hosting_id, access.label,
-                 access.public_key, access.fingerprint, access.created_at, idempotency_key))
+                 access.public_key, access.fingerprint, access.created_at, idempotency_key,
+                 access.principal_id))
             connection.execute("INSERT INTO sftp_operations(operation_id,access_id,action,payload_hash,status) VALUES (?,?, 'create',?,'pending')",
                 (idempotency_key, access.access_id, payload))
             return access
@@ -186,8 +209,19 @@ class SQLiteAccessRepository:
                 or type(revision) is not int or revision < 1):
             raise ValueError("Resource Registry reference is invalid.")
         with self._transaction() as connection:
-            connection.execute("UPDATE sftp_accesses SET registry_resource_id=?, registry_revision=? WHERE access_id=?",
-                               (resource_id, revision, access_id))
+            connection.execute("""UPDATE sftp_accesses
+                SET registry_relation_id=CASE WHEN registry_resource_id IS NULL
+                    OR registry_resource_id!=? THEN NULL ELSE registry_relation_id END,
+                    registry_resource_id=?, registry_revision=? WHERE access_id=?""",
+                (resource_id, resource_id, revision, access_id))
+            return self._required_access(connection, access_id)
+
+    def set_registry_relation(self, access_id: str, relation_id: str):
+        if not isinstance(relation_id, str) or not relation_id:
+            raise ValueError("Resource Registry relation reference is invalid.")
+        with self._transaction() as connection:
+            connection.execute("UPDATE sftp_accesses SET registry_relation_id=? WHERE access_id=?",
+                               (relation_id, access_id))
             return self._required_access(connection, access_id)
 
     @contextmanager
@@ -264,6 +298,8 @@ class SQLiteAccessRepository:
             hosting_id=row["hosting_id"], label=row["label"], username=row["username"],
             public_key=row["public_key"], fingerprint=row["fingerprint"],
             status=row["status"], created_at=row["created_at"],
+            principal_id=row["principal_id"],
             revoked_at=row["revoked_at"], operation_id=row["operation_id"],
             registry_resource_id=row["registry_resource_id"],
-            registry_revision=row["registry_revision"])
+            registry_revision=row["registry_revision"],
+            registry_relation_id=row["registry_relation_id"])

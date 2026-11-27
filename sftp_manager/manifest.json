@@ -1,6 +1,6 @@
 {
   "name": "sftp-manager",
-  "version": "0.2.5",
+  "version": "0.3.0",
   "entrypoint": "sftp_manager:create_plugin",
   "api_min": "1.1.0",
   "api_max": "1.1.0",
@@ -14,7 +14,7 @@
     "sftp-manager:agents"
   ],
   "features": ["sftp.access.manage"],
-  "services": ["sftp-manager"],
+  "services": ["sftp-manager", "sftp-manager.access"],
   "navigation": [{
     "key": "sftp-manager.home",
     "path": "/sftp-manager/",
@@ -67,6 +67,12 @@
         }
       }
     ],
-    "relations": []
+    "relations": [
+      {
+        "id": "sftp-manager.access.on_hosting",
+        "source_type": "sftp_access",
+        "target_type": "hosting"
+      }
+    ]
   }
 }

@@ -31,20 +31,31 @@ class SftpManager:
 
     RESOURCE_TYPE = "sftp_access"
 
-    def __init__(self, repository, agent, clock, resources=None):
+    def __init__(self, repository, agent, clock, resources=None,
+                 service_id_resolver=None):
         self.repository, self.agent, self.clock = repository, agent, clock
         self.resources = resources
+        self.service_id_resolver = service_id_resolver
         self.audit = None
 
-    def list_accesses(self, hosting: SftpHosting):
+    def list_accesses(self, hosting: SftpHosting, principal_id=None):
         if not isinstance(hosting, SftpHosting) or not hosting.hosting_id or not hosting.client_id:
             raise SftpHostingUnavailable("Hosting is unavailable.")
-        return tuple(self.repository.list_accesses(hosting.client_id, hosting.hosting_id, limit=100))
+        accesses = tuple(self.repository.list_accesses(hosting.client_id,
+            hosting.hosting_id, limit=100, principal_id=principal_id))
+        if self.resources is not None:
+            accesses = tuple(self._ensure_hosting_relation(hosting, access)
+                if access.status == "active" and access.registry_resource_id
+                and not access.registry_relation_id else access
+                for access in accesses)
+        return accesses
 
     def create_access(self, hosting: SftpHosting, label: str, public_key: str,
-                      idempotency_key: str) -> SftpAccess:
+                      idempotency_key: str, *, principal_id="",
+                      max_active_accesses=None) -> SftpAccess:
         self._require_hosting(hosting)
         self._verify_agent(hosting, "create_access")
+        service_id = self._service_id(hosting, "sftp-manager:create")
         label = self._validate_label(label)
         if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
                             idempotency_key or ""):
@@ -60,12 +71,14 @@ class SftpManager:
             fingerprint=fingerprint,
             status="pending",
             created_at=self.clock.now().isoformat(),
+            principal_id=principal_id,
             operation_id=idempotency_key,
         )
-        record = self.repository.begin_create(record, idempotency_key)
+        record = self.repository.begin_create(record, idempotency_key,
+            max_active_accesses=max_active_accesses)
         if record.status == "active":
             if self.resources is not None and not record.registry_resource_id:
-                return self._publish_access(hosting, record)
+                return self._publish_access(hosting, record, service_id)
             return record
         self._audit("sftp_access_create_requested", hosting, record,
                     {"fingerprint": fingerprint, "operation_id": idempotency_key})
@@ -83,7 +96,7 @@ class SftpManager:
                         {"operation_id": idempotency_key})
             raise SftpOperationUncertain("The agent did not confirm creation; reconcile before retrying.")
         active = self.repository.finish_create(record.access_id, result)
-        active = self._publish_access(hosting, active)
+        active = self._publish_access(hosting, active, service_id)
         self._audit("sftp_access_created", hosting, active,
                     {"fingerprint": fingerprint, "operation_id": idempotency_key})
         return active
@@ -93,6 +106,8 @@ class SftpManager:
         self._require_access(hosting, access)
         self._require_operation_id(idempotency_key)
         if access.status == "revoked":
+            self._unlink_access(access)
+            self._invalidate_access(access)
             return access
         self._verify_agent(hosting, "revoke_access")
         pending = self.repository.begin_revoke(access.access_id, idempotency_key)
@@ -111,8 +126,12 @@ class SftpManager:
             self._audit("sftp_revoke_outcome_unknown", hosting, pending,
                         {"operation_id": idempotency_key})
             raise SftpOperationUncertain("The agent did not confirm revocation; reconcile before retrying.")
-        self._invalidate_access(access)
         revoked = self.repository.finish_revoke(access.access_id, result)
+        # The remote revocation is authoritative. Persist it before registry
+        # cleanup so a transient Registry outage cannot leave a live-looking
+        # access locally; retries can safely finish these idempotent cleanups.
+        self._unlink_access(access)
+        self._invalidate_access(access)
         self._audit("sftp_access_revoked", hosting, revoked,
                     {"operation_id": idempotency_key})
         return revoked
@@ -148,16 +167,15 @@ class SftpManager:
                     {"fingerprint": fingerprint, "operation_id": idempotency_key})
         return updated
 
-    def _publish_access(self, hosting, access):
+    def _publish_access(self, hosting, access, service_id=None):
         if self.resources is None:
             return access
         try:
             resource = self.resources.register(
-                hosting.client_id, "sftp-manager", self.RESOURCE_TYPE,
+                hosting.client_id, service_id, self.RESOURCE_TYPE,
                 access.access_id, self._resource_metadata(hosting, access))
             resource_id, revision = self._resource_identity(resource)
-            return self.repository.set_registry_reference(access.access_id,
-                                                          resource_id, revision)
+            return self._attach_resource(hosting, access, resource_id, revision)
         except Exception as exc:
             self._audit("sftp_resource_registry_publish_failed", hosting, access,
                         {"operation_id": access.operation_id})
@@ -168,7 +186,8 @@ class SftpManager:
         if self.resources is None:
             return access
         if not access.registry_resource_id:
-            return self._publish_access(hosting, access)
+            return self._publish_access(hosting, access,
+                self._service_id(hosting, "sftp-manager:replace-key"))
         try:
             resource = self.resources.update(
                 access.registry_resource_id,
@@ -177,23 +196,52 @@ class SftpManager:
             resource_id, revision = self._resource_identity(resource,
                 fallback_id=access.registry_resource_id,
                 fallback_revision=access.registry_revision + 1)
-            return self.repository.set_registry_reference(access.access_id,
-                                                          resource_id, revision)
+            return self._attach_resource(hosting, access, resource_id, revision)
         except Exception as exc:
             try:
                 current = self.resources.register(
-                    hosting.client_id, "sftp-manager", self.RESOURCE_TYPE,
+                    hosting.client_id,
+                    self._service_id(hosting, "sftp-manager:replace-key"),
+                    self.RESOURCE_TYPE,
                     access.access_id, self._resource_metadata(hosting, access))
                 resource_id, revision = self._resource_identity(current,
                     fallback_id=access.registry_resource_id)
-                return self.repository.set_registry_reference(access.access_id,
-                                                              resource_id, revision)
+                return self._attach_resource(hosting, access, resource_id, revision)
             except Exception:
                 pass
             self._audit("sftp_resource_registry_update_failed", hosting, access,
                         {"operation_id": access.operation_id})
             raise SftpOperationUncertain(
                 "Access is active; resource publication needs reconciliation.") from exc
+
+    def _attach_resource(self, hosting, access, resource_id, revision):
+        if access.registry_resource_id != resource_id and access.registry_relation_id:
+            self._unlink_access(access)
+        access = self.repository.set_registry_reference(access.access_id,
+                                                        resource_id, revision)
+        if not access.registry_relation_id:
+            relation = self.resources.relate(resource_id,
+                "sftp-manager.access.on_hosting", hosting.hosting_id)
+            relation_id = getattr(relation, "id", None)
+            if not isinstance(relation_id, str) or not relation_id:
+                raise ValueError("Resource Registry returned an invalid relation reference.")
+            access = self.repository.set_registry_relation(access.access_id,
+                                                           relation_id)
+        return access
+
+    def _ensure_hosting_relation(self, hosting, access):
+        try:
+            relation = self.resources.relate(access.registry_resource_id,
+                "sftp-manager.access.on_hosting", hosting.hosting_id)
+            relation_id = getattr(relation, "id", None)
+            if not isinstance(relation_id, str) or not relation_id:
+                raise ValueError("Resource Registry returned an invalid relation reference.")
+            return self.repository.set_registry_relation(access.access_id, relation_id)
+        except Exception as exc:
+            self._audit("sftp_resource_registry_relation_reconcile_failed",
+                        hosting, access, {"operation_id": access.operation_id})
+            raise SftpOperationUncertain(
+                "Access is active; hosting relation needs reconciliation.") from exc
 
     def _invalidate_access(self, access):
         if self.resources is None or not access.registry_resource_id:
@@ -219,6 +267,29 @@ class SftpManager:
         except Exception:
             return _REGISTRY_LOOKUP_UNAVAILABLE
 
+    def _unlink_access(self, access):
+        if (self.resources is None or not access.registry_relation_id
+                or not callable(getattr(self.resources, "unrelate", None))):
+            return
+        try:
+            self.resources.unrelate(access.registry_relation_id)
+        except Exception as exc:
+            if (type(exc).__name__ == "ResourceRegistryDenied"
+                    and str(exc) == "relation_not_owned"):
+                return
+            raise SftpOperationUncertain(
+                "Access is revoked; resource relation removal needs reconciliation.") from exc
+
+    def _service_id(self, hosting, permission):
+        if self.resources is None:
+            return None
+        if not callable(self.service_id_resolver):
+            raise SftpHostingUnavailable("SFTP service association is unavailable.")
+        service_id = self.service_id_resolver(hosting.client_id, permission)
+        if not isinstance(service_id, str) or not service_id:
+            raise SftpHostingUnavailable("SFTP service is not active for this account.")
+        return service_id
+
     @staticmethod
     def _resource_identity(resource, fallback_id=None, fallback_revision=None):
         resource_id = getattr(resource, "id", fallback_id)
@@ -237,6 +308,7 @@ class SftpManager:
         if self.audit is not None:
             safe = {"client_id": hosting.client_id, "hosting_id": hosting.hosting_id,
                     "server_id": hosting.server_id, "access_id": access.access_id,
+                    "principal_id": access.principal_id,
                     **fields}
             self.audit.emit(event, safe)
 
@@ -245,18 +317,20 @@ class SftpManager:
             raise SftpHostingUnavailable("Hosting is not available for SFTP management.")
         if hosting.management_state != "ready" or not self.REQUIRED_CAPABILITIES.issubset(hosting.capabilities):
             raise SftpHostingUnavailable("SFTP management is unavailable for this server.")
-        demo6_dev = (hosting.hosting_id == "demo6"
-            and hosting.server_id == "sharedhost-demo6-dev"
-            and hosting.administrative_ref == "demo6-dev"
-            and hosting.endpoint == "192.168.1.101" and hosting.port == 2222)
-        if (not (self._valid_endpoint(hosting.endpoint) or demo6_dev)
-                or not isinstance(hosting.port, int) or not 1 <= hosting.port <= 65535):
+        if (not self._valid_endpoint(hosting.endpoint)
+                or type(hosting.port) is not int or not 1 <= hosting.port <= 65535):
             raise SftpHostingUnavailable("SFTP endpoint is not configured correctly.")
         if not isinstance(hosting.host_key_fingerprint, str) or not re.fullmatch(
                 r"SHA256:[A-Za-z0-9+/]{43}", hosting.host_key_fingerprint):
             raise SftpHostingUnavailable("SSH server host key is not pinned in the authorized inventory.")
         if not isinstance(hosting.administrative_ref, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", hosting.administrative_ref):
             raise SftpHostingUnavailable("Administrative hosting reference is not valid.")
+        if not isinstance(hosting.server_id, str) or not re.fullmatch(
+                r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", hosting.server_id):
+            raise SftpHostingUnavailable("Server agent reference is not valid.")
+        if hosting.server_resource_id is not None and not re.fullmatch(
+                r"[A-Za-z0-9_-]{1,128}", hosting.server_resource_id):
+            raise SftpHostingUnavailable("Server inventory reference is not valid.")
 
     def _require_access(self, hosting, access):
         self._require_hosting(hosting)
@@ -284,7 +358,8 @@ class SftpManager:
         if not isinstance(value, str) or len(value) > 253 or any(c in value for c in "/@?#"):
             return False
         try:
-            return ipaddress.ip_address(value.strip("[]")).is_global
+            ipaddress.ip_address(value.strip("[]"))
+            return True
         except ValueError:
             labels = value.rstrip(".").lower().split(".")
             return (len(labels) >= 2 and all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
