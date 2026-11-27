@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="{{ lang }}">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% if lang == 'pt' %}Selecionar conta · SFTP{% else %}Select account · SFTP{% endif %}</title>
+<link rel="stylesheet" href="{{ url_for('sftp_manager.static', filename='manager.css') }}"></head>
+<body><main class="shell narrow"><header class="top"><div><p class="eyebrow">47FLARE ATLAS · SFTP</p>
+<h1>{% if lang == 'pt' %}Selecionar conta{% else %}Select an account{% endif %}</h1>
+<p class="intro">{% if lang == 'pt' %}Escolhe uma conta ativa para consultar os alojamentos autorizados.{% else %}Choose an active account to view its authorized hostings.{% endif %}</p></div></header>
+{% if accounts %}<section class="cards" aria-label="{% if lang == 'pt' %}Contas{% else %}Accounts{% endif %}">
+{% for account in accounts %}<article class="card"><div class="card-head"><h2>{{ account.name }}</h2></div>
+<a class="button-link" href="{{ url_for('sftp_manager.index', account_id=account.id, lang=lang) }}">{% if lang == 'pt' %}Ver alojamentos{% else %}View hostings{% endif %}</a></article>{% endfor %}
+</section>{% else %}<section class="empty"><h2>{% if lang == 'pt' %}Sem contas ativas{% else %}No active accounts{% endif %}</h2></section>{% endif %}
+</main></body></html>

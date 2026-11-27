@@ -26,12 +26,12 @@ class RegistryHostingResolver:
         self.target_resolver = target_resolver
         self.client_context = client_context
 
-    def list_authorized(self, identity, client_id, permission):
-        context = self.client_context()
-        if (context is None
-                or getattr(context, "access_account_id", None) != client_id):
+    def list_authorized(self, identity, client_id, permission, *, context=None):
+        selected_context = context if context is not None else self.client_context()
+        if (selected_context is None
+                or getattr(selected_context, "access_account_id", None) != client_id):
             return ()
-        hostings = self.resources.discover("hosting", permission=permission)
+        hostings = self._read("discover", "hosting", permission, selected_context, context)
         if len(hostings) > 1000:
             raise ValueError("hosting_inventory_too_large")
         hosting_by_id = {}
@@ -46,14 +46,15 @@ class RegistryHostingResolver:
 
         server_links = {}
         for resource_type, relation_type in _HOSTING_RELATIONS.items():
-            servers = self.resources.discover(resource_type, permission=permission)
+            servers = self._read("discover", resource_type, permission,
+                                 selected_context, context)
             for server in servers:
                 if (getattr(server, "type", None) != resource_type
                         or getattr(server, "account_id", None) != client_id
                         or getattr(server, "status", None) != "active"):
                     continue
-                for target in self.resources.related(
-                        server.id, relation_type, permission=permission):
+                for target in self._related(server.id, relation_type, permission,
+                                            selected_context, context):
                     if (getattr(target, "type", None) == "hosting"
                             and getattr(target, "account_id", None) == client_id
                             and target.id in hosting_by_id):
@@ -77,20 +78,33 @@ class RegistryHostingResolver:
                 resource, server, metadata, server_metadata, target))
         return tuple(resolved)
 
-    def list_for_admin(self):
-        # ResourceRegistry v1 discover() is bound to the current client context;
-        # it has no global/admin inventory operation.
-        context = self.client_context()
+    def list_for_admin(self, context=None):
+        # Superadmin reads require the exact Core-issued account context; the
+        # Registry validates it and the host-approved scopes on every call.
+        context = context or self.client_context()
         if context is None:
             raise PermissionError("selected_account_context_required")
-        identity = None
-        return self.list_authorized(identity, context.access_account_id,
-                                    "sftp-manager:view")
+        return self.list_authorized(None, context.access_account_id,
+                                    "sftp-manager:view", context=context)
 
-    def resolve(self, client_id, hosting_id):
-        permission = "sftp-manager:view"
-        items = self.list_authorized(None, client_id, permission)
+    def resolve(self, client_id, hosting_id, *, permission="sftp-manager:view",
+                context=None):
+        items = self.list_authorized(None, client_id, permission, context=context)
         return next((item for item in items if item.hosting_id == hosting_id), None)
+
+    def _read(self, method, resource_type, permission, selected_context, explicit):
+        reader = getattr(self.resources, method)
+        if explicit is not None:
+            return reader(resource_type, permission=permission, context=selected_context)
+        return reader(resource_type, permission=permission)
+
+    def _related(self, resource_id, relation_type, permission, selected_context,
+                 explicit):
+        if explicit is not None:
+            return self.resources.related(resource_id, relation_type,
+                permission=permission, context=selected_context)
+        return self.resources.related(resource_id, relation_type,
+            permission=permission)
 
     @staticmethod
     def _to_hosting(resource, server, metadata, server_metadata, target):

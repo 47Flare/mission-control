@@ -61,9 +61,20 @@ class SftpManagerPlugin:
                 return self._friendly_error(401, "unauthenticated")
             if self._manager is None:
                 return self._unavailable()
+            selected_context = None
             try:
                 resolver = self._resolver()
-                if item.role == "superadmin" and self._dev_demo6_enabled:
+                if item.role == "superadmin" and not self._dev_demo6_enabled:
+                    account_id = request.args.get("account_id")
+                    if not account_id:
+                        return self._render_account_picker()
+                    selected_context = self._account_context(account_id)
+                    if selected_context is None:
+                        return self._friendly_error(404, "account_unavailable")
+                    client = selected_context.access_account_id
+                    hostings = resolver.list_authorized(item, client,
+                        "sftp-manager:view", context=selected_context)
+                elif item.role == "superadmin" and self._dev_demo6_enabled:
                     hostings = resolver.list_for_admin()
                     client = None
                 else:
@@ -82,15 +93,17 @@ class SftpManagerPlugin:
                 if self._dev_demo6_enabled and item.role != "superadmin":
                     return self._friendly_error(403, "forbidden")
                 if not self._dev_demo6_enabled and not self._core_authorizes(
-                        item, hosting, "sftp-manager:view"):
+                        item, hosting, "sftp-manager:view", context=selected_context):
                     continue
                 can_admin = ((self._dev_demo6_enabled and item.role == "superadmin")
-                    or self._core_authorizes(item, hosting, "sftp-manager:admin"))
+                    or self._core_authorizes(item, hosting, "sftp-manager:admin",
+                                             context=selected_context))
                 accesses = self._manager.list_accesses(hosting,
                     principal_id=None if can_admin else item.subject_id)
                 rows.append(self._hosting_row(hosting, accesses, can_admin))
             return render_template("index.html", rows=rows,
-                lang=self._language(), admin=any(row["admin"] for row in rows))
+                lang=self._language(), admin=any(row["admin"] for row in rows),
+                account_id=(client if selected_context is not None else None))
 
         # The Core route guard resolves a host-owned HostingContext for a
         # Flask view argument named ``hosting_id`` before the handler runs.
@@ -108,7 +121,9 @@ class SftpManagerPlugin:
                 principal_id=None if can_admin else item.subject_id)
             return render_template("detail.html", row=self._hosting_row(hosting, accesses,
                 can_admin), accesses=accesses, lang=self._language(),
-                admin=can_admin)
+                admin=can_admin,
+                account_id=(hosting.client_id if item.role == "superadmin"
+                    and not self._dev_demo6_enabled else None))
 
         @bp.post("/hostings/<hosting_ref>/accesses")
         def create_access(hosting_ref):
@@ -131,12 +146,14 @@ class SftpManagerPlugin:
             except SftpHostingUnavailable:
                 if not request.is_json:
                     return redirect(url_for("sftp_manager.hosting_detail",
-                        hosting_ref=hosting.hosting_id, lang=self._language()) + "?unavailable=1", code=303)
+                        hosting_ref=hosting.hosting_id, lang=self._language(),
+                        account_id=hosting.client_id if item.role == "superadmin" else None) + "&unavailable=1", code=303)
                     return self._friendly_error(409, "hosting_unavailable")
             except SftpOperationUncertain:
                 if not request.is_json:
                     return redirect(url_for("sftp_manager.hosting_detail",
-                        hosting_ref=hosting.hosting_id, lang=self._language()) + "?pending=1", code=303)
+                        hosting_ref=hosting.hosting_id, lang=self._language(),
+                        account_id=hosting.client_id if item.role == "superadmin" else None) + "&pending=1", code=303)
                 return self._friendly_error(202, "operation_pending_reconciliation")
             except Exception:
                 return self._friendly_error(503, "sftp_manager_unavailable")
@@ -148,7 +165,9 @@ class SftpManagerPlugin:
                 return jsonify(result), 201
             return render_template("created.html", row=self._hosting_row(hosting, (),
                 self._can_admin(item, hosting)), access=result["access"],
-                connection=result["connection"], lang=self._language()), 201
+                connection=result["connection"], lang=self._language(),
+                account_id=(hosting.client_id if item.role == "superadmin"
+                    and not self._dev_demo6_enabled else None)), 201
 
         @bp.post("/accesses/<access_id>/revoke")
         def revoke_access(access_id):
@@ -170,21 +189,25 @@ class SftpManagerPlugin:
             except SftpOperationUncertain:
                 if not request.is_json:
                     return redirect(url_for("sftp_manager.hosting_detail",
-                        hosting_ref=hosting.hosting_id, lang=self._language()) + "?pending=1", code=303)
+                        hosting_ref=hosting.hosting_id, lang=self._language(),
+                        account_id=hosting.client_id if item.role == "superadmin" else None) + "&pending=1", code=303)
                 return self._friendly_error(202, "operation_pending_reconciliation")
             except SftpHostingUnavailable:
                 if not request.is_json:
                     return redirect(url_for("sftp_manager.hosting_detail",
-                        hosting_ref=hosting.hosting_id, lang=self._language()) + "?unavailable=1", code=303)
+                        hosting_ref=hosting.hosting_id, lang=self._language(),
+                        account_id=hosting.client_id if item.role == "superadmin" else None) + "&unavailable=1", code=303)
                 return self._friendly_error(409, "hosting_unavailable")
             except Exception:
                 return self._friendly_error(503, "sftp_manager_unavailable")
             if not request.is_json:
                 if self._can_admin(item, hosting):
                     return redirect(url_for("sftp_manager.admin_accesses",
-                        hosting_ref=hosting.hosting_id), code=303)
+                        hosting_ref=hosting.hosting_id,
+                        account_id=hosting.client_id if item.role == "superadmin" else None), code=303)
                 return redirect(url_for("sftp_manager.hosting_detail",
-                        hosting_ref=hosting.hosting_id, lang=self._language()) + "?revoked=1", code=303)
+                        hosting_ref=hosting.hosting_id, lang=self._language(),
+                        account_id=hosting.client_id if item.role == "superadmin" else None) + "&revoked=1", code=303)
             return jsonify({"access": self._public_access(updated)}), 200
 
         @bp.post("/accesses/<access_id>/replace-key")
@@ -221,7 +244,8 @@ class SftpManagerPlugin:
                 return self._friendly_error(503, "sftp_manager_unavailable")
             if not request.is_json:
                 return redirect(url_for("sftp_manager.hosting_detail",
-                    hosting_ref=hosting.hosting_id, lang=self._language()) + "?replaced=1", code=303)
+                    hosting_ref=hosting.hosting_id, lang=self._language(),
+                    account_id=hosting.client_id if item.role == "superadmin" else None) + "&replaced=1", code=303)
             return jsonify({"access": self._public_access(updated)}), 200
 
         @bp.get("/hostings/<hosting_ref>/admin")
@@ -240,7 +264,9 @@ class SftpManagerPlugin:
                 return self._unavailable()
             accesses = self._manager.list_accesses(hosting)
             return render_template("admin.html", row=self._hosting_row(hosting, accesses, True),
-                accesses=accesses, lang=self._language())
+                accesses=accesses, lang=self._language(),
+                account_id=(hosting.client_id if item.role == "superadmin"
+                    and not self._dev_demo6_enabled else None))
 
         @bp.get("/hostings/<hosting_ref>/agent")
         def admin_agent_status(hosting_ref):
@@ -319,9 +345,35 @@ class SftpManagerPlugin:
         if not callable(resolver):
             raise SftpManagerUnavailable("Superadmin account context is unavailable.")
         context = resolver(account_id)
-        if context is None or getattr(context, "access_account_id", None) != account_id:
+        if context is None:
+            return None
+        if getattr(context, "access_account_id", None) != account_id:
             raise SftpManagerUnavailable("Superadmin account context is unavailable.")
         return context
+
+    def _render_account_picker(self):
+        ports = getattr(self._context.services, "plugin_ports", {})
+        directory = ports.get("core.account_directory") if isinstance(ports, Mapping) else None
+        list_active = getattr(directory, "list_active", None)
+        if not callable(list_active):
+            return self._unavailable()
+        try:
+            accounts = list_active()
+            rows = []
+            for account in accounts:
+                if isinstance(account, Mapping):
+                    account_id, name = account.get("id"), account.get("name")
+                else:
+                    account_id, name = getattr(account, "id", None), getattr(account, "name", None)
+                if (isinstance(account_id, str) and account_id
+                        and isinstance(name, str) and name
+                        and self._account_context(account_id) is not None):
+                    rows.append({"id": account_id, "name": name})
+            if len(rows) > 1000:
+                return self._friendly_error(503, "hosting_inventory_too_large")
+            return render_template("accounts.html", accounts=rows, lang=self._language())
+        except Exception:
+            return self._unavailable()
 
     def _access_limit(self, hosting, identity, permission):
         ports = getattr(self._context.services, "plugin_ports", {})
@@ -348,10 +400,12 @@ class SftpManagerPlugin:
             raise SftpManagerUnavailable("SFTP access limit is invalid.")
         return limit["value"]
 
-    def _registry_get(self, hosting_id, permission):
+    def _registry_get(self, hosting_id, permission, context=None):
         if self._resources is None:
             return None
         try:
+            if context is not None:
+                return self._resources.get(hosting_id, permission=permission, context=context)
             return self._resources.get(hosting_id, permission=permission)
         except Exception:
             return None
@@ -426,18 +480,32 @@ class SftpManagerPlugin:
             if not hosting or (expected_client and expected_client != hosting.client_id):
                 return identity, None, self._friendly_error(404, "hosting_unavailable")
             return identity, hosting, None
-        client_id = self._active_client(identity)
+        admin_context = None
+        if identity.role == "superadmin":
+            account_id = expected_client or request.args.get("account_id")
+            if not account_id:
+                return identity, None, self._friendly_error(400, "account_selection_required")
+            try:
+                admin_context = self._account_context(account_id)
+            except Exception:
+                admin_context = None
+            if admin_context is None:
+                return identity, None, self._friendly_error(404, "account_unavailable")
+            client_id = admin_context.access_account_id
+        else:
+            client_id = self._active_client(identity)
         if not client_id or (expected_client and expected_client != client_id):
             return identity, None, self._friendly_error(404, "hosting_unavailable")
-        hosting = self._resolve(client_id, hosting_id) if client_id else None
-        resource = self._registry_get(hosting_id, permission)
+        hosting = self._resolve(client_id, hosting_id, context=admin_context,
+                                permission=permission) if client_id else None
+        resource = self._registry_get(hosting_id, permission, context=admin_context)
         if (not hosting or not resource
                 or getattr(resource, "type", None) != "hosting"
                 or getattr(resource, "account_id", None) != client_id
                 or getattr(resource, "status", None) != "active"
                 or (expected_client is not None and hosting.client_id != expected_client)):
             return identity, None, self._friendly_error(404, "hosting_unavailable")
-        if not self._core_authorizes(identity, hosting, permission):
+        if not self._core_authorizes(identity, hosting, permission, context=admin_context):
             return identity, None, self._friendly_error(403, "forbidden")
         return identity, hosting, None
 
@@ -451,17 +519,26 @@ class SftpManagerPlugin:
                     or resolver.resolve(hosting.client_id, hosting.hosting_id) != hosting):
                 raise SftpHostingUnavailable("DEV demo6 authorization is unavailable.")
             return
-        current = self._resolve(hosting.client_id, hosting.hosting_id)
-        resource = self._registry_get(hosting.hosting_id, permission)
+        context = None
+        if identity.role == "superadmin":
+            try:
+                context = self._account_context(hosting.client_id)
+            except Exception:
+                context = None
+            if context is None:
+                raise SftpHostingUnavailable("Core account context is unavailable.")
+        current = self._resolve(hosting.client_id, hosting.hosting_id,
+                                context=context, permission=permission)
+        resource = self._registry_get(hosting.hosting_id, permission, context=context)
         if (current != hosting or resource is None
                 or getattr(resource, "status", None) != "active"
-                or not self._core_authorizes(identity, hosting, permission)):
+                or not self._core_authorizes(identity, hosting, permission, context=context)):
             raise SftpHostingUnavailable("Core authorization denied the operation.")
 
-    def _core_authorizes(self, identity, hosting, permission):
+    def _core_authorizes(self, identity, hosting, permission, context=None):
         try:
             authorization = self._context.services.authorization
-            client = self._client_context()
+            client = context if context is not None else self._client_context()
             if (client is None
                     or getattr(client, "access_account_id", None) != hosting.client_id):
                 return False
@@ -489,12 +566,23 @@ class SftpManagerPlugin:
     def _can_admin(self, identity, hosting):
         if self._dev_demo6_enabled and identity.role == "superadmin":
             return True
-        return self._core_authorizes(identity, hosting, "sftp-manager:admin")
+        context = None
+        if identity.role == "superadmin":
+            try:
+                context = self._account_context(hosting.client_id)
+            except Exception:
+                return False
+        return self._core_authorizes(identity, hosting, "sftp-manager:admin", context=context)
 
-    def _resolve(self, client_id, hosting_id):
+    def _resolve(self, client_id, hosting_id, *, context=None, permission="sftp-manager:view"):
         self._refresh_dev_adapter()
         try:
-            hosting = self._resolver().resolve(client_id, hosting_id)
+            resolver = self._resolver()
+            if isinstance(resolver, RegistryHostingResolver):
+                hosting = resolver.resolve(client_id, hosting_id, permission=permission,
+                                           context=context)
+            else:
+                hosting = resolver.resolve(client_id, hosting_id)
             if self._valid_hosting(hosting, client_id):
                 return hosting
         except Exception:

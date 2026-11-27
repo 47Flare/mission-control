@@ -168,12 +168,15 @@ class ResourceRegistry:
         self.inventory[server_id] = server
         self.relations[(server_id, "servers-manager.server.hosts_hosting")] = [hosting]
 
-    def discover(self, resource_type, *, permission):
-        account = self.current_account()
+    def discover(self, resource_type, *, permission, context=None):
+        account = getattr(context, "access_account_id", None) or self.current_account()
+        self.calls.append(("discover", resource_type, permission, account))
         return tuple(item for item in self.inventory.values()
                      if item.type == resource_type and item.account_id == account)
 
-    def related(self, resource_id, relation_type, *, permission):
+    def related(self, resource_id, relation_type, *, permission, context=None):
+        account = getattr(context, "access_account_id", None) or self.current_account()
+        self.calls.append(("related", resource_id, relation_type, permission, account))
         return tuple(self.relations.get((resource_id, relation_type), ()))
 
     def relate(self, resource_id, relation_type, target_id):
@@ -215,9 +218,11 @@ class ResourceRegistry:
         del self.resources[next(key for key, value in self.resources.items()
                                 if value.id == resource_id)]
 
-    def get(self, resource_id, *, permission):
+    def get(self, resource_id, *, permission, context=None):
+        account = getattr(context, "access_account_id", None) or self.current_account()
+        self.calls.append(("get", resource_id, permission, account))
         return next((item for item in (*self.resources.values(), *self.inventory.values())
-                     if item.id == resource_id), None)
+                     if item.id == resource_id and item.account_id == account), None)
 
 
 class SftpManagerServiceTests(unittest.TestCase):
@@ -603,6 +608,11 @@ class PluginHTTPTests(unittest.TestCase):
         self.registry.seed_hosting("client-1", "hosting-1", "server-resource-1", "Site A")
         self.registry.seed_hosting("client-2", "hosting-2", "server-resource-2", "Site B")
         self.entitlements = Entitlements()
+        self.account_directory = SimpleNamespace(list_active=lambda: (
+            SimpleNamespace(id="client-1", name="Client One"),
+            SimpleNamespace(id="client-2", name="Client Two")))
+        account_context = lambda account_id: (SimpleNamespace(access_account_id=account_id)
+            if account_id in {"client-1", "client-2"} else None)
         self.services = SimpleNamespace(
             identity=SimpleNamespace(current_identity=lambda: SimpleNamespace(
                 subject_id=self.active_account["subject"], account_id=self.active_account["id"],
@@ -617,10 +627,13 @@ class PluginHTTPTests(unittest.TestCase):
         )
         self.app = Flask(__name__)
         self.app.secret_key = "test-only-secret"
+        self.app.jinja_env.globals["core_csrf_token"] = lambda: "x" * 44
         context = PluginContext(self.app, self.services, {
             "sftp-manager": {"hosting_target_resolver": TargetResolver(),
                 "repository": self.repo, "agent": self.agent, "clock": Clock()},
-            "core.service_entitlements": self.entitlements})
+            "core.service_entitlements": self.entitlements,
+            "core.account_context": account_context,
+            "core.account_directory": self.account_directory})
         self.plugin = SftpManagerPlugin()
         self.plugin.register(context)
         self.client = self.app.test_client()
@@ -651,8 +664,9 @@ class PluginHTTPTests(unittest.TestCase):
             json={"label": "registry test", "public_key": public_key(),
                   "operation_id": str(uuid.uuid4())})
         self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
-        self.assertEqual(registry.calls[0][0:3],
-            ("resolve_service", "sftp-manager.access", "sftp-manager:create"))
+        self.assertTrue(any(call[0:3] == ("resolve_service", "sftp-manager.access",
+                                           "sftp-manager:create")
+                            for call in registry.calls))
         self.assertIn(("relate", "resource-" + next(iter(self.repo.rows)),
             "sftp-manager.access.on_hosting", "hosting-1"), registry.calls)
 
@@ -687,6 +701,45 @@ class PluginHTTPTests(unittest.TestCase):
         self.assertEqual(cross_revoke.status_code, 404)
         self.assertEqual([call[1] for call in self.agent.calls if call[0] == "create"],
                          ["server-1", "server-2"])
+
+    def test_superadmin_selects_validated_account_and_manages_its_hosting(self):
+        self.active_account.update(subject="admin-1", role="superadmin")
+        picker = self.client.get("/sftp-manager/")
+        self.assertEqual(picker.status_code, 200)
+        self.assertIn(b"Client Two", picker.data)
+        self.assertIn(b"account_id=client-2", picker.data)
+
+        inventory = self.client.get("/sftp-manager/?account_id=client-2")
+        self.assertEqual(inventory.status_code, 200, inventory.get_data(as_text=True))
+        self.assertIn(b"Site B", inventory.data)
+        self.assertNotIn(b"Site A", inventory.data)
+        detail = self.client.get("/sftp-manager/hostings/hosting-2?account_id=client-2")
+        self.assertEqual(detail.status_code, 200, detail.get_data(as_text=True))
+
+        created = self.client.post(
+            "/sftp-manager/hostings/hosting-2/accesses?account_id=client-2", json={
+                "label": "admin-managed", "public_key": public_key(10),
+                "operation_id": str(uuid.uuid4())})
+        self.assertEqual(created.status_code, 201, created.get_data(as_text=True))
+        self.assertEqual(self.agent.calls[-1][1:3], ("server-2", "hostref-2"))
+        self.assertTrue(any(call[0] == "get" and call[-1] == "client-2"
+                            for call in self.registry.calls))
+        self.assertIn(("sftp-manager.access", "sftp-manager:create", "client-2"),
+                      self.entitlements.calls)
+
+        revoked = self.client.post(
+            "/sftp-manager/accesses/" + created.get_json()["access"]["id"] + "/revoke",
+            json={"operation_id": str(uuid.uuid4())})
+        self.assertEqual(revoked.status_code, 200, revoked.get_data(as_text=True))
+        self.assertEqual(self.agent.calls[-1][0:3],
+                         ("revoke", "server-2", created.get_json()["access"]["id"]))
+
+    def test_superadmin_cannot_select_unknown_account(self):
+        self.active_account.update(subject="admin-1", role="superadmin")
+        response = self.client.get("/sftp-manager/?account_id=not-a-real-account")
+        self.assertEqual(response.status_code, 404)
+        self.assertNotIn(b"Site A", response.data)
+        self.assertNotIn(b"Site B", response.data)
 
     def test_registry_hosting_without_host_approved_target_is_read_only(self):
         resolver = RegistryHostingResolver(self.registry, None, self.services.client_context)
@@ -816,7 +869,11 @@ class CoreCompositionTests(unittest.TestCase):
                 if hosting_id == "hosting-1" else None),
             plugin_ports={"sftp-manager": {"hosting_target_resolver": self.target_resolver,
                 "repository": self.repo, "agent": self.agent, "clock": Clock()},
-                "core.service_entitlements": self.entitlements},
+                "core.service_entitlements": self.entitlements,
+                "core.account_context": lambda account_id: (SimpleNamespace(
+                    access_account_id=account_id) if account_id == "client-1" else None),
+                "core.account_directory": SimpleNamespace(list_active=lambda: (
+                    SimpleNamespace(id="client-1", name="Client One"),))},
         )
         self.app = Flask("sftp-manager-core-test")
         self.app.secret_key = "synthetic-sftp-manager-core-test-key"
@@ -833,7 +890,8 @@ class CoreCompositionTests(unittest.TestCase):
         manager.discover((PluginSource(
             PluginManifest("sftp-manager", "0.3.0", "sftp_manager:create_plugin",
                            CORE_API_VERSION, CORE_API_VERSION),
-            RegistryAwarePlugin, port_keys=("sftp-manager", "core.service_entitlements")),))
+            RegistryAwarePlugin, port_keys=("sftp-manager", "core.service_entitlements",
+                "core.account_context", "core.account_directory")),))
         manager.activate({"sftp-manager"})
         self.manager = manager
         self.client = self.app.test_client()
@@ -938,7 +996,8 @@ class CoreCompositionTests(unittest.TestCase):
 
     def test_plugin_source_receives_only_explicit_capability_bundle(self):
         source = self.manager.sources["sftp-manager"]
-        self.assertEqual(source.port_keys, ("sftp-manager", "core.service_entitlements"))
+        self.assertEqual(source.port_keys, ("sftp-manager", "core.service_entitlements",
+            "core.account_context", "core.account_directory"))
         self.assertEqual(self.manager.states["sftp-manager"], "enabled")
         menu = next(item for item in self.manager.menus
                     if item["key"] == "sftp-manager.home")
@@ -976,8 +1035,8 @@ class CoreCompositionTests(unittest.TestCase):
     def test_superadmin_admin_inventory_and_agent_status_routes_are_scoped(self):
         with self.client.session_transaction() as state:
             state["role"] = "superadmin"
-        view = self.client.get("/sftp-manager/hostings/hosting-1/admin?lang=en")
-        state = self.client.get("/sftp-manager/hostings/hosting-1/agent")
+        view = self.client.get("/sftp-manager/hostings/hosting-1/admin?lang=en&account_id=client-1")
+        state = self.client.get("/sftp-manager/hostings/hosting-1/agent?account_id=client-1")
         self.assertEqual(view.status_code, 200)
         self.assertIn(b"Managed access", view.data)
         self.assertEqual(state.status_code, 200)
