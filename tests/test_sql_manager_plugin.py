@@ -4,6 +4,7 @@ import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
+from types import SimpleNamespace
 
 from core.app import create_core_app
 from core.contracts import (AuthorizationDecision, ClientContext, Identity,
@@ -71,12 +72,51 @@ class FakeAccountDirectory:
                 {"id": "account-b", "name": "Synthetic B"})
 
 
+class FakeResourceAuthorization:
+    def __init__(self):
+        self.owners = {}
+        self.grants = {}
+        self.calls = []
+        self.revoked = []
+        self.allowed = {"view"}
+        self.revalidation_count = 0
+        self.fail_revalidation_at = None
+
+    def authorize(self, *, account_id, service_key, resource_type, resource_id,
+                  operation, ttl_seconds):
+        self.calls.append((account_id, resource_id, operation))
+        if (service_key != "sql-manager.sql" or resource_type != "database"
+                or self.owners.get(resource_id) != account_id or ttl_seconds != 60
+                or operation not in self.allowed):
+            raise PermissionError("admin_authorization_denied")
+        permission = {"view": "sql-manager:view", "manage": "sql-manager:manage",
+                      "delete": "sql-manager:delete"}.get(operation)
+        if permission is None:
+            raise PermissionError("operation_not_approved")
+        reference = "R" * 48
+        self.grants[reference] = (resource_id, operation)
+        return SimpleNamespace(authorization_ref=reference, operation=operation,
+                               permission=permission)
+
+    def revalidate(self, reference, *, operation, resource_id):
+        self.revalidation_count += 1
+        if self.revalidation_count == self.fail_revalidation_at:
+            return False
+        return self.grants.get(reference) == (resource_id, operation)
+
+    def revoke(self, reference):
+        self.revoked.append(reference)
+        self.grants.pop(reference, None)
+        return True
+
+
 class FakeAdapter:
     def __init__(self, server_id, databases):
         self.server_id = server_id
         self.databases = databases
         self.list_database_calls = 0
         self.users = {}
+        self.list_user_calls = 0
         self.db_privileges = {}
         self.config = MariaDBConfig(
             server_id=server_id, host="db.synthetic.invalid", port=3306,
@@ -103,6 +143,7 @@ class FakeAdapter:
         self.databases.remove(name)
 
     def list_sql_users(self):
+        self.list_user_calls += 1
         return [{"username": username, "host": "localhost"}
                 for username in sorted(self.users)]
 
@@ -195,7 +236,8 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
         self.source = PluginSource(
             self.manifest, create_plugin,
             port_keys=("sql-manager.sql", "core.service_entitlements",
-                       "core.account_context", "core.account_directory", "sql-manager.signon"),
+                       "core.account_context", "core.account_directory", "core.resource_authorization",
+                       "sql-manager.signon"),
             resource_read_types=("database",),
         )
         self.services = type("Services", (), {})()
@@ -211,6 +253,7 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
                 ClientContext(account_id, account_id, delegated=True)
                 if account_id in {"account-a", "account-b"} else None),
             "core.account_directory": FakeAccountDirectory(),
+            "core.resource_authorization": FakeResourceAuthorization(),
         }
         self.services.hosting_context = None
         self.services.secrets = None
@@ -602,7 +645,7 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
         self.assertEqual(selected.status_code, 200)
         self.assertIn(b"Cliente selecionado", selected.data)
         self.assertIn(b"Bases associadas", selected.data)
-        self.assertIn(b"Cria\xc3\xa7\xc3\xa3o, altera\xc3\xa7\xc3\xa3o, elimina\xc3\xa7\xc3\xa3o e abertura do phpMyAdmin exigem autoriza\xc3\xa7\xc3\xa3o operacional expl\xc3\xadcita", selected.data)
+        self.assertIn(b"A gest\xc3\xa3o de uma base requer autoriza\xc3\xa7\xc3\xa3o expl\xc3\xadcita do Core", selected.data)
         self.assertEqual(client.get("/sql-manager?account_id=account-customer").status_code, 404)
 
         before_a = set(self.provider.adapters["account-a"].databases)
@@ -614,6 +657,90 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
         self.assertEqual(self.provider.adapters["account-b"].list_database_calls, 0)
         self.assertEqual(set(self.provider.adapters["account-a"].databases), before_a)
         self.assertEqual(set(self.provider.adapters["account-b"].databases), before_b)
+
+    def test_superadmin_resource_authorization_is_scoped_to_synthetic_accounts_a_and_b(self):
+        app = self.create_app()
+        client, token = self.client_with_csrf(app)
+        self.authorization.allowed.add("sql-manager:manage")
+        created = {}
+        for account, name in (("account-a", "acctadb_admin_a"),
+                              ("account-b", "acctbdb_admin_b")):
+            self.identity.account = account
+            response = client.post("/sql-manager/databases", json={"name": name},
+                                   headers={"X-CSRF-Token": token})
+            self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+            created[account] = response.json["id"]
+
+        facade = self.services.plugin_ports["core.resource_authorization"]
+        facade.owners.update({created["account-a"]: "account-a",
+                              created["account-b"]: "account-b"})
+        self.identity.account = "superadmin"
+        self.identity.role = "superadmin"
+
+        saved_authorize = facade.authorize
+        facade.authorize = None
+        no_admin_facade = client.post("/sql-manager/admin/database", json={
+            "account_id": "account-a", "resource_id": created["account-a"], "operation": "view"},
+            headers={"X-CSRF-Token": token})
+        self.assertEqual(no_admin_facade.status_code, 503)
+        self.assertEqual(self.provider.adapters["account-a"].list_user_calls, 0)
+        facade.authorize = saved_authorize
+
+        no_csrf = client.post("/sql-manager/admin/database", json={
+            "account_id": "account-a", "resource_id": created["account-a"], "operation": "view"})
+        self.assertNotEqual(no_csrf.status_code, 200)
+        self.assertEqual(facade.calls, [])
+
+        a_view = client.post("/sql-manager/admin/database", json={
+            "account_id": "account-a", "resource_id": created["account-a"], "operation": "view"},
+            headers={"X-CSRF-Token": token})
+        self.assertEqual(a_view.status_code, 200, a_view.get_data(as_text=True))
+        self.assertIn(b"acctadb_admin_a", a_view.data)
+        self.assertNotIn(b"acctbdb_admin_b", a_view.data)
+        self.assertEqual(facade.revoked, ["R" * 48])
+
+        facade.fail_revalidation_at = facade.revalidation_count + 2
+        calls_before_revoke = self.provider.adapters["account-a"].list_user_calls
+        revoked_before_effect = client.post("/sql-manager/admin/database", json={
+            "account_id": "account-a", "resource_id": created["account-a"], "operation": "view"},
+            headers={"X-CSRF-Token": token})
+        self.assertEqual(revoked_before_effect.status_code, 403)
+        self.assertEqual(self.provider.adapters["account-a"].list_user_calls, calls_before_revoke)
+        facade.fail_revalidation_at = None
+
+        crossed = client.post("/sql-manager/admin/database", json={
+            "account_id": "account-a", "resource_id": created["account-b"], "operation": "view"},
+            headers={"X-CSRF-Token": token})
+        self.assertEqual(crossed.status_code, 404)
+        calls_before_cross = len(facade.calls)
+        self.assertEqual(calls_before_cross, 4)
+        self.assertEqual(len(facade.calls), calls_before_cross)  # Registry rejects before grant.
+
+        denied_manage = client.post("/sql-manager/admin/database", json={
+            "account_id": "account-a", "resource_id": created["account-a"],
+            "operation": "manage", "action": "grant", "username": "acctausr_reader",
+            "privileges": ["SELECT"]}, headers={"X-CSRF-Token": token})
+        self.assertEqual(denied_manage.status_code, 403)
+        facade.allowed.add("manage")
+        managed = client.post("/sql-manager/admin/database", json={
+            "account_id": "account-a", "resource_id": created["account-a"],
+            "operation": "manage", "action": "grant", "username": "acctausr_reader",
+            "privileges": ["SELECT"]}, headers={"X-CSRF-Token": token})
+        self.assertEqual(managed.status_code, 303, managed.get_data(as_text=True))
+        self.assertIn("admin_privileges_updated", managed.headers["Location"])
+        self.assertEqual(facade.revoked[-1], "R" * 48)
+        self.assertIn(("account-a", created["account-a"], "manage"), facade.calls)
+
+        facade.allowed.add("delete")
+        deleted = client.post("/sql-manager/admin/database", json={
+            "account_id": "account-a", "resource_id": created["account-a"],
+            "operation": "delete", "confirm_name": "acctadb_admin_a"},
+            headers={"X-CSRF-Token": token})
+        self.assertEqual(deleted.status_code, 303, deleted.get_data(as_text=True))
+        self.assertIn("admin_database_deleted", deleted.headers["Location"])
+        self.assertNotIn("acctadb_admin_a", self.provider.adapters["account-a"].databases)
+        self.assertIn("acctbdb_admin_b", self.provider.adapters["account-b"].databases)
+        self.assertIn(("account-a", created["account-a"], "delete"), facade.calls)
 
     def test_superadmin_registry_reads_are_account_scoped_and_revalidated(self):
         app = self.create_app()

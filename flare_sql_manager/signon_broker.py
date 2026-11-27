@@ -27,12 +27,17 @@ _TARGET_BY_PERMISSION = {
     _READ_PERMISSION: "sql-manager.database",
     _WRITE_PERMISSION: "sql-manager.database.write",
 }
+_ADMIN_PRINCIPAL = "atlas_admin_scoped"
+_ADMIN_CLAIMS = frozenset({"actor_role", "authorization_mode", "operation"})
 _PRIVILEGES_BY_PERMISSION = {
     _READ_PERMISSION: frozenset({"SELECT", "SHOW VIEW"}),
-    # Bounded content/DDL access on the one registry-bound database. No
-    # account/global privileges, GRANT OPTION, FILE, users, routines or triggers.
+    # Bounded content/DDL access on the one registry-bound database.
     _WRITE_PERMISSION: frozenset({"SELECT", "SHOW VIEW", "INSERT", "UPDATE",
-                                   "DELETE", "CREATE", "ALTER", "DROP", "INDEX"}),
+                                  "DELETE", "CREATE", "ALTER", "DROP", "INDEX"}),
+}
+_ADMIN_PRIVILEGES_BY_OPERATION = {
+    "view": frozenset({"SELECT", "SHOW VIEW"}),
+    "sql-write": _PRIVILEGES_BY_PERMISSION[_WRITE_PERMISSION],
 }
 _REQUIRED_CLAIMS = frozenset({
     "plugin_id", "service_key", "service_id",
@@ -89,13 +94,23 @@ class SignonClaims:
     gateway_session_ref: str
     broker_claims_expires_at: str
     gateway_session_expires_at: str
+    actor_role: str | None = None
+    authorization_mode: str | None = None
+    operation: str | None = None
+
+    @property
+    def admin_scoped(self):
+        return self.actor_role == "superadmin" and self.authorization_mode == "admin_scoped"
 
     @classmethod
     def parse(cls, value: object, *, now: datetime) -> "SignonClaims":
         if not isinstance(value, dict):
             raise BrokerError("gateway_claims_invalid")
         keys = set(value)
-        if keys not in (_REQUIRED_CLAIMS, _REQUIRED_CLAIMS | _OPTIONAL_GATEWAY_BINDINGS):
+        valid_client_shapes = {_REQUIRED_CLAIMS,
+                               _REQUIRED_CLAIMS | _OPTIONAL_GATEWAY_BINDINGS}
+        valid_admin_shapes = {shape | _ADMIN_CLAIMS for shape in valid_client_shapes}
+        if keys not in valid_client_shapes | valid_admin_shapes:
             raise BrokerError("gateway_claims_invalid")
         if any(not isinstance(value[key], str) or not value[key] or len(value[key]) > 256
                for key in keys):
@@ -113,6 +128,16 @@ class SignonClaims:
                 or permission not in _PRIVILEGES_BY_PERMISSION
                 or _OPAQUE.fullmatch(value["gateway_session_ref"]) is None):
             raise BrokerError("gateway_claims_invalid")
+        if _ADMIN_CLAIMS.issubset(keys):
+            operation = value["operation"]
+            expected_permission = {"view": _READ_PERMISSION,
+                                   "sql-write": _WRITE_PERMISSION}.get(operation)
+            if (value["actor_role"] != "superadmin"
+                    or value["authorization_mode"] != "admin_scoped"
+                    or expected_permission != permission
+                    or ("target_id" in value
+                        and value["target_id"] != _TARGET_BY_PERMISSION[permission])):
+                raise BrokerError("gateway_claims_invalid")
         try:
             claim_expiry = _parse_time(value["broker_claims_expires_at"])
             session_expiry = _parse_time(value["gateway_session_expires_at"])
@@ -124,7 +149,10 @@ class SignonClaims:
             raise BrokerError("gateway_session_expired")
         # Discard only the recognized redundant bindings after validating
         # them. No arbitrary additional Gateway claim may pass this parser.
-        return cls(**{key: value[key] for key in _REQUIRED_CLAIMS})
+        return cls(**{key: value[key] for key in _REQUIRED_CLAIMS},
+                   actor_role=value.get("actor_role"),
+                   authorization_mode=value.get("authorization_mode"),
+                   operation=value.get("operation"))
 
 
 def _parse_time(value: str) -> datetime:
@@ -283,16 +311,22 @@ class CredentialBroker:
             config = adapter.config
             prefix = getattr(config, "sql_user_prefix", "")
             host = getattr(config, "sql_user_host", "")
-            if (not prefix or not source_username.startswith(prefix) or not host
-                    or host != self._pma_host):
+            if (not prefix or not host or host != self._pma_host):
                 raise BrokerError("sql_account_scope_invalid")
-            if _is_reserved_temporary_principal(source_username, prefix):
-                raise BrokerError("temporary_sql_principal_reserved")
-            # get_sql_user_privileges enforces the account prefix, DB prefix,
-            # and rejects global, wildcard, table, column, routine and GRANT OPTION grants.
-            effective = adapter.get_sql_user_privileges(source_username, database)["privileges"]
-            privileges = tuple(sorted(set(effective) &
-                                       _PRIVILEGES_BY_PERMISSION[claims.permission]))
+            if claims.admin_scoped:
+                if source_username != _ADMIN_PRINCIPAL:
+                    raise BrokerError("gateway_claims_invalid")
+                privileges = tuple(sorted(_ADMIN_PRIVILEGES_BY_OPERATION[claims.operation]))
+            else:
+                if not source_username.startswith(prefix):
+                    raise BrokerError("sql_account_scope_invalid")
+                if _is_reserved_temporary_principal(source_username, prefix):
+                    raise BrokerError("temporary_sql_principal_reserved")
+                # get_sql_user_privileges enforces the account prefix, DB prefix,
+                # and rejects global, wildcard, table, column, routine and GRANT OPTION grants.
+                effective = adapter.get_sql_user_privileges(source_username, database)["privileges"]
+                privileges = tuple(sorted(set(effective) &
+                                           _PRIVILEGES_BY_PERMISSION[claims.permission]))
             if not privileges:
                 raise BrokerError("no_effective_database_privileges")
             temp_user = self._temporary_user(prefix)
@@ -342,7 +376,10 @@ class CredentialBroker:
                     # Leave pending/revoking metadata for deterministic reaper.
                     pass
                 raise
-            audit_event = ("sql_manager.signon_issue_write"
+            audit_event = ("sql_manager.signon_issue_admin_write"
+                           if claims.admin_scoped and claims.operation == "sql-write"
+                           else "sql_manager.signon_issue_admin_read" if claims.admin_scoped
+                           else "sql_manager.signon_issue_write"
                            if claims.permission == _WRITE_PERMISSION
                            else "sql_manager.signon_issue_read")
             self._emit(audit_event, "succeeded")
@@ -425,6 +462,12 @@ class CredentialBroker:
             stage = "sql_server_binding"
             if getattr(getattr(adapter, "config", None), "server_id", server_id) != server_id:
                 raise BrokerError("sql_server_not_authorized")
+            if claims.admin_scoped:
+                self._emit("sql_manager.signon_principals_admin", "succeeded")
+                return {"database": database, "admin_scoped": True,
+                        "principals": [{"username": _ADMIN_PRINCIPAL,
+                                        "privileges": sorted(
+                                            _ADMIN_PRIVILEGES_BY_OPERATION[claims.operation])}]}
             stage = "sql_user_listing"
             users = adapter.list_sql_users()
             prefix = getattr(getattr(adapter, "config", None), "sql_user_prefix", "")

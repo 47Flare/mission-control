@@ -14,6 +14,9 @@
 
   <section class="panel">
     <h2>Selecionar cliente</h2>
+    {% if request.args.get('message') in ['admin_privileges_updated', 'admin_database_deleted'] %}
+      {% if request.args.get('message') == 'admin_privileges_updated' %}<p class="notice visible" role="status"><span class="command-pt">Privilégios atualizados.</span><span class="command-en">Privileges updated.</span></p>{% else %}<p class="notice visible" role="status"><span class="command-pt">Base de dados eliminada e removida do registo.</span><span class="command-en">Database deleted and removed from the Registry.</span></p>{% endif %}
+    {% endif %}
     {% if error %}
       {% set error_messages = {
         'account_context_unavailable': {'pt': 'A seleção administrativa não está disponível neste momento.', 'en': 'Administrative account selection is currently unavailable.'},
@@ -55,16 +58,17 @@
       </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th><span class="command-pt">Base de dados</span><span class="command-en">Database</span></th><th><span class="command-pt">Servidor SQL</span><span class="command-en">SQL server</span></th><th><span class="command-pt">Estado</span><span class="command-en">Status</span></th></tr></thead>
+          <thead><tr><th><span class="command-pt">Base de dados</span><span class="command-en">Database</span></th><th><span class="command-pt">Servidor SQL</span><span class="command-en">SQL server</span></th><th><span class="command-pt">Estado</span><span class="command-en">Status</span></th><th>Ação</th></tr></thead>
           <tbody>
             {% for database in databases %}
               <tr>
                 <td><strong>{{ database.name }}</strong></td>
                 <td>{{ database.server_id }}</td>
                 <td><span class="pill">{{ database.status }}</span></td>
+                <td>{% if database.status == 'active' %}<form method="post" action="{{ url_for('flare_sql_manager.admin_database') }}"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="account_id" value="{{ selected_account.id }}"><input type="hidden" name="resource_id" value="{{ database.id }}"><input type="hidden" name="operation" value="view"><button class="button secondary small" type="submit">Abrir gestão</button></form>{% endif %}</td>
               </tr>
             {% else %}
-              <tr><td colspan="3" class="empty"><span class="command-pt">Não há bases ativas registadas para este serviço.</span><span class="command-en">No active databases are registered for this service.</span></td></tr>
+              <tr><td colspan="4" class="empty"><span class="command-pt">Não há bases ativas registadas para este serviço.</span><span class="command-en">No active databases are registered for this service.</span></td></tr>
             {% endfor %}
           </tbody>
         </table>
@@ -74,8 +78,7 @@
     <section class="panel" aria-labelledby="admin-permissions-title">
       <h2 id="admin-permissions-title"><span class="command-pt">Acesso desta sessão</span><span class="command-en">Available to this session</span></h2>
       <p><span class="command-pt">Disponível: selecionar o cliente e consultar as bases associadas.</span><span class="command-en">Available: select a client and view its associated databases.</span></p>
-      <p><span class="command-pt">Criação, alteração, eliminação e abertura do phpMyAdmin exigem autorização operacional explícita para Superadmin. O contrato host atual só fornece contexto administrativo de leitura; por isso estas operações estão bloqueadas.</span><span class="command-en">Creating, changing or deleting SQL resources and opening phpMyAdmin require explicit Superadmin operation authorization. The current host contract provides read-only administrative context, so these operations are blocked.</span></p>
-      <p><span class="command-pt">Não é criada nem simulada uma sessão de membro do cliente.</span><span class="command-en">No client-member session is created or simulated.</span></p>
+      <p><span class="command-pt">A gestão de uma base requer autorização explícita do Core para essa conta e recurso. As ações disponíveis aparecem apenas depois dessa validação.</span><span class="command-en">Managing a database requires explicit Core authorization for that account and resource. Available actions appear only after that check.</span></p>
     </section>
   {% endif %}
 </div>

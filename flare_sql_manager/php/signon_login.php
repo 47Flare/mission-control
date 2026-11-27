@@ -62,15 +62,27 @@ try {
         exit;
     }
     $listed = sql_manager_broker_post($config, '/v1/principals', ['receipt' => $receipt]);
-    if (!is_array($listed['principals'] ?? null)) {
+    $adminScoped = ($listed['admin_scoped'] ?? false) === true;
+    if (!is_array($listed['principals'] ?? null)
+        || (isset($listed['admin_scoped']) && !is_bool($listed['admin_scoped']))) {
         fail_safely();
     }
     $_SESSION['principals'] = [];
     foreach ($listed['principals'] as $row) {
-        if (is_array($row) && is_string($row['username'] ?? null)
-            && preg_match('/^[A-Za-z][A-Za-z0-9_]{0,47}$/D', $row['username'])) {
+        $validPrincipal = is_array($row) && is_string($row['username'] ?? null)
+            && preg_match('/^[A-Za-z][A-Za-z0-9_]{0,47}$/D', $row['username']);
+        if ($adminScoped && (!$validPrincipal || $row['username'] !== 'atlas_admin_scoped')) {
+            fail_safely();
+        }
+        if (!$adminScoped && $validPrincipal) {
             $_SESSION['principals'][] = $row['username'];
         }
+    }
+    if ($adminScoped) {
+        if (count($listed['principals']) !== 1) {
+            fail_safely();
+        }
+        $_SESSION['principals'] = ['atlas_admin_scoped'];
     }
     $_SESSION['csrf'] = bin2hex(random_bytes(32));
     $csrf = $_SESSION['csrf'];
@@ -81,6 +93,11 @@ try {
     echo '<title>Abrir base de dados</title><main><h1>Abrir no phpMyAdmin</h1>';
     if ($principals === []) {
         echo '<p>Não existe um utilizador SQL com privilégios para esta base.</p>';
+    } elseif ($adminScoped) {
+        echo '<p>A sessão Atlas está autorizada. O acesso SQL temporário ficará limitado a esta base e à operação aprovada.</p>';
+        echo '<form method="post"><input type="hidden" name="csrf" value="' . htmlspecialchars($csrf, ENT_QUOTES, 'UTF-8') . '">';
+        echo '<input type="hidden" name="source_username" value="atlas_admin_scoped">';
+        echo '<button type="submit">Continuar com acesso administrativo limitado</button></form>';
     } else {
         echo '<p>Escolha a identidade SQL autorizada. A password temporária é emitida no servidor e não é apresentada.</p>';
         echo '<form method="post"><input type="hidden" name="csrf" value="' . htmlspecialchars($csrf, ENT_QUOTES, 'UTF-8') . '">';

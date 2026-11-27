@@ -110,7 +110,9 @@ class DatabaseRegistry:
     def get(self, resource_id, *, permission):
         resource = self._read("get", resource_id, permission=permission)
         if (resource is None or resource.type != RESOURCE_TYPE
-                or resource.service_id != self._service_id):
+                or resource.account_id != self._account_id
+                or resource.service_id != self._service_id
+                or resource.status != "active"):
             raise PermissionError("database_resource_not_authorized")
         return resource
 
@@ -138,6 +140,13 @@ class DatabaseRegistry:
             })
         return sorted(visible, key=lambda item: (item["server_id"], item["name"]))
 
-    def invalidate(self, resource):
-        self._write_context()
+    def invalidate(self, resource, *, administrative_authorized=False):
+        if self._admin_context is not None and administrative_authorized is not True:
+            raise PermissionError("superadmin_resource_registry_write_not_supported")
+        if (getattr(resource, "account_id", None) != self._account_id
+                or getattr(resource, "service_id", None) != self._service_id
+                or getattr(resource, "type", None) != RESOURCE_TYPE):
+            raise PermissionError("database_resource_not_authorized")
+        if self._admin_context is None:
+            self._write_context()
         self._view.invalidate(resource.id, expected_revision=resource.revision)

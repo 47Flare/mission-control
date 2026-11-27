@@ -3,12 +3,14 @@
 from importlib.resources import files
 from collections.abc import Mapping
 from dataclasses import replace
-from flask import Blueprint, abort, jsonify, render_template, request, session
+from flask import Blueprint, abort, jsonify, redirect, render_template, request, session, url_for
 
 from .policy import validate_identifier
 from .service import SqlManagerService
 from .registry import DatabaseRegistry
 from .errors import MariaDBError
+from .admin_authorization import (AdminResourceAuthorizationError,
+                                  authorized_resource_operation)
 
 
 class SqlManagerPlugin:
@@ -20,7 +22,9 @@ class SqlManagerPlugin:
 
         def body():
             value = request.get_json(silent=True)
-            return value if isinstance(value, dict) else {}
+            if isinstance(value, dict):
+                return value
+            return request.form.to_dict() if request.form else {}
 
         bp = Blueprint("flare_sql_manager", __name__, root_path=str(files(__package__)),
                        template_folder="templates", static_folder="static",
@@ -157,11 +161,12 @@ class SqlManagerPlugin:
             if request.endpoint in {
                     "flare_sql_manager.index", "flare_sql_manager.dashboard",
                     "flare_sql_manager.admin", "flare_sql_manager.static",
-                    "flare_sql_manager.superadmin_database_list"}:
+                    "flare_sql_manager.superadmin_database_list",
+                    "flare_sql_manager.admin_database"}:
                 return None
             if selected_admin_context() is None:
                 return jsonify({"error": "superadmin_account_context_required"}), 403
-            if request.method != "GET":
+            if request.method != "GET" and request.endpoint != "flare_sql_manager.admin_database":
                 return jsonify({"error": "superadmin_registry_write_not_supported"}), 403
             return None
 
@@ -296,6 +301,153 @@ class SqlManagerPlugin:
             return any(record["name"] == database
                        and record["server_id"] == adapter_server_id(manager._adapter)
                        for record in records)
+
+        @bp.post("/sql-manager/admin/database")
+        def admin_database():
+            if getattr(identity(), "role", None) != "superadmin":
+                abort(404)
+            data = body()
+            account_id, resource_id = data.get("account_id"), data.get("resource_id")
+            admin_context = resolve_admin_context(account_id) if isinstance(account_id, str) else None
+            if admin_context is None or selected_admin_context() is None:
+                return jsonify({"error": "admin_account_context_required"}), 403
+            registry = DatabaseRegistry.from_context(
+                context, permission="sql-manager:view", admin_context=admin_context)
+            if registry is None:
+                return jsonify({"error": "resource_registry_unavailable"}), 503
+            try:
+                resource = registry.get(resource_id, permission="sql-manager:view")
+                server_id = resource.metadata.get("server_id")
+                database = validate_identifier(resource.metadata.get("database_name"), kind="database")
+                manager = service(server_id, permission="sql-manager:view")
+                if manager is None or adapter_server_id(manager._adapter) != server_id:
+                    return jsonify({"error": "sql_adapter_unavailable"}), 503
+                operation = data.get("operation", "view")
+                if operation == "view":
+                    with authorized_resource_operation(
+                            context, account_id=account_id, resource_id=resource_id,
+                            operation="view", permission="sql-manager:view",
+                            audit=lambda event, result, rid: _audit(context, event, result, rid)) as check:
+                        check()
+                        users = []
+                        for user in manager._adapter.list_sql_users():
+                            username = user.get("username") if isinstance(user, Mapping) else None
+                            if isinstance(username, str):
+                                check()
+                                grants = manager.get_database_privileges(username, database).get("privileges", [])
+                                if grants:
+                                    users.append({"username": username, "privileges": sorted(grants)})
+                        reader = getattr(manager._adapter, "get_database_metadata", None)
+                        check()
+                        metadata = reader(database) if callable(reader) else {}
+                    provider = host_port()
+                    ready = getattr(provider, "application_gateway_target_ready", None)
+                    can_open = can_write = False
+                    if callable(ready):
+                        try:
+                            can_open = ready(target_id="sql-manager.database", account_id=account_id,
+                                             server_id=server_id, resource_id=resource_id) is True
+                            can_write = can_open and ready(
+                                target_id="sql-manager.database.write", account_id=account_id,
+                                server_id=server_id, resource_id=resource_id,
+                                permission="sql-manager:sql-write") is True
+                        except Exception:
+                            can_open = can_write = False
+                    can_manage = can_delete = False
+                    try:
+                        with authorized_resource_operation(
+                                context, account_id=account_id, resource_id=resource_id,
+                                operation="manage", permission="sql-manager:manage",
+                                audit=lambda event, result, rid: _audit(context, event, result, rid)):
+                            can_manage = True
+                    except AdminResourceAuthorizationError:
+                        pass
+                    try:
+                        with authorized_resource_operation(
+                                context, account_id=account_id, resource_id=resource_id,
+                                operation="delete", permission="sql-manager:delete",
+                                audit=lambda event, result, rid: _audit(context, event, result, rid)):
+                            can_delete = True
+                    except AdminResourceAuthorizationError:
+                        pass
+                    if can_write:
+                        try:
+                            with authorized_resource_operation(
+                                    context, account_id=account_id, resource_id=resource_id,
+                                    operation="sql-write", permission="sql-manager:sql-write",
+                                    audit=lambda event, result, rid: _audit(context, event, result, rid)):
+                                can_write = True
+                        except AdminResourceAuthorizationError:
+                            can_write = False
+                    account_name = account_id
+                    try:
+                        directory = context.services.plugin_ports.get("core.account_directory")
+                        rows = directory.list_active()
+                        account_name = next((row.get("name", account_id) for row in rows
+                                             if isinstance(row, Mapping)
+                                             and row.get("id") == account_id), account_id)
+                    except Exception:
+                        pass
+                    return render_template(
+                        "sql_manager_admin_database.html", account_id=account_id,
+                        account_name=account_name, database={"id": resource.id, "name": database,
+                        "server_id": server_id, "metadata": metadata if isinstance(metadata, Mapping) else {}},
+                        users=users, can_open=can_open, can_write=can_write,
+                        can_manage=can_manage, can_delete=can_delete,
+                        csrf=session.get("_core_csrf_token", ""))
+                if operation == "delete":
+                    if data.get("confirm_name") != database:
+                        return jsonify({"error": "explicit_name_confirmation_required"}), 400
+                    if not _audit(context, "sql_manager.admin_database_delete", "requested", resource_id):
+                        return jsonify({"error": "audit_unavailable"}), 503
+                    with authorized_resource_operation(
+                            context, account_id=account_id, resource_id=resource_id,
+                            operation="delete", permission="sql-manager:delete",
+                            audit=lambda event, result, rid: _audit(context, event, result, rid)) as check:
+                        check()
+                        manager.delete_database(database, confirm_name=database)
+                        check()
+                        registry.invalidate(resource, administrative_authorized=True)
+                    _audit(context, "sql_manager.admin_database_delete", "succeeded", resource_id)
+                    return redirect(url_for("flare_sql_manager.index", account_id=account_id,
+                                            message="admin_database_deleted"), code=303)
+                if operation == "manage":
+                    username = validate_identifier(data.get("username"), kind="user")
+                    action = data.get("action")
+                    if action not in {"grant", "replace", "revoke"}:
+                        return jsonify({"error": "admin_operation_not_allowed"}), 400
+                    privileges = data.get("privileges")
+                    if isinstance(privileges, str):
+                        privileges = [item.strip() for item in privileges.split(",") if item.strip()]
+                    if not _audit(context, "sql_manager.admin_database_privileges", "requested", resource_id):
+                        return jsonify({"error": "audit_unavailable"}), 503
+                    with authorized_resource_operation(
+                            context, account_id=account_id, resource_id=resource_id,
+                            operation="manage", permission="sql-manager:manage",
+                            audit=lambda event, result, rid: _audit(context, event, result, rid)) as check:
+                        check()
+                        if action == "revoke":
+                            result = manager.revoke_database_access(username, database)
+                        elif action == "replace":
+                            result = manager.set_database_privileges(username, database, privileges)
+                        else:
+                            result = manager.grant_database_access(username, database, privileges)
+                    _audit(context, "sql_manager.admin_database_privileges", "succeeded", resource_id)
+                    return redirect(url_for("flare_sql_manager.index", account_id=account_id,
+                                            message="admin_privileges_updated"), code=303)
+                return jsonify({"error": "admin_operation_not_allowed"}), 403
+            except PermissionError:
+                return jsonify({"error": "database_resource_not_authorized"}), 404
+            except AdminResourceAuthorizationError as exc:
+                denied_status = 503 if "unavailable" in exc.code else 403
+                _audit(context, "sql_manager.admin_resource_operation", "denied", resource_id)
+                return jsonify({"error": "admin_operation_unavailable" if denied_status == 503
+                                else "admin_operation_denied"}), denied_status
+            except (ValueError, MariaDBError) as exc:
+                return jsonify({"error": getattr(exc, "code", str(exc))}), 400
+            except Exception:
+                _audit(context, "sql_manager.admin_resource_operation", "failed", resource_id)
+                return jsonify({"error": "sql_operation_failed"}), 503
 
         @bp.get("/sql-manager")
         def index():
@@ -696,6 +848,7 @@ class SqlManagerPlugin:
             "index": {"GET": "sql-manager:view"},
             "database_list": {"GET": "sql-manager:view"},
             "superadmin_database_list": {"GET": "sql-manager:view"},
+            "admin_database": {"POST": "sql-manager:view"},
             "dashboard": {"GET": "sql-manager:view"},
             "admin": {"GET": "sql-manager:admin"},
             "diagnostic": {"POST": "sql-manager:admin"},

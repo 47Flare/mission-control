@@ -162,6 +162,42 @@ class SignonBrokerTests(unittest.TestCase):
             self.broker.issue("X" * 48, "a_client")
         self.assertEqual(self.adapter.created, [])
 
+    def test_gateway_12_admin_claims_get_only_operation_bounded_database_privileges(self):
+        admin_view = {**self.claims(), "actor_role": "superadmin",
+                      "authorization_mode": "admin_scoped", "operation": "view",
+                      "broker_id": "sql-manager-broker", "gateway_id": "gateway-sql-lab",
+                      "target_id": "sql-manager.database"}
+        self.receipts["A" * 48] = admin_view
+        listed = self.broker.list_principals("A" * 48)
+        self.assertEqual(listed, {"database": "a_demo", "admin_scoped": True,
+                                  "principals": [{"username": "atlas_admin_scoped",
+                                                  "privileges": ["SELECT", "SHOW VIEW"]}]})
+        self.receipts["R" * 48] = admin_view
+        issued = self.broker.issue("R" * 48, "atlas_admin_scoped")
+        self.assertEqual(self.adapter.grants[-1][1:], ("a_demo", ("SELECT", "SHOW VIEW")))
+        self.assertNotIn("password", self.storage.get(issued["lease_id"]))
+
+        admin_write = {**self.claims(), "permission": "sql-manager:sql-write",
+                       "actor_role": "superadmin", "authorization_mode": "admin_scoped",
+                       "operation": "sql-write", "broker_id": "sql-manager-broker",
+                       "gateway_id": "gateway-sql-lab",
+                       "target_id": "sql-manager.database.write"}
+        self.receipts["W" * 48] = admin_write
+        self.broker.issue("W" * 48, "atlas_admin_scoped")
+        self.assertEqual(set(self.adapter.grants[-1][2]),
+                         {"SELECT", "SHOW VIEW", "INSERT", "UPDATE", "DELETE",
+                          "CREATE", "ALTER", "DROP", "INDEX"})
+
+    def test_gateway_12_admin_claims_reject_permission_target_mismatch(self):
+        claims = {**self.claims(), "actor_role": "superadmin",
+                  "authorization_mode": "admin_scoped", "operation": "view",
+                  "broker_id": "sql-manager-broker", "gateway_id": "gateway-sql-lab",
+                  "target_id": "sql-manager.database.write"}
+        self.receipts["M" * 48] = claims
+        with self.assertRaises(BrokerError):
+            self.broker.list_principals("M" * 48)
+        self.assertEqual(self.adapter.created, [])
+
     def test_lease_metadata_migration_preserves_legacy_rows_as_read_only(self):
         db = sqlite3.connect(":memory:")
         db.row_factory = sqlite3.Row
