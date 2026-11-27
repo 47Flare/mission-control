@@ -413,7 +413,11 @@ def register_administration_routes(app, store, client_access):
                 code = "invalid_input"
             if action in {"user_create", "user_recover_pending", "user_activation_revoke"}:
                 return no_store(redirect("/dashboard/admin/core/users?error=" + code, code=303))
-            target = ("/dashboard/admin/core/accounts" if action == "membership_add_by_email"
+            account_id = request.form.get("account_id", "") or (
+                request.form.get("id", "") if action == "account_update" else "")
+            target = (f"/dashboard/admin/core/accounts/{account_id}/infrastructure"
+                      if action == "membership_add_by_email" and account_id else
+                      "/dashboard/admin/core/accounts" if action == "membership_add_by_email"
                       else "/dashboard/admin/core?error=" + code)
             if action == "membership_add_by_email":
                 return no_store(redirect(target + "?error=" + code, code=303))
@@ -428,8 +432,16 @@ def register_administration_routes(app, store, client_access):
                    "permission_grant": "permission_granted",
                    "permission_revoke": "permission_revoked",
                    "permission_override": "permission_override"}.get(action)
+        account_id = request.form.get("account_id", "") or (
+            request.form.get("id", "") if action == "account_update" else "")
         target = ("/dashboard/admin/core/users" if action in {"user_create", "user_recover_pending"}
+                  else f"/dashboard/admin/core/accounts/{account_id}/infrastructure"
+                  if action == "membership_add_by_email" and account_id
                   else "/dashboard/admin/core/accounts" if action == "membership_add_by_email"
+                  else f"/dashboard/admin/core/accounts/{account_id}/infrastructure"
+                  if account_id and action in {"account_update", "membership_role_update",
+                                               "membership_remove", "permission_grant",
+                                               "permission_revoke"}
                   else "/dashboard/admin/core")
         suffix = "?success=" + success if success else ""
         return no_store(redirect(target + suffix, code=303))

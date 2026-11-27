@@ -151,6 +151,33 @@ _RESOURCE_STATUS_LABELS = {
 }
 
 
+def _human_permission_label(value):
+    known = {
+        "servers:view": "Consultar servidores",
+        "maily:view": "Consultar email",
+        "maily:manage": "Gerir email",
+        "sql-manager:view": "Consultar bases de dados",
+        "sql-manager:manage": "Gerir bases de dados",
+        "sql-manager:sql-write": "Alterar dados SQL",
+        "sftp-manager:view": "Consultar acesso SFTP",
+        "sftp-manager:manage": "Gerir acesso SFTP",
+        "domain-watcher:view": "Consultar domínios",
+        "domain-watcher:manage": "Gerir domínios",
+    }
+    if value in known:
+        return known[value]
+    namespace, _, action = value.partition(":")
+    areas = {"maily": "email", "sql-manager": "bases de dados",
+             "sftp-manager": "SFTP", "domain-watcher": "domínios",
+             "servers": "servidores"}
+    actions = {"view": "Consultar", "manage": "Gerir", "create": "Criar",
+               "delete": "Remover", "admin": "Administrar", "add": "Adicionar",
+               "reply": "Responder"}
+    if namespace in areas and action in actions:
+        return f"{actions[action]} {areas[namespace]}"
+    return "Acesso a funcionalidade adicional"
+
+
 def _safe_service_label(service):
     if service is None:
         return "Serviço indisponível"
@@ -195,7 +222,8 @@ def register_phase_b_routes(app, store):
     @app.get("/dashboard/admin/core/accounts/<account_id>/infrastructure")
     def core_account_infrastructure_page(account_id):
         identity, manager = _context()
-        accounts = store.snapshot().get("accounts", ())
+        snapshot = store.snapshot()
+        accounts = snapshot.get("accounts", ())
         account = next((row for row in accounts if row.get("id") == account_id), None)
         if account is None:
             abort(404)
@@ -300,7 +328,17 @@ def register_phase_b_routes(app, store):
         response = current_app.make_response(render_template(
             "core_account_infrastructure.html", account=account, language=language,
             resource_groups=grouped, relations=relations, registry_available=registry_available,
-            plugin_links=plugin_links))
+            plugin_links=plugin_links, csrf=current_app.extensions["47flare.csrf"].token(),
+            memberships=[row for row in snapshot["memberships"] if row["account_id"] == account_id],
+            account_services=[row for row in snapshot["account_services"] if row["account_id"] == account_id],
+            account_packages=[row for row in snapshot["account_packages"] if row["account_id"] == account_id],
+            packages=[row for row in snapshot["packages"] if row["status"] == "active"],
+            service_catalog=[row for row in snapshot["service_catalog"] if row["status"] == "active"
+                             and (not row.get("plugin_id") or manager.states.get(row["plugin_id"]) == "enabled")],
+            permission_overrides=[row for row in snapshot["permission_overrides"] if row["account_id"] == account_id],
+            grants=[row for row in snapshot["grants"] if row["account_id"] == account_id],
+            capabilities=[{"id": key, "label": _human_permission_label(key)}
+                          for key in _catalog(manager)[0]]))
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
@@ -366,7 +404,7 @@ def register_phase_b_routes(app, store):
             success = "customer_created_invite_sent"
         elif invite_state not in {"not_requested", "already_sent"}:
             success = "customer_created_invite_pending"
-        response = redirect(f"/dashboard/admin/core/customers?success={success}&account={result['account_id']}", code=303)
+        response = redirect(f"/dashboard/admin/core/accounts/{result['account_id']}/infrastructure?success={success}", code=303)
         response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -409,8 +447,14 @@ def register_phase_b_routes(app, store):
             else:
                 raise ValueError("action_invalid")
         except ValueError as exc:
-            return redirect("/dashboard/admin/core/packages?error="+str(exc),code=303)
-        return redirect("/dashboard/admin/core/packages?success="+action,code=303)
+            account_id = request.form.get("account_id", "")
+            target = (f"/dashboard/admin/core/accounts/{account_id}/infrastructure" if account_id
+                      else "/dashboard/admin/core/packages")
+            return redirect(target+"?error="+str(exc),code=303)
+        account_id = request.form.get("account_id", "")
+        target = (f"/dashboard/admin/core/accounts/{account_id}/infrastructure" if account_id
+                  else "/dashboard/admin/core/packages")
+        return redirect(target+"?success="+action,code=303)
 
     @app.post("/dashboard/admin/core/services")
     def core_services_mutate():
@@ -463,8 +507,18 @@ def register_phase_b_routes(app, store):
             else:
                 raise ValueError("action_invalid")
         except ValueError as exc:
-            return redirect("/dashboard/admin/core/services?error="+str(exc),code=303)
-        return redirect("/dashboard/admin/core/services?success="+action,code=303)
+            account_id = request.form.get("account_id", "")
+            target = (f"/dashboard/admin/core/accounts/{account_id}/infrastructure" if account_id
+                      else "/dashboard/admin/core/services")
+            return redirect(target+"?error="+str(exc),code=303)
+        account_id = request.form.get("account_id", "")
+        if not account_id and action in {"update_association", "remove_association"}:
+            association_id = request.form.get("association_id", "")
+            account_id = next((row["account_id"] for row in store.snapshot()["account_services"]
+                               if row["id"] == association_id), "")
+        target = (f"/dashboard/admin/core/accounts/{account_id}/infrastructure" if account_id
+                  else "/dashboard/admin/core/services")
+        return redirect(target+"?success="+action,code=303)
 
     @app.get("/dashboard/client/services")
     def client_services_page():

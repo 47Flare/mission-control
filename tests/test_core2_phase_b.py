@@ -152,6 +152,42 @@ class Core2PhaseBTests(unittest.TestCase):
         self.assertEqual(self.admin.get(
             "/dashboard/admin/core/accounts/unknown-account/infrastructure").status_code, 404)
 
+    def test_customer_ficha_uses_shell_and_existing_core_operations(self):
+        account_id = self.store.mutate(self.actor, "account_create", {"name": "Synthetic Managed Account"})
+        package_id = self.store.create_package(self.actor, "Synthetic Plan", "", ["servers:view"])
+        service_id = self.store.create_service_catalog_entry(self.actor, "Synthetic Hosting", "hosting")
+        index = self.admin.get("/dashboard/admin/core/customers")
+        self.assertEqual(index.status_code, 200)
+        self.assertIn(b"Synthetic Managed Account", index.data)
+        self.assertIn(b"command-search", index.data)
+        path = f"/dashboard/admin/core/accounts/{account_id}/infrastructure"
+        page = self.admin.get(path)
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"Dados e contactos", page.data)
+        self.assertIn(b"Planos", page.data)
+        csrf = self.csrf(self.admin, path)
+        response = self.admin.post("/dashboard/admin/core", data={
+            "csrf": csrf, "action": "account_update", "id": account_id,
+            "name": "Synthetic Managed Account Updated"})
+        self.assertEqual(response.status_code, 303)
+        self.assertIn(path, response.headers["Location"])
+        csrf = self.csrf(self.admin, path)
+        response = self.admin.post("/dashboard/admin/core/packages", data={
+            "csrf": csrf, "action": "assign", "account_id": account_id,
+            "package_id": package_id})
+        self.assertEqual(response.status_code, 303)
+        self.assertIn(path, response.headers["Location"])
+        csrf = self.csrf(self.admin, path)
+        response = self.admin.post("/dashboard/admin/core/services", data={
+            "csrf": csrf, "action": "associate", "account_id": account_id,
+            "service_id": service_id})
+        self.assertEqual(response.status_code, 303)
+        self.assertIn(path, response.headers["Location"])
+        snapshot = self.store.snapshot()
+        self.assertEqual(snapshot["accounts"][0]["name"], "Synthetic Managed Account Updated")
+        self.assertEqual(snapshot["account_packages"][0]["package_id"], package_id)
+        self.assertEqual(snapshot["account_services"][0]["catalog_service_id"], service_id)
+
     def test_customer_infrastructure_view_renders_registry_relations_without_private_metadata(self):
         account_id = self.store.mutate(self.actor, "account_create",
                                        {"name": "Synthetic Graph Account"})
@@ -207,7 +243,7 @@ class Core2PhaseBTests(unittest.TestCase):
         self.assertIn("Synthetic Hosting B", html)
         self.assertIn('data-pt="Indisponível"', html)
         self.assertIn('data-en="Unavailable"', html)
-        self.assertEqual(html.count("synthetic.domain.hosted_on"), 2)
+        self.assertEqual(html.count("está associado a"), 2)
         for private_value in ("https://private.invalid", "/private/root", "never-render",
                               "private-domain-reference", "DO NOT SHOW OTHER TENANT"):
             self.assertNotIn(private_value, html)

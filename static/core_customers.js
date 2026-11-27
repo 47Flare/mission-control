@@ -4,6 +4,49 @@
   const choice = document.getElementById("package-choice");
   const custom = document.getElementById("custom-package");
   const preview = document.getElementById("package-feature-preview");
+  const search = document.getElementById("customer-search");
+  if (search) {
+    const cards = [...document.querySelectorAll("[data-customer-name]")];
+    const empty = document.getElementById("customer-empty-filter");
+    search.addEventListener("input", () => {
+      const query = search.value.trim().toLocaleLowerCase();
+      let shown = 0;
+      cards.forEach((card) => {
+        const match = card.dataset.customerName.includes(query);
+        card.hidden = !match;
+        if (match) shown += 1;
+      });
+      if (empty) empty.hidden = shown !== 0;
+    });
+  }
+  const simplePlan = document.getElementById("simple-plan-form");
+  if (simplePlan) {
+    simplePlan.addEventListener("submit", () => {
+      const limits = {};
+      const count = (key, inputName) => {
+        const value = simplePlan.querySelector(`[data-limit="${inputName}"]`).value;
+        if (value !== "") limits[key] = { value: Number(value), unit: "count" };
+      };
+      count("mailboxes", "mailboxes");
+      count("databases", "databases");
+      count("sql_users", "sql-users");
+      const storage = simplePlan.querySelector('[data-limit="mail-storage"]').value;
+      const serviceLimits = {};
+      if (limits.mailboxes || storage !== "") {
+        serviceLimits["maily.email"] = {};
+        if (limits.mailboxes) serviceLimits["maily.email"].mailboxes = limits.mailboxes;
+        if (storage !== "") serviceLimits["maily.email"].storage = {
+          value: Math.round(Number(storage) * 1024 ** 3), unit: "bytes",
+        };
+      }
+      if (limits.databases || limits.sql_users) {
+        serviceLimits["sql-manager.sql"] = {};
+        if (limits.databases) serviceLimits["sql-manager.sql"].databases = limits.databases;
+        if (limits.sql_users) serviceLimits["sql-manager.sql"].sql_users = limits.sql_users;
+      }
+      simplePlan.querySelector('[name="service_limits"]').value = JSON.stringify(serviceLimits);
+    });
+  }
   if (!button || !choice || !custom || !preview) return;
 
   const featureLabels = JSON.parse(choice.dataset.featureLabels || "{}");
