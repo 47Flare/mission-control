@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from flask import Flask
+from jinja2 import ChoiceLoader, DictLoader
 
 ROOT = Path(__file__).resolve().parents[1]
 import sys
@@ -82,6 +83,10 @@ class BackupAuditContractTests(unittest.TestCase):
         )
         settings = SimpleNamespace(get=lambda _key: None, get_secret=lambda _key: None)
         self.app = Flask(__name__)
+        self.app.jinja_loader = ChoiceLoader([
+            self.app.jinja_loader,
+            DictLoader({"client_base.html": "<html lang='en'><head>{% block title %}{% endblock %}</head><body>{% block content %}{% endblock %}</body></html>"}),
+        ])
         self.plugin = BackupManagerPlugin(store=PrivateArtifactStore(Path(self.temp.name) / "archives"))
         context = SimpleNamespace(services=services, settings=settings, resources=None,
                                   add_blueprint=lambda bp, policies: self.app.register_blueprint(bp),
@@ -147,7 +152,8 @@ class BackupAuditContractTests(unittest.TestCase):
 
         self.plugin._store.state = "expired"
         expired = self.http.get("/dashboard/client/backups/download/" + "b" * 32)
-        self.assertEqual(expired.status_code, 404)
+        self.assertEqual(expired.status_code, 410)
+        self.assertIn(b"This backup has expired", expired.data)
         expired_event = self.audit.events[-1]
         self.assertEqual(expired_event[0], "backup.download_expired")
         self.assertEqual(expired_event[1]["reason_code"], "resource_not_found")
@@ -177,6 +183,7 @@ class BackupAuditContractTests(unittest.TestCase):
         self.plugin._store = Store()
         foreign = self.http.get("/dashboard/client/backups/download/" + "c" * 32)
         self.assertEqual(foreign.status_code, 404)
+        self.assertIn(b"may have expired, been revoked", foreign.data)
         self.assertEqual(self.audit.events[-1][0], "backup.download_denied")
         self.assertEqual(self.audit.events[-1][1]["reason_code"], "resource_not_found")
 

@@ -91,7 +91,9 @@ class BackupManagerPlugin:
             scope = _identity_scope(context)
             if scope is None:
                 self._audit_refusal("backup.list_denied", "authentication_required", "backup:list")
-                abort(403)
+                return self._user_error(403,
+                    "Inicia sessão numa conta de cliente autorizada para consultar os backups.",
+                    "Sign in with an authorized client account to view backups.")
             try:
                 sites = self._eligible_sites(context)
                 history = []
@@ -111,6 +113,9 @@ class BackupManagerPlugin:
                                     raise LookupError("backup_service_changed")
                                 labels.append(item["domain"])
                             label = f"{len(labels)} sites"
+                            site_labels = labels
+                            backup_type = "bundle"
+                            database_count = sum(len(item["database_ids"]) for item in bundle)
                         else:
                             checked, _dbs, _server = self._resolve_site(
                                 context, record["site_id"],
@@ -118,7 +123,13 @@ class BackupManagerPlugin:
                             if checked.service_id != record["service_id"]:
                                 raise LookupError("backup_service_changed")
                             label = self._safe_label(_metadata(checked).get("name"), checked.id)
-                        history.append({"label": label, "size_bytes": record["size_bytes"],
+                            site_labels = [label]
+                            backup_type = "individual"
+                            database_count = len(json.loads(record["database_ids"]))
+                        history.append({"label": label, "site_labels": site_labels,
+                                        "backup_type": backup_type, "state": "available",
+                                        "site_count": len(site_labels), "database_count": database_count,
+                                        "size_bytes": record["size_bytes"],
                                         "created_at": datetime.fromtimestamp(record["created_at"], timezone.utc),
                                         "expires_at": datetime.fromtimestamp(record["expires_at"], timezone.utc),
                                         "download_url": f"/dashboard/client/backups/download/{record['id']}"})
@@ -142,7 +153,9 @@ class BackupManagerPlugin:
                     self._audit_event("backup.list_failed", result="failed", severity="error",
                                       reason_code=reason_code, operation="backup:list")
                 current_app.logger.warning("backup_site_listing_failed reason=%s", reason_code)
-                abort(503)
+                return self._user_error(503,
+                    "Não foi possível carregar os sites e backups agora. Tenta novamente dentro de momentos.",
+                    "Sites and backups could not be loaded right now. Please try again shortly.")
 
         @bp.post("/dashboard/client/backups/<site_id>")
         def request_backup(site_id):
@@ -150,7 +163,9 @@ class BackupManagerPlugin:
             if scope is None:
                 self._audit_refusal("backup.request_denied", "authentication_required", "backup:create",
                                     resource_type="site", resource_id=site_id)
-                abort(403)
+                return self._user_error(403,
+                    "A sessão ou a conta atual não tem autorização para pedir este backup.",
+                    "The current session or account is not authorized to request this backup.")
             if not _ID.fullmatch(site_id):
                 self._audit_refusal("backup.request_denied", "resource_not_found", "backup:create",
                                     resource_type="site", resource_id=site_id)
@@ -159,7 +174,9 @@ class BackupManagerPlugin:
                 self._audit_event("backup.request_throttled", result="blocked", severity="warning",
                                   operation="backup:create", resource_type="site",
                                   resource_id=site_id)
-                abort(429)
+                return self._user_error(429,
+                    "Já há backups a ser preparados. Aguarda que terminem e tenta novamente.",
+                    "Other backups are being prepared. Wait for them to finish and try again.")
             chunks = None
             try:
                 site, databases, server = self._resolve_site(context, site_id)
@@ -210,9 +227,19 @@ class BackupManagerPlugin:
                                       operation="backup:create", resource_type="site",
                                       resource_id=site_id)
                 if isinstance(exc, HTTPException):
+                    if exc.code == 403:
+                        return self._user_error(403,
+                            "A conta atual não está autorizada para gerar este backup.",
+                            "The current account is not authorized to generate this backup.")
+                    if exc.code == 503:
+                        return self._user_error(503,
+                            "O executor de backup não está disponível agora. Tenta novamente dentro de momentos.",
+                            "The backup executor is unavailable right now. Please try again shortly.")
                     raise
                 if isinstance(exc, (PermissionError, LookupError)):
-                    abort(404)
+                    return self._user_error(404,
+                        "O site não está disponível para backup nesta conta ou a autorização foi retirada.",
+                        "This site is unavailable for backup in this account, or its authorization was removed.")
                 if isinstance(exc, ArtifactStoreError) and "quota" in str(exc):
                     return self._user_error(429, "A quota de backups foi atingida. Aguarda a expiração ou contacta o suporte.",
                                             "Backup quota reached. Wait for an existing archive to expire or contact support.")
@@ -234,11 +261,15 @@ class BackupManagerPlugin:
             if scope is None:
                 self._audit_refusal("backup.bundle_request_denied", "authentication_required",
                                     "backup:create")
-                abort(403)
+                return self._user_error(403,
+                    "A sessão ou a conta atual não tem autorização para pedir backups.",
+                    "The current session or account is not authorized to request backups.")
             if not self._slots.acquire(blocking=False):
                 self._audit_event("backup.request_throttled", result="blocked", severity="warning",
                                   operation="backup:create", resource_type="site")
-                abort(429)
+                return self._user_error(429,
+                    "Já há backups a ser preparados. Aguarda que terminem e tenta novamente.",
+                    "Other backups are being prepared. Wait for them to finish and try again.")
             chunks = None
             site_ids = []
             try:
@@ -309,9 +340,23 @@ class BackupManagerPlugin:
                                       operation="backup:create", resource_type="site",
                                       count=len(site_ids))
                 if isinstance(exc, HTTPException):
+                    if exc.code == 400:
+                        return self._user_error(400,
+                            "Não há sites autorizados para incluir no backup completo.",
+                            "There are no authorized sites to include in the complete backup.")
+                    if exc.code == 403:
+                        return self._user_error(403,
+                            "A conta atual não está autorizada para incluir todos estes sites.",
+                            "The current account is not authorized to include all these sites.")
+                    if exc.code in (413, 503):
+                        return self._user_error(exc.code,
+                            "O backup completo excede um limite disponível ou o executor não está pronto.",
+                            "The complete backup exceeds an available limit or the executor is not ready.")
                     raise
                 if isinstance(exc, (PermissionError, LookupError)):
-                    abort(404)
+                    return self._user_error(404,
+                        "Um ou mais sites já não estão disponíveis para esta conta. Nenhum ZIP foi publicado.",
+                        "One or more sites are no longer available to this account. No ZIP was published.")
                 if isinstance(exc, ArtifactStoreError) and "quota" in str(exc):
                     return self._user_error(429, "A quota de backups foi atingida. Aguarda a expiração ou contacta o suporte.",
                                             "Backup quota reached. Wait for an existing archive to expire or contact support.")
@@ -332,12 +377,16 @@ class BackupManagerPlugin:
                 self._audit_refusal("backup.download_denied", "authentication_required",
                                     "backup:download", resource_type="archive",
                                     resource_id=artifact_id)
-                abort(403)
+                return self._user_error(403,
+                    "A sessão ou a conta atual não está autorizada a descarregar este backup.",
+                    "The current session or account is not authorized to download this backup.")
             if not _ARTIFACT_ID.fullmatch(artifact_id):
                 self._audit_refusal("backup.download_denied", "resource_not_found",
                                     "backup:download", resource_type="archive",
                                     resource_id=artifact_id)
-                abort(404)
+                return self._user_error(404,
+                    "Este backup não está disponível para esta conta.",
+                    "This backup is unavailable to this account.")
             stream = None
             prior_state = None
             try:
@@ -387,12 +436,21 @@ class BackupManagerPlugin:
                     event = "backup.download_expired" if prior_state == "expired" else "backup.download_denied"
                     self._audit_refusal(event, self._reason_for_exception(exc), "backup:download",
                                         resource_type="archive", resource_id=artifact_id)
+                    if prior_state == "expired":
+                        return self._user_error(410,
+                            "Este backup expirou e já não pode ser descarregado.",
+                            "This backup has expired and is no longer available for download.")
+                    return self._user_error(404,
+                        "Este backup não está disponível para esta conta. Pode ter expirado, sido revogado ou a autorização ter sido retirada.",
+                        "This backup is unavailable to this account. It may have expired, been revoked, or its authorization may have been removed.")
                 else:
                     self._audit_event("backup.download_failed", result="failed", severity="error",
                                       reason_code=self._reason_for_exception(exc),
                                       operation="backup:download", resource_type="archive",
                                       resource_id=artifact_id)
-                abort(404)
+                    return self._user_error(503,
+                        "Não foi possível disponibilizar este backup agora. Tenta novamente dentro de momentos.",
+                        "This backup could not be made available right now. Please try again shortly.")
             response = send_file(stream, mimetype="application/zip", as_attachment=True,
                                  download_name=(f"backup-completo-{datetime.fromtimestamp(metadata['created_at'], timezone.utc):%Y-%m-%d}.zip"
                                                 if metadata.get("bundle_json") else "47flare-backup.zip"), max_age=0,

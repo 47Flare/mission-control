@@ -3,7 +3,7 @@
 {% block content %}
 <p><a href="/dashboard/client/"><span class="command-pt">← Área de cliente</span><span class="command-en">← Client dashboard</span></a></p>
 <h1>Backups</h1>
-<p><span class="command-pt">Escolhe um site ou prepara um único ZIP com todos os sites autorizados.</span><span class="command-en">Choose a site or prepare one ZIP with all authorized sites.</span></p>
+<p><span class="command-pt">Escolhe um site para um backup individual ou prepara um único ZIP completo com todos os sites autorizados.</span><span class="command-en">Choose a site for an individual backup, or prepare one complete ZIP with all authorized sites.</span></p>
 {% if unavailable %}
 <section class="group"><p><span class="command-pt">O serviço de backups ainda não está disponível nesta instalação.</span><span class="command-en">The backup service is not available in this installation yet.</span></p></section>
 {% elif not sites %}
@@ -11,7 +11,7 @@
 {% else %}
 <form method="post" action="/dashboard/client/backups/all" class="group" data-backup-form>
   <input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}">
-  <button type="submit" {% if not all_executor_ready %}disabled{% endif %}><span class="command-pt">Fazer backup de todos os sites</span><span class="command-en">Back up all sites</span></button>
+  <button type="submit" {% if not all_executor_ready %}disabled{% endif %}><span class="command-pt">Gerar backup completo de todos os sites</span><span class="command-en">Generate a complete backup of all sites</span></button>
   <p data-backup-status role="status" aria-live="polite"><span class="command-pt">O ZIP só fica disponível quando todos os sites e bases terminarem.</span><span class="command-en">The ZIP is available only after every site and database completes.</span></p>
 </form>
 <div class="list">
@@ -22,7 +22,7 @@
     {% if site.executor_ready %}
     <form method="post" action="/dashboard/client/backups/{{ site.id }}" data-backup-form>
       <input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}">
-      <button type="submit"><span class="command-pt">Descarregar backup</span><span class="command-en">Download backup</span></button>
+      <button type="submit"><span class="command-pt">Gerar e descarregar backup individual</span><span class="command-en">Generate and download individual backup</span></button>
       <p data-backup-status role="status" aria-live="polite"></p>
     </form>
     {% else %}
@@ -32,18 +32,27 @@
 {% endfor %}
 </div>
 {% endif %}
-{% if history %}
-<h2><span class="command-pt">Backups disponíveis</span><span class="command-en">Available backups</span></h2>
+<h2><span class="command-pt">Backups gerados</span><span class="command-en">Generated backups</span></h2>
+<p><span class="command-pt">Só aparecem aqui os backups ainda disponíveis para esta conta. Os expirados ou revogados deixam de poder ser descarregados.</span><span class="command-en">Only backups still available to this account appear here. Expired or revoked backups can no longer be downloaded.</span></p>
 <div class="list">
 {% for artifact in history %}
-  <section class="group">
-    <h3>{{ artifact.label }}</h3>
-    <p><span class="command-pt">Gerado: {{ artifact.created_at.strftime('%Y-%m-%d %H:%M UTC') }} · Tamanho: {{ artifact.size_bytes|filesizeformat }} · Disponível até: {{ artifact.expires_at.strftime('%Y-%m-%d %H:%M UTC') }}</span><span class="command-en">Created: {{ artifact.created_at.strftime('%Y-%m-%d %H:%M UTC') }} · Size: {{ artifact.size_bytes|filesizeformat }} · Available until: {{ artifact.expires_at.strftime('%Y-%m-%d %H:%M UTC') }}</span></p>
+  <section class="group backup-artifact" aria-label="Backup {{ artifact.backup_type }}">
+    <p><strong><span class="command-pt">Estado: Disponível</span><span class="command-en">Status: Available</span></strong></p>
+    <h3>{% if artifact.backup_type == 'bundle' %}<span class="command-pt">Backup completo · {{ artifact.site_count }} sites</span><span class="command-en">Complete backup · {{ artifact.site_count }} sites</span>{% else %}<span class="command-pt">Backup individual</span><span class="command-en">Individual backup</span>{% endif %}</h3>
+    <p><span class="command-pt">Site(s) incluído(s):</span><span class="command-en">Included site(s):</span></p>
+    <ul>{% for label in artifact.site_labels %}<li>{{ label }}</li>{% endfor %}</ul>
+    <dl>
+      <div><dt><span class="command-pt">Gerado</span><span class="command-en">Created</span></dt><dd>{{ artifact.created_at.strftime('%Y-%m-%d %H:%M UTC') }}</dd></div>
+      <div><dt><span class="command-pt">Tamanho</span><span class="command-en">Size</span></dt><dd>{{ artifact.size_bytes|filesizeformat }}</dd></div>
+      <div><dt><span class="command-pt">Bases de dados</span><span class="command-en">Databases</span></dt><dd>{{ artifact.database_count }}</dd></div>
+      <div><dt><span class="command-pt">Expira</span><span class="command-en">Expires</span></dt><dd>{{ artifact.expires_at.strftime('%Y-%m-%d %H:%M UTC') }}</dd></div>
+    </dl>
     <a href="{{ artifact.download_url }}"><span class="command-pt">Descarregar ZIP</span><span class="command-en">Download ZIP</span></a>
   </section>
+{% else %}
+  <section class="group"><p><span class="command-pt">Não existem backups disponíveis neste momento. Pede um backup acima; os links expirados ou revogados deixam de funcionar.</span><span class="command-en">There are no available backups right now. Request one above; expired or revoked links stop working.</span></p></section>
 {% endfor %}
 </div>
-{% endif %}
 <script>
 for (const form of document.querySelectorAll('[data-backup-form]')) {
   form.addEventListener('submit', () => {

@@ -119,7 +119,7 @@ class InstalledBackupManagerTests(unittest.TestCase):
                          tuple(entry["resource_read_relations"]))
         source = next(item for item in core_plugin_sources(additional_plugin_specs=specs)
                       if item.manifest.name == "backup-manager")
-        self.assertEqual(source.manifest.version, "1.3.1")
+        self.assertEqual(source.manifest.version, "1.3.2")
 
     def test_installed_but_disabled_has_no_route_or_import(self):
         source = installed_source()
