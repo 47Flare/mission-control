@@ -9,11 +9,23 @@ Antes de carregar handlers, o worker compõe o catálogo aprovado e compara cada
 O worker usa o mesmo catálogo privado, distribuições verificadas, portas host-approved e lifecycle da composição standalone. Não pode executar plugins fora do catálogo, nem operar diretamente sobre stores de plugins. Plugins devem declarar tarefas periódicas no manifesto e usar adapters/serviços injetados. Tarefas não devem depender de uma sessão de browser aberta.
 
 O worker usa também `plugin-operations.lock`, separado de `plugin-scheduler.lock`.
-Mantém-no durante cada batch de tarefas/dispatch para impedir concorrência com
-composição e promoção de artefactos. O lock não substitui o singleton do
-scheduler: `plugin-scheduler.lock` continua a impedir dois workers, enquanto o
-lock de operações coordena workers com o processo de composição e com um
-executor de instalação cooperante.
+Composição do Core/worker e batches de callbacks adquirem o lock de operações
+em modo partilhado: ambos leem a mesma composição imutável e podem avançar em
+paralelo. Alterações administrativas de estado e promoção de artefactos mantêm
+modo exclusivo, que exclui tanto composições como callbacks. As composições
+adquirem adicionalmente `plugin-composition.lock` em modo exclusivo, para que
+duas inicializações (incluindo migrações transacionais de plugins) nunca corram
+simultaneamente. A composição do worker que encontrar uma operação exclusiva
+reaparece em ciclos de espera e não termina o serviço por causa de
+`PluginOperationBusy`.
+
+O lock não substitui o singleton do scheduler: `plugin-scheduler.lock`
+continua a impedir dois workers. Os eventos JSON `plugin_operation_lock_*`
+registam owner técnico validado, modo, PID, operation ID, espera, duração de posse e
+resultado. A inspeção distingue lock ativo de metadados abandonados através da
+prova do lock do kernel; a simples existência do ficheiro `.lock` não significa
+que esteja ocupado. Metadados antigos só são removidos depois de uma aquisição
+exclusiva provar que já não existe qualquer holder.
 
 ## Restart e diagnóstico
 
@@ -28,6 +40,15 @@ systemctl cat 47flare-core-standalone.service 47flare-core-plugin-worker.service
 journalctl -u 47flare-core-plugin-worker.service --since '-30 min' --no-pager
 readlink -f /opt/47flare-core-standalone/current
 ```
+
+Para identificar contenção, filtrar no journal por
+`plugin_operation_lock_busy`, `plugin_operation_lock_acquired`,
+`plugin_operation_lock_released`, `plugin_operation_lock_abandoned` e
+`plugin_worker_startup_waiting_for_operation_lock`. Os campos `owner`,
+`namespace`, `mode`, `operation_id`, `waited_ms`, `duration_ms` e `result`
+permitem correlacionar a operação sem incluir payloads, credenciais ou dados
+de clientes. A espera do worker é resumida no journal no máximo uma vez por
+30 segundos, sem terminar o serviço.
 
 Verificar que ambos `WorkingDirectory` resolvem para `current/app` e que Desired/Applied dos plugins coincidem antes de considerar uma tarefa operacional. Health HTTP do Core, sozinho, não demonstra saúde do worker.
 

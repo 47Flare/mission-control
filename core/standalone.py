@@ -835,15 +835,26 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
 
 def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state=True,
                           worker_mode=False, application_gateway_broker_lease_revoker=None):
-    """Compose under the same host lock used by plugin operations and workers."""
+    """Compose against stable plugin state without blocking worker callbacks.
+
+    Compositions are serialized separately because plugin initialization may
+    include transactional schema setup. The shared operations lock lets the
+    Core and worker start without waiting for periodic callbacks; host-owned
+    state changes and artifact promotion still take the exclusive operations
+    lock.
+    """
     root = _absolute_instance_root(instance_root)
     from .plugin_operation_lock import PluginOperationLock
-    with PluginOperationLock(root, timeout=30).exclusive():
-        return _create_standalone_app_unlocked(
-            root, acknowledge_plugin_state=acknowledge_plugin_state,
-            worker_mode=worker_mode,
-            application_gateway_broker_lease_revoker=
-                application_gateway_broker_lease_revoker)
+    owner = ("plugin_worker_composition" if worker_mode
+             else "core_standalone_composition")
+    with PluginOperationLock(root, timeout=300, owner=owner,
+                             namespace="composition").exclusive():
+        with PluginOperationLock(root, timeout=300, owner=owner).shared():
+            return _create_standalone_app_unlocked(
+                root, acknowledge_plugin_state=acknowledge_plugin_state,
+                worker_mode=worker_mode,
+                application_gateway_broker_lease_revoker=
+                    application_gateway_broker_lease_revoker)
 
 
 def _serve(instance_root: str | Path, port: int) -> int:

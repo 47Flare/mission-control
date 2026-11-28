@@ -267,7 +267,8 @@ def _serialize_plugin_operation(view):
         if root is None:
             return _error("plugin_operation_lock_unavailable", 503)
         try:
-            with PluginOperationLock(root, timeout=0).exclusive():
+            with PluginOperationLock(
+                    root, timeout=0, owner="plugin_admin_mutation").exclusive():
                 return view(*args, **kwargs)
         except PluginOperationBusy:
             return _error("plugin_operation_busy", 409)

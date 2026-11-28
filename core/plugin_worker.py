@@ -7,6 +7,7 @@ manifest-declared callbacks through the durable supervisor.
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import signal
 import time
@@ -78,8 +79,34 @@ def _guard_task_handlers(handlers, store, catalog_ids, manager_states):
     return guarded
 
 
+def _compose_worker_app(root, stop_event, *, retry_seconds=2, app_factory=None):
+    """Retry transient plugin-lock contention instead of failing systemd."""
+    from .plugin_operation_lock import PluginOperationBusy
+
+    factory = app_factory or create_standalone_app
+    started = time.monotonic()
+    last_notice = 0.0
+    while not stop_event.is_set():
+        try:
+            return factory(root, acknowledge_plugin_state=False, worker_mode=True)
+        except PluginOperationBusy:
+            elapsed = time.monotonic() - started
+            if last_notice == 0.0 or elapsed - last_notice >= 30:
+                log.warning("%s", json.dumps({
+                    "event": "plugin_worker_startup_waiting_for_operation_lock",
+                    "owner": "plugin_worker_composition",
+                    "result": "busy",
+                    "waited_ms": round(elapsed * 1000),
+                    "retry_seconds": retry_seconds,
+                }, sort_keys=True, separators=(",", ":")))
+                last_notice = elapsed
+            stop_event.wait(retry_seconds)
+    return None
+
+
 def run(instance_root: str | Path, *, stop_event=None, poll_seconds=2):
     root = Path(instance_root).expanduser().absolute()
+    stop_event = stop_event or _StopFlag()
     task_sources = _approved_task_declarations(root)
     manager = None
     if task_sources:
@@ -88,7 +115,9 @@ def run(instance_root: str | Path, *, stop_event=None, poll_seconds=2):
         # composition alongside Gunicorn for the common idle state.
         # The Gunicorn Dashboard owns applied-state acknowledgements. This
         # worker composes an isolated manager solely to execute approved tasks.
-        app = create_standalone_app(root, acknowledge_plugin_state=False, worker_mode=True)
+        app = _compose_worker_app(root, stop_event)
+        if app is None:
+            return
         manager = app.extensions["47flare.plugin_manager"]
         state_store = app.extensions["47flare.plugin_state.store"]
         catalog_ids = tuple(app.extensions["47flare.standalone.plugin_catalog"])
@@ -133,16 +162,17 @@ def run(instance_root: str | Path, *, stop_event=None, poll_seconds=2):
     runner = PeriodicTaskRunner(state, handlers)
     audit_center = app.extensions.get("47flare.audit_center")
     next_audit_retention = 0.0
-    stop_event = stop_event or _StopFlag()
     try:
         while not stop_event.is_set():
             if not state.acquire_leader(owner, lease_seconds=30):
                 raise RuntimeError("scheduler_worker_lease_lost")
             from .plugin_operation_lock import PluginOperationBusy, PluginOperationLock
             try:
-                # Hold the host operation lock for the entire callback batch so
-                # an installer/composer cannot race code that is executing.
-                with PluginOperationLock(root, timeout=0).exclusive():
+                # Callbacks share the read lock with app composition. State
+                # changes and artifact promotion still require the exclusive
+                # lock and therefore cannot race a callback batch.
+                with PluginOperationLock(
+                        root, timeout=0, owner="plugin_worker_callbacks").shared():
                     if audit_center is not None and time.monotonic() >= next_audit_retention:
                         try:
                             removed = audit_center.prune_expired(batch_size=1000)
