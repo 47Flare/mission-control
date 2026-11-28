@@ -1274,7 +1274,7 @@ class PluginIntegrationTests(unittest.TestCase):
             self.assertEqual(store.list_servers()[0]["registry_sync"], "synced")
             del view, resolver, identity_service, store, account, association_id, auth, active, manifest, registry, admin
 
-    def _app(self, tmpdir):
+    def _app(self, tmpdir, customer_storage_port=None):
         state = {"identity": Identity("synthetic-admin", None, "superadmin", True)}
         registry = FakeRegistry()
         audit_events = []
@@ -1291,6 +1291,8 @@ class PluginIntegrationTests(unittest.TestCase):
             hosting_context = None
             plugin_ports = {"core.account_context": account_context,
                             "core.account_directory": AccountDirectory()}
+            if customer_storage_port is not None:
+                plugin_ports["core.customer_storage"] = customer_storage_port
             def current_identity(self):
                 return state["identity"]
             def authorize(self, request):
@@ -1314,8 +1316,10 @@ class PluginIntegrationTests(unittest.TestCase):
         host.plugin_configuration = ConfigProvider()
         raw = json.loads((Path(__file__).parents[1] / "servers_manager" / "manifest.json").read_text(encoding="utf-8"))
         manifest = manifest_from_mapping(raw)
-        source = PluginSource(manifest, create_plugin,
-                              port_keys=("core.account_context", "core.account_directory"))
+        port_keys = ("core.account_context", "core.account_directory")
+        if customer_storage_port is not None:
+            port_keys += ("core.customer_storage",)
+        source = PluginSource(manifest, create_plugin, port_keys=port_keys)
         app = create_core_app(secret_key="synthetic-session-key-for-tests-only",
                               services=host, sources=(source,), enabled_plugins=(manifest.name,),
                               trusted_plugins=(manifest.name,), config=CoreConfig(),
@@ -1373,6 +1377,81 @@ class PluginIntegrationTests(unittest.TestCase):
                 self.assertEqual(response.status_code, expected_status)
                 self.assertIn('class="shell"', body)
                 self.assertEqual(body.count('class="dock"'), 1)
+
+    def test_hosting_storage_measurement_uses_registry_ids_and_records_only_complete(self):
+        import re
+        class CustomerStoragePort:
+            def __init__(self):
+                self.completeness = "complete"
+                self.measured = []
+                self.recorded = []
+            def measure(self, *, resource_id):
+                self.measured.append(resource_id)
+                complete = self.completeness == "complete"
+                unavailable = self.completeness == "unavailable"
+                return {"resource_id": resource_id,
+                        "usage_bytes": 0 if complete else None if unavailable else 4096,
+                        "measured_at": "2026-11-28T12:00:00+00:00",
+                        "completeness": self.completeness,
+                        "error_code": None if complete else "measurement_failed" if unavailable else "measurement_incomplete"}
+            def record(self, **measurement):
+                self.recorded.append(measurement)
+                return {"status": "recorded", "state": "measured"}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            port = CustomerStoragePort()
+            app, state, _ = self._app(tmp, port)
+            client = app.test_client()
+            page = client.get("/servers-manager/new")
+            token = re.search(r'name="csrf_token" value="([^\"]+)"', page.get_data(as_text=True)).group(1)
+            server_form = form(name="Synthetic storage host")
+            server_form.update(csrf_token=token, account_ids=["acct_a", "acct_b"])
+            self.assertEqual(client.post("/servers-manager", data=server_form).status_code, 303)
+            server_id = InventoryStore(str(Path(tmp) / "inventory.sqlite3")).list_servers()[0]["id"]
+
+            page = client.get("/servers-manager/hostings/new")
+            token = re.search(r'name="csrf_token" value="([^\"]+)"', page.get_data(as_text=True)).group(1)
+            hosting_data = {"csrf_token": token, "name": "Synthetic hosting meter",
+                "hosting_type": "shared", "status": "active", "environment": "development",
+                "host_ref": f"server:{server_id}", "account_ids": ["acct_a", "acct_b"],
+                "description": "synthetic storage fixture"}
+            response = client.post("/servers-manager/hostings", data=hosting_data)
+            self.assertEqual(response.status_code, 303)
+            hosting_id = response.headers["Location"].rstrip("/").split("/")[-1]
+            detail = client.get(f"/servers-manager/hostings/{hosting_id}")
+            self.assertEqual(detail.status_code, 200)
+            self.assertIn("Medição de armazenamento", detail.get_data(as_text=True))
+            token = re.search(r'name="csrf_token" value="([^\"]+)"', detail.get_data(as_text=True)).group(1)
+            measure_url = f"/servers-manager/hostings/{hosting_id}/measure"
+            self.assertEqual(client.post(measure_url, data={}).status_code, 400)
+            self.assertEqual(port.measured, [])
+            response = client.post(measure_url, data={"csrf_token": token})
+            self.assertEqual(response.status_code, 303)
+            self.assertIn("storage=measured", response.headers["Location"])
+            self.assertEqual(len(port.measured), 2)
+            self.assertEqual(len(port.recorded), 2)
+            self.assertEqual({entry["resource_id"] for entry in port.recorded}, set(port.measured))
+            self.assertNotIn(server_id, port.measured)
+            self.assertTrue(all(entry["state"] == "measured" and entry["usage_bytes"] == 0
+                                and entry["assigned_bytes"] is None for entry in port.recorded))
+
+            port.completeness = "partial"
+            before = list(port.recorded)
+            response = client.post(measure_url, data={"csrf_token": token})
+            self.assertIn("storage=incomplete", response.headers["Location"])
+            self.assertEqual(port.recorded, before)
+            self.assertEqual(len(port.measured), 4)
+
+            port.completeness = "unavailable"
+            response = client.post(measure_url, data={"csrf_token": token})
+            self.assertIn("storage=incomplete", response.headers["Location"])
+            self.assertEqual(port.recorded, before)
+            self.assertEqual(len(port.measured), 6)
+
+            state["identity"] = Identity("synthetic-client", "acct_a", "client", True)
+            self.assertEqual(client.get(f"/servers-manager/hostings/{hosting_id}").status_code, 403)
+            self.assertEqual(client.post(measure_url, data={"csrf_token": token}).status_code, 403)
+            self.assertEqual(len(port.measured), 6)
 
     def test_route_requires_superadmin_even_if_policy_would_be_granted(self):
         with tempfile.TemporaryDirectory() as tmp:
