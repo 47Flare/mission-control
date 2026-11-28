@@ -1,8 +1,9 @@
 import json
-from pathlib import Path
 import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from core.sftp_manager_host import (
     SftpHostConfigurationError,
@@ -10,6 +11,8 @@ from core.sftp_manager_host import (
     _validate_sftp_integration_approval,
     build_sftp_manager_bundle,
     load_sftp_host_configuration,
+    _ProfileRepositoryRouter,
+    _profile_repository_path,
 )
 
 
@@ -90,6 +93,7 @@ def multi_payload():
                     "port": 2223,
                     "host_key_fingerprint": FINGERPRINT_B,
                     "capabilities": ["sftp", "public_key_auth", "restricted_account"],
+                    "repository_id": "lab-b",
                 }},
             },
         }},
@@ -295,21 +299,27 @@ class SftpManagerHostTests(unittest.TestCase):
 
     def test_resolver_exposes_only_exact_agent_binding_to_registry_resolver(self):
         self.write_config(multi_payload())
+        repository_root = self.root / "repositories"
+        repository_root.mkdir()
+        (repository_root / "lab-b.sqlite3").touch()
         class CapturingResolver(FakeResolver):
             def resolve(self, hosting_id, server_resource_id, account_id):
                 return {"agent": self.kwargs["agent_config"]["server_id"],
                         "binding": self.kwargs["bindings"][0],
                         "account": account_id}
 
-        bundle = build_sftp_manager_bundle(
-            self.root, resources=object(), identity=FakeIdentity(),
-            client_context=lambda: None, account_context=lambda _account: None,
-            audit=Audit(),
-            demo_bundle_builder=lambda _account, _fingerprint: {
-                "repository": object(), "agent": FakeAgent(),
-                "hosting_resolver": object(),
-            },
-            target_resolver_class=CapturingResolver)
+        with patch("core.sftp_manager_host._SFTP_PROFILE_STORAGE_ROOT",
+                   repository_root):
+            bundle = build_sftp_manager_bundle(
+                self.root, resources=object(), identity=FakeIdentity(),
+                client_context=lambda: None, account_context=lambda _account: None,
+                audit=Audit(),
+                demo_bundle_builder=lambda _account, _fingerprint: {
+                    "repository": object(), "agent": FakeAgent(),
+                    "hosting_resolver": object(),
+                },
+                target_resolver_class=CapturingResolver,
+                repository_class=lambda path: ("repository", path.name))
         agent = bundle["agent"]
         self.assertEqual(agent.endpoints, {
             "sharedhost-demo6-dev": "https://10.50.0.101:9443",
@@ -321,6 +331,9 @@ class SftpManagerHostTests(unittest.TestCase):
         self.assertEqual(allowed["binding"]["administrative_ref"], PROFILE_B)
         self.assertIsNone(resolver.resolve(HOSTING_B, CONTAINER, ACCOUNT_B))
         self.assertIsNone(resolver.resolve(HOSTING_B, CONTAINER_B, ACCOUNT))
+        router = bundle["repository"]
+        self.assertEqual(router._repositories_by_scope[(ACCOUNT_B, HOSTING_B)],
+                         ("repository", "lab-b.sqlite3"))
 
     def test_unknown_fields_and_nonapproved_target_fail_closed(self):
         value = payload()
@@ -449,6 +462,101 @@ class SftpManagerHostTests(unittest.TestCase):
         self.assertEqual(event, "sftp.host_target.resolve")
         self.assertFalse(fields["allowed"])
         self.assertFalse({"endpoint", "host_key_fingerprint", "private_key"} & set(fields))
+
+    def test_v2_profiles_require_unique_host_owned_repository_ids(self):
+        value = multi_payload()
+        self.write_config(value)
+        result = load_sftp_host_configuration(self.root)
+        profiles = result["agent_config"]["agents"]
+        self.assertEqual(profiles[AGENT_B]["profiles"][PROFILE_B]["repository_id"],
+                         "lab-b")
+
+        value = multi_payload()
+        del value["agent_config"]["agents"][AGENT_B]["profiles"][PROFILE_B][
+            "repository_id"]
+        self.write_config(value)
+        with self.assertRaisesRegex(SftpHostConfigurationError,
+                                   "sftp_host_repository_id_invalid"):
+            load_sftp_host_configuration(self.root)
+
+        value = multi_payload()
+        value["agent_config"]["agents"][AGENT_B]["profiles"][PROFILE_B][
+            "repository_id"] = "../outside"
+        self.write_config(value)
+        with self.assertRaisesRegex(SftpHostConfigurationError,
+                                   "sftp_host_repository_id_invalid"):
+            load_sftp_host_configuration(self.root)
+
+        value = multi_payload()
+        value["agent_config"]["agents"][AGENT_B]["profiles"][PROFILE_B][
+            "repository_id"] = "demo6"
+        self.write_config(value)
+        with self.assertRaisesRegex(SftpHostConfigurationError,
+                                   "sftp_host_repository_binding_ambiguous"):
+            load_sftp_host_configuration(self.root)
+
+    def test_profile_repository_path_is_fixed_and_rejects_paths(self):
+        root = self.root / "repositories"
+        root.mkdir()
+        database = root / "lab-a.sqlite3"
+        database.touch()
+        with patch("core.sftp_manager_host._SFTP_PROFILE_STORAGE_ROOT", root):
+            self.assertEqual(_profile_repository_path("lab-a"), database)
+            for invalid in ("../lab-a", "C:\\outside", "demo6", ""):
+                with self.assertRaises(SftpHostConfigurationError):
+                    _profile_repository_path(invalid)
+            link = root / "lab-link.sqlite3"
+            try:
+                link.symlink_to(database)
+            except (OSError, NotImplementedError):
+                self.skipTest("symlinks are not available in this environment")
+            with self.assertRaisesRegex(SftpHostConfigurationError,
+                                       "sftp_host_repository_unavailable"):
+                _profile_repository_path("lab-link")
+
+    def test_repository_router_scopes_create_and_list_and_dispatches_by_access_id(self):
+        class Repo:
+            def __init__(self, name):
+                self.name = name
+                self.calls = []
+                self.accesses = {}
+
+            def list_accesses(self, client, hosting, *args, **kwargs):
+                self.calls.append(("list", client, hosting))
+                return (self.name,)
+
+            def begin_create(self, access, *args, **kwargs):
+                self.calls.append(("create", access.client_id, access.hosting_id))
+                self.accesses[access.access_id] = access
+                return access
+
+            def get_access(self, access_id):
+                return self.accesses.get(access_id)
+
+            def begin_revoke(self, access_id, operation_id):
+                self.calls.append(("revoke", access_id, operation_id))
+                return self.accesses[access_id]
+
+        repo_a, repo_b = Repo("A"), Repo("B")
+        router = _ProfileRepositoryRouter({
+            (ACCOUNT, HOSTING): repo_a,
+            (ACCOUNT_B, HOSTING_B): repo_b,
+        })
+        self.assertEqual(router.list_accesses(ACCOUNT, HOSTING), ("A",))
+        self.assertEqual(router.list_accesses(ACCOUNT_B, HOSTING_B), ("B",))
+        self.assertEqual(router.list_accesses(ACCOUNT, HOSTING_B), ())
+        with self.assertRaises(RuntimeError):
+            router.begin_create(SimpleNamespace(client_id=ACCOUNT,
+                hosting_id="foreign-hosting"), "operation")
+        access = SimpleNamespace(client_id=ACCOUNT_B, hosting_id=HOSTING_B,
+                                 access_id="opaque-access-id")
+        router.begin_create(access, "operation")
+        self.assertEqual(repo_b.calls[-1], ("create", ACCOUNT_B, HOSTING_B))
+        self.assertEqual(router.get_access("opaque-access-id"), access)
+        router.begin_revoke("opaque-access-id", "revoke-operation")
+        self.assertEqual(repo_b.calls[-1],
+                         ("revoke", "opaque-access-id", "revoke-operation"))
+        self.assertEqual(repo_a.calls, [("list", ACCOUNT, HOSTING)])
 
 
 if __name__ == "__main__":

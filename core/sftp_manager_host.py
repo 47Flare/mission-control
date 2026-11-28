@@ -33,6 +33,8 @@ _PROFILE_REF_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 _MAX_AGENTS = 16
 _MAX_PROFILES_PER_AGENT = 32
 _MAX_BINDINGS = 128
+_SFTP_PROFILE_STORAGE_ROOT = Path("/var/lib/47flare-sftp-manager-profiles")
+_REPOSITORY_ID_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}\Z")
 _REQUIRED_PORT_KEYS = {
     "sftp-manager", "core.account_context", "core.account_directory",
     "core.service_entitlements",
@@ -85,6 +87,8 @@ def load_sftp_host_configuration(instance_root: str | Path):
         agent_config = _validate_multi_agent_config(payload.get("agent_config"))
     bindings = raw_bindings
     seen = set()
+    repository_bindings = set()
+    scope_bindings = set()
     for binding in bindings:
         if not isinstance(binding, dict) or set(binding) != _BINDING_KEYS:
             raise SftpHostConfigurationError("sftp_host_binding_invalid")
@@ -97,6 +101,17 @@ def load_sftp_host_configuration(instance_root: str | Path):
         if (binding.get("status") not in {"active", "revoked"}
                 or not _binding_matches_agent_profile(binding, agent_config)):
             raise SftpHostConfigurationError("sftp_host_binding_target_invalid")
+        profile = (agent_config["agents"][binding["agent_id"]]
+                   ["profiles"][binding["administrative_ref"]])
+        repository_id = profile["repository_id"]
+        scope = (binding["account_id"], binding["hosting_id"])
+        if (scope in scope_bindings
+                or (payload["format"] == 2
+                    and repository_id in repository_bindings)):
+            raise SftpHostConfigurationError(
+                "sftp_host_repository_binding_ambiguous")
+        scope_bindings.add(scope)
+        repository_bindings.add(repository_id)
     return {"agent_config": agent_config, "bindings": bindings}
 
 
@@ -132,6 +147,9 @@ def _normalize_legacy_agent_config(agent_config, bindings):
                             and binding.get("agent_hosting_id") == item["hosting_id"]]
         profiles[profile_ref] = {
             "hosting_id": item["hosting_id"],
+            # Format 1 intentionally retains the original single repository.
+            # New isolated repositories are configured only in format 2.
+            "repository_id": "demo6",
             "registry_account_ids": sorted({binding["account_id"]
                 for binding in profile_bindings
                 if _valid_identifier(binding.get("account_id"))}),
@@ -180,8 +198,17 @@ def _validate_multi_agent_config(agent_config):
                         "host_key_fingerprint", "capabilities"}
             if (not isinstance(profile_ref, str)
                     or not _PROFILE_REF_RE.fullmatch(profile_ref)
-                    or not isinstance(profile, dict) or set(profile) != required):
+                    or not isinstance(profile, dict)
+                    or set(profile) not in {frozenset(required),
+                    frozenset(required | {"repository_id"})}):
                 raise SftpHostConfigurationError("sftp_host_profile_invalid")
+            repository_id = profile.get("repository_id")
+            if (repository_id is None and agent_id == _AGENT_ID
+                    and profile_ref == "demo6-dev"):
+                repository_id = "demo6"
+            if (not isinstance(repository_id, str)
+                    or not _REPOSITORY_ID_RE.fullmatch(repository_id)):
+                raise SftpHostConfigurationError("sftp_host_repository_id_invalid")
             if (not _valid_identifier(profile.get("hosting_id"))
                     or not _valid_identifier_list(profile.get("registry_server_ids"))
                     or not _valid_identifier_list(profile.get("registry_hosting_ids"))
@@ -196,11 +223,16 @@ def _validate_multi_agent_config(agent_config):
                     or set(profile["capabilities"]) != _CAPABILITIES
                     or len(profile["capabilities"]) != len(_CAPABILITIES)):
                 raise SftpHostConfigurationError("sftp_host_profile_invalid")
-            profiles[profile_ref] = dict(profile)
+            profiles[profile_ref] = {**profile, "repository_id": repository_id}
         normalized[agent_id] = {
             "control_endpoint": raw_agent["control_endpoint"],
             "profiles": profiles,
         }
+    repository_ids = [profile["repository_id"]
+        for agent in normalized.values()
+        for profile in agent["profiles"].values()]
+    if len(repository_ids) != len(set(repository_ids)):
+        raise SftpHostConfigurationError("sftp_host_repository_binding_ambiguous")
     return {"agents": normalized}
 
 
@@ -277,9 +309,88 @@ def _valid_control_endpoint(value):
         return False
 
 
+def _profile_repository_path(repository_id):
+    """Resolve a host-owned opaque ID below one fixed private storage root."""
+    if (not isinstance(repository_id, str)
+            or not _REPOSITORY_ID_RE.fullmatch(repository_id)
+            or repository_id == "demo6"):
+        raise SftpHostConfigurationError("sftp_host_repository_id_invalid")
+    root = _SFTP_PROFILE_STORAGE_ROOT
+    if root.is_symlink() or not root.is_dir():
+        raise SftpHostConfigurationError("sftp_host_repository_root_unavailable")
+    path = root / (repository_id + ".sqlite3")
+    if path.parent != root or path.is_symlink() or not path.is_file():
+        raise SftpHostConfigurationError("sftp_host_repository_unavailable")
+    if os.name != "nt":
+        root_stat, file_stat = root.stat(), path.stat()
+        if (root_stat.st_uid != os.geteuid()
+                or stat.S_IMODE(root_stat.st_mode) & 0o077
+                or file_stat.st_uid != os.geteuid()
+                or stat.S_IMODE(file_stat.st_mode) & 0o077
+                or file_stat.st_nlink != 1):
+            raise SftpHostConfigurationError(
+                "sftp_host_repository_permissions_invalid")
+    return path
+
+
+class _ProfileRepositoryRouter:
+    """Route plugin repository calls to one configured account/hosting store."""
+
+    _ACCESS_ID_METHODS = frozenset({
+        "begin_revoke", "finish_revoke", "begin_replace", "finish_replace",
+        "set_registry_reference", "set_registry_relation",
+    })
+
+    def __init__(self, repositories_by_scope):
+        if not repositories_by_scope:
+            raise SftpHostConfigurationError("sftp_host_repository_binding_missing")
+        self._repositories_by_scope = dict(repositories_by_scope)
+        self._repositories = tuple({id(repo): repo
+            for repo in self._repositories_by_scope.values()}.values())
+
+    def list_accesses(self, client_id, hosting_id, *args, **kwargs):
+        repository = self._repositories_by_scope.get((client_id, hosting_id))
+        if repository is None:
+            return ()
+        return repository.list_accesses(client_id, hosting_id, *args, **kwargs)
+
+    def begin_create(self, access, *args, **kwargs):
+        repository = self._repositories_by_scope.get(
+            (access.client_id, access.hosting_id))
+        if repository is None:
+            raise RuntimeError("SFTP repository binding is unavailable.")
+        return repository.begin_create(access, *args, **kwargs)
+
+    def get_access(self, access_id):
+        matches = []
+        for repository in self._repositories:
+            access = repository.get_access(access_id)
+            if access is not None:
+                matches.append((repository, access))
+        if len(matches) != 1:
+            return None
+        return matches[0][1]
+
+    def __getattr__(self, name):
+        if name not in self._ACCESS_ID_METHODS:
+            raise AttributeError(name)
+
+        def dispatch(access_id, *args, **kwargs):
+            matches = []
+            for repository in self._repositories:
+                if repository.get_access(access_id) is not None:
+                    matches.append(repository)
+            if len(matches) != 1:
+                raise RuntimeError(
+                    "SFTP repository access is ambiguous or unavailable.")
+            return getattr(matches[0], name)(access_id, *args, **kwargs)
+        return dispatch
+
+
 def build_sftp_manager_bundle(instance_root: str | Path, *, resources, identity,
                               client_context, account_context, audit,
-                              demo_bundle_builder, target_resolver_class):
+                              demo_bundle_builder, target_resolver_class,
+                              repository_class=None):
     """Compose existing SFTP repository/agent with the approved Registry resolver."""
     config = load_sftp_host_configuration(instance_root)
     if not config:
@@ -302,6 +413,24 @@ def build_sftp_manager_bundle(instance_root: str | Path, *, resources, identity,
         agent_id: item["control_endpoint"]
         for agent_id, item in config["agent_config"]["agents"].items()
     }
+    repositories = {"demo6": bundle["repository"]}
+    repositories_by_scope = {}
+    for binding in active:
+        profile = (config["agent_config"]["agents"][binding["agent_id"]]
+                   ["profiles"][binding["administrative_ref"]])
+        repository_id = profile["repository_id"]
+        if repository_id not in repositories:
+            if repository_class is None:
+                raise SftpHostConfigurationError(
+                    "sftp_host_repository_factory_unavailable")
+            repository_path = _profile_repository_path(repository_id)
+            repositories[repository_id] = repository_class(repository_path)
+        scope = (binding["account_id"], binding["hosting_id"])
+        if scope in repositories_by_scope:
+            raise SftpHostConfigurationError(
+                "sftp_host_repository_binding_ambiguous")
+        repositories_by_scope[scope] = repositories[repository_id]
+    repository_router = _ProfileRepositoryRouter(repositories_by_scope)
 
     def current_config():
         return load_sftp_host_configuration(instance_root)
@@ -315,6 +444,7 @@ def build_sftp_manager_bundle(instance_root: str | Path, *, resources, identity,
         target_resolver_class=target_resolver_class,
     )
     composed = dict(bundle)
+    composed["repository"] = repository_router
     composed.pop("hosting_resolver", None)
     composed["hosting_target_resolver"] = _AuditedTargetResolver(
         resolver, identity, audit)
@@ -396,9 +526,11 @@ def compose_verified_sftp_manager_port(instance_root: str | Path, *,
     sftp_source.loader()
     servers_source.loader()
     demo_module = importlib.import_module("sftp_manager.dev_demo6")
+    repository_module = importlib.import_module("sftp_manager.repository")
     resolver_module = importlib.import_module("servers_manager.sftp_binding")
     from .plugin_distributions import is_verified_plugin_module
     if (not is_verified_plugin_module("sftp_manager.dev_demo6")
+            or not is_verified_plugin_module("sftp_manager.repository")
             or not is_verified_plugin_module("servers_manager.sftp_binding")):
         raise SftpHostConfigurationError("sftp_host_plugin_origin_unverified")
 
@@ -426,7 +558,8 @@ def compose_verified_sftp_manager_port(instance_root: str | Path, *,
         account_context=account_context,
         audit=audit,
         demo_bundle_builder=demo_module.build_demo6_bundle,
-        target_resolver_class=resolver_module.RegistryValidatedSftpTargetResolver)
+        target_resolver_class=resolver_module.RegistryValidatedSftpTargetResolver,
+        repository_class=repository_module.SQLiteAccessRepository)
 
 
 def _validate_sftp_integration_approval(sftp_source, servers_source):

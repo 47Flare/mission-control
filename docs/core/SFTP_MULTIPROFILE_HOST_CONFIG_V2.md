@@ -38,7 +38,8 @@ available when separate agent control endpoints or listener pins are needed.
           "endpoint": "192.168.1.102",
           "port": 2222,
           "host_key_fingerprint": "SHA256:<pinned-key-fingerprint>",
-          "capabilities": ["sftp", "public_key_auth", "restricted_account"]
+          "capabilities": ["sftp", "public_key_auth", "restricted_account"],
+          "repository_id": "synthetic-a"
         }
       }
     }
@@ -60,9 +61,31 @@ agent/profile references, mismatched Registry identities and unapproved
 capabilities fail closed. The endpoint and credential material remain
 host-owned; callers cannot supply or select either.
 
+### Per-profile repository storage
+
+Format 2 profiles may select one opaque `repository_id` (1–64 lowercase
+letters, digits, `_` or `-`). It is not a filesystem path. The Core resolves
+it only below `/var/lib/47flare-sftp-manager-profiles/<repository_id>.sqlite3`.
+The directory and file must already exist, be owned by the Core service UID,
+and have private permissions; symlinks, hard-linked files, missing files and
+path-like IDs fail closed. A storage ID can be used by only one profile and
+one account/hosting binding. The request and Resource Registry cannot select
+or override this mapping.
+
+For backwards compatibility, `format: 1` continues to use the pre-existing
+`demo6-dev` repository at `/var/lib/47flare-sftp-manager-demo6/access.sqlite3`.
+In `format: 2`, the exact legacy profile `sharedhost-demo6-dev/demo6-dev` may
+omit `repository_id` and continues to resolve to that same repository. Every
+other v2 profile must declare a distinct ID. The Core does not create, migrate,
+or inspect plugin schemas during startup. The SFTP host operator must create a
+new repository through the plugin's supported explicit schema initializer
+(currently schema v3), as the service UID, before activating a binding to it.
+This permits one database per isolated host profile/binding, without requiring
+one database per customer.
+
 ## Deployment note
 
-The private DEV file was not changed by this Core update. A second profile and
-synthetic Registry binding must be provisioned separately by the SFTP/host
-operator after this support is published. No second profile was contacted or
-configured by this change.
+The host adapter now supports per-profile repositories, but the private DEV
+file and repository inventory are still provisioned separately by the
+authorized SFTP/host operator. The Core release does not change the demo6
+database or create/migrate any repository during application startup.
