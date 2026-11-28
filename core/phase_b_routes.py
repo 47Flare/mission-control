@@ -9,13 +9,15 @@ from __future__ import annotations
 import json
 import secrets
 import re
+from decimal import Decimal
 from collections.abc import Mapping
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 from flask import abort, current_app, jsonify, redirect, render_template, request
 from werkzeug.exceptions import HTTPException
 
 from .contracts import AuthorizationDecision, AuthorizationRequest
+from .customer_storage import CustomerStorageError, quota_bytes
 
 
 CORE_FEATURES = {
@@ -270,7 +272,7 @@ def _safe_service_label(service):
     return value.strip()
 
 
-def register_phase_b_routes(app, store):
+def register_phase_b_routes(app, store, *, customer_storage=None):
     def csrf_required():
         csrf = current_app.extensions.get("47flare.csrf")
         if csrf is None or csrf.validate_current_request() is not True:
@@ -350,9 +352,64 @@ def register_phase_b_routes(app, store):
             projection = (registry.admin_account_snapshot(account_id) if registry
                          else {"resources": (), "relations": ()})
             service_rows = store.resource_services_for_account(account_id)
+            storage_summary, storage_rows = (
+                customer_storage.account_resource_rows(account_id)
+                if customer_storage is not None else (None, ()))
         except Exception:
             current_app.logger.error("Core account infrastructure read failed")
             return "A infraestrutura da conta não está disponível.", 503
+
+        def size_label(value):
+            if value is None:
+                return "Desconhecido / Unknown"
+            return f"{value:,} bytes".replace(",", " ")
+
+        storage_view = None
+        if storage_summary is not None:
+            unit = storage_summary["quota_unit"] or "GB"
+            factor = 1_000_000_000 if unit == "GB" else 1_073_741_824
+
+            def scaled_bytes(value):
+                if value is None:
+                    return "Desconhecido / Unknown"
+                return f"{(Decimal(value) / factor):.3f} {unit}"
+
+            storage_view = {
+                "quota": size_label(storage_summary["quota_bytes"]),
+                "unit": unit,
+                "usage": size_label(storage_summary["usage"]["total_bytes"]),
+                "known_usage": size_label(storage_summary["usage"]["known_bytes"]),
+                "assigned": size_label(storage_summary["assigned_quota_bytes"]),
+                "available": size_label(storage_summary["available_bytes"]),
+                "backup": size_label(storage_summary["backup_usage"]["total_bytes"]),
+                "unknown": storage_summary["usage"]["unknown_resources"],
+                "resources": storage_summary["usage"]["resource_count"],
+                "complete": storage_summary["usage"]["complete"],
+                "backup_unknown": storage_summary["backup_usage"]["unknown_resources"],
+                "backup_resources": storage_summary["backup_usage"]["resource_count"],
+                "enforcement": storage_summary["quota_enforcement"],
+                "updated_at": storage_summary["quota_updated_at"],
+                "quota_display": scaled_bytes(storage_summary["quota_bytes"])
+                                 if storage_summary["quota_bytes"] is not None else "Não definida / Not set",
+                "usage_display": (scaled_bytes(storage_summary["usage"]["total_bytes"])
+                                  if storage_summary["usage"]["total_bytes"] is not None else "Incompleto / Incomplete"),
+                "known_usage_display": scaled_bytes(storage_summary["usage"]["known_bytes"]),
+                "assigned_display": scaled_bytes(storage_summary["assigned_quota_bytes"]),
+                "available_display": scaled_bytes(storage_summary["available_bytes"]),
+                "backup_display": (scaled_bytes(storage_summary["backup_usage"]["total_bytes"])
+                                   if storage_summary["backup_usage"]["total_bytes"] is not None else "Incompleto / Incomplete"),
+            }
+            storage_rows = tuple({
+                "type": row["type"],
+                "type_label": {"site": "Site", "hosting": "Alojamento / Hosting",
+                               "database": "Base de dados / Database",
+                               "mailbox": "Caixa de email / Mailbox",
+                               "email_box": "Caixa de email / Mailbox"}.get(row["type"], "Cópia de segurança / Backup"),
+                "usage": size_label(row["usage_bytes"]),
+                "assigned": size_label(row["assigned_bytes"]),
+                "state": row["state"],
+                "measured_at": row["measured_at"] or "Nunca / Never",
+            } for row in storage_rows)
 
         services = {row["id"]: row for row in service_rows}
         requested_language = request.args.get("lang")
@@ -471,6 +528,9 @@ def register_phase_b_routes(app, store):
                                 and current_app.extensions["47flare.core_transactional_mailer"].configured),
             account_services=account_services,
             account_packages=account_packages,
+            storage_summary=storage_summary,
+            storage_view=storage_view,
+            storage_rows=storage_rows,
             summary={"resource_count": len(resources),
                      "active_services": sum(row.get("status") == "active"
                                             for row in account_services),
@@ -488,6 +548,34 @@ def register_phase_b_routes(app, store):
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
+
+    @app.post("/dashboard/admin/core/accounts/<account_id>/storage/quota")
+    def core_customer_storage_quota_update(account_id):
+        identity, _manager = _context()
+        csrf_required()
+        if customer_storage is None:
+            abort(503)
+        try:
+            unit = request.form.get("unit", "")
+            value = request.form.get("quota", "")
+            limit_bytes = quota_bytes(value, unit)
+            customer_storage.set_quota(account_id, bytes_limit=limit_bytes,
+                                       unit=unit, actor_id=identity.subject_id)
+        except CustomerStorageError as exc:
+            known_errors = {"quota_unit_invalid", "quota_value_invalid",
+                            "storage_account_unavailable", "quota_input_invalid"}
+            account_path = quote(account_id, safe="")
+            return redirect(
+                f"/dashboard/admin/core/accounts/{account_path}/infrastructure?storage_error="
+                f"{exc.code if exc.code in known_errors else 'unavailable'}#customer-storage",
+                code=303)
+        except (TypeError, ValueError):
+            return redirect(
+                f"/dashboard/admin/core/accounts/{quote(account_id, safe='')}/infrastructure?storage_error=quota_value_invalid#customer-storage",
+                code=303)
+        return redirect(
+            f"/dashboard/admin/core/accounts/{quote(account_id, safe='')}/infrastructure?storage_success=quota_updated#customer-storage",
+            code=303)
 
     @app.get("/dashboard/admin/core/accounts/<account_id>/infrastructure/sftp-parent/<hosting_resource_id>")
     def core_sftp_parent_registry_id(account_id, hosting_resource_id):
