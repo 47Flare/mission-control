@@ -19,5 +19,8 @@ web = ["Flask>=2.2,<4"]
 packages = ["log_viewer"]
 include-package-data = true
 
+[tool.setuptools.package-dir]
+log_viewer = "."
+
 [tool.setuptools.package-data]
 log_viewer = ["manifest.json", "templates/*.html", "static/*.js", "static/*.css"]

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from flask import Blueprint, abort, jsonify, make_response, render_template, request
+from flask import Blueprint, abort, jsonify, make_response, render_template, request, url_for
 
 from .service import LogViewerUnavailable
 from .security import MAX_LINES, bounded_int
@@ -35,6 +35,7 @@ def create_blueprint(service, identity_provider, context_provider, accounts_prov
         selected = next((item for item in sites if getattr(item, "id", None) == site_id), None)
         page = None
         message = None
+        next_url = None
         sources = ()
         if selected:
             try:
@@ -52,6 +53,7 @@ def create_blueprint(service, identity_provider, context_provider, accounts_prov
                 page = service.read_site(
                     identity=identity, resource_id=site_id, source_id=source_id,
                     limit=bounded_int(request.args.get("limit"), 100, 1, MAX_LINES),
+                    cursor=request.args.get("cursor"),
                     account_context=account,
                     filters={"severity": request.args.get("severity", ""),
                              "status_code": request.args.get("status", ""),
@@ -63,11 +65,16 @@ def create_blueprint(service, identity_provider, context_provider, accounts_prov
                 abort(403)
             except LogViewerUnavailable as exc:
                 message = _message(str(exc))
+            if (page and page.get("has_more") and isinstance(page.get("next_cursor"), str)
+                    and len(page["next_cursor"]) <= 512):
+                query = request.args.to_dict(flat=True)
+                query["cursor"] = page["next_cursor"]
+                next_url = url_for("log_viewer.index", **query)
         language = request.args.get("lang") if request.args.get("lang") in {"pt", "en"} else (
             request.accept_languages.best_match(["pt", "en"]) or "pt")
         response = make_response(render_template("index.html", sites=sites, selected=selected_view,
                                                  page=page, message=message, language=language,
-                                                 accounts=accounts))
+                                                 accounts=accounts, next_url=next_url))
         response.headers["Cache-Control"] = "no-store, private"
         response.headers["Pragma"] = "no-cache"
         return response

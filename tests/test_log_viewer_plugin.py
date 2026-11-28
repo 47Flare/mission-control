@@ -16,6 +16,8 @@ sys.path.insert(0, str(ROOT / "plugins"))
 
 from log_viewer.security import filter_records, normalize_record, sanitize_message, valid_source_definition
 from log_viewer.service import LogViewerService, LogViewerUnavailable
+from log_viewer.core_routes import create_blueprint
+from log_viewer.plugin import _request_context
 
 
 class Resource:
@@ -359,6 +361,98 @@ class LogViewerSecurityTests(unittest.TestCase):
             svc.read_site(identity=SimpleNamespace(role="client", authenticated=True),
                           resource_id="site-a", source_id="access")
         self.assertEqual(str(raised.exception), "audit_unavailable")
+
+
+class LogViewerRouteTests(unittest.TestCase):
+    def _app(self, service, *, identity=None, context=None):
+        from flask import Flask
+        app = Flask(__name__, template_folder=str(ROOT / "templates"))
+        app.register_blueprint(create_blueprint(
+            service, identity_provider=lambda: identity,
+            context_provider=lambda: context,
+            accounts_provider=lambda: ({"id": "account-a", "name": "A"},)
+                if identity and identity.role == "superadmin" else (),
+        ), url_prefix="/dashboard/log-viewer")
+        return app.test_client()
+
+    def test_html_pagination_preserves_filters_and_selected_account_context(self):
+        account = SimpleNamespace(owner_account_id="account-a", access_account_id="account-a",
+                                  delegated=False)
+
+        class RouteService:
+            calls = []
+            def list_sites(self, **_kwargs):
+                return (Resource("site-a", "account-a"),)
+            def list_sources(self, **_kwargs):
+                return ({"id": "access", "label": "Nginx access"},)
+            def read_site(self, **kwargs):
+                self.calls.append(kwargs)
+                return {"entries": [], "next_cursor": "opaque-next", "has_more": True}
+
+        service = RouteService()
+        client = self._app(service, identity=SessionIdentity(role="superadmin"), context=account)
+        query = ("?account=account-a&site=site-a&source=access&severity=error&status=500"
+                 "&since=2026-11-28T10%3A00&until=2026-11-28T11%3A00&q=upstream&lang=en")
+        response = client.get("/dashboard/log-viewer/" + query)
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        self.assertIn("Next events", html)
+        self.assertIn("cursor=opaque-next", html)
+        self.assertIn("account=account-a", html)
+        self.assertIn("severity=error", html)
+        self.assertIn("q=upstream", html)
+        self.assertIs(service.calls[0]["account_context"], account)
+        self.assertIsNone(service.calls[0]["cursor"])
+
+        second = client.get("/dashboard/log-viewer/" + query + "&cursor=opaque-next")
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(service.calls[1]["cursor"], "opaque-next")
+        self.assertIs(service.calls[1]["account_context"], account)
+
+    def test_unavailable_source_is_not_rendered_as_empty_logs(self):
+        class UnavailableService:
+            def list_sites(self, **_kwargs):
+                return (Resource("site-a", "account-a"),)
+            def list_sources(self, **_kwargs):
+                return ({"id": "access", "label": "Nginx access"},)
+            def read_site(self, **_kwargs):
+                raise LogViewerUnavailable("log_source_unavailable")
+
+        client = self._app(UnavailableService(), identity=SessionIdentity())
+        response = client.get("/dashboard/log-viewer/?site=site-a&source=access&lang=en")
+        html = response.get_data(as_text=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("The log source is temporarily unavailable.", html)
+        self.assertIn("The source is unavailable; events could not be retrieved.", html)
+        self.assertIn("Unavailable", html)
+        self.assertNotIn("No events matched these filters.", html)
+
+    def test_superadmin_account_selector_is_resolved_only_after_core_allowlist(self):
+        account = SimpleNamespace(owner_account_id="account-a", access_account_id="account-a",
+                                  delegated=False)
+
+        class Directory:
+            def __init__(self):
+                self.scope = None
+            def for_plugin(self, plugin_id, permissions):
+                self.scope = (plugin_id, permissions)
+                return self
+            def list_active(self):
+                return ({"id": "account-a", "name": "A"},)
+
+        directory = Directory()
+        identity = SimpleNamespace(role="superadmin", authenticated=True)
+        ports = {"core.account_directory": directory,
+                 "core.account_context": lambda account_id: account if account_id == "account-a" else None}
+        context = SimpleNamespace(services=SimpleNamespace(
+            identity=SimpleNamespace(current_identity=lambda: identity), plugin_ports=ports))
+        from flask import Flask
+        app = Flask(__name__)
+        with app.test_request_context("/?account=account-a"):
+            self.assertIs(_request_context(context), account)
+        with app.test_request_context("/?account=account-b"):
+            self.assertIsNone(_request_context(context))
+        self.assertEqual(directory.scope, ("log-viewer", ("log-viewer:view",)))
 
 
 if __name__ == "__main__":
