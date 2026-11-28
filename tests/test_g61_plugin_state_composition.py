@@ -87,9 +87,21 @@ class _Store:
             raise AssertionError("Nexus sent a non-terminal manager state to Forge")
 
 
-def _services():
+class _ResourceRegistry:
+    def __init__(self):
+        self.lifecycle_calls = []
+
+    def for_plugin(self, *_args, **_kwargs):
+        return None
+
+    def synchronize_lifecycle(self, states):
+        self.lifecycle_calls.append(dict(states))
+
+
+def _services(resource_registry=None):
     host = _Host()
-    return CoreServices(identity=host, authorization=host, audit=host)
+    return CoreServices(identity=host, authorization=host, audit=host,
+                        resource_registry=resource_registry)
 
 
 def _source():
@@ -120,19 +132,20 @@ class G61PluginStateCompositionTests(unittest.TestCase):
             self.admin_stub.start()
             self.addCleanup(self.admin_stub.stop)
 
-    def _compose(self, store):
+    def _compose(self, store, resource_registry=None):
         return create_core_app(
             secret_key="synthetic-g61-session-signing-key",
-            services=_services(), sources=(_source(),), trusted_plugins={"example"},
+            services=_services(resource_registry), sources=(_source(),), trusted_plugins={"example"},
             enabled_plugins={"example"}, plugin_state_store=store,
             host_config={"FLAREBO_LAB": "1",
                          "FLAREBO_PLUGIN_STATE_ROOT": str(store.path.parent)})
 
     def test_desired_enabled_plugin_is_effectively_mounted_and_acknowledged(self):
-        store = _Store(True)
-        app = self._compose(store)
+        store, registry = _Store(True), _ResourceRegistry()
+        app = self._compose(store, registry)
         self.assertEqual(app.test_client().get("/g61-example").status_code, 200)
         self.assertEqual(store.applied_calls[0][1], {"example": "enabled"})
+        self.assertEqual(registry.lifecycle_calls, [{"example": True}])
         self.assertEqual(store.catalog_ids, ("example",))
         self.assertTrue(store.applied_calls[0][2])
         self.assertEqual(app.extensions["47flare.plugin_manager"].applied_composition_id,
@@ -199,15 +212,29 @@ class G61PluginStateCompositionTests(unittest.TestCase):
 
     def test_non_serving_worker_composition_does_not_acknowledge_applied_state(self):
         store = _Store(False)
+        registry = _ResourceRegistry()
         app = create_modular_dashboard_app(
             secret_key="synthetic-g61-session-signing-key",
-            services=_services(), plugin_state_store=store,
+            services=_services(registry), plugin_state_store=store,
             acknowledge_plugin_state=False,
             host_config={"FLAREBO_LAB": "1",
                          "FLAREBO_PLUGIN_STATE_ROOT": str(store.path.parent)})
         self.assertEqual(app.test_client().get("/core/health").status_code, 200)
         self.assertEqual(store.applied_calls, [])
         self.assertNotIn("47flare.plugin_state.pending", app.extensions)
+        self.assertEqual(registry.lifecycle_calls, [])
+
+    def test_non_authoritative_core_composition_does_not_change_provider_lifecycle(self):
+        registry = _ResourceRegistry()
+        app = create_core_app(
+            secret_key="synthetic-g61-session-signing-key",
+            services=_services(registry), sources=(_source(),), trusted_plugins={"example"},
+            enabled_plugins={"example"},
+            synchronize_resource_registry_lifecycle=False,
+            host_config={"FLAREBO_LAB": "1"})
+        self.assertEqual(app.test_client().get("/g61-example").status_code, 200)
+        self.assertEqual(registry.lifecycle_calls, [])
+        self.assertIs(app.extensions["47flare.resource_registry"], registry)
 
 
 if __name__ == "__main__":

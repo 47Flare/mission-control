@@ -38,6 +38,7 @@ class PluginWorkerLockRetryTests(unittest.TestCase):
         self.assertEqual(len(attempts), 2)
         self.assertEqual(attempts[0][1], {
             "acknowledge_plugin_state": False,
+            "synchronize_resource_registry_lifecycle": False,
             "worker_mode": True,
         })
         self.assertIn("plugin_worker_startup_waiting_for_operation_lock", logs.output[0])

@@ -44,6 +44,7 @@ def create_core_app(*, secret_key, services, sources=(), enabled_plugins=(), tru
                     config=None, host_config=None, csrf_protector=None, template_folder=None,
                     plugin_state_store=None, plugin_lifecycle_store=None,
                     approved_plugin_artifacts=(), lifecycle_installed_provider=None,
+                    synchronize_resource_registry_lifecycle=True,
                     _defer_plugin_state_apply=False, _standalone_root=None):
     """Build a fresh host app and mount its plugins before returning it.
 
@@ -67,6 +68,7 @@ def create_core_app(*, secret_key, services, sources=(), enabled_plugins=(), tru
         app, services=services, sources=sources, enabled_plugins=enabled_plugins,
         trusted_plugins=trusted_plugins, config=config, csrf_protector=csrf_protector,
         plugin_state_store=plugin_state_store,
+        synchronize_resource_registry_lifecycle=synchronize_resource_registry_lifecycle,
         _defer_plugin_state_apply=_defer_plugin_state_apply,
     )
     if not _defer_plugin_state_apply:
@@ -78,6 +80,7 @@ def create_core_app(*, secret_key, services, sources=(), enabled_plugins=(), tru
 
 def mount_core_plugins(app, *, services, sources=(), enabled_plugins=(), trusted_plugins=(),
                        config=None, csrf_protector=None, plugin_state_store=None,
+                       synchronize_resource_registry_lifecycle=True,
                        _defer_plugin_state_apply=False):
     """Mount the existing Plugin Manager into a host app that is not yet serving.
 
@@ -135,10 +138,15 @@ def mount_core_plugins(app, *, services, sources=(), enabled_plugins=(), trusted
                              code if code in safe_codes else "unknown")
     app.extensions["47flare.plugin_manager"] = manager
     resource_registry = getattr(services, "resource_registry", None)
-    if resource_registry is not None:
+    if resource_registry is not None and synchronize_resource_registry_lifecycle:
         resource_registry.synchronize_lifecycle({
             plugin_id: state == "enabled" for plugin_id, state in manager.states.items()
         })
+        app.extensions["47flare.resource_registry"] = resource_registry
+    elif resource_registry is not None:
+        # Auxiliary compositions share the Registry database but are not
+        # authoritative about provider lifecycle. Their partial composition
+        # must never deactivate providers or advance their epochs.
         app.extensions["47flare.resource_registry"] = resource_registry
     if snapshot is not None:
         actual_states = {}

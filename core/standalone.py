@@ -447,6 +447,7 @@ class _StandalonePreferences:
 
 
 def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_plugin_state=True,
+                                    synchronize_resource_registry_lifecycle=None,
                                     worker_mode=False,
                                     application_gateway_broker_lease_revoker=None):
     """Compose the real Core Dashboard with host-approved installed plugins."""
@@ -691,6 +692,9 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         dashboard_preferences_port=_StandalonePreferences(administration),
         plugin_state_store=plugin_state,
         acknowledge_plugin_state=acknowledge_plugin_state,
+        synchronize_resource_registry_lifecycle=(
+            acknowledge_plugin_state if synchronize_resource_registry_lifecycle is None
+            else synchronize_resource_registry_lifecycle),
         standalone_root=root,
         local_auth_components=auth,
         csrf_protector=auth.csrf,
@@ -870,6 +874,7 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
 
 
 def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state=True,
+                          synchronize_resource_registry_lifecycle=None,
                           worker_mode=False, application_gateway_broker_lease_revoker=None):
     """Compose against stable plugin state without blocking worker callbacks.
 
@@ -888,6 +893,10 @@ def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state
         with PluginOperationLock(root, timeout=300, owner=owner).shared():
             return _create_standalone_app_unlocked(
                 root, acknowledge_plugin_state=acknowledge_plugin_state,
+                synchronize_resource_registry_lifecycle=(
+                    acknowledge_plugin_state
+                    if synchronize_resource_registry_lifecycle is None
+                    else synchronize_resource_registry_lifecycle),
                 worker_mode=worker_mode,
                 application_gateway_broker_lease_revoker=
                     application_gateway_broker_lease_revoker)
@@ -909,7 +918,9 @@ def _serve_application_gateway_host(instance_root: str | Path, bind: str, port: 
                                       create_mtls_server)
     # This isolated mTLS authorization service must never acknowledge plugin
     # composition on behalf of the separately running Dashboard process.
-    core_app = create_standalone_app(instance_root, acknowledge_plugin_state=False)
+    core_app = create_standalone_app(
+        instance_root, acknowledge_plugin_state=False,
+        synchronize_resource_registry_lifecycle=False)
     host = core_app.extensions.get("47flare.application_gateway.host")
     if host is None:
         raise SystemExit("application gateway host allowlist is not configured")
@@ -935,6 +946,7 @@ class _StandaloneBrokerCleanupPort:
 def _serve_sql_manager_signon_broker(instance_root: str | Path) -> int:
     from .application_gateway_signon_host import build_signon_broker
     core_app = create_standalone_app(instance_root, acknowledge_plugin_state=False,
+                                     synchronize_resource_registry_lifecycle=False,
                                      worker_mode=True)
     manager = None
     try:

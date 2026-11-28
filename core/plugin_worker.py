@@ -88,7 +88,9 @@ def _compose_worker_app(root, stop_event, *, retry_seconds=2, app_factory=None):
     last_notice = 0.0
     while not stop_event.is_set():
         try:
-            return factory(root, acknowledge_plugin_state=False, worker_mode=True)
+            return factory(root, acknowledge_plugin_state=False,
+                           synchronize_resource_registry_lifecycle=False,
+                           worker_mode=True)
         except PluginOperationBusy:
             elapsed = time.monotonic() - started
             if last_notice == 0.0 or elapsed - last_notice >= 30:
