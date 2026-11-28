@@ -31,8 +31,15 @@ ROOT = Path("/opt/47flare-core-standalone")
 INSTANCE = ROOT / "instance"
 VENV = ROOT / "venv"
 STAGING = ROOT / "staging"
-SERVICES = ("47flare-core-standalone.service", "47flare-core-plugin-worker.service")
+EXECUTOR_REVISION = "mc-devops-executor-update-02"
+SERVICES = (
+    "47flare-core-standalone.service",
+    "47flare-core-plugin-worker.service",
+    "47flare-application-gateway-host.service",
+)
+REQUIRED_HEALTH_SERVICES = SERVICES + ("47flare-application-gateway-proxy.service",)
 HEALTH = "https://mc.47flare.com/core/health"
+GATEWAY_HEALTH = "https://core.47flare.com/application-gateway/demo/health"
 MAX_WHEEL = 25 * 1024 * 1024
 SFTP_030_WHEEL_SHA256 = (
     "7613cec9daae96f9ffa88c36d330e1d70f76d5662ea4884baa37cc04df3cba42"
@@ -49,6 +56,9 @@ SFTP_030_REQUIRED_RESOURCE_RELATIONS = {
     "servers-manager.virtual_machine.hosts_hosting",
     "servers-manager.container.hosts_hosting",
 }
+BACKUP_MANAGER_133_WHEEL_SHA256 = (
+    "42077c252a505728a00898a8dd615afab2dff37dccb112e3204c25b79ac282f9"
+)
 
 
 def fail(code: str) -> None:
@@ -109,6 +119,32 @@ def _approved_sftp_030_contract_update(plugin: str, version: str, sha256: str,
     )
 
 
+def _approved_backup_manager_133_contract_update(
+        plugin: str, version: str, sha256: str, spec: dict,
+        previous: dict, candidate: dict) -> bool:
+    """Approve only Backup Manager 1.3.2 -> 1.3.3's reviewed Registry type.
+
+    The exact wheel digest and manifest delta are pinned. The host catalog must
+    independently approve the customer-storage port before this rule can pass.
+    """
+    if (plugin != "backup-manager" or version != "1.3.3"
+            or sha256 != BACKUP_MANAGER_133_WHEEL_SHA256
+            or previous.get("name") != "backup-manager"
+            or previous.get("version") != "1.3.2"
+            or "resource_registry" in previous):
+        return False
+    expected = json.loads(json.dumps(previous))
+    expected["version"] = "1.3.3"
+    expected["resource_registry"] = {
+        "version": 1,
+        "types": [{"id": "backup_archive", "version": "1.0.0",
+                   "metadata": {}}],
+        "relations": [],
+    }
+    return (candidate == expected
+            and "core.customer_storage" in set(spec.get("port_keys", ())))
+
+
 def wheel_preflight(wheel: Path, *, plugin: str, version: str, sha256: str) -> str:
     if (wheel.parent != STAGING or wheel.is_symlink() or not wheel.is_file()
             or wheel.stat().st_size > MAX_WHEEL or digest(wheel) != sha256):
@@ -166,8 +202,13 @@ def wheel_preflight(wheel: Path, *, plugin: str, version: str, sha256: str) -> s
     contract_changed = any(
         previous_manifest.get(field) != manifest.get(field)
         for field in contract_fields)
-    if (contract_changed and not _approved_sftp_030_contract_update(
-            plugin, version, sha256, spec, previous_manifest, manifest)):
+    approved_contract_update = (
+        _approved_sftp_030_contract_update(
+            plugin, version, sha256, spec, previous_manifest, manifest)
+        or _approved_backup_manager_133_contract_update(
+            plugin, version, sha256, spec, previous_manifest, manifest)
+    )
+    if contract_changed and not approved_contract_update:
         fail("wheel_contract_change_requires_host_approval")
     if (installed.requires or []) != (metadata.get_all("Requires-Dist") or []):
         fail("wheel_dependency_change_requires_host_approval")
@@ -195,15 +236,28 @@ def sqlite_backups(destination: Path) -> int:
 
 
 def healthy() -> bool:
-    for service in SERVICES:
+    for service in REQUIRED_HEALTH_SERVICES:
         if subprocess.run(("systemctl", "is-active", "--quiet", service),
                           timeout=10).returncode:
             return False
+    heartbeat = INSTANCE / "plugin-events.sqlite3"
     try:
-        with urllib.request.urlopen(HEALTH, timeout=8) as response:
-            return response.status == 200
-    except (OSError, urllib.error.URLError):
+        with sqlite3.connect(f"file:{heartbeat.as_posix()}?mode=ro", uri=True, timeout=5) as db:
+            row = db.execute(
+                "SELECT value,changed_at FROM core_notification_config WHERE key='worker_state'"
+            ).fetchone()
+        if not row or row[0] != "ok" or float(row[1]) < time.time() - 300:
+            return False
+    except (sqlite3.Error, TypeError, ValueError, OSError):
         return False
+    for url in (HEALTH, GATEWAY_HEALTH):
+        try:
+            with urllib.request.urlopen(url, timeout=8) as response:
+                if response.status != 200:
+                    return False
+        except (OSError, urllib.error.URLError):
+            return False
+    return True
 
 
 def wait_healthy() -> bool:

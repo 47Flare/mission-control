@@ -1,12 +1,14 @@
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('status', 'publish', 'rollback')]
+    [ValidateSet('status', 'publish', 'rollback', 'update-helper', 'rollback-helper')]
     [string]$Action,
     [string]$Repository = (Get-Location).Path,
     [string]$Commit,
     [string]$Branch,
     [string]$Release,
     [string]$ExpectedCurrent,
+    [string]$BackupId,
+    [string]$HelperSha256,
     [string[]]$Files,
     [string]$Python = 'python'
 )
@@ -18,6 +20,90 @@ $pluginDev = Join-Path $PSScriptRoot 'plugin-dev.ps1'
 if ($Action -eq 'status') {
     & $pluginDev status
     if ($LASTEXITCODE -ne 0) { throw 'core_release_status_failed' }
+    exit 0
+}
+
+if ($Action -in @('update-helper', 'rollback-helper')) {
+    if (-not (Test-Path -LiteralPath $Repository -PathType Container)) {
+        throw 'core_release_repository_missing'
+    }
+    $repo = (Resolve-Path -LiteralPath $Repository).Path
+    $scriptRepo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+    if (-not [string]::Equals($repo.TrimEnd('\'), $scriptRepo.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'core_release_repository_mismatch'
+    }
+    $branchName = (& git -C $repo branch --show-current).Trim()
+    if ($LASTEXITCODE -ne 0 -or $Branch -notmatch '^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$' -or
+        $branchName -ne $Branch -or $Branch -in @('main', 'develop')) {
+        throw 'core_release_helper_branch_invalid'
+    }
+    $dirty = & git -C $repo status --porcelain
+    if ($LASTEXITCODE -ne 0 -or $dirty) { throw 'core_release_source_worktree_dirty' }
+    $head = (& git -C $repo rev-parse HEAD).Trim()
+    if ($LASTEXITCODE -ne 0 -or $head -notmatch '^[0-9a-f]{40}$' -or ($Commit -and $Commit -ne $head)) {
+        throw 'core_release_helper_commit_invalid'
+    }
+    $remoteHead = (& git -C $repo ls-remote origin ('refs/heads/' + $Branch)) -split '\s+' | Select-Object -First 1
+    if ($LASTEXITCODE -ne 0 -or $remoteHead -ne $head) { throw 'core_release_helper_commit_not_published' }
+    $helperPath = Join-Path $PSScriptRoot 'core_release_promote.py'
+    $helperHash = (Get-FileHash -LiteralPath $helperPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $committedBlob = (& git -C $repo rev-parse ($head + ':dev/core_release_promote.py')).Trim()
+    $worktreeBlob = (& git -C $repo hash-object $helperPath).Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $committedBlob -or $committedBlob -ne $worktreeBlob) {
+        throw 'core_release_helper_not_in_commit'
+    }
+    $remoteCurrent = '/usr/local/sbin/47flare-core-release-promote.py'
+    $currentHash = (& ssh -o BatchMode=yes -o StrictHostKeyChecking=yes 47flare-node1 "sudo -n /usr/local/sbin/codex-ct exec 47000 -- sha256sum $remoteCurrent") -split '\s+' | Select-Object -First 1
+    if ($LASTEXITCODE -ne 0 -or $currentHash -notmatch '^[0-9a-f]{64}$') { throw 'core_release_helper_status_failed' }
+    if ($Action -eq 'update-helper') {
+        if ($BackupId -or $HelperSha256) { throw 'core_release_helper_unexpected_rollback_arguments' }
+        $nodeScript = '/home/codex-audit/core-promoter-' + [guid]::NewGuid().ToString('N') + '.py'
+        $ctScript = '/opt/47flare-core-standalone/staging/' + [IO.Path]::GetFileName($nodeScript)
+        $operationBackupId = 'core-promoter-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ') + '-' + $currentHash.Substring(0, 12) + '-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+        $reportedPreviousHash = $currentHash
+        $backupDir = '/opt/47flare-core-standalone/private-backups/core-release-helper-updates/' + $operationBackupId
+        $manifest = @{
+            format = 1; operation = 'core_promoter_helper_update'; backup_id = $operationBackupId
+            source_branch = $Branch; source_commit = $head
+            previous_sha256 = $currentHash; candidate_sha256 = $helperHash
+            created_utc = [DateTime]::UtcNow.ToString('o')
+        } | ConvertTo-Json -Compress
+        $manifestB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($manifest + "`n"))
+    } else {
+        if ($BackupId -notmatch '^core-promoter-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}-[0-9a-f]{8}$' -or
+            $HelperSha256 -notmatch '^[0-9a-f]{64}$' -or $currentHash -ne $helperHash) {
+            throw 'core_release_helper_rollback_state_mismatch'
+        }
+        $operationBackupId = $BackupId
+        $reportedPreviousHash = $HelperSha256
+        $backupDir = '/opt/47flare-core-standalone/private-backups/core-release-helper-updates/' + $BackupId
+        $nodeScript = $null
+        $ctScript = $backupDir + '/previous.py'
+    }
+    if ($Action -eq 'update-helper') {
+        & scp -o BatchMode=yes -o StrictHostKeyChecking=yes $helperPath ('47flare-node1:' + $nodeScript)
+        if ($LASTEXITCODE -ne 0) { throw 'core_release_helper_transfer_failed' }
+        $nodeHash = (& ssh -o BatchMode=yes -o StrictHostKeyChecking=yes 47flare-node1 "sha256sum $nodeScript") -split '\s+' | Select-Object -First 1
+        if ($LASTEXITCODE -ne 0 -or $nodeHash -ne $helperHash) { throw 'core_release_helper_node_hash_mismatch' }
+        & ssh -o BatchMode=yes -o StrictHostKeyChecking=yes 47flare-node1 "cat $nodeScript | sudo -n /usr/local/sbin/codex-ct exec 47000 -- tee $ctScript >/dev/null"
+        if ($LASTEXITCODE -ne 0) { throw 'core_release_helper_ct_transfer_failed' }
+        & ssh -o BatchMode=yes -o StrictHostKeyChecking=yes 47flare-node1 "sudo -n /usr/local/sbin/codex-ct exec 47000 -- chmod 700 -- $ctScript"
+        if ($LASTEXITCODE -ne 0) { throw 'core_release_helper_permissions_failed' }
+        $ctHash = (& ssh -o BatchMode=yes -o StrictHostKeyChecking=yes 47flare-node1 "sudo -n /usr/local/sbin/codex-ct exec 47000 -- sha256sum $ctScript") -split '\s+' | Select-Object -First 1
+        if ($LASTEXITCODE -ne 0 -or $ctHash -ne $helperHash) { throw 'core_release_helper_ct_hash_mismatch' }
+    }
+    if ($Action -eq 'update-helper') {
+        $ctAction = "set -eu; read -r current_sha _ < <(sha256sum $remoteCurrent); test \`$current_sha = $currentHash; test ! -L /opt/47flare-core-standalone/private-backups/core-release-helper-updates; install -d -o root -g root -m 700 -- /opt/47flare-core-standalone/private-backups/core-release-helper-updates; mkdir -m 700 $backupDir; install -o root -g root -m 600 -- $remoteCurrent $backupDir/previous.py; read -r backup_sha _ < <(sha256sum $backupDir/previous.py); test \`$backup_sha = $currentHash; printf %s $manifestB64 | base64 -d > $backupDir/manifest.json; chmod 600 $backupDir/manifest.json; test -s $backupDir/manifest.json; if /opt/47flare-core-standalone/venv/bin/python $remoteCurrent install-helper --source $ctScript --sha256 $helperHash; then :; else rc=\`$?; /opt/47flare-core-standalone/venv/bin/python $remoteCurrent install-helper --source $backupDir/previous.py --sha256 $currentHash || exit 98; exit \`$rc; fi; read -r installed_sha _ < <(sha256sum $remoteCurrent); if test \`$installed_sha != $helperHash; then /opt/47flare-core-standalone/venv/bin/python $remoteCurrent install-helper --source $backupDir/previous.py --sha256 $currentHash; exit 99; fi"
+    } else {
+        $ctAction = "set -eu; read -r installed_sha _ < <(sha256sum $remoteCurrent); test \`$installed_sha = $helperHash; test -f $backupDir/previous.py; test ! -L $backupDir/previous.py; read -r backup_sha _ < <(sha256sum $backupDir/previous.py); test \`$backup_sha = $HelperSha256; /opt/47flare-core-standalone/venv/bin/python $remoteCurrent install-helper --source $ctScript --sha256 $HelperSha256; read -r restored_sha _ < <(sha256sum $remoteCurrent); test \`$restored_sha = $HelperSha256"
+        $helperHash = $HelperSha256
+    }
+    $installArgs = "sudo -n /usr/local/sbin/codex-ct exec 47000 -- flock -n /run/lock/47flare-plugin-deploy.lock -- bash -lc '$ctAction'"
+    & ssh -o BatchMode=yes -o StrictHostKeyChecking=yes 47flare-node1 $installArgs
+    if ($LASTEXITCODE -ne 0) { throw 'core_release_helper_update_failed' }
+    $installedHash = (& ssh -o BatchMode=yes -o StrictHostKeyChecking=yes 47flare-node1 "sudo -n /usr/local/sbin/codex-ct exec 47000 -- sha256sum $remoteCurrent") -split '\s+' | Select-Object -First 1
+    if ($LASTEXITCODE -ne 0 -or $installedHash -ne $helperHash) { throw 'core_release_helper_postupdate_hash_mismatch' }
+    Write-Output ("CORE_PROMOTER_HELPER_" + $Action.ToUpperInvariant() + " branch=$Branch commit=$head sha256=$installedHash backup_id=$operationBackupId backup_sha256=$reportedPreviousHash")
     exit 0
 }
 
