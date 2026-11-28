@@ -69,6 +69,15 @@ class Repository:
     def get_access(self, access_id):
         return self.rows.get(access_id)
 
+    def find_pending_create(self, client_id, hosting_id, principal_id, label, key):
+        matches = [row for row in self.rows.values()
+                   if row.client_id == client_id and row.hosting_id == hosting_id
+                   and row.principal_id == principal_id and row.label == label
+                   and row.public_key == key and row.status == "pending"]
+        if len(matches) > 1:
+            raise RuntimeError("ambiguous pending create")
+        return matches[0] if matches else None
+
     def begin_create(self, access, idempotency_key, max_active_accesses=None):
         if idempotency_key in self.operations:
             return self.rows[self.operations[idempotency_key]]
@@ -373,6 +382,49 @@ class SftpManagerServiceTests(unittest.TestCase):
             self.manager.create_access(HOSTING, "test", public_key(), op)
         self.assertEqual(next(iter(self.repository.rows.values())).status, "pending")
 
+    def test_create_retry_recovers_exact_pending_operation_after_audit_failure(self):
+        class RejectingAudit:
+            def emit(self, *_args, **_kwargs):
+                raise ValueError("audit metadata rejected")
+
+        original_operation = str(uuid.uuid4())
+        manager = SftpManager(self.repository, self.agent, Clock())
+        manager.audit = RejectingAudit()
+        with self.assertRaises(ValueError):
+            manager.create_access(HOSTING, "same request", public_key(),
+                                  original_operation, principal_id="owner-a")
+
+        pending = next(iter(self.repository.rows.values()))
+        self.assertEqual(pending.status, "pending")
+        self.assertEqual(self.agent.calls, [])
+
+        manager.audit = None
+        resumed = manager.create_access(HOSTING, "same request", public_key(),
+            str(uuid.uuid4()), principal_id="owner-a", max_active_accesses=1)
+        self.assertEqual(resumed.access_id, pending.access_id)
+        self.assertEqual(resumed.operation_id, original_operation)
+        self.assertEqual(resumed.status, "active")
+        self.assertEqual(len(self.repository.rows), 1)
+        self.assertEqual(self.agent.calls[0][4], original_operation)
+
+    def test_pending_create_recovery_requires_exact_principal_label_and_key(self):
+        operation = str(uuid.uuid4())
+        self.manager.audit = type("RejectingAudit", (), {
+            "emit": lambda *_args, **_kwargs: (_ for _ in ()).throw(ValueError("rejected"))
+        })()
+        with self.assertRaises(ValueError):
+            self.manager.create_access(HOSTING, "same request", public_key(),
+                operation, principal_id="owner-a")
+        self.manager.audit = None
+        with self.assertRaises(ValueError):
+            self.manager.create_access(HOSTING, "different label", public_key(),
+                str(uuid.uuid4()), principal_id="owner-a", max_active_accesses=1)
+        with self.assertRaises(ValueError):
+            self.manager.create_access(HOSTING, "same request", public_key(),
+                str(uuid.uuid4()), principal_id="owner-b", max_active_accesses=1)
+        self.assertEqual(len(self.repository.rows), 1)
+        self.assertEqual(self.agent.calls, [])
+
     def test_idempotent_retry_uses_same_operation_id(self):
         op = str(uuid.uuid4())
         first = self.manager.create_access(HOSTING, "test", public_key(), op)
@@ -425,6 +477,31 @@ class SQLiteRepositoryTests(unittest.TestCase):
         self.assertEqual(duplicate.access_id, created.access_id)
         with self.assertRaises(ValueError):
             reopened.begin_create(replace(created, label="other", access_id="different"), operation_id)
+
+    def test_sqlite_recovers_exact_pending_create_without_second_quota_slot(self):
+        class RejectingAudit:
+            def emit(self, *_args, **_kwargs):
+                raise ValueError("audit metadata rejected")
+
+        agent = Agent()
+        manager = SftpManager(self.repository, agent, Clock())
+        manager.audit = RejectingAudit()
+        original_operation = str(uuid.uuid4())
+        with self.assertRaises(ValueError):
+            manager.create_access(HOSTING, "same request", public_key(),
+                original_operation, principal_id="owner-a")
+        pending = self.repository.list_accesses("client-1", "hosting-1")[0]
+        self.assertEqual(pending.status, "pending")
+        self.assertEqual(agent.calls, [])
+
+        manager.audit = None
+        result = manager.create_access(HOSTING, "same request", public_key(),
+            str(uuid.uuid4()), principal_id="owner-a", max_active_accesses=1)
+        self.assertEqual(result.access_id, pending.access_id)
+        self.assertEqual(result.operation_id, original_operation)
+        self.assertEqual(result.status, "active")
+        self.assertEqual(len(self.repository.list_accesses("client-1", "hosting-1")), 1)
+        self.assertEqual(agent.calls[0][4], original_operation)
 
     def test_schema_v1_database_migrates_registry_reference_columns(self):
         existing = SftpManager(self.repository, Agent(), Clock()).create_access(

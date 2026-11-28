@@ -83,19 +83,31 @@ class SftpManager:
         except Exception as exc:
             report("input_validation", exc)
             raise
-        record = SftpAccess(
-            access_id=uuid.uuid4().hex,
-            client_id=hosting.client_id,
-            hosting_id=hosting.hosting_id,
-            label=label,
-            username="",
-            public_key=normalized,
-            fingerprint=fingerprint,
-            status="pending",
-            created_at=self.clock.now().isoformat(),
-            principal_id=principal_id,
-            operation_id=idempotency_key,
-        )
+        try:
+            pending = self.repository.find_pending_create(
+                hosting.client_id, hosting.hosting_id, principal_id, label, normalized)
+        except Exception as exc:
+            report("pending_recovery_lookup", exc)
+            raise
+        if pending is not None:
+            # Resume only the same owner's exact pending request. The agent sees
+            # the original operation ID and can safely deduplicate a lost reply.
+            record = pending
+            idempotency_key = pending.operation_id
+        else:
+            record = SftpAccess(
+                access_id=uuid.uuid4().hex,
+                client_id=hosting.client_id,
+                hosting_id=hosting.hosting_id,
+                label=label,
+                username="",
+                public_key=normalized,
+                fingerprint=fingerprint,
+                status="pending",
+                created_at=self.clock.now().isoformat(),
+                principal_id=principal_id,
+                operation_id=idempotency_key,
+            )
         try:
             record = self.repository.begin_create(record, idempotency_key,
                 max_active_accesses=max_active_accesses)

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "47flare-sftp-manager"
-version = "0.3.2"
+version = "0.3.3"
 description = "Independent 47Flare Atlas plugin for SSH-key-only SFTP access management"
 requires-python = ">=3.11"
 dependencies = ["Flask>=2.2,<4"]

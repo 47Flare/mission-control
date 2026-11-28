@@ -111,6 +111,23 @@ class SQLiteAccessRepository:
             row = connection.execute("SELECT * FROM sftp_accesses WHERE access_id=?", (access_id,)).fetchone()
         return self._access(row) if row else None
 
+    def find_pending_create(self, client_id: str, hosting_id: str,
+                            principal_id: str, label: str, public_key: str):
+        """Find the exact pending create that a user may safely retry.
+
+        Reusing its stored operation ID lets the agent deduplicate an earlier
+        request whose response was lost, without consuming another access slot.
+        """
+        with self._connection() as connection:
+            rows = connection.execute("""SELECT * FROM sftp_accesses
+                WHERE client_id=? AND hosting_id=? AND principal_id=? AND label=?
+                  AND public_key=? AND status='pending'
+                ORDER BY created_at,access_id LIMIT 2""",
+                (client_id, hosting_id, principal_id, label, public_key)).fetchall()
+        if len(rows) > 1:
+            raise RepositoryUnavailable("More than one matching pending SFTP creation exists.")
+        return self._access(rows[0]) if rows else None
+
     def begin_create(self, access: SftpAccess, idempotency_key: str,
                      max_active_accesses: int | None = None):
         if (max_active_accesses is not None
