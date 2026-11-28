@@ -150,7 +150,7 @@ class Core2PhaseBTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["Cache-Control"], "no-store")
         self.assertIn(b"Synthetic Infrastructure Account", response.data)
-        self.assertIn("Ainda não há recursos registados para esta conta".encode(), response.data)
+        self.assertIn("Não há recursos desta área registados para esta conta".encode(), response.data)
         self.assertEqual(self.admin.get(
             "/dashboard/admin/core/accounts/unknown-account/infrastructure").status_code, 404)
 
@@ -256,8 +256,8 @@ class Core2PhaseBTests(unittest.TestCase):
         path = f"/dashboard/admin/core/accounts/{account_id}/infrastructure"
         page = self.admin.get(path)
         self.assertEqual(page.status_code, 200)
-        self.assertIn(b"Dados e contactos", page.data)
-        self.assertIn(b"Planos", page.data)
+        self.assertIn(b"Dados do cliente", page.data)
+        self.assertIn(b"Plano e servi\xc3\xa7os", page.data)
         self.assertIn(b"Ativo", page.data)
         csrf = self.csrf(self.admin, path)
         response = self.admin.post("/dashboard/admin/core", data={
@@ -361,6 +361,40 @@ class Core2PhaseBTests(unittest.TestCase):
         for private_value in ("https://private.invalid", "/private/root", "never-render",
                               "private-domain-reference", "DO NOT SHOW OTHER TENANT"):
             self.assertNotIn(private_value, html)
+
+    def test_customer_ficha_shows_real_contract_limits_and_storage_measurement_gap(self):
+        account_id = self.store.mutate(self.actor, "account_create",
+                                       {"name": "Synthetic Resource Account"})
+        package_id = self.store.create_package(
+            self.actor, "Synthetic Contract Limits", "", ["sql-manager:view"],
+            service_limits={"sql-manager.sql": {
+                "databases": {"value": 3, "unit": "count"},
+                "sql_users": {"value": 4, "unit": "count"},
+            }}, available_capabilities=("sql-manager:view",))
+        self.store.assign_package(self.actor, account_id, package_id)
+        service_id = self.store.create_service_catalog_entry(
+            self.actor, "SQL do cliente", "database", plugin_id="sql-manager",
+            service_key="sql-manager.sql")
+        association_id = self.store.associate_catalog_service(
+            self.actor, account_id, service_id)
+        self.store.update_account_service(self.actor, association_id,
+                                          {"status": "active", "reference": ""})
+
+        response = self.admin.get(
+            f"/dashboard/admin/core/accounts/{account_id}/infrastructure")
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        self.assertIn('id="customer-summary"', html)
+        self.assertIn('id="resources-sites"', html)
+        self.assertIn('id="resources-email"', html)
+        self.assertIn('id="resources-databases"', html)
+        self.assertIn('id="customer-storage"', html)
+        self.assertIn("3", html)
+        self.assertIn("Número máximo de bases de dados", html)
+        self.assertIn("4", html)
+        self.assertIn("Número máximo de utilizadores SQL", html)
+        self.assertIn("A medição agregada de armazenamento ainda não está disponível", html)
+        self.assertNotIn("23 GB / 50 GB", html)
 
     def test_authenticated_client_cannot_open_account_infrastructure_admin_page(self):
         result = self.store.create_customer_operation(self.actor, secrets.token_urlsafe(32),
