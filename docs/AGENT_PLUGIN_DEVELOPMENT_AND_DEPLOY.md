@@ -39,6 +39,23 @@ O lock impede intervenientes cooperantes de alterar o estado partilhado ao mesmo
 
 `dev/plugin-dev.ps1 deploy` verifica o SHA-256 local, o commit fonte publicado no branch indicado e a igualdade de conteúdo da wheel reconstruída numa árvore limpa. Depois confirma a versão predecessor, a allowlist host-owned e o manifesto, transfere a wheel por SSH com verificação de hash no node1 e no CT, e invoca `/usr/local/sbin/47flare-plugin-deploy.py` **exclusivamente no CT 47000**. A execução é offline e não corre no processo web. O executor serializa deployments, cria backups consistentes das SQLite, instala numa cópia da venv, troca a venv com Core/worker parados, confirma health e restaura a venv anterior automaticamente em falha. Não modifica `plugins.json`, permissões ou configuração de outros serviços.
 
+Por omissão, o helper reconstrói o projeto Python na raiz do commit (`pyproject.toml` na raiz). Para um plugin cujo projeto esteja num subdiretório explícito do repositório, usar `-ProjectSubdirectory` no mesmo comando `deploy`, por exemplo:
+
+```powershell
+.\dev\plugin-dev.ps1 deploy `
+  -Plugin domain-watcher `
+  -Version 0.2.6 `
+  -Predecessor <versão-atual> `
+  -Wheel <caminho-para-a-wheel-aprovada> `
+  -Sha256 <sha256-aprovado> `
+  -SourceRepository <checkout-domain-watcher> `
+  -SourceBranch feature/domain-watcher `
+  -SourceCommit d2c45a11e2d6b7f50c14600ad6acc4506e9b5b36 `
+  -ProjectSubdirectory domain_watcher
+```
+
+`-ProjectSubdirectory` só é aceite por `deploy`. Tem de ser um caminho relativo dentro do checkout, composto por diretórios existentes e conter um `pyproject.toml` regular. O helper rejeita caminhos absolutos, componentes vazios, `.`/`..` internos, reparse points e entradas symlink na árvore Git dentro do projeto ou nos seus diretórios ancestrais. Continua a validar o commit publicado, a identidade/versão da wheel, o SHA-256 aprovado e a igualdade do payload reconstruído; o parâmetro seleciona apenas a raiz de build e não executa comandos fornecidos pelo utilizador. Para projetos na raiz, não passar o parâmetro.
+
 Exemplo real, na worktree Core, executado com elevação aprovada para o helper GitHub quando necessário:
 
 ```powershell
