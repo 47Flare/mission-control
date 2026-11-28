@@ -31,10 +31,10 @@ documentation changed. No plugin wheel or CT 47001 agent was changed.
 
 ## Validation
 
-- Core SFTP host and manifest contract tests: 24 passed, 1 skipped because
+- Core SFTP host and manifest contract tests: 23 passed, 1 skipped because
   Windows could not create the symlink used by that test.
-- Standalone composition regressions: included in the combined run; 38 tests
-  passed, 1 skipped.
+- Standalone composition regressions: 14 passed. Combined run: 37 passed,
+  1 skipped.
 - Candidate loader preflight against the exact current host config plus the
   new repository: passed as `flarecore`.
 - Runtime: Core and plugin worker active; HTTPS health 200.
