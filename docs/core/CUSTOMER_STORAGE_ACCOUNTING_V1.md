@@ -65,10 +65,13 @@ they are never converted to zero. Providers must not mark an estimate as
 `measured`.
 
 The host source catalog's `port_keys` remains the approval boundary. The
-plugin manifest cannot approve itself. Maily alone is approved for this port
-in the current Core source catalog; the other plugins do not receive it.
-Approval is rechecked on every write, and plugin lifecycle, Registry ownership,
-provider epoch, account, and service are also checked before storage changes.
+plugin manifest cannot approve itself. In the DEV host composition, Maily is
+approved in the static source catalog; SQL Manager and Backup Manager require
+the same port to be explicitly approved in their private standalone catalog.
+Servers Manager remains unapproved until it has a real byte-measurement source
+and provider implementation. Approval is rechecked on every write, and plugin
+lifecycle, Registry ownership, provider epoch, account, and service are also
+checked before storage changes.
 
 ## Contracted and assigned quota
 
@@ -119,12 +122,38 @@ cross-service limit.
 - **Backup Manager:** report backup bytes as `backup*` resources; v1 displays
   these separately and excludes them from the contracted quota.
 
-The host allowlist approves `core.customer_storage` only for Maily among the
-currently trusted sources. Maily mailbox measurements use the canonical
-Resource Registry type `maily.mailbox`; this does not change Registry metadata
-or automatically make a measurement fresh. Until a provider submits a valid
-fresh measurement, the resource remains unknown and the account's aggregate is
-incomplete.
+Maily mailbox measurements use the canonical Resource Registry type
+`maily.mailbox`; this Core compatibility does not change Registry metadata or
+automatically make a measurement fresh. The SQL Manager provider is bound to
+canonical database resources and must derive account, service and ownership
+from the Registry on every write. Backup Manager may report only registered
+backup resources; `backup_archive` is accepted as a separately displayed,
+quota-excluded type by Core, but the currently installed Backup Manager
+distribution does not declare or report it. Its candidate manifest change
+must pass the official plugin deployment preflight before that provider is
+installed or considered operational. Servers Manager has no approved storage
+port or verified source of real byte counts, so it is not an operational
+measurement provider yet. Until providers submit valid fresh measurements,
+resources remain unknown and account aggregates remain incomplete.
+
+## DEV host approvals (2026-11-28)
+
+The approved Core port is `core.customer_storage`. The static Maily source
+catalog binds it to Maily, and the standalone host catalog binds it only to
+the named optional plugins after operator approval. The approved DEV entries
+are SQL Manager (canonical `database` resources) and Backup Manager (backup
+resources only; displayed separately and excluded from customer quota). No
+port is granted to Servers Manager. These grants expose only the provider's
+Registry-owner-scoped measurement operation; they do not grant resource
+discovery, SQL privileges, storage paths, or quota enforcement.
+
+The authorization boundary is the provider ID injected by the host plus the
+canonical Registry resource. Core rejects a provider mismatch, inactive
+account/plugin/service/resource, stale provider epoch, unsupported resource
+type, missing port approval, and cross-account writes. Unknown or unavailable
+measurements remain null/stateful; approval alone does not create a reading.
+The global quota remains `monitoring_only`; no provider is certified to
+enforce a cross-service limit.
 
 ## Security and audit
 
