@@ -1,6 +1,6 @@
 # Ticker — requisitos para integração Atlas
 
-**Estado (2026-11-26):** wheel 1.4.3 instalada no Core standalone DEV CT 47000; a validação autenticada do Plugin Manager e do fluxo de tickets continua pendente de sessão Superadmin.
+**Estado (2026-11-28):** wheel 1.4.3 instalada no Core standalone DEV CT 47000; a integração local MC-LOGS-02 está em desenvolvimento nesta branch e ainda não foi publicada nem validada na Central live.
 **Branch:** `agent/ticker`
 **Commit inicial da auditoria:** `ab18f91d1bd9b422b5382c3a10b7b22f6defe9ae`; implementação atual continuada nos commits posteriores da mesma branch.
 **Contratos consultados:** Core Plugin Contract v1.0 / API `1.1.0`, Resource Registry v1, Configuration v1 e Generic Plugin Host Capabilities v1 em `feature/atlas-generic-plugin-host-capabilities`, commit `59f77b64ebc822129f52534307232389a0e620a1`. No release DEV atualmente ativo, o catálogo do loader aprova as host capabilities Ticker descritas abaixo.
@@ -99,6 +99,16 @@ O contrato de workers supervisionados continua indisponível. Manter IMAP/SMTP e
 - Domínio de tickets, store SQLite isolada com outbox/triagem/cursor, reservas e estados duráveis, templates de email, UI cliente/admin, UI de triagem/outbox, adapters IMAP/SMTP TLS e testes concorrentes/recuperação.
 - Nenhum transporte real ou worker foi iniciado; configuração ausente mantém as capacidades inertes. O package não importa o Core internamente.
 - A instalação standalone já ocorreu. A integração autenticada de UI e os testes de fluxo live permanecem pendentes; a composição sintética local continua a cobrir tickets, autorização, Shell e estado desativado.
+
+## MC-LOGS-02 — Plugin Audit and Technical Events v1.0
+
+- Contrato consultado em `feature/mc-logs-02`, documento `docs/core/PLUGIN_AUDIT_LOG_CONTRACT_V1.md`, conteúdo identificado pelo GitHub SHA `9d1071b392e1824e7dd026555346a6d1e05ebb94`. A API é `context.services.audit.emit(event, fields)` para eventos duráveis e `emit_log(...)` para diagnóstico técnico best-effort. A origem do plugin, ator, conta e correlation ID são atribuídos pelo Core. A Central é read-only em `/dashboard/admin/logs-audit`; o contrato não exige alterações ao Core nem registo do plugin.
+- O Ticker liga eventos de criação, resposta registada no ticket, nota interna, estado, prioridade, encerramento e recusas de autorização ao sink Core. Metadados limitam-se a operation, permission, state, resource type e hash SHA-256 do ID do ticket. Não são enviados assunto, corpo, notas internas, endereços, IDs crus ou texto de exceção.
+- Falhas excepcionais de processamento/entrega do gateway usam `emit_log` best-effort, sem mensagem, destinatário ou segredo. Triagem normal de mensagens não autenticadas continua um resultado de segurança esperado e não é registada como falha técnica. IMAP, SMTP e workers permanecem desligados.
+- A funcionalidade de atribuição de tickets não existe no domínio/UI Ticker atual (não há assignee nem ação autorizada); por isso não há evento `ticket.assigned` até a funcionalidade existir. Não se cria estado de atribuição apenas para emitir um log.
+- A emissão durável ocorre depois da gravação do ticket/resposta/estado na store Ticker e a store do Core é independente. O contrato não define transação distribuída; se o sink Core falhar depois da gravação local, o sink lança `AuditSinkUnavailable` e a operação HTTP pode apresentar erro apesar da gravação Ticker concluída. Um teste sintético valida esta semântica; não existe transação distribuída no contrato atual.
+- A disponibilidade efetiva do sink MC-LOGS-02 na composição DEV e a presença dos eventos na Central ainda não foram verificadas nesta sessão; requerem validação pós-instalação autenticada.
+- Build candidato local: distribuição/manifesto 1.4.4; wheel `47flare_ticker_plugin-1.4.4-py3-none-any.whl`, SHA-256 `b7d1120ccede1ee1fa992d01dbb197287a06b0ab830e1854683ba1f76f798e4c`. CPython local 3.12.14, instalação isolada e `pip check` passaram; suite Ticker 113/113 e suite do checkout 459 aprovadas (17 skips). Isto ainda não significa wheel publicada/instalada no DEV.
 
 ## Instalação host-owned DEV — 2026-11-26
 

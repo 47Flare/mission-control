@@ -98,6 +98,48 @@ class TickerPluginTests(unittest.TestCase):
         with self.db.connect() as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM gateway_ingest').fetchone()[0], 0)
 
+    def test_gateway_failure_uses_core_best_effort_log_without_message_content(self):
+        class Audit:
+            def __init__(self): self.calls = []
+            def emit_log(self, event, fields, *, context=None):
+                self.calls.append((event, fields, context))
+                return True
+        audit = Audit()
+        plugin = TickerPlugin(config=TickerConfig(enabled=True, automatic_processing=True),
+                              store=SQLiteStore(self.db), core=FakeCore(), support=None)
+        plugin.audit_sink = audit
+        result = plugin.ingest(self.envelope())
+        self.assertEqual((result.status, result.reason), ('triage', 'support_unavailable'))
+        # Triage is an expected fail-safe outcome; it is not an operational exception.
+        self.assertEqual(audit.calls, [])
+
+        class BrokenGateway:
+            def ingest(self, _envelope):
+                raise AdapterUnavailable('support_unavailable')
+        plugin.gateway = BrokenGateway()
+        result = plugin.ingest(self.envelope(2))
+        self.assertEqual(result.status, 'unavailable')
+        event, fields, context = audit.calls[0]
+        self.assertEqual(event, 'gateway.processing_failed')
+        self.assertEqual(fields['category'], 'operations')
+        self.assertEqual(fields['result'], 'unavailable')
+        self.assertEqual(fields['severity'], 'error')
+        self.assertEqual(fields['metadata'], {
+            'service': 'ticker.email_gateway', 'operation': 'inbound_process',
+            'feature': 'email_gateway'})
+        self.assertIsNone(context)
+        self.assertNotIn('Preciso de ajuda', repr(audit.calls))
+        class CrashingGateway:
+            def ingest(self, _envelope):
+                raise RuntimeError('private message body and smtp-password')
+        plugin.gateway = CrashingGateway()
+        with self.assertRaisesRegex(RuntimeError, 'private message body'):
+            plugin.ingest(self.envelope(3))
+        event, fields, _context = audit.calls[-1]
+        self.assertEqual((event, fields['result']), ('gateway.processing_failed', 'failed'))
+        self.assertNotIn('private message body', repr(audit.calls))
+        self.assertNotIn('smtp-password', repr(audit.calls))
+
     def test_worker_configuration_cannot_start_an_unimplemented_worker(self):
         with self.assertRaisesRegex(ValueError, 'workers are not implemented'):
             TickerConfig(enabled=True, workers_enabled=True)

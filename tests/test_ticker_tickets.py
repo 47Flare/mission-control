@@ -42,6 +42,57 @@ class TicketDomainTests(unittest.TestCase):
         updated = self.service.update(self.admin, first.id, status='waiting_customer', priority='high')
         self.assertEqual((updated.status, updated.priority), ('waiting_customer', 'high'))
 
+    def test_core_audit_events_are_sanitized_and_cover_ticket_changes(self):
+        class Audit:
+            def __init__(self): self.events = []
+            def emit(self, event, fields, *, context=None):
+                self.events.append((event, fields, context))
+        audit = Audit()
+        resolved = object()
+        service = TicketService(self.repository, self.auth, audit_sink=audit,
+                                account_context_resolver=lambda account_id: resolved)
+        ticket = service.create(self.client, 'acct-a', 'Private subject', 'Private body')
+        service.reply(self.client, ticket.id, 'Private reply')
+        service.reply(self.admin, ticket.id, 'Private internal note', internal=True)
+        service.update(self.admin, ticket.id, status='closed', priority='urgent')
+        names = [entry[0] for entry in audit.events]
+        self.assertEqual(names, ['ticket.created', 'ticket.reply_added',
+                                 'ticket.internal_note_added', 'ticket.state_changed',
+                                 'ticket.closed', 'ticket.priority_changed'])
+        serialized = repr(audit.events)
+        for secret_text in ('Private subject', 'Private body', 'Private reply', 'Private internal note'):
+            self.assertNotIn(secret_text, serialized)
+        for _event, fields, _context in audit.events:
+            metadata = fields['metadata']
+            self.assertNotIn(ticket.id, repr(metadata))
+            self.assertRegex(metadata['resource_hash'], r'^sha256/[a-f0-9]{64}$')
+        admin_event = next(entry for entry in audit.events if entry[0] == 'ticket.closed')
+        self.assertIs(admin_event[2], resolved)
+
+    def test_authorization_refusal_emits_only_safe_core_audit_metadata(self):
+        class Audit:
+            def __init__(self): self.events = []
+            def emit(self, event, fields, *, context=None): self.events.append((event, fields))
+        audit = Audit()
+        self.auth.denied.add((self.client.user_id, 'ticker:create', 'acct-a'))
+        service = TicketService(self.repository, self.auth, audit_sink=audit)
+        with self.assertRaises(PermissionError):
+            service.create(self.client, 'acct-a', 'Private', 'Private body')
+        self.assertEqual(audit.events[0][0], 'ticket.operation_denied')
+        self.assertEqual(audit.events[0][1]['result'], 'denied')
+        self.assertEqual(audit.events[0][1]['metadata'],
+                         {'operation': 'create', 'permission': 'ticker:create'})
+
+    def test_core_durable_audit_failure_is_sanitized_but_not_transactional(self):
+        class UnavailableAudit:
+            def emit(self, _event, _fields, *, context=None):
+                raise RuntimeError('plugin_audit_unavailable')
+        service = TicketService(self.repository, self.auth, audit_sink=UnavailableAudit())
+        with self.assertRaisesRegex(RuntimeError, '^plugin_audit_unavailable$'):
+            service.create(self.client, 'acct-a', 'Synthetic subject', 'Synthetic body')
+        # Core and plugin stores have no shared transaction in the public contract.
+        self.assertEqual(len(self.repository.list_tickets(owner_account_id='acct-a')), 1)
+
     def test_resource_registry_uses_own_service_and_safe_metadata(self):
         class Registry:
             def __init__(self): self.calls = []

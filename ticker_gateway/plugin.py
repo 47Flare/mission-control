@@ -37,6 +37,7 @@ class TickerPlugin:
         # An interface-only port is not an operational transport implementation.
         self.inbound_transport = inbound_transport
         self.ticket_service = ticket_service
+        self.audit_sink = None
         self.ticket_repository = None
         self._resource_registry = None
         self._account_context_resolver = None
@@ -102,12 +103,14 @@ class TickerPlugin:
         context.add_permission('ticker:reply')
         context.add_permission('ticker:admin')
         services = getattr(context, 'services', None)
+        self.audit_sink = getattr(services, 'audit', None)
+        ports = getattr(services, 'plugin_ports', {}) if services is not None else {}
+        self._account_context_resolver = (
+            ports.get('core.account_context') if isinstance(ports, Mapping) else None)
         identity_service = getattr(services, 'identity', None)
         identity_provider = getattr(identity_service, 'current_identity', lambda: None)
         if self.ticket_service is None:
-            ports = getattr(services, 'plugin_ports', {}) if services is not None else {}
             storage = ports.get('core.plugin_storage') if isinstance(ports, Mapping) else None
-            self._account_context_resolver = ports.get('core.account_context') if isinstance(ports, Mapping) else None
             self._resource_registry = getattr(context, 'resources', None)
             if storage is not None and callable(getattr(storage, 'connect', None)) and services is not None:
                 authorization = CoreTicketAuthorization(services, identity_provider)
@@ -116,8 +119,16 @@ class TickerPlugin:
                 self.ticket_service = TicketService(
                     self.ticket_repository, authorization,
                     resource_registry=self._resource_registry,
-                    account_context_resolver=self._account_context_resolver)
-        elif self.ticket_service is not None:
+                    account_context_resolver=self._account_context_resolver,
+                    audit_sink=self.audit_sink)
+        elif isinstance(self.ticket_service, TicketService):
+            # Preserve injected domain services while giving the standard
+            # TicketService implementation the Core-owned audit port.
+            if getattr(self.ticket_service, 'audit_sink', None) is None:
+                self.ticket_service.audit_sink = self.audit_sink
+            if (getattr(self.ticket_service, 'account_context_resolver', None) is None
+                    and callable(self._account_context_resolver)):
+                self.ticket_service.account_context_resolver = self._account_context_resolver
             self._resource_registry = getattr(context, 'resources', None)
         ticket_bp = create_ticket_blueprint(self.ticket_service, identity_provider, self.smtp_transport)
         context.add_blueprint(ticket_bp, policies={
@@ -207,7 +218,27 @@ class TickerPlugin:
         try:
             return self.gateway.ingest(envelope)
         except AdapterUnavailable as exc:
+            self._emit_gateway_failure('unavailable', reason_code=(
+                'integration_not_configured' if exc.code in {'mail_service_unavailable', 'core_unavailable'}
+                else 'upstream_unavailable'))
             return IngestResult('unavailable', envelope.origin.source_key, reason=exc.code)
+        except Exception:
+            self._emit_gateway_failure('failed')
+            raise
+
+    def _emit_gateway_failure(self, result, reason_code=None):
+        sink = self.audit_sink
+        emit_log = getattr(sink, 'emit_log', None)
+        if not callable(emit_log):
+            return False
+        fields = {
+            'category': 'operations', 'result': result, 'severity': 'error',
+            'metadata': {'service': 'ticker.email_gateway', 'operation': 'inbound_process',
+                         'feature': 'email_gateway'},
+        }
+        if reason_code:
+            fields['reason_code'] = reason_code
+        return bool(emit_log('gateway.processing_failed', fields))
 
     def prepare_public_reply(self, message_id):
         if not self.config.enabled:
@@ -217,7 +248,10 @@ class TickerPlugin:
         try:
             result = self.gateway.prepare_public_reply(message_id)
         except AdapterUnavailable:
+            self._emit_gateway_failure('unavailable', 'upstream_unavailable')
             return 'unavailable'
+        if result == 'enqueue_failed':
+            self._emit_gateway_failure('failed')
         if result == 'unavailable' and not self.status.support_available:
             return 'support_unavailable'
         if result == 'unavailable' and not self.status.core_available:
@@ -236,9 +270,13 @@ class TickerPlugin:
         if not self.status.core_available:
             return 'core_unavailable'
         try:
-            return self.gateway.dispatch_one(outbox_id)
+            result = self.gateway.dispatch_one(outbox_id)
         except AdapterUnavailable:
+            self._emit_gateway_failure('unavailable', 'upstream_unavailable')
             return 'adapter_temporarily_unavailable'
+        if result in {'failed', 'uncertain'}:
+            self._emit_gateway_failure(result)
+        return result
 
     def reconcile_uncertain(self, administrator, attempt_id, decision, evidence):
         if not self.config.enabled:

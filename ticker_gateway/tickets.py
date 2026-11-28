@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
 from typing import Protocol, Sequence
+import hashlib
 import sqlite3
 
 
@@ -83,12 +84,43 @@ class TicketRepository(Protocol):
 class TicketService:
     """Domain use cases; repository and Core authorization are injected."""
     def __init__(self, repository: TicketRepository, authorization: TicketAuthorizationPort,
-                 resource_registry=None, account_context_resolver=None):
+                 resource_registry=None, account_context_resolver=None, audit_sink=None):
         self.repository = repository
         self.authorization = authorization
         self.resource_registry = resource_registry
         self.account_context_resolver = account_context_resolver
+        self.audit_sink = audit_sink
         self.resource_registration_status = 'unavailable' if resource_registry is None else 'ready'
+
+    def _audit(self, actor, event, result, operation, ticket=None, *, permission=None,
+               state=None, category='operations', severity='info'):
+        """Send bounded metadata to the Core sink; never include ticket/message text or IDs."""
+        if self.audit_sink is None:
+            return
+        metadata = {'operation': operation}
+        if permission:
+            metadata['permission'] = permission
+        if ticket is not None:
+            metadata.update({
+                'resource_type': 'ticket',
+                'resource_hash': 'sha256/' + hashlib.sha256(ticket.id.encode('utf-8')).hexdigest(),
+            })
+        if state:
+            metadata['state'] = state
+        context = None
+        if actor is not None and actor.is_superadmin and ticket is not None:
+            resolver = self.account_context_resolver
+            if callable(resolver):
+                context = resolver(ticket.owner_account_id)
+        fields = {'category': category, 'result': result, 'severity': severity,
+                  'metadata': metadata}
+        self.audit_sink.emit(event, fields, context=context)
+
+    def _denied(self, actor, operation, permission, ticket=None):
+        # Core is responsible for route-policy refusals. This covers additional
+        # ownership and use-case checks that occur after a plugin route is entered.
+        self._audit(actor, 'ticket.operation_denied', 'denied', operation, ticket,
+                    permission=permission, category='authorization', severity='warning')
 
     def _register_resource(self, actor, ticket, *, client_permission='ticker:create'):
         """Index only a safe reference; the private repository remains authoritative."""
@@ -136,8 +168,11 @@ class TicketService:
                message_id: str | None = None, in_reply_to: str | None = None,
                references: tuple[str, ...] = ()) -> Ticket:
         if not owner_account_id or (not actor.is_superadmin and actor.account_id != owner_account_id):
+            self._denied(actor, 'create', 'ticker:create')
             raise PermissionError('account_scope_denied')
-        if not self.authorization.authorize_ticket(actor, 'ticker:admin' if actor.is_superadmin else 'ticker:create', owner_account_id):
+        create_permission = 'ticker:admin' if actor.is_superadmin else 'ticker:create'
+        if not self.authorization.authorize_ticket(actor, create_permission, owner_account_id):
+            self._denied(actor, 'create', create_permission)
             raise PermissionError('authorization_denied')
         subject, body = self._text(subject, MAX_SUBJECT), self._text(body, MAX_BODY)
         if priority not in PRIORITIES:
@@ -146,6 +181,8 @@ class TicketService:
             raise ValueError('invalid_service')
         ticket = self.repository.create_ticket(owner_account_id, subject, service, priority, actor, body,
                                                message_id, in_reply_to, tuple(references))
+        self._audit(actor, 'ticket.created', 'created', 'create', ticket,
+                    permission=create_permission, state=ticket.status)
         self._register_resource(actor, ticket)
         return ticket
 
@@ -155,6 +192,7 @@ class TicketService:
             return None
         permission = 'ticker:admin' if actor.is_superadmin else 'ticker:view'
         if (not actor.is_superadmin and actor.account_id != ticket.owner_account_id) or not self.authorization.authorize_ticket(actor, permission, ticket.owner_account_id):
+            self._denied(actor, 'view', permission, ticket)
             raise PermissionError('authorization_denied')
         self._register_resource(actor, ticket, client_permission='ticker:view')
         return ticket
@@ -234,27 +272,47 @@ class TicketService:
         if ticket.status == 'closed':
             raise ValueError('ticket_closed')
         if internal and not actor.is_superadmin:
+            self._denied(actor, 'add_internal_note', 'ticker:manage', ticket)
             raise PermissionError('internal_note_forbidden')
         permission = 'ticker:admin' if actor.is_superadmin else 'ticker:reply'
         if not self.authorization.authorize_ticket(actor, permission, ticket.owner_account_id):
+            self._denied(actor, 'reply', permission, ticket)
             raise PermissionError('authorization_denied')
         body = self._text(body, MAX_BODY)
-        return self.repository.add_message(ticket_id, actor, body, internal,
-                                           message_id, in_reply_to, tuple(references))
+        message = self.repository.add_message(ticket_id, actor, body, internal,
+                                              message_id, in_reply_to, tuple(references))
+        event = 'ticket.internal_note_added' if internal else 'ticket.reply_added'
+        result = 'created'
+        self._audit(actor, event, result, 'add_internal_note' if internal else 'reply', ticket,
+                    permission=permission, state=ticket.status,
+                    category='administration' if internal else 'operations')
+        return message
 
     def update(self, actor: TicketActor, ticket_id: str, *, status=None, priority=None):
         if not actor.is_superadmin:
+            self._denied(actor, 'update', 'ticker:manage')
             raise PermissionError('admin_only')
         ticket = self.get(actor, ticket_id)
         if ticket is None:
             return None
         if not self.authorization.authorize_ticket(actor, 'ticker:manage', ticket.owner_account_id):
+            self._denied(actor, 'update', 'ticker:manage', ticket)
             raise PermissionError('authorization_denied')
         if status is not None and status not in STATUSES:
             raise ValueError('invalid_status')
         if priority is not None and priority not in PRIORITIES:
             raise ValueError('invalid_priority')
         updated = self.repository.update_ticket(ticket_id, actor, status, priority)
+        if updated.status != ticket.status:
+            self._audit(actor, 'ticket.state_changed', 'updated', 'change_state', updated,
+                        permission='ticker:manage', state=updated.status, category='administration')
+            if updated.status == 'closed':
+                self._audit(actor, 'ticket.closed', 'updated', 'close', updated,
+                            permission='ticker:manage', state=updated.status,
+                            category='administration')
+        if updated.priority != ticket.priority:
+            self._audit(actor, 'ticket.priority_changed', 'updated', 'change_priority', updated,
+                        permission='ticker:manage', category='administration')
         self._register_resource(actor, updated)
         return updated
 

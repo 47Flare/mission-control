@@ -21,7 +21,10 @@ class CoreV1ContextFake:
         self.menus = []
         self.authenticated = True
         self.allowed = True
-        self.services = SimpleNamespace(identity=SimpleNamespace(current_identity=lambda: None), plugin_ports={})
+        self.services = SimpleNamespace(identity=SimpleNamespace(current_identity=lambda: None),
+                                        audit=SimpleNamespace(emit=lambda *_args, **_kwargs: None,
+                                                              emit_log=lambda *_args, **_kwargs: True),
+                                        plugin_ports={})
 
     def add_permission(self, permission):
         self.permissions.append(permission)
@@ -58,7 +61,7 @@ class CoreV1PluginContractTests(unittest.TestCase):
     def test_manifest_matches_core_v1_shape_and_peers_are_optional(self):
         manifest = self.manifest()
         self.assertEqual(manifest['name'], 'ticker')
-        self.assertEqual(manifest['version'], '1.4.3')
+        self.assertEqual(manifest['version'], '1.4.4')
         self.assertEqual(manifest['entrypoint'], 'ticker_gateway:create_plugin')
         self.assertEqual(manifest['api_min'], '1.1.0')
         self.assertEqual(manifest['api_max'], '1.1.0')
@@ -100,6 +103,7 @@ class CoreV1PluginContractTests(unittest.TestCase):
         self.assertIn('/admin/ticker/status', {rule.rule for rule in context.app.url_map.iter_rules()})
         self.assertEqual(plugin.lifecycle_state, 'registered')
         self.assertTrue(plugin.status.routes_mounted)
+        self.assertIs(plugin.audit_sink, context.services.audit)
 
     def test_status_route_is_limited_and_reports_disabled_state(self):
         context = CoreV1ContextFake()
@@ -163,6 +167,7 @@ class CoreV1PluginContractTests(unittest.TestCase):
             plugin = adapter.plugin
             adapter.register(context)
             self.assertIsNotNone(plugin.ticket_service)
+            self.assertIs(plugin.ticket_service.audit_sink, context.services.audit)
             adapter.initialize(context)
             db = plugin.ticket_repository._connect()
             try:
