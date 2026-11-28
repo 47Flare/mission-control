@@ -47,6 +47,19 @@ _PLUGIN_CONFIG_DATABASE = "plugin-config.sqlite3"
 _PLUGIN_CONFIG_KEY = "plugin-config.key"
 
 
+def _customer_storage_port_is_approved(manager, pending_sources, plugin_id, port_key):
+    """Check the host capability declaration during and after composition.
+
+    Standalone asks for scoped ports before publishing the manager reference.
+    At that point the trusted source map is the authoritative approval.
+    """
+    source = (manager.sources.get(plugin_id) if manager is not None
+              else pending_sources.get(plugin_id))
+    if source is None or port_key not in source.port_keys:
+        return False
+    return bool(manager is None or manager.states.get(plugin_id) == "enabled")
+
+
 def _standalone_resource_admin_authorization_live(*, auth, account_context,
         actor_id, session_version, account_id, plugin_policy, operation_policy,
         resource_id):
@@ -508,16 +521,8 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
 
     def customer_storage_port_approved(plugin_id, port_key):
         manager = plugin_manager_ref.get("manager")
-        source = (manager.sources.get(plugin_id) if manager is not None
-                  else customer_storage_sources.get(plugin_id))
-        if source is None or port_key not in source.port_keys:
-            return False
-        # During initial composition the manager reference is not published
-        # until create_modular_dashboard_app returns. The manager itself only
-        # binds ports for enabled sources; once published, require its live
-        # state as well. record_measurement rechecks this approval on every
-        # write, and _resource independently requires the provider enabled.
-        return bool(manager is None or manager.states.get(plugin_id) == "enabled")
+        return _customer_storage_port_is_approved(
+            manager, customer_storage_sources, plugin_id, port_key)
 
     def customer_storage_audit(event, actor_id, account_id, _resource_ref, _result):
         administration.audit_customer_storage(actor_id, account_id, event)

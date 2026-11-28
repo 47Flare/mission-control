@@ -15,6 +15,7 @@ from core.plugin_registry import manifest_from_mapping
 from core.plugins import PluginSource
 from core.plugin_state import SQLitePluginStateStore
 from core.standalone import (StandaloneConfigurationError,
+                             _customer_storage_port_is_approved,
                              _validate_standalone_imports,
                              _standalone_client_context,
                              _sql_gateway_policy_is_ready,
@@ -142,6 +143,22 @@ def _fake_local_auth_module():
 
 
 class StandaloneCompositionTests(unittest.TestCase):
+    def test_customer_storage_approval_uses_trusted_sources_before_manager_publish(self):
+        source = types.SimpleNamespace(port_keys=("core.customer_storage",))
+        pending = {"maily": source}
+        self.assertTrue(_customer_storage_port_is_approved(
+            None, pending, "maily", "core.customer_storage"))
+        self.assertFalse(_customer_storage_port_is_approved(
+            None, pending, "maily", "core.resource_authorization"))
+
+        manager = types.SimpleNamespace(
+            sources=pending, states={"maily": "disabled"})
+        self.assertFalse(_customer_storage_port_is_approved(
+            manager, pending, "maily", "core.customer_storage"))
+        manager.states["maily"] = "enabled"
+        self.assertTrue(_customer_storage_port_is_approved(
+            manager, pending, "maily", "core.customer_storage"))
+
     def test_sql_gateway_readiness_recognizes_both_host_approved_targets(self):
         gateway = types.SimpleNamespace(
             certificates={"cert": "gateway-sql"},
