@@ -1,5 +1,15 @@
 # Proposta de integração — Domain Watcher
 
+## MC-DOMAIN-LOGS-01 — adoção do contrato MC-LOGS-02 (28-11-2026)
+
+O requisito de auditoria deste plugin já tem contrato oficial: Core API `context.services.audit.emit(event, fields)` para registos duráveis e `emit_log(event, fields)` para telemetria técnica best-effort, conforme `PLUGIN_AUDIT_LOG_CONTRACT_V1.md` publicado com `atlas-mc-logs-02-a4c7ea7`. Não se solicita API, esquema, tabela ou extensão nova ao Core.
+
+A candidata 0.2.6 traduz incidentes, alterações administrativas e recusas explícitas em `emit`; probes falhados, transições de estado e falhas operacionais/de entrega em `emit_log`. O Core atribui o plugin de origem, ator, conta autenticada e correlation ID. Metadados são tipados e allowlisted; referências a objetos são hashes curtos. A emissão de Logs é separada da publicação dos eventos de notificação N01, que continua idempotente e preserva a sua outbox. Nenhuma mensagem de email é criada pelo plugin.
+
+Limite de entrega: o sink `emit` não declara chave de idempotência nem transação partilhada com a store do plugin. Assim, a candidata evita duplicação no ciclo normal ao auditar apenas transições já persistidas, mas não afirma exactly-once perante queda do processo entre o commit do estado e a escrita do Core. Não se cria uma outbox de auditoria paralela; se o Core vier a oferecer emissão idempotente/transactional, pode ser adotada como melhoria futura sem alterar a semântica atual.
+
+Estado validado: 59 testes focados em mocks confirmam formato, transições, ausência de log em HTTP 200, `UNKNOWN` sem falso incidente, preservação e retry das notificações N01 e fallback de falha do sink. A suite completa passou com 1.166 testes/17 ignorados antes do teste adicional de retry, executado também com sucesso no conjunto focado. A consulta da Central Logs com evento live exige instalação da wheel 0.2.6 e validação Superadmin pós-publicação; não é alegada como concluída nesta alteração local.
+
 ## Estado dos contratos Atlas DEV
 
 Referência observada em DW-08: Core e worker usam a release `atlas-plugin-worker-composition-c5f0bfc`; Core API 1.1.0. Estão disponíveis storage com migrations, contexto/diretório de contas, `context.resources` e scheduler declarativo. A branch `feature/atlas-resource-registry` (`b4f8953`) não é a tree executada. Esta branch não altera o Core.

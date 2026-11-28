@@ -1,5 +1,32 @@
 # Domain Watcher — requisitos do Core e do Registry
 
+## MC-DOMAIN-LOGS-01 — contrato oficial confirmado (28-11-2026)
+
+A release ativa consultada pelo fluxo MC-DEVOPS-01 é `atlas-mc-logs-02-a4c7ea7` (commit `a4c7ea7ed1ae4c467b48a502dd9a3bfa2dbe7cd5`), com Core/worker ativos, health 200 e Domain Watcher 0.2.5 aplicado. O contrato normativo é `docs/core/PLUGIN_AUDIT_LOG_CONTRACT_V1.md` na branch `feature/mc-logs-02` do Core, commit `e343230441e9cad51b2150ab906e6545212dd2de`.
+
+O SDK oficial fornece `context.services.audit.emit(event, fields)` durável e `emit_log(event, fields)` técnico best-effort. A origem do plugin, ator, contexto de conta e correlation ID são resolvidos pelo Core. O plugin só envia os campos tipados aceites (`category`, `result`, `severity`, `reason_code`, `metadata`) e metadados allowlisted. Não é necessária alteração nem API adicional do Core.
+
+### Eventos emitidos pelo candidato 0.2.6
+
+| Evento | Stream | Condição |
+|---|---|---|
+| `domain-watcher.incident.opened` | audit | Incidente confirmado após o limiar de falhas |
+| `domain-watcher.incident.resolved` | audit | Incidente recuperado após o limiar de sucessos |
+| `domain-watcher.domain.state_changed` | log | Alteração efetiva do estado do monitor/domínio |
+| `domain-watcher.probe.failed` | log | Probe OFFLINE ou falha de transporte/DNS/TLS |
+| `domain-watcher.configuration.changed` | audit | Alteração de domínio, monitor, preferência, manutenção ou associação |
+| `domain-watcher.operation.denied` | audit | Recusa explícita de role/contexto dentro de handler do plugin |
+| `domain-watcher.operation.failed` | log | Operação de Resource Registry falhou |
+| `domain-watcher.event.delivery_failed` | log | Sink durável ou publisher Core Events reportou falha |
+
+Os eventos de estado e probe são técnicos (`emit_log`), com semântica best-effort definida pelo Core. Falhas normais de verificação não carregam texto de exceção; a razão técnica só é mapeada para códigos estáveis allowlisted. IDs são hashes curtos em `resource_hash`; URLs, FQDN, account IDs, payloads e segredos não são incluídos. Recusas de política tratadas pelo middleware Core permanecem da responsabilidade da auditoria do Core e não são duplicadas pelo plugin.
+
+Notificações N01 continuam a usar `context.events` e a outbox de notificações existente; auditorias não são reenviadas por esse publisher. Não há entrega de email pelo plugin.
+
+### Validação e bloqueios desta release candidata
+
+59 testes focados passaram no ambiente sintético: sequência de incidente/recuperação, separação entre auditoria e notificações, retry após falha de entrega, esquemas MC-LOGS-02, sucessos normais sem logs, `UNKNOWN` sem incidente, configuração, recusa e falha de escrita auditável. A suite completa passou com 1.166 testes e 17 ignorados antes do teste adicional de retry, validado depois no conjunto focado. O candidato não está ainda instalado; aceitação pelo Core live e consulta Superadmin da Central Logs permanecem por validar pós-publicação. A publicação da candidata e confirmação do caminho live permanecem o passo de entrega, não dependências de contrato.
+
 ## MC-PLUGIN-AUTONOMY-01 — atualização DEV (26-11-2026)
 
 Verificação read-only no Plugin Manager oficial `mc.47flare.com`: versão atual 0.2.4, Current/Desired/Applied = Active. A wheel 0.2.5 é apenas candidata local (SHA-256 `ebeef7c1469c0b67a7ca80c66a574998a74d9a64ba816b0e39ce3a6410f047ba`). Não instalar sem aprovação do hash/catálogo host-owned, confirmação da release e do lock concorrente, backup e executor host autorizado.

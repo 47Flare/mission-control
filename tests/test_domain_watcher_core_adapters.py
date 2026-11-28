@@ -106,7 +106,8 @@ class CoreAccountAdapterTests(unittest.TestCase):
                 identity=self.identity_service,
                 client_context=lambda: SimpleNamespace(access_account_id="acct-1"),
                 authorization=object(),
-                audit=SimpleNamespace(emit=lambda *_args, **_kwargs: None),
+                audit=SimpleNamespace(emit=lambda *_args, **_kwargs: None,
+                                      emit_log=lambda *_args, **_kwargs: True),
                 resources=resources)
             context = PluginContext("domain-watcher", services, CoreConfig(), stage)
             registered_tasks = []

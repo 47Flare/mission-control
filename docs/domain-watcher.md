@@ -1,5 +1,15 @@
 # Domain Watcher — manual técnico e estado
 
+## MC-DOMAIN-LOGS-01 — integração candidata MC-LOGS-02 (28-11-2026)
+
+- Core DEV confirmado pela ferramenta oficial MC-DEVOPS-01: release `atlas-mc-logs-02-a4c7ea7`, Core e worker ativos, health HTTP 200; Plugin Manager reporta Domain Watcher **0.2.5 Active**. Esta branch prepara a candidata **0.2.6**; ainda não instalada.
+- Contrato normativo: Core `feature/mc-logs-02`, commit `e343230441e9cad51b2150ab906e6545212dd2de`, `docs/core/PLUGIN_AUDIT_LOG_CONTRACT_V1.md`. `context.services.audit.emit(event, fields)` é a escrita durável; `emit_log` é best-effort técnico. O Core vincula `source_plugin`, ator, conta autenticada e correlation ID; o plugin não os envia.
+- Eventos auditáveis duráveis: `configuration.changed`, `operation.denied`, `incident.opened`, `incident.resolved`. Eventos técnicos: `domain.state_changed`, `probe.failed`, `operation.failed` e `event.delivery_failed`. O Core prefixa os códigos com `domain-watcher.` e apresenta os streams `audit`/`log` na Central.
+- Metadados limitados aos campos allowlisted do contrato. IDs de domínio/monitor/incidente são representados por `resource_hash`; URLs, FQDN, IDs de conta, payloads, exceções e segredos não são emitidos. `reason_code=admin_authorization_denied` é usado para recusas explícitas de role no plugin. Recusas feitas antes do handler pelas políticas Core mantêm-se na auditoria Core, sem evento duplicado do plugin.
+- A emissão de auditoria não publica `incident.opened`/`incident.resolved` através de `context.events`. O fluxo N01 existente continua a emitir apenas os quatro eventos declarados no manifesto e retém retries na outbox; as auditorias seguem o sink separado. Falhas na publicação Core Events geram um log técnico best-effort e não removem a outbox.
+- Sucessos HTTP normais não geram eventos. Falhas OFFLINE geram `probe.failed`; perda de observabilidade mantém o estado `UNKNOWN` e só regista transição se o estado mudar, nunca um falso incidente do website.
+- Testes focados desta candidata: `test_domain_watcher_audit.py`, `test_domain_watcher.py`, `test_domain_watcher_sqlite.py` e `test_domain_watcher_core_adapters.py`; resultado mais recente 59 aprovados. A suite completa (1.166 testes, 17 ignorados) passou antes do teste adicional de retry de entrega, que passou depois no conjunto focado. A instalação 0.2.6, registos na Central Logs live e validação autenticada do percurso incidente → Core → Logs continuam pendentes até publicação oficial.
+
 ## MC-PLUGIN-AUTONOMY-01 — verificação de instalação DEV (26-11-2026)
 
 - Plugin Manager em `https://mc.47flare.com/dashboard/admin/plugins`: `domain-watcher` instalado, compatível e `Atual=Ativo`, `Pretendido=Ativo`, `Aplicado=Ativo`, versão **0.2.4**. A candidata local 0.2.5 não está instalada.

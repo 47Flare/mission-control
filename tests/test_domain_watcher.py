@@ -345,7 +345,7 @@ class DomainWatcherTests(unittest.TestCase):
         package = Path(__file__).parents[1] / "domain_watcher"
         manifest = json.loads((package / "manifest.json").read_text(encoding="utf-8"))
         project = (package / "pyproject.toml").read_text(encoding="utf-8")
-        self.assertEqual(manifest["version"], "0.2.5")
+        self.assertEqual(manifest["version"], "0.2.6")
         self.assertIn(f'version = "{manifest["version"]}"', project)
         policies = {item["event"]: item for item in manifest["notification_events"]}
         self.assertEqual(set(policies), set(manifest["events"]))
@@ -412,7 +412,10 @@ class DomainWatcherTests(unittest.TestCase):
                                         "account_id": None, "subject_id": "admin-test"})()})(),
             "authorization": object()})()
         services.resources = resources
-        services.audit = type("Audit", (), {"emit": staticmethod(lambda *_a, **_kw: None)})()
+        services.audit = type("Audit", (), {
+            "emit": staticmethod(lambda *_a, **_kw: None),
+            "emit_log": staticmethod(lambda *_a, **_kw: True),
+        })()
         stage = type("Stage", (), {"blueprints": [], "menus": [], "permissions": []})()
         context = PluginContext("domain-watcher", services, CoreConfig(), stage)
         # Current notification-dispatcher SDK scopes this official publisher
@@ -542,8 +545,9 @@ class DomainWatcherTests(unittest.TestCase):
             "identity": type("IdentityPort", (), {"current_identity": lambda _self:
                 type("Identity", (), {"authenticated": True, "role": "superadmin",
                     "account_id": None, "subject_id": "admin-test"})()})(),
-            "authorization": object(), "audit": type("Audit", (),
-                {"emit": staticmethod(lambda *_a, **_kw: None)})()})()
+            "authorization": object(), "audit": type("Audit", (), {
+                "emit": staticmethod(lambda *_a, **_kw: None),
+                "emit_log": staticmethod(lambda *_a, **_kw: True)})()})()
         stage = type("Stage", (), {"blueprints": [], "menus": [], "permissions": []})()
         context = type("PluginContextV1", (), {
             "name": "domain-watcher", "services": context_services,
@@ -601,7 +605,8 @@ class DomainWatcherTests(unittest.TestCase):
                 type("Identity", (), {"authenticated": True, "role": "superadmin",
                     "account_id": None, "subject_id": "admin-test"})()})(),
             "authorization": object(),
-            "audit": type("Audit", (), {"emit": staticmethod(lambda *_a, **_kw: None)})(),
+            "audit": type("Audit", (), {"emit": staticmethod(lambda *_a, **_kw: None),
+                "emit_log": staticmethod(lambda *_a, **_kw: True)})(),
         })()
         stage = type("Stage", (), {"blueprints": [], "menus": [], "permissions": []})()
         context = type("Context", (), {"name": "domain-watcher", "services": services,
@@ -700,7 +705,8 @@ class DomainWatcherTests(unittest.TestCase):
                 "observability": Controls(), "clock": self.clock}},
                 "resources": domain_view, "identity": identity, "authorization": fixture.auth,
                 "client_context": fixture.client_context,
-                "audit": type("Audit", (), {"emit": staticmethod(lambda *_a, **_kw: None)})()})()
+                "audit": type("Audit", (), {"emit": staticmethod(lambda *_a, **_kw: None),
+                    "emit_log": staticmethod(lambda *_a, **_kw: True)})()})()
             stage = type("Stage", (), {"blueprints": [], "menus": [], "permissions": [],
                                        "assistant_actions": {}})()
             context = PluginContext("domain-watcher", services, CoreConfig(), stage,

@@ -17,12 +17,13 @@ class MonitorEngine:
     def __init__(self, repository, dns, transport, observability, events, clock, maintenance=None,
                  *, fail_threshold=2, recover_threshold=2, max_redirects=3,
                  max_response_bytes=65536, service_id_for_account=None,
-                 admin_notifications_suppressed=None):
+                 admin_notifications_suppressed=None, audit=None):
         self.repo, self.dns, self.transport = repository, dns, transport
         self.observability, self.events, self.clock = observability, events, clock
         self.maintenance = maintenance
         self.service_id_for_account = service_id_for_account
         self.admin_notifications_suppressed = admin_notifications_suppressed
+        self.audit = audit
         self.last_controls = {}
         self.fail_threshold, self.recover_threshold = fail_threshold, recover_threshold
         self.max_redirects, self.max_response_bytes = max_redirects, max_response_bytes
@@ -91,15 +92,21 @@ class MonitorEngine:
             if not monitor.enabled:
                 result = ProbeResult(monitor.id, self.clock.now(), "PAUSED")
                 with self.repo.transaction():
+                    prior_state = dict(self.repo.get_state("incident:" + monitor.id) or {})
                     self.repo.append_result(result)
                     self._transition(monitor.id, "PAUSED", None, None, monitor.domain_id, flush=False)
+                    current_state = dict(self.repo.get_state("incident:" + monitor.id) or {})
+                self._record_audit(monitor, result, prior_state, current_state)
                 outcomes.append(result)
                 continue
             if not observable:
                 result = ProbeResult(monitor.id, self.clock.now(), "UNKNOWN", error="observer_unhealthy")
                 with self.repo.transaction():
+                    prior_state = dict(self.repo.get_state("incident:" + monitor.id) or {})
                     self.repo.append_result(result)
                     self._transition(monitor.id, "UNKNOWN", None, None, monitor.domain_id, flush=False)
+                    current_state = dict(self.repo.get_state("incident:" + monitor.id) or {})
+                self._record_audit(monitor, result, prior_state, current_state)
                 outcomes.append(result)
                 continue
             try:
@@ -111,11 +118,37 @@ class MonitorEngine:
                 result = ProbeResult(monitor.id, self.clock.now(), "UNKNOWN", error="unsafe_target")
             with self.repo.transaction():
                 self.repo.append_result(result)
+                prior_state = dict(self.repo.get_state("incident:" + monitor.id) or {})
                 self._transition(monitor.id, result.state, result.status_code, result.latency_ms,
                                  monitor.domain_id, flush=False)
+                current_state = dict(self.repo.get_state("incident:" + monitor.id) or {})
+            self._record_audit(monitor, result, prior_state, current_state)
             outcomes.append(result)
         self._flush_events_for_monitors()
         return tuple(outcomes)
+
+    def _record_audit(self, monitor, result, prior, current):
+        if self.audit is None:
+            return
+        try:
+            if result.state == "OFFLINE" or (result.error and result.error != "observer_unhealthy"):
+                self.audit.probe_failed(monitor.id, result)
+            if prior.get("state", "UNKNOWN") != current.get("state", "UNKNOWN"):
+                self.audit.state_changed(monitor.domain_id, current.get("state", "UNKNOWN"))
+            previous_incident = prior.get("incident_id")
+            current_incident = current.get("incident_id")
+            if not previous_incident and current_incident:
+                self.audit.incident_transition(opened=True, monitor_id=monitor.id,
+                    incident_id=current_incident, status_code=result.status_code)
+            elif previous_incident and not current_incident:
+                incident = current.get("last_incident") or {}
+                self.audit.incident_transition(opened=False, monitor_id=monitor.id,
+                    incident_id=previous_incident,
+                    duration_seconds=incident.get("duration_seconds"))
+        except Exception:
+            # Audit outages must not interrupt probes, result persistence or
+            # the independent notification outbox.
+            pass
 
     def _flush_events_for_monitors(self):
         if callable(getattr(self.repo, "pending_events", None)):
@@ -276,6 +309,9 @@ class MonitorEngine:
                 attempt = getattr(self.repo, "mark_event_attempt", None)
                 if durable_outbox and callable(attempt):
                     attempt(item["idempotency_key"])
+                if (self.audit is not None and int(item.get("attempts", 0) or 0) == 0
+                        and callable(getattr(self.audit, "event_delivery_failed", None))):
+                    self.audit.event_delivery_failed(item.get("event_type", ""))
                 continue
             if durable_outbox:
                 self.repo.acknowledge_event(item["idempotency_key"])

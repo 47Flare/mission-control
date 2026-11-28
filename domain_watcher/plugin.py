@@ -14,6 +14,7 @@ from .monitoring import (ControlTargetsObservability, MonitorEngine,
 from .monitor_admin import MaintenanceService, MonitorService
 from .preferences import NotificationPreferences
 from .contracts import MonitorRepository, RESOURCE_TYPE_DOMAIN
+from .audit import DomainAudit
 from .core_adapters import CoreAccountDirectoryAdapter
 from .sqlite_store import SQLiteDomainWatcherStore
 from .dns_resolver import DNSResolutionError, SystemDNSResolver
@@ -182,9 +183,11 @@ class DomainWatcherPlugin:
             monitor_pref = monitor_repository.get_state("notify-admin:" + monitor_id) or {}
             domain_pref = monitor_repository.get_state("notify-admin:" + domain_id) or {}
             return bool(monitor_pref.get("suppressed") or domain_pref.get("suppressed"))
+        audit = DomainAudit(context.services.audit)
         engine = (MonitorEngine(monitor_repository, dns, transport, observability, events, clock,
                                 maintenance, service_id_for_account=service_id_for_account,
-                                admin_notifications_suppressed=admin_notifications_suppressed)
+                                admin_notifications_suppressed=admin_notifications_suppressed,
+                                audit=audit)
                   if monitoring_ready else None)
         self._engine = engine
         register_task = getattr(context, "register_periodic_task", None)
@@ -206,9 +209,30 @@ class DomainWatcherPlugin:
 
         def emit_event(event_type, payload, key):
             if events is not None and event_type in CORE_NOTIFICATION_EVENTS:
-                events.emit(event_type, payload, key)
-            else:
-                context.services.audit.emit(event_type, {**payload, "event_key": key})
+                try:
+                    events.emit(event_type, payload, key)
+                except Exception:
+                    audit.event_delivery_failed(event_type)
+                return
+            operation = {
+                "domain_watcher.domain.verification_requested": "verification.request",
+                "domain_watcher.domain.verified": "verification.confirm",
+                "domain_watcher.domain.hosting_associated": "hosting.associate",
+                "domain_watcher.domain.hosting_disassociated": "hosting.disassociate",
+                "domain_watcher.domain.registered": "domain.register",
+                "domain_watcher.domain.renamed": "domain.rename",
+                "domain_watcher.domain.associated": "domain.associate",
+                "domain_watcher.domain.archived": "domain.archive",
+                "domain_watcher.monitor.created": "monitor.create",
+                "domain_watcher.monitor.updated": "monitor.update",
+                "domain_watcher.notification.preference_changed": "notification.preference",
+                "domain_watcher.maintenance.created": "maintenance.create",
+            }.get(event_type, "configuration.update")
+            resource_type = "monitor" if ".monitor." in event_type else "domain"
+            resource_id = payload.get("monitor_id") or payload.get("domain_id")
+            if ".maintenance." in event_type or ".notification." in event_type:
+                resource_type, resource_id = "configuration", None
+            audit.configuration_changed(operation, resource_type, resource_id)
 
         def request_data():
             data = request.get_json(silent=True)
@@ -253,8 +277,8 @@ class DomainWatcherPlugin:
             return item, None
 
         def audit_resource_error(event, resource_id, exc):
-            context.services.audit.emit(event,
-                {"resource_id": resource_id, "error": type(exc).__name__})
+            operation = "resource.invalidate" if event.endswith("invalidate_failed") else "resource.publish"
+            audit.operation_failed(operation, "domain", resource_id)
 
         def register_domain_resource(domain, service_id):
             if self._resources is None or domain is None or domain.archived or not domain.account_id:
@@ -532,6 +556,7 @@ class DomainWatcherPlugin:
             try:
                 account_id = active_account(item)
                 if item.role != "superadmin" and not account_id:
+                    audit.operation_denied("verification.confirm")
                     return jsonify(error="account_context_unavailable"), 403
                 domain = domain_service.confirm_verification(data.get("domain", ""), account_id)
                 service_id = provider_service_id(account_id)
@@ -539,7 +564,9 @@ class DomainWatcherPlugin:
                 emit_event("domain_watcher.domain.verified",
                     {"domain_id": domain.id, "account_id": account_id}, "domain-verified:" + domain.id)
                 return jsonify({"id": domain.id, "domain": domain.name, "verified": True}), 200
-            except PermissionError as exc: return jsonify(error=str(exc)), 403
+            except PermissionError as exc:
+                audit.operation_denied("verification.confirm")
+                return jsonify(error=str(exc)), 403
             except ValueError as exc: return jsonify(error=str(exc)), 409
 
             except ValueError as exc: return jsonify(error=str(exc)), 400
@@ -663,7 +690,9 @@ class DomainWatcherPlugin:
         def admin_add():
             item, failure = authorized("domain-watcher:admin")
             if failure: return failure
-            if item.role != "superadmin": return jsonify(error="forbidden"), 403
+            if item.role != "superadmin":
+                audit.operation_denied("domain.register")
+                return jsonify(error="forbidden"), 403
             data = request_data()
             account_id = data.get("account_id")
             if account_id == "": account_id = None
@@ -694,7 +723,9 @@ class DomainWatcherPlugin:
         def admin_edit_domain(domain_id):
             item, failure = authorized("domain-watcher:admin")
             if failure: return failure
-            if item.role != "superadmin": return jsonify(error="forbidden"), 403
+            if item.role != "superadmin":
+                audit.operation_denied("domain.rename")
+                return jsonify(error="forbidden"), 403
             data = request_data()
             domain = repository.get_domain(domain_id)
             if domain is None or domain.archived: return jsonify(error="domain_unavailable"), 404
@@ -720,7 +751,9 @@ class DomainWatcherPlugin:
         def admin_associate(domain_id):
             item, failure = authorized("domain-watcher:admin")
             if failure: return failure
-            if item.role != "superadmin": return jsonify(error="forbidden"), 403
+            if item.role != "superadmin":
+                audit.operation_denied("domain.associate")
+                return jsonify(error="forbidden"), 403
             data = request_data()
             account_id = data.get("account_id")
             if account_id == "": account_id = None
@@ -758,7 +791,9 @@ class DomainWatcherPlugin:
         def admin_archive(domain_id):
             item, failure = authorized("domain-watcher:admin")
             if failure: return failure
-            if item.role != "superadmin": return jsonify(error="forbidden"), 403
+            if item.role != "superadmin":
+                audit.operation_denied("domain.archive")
+                return jsonify(error="forbidden"), 403
             domain = repository.get_domain(domain_id)
             try:
                 if domain is not None and domain.account_id:
@@ -777,7 +812,9 @@ class DomainWatcherPlugin:
         def admin_run_once():
             item, failure = authorized("domain-watcher:admin")
             if failure: return failure
-            if item.role != "superadmin": return jsonify(error="forbidden"), 403
+            if item.role != "superadmin":
+                audit.operation_denied("probe.run", "monitor")
+                return jsonify(error="forbidden"), 403
             if engine is None: return jsonify(error="monitoring_adapters_unavailable"), 503
             return jsonify({"results": [r.__dict__ for r in engine.run_once()]}), 200
 
@@ -891,7 +928,9 @@ class DomainWatcherPlugin:
             administrative = bool_value(data.get("administrative"), default=False)
             if not administrative:
                 return jsonify(error="use_atlas_notification_preferences"), 409
-            if item.role != "superadmin": return jsonify(error="forbidden"), 403
+            if item.role != "superadmin":
+                audit.operation_denied("notification.preference")
+                return jsonify(error="forbidden"), 403
             enabled = bool_value(data.get("enabled"), default=None)
             if not isinstance(enabled, bool): return jsonify(error="enabled_boolean_required"), 400
             if administrative: preferences.set_admin_suppressed(scope, not enabled)
@@ -906,7 +945,9 @@ class DomainWatcherPlugin:
         def create_maintenance():
             item, failure = authorized("domain-watcher:admin")
             if failure: return failure
-            if item.role != "superadmin": return jsonify(error="forbidden"), 403
+            if item.role != "superadmin":
+                audit.operation_denied("maintenance.create", "configuration")
+                return jsonify(error="forbidden"), 403
             if maintenance is None: return jsonify(error="maintenance_store_unavailable"), 503
             data = request_data()
             try:
