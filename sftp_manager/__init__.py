@@ -1,6 +1,6 @@
 """47Flare Atlas SFTP Manager plugin package."""
 
-__version__ = "0.3.3"
+__version__ = "0.3.4"
 
 
 def create_plugin():

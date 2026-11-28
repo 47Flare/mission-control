@@ -84,7 +84,7 @@ class SftpManager:
             report("input_validation", exc)
             raise
         try:
-            pending = self.repository.find_pending_create(
+            pending = self._find_pending_create(
                 hosting.client_id, hosting.hosting_id, principal_id, label, normalized)
         except Exception as exc:
             report("pending_recovery_lookup", exc)
@@ -156,6 +156,28 @@ class SftpManager:
             report("audit_create_completed", exc)
             raise
         return active
+
+    def _find_pending_create(self, client_id, hosting_id, principal_id, label,
+                             public_key):
+        # The host-owned repository port predates this optimized lookup. Keep
+        # compatibility with its published list_accesses contract; never query
+        # Core storage directly or widen the account/hosting/principal scope.
+        finder = getattr(self.repository, "find_pending_create", None)
+        if callable(finder):
+            return finder(client_id, hosting_id, principal_id, label, public_key)
+        accesses = self.repository.list_accesses(
+            client_id, hosting_id, limit=100, principal_id=principal_id)
+        matches = tuple(access for access in accesses
+            if isinstance(access, SftpAccess)
+            and access.status == "pending"
+            and access.client_id == client_id
+            and access.hosting_id == hosting_id
+            and access.principal_id == principal_id
+            and access.label == label
+            and access.public_key == public_key)
+        if len(matches) > 1:
+            raise RuntimeError("More than one matching pending SFTP creation exists.")
+        return matches[0] if matches else None
 
     def revoke_access(self, hosting: SftpHosting, access: SftpAccess,
                       idempotency_key: str) -> SftpAccess:

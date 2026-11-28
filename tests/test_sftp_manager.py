@@ -425,6 +425,36 @@ class SftpManagerServiceTests(unittest.TestCase):
         self.assertEqual(len(self.repository.rows), 1)
         self.assertEqual(self.agent.calls, [])
 
+    def test_pending_create_recovery_uses_published_host_repository_port(self):
+        class HostRepositoryPort:
+            def __init__(self, repository):
+                self._repository = repository
+
+            def __getattr__(self, name):
+                if name == "find_pending_create":
+                    raise AttributeError(name)
+                return getattr(self._repository, name)
+
+        class RejectingAudit:
+            def emit(self, *_args, **_kwargs):
+                raise ValueError("audit metadata rejected")
+
+        host_port = HostRepositoryPort(self.repository)
+        manager = SftpManager(host_port, self.agent, Clock())
+        manager.audit = RejectingAudit()
+        original_operation = str(uuid.uuid4())
+        with self.assertRaises(ValueError):
+            manager.create_access(HOSTING, "host port request", public_key(),
+                original_operation, principal_id="owner-a")
+        manager.audit = None
+
+        resumed = manager.create_access(HOSTING, "host port request", public_key(),
+            str(uuid.uuid4()), principal_id="owner-a", max_active_accesses=1)
+        self.assertEqual(resumed.status, "active")
+        self.assertEqual(resumed.operation_id, original_operation)
+        self.assertEqual(len(self.repository.rows), 1)
+        self.assertEqual(self.agent.calls[0][4], original_operation)
+
     def test_idempotent_retry_uses_same_operation_id(self):
         op = str(uuid.uuid4())
         first = self.manager.create_access(HOSTING, "test", public_key(), op)
