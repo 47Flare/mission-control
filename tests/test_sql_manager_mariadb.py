@@ -518,6 +518,7 @@ class SignonBrokerMariaDBAdapterIntegrationTests(unittest.TestCase):
                 "database_name": "acctadb_demo", "server_id": "srv-lab",
             },
             sql_provider=Provider(), storage=LeaseStorage(),
+            audit=type("Audit", (), {"emit": lambda _self, _event, _fields: None})(),
             clock=lambda: now, lease_seconds=60, phpmyadmin_host="localhost",
         )
 

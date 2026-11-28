@@ -95,7 +95,4 @@ def authorized_resource_operation(context, *, account_id, resource_id,
             except Exception:
                 revoked = False
             if revoked is not True and callable(audit):
-                try:
-                    audit("sql_manager.admin_authorization_revoke", "retry", resource_id)
-                except Exception:
-                    pass
+                audit("sql_manager.admin_authorization_revoke", "pending", resource_id)

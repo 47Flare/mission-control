@@ -99,6 +99,30 @@ class FakeProvider:
         return self.adapter
 
 
+class StrictAudit:
+    allowed_fields = {"category", "result", "severity", "reason_code", "metadata"}
+    allowed_results = {"success", "allowed", "denied", "revoked", "issued", "created",
+                       "updated", "deleted", "failed", "pending", "applied", "recorded",
+                       "accepted", "rejected", "expired", "unavailable", "rotated",
+                       "disabled", "enabled", "consumed", "sent", "uncertain", "blocked"}
+    metadata_fields = {"resource_type", "resource_hash", "operation", "permission", "target",
+                       "service", "state", "feature", "status_code", "duration_ms", "count",
+                       "bytes"}
+
+    def __init__(self, events):
+        self.events = events
+        self.fail_result = None
+
+    def emit(self, event, fields, *, context=None):
+        if set(fields) - self.allowed_fields or fields.get("result") not in self.allowed_results:
+            raise ValueError("plugin audit contract violation")
+        if set(fields.get("metadata", {})) - self.metadata_fields:
+            raise ValueError("plugin audit metadata contract violation")
+        if fields.get("result") == self.fail_result:
+            raise RuntimeError("synthetic audit sink failure")
+        self.events.append((event, dict(fields)))
+
+
 class SignonBrokerTests(unittest.TestCase):
     def setUp(self):
         self.now = datetime(2026, 11, 18, 12, 0, 0, tzinfo=timezone.utc)
@@ -106,11 +130,12 @@ class SignonBrokerTests(unittest.TestCase):
         self.storage = MemoryLeaseStorage()
         self.receipts = {"R" * 48: self.claims()}
         self.events = []
+        self.audit = StrictAudit(self.events)
         self.broker = CredentialBroker(
             receipt_redeemer=self.redeem,
             database_resolver=self.resolve_database,
             sql_provider=FakeProvider(self.adapter), storage=self.storage,
-            audit=type("Audit", (), {"emit": lambda _self, event, fields: self.events.append((event, fields))})(),
+            audit=self.audit,
             clock=lambda: self.now, lease_seconds=60, phpmyadmin_host="10.0.0.7")
 
     def claims(self):
@@ -140,6 +165,23 @@ class SignonBrokerTests(unittest.TestCase):
         self.assertNotIn("password", self.storage.get(result["lease_id"]))
         self.assertTrue(result["password"])
         self.assertRegex(result["username"], r"^a_pma[0-9a-f]{20}$")
+        self.assertEqual([fields["result"] for _event, fields in self.events],
+                         ["pending", "success"])
+        self.assertNotIn("resource-a", repr(self.events))
+        self.assertTrue(self.events[0][1]["metadata"]["resource_hash"].startswith("sha256/"))
+
+    def test_required_audit_failure_blocks_temporary_user_creation(self):
+        self.audit.fail_result = "pending"
+        with self.assertRaisesRegex(BrokerError, "audit_unavailable"):
+            self.broker.issue("R" * 48, "a_client")
+        self.assertEqual(self.adapter.created, [])
+
+    def test_completion_audit_failure_revokes_new_temporary_lease(self):
+        self.audit.fail_result = "success"
+        with self.assertRaisesRegex(BrokerError, "audit_unavailable"):
+            self.broker.issue("R" * 48, "a_client")
+        self.assertEqual(self.adapter.created, [])
+        self.assertEqual(len(self.adapter.revoked), 1)
 
     def test_write_target_uses_bounded_effective_privileges_and_binds_lease(self):
         write_claims = {**self.claims(), "permission": "sql-manager:sql-write",

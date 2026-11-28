@@ -17,6 +17,7 @@ from typing import Callable, Protocol
 
 from .errors import MariaDBError
 from .policy import validate_identifier, validate_privileges
+from .audit import SqlAuditUnavailable, emit_sql_event
 
 
 _OPAQUE = re.compile(r"[A-Za-z0-9_-]{32,256}\Z")
@@ -278,12 +279,13 @@ class CredentialBroker:
         self._ttl = lease_seconds
         self._pma_host = phpmyadmin_host
 
-    def _emit(self, event, result):
-        if self._audit is not None:
-            try:
-                self._audit.emit(event, {"result": result})
-            except Exception:
-                pass
+    def _emit(self, event, result, *, resource_id=None, operation=None,
+              permission=None, required=False, operation_completed=False):
+        return emit_sql_event(
+            self._audit, event, result, resource_id=resource_id,
+            resource_type="database" if resource_id else None,
+            operation=operation, permission=permission, required=required,
+            operation_completed=operation_completed)
 
     def issue(self, receipt: str, source_username: str) -> dict:
         if not isinstance(receipt, str) or _OPAQUE.fullmatch(receipt) is None:
@@ -329,6 +331,9 @@ class CredentialBroker:
                                            _PRIVILEGES_BY_PERMISSION[claims.permission]))
             if not privileges:
                 raise BrokerError("no_effective_database_privileges")
+            self._emit("sql_manager.signon_issue", "pending",
+                       resource_id=claims.resource_id, operation=claims.operation,
+                       permission=claims.permission, required=True)
             temp_user = self._temporary_user(prefix)
             password = secrets.token_urlsafe(36)
             lease_id = secrets.token_urlsafe(32)
@@ -382,12 +387,27 @@ class CredentialBroker:
                            else "sql_manager.signon_issue_write"
                            if claims.permission == _WRITE_PERMISSION
                            else "sql_manager.signon_issue_read")
-            self._emit(audit_event, "succeeded")
+            try:
+                self._emit(audit_event, "success", resource_id=claims.resource_id,
+                           operation=claims.operation, permission=claims.permission,
+                           required=True, operation_completed=True)
+            except SqlAuditUnavailable:
+                try:
+                    adapter.revoke_temporary_user(temp_user)
+                    self._store.set_state(lease_id, "revoked")
+                except Exception:
+                    try:
+                        self._store.set_state(lease_id, "revoking")
+                    except Exception:
+                        pass
+                raise BrokerError("audit_unavailable") from None
             # This response is only for the mTLS SignonScript peer. The plugin
             # never sends it to browser-facing code or logs it.
             return {"lease_id": lease_id, "username": temp_user, "password": password,
                     "host": config.host, "port": config.port, "server_id": server_id,
                     "database": database, "expires_at": lease["expires_at"]}
+        except SqlAuditUnavailable:
+            raise BrokerError("audit_unavailable") from None
         except BrokerError:
             self._emit("sql_manager.signon_issue", "denied")
             raise
@@ -404,7 +424,6 @@ class CredentialBroker:
         success = True
         for lease in self._store.active_for_session(session_ref):
             success = self._revoke(lease) and success
-        self._emit("sql_manager.signon_revoke", "succeeded" if success else "retry")
         return success
 
     def revoke_lease(self, lease_id: str) -> bool:
@@ -499,15 +518,23 @@ class CredentialBroker:
             raise BrokerError("signon_unavailable") from None
 
     def _revoke(self, lease):
+        success = False
         try:
             self._store.set_state(lease["lease_id"], "revoking")
             adapter = self._sql.for_server(lease["account_id"], lease["server_id"])
             adapter.revoke_temporary_user(lease["temporary_username"])
             self._store.set_state(lease["lease_id"], "revoked")
-            return True
+            success = True
         except Exception:
-            self._emit("sql_manager.signon_revoke", "retry")
-            return False
+            success = False
+        try:
+            self._emit("sql_manager.signon_revoke", "revoked" if success else "pending",
+                       resource_id=lease.get("resource_id"), operation="signon_revoke",
+                       permission=lease.get("permission"), required=True,
+                       operation_completed=success)
+        except SqlAuditUnavailable:
+            raise BrokerError("audit_unavailable") from None
+        return success
 
     @staticmethod
     def _temporary_user(prefix):

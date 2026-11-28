@@ -41,7 +41,7 @@ class SqlManagerUserServiceTests(unittest.TestCase):
         self.assertTrue(result["show_once"])
         self.assertNotIn(password, repr(audit.events))
         self.assertEqual([fields["result"] for _, fields in audit.events],
-                         ["requested", "succeeded"])
+                         ["pending", "success"])
 
     def test_manual_password_and_rotation_are_not_returned_or_audited(self):
         adapter, audit = FakeUserAdapter(), FakeAudit()
@@ -57,7 +57,7 @@ class SqlManagerUserServiceTests(unittest.TestCase):
     def test_audit_failure_prevents_user_creation(self):
         adapter, audit = FakeUserAdapter(), FakeAudit()
         audit.fail = True
-        with self.assertRaisesRegex(RuntimeError, "audit unavailable"):
+        with self.assertRaisesRegex(RuntimeError, "sql_manager_audit_unavailable"):
             SqlManagerService(adapter, audit=audit).create_user("acctausr_denied")
         self.assertNotIn("acctausr_denied", adapter.users)
 

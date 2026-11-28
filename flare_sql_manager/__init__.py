@@ -11,6 +11,7 @@ from .registry import DatabaseRegistry
 from .errors import MariaDBError
 from .admin_authorization import (AdminResourceAuthorizationError,
                                   authorized_resource_operation)
+from .audit import SqlAuditUnavailable, emit_sql_event
 
 
 class SqlManagerPlugin:
@@ -327,7 +328,9 @@ class SqlManagerPlugin:
                     with authorized_resource_operation(
                             context, account_id=account_id, resource_id=resource_id,
                             operation="view", permission="sql-manager:view",
-                            audit=lambda event, result, rid: _audit(context, event, result, rid)) as check:
+                            audit=lambda event, result, rid: _audit(
+                                context, event, result, rid, required=True,
+                                audit_context=admin_context)) as check:
                         check()
                         users = []
                         for user in manager._adapter.list_sql_users():
@@ -358,7 +361,9 @@ class SqlManagerPlugin:
                         with authorized_resource_operation(
                                 context, account_id=account_id, resource_id=resource_id,
                                 operation="manage", permission="sql-manager:manage",
-                                audit=lambda event, result, rid: _audit(context, event, result, rid)):
+                                audit=lambda event, result, rid: _audit(
+                                    context, event, result, rid, required=True,
+                                    audit_context=admin_context)):
                             can_manage = True
                     except AdminResourceAuthorizationError:
                         pass
@@ -366,7 +371,9 @@ class SqlManagerPlugin:
                         with authorized_resource_operation(
                                 context, account_id=account_id, resource_id=resource_id,
                                 operation="delete", permission="sql-manager:delete",
-                                audit=lambda event, result, rid: _audit(context, event, result, rid)):
+                                audit=lambda event, result, rid: _audit(
+                                    context, event, result, rid, required=True,
+                                    audit_context=admin_context)):
                             can_delete = True
                     except AdminResourceAuthorizationError:
                         pass
@@ -375,7 +382,9 @@ class SqlManagerPlugin:
                             with authorized_resource_operation(
                                     context, account_id=account_id, resource_id=resource_id,
                                     operation="sql-write", permission="sql-manager:sql-write",
-                                    audit=lambda event, result, rid: _audit(context, event, result, rid)):
+                                    audit=lambda event, result, rid: _audit(
+                                        context, event, result, rid, required=True,
+                                        audit_context=admin_context)):
                                 can_write = True
                         except AdminResourceAuthorizationError:
                             can_write = False
@@ -398,17 +407,28 @@ class SqlManagerPlugin:
                 if operation == "delete":
                     if data.get("confirm_name") != database:
                         return jsonify({"error": "explicit_name_confirmation_required"}), 400
-                    if not _audit(context, "sql_manager.admin_database_delete", "requested", resource_id):
-                        return jsonify({"error": "audit_unavailable"}), 503
+                    _audit(context, "sql_manager.admin_database_delete", "pending", resource_id,
+                           required=True, audit_context=admin_context)
                     with authorized_resource_operation(
                             context, account_id=account_id, resource_id=resource_id,
                             operation="delete", permission="sql-manager:delete",
-                            audit=lambda event, result, rid: _audit(context, event, result, rid)) as check:
+                            audit=lambda event, result, rid: _audit(
+                                context, event, result, rid, required=True,
+                                audit_context=admin_context)) as check:
                         check()
-                        manager.delete_database(database, confirm_name=database)
+                        try:
+                            manager.delete_database(database, confirm_name=database)
+                        except SqlAuditUnavailable as exc:
+                            # The SQL DDL may have committed even though its
+                            # completion event was unavailable. Keep Registry
+                            # state aligned with the completed operation.
+                            if exc.operation_completed:
+                                registry.invalidate(resource, administrative_authorized=True)
+                            raise
                         check()
                         registry.invalidate(resource, administrative_authorized=True)
-                    _audit(context, "sql_manager.admin_database_delete", "succeeded", resource_id)
+                    _audit(context, "sql_manager.admin_database_delete", "success", resource_id,
+                           required=True, operation_completed=True, audit_context=admin_context)
                     return redirect(url_for("flare_sql_manager.index", account_id=account_id,
                                             message="admin_database_deleted"), code=303)
                 if operation == "manage":
@@ -419,12 +439,14 @@ class SqlManagerPlugin:
                     privileges = data.get("privileges")
                     if isinstance(privileges, str):
                         privileges = [item.strip() for item in privileges.split(",") if item.strip()]
-                    if not _audit(context, "sql_manager.admin_database_privileges", "requested", resource_id):
-                        return jsonify({"error": "audit_unavailable"}), 503
+                    _audit(context, "sql_manager.admin_database_privileges", "pending", resource_id,
+                           required=True, audit_context=admin_context)
                     with authorized_resource_operation(
                             context, account_id=account_id, resource_id=resource_id,
                             operation="manage", permission="sql-manager:manage",
-                            audit=lambda event, result, rid: _audit(context, event, result, rid)) as check:
+                            audit=lambda event, result, rid: _audit(
+                                context, event, result, rid, required=True,
+                                audit_context=admin_context)) as check:
                         check()
                         if action == "revoke":
                             result = manager.revoke_database_access(username, database)
@@ -432,7 +454,8 @@ class SqlManagerPlugin:
                             result = manager.set_database_privileges(username, database, privileges)
                         else:
                             result = manager.grant_database_access(username, database, privileges)
-                    _audit(context, "sql_manager.admin_database_privileges", "succeeded", resource_id)
+                    _audit(context, "sql_manager.admin_database_privileges", "success", resource_id,
+                           required=True, operation_completed=True, audit_context=admin_context)
                     return redirect(url_for("flare_sql_manager.index", account_id=account_id,
                                             message="admin_privileges_updated"), code=303)
                 return jsonify({"error": "admin_operation_not_allowed"}), 403
@@ -440,16 +463,29 @@ class SqlManagerPlugin:
                 return jsonify({"error": "database_resource_not_authorized"}), 404
             except AdminResourceAuthorizationError as exc:
                 denied_status = 503 if "unavailable" in exc.code else 403
-                _audit(context, "sql_manager.admin_resource_operation", "denied", resource_id,
-                       authorization_stage=exc.stage,
-                       authorization_code=exc.code)
+                try:
+                    _audit(context, "sql_manager.admin_resource_operation", "denied", resource_id,
+                           authorization_stage=exc.stage,
+                           authorization_code=exc.code, required=True,
+                           audit_context=admin_context)
+                except SqlAuditUnavailable:
+                    return jsonify({"error": "audit_unavailable"}), 503
                 return jsonify({"error": "admin_operation_unavailable" if denied_status == 503
                                 else "admin_operation_denied",
                                 "diagnostic": {"stage": exc.stage, "code": exc.code}}), denied_status
+            except SqlAuditUnavailable as exc:
+                error = ("operation_completed_audit_unavailable" if exc.operation_completed
+                         else "audit_unavailable")
+                return jsonify({"error": error}), 503
             except (ValueError, MariaDBError) as exc:
                 return jsonify({"error": getattr(exc, "code", str(exc))}), 400
             except Exception:
-                _audit(context, "sql_manager.admin_resource_operation", "failed", resource_id)
+                try:
+                    _audit(context, "sql_manager.admin_resource_operation", "uncertain",
+                           resource_id, required=True, operation_completed=True,
+                           audit_context=admin_context)
+                except SqlAuditUnavailable:
+                    return jsonify({"error": "operation_completed_audit_unavailable"}), 503
                 return jsonify({"error": "sql_operation_failed"}), 503
 
         @bp.get("/sql-manager")
@@ -650,26 +686,31 @@ class SqlManagerPlugin:
                     admin_context=selected_admin_context())
                 if manager is None or registry is None:
                     raise RuntimeError("SQL adapter unavailable")
-                if not _audit(context, "sql_manager.database_create", "requested"):
-                    return jsonify({"error": "audit_unavailable"}), 503
                 result = manager.create_database(name)
                 resource = registry.register(result)
-                _audit(context, "sql_manager.database_create", "succeeded", resource.id)
+                _audit(context, "sql_manager.database_registry_registered", "created",
+                       resource.id, required=True, operation_completed=True)
                 return jsonify({"id": resource.id, "name": name,
                                 "status": resource.status,
                                 "revision": resource.revision}), 201
             except ValueError as exc:
-                _audit(context, "sql_manager.database_create", "rejected")
                 return jsonify({"error": str(exc)}), 400
+            except SqlAuditUnavailable as exc:
+                error = ("operation_completed_audit_unavailable" if exc.operation_completed
+                         else "audit_unavailable")
+                return jsonify({"error": error}), 503
             except MariaDBError as exc:
                 return jsonify({"error": exc.code}), 503
             except RuntimeError:
-                _audit(context, "sql_manager.database_create", "failed")
                 return jsonify({"error": "sql_adapter_unavailable"}), 503
             except Exception:
                 # SQL may already have committed; a registry failure is uncertain
                 # and must be reconciled, never retried blindly.
-                _audit(context, "sql_manager.database_create", "registry_sync_failed")
+                try:
+                    _audit(context, "sql_manager.database_create", "uncertain", required=True,
+                           operation_completed=True)
+                except SqlAuditUnavailable:
+                    return jsonify({"error": "operation_completed_audit_unavailable"}), 503
                 return jsonify({"error": "database_created_registry_sync_required"}), 503
 
         @bp.post("/sql-manager/databases/delete")
@@ -701,26 +742,35 @@ class SqlManagerPlugin:
                 name = validate_identifier(resource.metadata.get("database_name"), kind="database")
                 if body_data.get("confirm_name") != name:
                     return jsonify({"error": "explicit_name_confirmation_required"}), 400
-                if not _audit(context, "sql_manager.database_delete", "requested", resource.id):
-                    return jsonify({"error": "audit_unavailable"}), 503
-                manager.delete_database(name, confirm_name=body_data.get("confirm_name"))
+                try:
+                    manager.delete_database(name, confirm_name=body_data.get("confirm_name"))
+                except SqlAuditUnavailable as exc:
+                    if exc.operation_completed:
+                        registry.invalidate(resource)
+                    raise
                 registry.invalidate(resource)
-                _audit(context, "sql_manager.database_delete", "succeeded", resource.id)
+                _audit(context, "sql_manager.database_registry_invalidated", "deleted",
+                       resource.id, required=True, operation_completed=True)
                 return jsonify({"status": "deleted", "id": resource.id})
             except ValueError as exc:
-                _audit(context, "sql_manager.database_delete", "rejected")
                 return jsonify({"error": str(exc)}), 400
+            except SqlAuditUnavailable as exc:
+                error = ("operation_completed_audit_unavailable" if exc.operation_completed
+                         else "audit_unavailable")
+                return jsonify({"error": error}), 503
             except MariaDBError as exc:
                 # MariaDBError subclasses RuntimeError, so this must precede
                 # the generic adapter-unavailable branch. Keep the backend's
                 # stable, sanitized operation code visible to the caller.
-                _audit(context, "sql_manager.database_delete", "failed")
                 return jsonify({"error": exc.code}), 503
             except RuntimeError:
-                _audit(context, "sql_manager.database_delete", "failed")
                 return jsonify({"error": "sql_adapter_unavailable"}), 503
             except Exception:
-                _audit(context, "sql_manager.database_delete", "registry_sync_failed")
+                try:
+                    _audit(context, "sql_manager.database_delete", "uncertain", required=True,
+                           operation_completed=True)
+                except SqlAuditUnavailable:
+                    return jsonify({"error": "operation_completed_audit_unavailable"}), 503
                 return jsonify({"error": "database_operation_registry_sync_required"}), 503
 
         @bp.post("/sql-manager/users")
@@ -740,6 +790,10 @@ class SqlManagerPlugin:
                 return jsonify(result), 201
             except ValueError as exc:
                 return jsonify({"error": str(exc)}), 400
+            except SqlAuditUnavailable as exc:
+                error = ("operation_completed_audit_unavailable" if exc.operation_completed
+                         else "audit_unavailable")
+                return jsonify({"error": error}), 503
             except MariaDBError as exc:
                 return jsonify({"error": exc.code}), 503
             except RuntimeError:
@@ -778,6 +832,10 @@ class SqlManagerPlugin:
                     data.get("username"), data.get("password")))
             except ValueError as exc:
                 return jsonify({"error": str(exc)}), 400
+            except SqlAuditUnavailable as exc:
+                error = ("operation_completed_audit_unavailable" if exc.operation_completed
+                         else "audit_unavailable")
+                return jsonify({"error": error}), 503
             except Exception as exc:
                 return jsonify({"error": getattr(exc, "code", "sql_operation_failed")}), 400
 
@@ -799,6 +857,10 @@ class SqlManagerPlugin:
                 return jsonify(manager.delete_user(username))
             except ValueError as exc:
                 return jsonify({"error": str(exc)}), 400
+            except SqlAuditUnavailable as exc:
+                error = ("operation_completed_audit_unavailable" if exc.operation_completed
+                         else "audit_unavailable")
+                return jsonify({"error": error}), 503
             except Exception as exc:
                 return jsonify({"error": getattr(exc, "code", "sql_operation_failed")}), 400
 
@@ -820,12 +882,18 @@ class SqlManagerPlugin:
                 if not authorize_database(manager, database):
                     return jsonify({"error": "database_resource_not_authorized"}), 404
             except Exception:
-                _audit(context, "sql_manager.privileges_authorization", "failed")
+                try:
+                    _audit(context, "sql_manager.privileges_authorization", "unavailable",
+                           authorization_code="authorization_unavailable", required=True)
+                except SqlAuditUnavailable:
+                    return jsonify({"error": "audit_unavailable"}), 503
                 return jsonify({"error": "resource_registry_unavailable"}), 503
             if request.method == "GET":
                 try:
                     return jsonify(manager.get_database_privileges(
                         request.args.get("username"), request.args.get("database")))
+                except SqlAuditUnavailable:
+                    return jsonify({"error": "audit_unavailable"}), 503
                 except Exception as exc:
                     return jsonify({"error": getattr(exc, "code", "sql_operation_failed")}), 400
             data = body()
@@ -842,6 +910,10 @@ class SqlManagerPlugin:
                 return jsonify(result)
             except ValueError as exc:
                 return jsonify({"error": str(exc)}), 400
+            except SqlAuditUnavailable as exc:
+                error = ("operation_completed_audit_unavailable" if exc.operation_completed
+                         else "audit_unavailable")
+                return jsonify({"error": error}), 503
             except Exception as exc:
                 return jsonify({"error": getattr(exc, "code", "sql_operation_failed")}), 400
 
@@ -881,31 +953,19 @@ class SqlManagerPlugin:
 
 
 def _audit(context, event, result, resource_id=None, *, authorization_stage=None,
-           authorization_code=None):
-    try:
-        fields = {"result": result}
-        if resource_id:
-            fields["resource_id"] = resource_id
-        # These two values are constrained enums; no exception message or grant data
-        # can enter the audit stream through this diagnostic path.
-        safe_stages = {"authorize", "grant_response", "revalidate", "operation"}
-        safe_codes = {
-            "admin_resource_authorization_denied", "admin_resource_authorization_unavailable",
-            "superadmin_session_required", "admin_authorization_denied",
-            "authentication_required", "account_context_invalid",
-            "authorization_capability_not_approved", "authorization_store_unavailable",
-            "plugin_unavailable", "permission_not_declared",
-            "service_association_unavailable", "service_unavailable", "resource_unavailable",
-            "operation_not_approved", "gateway_operation_not_approved", "authorization_unavailable",
-            "authorization_grant_invalid", "authorization_revalidation_denied",
-        }
-        if authorization_stage in safe_stages and authorization_code in safe_codes:
-            fields["authorization_stage"] = authorization_stage
-            fields["authorization_code"] = authorization_code
-        context.services.audit.emit(event, fields)
-        return True
-    except Exception:
-        return False
+           authorization_code=None, required=False, operation_completed=False,
+           audit_context=None):
+    """Emit the Core allowlisted shape; raw resource IDs never leave this function."""
+    return emit_sql_event(
+        getattr(getattr(context, "services", None), "audit", None), event, result,
+        resource_id=resource_id,
+        resource_type="database" if resource_id else None,
+        service="sql-manager.sql",
+        state=authorization_stage,
+        reason_code=authorization_code,
+        context=audit_context,
+        required=required,
+        operation_completed=operation_completed)
 
 
 def create_plugin():

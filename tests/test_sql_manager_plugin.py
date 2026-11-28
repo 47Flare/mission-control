@@ -47,10 +47,10 @@ class FakeAudit:
         self.events = []
         self.fail = False
 
-    def emit(self, event, fields):
+    def emit(self, event, fields, *, context=None):
         if self.fail:
             raise RuntimeError("synthetic audit backend unavailable")
-        self.events.append((event, dict(fields)))
+        self.events.append((event, dict(fields), context))
 
 
 class FakeEntitlements:
@@ -771,10 +771,12 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
             "stage": "authorize", "code": "authorization_unavailable"})
         self.assertNotIn(secretish, denied.get_data(as_text=True))
         self.assertNotIn(secretish, repr(self.audit.events))
-        event = next(fields for name, fields in reversed(self.audit.events)
+        event = next(fields for name, fields, _context in reversed(self.audit.events)
                      if name == "sql_manager.admin_resource_operation")
-        self.assertEqual(event["authorization_stage"], "authorize")
-        self.assertEqual(event["authorization_code"], "authorization_unavailable")
+        self.assertEqual(event["reason_code"], "authorization_unavailable")
+        self.assertEqual(event["metadata"]["state"], "authorize")
+        self.assertEqual(event["metadata"]["resource_type"], "database")
+        self.assertNotIn(resource_id, repr(event))
 
     def test_superadmin_registry_reads_are_account_scoped_and_revalidated(self):
         app = self.create_app()
