@@ -76,6 +76,12 @@ class SqlManagerService:
         databases = self._adapter.list_databases()
         users = self._adapter.list_sql_users()
         config = getattr(self._adapter, "config", None)
+        storage_measurable = bool(databases) and all(
+            item.get("usage_measurable") is True
+            and type(item.get("bytes_used")) is int
+            and item["bytes_used"] >= 0
+            for item in databases
+        )
         return {
             "databases": databases,
             "users": users,
@@ -83,9 +89,9 @@ class SqlManagerService:
                                   getattr(self._adapter, "server_id", "unavailable")),
             "database_limit": getattr(config, "max_databases", None),
             "user_limit": getattr(config, "max_sql_users", None),
-            "storage_bytes": sum(item.get("bytes_used", 0) for item in databases),
-            "storage_measurable": all(item.get("usage_measurable") is True
-                                       for item in databases),
+            "storage_bytes": (sum(item["bytes_used"] for item in databases)
+                              if storage_measurable else None),
+            "storage_measurable": storage_measurable,
         }
 
     def test_connection(self):

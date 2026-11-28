@@ -25,6 +25,10 @@ MariaDB documenta que InnoDB/XtraDB pode devolver estimativas, por isso o
 provider comunica `state="estimated"` e nunca apresenta esse número como
 medição física exata. Cada leitura leva timestamp UTC.
 
+Uma conta sem bases autorizadas não tem medição agregada: a UI apresenta o
+armazenamento como indisponível. Um zero só é apresentado quando existe pelo
+menos uma base autorizada e o provider mediu explicitamente zero bytes.
+
 Quando existe um limite de armazenamento do serviço em Service Entitlements
 (`storage`, unidade `bytes`), o SQL Manager comunica-o como `assigned_bytes`.
 Se o limite estiver ausente, inválido ou indisponível, `assigned_bytes` é
