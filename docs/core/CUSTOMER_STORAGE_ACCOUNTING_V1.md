@@ -1,6 +1,7 @@
 # Customer Storage Accounting v1
 
-Status: Core implementation candidate on `feature/mc-customer-storage-01`.
+Status: Published in DEV release `atlas-customer-storage-01-7580fb4`
+from source commit `7580fb472b86b2add002e1a30bcb54114cea3a46`.
 This contract does not modify or activate any plugin provider by itself.
 
 ## Source of resources and storage
