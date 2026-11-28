@@ -1,6 +1,6 @@
 # Ticker — requisitos para integração Atlas
 
-**Estado (2026-11-28):** DEV tem a versão 1.4.4 instalada na release `atlas-mc-logs-02-a4c7ea7`. A branch local contém a implementação 1.4.5 de atribuição; esta ainda não está publicada nem ativada no DEV.
+**Estado (2026-11-28):** Ticker 1.4.5 instalado e ativo no Core standalone DEV CT 47000. Commit de código `332c268dcd5173dd6d5ecf02b137f6ffa4cb70a4`; publicação de documentação e evidência de instalação segue em commit próprio.
 
 ## MC-TICKER-ASSIGN-01 — Atribuição segura
 
@@ -10,7 +10,8 @@
 - **Dependência pública do Atlas:** o contrato de identidade disponível fornece `current_identity()` e diretório de contas, mas não oferece diretório/resolvedor de utilizadores administrativos ativos, labels seguros, nem validação de um administrador alvo. Assim, atribuir a um administrador específico diferente do utilizador atual não pode ser implementado com segurança sem uma porta oficial. Não foram criados utilizadores no plugin nem consultados dados internos do Core. O fluxo self-assign/takeover e desatribuição está implementado; picker nominal fica pendente dessa API.
 - Transportes IMAP/SMTP e workers permanecem desligados. A publicação operacional desta versão depende do procedimento host-owned autorizado e de validação autenticada no DEV; testes locais cobrem domínio, rotas simuladas, grants, isolamento e auditoria.
 - Build local da wheel `47flare_ticker_plugin-1.4.5-py3-none-any.whl`: SHA-256 `3e77d9a5a0502b7b392fe27405ab9cab7e3471d1cf6adf69a87f28e655fbaed6`; instalada numa venv Python 3.11.9, `pip check` limpo, entry point `ticker_gateway:create_plugin` resolvido e workers inativos. Suite Ticker 118 aprovada; suite completa do checkout 464 aprovada (17 skips).
-- Publicação DEV ainda bloqueada: consulta read-only em 2026-11-28 encontrou Core `active`, health 200, plugin-worker `failed`, Ticker 1.4.4 Desired/Applied. O executor host-owned oficial exige os dois serviços ativos e aborta no preflight. Não foi transferida nem instalada a wheel, nem reiniciado qualquer serviço.
+- Instalação host-owned DEV: executor oficial `plugin-dev.ps1 deploy` confirmou payload idêntico (30 membros), hash da wheel e predecessor 1.4.4, criou backup `/opt/47flare-core-standalone/backups/plugin-ticker-20261128T064702Z` com 13 cópias SQLite e venv anterior para rollback, e instalou 1.4.5 com health OK. Estado posterior: Core/worker ativos, health 200 e Plugin Manager Ticker Desired=Applied=1.4.5. A release Core reportada antes era `atlas-mc-resource-diagnostics-02-7bb59b3`; a verificação posterior reportou `atlas-sftp-repository-fix-01-34352fa`. O executor do deploy verificou estabilidade da release durante a sua própria janela; não foram feitas alterações ao Core.
+- O fluxo de atribuição foi comprovado em testes de domínio e rotas sintéticas, não através de sessão autenticada no Dashboard DEV. IMAP/SMTP e workers de email permaneceram desativados; não houve envio real nem criação de usuários.
 **Branch:** `agent/ticker`
 **Commit inicial da auditoria:** `ab18f91d1bd9b422b5382c3a10b7b22f6defe9ae`; implementação atual continuada nos commits posteriores da mesma branch.
 **Contratos consultados:** Core Plugin Contract v1.0 / API `1.1.0`, Resource Registry v1, Configuration v1 e Generic Plugin Host Capabilities v1 em `feature/atlas-generic-plugin-host-capabilities`, commit `59f77b64ebc822129f52534307232389a0e620a1`. No release DEV atualmente ativo, o catálogo do loader aprova as host capabilities Ticker descritas abaixo.
