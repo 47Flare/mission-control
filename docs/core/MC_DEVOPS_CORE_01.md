@@ -48,10 +48,10 @@ versão.
 
 O helper host-owned `/usr/local/sbin/47flare-core-release-promote.py`:
 
-1. Confirma que `current` ainda aponta para `-ExpectedCurrent`, Core/worker e
-   Core/Gateway HTTPS estão saudáveis, e os oito plugins estão Desired=Applied
-   ativos. Refusa colisão de release, links simbólicos no overlay e operações
-   concorrentes.
+1. Confirma que `current` ainda aponta para `-ExpectedCurrent`, Core, worker,
+   Gateway Host e proxy estão ativos, Core/Gateway HTTPS estão saudáveis, e os
+   oito plugins estão Desired=Applied ativos. Refusa colisão de release, links
+   simbólicos no overlay e operações concorrentes.
 2. Faz uma cópia consistente de cada SQLite da instância com a Online Backup
    API. Cada cópia tem de passar `integrity_check` e `foreign_key_check`. O
    diretório privado é `0700`, os ficheiros são `0600`; hashes e metadados não
@@ -60,8 +60,11 @@ O helper host-owned `/usr/local/sbin/47flare-core-release-promote.py`:
    `RELEASE.json` e `deployment-manifest.json` com a proveniência. Configuração
    de instância e wheels não são alteradas.
 4. Volta a verificar a release e composição, troca `current` atomicamente sob
-   o lock existente e reinicia apenas Core e worker. Espera por Core/Gateway
-   HTTPS 200 e por heartbeat novo do worker. Compara novamente as oito entradas
+   o lock existente e reinicia Core, worker e Gateway Host. O Host é reiniciado
+   explicitamente porque o seu unit declara `PartOf=47flare-core-standalone.service`
+   e, por isso, pára quando o Core pára. O proxy é verificado, mas não reiniciado.
+   Espera por Core/Gateway HTTPS 200, serviços ativos e heartbeat novo do worker.
+   Compara novamente as oito entradas
    do Plugin Manager (plugin, versão, Desired e Applied) e exige que cada
    leitura corresponda a um único `composition_id`. O Core gera um UUID novo
    ao construir cada processo; esse runtime ID pode mudar legitimamente após
@@ -71,7 +74,7 @@ O helper host-owned `/usr/local/sbin/47flare-core-release-promote.py`:
    tipados, sem IDs, segredos ou texto livre.
 
 Qualquer falha pós-troca repõe automaticamente `current` na release anterior e
-reinicia Core/worker. O helper não restaura SQLite no rollback de código. O
+reinicia Core, worker e Gateway Host, exigindo a mesma verificação de saúde. O helper não restaura SQLite no rollback de código. O
 backup mantém-se para reconciliação caso haja uma necessidade de dados
 específica.
 
@@ -83,8 +86,9 @@ Rollback manual, se necessário, usa o mesmo promotor:
   -Release <release-anterior>
 ```
 
-O rollback também confirma locks, composição, heartbeat e health e reverte a
-troca caso a validação falhe.
+O rollback também confirma locks, composição, heartbeat, Gateway Host/proxy e
+health e reverte a troca caso a validação falhe. Pode recuperar um Gateway Host
+que tenha ficado inativo numa promoção anterior.
 
 ## Primeiro caso: MC-UX-CUSTOMER-04
 

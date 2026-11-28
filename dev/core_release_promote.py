@@ -36,7 +36,14 @@ STAGING = ROOT / "private-staging"
 VENV = ROOT / "venv"
 DEPLOY_LOCK = Path("/run/lock/47flare-plugin-deploy.lock")
 OPERATIONS_LOCK = INSTANCE / "plugin-operations.lock"
-SERVICES = ("47flare-core-standalone.service", "47flare-core-plugin-worker.service")
+SERVICES = (
+    "47flare-core-standalone.service",
+    "47flare-core-plugin-worker.service",
+    # The host API is tied to the Core lifecycle with PartOf=. A Core stop
+    # stops it too, so it must be restarted explicitly after promotions.
+    "47flare-application-gateway-host.service",
+)
+REQUIRED_HEALTH_SERVICES = SERVICES + ("47flare-application-gateway-proxy.service",)
 CORE_HEALTH = "https://mc.47flare.com/core/health"
 GATEWAY_HEALTH = "https://core.47flare.com/application-gateway/demo/health"
 MAX_ARCHIVE_BYTES = 32 * 1024 * 1024
@@ -351,10 +358,37 @@ def _set_current(target: Path) -> None:
     os.replace(temporary, ROOT / "current")
 
 
+def _stop_services() -> None:
+    """Stop dependants before Core; the Gateway Host is part of Core."""
+    for service in reversed(SERVICES):
+        _run("systemctl", "stop", service)
+
+
+def _start_services() -> None:
+    """Start Core before its worker and the Gateway Host API."""
+    for service in SERVICES:
+        _run("systemctl", "start", service)
+
+
+def _recover_services(started_after: float) -> bool:
+    """Best-effort restore of the prior release, checked by the normal gate."""
+    for service in reversed(SERVICES):
+        subprocess.run(("systemctl", "stop", service), capture_output=True, timeout=30)
+    for service in SERVICES:
+        subprocess.run(("systemctl", "start", service), capture_output=True, timeout=30)
+    return _promotion_healthy(started_after)
+
+
+def _services_active() -> bool:
+    # Proxy is independently managed: require it in the gate, never restart it
+    # as part of a Core-only promotion.
+    return all(_run("systemctl", "is-active", service) == "active"
+               for service in REQUIRED_HEALTH_SERVICES)
+
+
 def _promotion_healthy(started_after: float) -> bool:
     for _ in range(60):
-        active = all(_run("systemctl", "is-active", service) == "active" for service in SERVICES)
-        if active and all(_healthy(url) for url in (CORE_HEALTH, GATEWAY_HEALTH)):
+        if _services_active() and all(_healthy(url) for url in (CORE_HEALTH, GATEWAY_HEALTH)):
             path = INSTANCE / "plugin-events.sqlite3"
             try:
                 with sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=5) as db:
@@ -382,7 +416,7 @@ def promote(archive: Path, archive_sha: str, expected_current: str) -> dict:
         previous = current_link.resolve(strict=True)
         if previous.parent != RELEASES or previous.name != expected_current:
             _fail("active_release_changed")
-        if not all(_run("systemctl", "is-active", service) == "active" for service in SERVICES):
+        if not _services_active():
             _fail("services_not_active")
         if not _healthy(CORE_HEALTH) or not _healthy(GATEWAY_HEALTH):
             _fail("predeploy_health_failed")
@@ -461,16 +495,16 @@ def promote(archive: Path, archive_sha: str, expected_current: str) -> dict:
                     _fail("plugin_composition_changed")
                 if _protected_config_hashes() != protected_config_hashes:
                     _fail("host_configuration_changed")
-                for service in reversed(SERVICES):
-                    _run("systemctl", "stop", service)
+                # Mark before the first stop in case a later stop fails after
+                # one or more earlier services have already stopped.
                 services_stopped = True
+                _stop_services()
                 os.symlink(str(previous), ROOT / f".rollback-next-{os.getpid()}")
                 os.replace(ROOT / f".rollback-next-{os.getpid()}", rollback_link)
                 _set_current(candidate)
                 switched = True
             started_after = time.time()
-            for service in SERVICES:
-                _run("systemctl", "start", service)
+            _start_services()
             if not _promotion_healthy(started_after):
                 _fail("postdeploy_health_failed")
             if not _same_plugin_set(_plugin_snapshot(), composition_before):
@@ -481,12 +515,12 @@ def promote(archive: Path, archive_sha: str, expected_current: str) -> dict:
                 _fail("promotion_audit_failed")
         except BaseException:
             if switched or services_stopped:
-                for service in reversed(SERVICES):
-                    subprocess.run(("systemctl", "stop", service), capture_output=True, timeout=30)
+                recovery_started_after = time.time()
                 if current_link.resolve(strict=False) == candidate:
                     _set_current(previous)
-                for service in SERVICES:
-                    subprocess.run(("systemctl", "start", service), capture_output=True, timeout=30)
+                if not _recover_services(recovery_started_after):
+                    _audit("core_release_rollback", "recovery_failed", release_hint)
+                    raise DeployError("promotion_recovery_failed")
             _audit("core_release_rollback" if switched else "core_release_promotion_failed",
                    "failed", release_hint)
             raise
@@ -513,19 +547,18 @@ def rollback(expected_current: str, target_release: str) -> dict:
             _fail("active_release_changed")
         if target.is_symlink() or not target.is_dir():
             _fail("rollback_target_invalid")
-        if not all(_run("systemctl", "is-active", service) == "active" for service in SERVICES):
-            _fail("services_not_active")
+        # Rollback may be needed precisely because a managed service is down.
         composition_before = _plugin_snapshot()
-        with _file_lock(OPERATIONS_LOCK, create=False):
-            if current_link.resolve(strict=True) != failed_release:
-                _fail("active_release_changed")
-            for service in reversed(SERVICES):
-                _run("systemctl", "stop", service)
-            _set_current(target)
+        services_stopped = False
         try:
+            with _file_lock(OPERATIONS_LOCK, create=False):
+                if current_link.resolve(strict=True) != failed_release:
+                    _fail("active_release_changed")
+                services_stopped = True
+                _stop_services()
+                _set_current(target)
             started_after = time.time()
-            for service in SERVICES:
-                _run("systemctl", "start", service)
+            _start_services()
             if not _promotion_healthy(started_after):
                 _fail("rollback_health_failed")
             if not _same_plugin_set(_plugin_snapshot(), composition_before):
@@ -533,12 +566,13 @@ def rollback(expected_current: str, target_release: str) -> dict:
             if not _audit("core_release_rollback", "applied", target_release):
                 _fail("rollback_audit_failed")
         except BaseException:
-            for service in reversed(SERVICES):
-                subprocess.run(("systemctl", "stop", service), capture_output=True, timeout=30)
-            if current_link.resolve(strict=False) == target:
-                _set_current(failed_release)
-            for service in SERVICES:
-                subprocess.run(("systemctl", "start", service), capture_output=True, timeout=30)
+            if services_stopped:
+                recovery_started_after = time.time()
+                if current_link.resolve(strict=False) == target:
+                    _set_current(failed_release)
+                if not _recover_services(recovery_started_after):
+                    _audit("core_release_rollback_failed", "recovery_failed", expected_current)
+                    raise DeployError("rollback_recovery_failed")
             _audit("core_release_rollback_failed", "failed", expected_current)
             raise
         return {"status": "rolled_back", "release": target_release,
