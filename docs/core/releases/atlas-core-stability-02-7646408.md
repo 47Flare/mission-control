@@ -40,14 +40,23 @@ Changed files:
 - Core and worker: active/running, `NRestarts=0`.
 - Last ten minutes of worker journal: 30 `plugin_task_finished`, zero startup
   lock-wait, zero operation-lock-busy, and zero task-failure events.
+- During promotion, systemd also hit its `StartLimitBurst=3` / five-minute
+  guard after closely spaced worker start requests. The worker had already
+  composed the candidate and entered callbacks; the journal showed no lock
+  contention or composition error. Recovery cleared only the worker's
+  `start-limit-hit` state and started that service, without restarting Core.
+  Follow-up checks showed the worker active/running, `NRestarts=0`, 70 callback
+  lock acquisitions in three minutes, and zero startup waits, lock-busy,
+  task-failure, or start-limit events.
 - Plugin Manager: eight plugins Desired=Applied=Active in one composition:
   Backup Manager 1.3.1, Core2 Reference 1.0.0, Domain Watcher 0.2.5, Maily
   1.7.4, Servers Manager 1.5.8, SFTP Manager 0.3.5, SQL Manager 0.7.20, and
   Ticker 1.4.4.
 - Unauthenticated HTTP checks: login 200; Logs and Audit and SFTP routes
   returned 401 as protected pages, not 502. The browser automation could not
-  attach to the existing authenticated Chrome tab, so an authenticated visual
-  check was not completed.
+  attach to the existing tab debugger; the native Chrome window was then used
+  to confirm that the authenticated Logs and Audit page and SFTP hosting detail
+  loaded without errors.
 
 ## Backup and rollback
 
