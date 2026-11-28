@@ -247,6 +247,7 @@ class ResourceAuthorizationTests(unittest.TestCase):
                     grant.authorization_ref, operation="manage", resource_id="db-a"))
 
             self.assertEqual(len(logs.output), 1)
+            self.assertIn("stage=account_context", logs.output[0])
             self.assertIn("category=sqlite_error", logs.output[0])
             self.assertNotIn("synthetic-secret-provider-detail", logs.output[0])
             self.assertEqual(self.audit_events[-1][1]["reason"],
@@ -262,6 +263,7 @@ class ResourceAuthorizationTests(unittest.TestCase):
                     "R" * 48, operation="manage", resource_id="db-a"))
             self.assertEqual(len(logs.output), 1)
             self.assertIn("resource_authorization_revalidate_failed", logs.output[0])
+            self.assertIn("stage=grant_lookup", logs.output[0])
             self.assertIn("category=state_shape_error", logs.output[0])
             self.assertNotIn("synthetic-secret-grant-detail", logs.output[0])
             self.assertEqual(self.audit_events[-1][1]["reason"],

@@ -379,6 +379,7 @@ class SQLiteResourceAuthorizationProvider:
     def revalidate_gateway(self, *, authorization_ref, context, policy,
                            request_method=None):
         """Revalidate a Gateway Superadmin grant against live host records."""
+        stage = "grant_lookup"
         try:
             if (not isinstance(authorization_ref, str)
                     or not _OPAQUE.fullmatch(authorization_ref)
@@ -386,7 +387,9 @@ class SQLiteResourceAuthorizationProvider:
                     or context.get("role") != "superadmin"):
                 return False
             row = self._grant_row(authorization_ref)
+            stage = "operation_policy"
             operation_policy = self._operation(row["plugin_id"], row["operation"])
+            stage = "grant_scope"
             expected = (row["actor_id"] == context.get("subject_id")
                         and row["session_binding"] == context.get("session_binding")
                         and row["session_version"] == context.get("session_version")
@@ -403,13 +406,16 @@ class SQLiteResourceAuthorizationProvider:
                         and (request_method is None
                              or request_method in operation_policy.gateway_methods)
                         and policy.target_id in operation_policy.gateway_targets)
-            if not expected or not self._row_live(row, operation_policy):
+            if not expected:
+                return False
+            stage = "live_state"
+            if not self._row_live(row, operation_policy):
                 return False
             return True
         except Exception as exc:
             _STATE_DIAGNOSTICS.warning(
-                "resource_authorization_gateway_revalidation_failed category=%s",
-                _safe_state_exception_category(exc))
+                "resource_authorization_gateway_revalidation_failed stage=%s category=%s",
+                stage, _safe_state_exception_category(exc))
             return False
 
     def revoke_binding(self, session_binding, reason="session_revoked"):
@@ -474,32 +480,40 @@ class SQLiteResourceAuthorizationProvider:
         """Return a sanitized failing condition for an otherwise scoped grant."""
         if row is None:
             return "authorization_not_found"
+        stage = "grant_state"
         try:
             if row["revoked_at"] is not None:
                 return "authorization_revoked"
             if row["expires_at"] <= _iso(self.clock()):
                 return "authorization_expired"
+            stage = "permission_policy"
             if (row["permission"] != operation_policy.permission
                     or tuple(json.loads(row["required_permissions"]))
                        != operation_policy.required_permissions):
                 return "permission_policy_mismatch"
+            stage = "account_status"
             if self._account_is_active(row["account_id"]) is not True:
                 return "account_inactive"
+            stage = "account_context"
             account_context = self._account_context(row["account_id"])
             if (not isinstance(account_context, ClientContext)
                     or account_context.access_account_id != row["account_id"]):
                 return "account_context_invalid"
+            stage = "plugin_status"
             if self._plugin_is_active(row["plugin_id"]) is not True:
                 return "plugin_inactive"
+            stage = "permission_declaration"
             if any(self._plugin_permission_is_declared(row["plugin_id"], permission)
                    is not True for permission in operation_policy.required_permissions):
                 return "permission_not_declared"
+            stage = "admin_authorization"
             if self._admin_authorization_is_live(
                     actor_id=row["actor_id"], session_version=row["session_version"],
                     account_id=row["account_id"], plugin_policy=self.policies[row["plugin_id"]],
                     operation_policy=operation_policy, resource_id=row["resource_id"]
                     ) is not True:
                 return "admin_authorization_revoked"
+            stage = "service_associations"
             services = [item for item in self._services_for_account(row["account_id"])
                         if item.get("plugin_id") == row["plugin_id"]
                         and item.get("service_key") == row["service_key"]
@@ -507,9 +521,11 @@ class SQLiteResourceAuthorizationProvider:
                         and item.get("catalog_status") == "active"]
             if len(services) != 1 or services[0].get("id") != row["service_id"]:
                 return "service_association_changed"
+            stage = "service_status"
             if self._service_is_active(row["account_id"], row["service_id"],
                                        row["plugin_id"]) is not True:
                 return "service_inactive"
+            stage = "resource_status"
             if self._resource_is_active(
                     account_id=row["account_id"], plugin_id=row["plugin_id"],
                     service_id=row["service_id"], resource_type=row["resource_type"],
@@ -520,8 +536,8 @@ class SQLiteResourceAuthorizationProvider:
             # Log only a fixed category. Exception messages, arguments, IDs,
             # and provider values can contain sensitive operational data.
             _STATE_DIAGNOSTICS.warning(
-                "resource_authorization_state_check_failed category=%s",
-                _safe_state_exception_category(exc))
+                "resource_authorization_state_check_failed stage=%s category=%s",
+                stage, _safe_state_exception_category(exc))
             return "authorization_state_unavailable"
 
     def _audit_revalidation(self, *, actor, row, resource_id, operation,
@@ -647,6 +663,7 @@ class _PluginResourceAuthorization:
         """Revalidate the reference in the same authenticated Superadmin request."""
         identity = None
         row = None
+        stage = "request_context"
         op = self._policy.operations.get(operation) if isinstance(operation, str) else None
         reason = "authorization_state_unavailable"
         try:
@@ -655,6 +672,7 @@ class _PluginResourceAuthorization:
             elif op is None:
                 reason = "operation_not_approved"
             else:
+                stage = "identity_lookup"
                 identity = self._host._identity.current_identity()
                 if not isinstance(identity, Identity) or identity.authenticated is not True:
                     reason = "identity_inactive"
@@ -664,7 +682,9 @@ class _PluginResourceAuthorization:
                       or not _OPAQUE.fullmatch(authorization_ref)):
                     reason = "authorization_reference_invalid"
                 else:
+                    stage = "grant_lookup"
                     row = self._host._grant_row(authorization_ref)
+                    stage = "session_binding"
                     binding = session.get("standalone_gateway_binding")
                     version = session.get("standalone_session_version")
                     if row is None:
@@ -688,7 +708,9 @@ class _PluginResourceAuthorization:
                     elif row["permission"] != op.permission:
                         reason = "permission_mismatch"
                     else:
+                        stage = "live_state"
                         reason = self._host._row_live_reason(row, op) or "revalidated"
+            stage = "audit_write"
             self._host._audit_revalidation(
                 actor=identity, row=row, resource_id=resource_id,
                 operation=operation, plugin_policy=self._policy,
@@ -698,8 +720,8 @@ class _PluginResourceAuthorization:
             # Keep the plugin-facing contract boolean and fail closed. Audit
             # never records the opaque reference or exception text.
             _STATE_DIAGNOSTICS.warning(
-                "resource_authorization_revalidate_failed category=%s",
-                _safe_state_exception_category(exc))
+                "resource_authorization_revalidate_failed stage=%s category=%s",
+                stage, _safe_state_exception_category(exc))
             try:
                 self._host._audit_revalidation(
                     actor=identity, row=row, resource_id=resource_id,
