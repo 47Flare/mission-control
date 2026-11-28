@@ -642,7 +642,16 @@ class GatewayAuthorizationHost:
                 or binding["subject_id"] != context.subject_id
                 or binding["role"] != context.role
                 or binding["session_version"] != context.session_version
-                or binding["account_id"] != context.account_id):
+                # Client sessions are bound to the selected account. A
+                # Superadmin session is identity-bound; its selected customer
+                # account is instead bound by the short-lived resource
+                # authorization below. Older and current Superadmin bindings
+                # therefore legitimately have account_id=None. If an admin
+                # binding is explicitly account-bound, it must still match.
+                or (context.role == "client"
+                    and binding["account_id"] != context.account_id)
+                or (context.role == "superadmin"
+                    and binding["account_id"] not in (None, context.account_id))):
             return denied("binding_inactive_or_mismatch")
         if self.identity_is_live(context.subject_id, context.session_version,
                                  context.session_binding, context.role) is not True:

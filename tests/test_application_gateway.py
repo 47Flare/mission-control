@@ -845,7 +845,7 @@ class ApplicationGatewayContractTests(unittest.TestCase):
             "superadmin")
         host.activate_binding(session_binding=admin_context.session_binding,
                               subject_id=admin_context.subject_id, role="superadmin",
-                              session_version=4, account_id="acct-a")
+                              session_version=4, account_id=None)
 
         with self.assertRaises(GatewayContractError):
             host.create_handoff(gateway_id="gateway-lab",
@@ -904,6 +904,26 @@ class ApplicationGatewayContractTests(unittest.TestCase):
                                 target_id="sql-manager.database",
                                 context=other_resource,
                                 origin="https://db-gateway.example.test")
+
+        # A Superadmin's identity binding may be account-neutral, but an
+        # explicitly account-bound admin session cannot cross to another
+        # account while reusing the same resource authorization.
+        host.change_binding_account("admin-binding", "acct-b")
+        with self.assertRaises(GatewayContractError):
+            host.create_handoff(gateway_id="gateway-lab",
+                                target_id="sql-manager.database",
+                                context=scoped,
+                                origin="https://db-gateway.example.test")
+
+    def test_client_handoff_still_requires_selected_account_binding(self):
+        self.host.activate_binding(session_binding=self.context.session_binding,
+                                   subject_id=self.context.subject_id,
+                                   role="client", session_version=4,
+                                   account_id=None)
+        with self.assertRaises(GatewayContractError):
+            self.host.create_handoff(
+                gateway_id="gateway-lab", target_id="sql-manager.database",
+                context=self.context, origin="https://db-gateway.example.test")
 
 
 if __name__ == "__main__":
