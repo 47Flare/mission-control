@@ -6,6 +6,7 @@ browser and plugin never provide a path, executable, endpoint, or server URL.
 from __future__ import annotations
 
 import json
+import ipaddress
 import os
 from pathlib import Path
 import re
@@ -28,6 +29,8 @@ _KINDS = frozenset({"access", "error", "php_error", "additional"})
 _SERVERS = frozenset({"apache", "nginx", "caddy", "php-fpm"})
 _RELATION = "servers-manager.server.hosts_hosting"
 _READ_PATH = "/v1/logs/read"
+_CURSOR = re.compile(r"[A-Za-z0-9_-]{32,128}\Z")
+_SEVERITIES = frozenset({"debug", "info", "warning", "error", "critical"})
 
 
 class LogViewerHostError(RuntimeError):
@@ -97,9 +100,18 @@ def validate_log_viewer_host_config(value: object) -> dict:
             raise LogViewerHostConfigurationError("log_viewer_host_agent_invalid")
         agent_id = raw["id"]
         parts = urlsplit(raw["endpoint"]) if isinstance(raw["endpoint"], str) else None
+        hostname = parts.hostname.lower().rstrip(".") if parts and parts.hostname else ""
+        host_is_private = False
+        if hostname:
+            try:
+                host_ip = ipaddress.ip_address(hostname)
+                host_is_private = ((host_ip.is_private and not host_ip.is_reserved)
+                                   or host_ip.is_loopback or host_ip.is_link_local)
+            except ValueError:
+                host_is_private = hostname.endswith(".internal")
         if (not isinstance(agent_id, str) or not _AGENT_ID.fullmatch(agent_id)
                 or agent_id in normalized_agents or parts is None or parts.scheme != "https"
-                or not parts.hostname or parts.username or parts.password or parts.query
+                or not host_is_private or parts.username or parts.password or parts.query
                 or parts.fragment or parts.path not in {"", "/"}):
             raise LogViewerHostConfigurationError("log_viewer_host_agent_invalid")
         try:
@@ -208,7 +220,7 @@ class LogViewerHostPort:
         history = min(_int(max_history_days, 1, MAX_HISTORY_DAYS),
                       _int(normalized_limits.get("history_days"), 1, MAX_HISTORY_DAYS))
         byte_limit = min(_int(max_bytes, 1, MAX_BYTES), MAX_BYTES)
-        if cursor is not None and (not isinstance(cursor, str) or len(cursor) > 1024):
+        if cursor is not None and (not isinstance(cursor, str) or not _CURSOR.fullmatch(cursor)):
             raise PermissionError("log_viewer_cursor_invalid")
         agent = config["agents"].get(source["agent_id"])
         if agent is None:
@@ -309,13 +321,23 @@ def _read_response(response, max_lines, max_bytes):
         if (not isinstance(value, dict) or set(value) != {"entries", "next_cursor", "has_more"}
                 or not isinstance(value["entries"], list) or len(value["entries"]) > max_lines
                 or (value["next_cursor"] is not None and
-                    (not isinstance(value["next_cursor"], str) or len(value["next_cursor"]) > 1024))
+                    (not isinstance(value["next_cursor"], str)
+                     or not _CURSOR.fullmatch(value["next_cursor"])))
                 or type(value["has_more"]) is not bool):
             raise LogViewerHostError("log_viewer_agent_response_invalid")
-        if any(not isinstance(item, dict) or set(item) -
-               {"timestamp", "severity", "status_code", "message"}
-               for item in value["entries"]):
+        if value["has_more"] != (value["next_cursor"] is not None):
             raise LogViewerHostError("log_viewer_agent_response_invalid")
+        for item in value["entries"]:
+            if (not isinstance(item, dict)
+                    or set(item) != {"timestamp", "severity", "status_code", "message"}
+                    or not isinstance(item["timestamp"], str) or len(item["timestamp"]) > 32
+                    or not isinstance(item["severity"], str)
+                    or item["severity"] not in _SEVERITIES
+                    or (item["status_code"] is not None and
+                        (type(item["status_code"]) is not int
+                         or not 100 <= item["status_code"] <= 599))
+                    or not isinstance(item["message"], str) or len(item["message"]) > 512):
+                raise LogViewerHostError("log_viewer_agent_response_invalid")
         return value
     finally:
         close = getattr(response, "close", None)

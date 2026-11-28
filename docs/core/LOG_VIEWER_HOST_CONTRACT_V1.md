@@ -90,7 +90,9 @@ Certificados/CA são ficheiros regulares protegidos; a chave de cliente tem de
 pertencer ao serviço e não ser legível por grupo/outros. O Core usa HTTPS,
 verificação de CA e hostname, mTLS, POST apenas para o path fixo
 `/v1/logs/read`, sem redirects, timeout limitado e resposta JSON limitada a
-256 KiB. O cliente HTTP ignora variáveis de proxy do ambiente e liga ao endpoint
+256 KiB. O endpoint tem de usar IP privado/loopback/link-local ou nome no
+sufixo reservado `.internal`; a configuração Core recusa endereços públicos.
+O cliente HTTP ignora variáveis de proxy do ambiente e liga ao endpoint
 host-owned diretamente. O Core não executa SSH, shell, comandos nem constrói
 paths.
 
@@ -160,3 +162,104 @@ resolver cada seleção pelo Core e passar o contexto validado à leitura.
 A leitura remota não está disponível sem o ficheiro host-owned e agente mTLS
 operacional. Este contrato não declara um agente real instalado, nem ativa o
 plugin ou altera o catálogo privado.
+
+## Log Agent v1 — implementação de referência
+
+O executável de referência está em `log_agent.py`; a unidade endurecida para
+Linux está em `deploy/log-agent/47flare-log-agent.service`. Usa apenas a
+biblioteca padrão, escuta num endereço privado/loopback configurado e aceita
+unicamente `POST /v1/logs/read`. A configuração é JSON privado, regular, sem
+symlink, do UID do serviço e sem permissões para grupo/outros. O processo corre
+como `47flare-log-agent`, sem capabilities, com o sistema de ficheiros
+read-only, limites systemd de CPU, memória, tarefas e descritores.
+
+A camada TLS exige TLS 1.2 ou superior, certificado de cliente válido pela CA
+privada e fingerprint SHA-256 do certificado presente numa allowlist local. O
+pedido volta a ser limitado à associação exata `{account_id, resource_id,
+server_resource_id, source_id}` da configuração do agente. O cliente não pode
+enviar caminho, nome de ficheiro, host, comando ou diretiva de leitura. Todos
+os métodos além do POST fixo são recusados; framing com Content-Length
+duplicado, Transfer-Encoding, body excessivo, campos inesperados e limites
+inválidos são recusados.
+
+Cada fonte resolve para um único caminho relativo sob uma raiz configurada pelo
+operador. No Linux, o leitor usa `openat` com `O_NOFOLLOW` em cada componente,
+recusa ficheiros que não sejam regulares e recusa atravessar para outro
+filesystem. Não segue symlinks. A rotação é enumerada por sufixos exatos
+`.N`/`.N.gz`, sem glob. Cada página limita linhas, bytes lidos/devolvidos,
+antiguidade e tempo entre operações de leitura; cursores aleatórios são
+one-shot, ligados ao fingerprint, binding e versão da fonte, expiram em 10
+minutos e são fechados quando a fonte é desativada. Há no máximo quatro
+cursores simultâneos. O serviço deve usar roots em armazenamento local; NFS,
+CIFS e mounts controlados por cliente não são fontes aprovadas.
+
+### Isolamento em logs agregados
+
+`isolation.mode` tem duas formas aceites:
+
+- `dedicated`: a fonte física só contém o alojamento/site associado.
+- `json_field`: para um log JSON partilhado, a configuração fixa um campo
+  estruturado (por exemplo `vhost`/`host`) e o valor exato do tenant; registos
+  sem esse campo/valor são descartados antes da resposta.
+
+Um access/error log agregado em texto comum, sem marcador inequívoco de tenant,
+não pode ser configurado nem consultado por este agente. O operador tem de
+criar uma fonte separada por site ou disponibilizar um stream JSON com campo de
+tenant estável. O isolamento é aplicado pelo agente mesmo quando os pedidos
+vêm do Core; esconder opções na interface não participa nesta decisão.
+
+O parser reconhece timestamp ISO/Caddy, Apache access/error, Nginx error e
+PHP-FPM. A resposta só expõe timestamp, severidade normalizada, status HTTP e
+mensagem limitada; não devolve o registo JSON bruto. Mensagens removem
+credenciais comuns, bearer/basic auth, queries de URL, emails, endereços IP e
+caminhos absolutos de sistema. Mensagens estruturadas sem campo de mensagem
+seguro são representadas por `[structured log entry]`. A configuração do host
+deve manter os nós Linux sincronizados em UTC; formatos sem fuso são
+interpretados como UTC.
+
+### Configuração local do agente
+
+Modelo ilustrativo (não é configuração operacional nem contém caminhos reais):
+
+```json
+{
+  "format": 1,
+  "listener": {
+    "host": "10.50.0.101", "port": 9444,
+    "certificate": "/etc/47flare/log-agent/server.pem",
+    "private_key": "/etc/47flare/log-agent/server.key",
+    "client_ca": "/etc/47flare/log-agent/core-client-ca.pem"
+  },
+  "client_fingerprints": ["<sha256-do-certificado-cliente-core>"],
+  "log_roots": {"site-logs": "/var/log/47flare/sites"},
+  "sources": [{
+    "id": "synthetic-a-error", "account_id": "<account-A>",
+    "resource_id": "<hosting-A>", "server_resource_id": "<server>",
+    "kind": "error", "server": "nginx", "root_id": "site-logs",
+    "relative_path": "synthetic-a/error.log", "rotation_count": 4,
+    "compressed_rotations": true,
+    "isolation": {"mode": "dedicated"}, "status": "active"
+  }]
+}
+```
+
+Os placeholders tornam este exemplo não executável e têm de ser substituídos
+por associações sintéticas conhecidas. Nunca conceder ao serviço leitura de
+`/var/log` inteiro ou do grupo global `adm`. Criar diretórios e ACLs de leitura
+apenas para as fontes explicitamente aprovadas. Certificado, chave, CA, roots e
+bindings são preparados host-owned fora do Git.
+
+### Estado desta entrega
+
+O contrato Core v1 já estava implementado em `core/log_viewer_host.py` e
+integrado no composition root. Os testes host adapter confirmam leitura mTLS
+fixa, contexto Superadmin revalidado, entitlement, relação Registry e recusa
+A/B. Esta missão acrescenta o serviço remoto de referência e testes de
+protocolo, TLS/mTLS e isolamento sintético; não instala o daemon, não cria
+certificados operacionais, não aprova a distribuição no catálogo ativo nem
+ativa o plugin. É necessário concluir esses passos com IDs de recursos
+sintéticos reais e uma fonte de logs sintética dedicada no host de laboratório.
+
+Antes de ativar o plugin, o Log Viewer tem de passar o contexto administrativo
+validado em cada leitura: `reader.read_page(..., account_context=account_context)`.
+O adapter Core rejeita corretamente uma leitura Superadmin sem esse objeto.

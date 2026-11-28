@@ -84,7 +84,7 @@ class Response:
         self.body = body or {"entries": [{"timestamp": "2026-11-28T10:00:00Z",
                                           "severity": "info", "status_code": 200,
                                           "message": "synthetic"}],
-                             "next_cursor": "next", "has_more": True}
+                             "next_cursor": "x" * 32, "has_more": True}
         self.closed = False
 
     def iter_content(self, chunk_size):
@@ -125,7 +125,7 @@ class LogViewerHostTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.port.for_plugin("sql-manager")
         page = self.port.read_page(resource_id="hosting-a", source_id="a-access",
-                                   cursor="opaque", max_lines=100,
+                                   cursor="x" * 32, max_lines=100,
                                    max_history_days=30)
         self.assertEqual(page["entries"][0]["message"], "synthetic")
         self.assertEqual(len(self.requests), 1)
@@ -184,6 +184,16 @@ class LogViewerHostTests(unittest.TestCase):
                                   "has_more": False, "path": "/etc/passwd"})
         with self.assertRaises(LogViewerHostError):
             self.port.read_page(resource_id="hosting-a", source_id="a-access")
+
+    def test_remote_response_rows_and_cursor_contract_are_strict(self):
+        self.response = Response({"entries": [{"timestamp": "2026-11-28T00:00:00Z",
+            "severity": [], "status_code": None, "message": "safe"}],
+            "next_cursor": None, "has_more": False})
+        with self.assertRaises(LogViewerHostError):
+            self.port.read_page(resource_id="hosting-a", source_id="a-access")
+        self.response = Response({"entries": [], "next_cursor": None, "has_more": True})
+        with self.assertRaises(LogViewerHostError):
+            self.port.read_page(resource_id="hosting-a", source_id="a-access")
         self.port._transport = lambda *_a, **_kw: SimpleNamespace(
             status_code=302, headers={}, close=lambda: None)
         with self.assertRaises(LogViewerHostError):
@@ -192,6 +202,9 @@ class LogViewerHostTests(unittest.TestCase):
     def test_host_config_rejects_arbitrary_path_http_and_ambiguous_binding(self):
         raw = {"format": 1, "agents": [dict(self.config["agents"]["edge-a"], id="edge-a")],
                "sources": []}
+        raw["agents"][0]["endpoint"] = "https://8.8.8.8:9444"
+        with self.assertRaises(LogViewerHostConfigurationError):
+            validate_log_viewer_host_config(raw)
         raw["agents"][0]["endpoint"] = "http://agent:9444"
         with self.assertRaises(LogViewerHostConfigurationError):
             validate_log_viewer_host_config(raw)
