@@ -1,5 +1,7 @@
 # Atlas SQL Manager — Missão 4 (histórico)
 
+> A integração Customer Storage Accounting v1 do SQL Manager 0.7.21 está em [SQL_MANAGER_CUSTOMER_STORAGE_V1.md](SQL_MANAGER_CUSTOMER_STORAGE_V1.md). Este relatório mantém as versões históricas da Missão 4.
+
 > A implementação atual 0.6.3 e o estado de integração estão em [SQL_MANAGER_SUPERADMIN_CONTEXT.md](SQL_MANAGER_SUPERADMIN_CONTEXT.md). Este ficheiro conserva o relatório da Missão 4 e não descreve os requisitos de integração atuais.
 
 > Relatório histórico da versão 0.4.0. O estado e a implementação atual da versão 0.5.0, incluindo SSH opcional, seleção de servidor, testes CT 47003 e limitações do host, estão em [SQL_MANAGER_M7_SSH.md](SQL_MANAGER_M7_SSH.md).

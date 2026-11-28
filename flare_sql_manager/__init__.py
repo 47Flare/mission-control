@@ -12,6 +12,9 @@ from .errors import MariaDBError
 from .admin_authorization import (AdminResourceAuthorizationError,
                                   authorized_resource_operation)
 from .audit import SqlAuditUnavailable, emit_sql_event
+from .customer_storage import (SERVICE_KEY as CUSTOMER_STORAGE_SERVICE_KEY,
+                               assigned_storage_bytes, record_database_measurement,
+                               record_unavailable)
 
 
 class SqlManagerPlugin:
@@ -46,6 +49,58 @@ class SqlManagerPlugin:
 
         def host_port():
             return getattr(context.services, "plugin_ports", {}).get("sql-manager.sql")
+
+        def customer_storage_assignment(permission, admin_context=None):
+            """Resolve only the service's explicitly assigned storage limit."""
+            ports = getattr(context.services, "plugin_ports", {})
+            entitlements = ports.get("core.service_entitlements")
+            read_limits = getattr(entitlements, "limits_for_service", None)
+            if not callable(read_limits):
+                return None
+            try:
+                kwargs = {"permission": permission}
+                if admin_context is not None:
+                    kwargs["context"] = admin_context
+                limits = read_limits(CUSTOMER_STORAGE_SERVICE_KEY, **kwargs)
+            except Exception:
+                return None
+            return assigned_storage_bytes(limits)
+
+        def customer_storage_port():
+            return getattr(context.services, "plugin_ports", {}).get("core.customer_storage")
+
+        def report_storage_measurement(record, metadata, *, account_id,
+                                       assigned_bytes=None):
+            """Report only an active Registry row in the currently selected account."""
+            if (not isinstance(record, Mapping)
+                    or record.get("account_id") != account_id
+                    or record.get("status") != "active"):
+                return False
+            resource_id = record.get("id")
+            port = customer_storage_port()
+            if not isinstance(resource_id, str) or port is None:
+                return False
+            value = metadata.get("bytes_used") if isinstance(metadata, Mapping) else None
+            measurable = (isinstance(metadata, Mapping)
+                          and metadata.get("usage_measurable") is True
+                          and type(value) is int and value >= 0)
+            try:
+                if measurable:
+                    return record_database_measurement(
+                        port, resource_id=resource_id, usage_bytes=value,
+                        assigned_bytes=assigned_bytes)
+                return record_unavailable(port, resource_id=resource_id,
+                                          assigned_bytes=assigned_bytes)
+            except Exception:
+                # Storage reporting is optional and must not turn an authorized
+                # SQL read into a false success or expose host/provider details.
+                audit = getattr(context.services, "audit", None)
+                emit_sql_event(
+                    audit, "sql_manager.storage_measurement", "unavailable",
+                    resource_id=resource_id, resource_type="database",
+                    service=CUSTOMER_STORAGE_SERVICE_KEY,
+                    state="unavailable", reason_code="provider_unavailable")
+                return False
 
         def selected_admin_context():
             """Resolve the selected account afresh for each superadmin request."""
@@ -343,6 +398,13 @@ class SqlManagerPlugin:
                         reader = getattr(manager._adapter, "get_database_metadata", None)
                         check()
                         metadata = reader(database) if callable(reader) else {}
+                        check()
+                        report_storage_measurement(
+                            {"id": resource.id, "account_id": resource.account_id,
+                             "status": resource.status},
+                            metadata, account_id=account_id,
+                            assigned_bytes=customer_storage_assignment(
+                                "sql-manager:view", admin_context))
                     provider = host_port()
                     ready = getattr(provider, "application_gateway_target_ready", None)
                     can_open = can_write = False
@@ -566,6 +628,15 @@ class SqlManagerPlugin:
                                              permission="sql-manager:view",
                                              server_id=adapter_server_id(manager._adapter))
                 details = {item["name"]: item for item in data["databases"]}
+                assigned_bytes = customer_storage_assignment("sql-manager:view")
+                account_id = active_account_id()
+                for record in records:
+                    detail = details.get(record["name"])
+                    if record.get("server_id") != adapter_server_id(manager._adapter):
+                        continue
+                    report_storage_measurement(
+                        record, detail, account_id=account_id,
+                        assigned_bytes=assigned_bytes)
                 data["databases"] = [
                     {**record, "table_count": details[record["name"]]["table_count"]}
                     for record in records

@@ -16,6 +16,9 @@ from core.resource_registry import SQLiteResourceRegistry
 from flare_sql_manager.registry import DatabaseRegistry
 from flare_sql_manager.mariadb import MariaDBConfig
 from flare_sql_manager.errors import MariaDBError
+from flare_sql_manager.customer_storage import (assigned_storage_bytes,
+                                                record_database_measurement,
+                                                record_unavailable)
 from flare_sql_manager import create_plugin
 
 
@@ -141,6 +144,13 @@ class FakeAdapter:
                      bytes_used=0, table_count=2, usage_measurable=True)
                 for name in sorted(self.databases)]
 
+    def get_database_metadata(self, name):
+        if name not in self.databases:
+            raise ValueError("database_not_found")
+        return {"name": name, "server_id": self.server_id,
+                "table_count": 2, "bytes_used": 1536,
+                "usage_measurable": True}
+
     def create_database(self, name):
         if name in self.databases:
             raise ValueError("database_already_exists")
@@ -207,6 +217,23 @@ class AdapterProvider:
         return self.gateway_ready is True
 
 
+class FakeCustomerStoragePort:
+    def __init__(self):
+        self.calls = []
+        self.fail = False
+
+    def record(self, *, resource_id, usage_bytes, assigned_bytes=None,
+               state="measured", measured_at=None):
+        if self.fail:
+            raise RuntimeError("synthetic storage provider failure")
+        self.calls.append({"resource_id": resource_id,
+                           "usage_bytes": usage_bytes,
+                           "assigned_bytes": assigned_bytes,
+                           "state": state,
+                           "measured_at": measured_at})
+        return {"status": "recorded", "state": state}
+
+
 class SqlManagerCoreIntegrationTests(unittest.TestCase):
     def setUp(self):
         self.temp = Path(tempfile.mkdtemp(prefix="sql-manager-registry-", dir=ROOT))
@@ -247,6 +274,7 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
         self.source = PluginSource(
             self.manifest, create_plugin,
             port_keys=("sql-manager.sql", "core.service_entitlements",
+                       "core.customer_storage",
                        "core.account_context", "core.account_directory", "core.resource_authorization",
                        "sql-manager.signon"),
             resource_read_types=("database",),
@@ -266,11 +294,14 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
             "core.account_directory": FakeAccountDirectory(),
             "core.resource_authorization": FakeResourceAuthorization(),
         }
+        self.customer_storage = FakeCustomerStoragePort()
+        self.services.plugin_ports["core.customer_storage"] = self.customer_storage
         self.services.hosting_context = None
         self.services.secrets = None
         self.entitlements = FakeEntitlements({
             "databases": {"value": 8, "unit": "count"},
             "sql_users": {"value": 8, "unit": "count"},
+            "storage": {"value": 2048, "unit": "bytes"},
         })
         self.account_context_enabled = True
         self.services.plugin_ports["core.service_entitlements"] = self.entitlements
@@ -843,6 +874,103 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
         revoked = client.get("/sql-manager/api/admin/databases?account_id=account-b")
         self.assertEqual(revoked.status_code, 403)
 
+    def test_customer_storage_reporting_uses_only_authorized_registry_resources_a_b(self):
+        app = self.create_app()
+        client, token = self.client_with_csrf(app)
+        self.authorization.allowed.add("sql-manager:manage")
+        created = {}
+        for account, database in (("account-a", "acctadb_storage"),
+                                  ("account-b", "acctbdb_storage")):
+            self.identity.account = account
+            response = client.post("/sql-manager/databases", json={"name": database},
+                                   headers={"X-CSRF-Token": token})
+            self.assertEqual(response.status_code, 201, response.get_data(as_text=True))
+            created[account] = response.json["id"]
+
+        registry_auth = self.services.plugin_ports["core.resource_authorization"]
+        registry_auth.owners.update({resource_id: account
+                                     for account, resource_id in created.items()})
+        self.identity.account = "superadmin"
+        self.identity.role = "superadmin"
+        self.customer_storage.calls.clear()
+
+        for account, expected_db in (("account-a", "acctadb_storage"),
+                                     ("account-b", "acctbdb_storage")):
+            response = client.post("/sql-manager/admin/database", json={
+                "account_id": account, "resource_id": created[account],
+                "operation": "view",
+            }, headers={"X-CSRF-Token": token})
+            self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+            self.assertIn(expected_db.encode(), response.data)
+
+        self.assertEqual([item["resource_id"] for item in self.customer_storage.calls],
+                         [created["account-a"], created["account-b"]])
+        for item in self.customer_storage.calls:
+            self.assertEqual(item["usage_bytes"], 1536)
+            self.assertEqual(item["assigned_bytes"], 2048)
+            self.assertEqual(item["state"], "estimated")
+            self.assertTrue(item["measured_at"].endswith("+00:00"))
+
+        # A denied or revoked admin request must never write another reading.
+        registry_auth.allowed.clear()
+        denied = client.post("/sql-manager/admin/database", json={
+            "account_id": "account-a", "resource_id": created["account-a"],
+            "operation": "view",
+        }, headers={"X-CSRF-Token": token})
+        self.assertEqual(denied.status_code, 403)
+        self.assertEqual(len(self.customer_storage.calls), 2)
+
+    def test_client_storage_reporting_uses_registry_ids_and_isolates_accounts(self):
+        app = self.create_app()
+        client, _token = self.client_with_csrf(app)
+        for account in ("account-a", "account-b"):
+            self.identity.role = "client"
+            self.identity.account = account
+            response = client.get("/sql-manager/ui")
+            self.assertEqual(response.status_code, 200)
+            discovered = self.services.resources.discover(
+                "database", permission="sql-manager:view")
+            owned_ids = {resource.id for resource in discovered
+                         if resource.account_id == account}
+            other_ids = {resource.id for resource in discovered
+                         if resource.account_id != account}
+            reported_ids = {item["resource_id"] for item in self.customer_storage.calls}
+            self.assertTrue(owned_ids)
+            self.assertTrue(owned_ids.issubset(reported_ids))
+            self.assertTrue(other_ids.isdisjoint(reported_ids))
+            self.assertTrue(all(item["state"] == "estimated"
+                                and item["assigned_bytes"] == 2048
+                                for item in self.customer_storage.calls))
+            self.customer_storage.calls.clear()
+
+    def test_storage_provider_port_absence_keeps_sql_ui_available_and_unmeasured(self):
+        self.services.plugin_ports.pop("core.customer_storage")
+        app = self.create_app()
+        client, _token = self.client_with_csrf(app)
+        response = client.get("/sql-manager/ui")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.customer_storage.calls, [])
+
+    def test_storage_reporting_failure_emits_sanitized_core_audit_event(self):
+        app = self.create_app()
+        client, _token = self.client_with_csrf(app)
+        self.customer_storage.fail = True
+
+        response = client.get("/sql-manager/ui")
+
+        self.assertEqual(response.status_code, 200)
+        matches = [item for item in self.audit.events
+                   if item[0].endswith("sql_manager.storage_measurement")]
+        self.assertTrue(matches)
+        _event, fields, _context = matches[-1]
+        self.assertEqual(fields["result"], "unavailable")
+        self.assertEqual(fields["reason_code"], "provider_unavailable")
+        self.assertEqual(fields["metadata"]["resource_type"], "database")
+        self.assertEqual(fields["metadata"]["state"], "unavailable")
+        self.assertNotIn("resource_id", fields)
+        self.assertNotIn("usage_bytes", fields)
+        self.assertNotIn("assigned_bytes", fields)
+
     def test_superadmin_registry_discovery_filters_foreign_account_records(self):
         from types import SimpleNamespace
 
@@ -874,6 +1002,7 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
         self.assertIsNotNone(registry)
         self.assertEqual([row["name"] for row in registry.discover(
             permission="sql-manager:view")], ["acctadb_owned"])
+
 
     def test_client_view_does_not_show_ungranted_management_controls(self):
         self.authorization.allowed = {"sql-manager:view"}
@@ -987,6 +1116,38 @@ class SqlManagerCoreIntegrationTests(unittest.TestCase):
         self.identity.account = "account-b"
         foreign_account = client.get("/sql-manager/ui?server_id=server-a2")
         self.assertEqual(foreign_account.status_code, 503)
+
+
+class CustomerStorageAccountingTests(unittest.TestCase):
+    def test_service_limit_requires_bytes_unit_and_integer(self):
+        self.assertEqual(assigned_storage_bytes({
+            "storage": {"value": 4096, "unit": "bytes"}}), 4096)
+        self.assertIsNone(assigned_storage_bytes({
+            "storage": {"value": 4, "unit": "GB"}}))
+        self.assertIsNone(assigned_storage_bytes({
+            "storage": {"value": "4096", "unit": "bytes"}}))
+
+    def test_unavailable_measurement_is_null_not_zero(self):
+        port = FakeCustomerStoragePort()
+        self.assertTrue(record_unavailable(
+            port, resource_id="res_synthetic", assigned_bytes=None,
+            measured_at="2026-11-28T00:00:00+00:00"))
+        self.assertEqual(port.calls, [{
+            "resource_id": "res_synthetic", "usage_bytes": None,
+            "assigned_bytes": None, "state": "unavailable",
+            "measured_at": "2026-11-28T00:00:00+00:00",
+        }])
+
+    def test_invalid_usage_is_never_written_as_a_measurement(self):
+        port = FakeCustomerStoragePort()
+        self.assertFalse(record_database_measurement(
+            port, resource_id="res_synthetic", usage_bytes=-1))
+        self.assertFalse(record_database_measurement(
+            port, resource_id="res_synthetic", usage_bytes=2**63))
+        self.assertFalse(record_database_measurement(
+            port, resource_id="res_synthetic", usage_bytes=0,
+            assigned_bytes=-1))
+        self.assertEqual(port.calls, [])
 
 
 if __name__ == "__main__":

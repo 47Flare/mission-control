@@ -1,11 +1,11 @@
 {
   "name": "sql-manager",
-  "version": "0.7.20",
+  "version": "0.7.21",
   "entrypoint": "flare_sql_manager:create_plugin",
   "api_min": "1.1.0",
   "api_max": "1.1.0",
   "dependencies": [],
-  "features": ["sql-manager.databases", "sql-manager.users", "sql-manager.quotas", "sql-manager.phpmyadmin_signon", "sql-manager.phpmyadmin_write"],
+  "features": ["sql-manager.databases", "sql-manager.users", "sql-manager.quotas", "sql-manager.customer_storage_reporting", "sql-manager.phpmyadmin_signon", "sql-manager.phpmyadmin_write"],
   "permissions": ["sql-manager:view", "sql-manager:manage", "sql-manager:delete", "sql-manager:admin", "sql-manager:sql-write"],
   "services": ["sql-manager.sql"],
   "navigation": [{
