@@ -884,7 +884,7 @@ class PluginResourceRegistryView:
                 (resource_id, account_id, self.plugin_id)).fetchone()
         finally:
             db.close()
-        if row is None or row["resource_type"] not in self._readable_types:
+        if row is None or row["resource_type"] not in self._resource_types:
             self._read_audit(account_id, "resource", "admin:accounts:view", 0,
                              administrative=True, event="resource.admin_status_inspected")
             return None

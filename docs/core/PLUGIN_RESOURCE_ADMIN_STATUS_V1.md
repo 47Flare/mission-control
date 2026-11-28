@@ -7,7 +7,7 @@ Esta extensão aditiva permite diagnosticar o estado efetivo de uma referência 
 
 ## Chamada
 
-Disponível na vista `context.resources` de um plugin cuja distribuição e scope de leitura estejam aprovados pelo host:
+Disponível na vista `context.resources` de um plugin cuja distribuição e extensão Resource Registry estejam aprovadas pelo host:
 
 ```python
 account_context = context.services.plugin_ports["core.account_context"](account_id)
@@ -26,7 +26,7 @@ elif state.effective_status == "unavailable":
     log_sanitized(state.reason_code)
 ```
 
-O Core exige Superadmin autenticado, `ClientContext` obtido através de `core.account_context`, autorização `admin:accounts:view` revalidada pelo resolver e tipo de recurso aprovado pelo host. Não requer uma nova permissão declarativa no plugin. A consulta fica restrita à conta selecionada e a recursos cujo `provider_id` é o próprio plugin.
+O Core exige Superadmin autenticado, `ClientContext` obtido através de `core.account_context`, autorização `admin:accounts:view` revalidada pelo resolver e tipo declarado pelo manifesto do plugin. Não requer permissão declarativa nem scope de leitura cruzada novo. A consulta fica restrita à conta selecionada e a recursos cujo `provider_id` é o próprio plugin.
 
 ## Resultado
 

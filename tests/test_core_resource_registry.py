@@ -290,8 +290,8 @@ class ResourceRegistryTests(unittest.TestCase):
             "servers-manager", permissions=(), services=("servers-manager.inventory",),
             resource_types=({"id": "hosting", "version": "1.0.0",
                              "metadata": {"label": "string"}},))
-        servers_view = self.view("servers-manager", servers_manifest,
-                                 readable=("hosting",))
+        # Own-provider diagnostics require no cross-plugin consumer read scope.
+        servers_view = self.view("servers-manager", servers_manifest)
         hosting = servers_view.register(
             "acct_a", service_id, "hosting", "synthetic-hosting",
             {"label": "Synthetic hosting"})
