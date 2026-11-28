@@ -1,6 +1,6 @@
 {
   "distribution": "47flare-maily-plugin",
-  "version": "1.7.5",
+  "version": "1.7.6",
   "core_api": {
     "minimum": "1.1.0",
     "maximum": "1.1.0"
@@ -10,6 +10,8 @@
   "included": [
     "Core-native Superadmin customer and email-service selector on the existing /dashboard/email route",
     "Customer inventory limited to explicitly active domain and mailbox associations",
+    "Explicit read-only Stalwart mailbox usage measurement published to Core customer storage by canonical Resource Registry ID",
+    "Mailbox usage accepts a real zero-byte reading; assigned bytes are the per-mailbox quota reported by Stalwart, never the whole service entitlement duplicated across mailboxes",
     "Service-wide package mailbox/storage limits with aggregate allocation, usage and availability",
     "Informative empty-service, missing-package and partial-remote-inventory states",
     "Responsive customer summary cards and readable binary storage units",

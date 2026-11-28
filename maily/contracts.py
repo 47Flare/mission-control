@@ -104,6 +104,7 @@ class MailyServices:
     account_directory: Any = None
     plugin_storage: Any = None
     client_context: Any = None
+    customer_storage: Any = None
 
 
 @runtime_checkable

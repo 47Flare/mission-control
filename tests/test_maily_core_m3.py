@@ -97,9 +97,11 @@ class MailyCoreM3Tests(unittest.TestCase):
                 ("1" * 32, "a.example", "mail-a", "user@a.example",
                  "account-a", "svc-a", "active", "now"))
         self.resources = _Resources()
+        self.audit_events = []
         self.services = SimpleNamespace(
             resource_context=self.resources, entitlements=_Entitlements(),
-            plugin_storage=self.storage)
+            plugin_storage=self.storage,
+            audit=SimpleNamespace(record=lambda *event: self.audit_events.append(event)))
         self.app = Flask(__name__)
         self.app.extensions["maily.core"] = self.services
         self.context = ClientContext("account-a", "account-a", False)
@@ -373,6 +375,7 @@ class MailyCoreM3Tests(unittest.TestCase):
         services = SimpleNamespace(
             resource_context=resources, entitlements=entitlements or _Entitlements(),
             plugin_storage=storage,
+            audit=SimpleNamespace(record=lambda *_event: None),
             account_context=lambda account_id: ClientContext(account_id, account_id, False),
             identity=SimpleNamespace(admin_subject=lambda: 'admin-fixture'),
             authorization=SimpleNamespace(require_superadmin=lambda: None,

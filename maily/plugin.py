@@ -296,6 +296,8 @@ class CoreMailyPlugin:
                            if isinstance(plugin_ports, Mapping) else None)
         account_directory_provider = (plugin_ports.get("core.account_directory")
                                       if isinstance(plugin_ports, Mapping) else None)
+        customer_storage = (plugin_ports.get("core.customer_storage")
+                            if isinstance(plugin_ports, Mapping) else None)
         account_directory_factory = getattr(account_directory_provider, "for_plugin", None)
         account_directory = (account_directory_factory("maily")
                              if callable(account_directory_factory) else account_directory_provider)
@@ -336,6 +338,7 @@ class CoreMailyPlugin:
             account_directory=account_directory,
             plugin_storage=storage,
             client_context=getattr(context.services, "client_context", None),
+            customer_storage=customer_storage,
         )
         self._services = services
 

@@ -50,6 +50,32 @@
         <article><h3>{{ maily_text('Quota atribuída / armazenamento contratado', 'Allocated quota / contracted storage') }}</h3><p>{{ selected_summary.allocated_bytes|maily_bytes }} / {{ selected_summary.storage_limit|maily_bytes }}</p></article>
         <article><h3>{{ maily_text('Utilizado / disponível', 'Used / available') }}</h3><p>{{ selected_summary.used_bytes|maily_bytes }} / {{ selected_summary.available_bytes|maily_bytes }}</p></article>
       </div>
+      {% if customer_storage_ready %}
+        <form class="group" method="post" action="/dashboard/email/storage/measure">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="account_id" value="{{ selected_account_id }}">
+          <input type="hidden" name="service_id" value="{{ selected_service_id }}">
+          <p>{{ maily_text('A medição consulta a utilização atual no Stalwart e envia ao Core apenas valores por caixa, quota remota atribuída e IDs canónicos. Não altera caixas nem quotas.', 'This measurement reads current Stalwart usage and sends only per-mailbox usage, assigned remote quota and canonical IDs to Core. It does not change mailboxes or quotas.') }}</p>
+          <button type="submit">{{ maily_text('Medir armazenamento agora', 'Measure storage now') }}</button>
+        </form>
+      {% else %}
+        <p role="status">{{ maily_text('A medição de armazenamento do Core não está disponível nesta release.', 'Core storage measurement is unavailable in this release.') }}</p>
+      {% endif %}
+      {% if storage_measurement_notice %}
+        {% if storage_measurement_notice.status == 'measured' %}
+          <p role="status">{{ maily_text('O Core aceitou a medição real de', 'Core accepted a real measurement for') }} {{ storage_measurement_notice.recorded }} {{ maily_text('caixas. Um valor de 0 B é uma medição válida.', 'mailboxes. A value of 0 B is a valid measurement.') }}</p>
+        {% elif storage_measurement_notice.status == 'unknown' %}
+          <p role="status">{{ maily_text('O Core aceitou a atualização, mas uma ou mais utilizações permanecem desconhecidas.', 'Core accepted the update, but one or more usage values remain unknown.') }}</p>
+        {% elif storage_measurement_notice.status == 'partial' %}
+          <p role="status">{{ maily_text('A medição foi apenas parcialmente aceite pelo Core. Consulta a Central de Logs antes de repetir.', 'Core accepted only part of the measurement. Check Central Logs before repeating.') }} {{ storage_measurement_notice.recorded }}/{{ storage_measurement_notice.recorded + storage_measurement_notice.rejected }}</p>
+        {% elif storage_measurement_notice.status == 'no_resources' %}
+          <p role="status">{{ maily_text('Não existem caixas com associação ativa e recurso canónico elegível para medir.', 'No mailbox with an active association and eligible canonical resource is available to measure.') }}</p>
+        {% elif storage_measurement_notice.status == 'provider_not_remote' %}
+          <p role="status">{{ maily_text('A fonte atual não é o Stalwart remoto; nenhuma medição foi publicada.', 'The current source is not remote Stalwart; no measurement was published.') }}</p>
+        {% else %}
+          <p role="status">{{ maily_text('O Core não confirmou a medição. A utilização permanece desconhecida; consulta a Central de Logs antes de repetir.', 'Core did not confirm the measurement. Usage remains unknown; check Central Logs before retrying.') }}</p>
+        {% endif %}
+      {% endif %}
       {% if not selected_summary.limits_configured %}<p role="status">{{ maily_text('Os limites do pacote estão incompletos ou indisponíveis. O Maily não altera contratos Core.', 'Package limits are incomplete or unavailable. Maily does not modify Core contracts.') }}</p>{% endif %}
       {% if selected_summary.observed_mailbox_count != selected_summary.mailbox_count %}<p role="status">{{ maily_text('Uma ou mais caixas associadas não foram confirmadas no inventário atual; as métricas de armazenamento são apresentadas como desconhecidas.', 'One or more assigned mailboxes were not confirmed in the current inventory; storage metrics are shown as unknown.') }}</p>{% endif %}
       {% endif %}

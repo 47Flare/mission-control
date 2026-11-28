@@ -255,6 +255,7 @@ class MailyPluginTests(unittest.TestCase):
         self.assertEqual({x['endpoint'] for x in context.menus},
                          {'maily_email_read.admin_list','maily_email_read.client_list',
                           'maily_settings_read.mail_server'})
+        self.assertIsNotNone(plugin._services.customer_storage)
 
     def test_real_blueprint_factories_partition_http_methods_without_collisions(self):
         import email_manager
@@ -282,6 +283,8 @@ class MailyPluginTests(unittest.TestCase):
         self.assertIn(('/dashboard/email','GET','maily_email_read.admin_list'),routes)
         self.assertIn(('/dashboard/email/create-account','POST',
                        'maily_email_manage.create_account_request'),routes)
+        self.assertIn(('/dashboard/email/storage/measure','POST',
+                       'maily_email_manage.measure_customer_storage'),routes)
         self.assertIn(('/dashboard/email/<domain>/operations','POST',
                        'maily_email_manage.domain_operation'),routes)
         self.assertIn(('/dashboard/settings/infrastructure/mail','GET',
@@ -314,6 +317,7 @@ class MailyPluginTests(unittest.TestCase):
         plugin_email_routes={item for item in public_route_surface(app) if item[0].startswith('/dashboard/email')
                              or item[0].startswith('/dashboard/client/email')}
         self.assertEqual(plugin_email_routes - public_route_surface(legacy_email), {
+            ('/dashboard/email/storage/measure','POST','measure_customer_storage'),
             ('/dashboard/email/associations','POST','associate_remote_domain'),
             ('/dashboard/email/associations/revoke','POST','revoke_remote_domain'),
             ('/dashboard/email/associations/mailbox','POST','associate_remote_mailbox'),

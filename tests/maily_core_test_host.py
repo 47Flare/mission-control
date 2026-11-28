@@ -58,6 +58,11 @@ class EntitlementsProvider:
         })
 
 
+class CustomerStoragePort:
+    def record(self, **_values):
+        return {"status": "recorded"}
+
+
 class ResourceView:
     def own_services(self, *, permission=None, context=None):
         return ()
@@ -87,4 +92,5 @@ def plugin_ports():
             account_id, account_id, False),
         "core.account_directory": AccountDirectoryProvider(),
         "core.service_entitlements": EntitlementsProvider(),
+        "core.customer_storage": CustomerStoragePort(),
     }

@@ -8,7 +8,8 @@ from datetime import datetime, timezone
 from importlib.resources import files
 
 
-from flask import Blueprint, abort, current_app, has_app_context, redirect, render_template, request
+from flask import (Blueprint, abort, current_app, flash, get_flashed_messages,
+                   has_app_context, redirect, render_template, request, url_for)
 from werkzeug.exceptions import HTTPException
 
 from maily.core_adapter import core
@@ -43,6 +44,7 @@ def create_plugin_blueprints():
         ('/dashboard/client/email', 'client_list', ['GET']),
     )
     manage_routes = (
+        ('/dashboard/email/storage/measure', 'measure_customer_storage', ['POST']),
         ('/dashboard/email/associations', 'associate_remote_domain', ['POST']),
         ('/dashboard/email/associations/revoke', 'revoke_remote_domain', ['POST']),
         ('/dashboard/email/associations/mailbox', 'associate_remote_mailbox', ['POST']),
@@ -958,6 +960,69 @@ def admin_list():
     return render_template('maily/email.html',domains=list(local_rows.values()),customers=customer_rows,q=q,owner=owner,csrf=core.identity.csrf_token(),configured=status=='available',sync_status=status, synced_at=live['synced_at'] if live else None,creation_domains=[C7_ALLOWED_DOMAIN],lab_ui_enabled=_lab_ui_enabled(),write_enabled=write_enabled,new_domain_key=secrets.token_hex(16))
 
 
+def measure_customer_storage():
+    """Explicitly measure selected mailboxes and publish via Core's ledger port."""
+    core.authorization.require_superadmin()
+    core.authorization.require_csrf()
+    account_id = request.form.get("account_id", "").strip()
+    service_id = request.form.get("service_id", "").strip()
+    if (not account_id or len(account_id) > 128 or not service_id
+            or len(service_id) > 128):
+        abort(400)
+    context = core.account_context(account_id)
+    if context is None or getattr(context, "access_account_id", None) != account_id:
+        abort(403)
+    from maily.core_limits import service_snapshot
+    try:
+        service = service_snapshot(core, permission=MAILBOX_PERMISSION, context=context)
+    except (MailyServiceUnavailable, PermissionError, RuntimeError):
+        abort(403)
+    if service.service_id != service_id:
+        abort(403)
+
+    # This action is deliberately explicit so ordinary page refreshes do not
+    # generate repeated Core measurement/audit events. It never uses a write
+    # adapter and refuses synthetic catalogue data as a real measurement.
+    try:
+        provider = adapter()
+        if getattr(provider, "source", "stalwart") != "stalwart":
+            flash({"status": "provider_not_remote", "recorded": 0,
+                   "unknown": 0, "rejected": 0}, "maily_customer_storage")
+            return redirect(url_for("maily_email_read.admin_list",
+                                    account_id=account_id, service_id=service_id))
+        snapshot = inventory(provider)
+        from maily.services.customer_storage_provider import record_mailbox_measurements
+        result = record_mailbox_measurements(
+            services=core, context=context, service_id=service_id,
+            inventory=snapshot)
+    except EmailProviderError as exc:
+        code = safe_provider_error_code(exc)
+        result = {"status": "unavailable", "reason_code": code}
+    except Exception as exc:
+        code = getattr(exc, "code", None)
+        if not isinstance(code, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code):
+            code = "customer_storage_measurement_failed"
+        result = {"status": "unavailable", "reason_code": code}
+
+    status = result.get("status", "unavailable")
+    if status not in {"measured", "unknown", "partial", "unavailable", "no_resources"}:
+        status = "unavailable"
+    flash({"status": status,
+           "recorded": result.get("recorded", 0) if type(result.get("recorded", 0)) is int else 0,
+           "unknown": result.get("unknown", 0) if type(result.get("unknown", 0)) is int else 0,
+           "rejected": result.get("rejected", 0) if type(result.get("rejected", 0)) is int else 0},
+          "maily_customer_storage")
+    if status in {"partial", "unavailable"}:
+        reason = result.get("reason_code", "customer_storage_unavailable")
+        if not isinstance(reason, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", reason):
+            reason = "customer_storage_unavailable"
+        current_app.logger.warning(
+            "maily_customer_storage_measurement_unavailable status=%s reason_code=%s",
+            status, reason)
+    return redirect(url_for("maily_email_read.admin_list",
+                            account_id=account_id, service_id=service_id))
+
+
 def lab_domain_preflight():
     """Read-only, aggregate-only preflight for the explicitly approved M6.3 domain."""
     core.authorization.require_superadmin()
@@ -1181,6 +1246,8 @@ def _core_admin_list(query, owner_filter, account_filter="", service_filter=""):
             selected_service_name=(selected_service["service_name"] if selected_service else None),
             selected_service_choices=account_services,
             selected_summary=selected_summary,
+            customer_storage_ready=callable(getattr(core, "customer_storage", None)
+                                            and getattr(core.customer_storage, "record", None)),
             selected_has_domains=bool(account_filter and selected_service and rows),
             service_selection_required=bool(account_filter and len(account_services) > 1
                                             and selected_service is None),
@@ -1194,6 +1261,9 @@ def _core_admin_list(query, owner_filter, account_filter="", service_filter=""):
             sync_status='available' if configured else 'Não configurado',
             association_missing=bool(configured and not service_choices),
             synced_at=stamp() if configured else None,
+            storage_measurement_notice=next((message for category, message in
+                get_flashed_messages(with_categories=True,
+                    category_filter=["maily_customer_storage"])), None),
             creation_domains=[], lab_ui_enabled=False, write_enabled=False,
             domain_create_target=domain_create_target,
             domain_create_enabled=bool(domain_create_target),
