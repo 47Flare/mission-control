@@ -113,7 +113,7 @@ class LocalAuthStore:
     secret and retain only opaque bucket identifiers, never usernames or IPs.
     """
 
-    SCHEMA_VERSION = 1
+    SCHEMA_VERSION = 2
 
     def __init__(self, database_path: str | Path, *, rate_limit_key: bytes | str | None = None,
                  clock=None):
@@ -179,9 +179,39 @@ class LocalAuthStore:
                     occurred_at TEXT NOT NULL,
                     event TEXT NOT NULL,
                     actor_ref TEXT NOT NULL,
-                    result TEXT NOT NULL
+                    result TEXT NOT NULL,
+                    stream TEXT NOT NULL DEFAULT 'audit' CHECK(stream IN ('audit','log')),
+                    source_plugin TEXT,
+                    category TEXT,
+                    severity TEXT NOT NULL DEFAULT 'info',
+                    account_ref TEXT,
+                    correlation_id TEXT,
+                    reason_code TEXT,
+                    metadata_json TEXT NOT NULL DEFAULT '{}'
                 )""")
                 connection.execute("PRAGMA user_version=1")
+                version = 1
+            if version == 1:
+                columns = {row[1] for row in connection.execute(
+                    "PRAGMA table_info(standalone_auth_audit)")}
+                additions = {
+                    "stream": "TEXT NOT NULL DEFAULT 'audit' CHECK(stream IN ('audit','log'))",
+                    "source_plugin": "TEXT",
+                    "category": "TEXT",
+                    "severity": "TEXT NOT NULL DEFAULT 'info'",
+                    "account_ref": "TEXT",
+                    "correlation_id": "TEXT",
+                    "reason_code": "TEXT",
+                    "metadata_json": "TEXT NOT NULL DEFAULT '{}'",
+                }
+                for column, declaration in additions.items():
+                    if column not in columns:
+                        connection.execute(
+                            f"ALTER TABLE standalone_auth_audit ADD COLUMN {column} {declaration}")
+                connection.execute(
+                    "CREATE INDEX IF NOT EXISTS standalone_auth_audit_stream_time "
+                    "ON standalone_auth_audit(stream,occurred_at DESC,audit_id DESC)")
+                connection.execute("PRAGMA user_version=2")
             connection.commit()
         except Exception:
             connection.rollback()
@@ -631,6 +661,23 @@ class LocalAuthStore:
             connection.execute(
                 "INSERT INTO standalone_auth_audit(occurred_at,event,actor_ref,result) VALUES(?,?,?,?)",
                 (_now_iso(), event, actor_ref, result))
+        finally:
+            connection.close()
+
+    def emit_plugin_event(self, *, occurred_at: str, event: str, actor_ref: str,
+                          result: str, stream: str, source_plugin: str,
+                          category: str, severity: str, account_ref: str | None,
+                          correlation_id: str | None, reason_code: str | None,
+                          metadata_json: str) -> None:
+        """Persist a Core-sanitised plugin event in the existing audit sink."""
+        connection = self._connect()
+        try:
+            connection.execute(
+                "INSERT INTO standalone_auth_audit(occurred_at,event,actor_ref,result,stream,"
+                "source_plugin,category,severity,account_ref,correlation_id,reason_code,metadata_json) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (occurred_at, event, actor_ref, result, stream, source_plugin, category,
+                 severity, account_ref, correlation_id, reason_code, metadata_json))
         finally:
             connection.close()
 

@@ -4,6 +4,7 @@ from typing import Any, Callable, Literal, Mapping, Protocol, Sequence
 
 CORE_API_VERSION = "1.1.0"
 RESOURCE_AUTHORIZATION_CONTRACT_VERSION = "1.0.0"
+PLUGIN_AUDIT_EVENT_CONTRACT_VERSION = "1.0.0"
 
 
 @dataclass(frozen=True)
@@ -189,7 +190,16 @@ class DashboardPreferencesStore(Protocol):
 
 
 class AuditSink(Protocol):
+    """Core-owned sink used by host services and lifecycle events."""
     def emit(self, event: str, fields: Mapping[str, Any]) -> None: ...
+
+
+class PluginAuditEventSink(AuditSink, Protocol):
+    """Core-bound plugin view for durable audit and best-effort technical events."""
+    def emit(self, event: str, fields: Mapping[str, Any], *,
+             context: ClientContext | None = None) -> None: ...
+    def emit_log(self, event: str, fields: Mapping[str, Any], *,
+                 context: ClientContext | None = None) -> bool: ...
 
 
 class SecretProvider(Protocol):

@@ -7,6 +7,7 @@ projection so arbitrary payloads can never reach the Dashboard.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import re
 import sqlite3
@@ -31,6 +32,26 @@ _SAFE_RESULTS = frozenset({
     "accepted", "rejected", "expired", "unavailable", "rotated",
     "disabled", "enabled", "consumed", "sent", "uncertain", "blocked",
 })
+_STREAMS = frozenset({"audit", "log"})
+_SEVERITIES = frozenset({"debug", "info", "warning", "error", "critical"})
+_PLUGIN_METADATA_FIELDS = {
+    "resource_type": re.compile(r"^[a-z][a-z0-9_-]{0,63}$"),
+    "resource_hash": re.compile(r"^(?:sha256/)?[a-f0-9]{24,64}$"),
+    "operation": re.compile(r"^[a-z][a-z0-9:._-]{0,95}$"),
+    "permission": re.compile(r"^[a-z][a-z0-9:._-]{0,95}$"),
+    "target": re.compile(r"^[a-z][a-z0-9:._-]{0,95}$"),
+    "service": re.compile(r"^[a-z][a-z0-9:._-]{0,95}$"),
+    "state": re.compile(r"^[a-z][a-z0-9:._-]{0,95}$"),
+    "feature": re.compile(r"^[a-z][a-z0-9:._-]{0,95}$"),
+}
+_PLUGIN_NUMERIC_FIELDS = {"status_code", "duration_ms", "count", "bytes"}
+_PLUGIN_METADATA_LABELS = {
+    "resource_type": "Tipo de recurso", "resource_hash": "Hash do recurso",
+    "operation": "Operação", "permission": "Permissão", "target": "Target",
+    "service": "Serviço", "state": "Estado", "feature": "Função",
+    "status_code": "Código HTTP", "duration_ms": "Duração (ms)",
+    "count": "Quantidade", "bytes": "Bytes",
+}
 _SAFE_REASONS = frozenset({
     "issued", "allowed", "authorization_revoked", "authorization_expired",
     "authorization_state_unavailable", "request_context_missing",
@@ -49,6 +70,8 @@ _SAFE_REASONS = frozenset({
     "service_association_changed", "service_inactive", "resource_inactive_or_unowned",
     "revalidated", "explicit", "session_revoked", "policy_changed",
     "authorization_revalidation_denied",
+    "resource_not_found", "resource_inactive", "provider_unavailable",
+    "integration_not_configured", "upstream_unavailable",
 })
 _CATEGORIES = (
     "authentication", "invitations", "authorization", "registry",
@@ -74,7 +97,6 @@ _MAX_QUERY_DAYS = 90
 _MAX_SCAN_PER_SOURCE = _PAGE_SIZE * _MAX_PAGE + _PAGE_SIZE + 1
 _RETENTION_TABLES = {
     "core_admin_audit": "occurred_at",
-    "standalone_auth_audit": "occurred_at",
     "resource_authorization_audit": "occurred_at",
     "core_resource_audit": "occurred_at",
     "gateway_auth_audit": "occurred_at",
@@ -147,7 +169,7 @@ class CoreAuditCenter:
     """Aggregates fixed projections from the current standalone instance."""
 
     def __init__(self, *, instance_root, administration_store,
-                 plugin_ids_provider, retention_days=365, clock=None,
+                 plugin_ids_provider, retention_days=365, log_retention_days=30, clock=None,
                  ensure_indexes=True):
         self.root = Path(instance_root).resolve(strict=True)
         self.store = administration_store
@@ -156,6 +178,9 @@ class CoreAuditCenter:
         if type(retention_days) is not int or not 30 <= retention_days <= 3650:
             raise ValueError("audit_retention_days_invalid")
         self.retention_days = retention_days
+        if type(log_retention_days) is not int or not 1 <= log_retention_days <= retention_days:
+            raise ValueError("log_retention_days_invalid")
+        self.log_retention_days = log_retention_days
         self.paths = {
             "core": self.root / "standalone.sqlite3",
             "resource_authorization": self.root / "resource-authorizations.sqlite3",
@@ -255,6 +280,8 @@ class CoreAuditCenter:
         result = (filters.get("result") or "").strip()
         account_id = (filters.get("account") or "").strip()
         correlation = (filters.get("correlation") or "").strip()
+        stream = (filters.get("stream") or "").strip()
+        severity = (filters.get("severity") or "").strip()
         plugin_ids = set(self.plugin_ids_provider() or ())
         if plugin and plugin != "core" and not _PLUGIN.fullmatch(plugin):
             raise AuditFilterError("plugin_invalid")
@@ -267,6 +294,10 @@ class CoreAuditCenter:
             raise AuditFilterError("account_invalid")
         if correlation and not _CORRELATION.fullmatch(correlation):
             raise AuditFilterError("correlation_invalid")
+        if stream and stream not in (_STREAMS | {"all"}):
+            raise AuditFilterError("stream_invalid")
+        if severity and severity not in (_SEVERITIES | {"all"}):
+            raise AuditFilterError("severity_invalid")
         wanted_hash = _hash(account_id) if account_id else None
         cap = min(_MAX_SCAN_PER_SOURCE, page * _PAGE_SIZE + _PAGE_SIZE + 1)
         end_rows = []
@@ -274,7 +305,8 @@ class CoreAuditCenter:
         available_plugins = set(plugin_ids)
 
         def add(event, occurred, source, category_value, plugin_value,
-                result_value, account_key=None, correlation_id=None, details=()):
+                result_value, account_key=None, correlation_id=None, details=(),
+                stream_value="audit", severity_value="info"):
             if not isinstance(occurred, str) or not start_iso <= occurred < end_iso:
                 return
             event = _valid_event(event)
@@ -286,11 +318,17 @@ class CoreAuditCenter:
             if category and category_value != category:
                 return
             result_value = _safe_result(result_value)
+            stream_value = stream_value if stream_value in _STREAMS else "audit"
+            severity_value = severity_value if severity_value in _SEVERITIES else "info"
             if result and result != "all" and result_value != result:
                 return
             if account_id and account_key != account_id:
                 return
             if correlation and correlation_id != correlation:
+                return
+            if stream and stream != "all" and stream_value != stream:
+                return
+            if severity and severity != "all" and severity_value != severity:
                 return
             account_label = names.get(account_key) if account_key else None
             account_ref = _hash(account_key)[:16] if account_key else None
@@ -298,6 +336,7 @@ class CoreAuditCenter:
                 "occurred_at": occurred, "source": source,
                 "category": category_value, "category_label": _CATEGORY_LABELS[category_value],
                 "event": event, "result": result_value,
+                "stream": stream_value, "severity": severity_value,
                 "plugin_id": plugin_value if plugin_value != "core" else None,
                 "correlation_id": correlation_id,
                 "account_label": account_label,
@@ -332,6 +371,13 @@ class CoreAuditCenter:
                         "plugin_state": ("event_id,plugin_id,action,actor_id,request_id,created_at,"
                             "result,applied_enabled,error_code"),
                     }
+                    if kind == "auth":
+                        columns = {item[1] for item in db.execute(
+                            "PRAGMA table_info(standalone_auth_audit)")}
+                        optional = ("stream", "source_plugin", "category", "severity",
+                                    "account_ref", "correlation_id", "reason_code", "metadata_json")
+                        projections["auth"] += "," + ",".join(
+                            name if name in columns else f"NULL AS {name}" for name in optional)
                     stamp = "created_at" if kind == "plugin_state" else "occurred_at"
                     order_key = "audit_id" if kind in {"auth", "resource_authorization"} else (
                         "event_id" if kind == "plugin_state" else "id")
@@ -367,13 +413,43 @@ class CoreAuditCenter:
                 elif kind == "auth":
                     event = _valid_event(row["event"])
                     result_value = row["result"] if row["result"] in _SAFE_RESULTS else "recorded"
-                    src, plugin_value = _event_source(event, plugin_ids)
+                    declared_plugin = row["source_plugin"]
+                    if not isinstance(declared_plugin, str) or not _PLUGIN.fullmatch(declared_plugin):
+                        declared_plugin = None
+                    if declared_plugin:
+                        src, plugin_value = "plugin", declared_plugin
+                    else:
+                        src, plugin_value = _event_source(event, plugin_ids)
+                    stream_value = row["stream"] if row["stream"] in _STREAMS else "audit"
+                    category_value = row["category"] if row["category"] in _CATEGORIES else _category(event)
+                    severity_value = row["severity"] if row["severity"] in _SEVERITIES else "info"
                     details = (("Ator", "sha256:" + row["actor_ref"][:16]),)
-                    safe_reason = row["result"] if row["result"] in _SAFE_REASONS else None
+                    safe_reason = row["reason_code"] if row["reason_code"] in _SAFE_REASONS else None
                     if safe_reason:
                         details += (("Motivo", safe_reason),)
-                    add(event, row["occurred_at"], src, _category(event), plugin_value,
-                        result_value, None, None, details)
+                    metadata = {}
+                    try:
+                        metadata_text = row["metadata_json"] or "{}"
+                        raw_metadata = (json.loads(metadata_text)
+                                        if isinstance(metadata_text, str)
+                                        and len(metadata_text) <= 4096 else {})
+                        if isinstance(raw_metadata, dict) and len(raw_metadata) <= 16:
+                            for key, value in raw_metadata.items():
+                                if key in _PLUGIN_METADATA_FIELDS and isinstance(value, str) \
+                                        and _PLUGIN_METADATA_FIELDS[key].fullmatch(value):
+                                    metadata[key] = value
+                                elif key in _PLUGIN_NUMERIC_FIELDS and type(value) is int \
+                                        and 0 <= value <= 2**40:
+                                    metadata[key] = value
+                    except (TypeError, ValueError):
+                        metadata = {}
+                    account_key = short_hashes.get(row["account_ref"])
+                    corr = row["correlation_id"] if _CORRELATION.fullmatch(
+                        row["correlation_id"] or "") else None
+                    details += tuple((_PLUGIN_METADATA_LABELS[key], value)
+                                     for key, value in sorted(metadata.items()))
+                    add(event, row["occurred_at"], src, category_value, plugin_value,
+                        result_value, account_key, corr, details, stream_value, severity_value)
                 elif kind == "resource_authorization":
                     revalidation_reasons = {
                         "revalidated", "request_context_missing", "operation_not_approved",
@@ -449,9 +525,11 @@ class CoreAuditCenter:
             "available_plugins": tuple(sorted(available_plugins)),
             "from": start.isoformat(), "to": end.isoformat(),
             "filters": {"plugin": plugin, "category": category, "result": result,
-                        "account": account_id, "correlation": correlation},
+                        "account": account_id, "correlation": correlation,
+                        "stream": stream, "severity": severity},
             "max_query_days": _MAX_QUERY_DAYS,
             "retention_days": self.retention_days,
+            "log_retention_days": self.log_retention_days,
         }
 
     def prune_expired(self, *, batch_size=1000):
@@ -460,6 +538,8 @@ class CoreAuditCenter:
             raise ValueError("audit_retention_batch_invalid")
         cutoff = (self.clock().astimezone(timezone.utc) -
                   timedelta(days=self.retention_days)).isoformat()
+        log_cutoff = (self.clock().astimezone(timezone.utc) -
+                      timedelta(days=self.log_retention_days)).isoformat()
         removed = 0
         for source, tables in {
                 "core": ("core_admin_audit", "standalone_auth_audit"),
@@ -476,6 +556,23 @@ class CoreAuditCenter:
                 try:
                     db.execute("PRAGMA busy_timeout=250")
                     db.execute("BEGIN IMMEDIATE")
+                    if source == "core" and self._table_exists(db, "standalone_auth_audit"):
+                        columns = {row[1] for row in db.execute(
+                            "PRAGMA table_info(standalone_auth_audit)")}
+                        if "stream" in columns:
+                            for stream_value, stream_cutoff in (("audit", cutoff), ("log", log_cutoff)):
+                                db.execute(
+                                    "DELETE FROM standalone_auth_audit WHERE rowid IN ("
+                                    "SELECT rowid FROM standalone_auth_audit WHERE stream=? "
+                                    "AND occurred_at<? ORDER BY occurred_at LIMIT ?)",
+                                    (stream_value, stream_cutoff, batch_size))
+                                removed += db.execute("SELECT changes()").fetchone()[0]
+                        else:
+                            db.execute(
+                                "DELETE FROM standalone_auth_audit WHERE rowid IN ("
+                                "SELECT rowid FROM standalone_auth_audit WHERE occurred_at<? "
+                                "ORDER BY occurred_at LIMIT ?)", (cutoff, batch_size))
+                            removed += db.execute("SELECT changes()").fetchone()[0]
                     for table, column in _RETENTION_TABLES.items():
                         if table not in tables or not self._table_exists(db, table):
                             continue
@@ -496,7 +593,7 @@ class CoreAuditCenter:
         return removed
 
 
-def register_audit_center_routes(app, center, store):
+def register_audit_center_routes(app, center, store, *, csrf=None):
     if "47flare.standalone.root" not in app.extensions:
         raise ValueError("Core audit center requires standalone host")
 
@@ -532,6 +629,7 @@ def register_audit_center_routes(app, center, store):
             error = str(exc) if str(exc) in {
                 "date_invalid", "period_invalid", "page_invalid", "plugin_invalid",
                 "category_invalid", "result_invalid", "account_invalid", "correlation_invalid",
+                "stream_invalid", "severity_invalid",
             } else "filter_invalid"
         def page_url(page):
             values = {key: value for key, value in data["filters"].items() if value}
@@ -544,9 +642,12 @@ def register_audit_center_routes(app, center, store):
             plugins=data["available_plugins"],
             category_labels=_CATEGORY_LABELS,
             results=tuple(sorted(_SAFE_RESULTS)),
+            streams=("audit", "log"), severities=tuple(sorted(_SEVERITIES)),
             previous_url=page_url(max(1, data["page"] - 1)),
             next_url=page_url(data["page"] + 1),
-            language=language, error=error))
+            language=language, error=error,
+            csrf=csrf.token() if csrf is not None else "",
+            has_mission_control_navigation=csrf is not None))
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"

@@ -12,6 +12,7 @@ from .contracts import (CORE_API_VERSION, AuthorizationDecision, AuthorizationRe
                         CoreServices, PluginManifest)
 from .csrf import MUTATING_METHODS, SAFE_METHODS
 from .assistant_actions import parse_assistant_action
+from .plugin_audit import PluginAuditSink
 
 
 _log = logging.getLogger("47flare.plugins")
@@ -72,13 +73,15 @@ def _freeze_mapping(value):
 
 class _PluginServicesView:
     """Delegate common Core services while exposing only scoped feature ports."""
-    __slots__ = ("_base", "plugin_ports", "_plugin_configuration", "resources")
+    __slots__ = ("_base", "plugin_ports", "_plugin_configuration", "resources", "_audit")
 
-    def __init__(self, base, plugin_ports, plugin_configuration=None, *, resources=None):
+    def __init__(self, base, plugin_ports, plugin_configuration=None, *, resources=None,
+                 audit=None):
         object.__setattr__(self, "_base", base)
         object.__setattr__(self, "plugin_ports", plugin_ports)
         object.__setattr__(self, "_plugin_configuration", plugin_configuration)
         object.__setattr__(self, "resources", resources)
+        object.__setattr__(self, "_audit", audit)
 
     def __getattr__(self, name):
         if name == "resource_registry":
@@ -89,7 +92,16 @@ class _PluginServicesView:
             return object.__getattribute__(self, "_plugin_configuration")
         if name == "resources":
             return object.__getattribute__(self, name)
+        if name == "audit":
+            audit = object.__getattribute__(self, "_audit")
+            return audit if audit is not None else getattr(
+                object.__getattribute__(self, "_base"), "audit")
         return getattr(object.__getattribute__(self, "_base"), name)
+
+    def __getattribute__(self, name):
+        if name in {"_base", "_plugin_configuration", "_audit"}:
+            raise AttributeError("plugin Core service internals are host-only")
+        return object.__getattribute__(self, name)
 
     def __setattr__(self, name, _value):
         raise AttributeError("plugin Core services view is read-only")
@@ -472,7 +484,12 @@ class PluginManager:
             if resource_registry is not None else None)
         return _PluginServicesView(
             self.services, MappingProxyType(allowed), scoped_configuration,
-            resources=resources)
+            resources=resources,
+            audit=PluginAuditSink(
+                plugin_id=source.manifest.name, sink=self.services.audit,
+                identity=self.services.identity,
+                client_context=getattr(self.services, "client_context", None),
+                account_context_resolver=allowed.get("core.account_context")))
 
     @staticmethod
     def _validate_port_keys(source):

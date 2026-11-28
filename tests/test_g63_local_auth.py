@@ -71,7 +71,7 @@ class LocalAuthTests(unittest.TestCase):
     def test_schema_is_explicit_versioned_and_bootstrap_is_one_time(self):
         connection = sqlite3.connect(self.db)
         try:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 1)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 2)
         finally:
             connection.close()
         self.assertFalse(self.store.admin_exists())

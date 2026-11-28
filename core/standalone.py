@@ -669,6 +669,8 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         template_folder=str(Path(__file__).resolve().parents[1] / "templates"),
         account_selection=getattr(auth, "client_access", None),
     )
+    from .plugin_audit import install_request_correlation
+    install_request_correlation(app)
 
     manager = app.extensions.get("47flare.plugin_manager")
     plugin_manager_ref["manager"] = manager
@@ -799,15 +801,16 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
     from .audit_center import CoreAuditCenter, register_audit_center_routes
     try:
         retention_days = int(os.environ.get("CORE_AUDIT_RETENTION_DAYS", "365"))
+        log_retention_days = int(os.environ.get("CORE_LOG_RETENTION_DAYS", "30"))
     except (TypeError, ValueError) as exc:
-        raise StandaloneConfigurationError("Core audit retention configuration is invalid") from exc
+        raise StandaloneConfigurationError("Core log retention configuration is invalid") from exc
     audit_center = CoreAuditCenter(
         instance_root=root, administration_store=administration,
         plugin_ids_provider=lambda: tuple(manager.sources),
-        retention_days=retention_days,
+        retention_days=retention_days, log_retention_days=log_retention_days,
         ensure_indexes=acknowledge_plugin_state)
     app.extensions["47flare.audit_center"] = audit_center
-    register_audit_center_routes(app, audit_center, administration)
+    register_audit_center_routes(app, audit_center, administration, csrf=auth.csrf)
     if dev_test_automation_enabled:
         from .dev_test_automation import create_blueprint
         app.register_blueprint(create_blueprint(
