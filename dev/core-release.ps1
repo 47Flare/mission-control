@@ -98,7 +98,7 @@ if ($Action -in @('update-helper', 'rollback-helper')) {
         $ctAction = "set -eu; read -r installed_sha _ < <(sha256sum $remoteCurrent); test \`$installed_sha = $helperHash; test -f $backupDir/previous.py; test ! -L $backupDir/previous.py; read -r backup_sha _ < <(sha256sum $backupDir/previous.py); test \`$backup_sha = $HelperSha256; /opt/47flare-core-standalone/venv/bin/python $remoteCurrent install-helper --source $ctScript --sha256 $HelperSha256; read -r restored_sha _ < <(sha256sum $remoteCurrent); test \`$restored_sha = $HelperSha256"
         $helperHash = $HelperSha256
     }
-    $installArgs = "sudo -n /usr/local/sbin/codex-ct exec 47000 -- flock -n /run/lock/47flare-plugin-deploy.lock -- bash -lc '$ctAction'"
+    $installArgs = "sudo -n /usr/local/sbin/codex-ct exec 47000 -- flock -n /run/lock/47flare-plugin-deploy.lock bash -lc '$ctAction'"
     & ssh -o BatchMode=yes -o StrictHostKeyChecking=yes 47flare-node1 $installArgs
     if ($LASTEXITCODE -ne 0) { throw 'core_release_helper_update_failed' }
     $installedHash = (& ssh -o BatchMode=yes -o StrictHostKeyChecking=yes 47flare-node1 "sudo -n /usr/local/sbin/codex-ct exec 47000 -- sha256sum $remoteCurrent") -split '\s+' | Select-Object -First 1
