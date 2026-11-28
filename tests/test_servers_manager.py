@@ -105,20 +105,57 @@ class InventoryStoreTests(unittest.TestCase):
         class Audit:
             fail = True
             events = []
-            def emit(self, event, fields):
+            def emit(self, event, fields, *, context=None):
                 if self.fail:
                     raise RuntimeError("audit unavailable")
-                self.events.append((event, fields))
+                self.events.append((event, fields, context))
         sink = Audit()
+        account_context = lambda account: SimpleNamespace(access_account_id=account)
         with self.assertRaises(RuntimeError):
-            self.store.flush_audit(sink)
+            self.store.flush_audit(sink, account_context)
         self.assertEqual(self.store.pending_audit_count(), 1)
         sink.fail = False
-        self.store.flush_audit(sink)
-        self.assertEqual(sink.events[0][0], "servers_manager_server_created")
-        self.assertEqual(sink.events[0][1]["account_ids"], ["acct_a", "acct_b"])
-        self.assertEqual(sink.events[0][1]["server_id"], item["id"])
+        self.store.flush_audit(sink, account_context)
+        self.assertEqual([event[0] for event in sink.events], ["resource.created", "resource.created"])
+        self.assertEqual([event[2].access_account_id for event in sink.events], ["acct_a", "acct_b"])
+        payload = sink.events[0][1]
+        self.assertEqual(payload["category"], "administration")
+        self.assertEqual(payload["metadata"]["resource_type"], "server")
+        self.assertTrue(payload["metadata"]["resource_hash"].startswith("sha256/"))
+        self.assertNotIn(item["id"], repr(sink.events))
+        self.assertNotIn("account_ids", repr(sink.events))
         self.assertEqual(self.store.pending_audit_count(), 0)
+
+    def test_audit_outbox_resumes_per_account_after_partial_delivery(self):
+        self.store.create(form(), "acct_a\nacct_b")
+        class Audit:
+            events = []
+            fail_account = "acct_b"
+            def emit(self, event, fields, *, context=None):
+                if context.access_account_id == self.fail_account:
+                    raise RuntimeError("audit unavailable")
+                self.events.append((event, context.access_account_id))
+        sink = Audit()
+        account_context = lambda account: SimpleNamespace(access_account_id=account)
+        with self.assertRaises(RuntimeError):
+            self.store.flush_audit(sink, account_context)
+        self.assertEqual(sink.events, [("resource.created", "acct_a")])
+        self.assertEqual(self.store.pending_audit_count(), 1)
+        sink.fail_account = None
+        self.store.flush_audit(sink, account_context)
+        self.assertEqual(sink.events, [("resource.created", "acct_a"), ("resource.created", "acct_b")])
+        self.assertEqual(self.store.pending_audit_count(), 0)
+
+    def test_status_change_has_a_distinct_audit_event(self):
+        item = self.store.create(form(), "acct_a")
+        self.store.flush_audit(SimpleNamespace(emit=lambda *_a, **_k: None), lambda _account: object())
+        self.store.update(item["id"], form(status="inactive"), "acct_a")
+        db = self.store._connect()
+        try:
+            names = [row[0] for row in db.execute("SELECT event FROM audit_outbox ORDER BY id")]
+        finally:
+            db.close()
+        self.assertIn("servers_manager_server_status_changed", names)
 
     def test_server_can_have_multiple_accounts_and_account_multiple_servers(self):
         first = self.store.create(form("one"), "acct_a\nacct_b")
@@ -1158,7 +1195,7 @@ class PluginIntegrationTests(unittest.TestCase):
                 return ({"id": "acct_a", "name": "Synthetic A"}, {"id": "acct_b", "name": "Synthetic B"})
         class AccountContext:
             def __call__(self, account_id):
-                return account_id if account_id in {"acct_a", "acct_b"} else None
+                return ClientContext(account_id, account_id) if account_id in {"acct_a", "acct_b"} else None
         account_context = AccountContext()
         class Host:
             identity = authorization = audit = None
@@ -1170,7 +1207,7 @@ class PluginIntegrationTests(unittest.TestCase):
                 return state["identity"]
             def authorize(self, request):
                 return AuthorizationDecision(True)
-            def emit(self, *_args):
+            def emit(self, *_args, **_kwargs):
                 pass
         host = Host()
         host.identity = host.authorization = host.audit = host
@@ -1629,7 +1666,7 @@ class PluginIntegrationTests(unittest.TestCase):
                     return Identity("synthetic-admin", None, "superadmin", True)
                 def authorize(self, _request):
                     return AuthorizationDecision(True)
-                def emit(self, *_args):
+                def emit(self, *_args, **_kwargs):
                     return None
             host = Host()
             host.identity = host.authorization = host.audit = host

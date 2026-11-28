@@ -7,6 +7,7 @@ import sys
 from flask import (Blueprint, abort, current_app, redirect, render_template_string,
                    jsonify, request, url_for)
 
+from .audit import emit_operation_refused, emit_registry_sync_failure
 from .store import (InventoryStore, InventoryValidationError, RegistryRelationFailure,
                     RegistrySyncError)
 
@@ -26,10 +27,12 @@ def _sync_error_fields(exc):
     return error_class, error_code
 
 
-def _log_sync_pending(event, exc):
+def _log_sync_pending(event, exc, audit_sink=None):
     error_class, error_code = _sync_error_fields(exc)
     current_app.logger.warning("%s error_class=%s error_code=%s",
                                event, error_class, error_code)
+    if audit_sink is not None and isinstance(exc, RegistrySyncError):
+        emit_registry_sync_failure(audit_sink, error_code=error_code)
 
 
 def _package_root():
@@ -40,12 +43,18 @@ def _package_root():
     return str(Path(origin).resolve().parent)
 
 
-def _identity(context):
+def _identity(context, audit_sink=None):
     service = context.services.identity
     identity = service.current_identity() if callable(getattr(service, "current_identity", None)) else None
     if identity is None or identity.authenticated is not True:
+        if audit_sink is not None:
+            emit_operation_refused(audit_sink, operation="inventory_access",
+                                   reason_code="authentication_required")
         abort(401)
     if identity.role != "superadmin":
+        if audit_sink is not None:
+            emit_operation_refused(audit_sink, operation="inventory_access",
+                                   reason_code="admin_authorization_denied")
         abort(403)
     return identity
 
@@ -246,6 +255,8 @@ class ServersManagerPlugin:
 
         @bp.errorhandler(400)
         def invalid_request(_error):
+            emit_operation_refused(context.services.audit, operation="inventory_request",
+                                   reason_code="operation_not_approved")
             pt = localized() != "en"
             return _render_shell("<main><h1>{{ title }}</h1><p role='alert'>{{ message }}</p><a href='/servers-manager'>{{ back }}</a></main>",
                 lang="pt" if pt else "en", title="Gestor de Servidores" if pt else "Servers Manager",
@@ -260,11 +271,25 @@ class ServersManagerPlugin:
                 message="O recurso solicitado não existe ou já não está disponível." if pt else "The requested resource does not exist or is no longer available.",
                 back="Voltar ao inventário" if pt else "Back to inventory"), 404
 
+        def log_sync_pending(event, exc):
+            _log_sync_pending(event, exc, context.services.audit)
+
         def flush_audit():
             try:
-                self._store.flush_audit(context.services.audit)
-            except Exception:
-                current_app.logger.warning("servers_manager_audit_delivery_pending")
+                self._store.flush_audit(context.services.audit, self._account_resolver)
+            except Exception as exc:
+                error_class = type(exc).__name__
+                if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", error_class):
+                    error_class = "UnknownError"
+                candidate = str(exc)
+                error_code = candidate if candidate in {
+                    "plugin_audit_context_invalid", "plugin_audit_fields_invalid",
+                    "plugin_audit_metadata_invalid", "plugin_audit_event_invalid",
+                    "plugin_audit_reason_invalid", "audit_account_context_unavailable",
+                } else "unclassified"
+                current_app.logger.warning(
+                    "servers_manager_audit_delivery_pending error_class=%s error_code=%s",
+                    error_class, error_code)
 
         def localized():
             return "en" if request.accept_languages.best_match(["pt", "en"]) == "en" else "pt"
@@ -378,7 +403,7 @@ class ServersManagerPlugin:
                 try:
                     retry()
                 except Exception as exc:
-                    _log_sync_pending("servers_manager_%s_retry_pending" % label, exc)
+                    log_sync_pending("servers_manager_%s_retry_pending" % label, exc)
 
         def logical_page(kind, mode, **values):
             lang = localized()
@@ -436,7 +461,7 @@ class ServersManagerPlugin:
 
         @bp.get("/servers-manager")
         def index():
-            _identity(context)
+            _identity(context, context.services.audit)
             flush_audit()
             retry_registry()
             rows = self._store.list_servers()
@@ -466,12 +491,12 @@ class ServersManagerPlugin:
 
         @bp.get("/servers-manager/new")
         def new_server():
-            _identity(context)
+            _identity(context, context.services.audit)
             return page("form", server=None, available_accounts=account_options(), selected_accounts=[], action=url_for("servers_manager.create"), message=None, error=False)
 
         @bp.post("/servers-manager")
         def create():
-            _identity(context)
+            _identity(context, context.services.audit)
             try:
                 selected = request.form.getlist("account_ids")
                 validate_accounts("\n".join(selected))
@@ -482,12 +507,12 @@ class ServersManagerPlugin:
             except InventoryValidationError:
                 abort(400)
             except Exception as exc:
-                _log_sync_pending("servers_manager_create_sync_pending", exc)
+                log_sync_pending("servers_manager_create_sync_pending", exc)
                 return redirect(url_for("servers_manager.index", error="sync"), code=303)
 
         @bp.get("/servers-manager/<server_id>")
         def detail(server_id):
-            _identity(context)
+            _identity(context, context.services.audit)
             server = self._store.get(server_id)
             if server is None:
                 abort(404)
@@ -523,7 +548,7 @@ class ServersManagerPlugin:
 
         @bp.get("/servers-manager/<server_id>/edit")
         def edit(server_id):
-            _identity(context)
+            _identity(context, context.services.audit)
             server = self._store.get(server_id)
             if server is None:
                 abort(404)
@@ -531,7 +556,7 @@ class ServersManagerPlugin:
 
         @bp.post("/servers-manager/<server_id>")
         def update(server_id):
-            _identity(context)
+            _identity(context, context.services.audit)
             try:
                 selected = request.form.getlist("account_ids")
                 validate_accounts("\n".join(selected))
@@ -545,12 +570,12 @@ class ServersManagerPlugin:
             except KeyError:
                 abort(404)
             except Exception as exc:
-                _log_sync_pending("servers_manager_update_sync_pending", exc)
+                log_sync_pending("servers_manager_update_sync_pending", exc)
                 return redirect(url_for("servers_manager.detail", server_id=server_id, error="sync"), code=303)
 
         @bp.post("/servers-manager/<server_id>/archive")
         def archive(server_id):
-            _identity(context)
+            _identity(context, context.services.audit)
             try:
                 self._store.archive(server_id)
                 flush_audit()
@@ -560,12 +585,12 @@ class ServersManagerPlugin:
             except KeyError:
                 abort(404)
             except Exception as exc:
-                _log_sync_pending("servers_manager_archive_sync_pending", exc)
+                log_sync_pending("servers_manager_archive_sync_pending", exc)
                 return redirect(url_for("servers_manager.detail", server_id=server_id, error="sync"), code=303)
 
         @bp.get("/servers-manager/instances")
         def instance_index():
-            _identity(context)
+            _identity(context, context.services.audit)
             retry_registry()
             rows = [dict(r, kind_label=("Máquina virtual" if localized()=="pt" else "Virtual machine") if r["kind"]=="virtual_machine" else "Container") for r in self._store.hierarchy()]
             rows, selected, selected_type, type_values = filter_rows(rows, host=True)
@@ -576,14 +601,14 @@ class ServersManagerPlugin:
 
         @bp.get("/servers-manager/instances/new/<kind>")
         def instance_new(kind):
-            _identity(context)
+            _identity(context, context.services.audit)
             if kind not in {"virtual_machine", "container"}:
                 abort(404)
             return instance_page("form", instance=None, hosts=instance_hosts(kind), available_accounts=account_options(), action=url_for("servers_manager.instance_create", kind=kind))
 
         @bp.post("/servers-manager/instances/new/<kind>")
         def instance_create(kind):
-            _identity(context)
+            _identity(context, context.services.audit)
             if kind not in {"virtual_machine", "container"}:
                 abort(404)
             try:
@@ -597,12 +622,12 @@ class ServersManagerPlugin:
             except InventoryValidationError:
                 abort(400)
             except Exception as exc:
-                _log_sync_pending("servers_manager_instance_create_sync_pending", exc)
+                log_sync_pending("servers_manager_instance_create_sync_pending", exc)
                 return redirect(url_for("servers_manager.instance_index"), code=303)
 
         @bp.get("/servers-manager/instances/<instance_id>")
         def instance_detail(instance_id):
-            _identity(context)
+            _identity(context, context.services.audit)
             item = self._store.get_instance(instance_id)
             if item is None:
                 abort(404)
@@ -629,7 +654,7 @@ class ServersManagerPlugin:
 
         @bp.get("/servers-manager/instances/<instance_id>/edit")
         def instance_edit(instance_id):
-            _identity(context)
+            _identity(context, context.services.audit)
             item = self._store.get_instance(instance_id)
             if item is None:
                 abort(404)
@@ -637,7 +662,7 @@ class ServersManagerPlugin:
 
         @bp.post("/servers-manager/instances/<instance_id>")
         def instance_update(instance_id):
-            _identity(context)
+            _identity(context, context.services.audit)
             item = self._store.get_instance(instance_id)
             if item is None:
                 abort(404)
@@ -654,12 +679,12 @@ class ServersManagerPlugin:
             except KeyError:
                 abort(404)
             except Exception as exc:
-                _log_sync_pending("servers_manager_instance_update_sync_pending", exc)
+                log_sync_pending("servers_manager_instance_update_sync_pending", exc)
                 return redirect(url_for("servers_manager.instance_detail", instance_id=instance_id), code=303)
 
         @bp.post("/servers-manager/instances/<instance_id>/archive")
         def instance_archive(instance_id):
-            _identity(context)
+            _identity(context, context.services.audit)
             try:
                 self._store.archive_instance(instance_id)
                 flush_audit()
@@ -670,12 +695,12 @@ class ServersManagerPlugin:
             except KeyError:
                 abort(404)
             except Exception as exc:
-                _log_sync_pending("servers_manager_instance_archive_sync_pending", exc)
+                log_sync_pending("servers_manager_instance_archive_sync_pending", exc)
                 return redirect(url_for("servers_manager.instance_detail", instance_id=instance_id), code=303)
 
         @bp.get("/servers-manager/hostings")
         def hosting_index():
-            _identity(context)
+            _identity(context, context.services.audit)
             retry_registry()
             rows, selected, selected_type, type_values = filter_rows(logical_rows("hosting"), host=True)
             return logical_page("hosting", "list", rows=rows, accounts=account_options(),
@@ -685,14 +710,14 @@ class ServersManagerPlugin:
 
         @bp.get("/servers-manager/hostings/new")
         def hosting_new():
-            _identity(context)
+            _identity(context, context.services.audit)
             return logical_page("hosting", "form", item=None, hosts=logical_hosts(),
                                 available_accounts=account_options(),
                                 action=url_for("servers_manager.hosting_create"))
 
         @bp.post("/servers-manager/hostings")
         def hosting_create():
-            _identity(context)
+            _identity(context, context.services.audit)
             try:
                 selected = request.form.getlist("account_ids")
                 validate_accounts("\n".join(selected))
@@ -704,12 +729,12 @@ class ServersManagerPlugin:
             except InventoryValidationError:
                 abort(400)
             except Exception as exc:
-                _log_sync_pending("servers_manager_hosting_create_sync_pending", exc)
+                log_sync_pending("servers_manager_hosting_create_sync_pending", exc)
                 return redirect(url_for("servers_manager.hosting_index"), code=303)
 
         @bp.get("/servers-manager/hostings/<hosting_key>")
         def hosting_detail(hosting_key):
-            _identity(context)
+            _identity(context, context.services.audit)
             item = self._store.hosting_detail(hosting_key)
             if item is None:
                 abort(404)
@@ -730,7 +755,7 @@ class ServersManagerPlugin:
 
         @bp.get("/servers-manager/hostings/<hosting_key>/registry-server-id")
         def hosting_registry_server_id(hosting_key):
-            _identity(context)
+            _identity(context, context.services.audit)
             account_id = request.args.get("account_id", "").strip()
             if not account_id:
                 abort(400)
@@ -751,7 +776,7 @@ class ServersManagerPlugin:
 
         @bp.get("/servers-manager/hostings/<hosting_key>/edit")
         def hosting_edit(hosting_key):
-            _identity(context)
+            _identity(context, context.services.audit)
             item = self._store._logical_get("hosting", hosting_key)
             if item is None:
                 abort(404)
@@ -761,7 +786,7 @@ class ServersManagerPlugin:
 
         @bp.post("/servers-manager/hostings/<hosting_key>")
         def hosting_update(hosting_key):
-            _identity(context)
+            _identity(context, context.services.audit)
             try:
                 selected = request.form.getlist("account_ids")
                 validate_accounts("\n".join(selected))
@@ -775,12 +800,12 @@ class ServersManagerPlugin:
             except KeyError:
                 abort(404)
             except Exception as exc:
-                _log_sync_pending("servers_manager_hosting_update_sync_pending", exc)
+                log_sync_pending("servers_manager_hosting_update_sync_pending", exc)
                 return redirect(url_for("servers_manager.hosting_detail", hosting_key=hosting_key), code=303)
 
         @bp.post("/servers-manager/hostings/<hosting_key>/archive")
         def hosting_archive(hosting_key):
-            _identity(context)
+            _identity(context, context.services.audit)
             try:
                 self._store.archive_hosting(hosting_key)
                 flush_audit()
@@ -791,12 +816,12 @@ class ServersManagerPlugin:
             except KeyError:
                 abort(404)
             except Exception as exc:
-                _log_sync_pending("servers_manager_hosting_archive_sync_pending", exc)
+                log_sync_pending("servers_manager_hosting_archive_sync_pending", exc)
                 return redirect(url_for("servers_manager.hosting_detail", hosting_key=hosting_key), code=303)
 
         @bp.get("/servers-manager/sites")
         def site_index():
-            _identity(context)
+            _identity(context, context.services.audit)
             retry_registry()
             rows, selected, selected_type, type_values = filter_rows(logical_rows("site"), host=True)
             return logical_page("site", "list", rows=rows, accounts=account_options(),
@@ -806,14 +831,14 @@ class ServersManagerPlugin:
 
         @bp.get("/servers-manager/sites/new")
         def site_new():
-            _identity(context)
+            _identity(context, context.services.audit)
             return logical_page("site", "form", item=None, hostings=logical_hostings(),
                                 available_accounts=account_options(),
                                 action=url_for("servers_manager.site_create"))
 
         @bp.post("/servers-manager/sites")
         def site_create():
-            _identity(context)
+            _identity(context, context.services.audit)
             try:
                 selected = request.form.getlist("account_ids")
                 validate_accounts("\n".join(selected))
@@ -824,12 +849,12 @@ class ServersManagerPlugin:
             except InventoryValidationError:
                 abort(400)
             except Exception as exc:
-                _log_sync_pending("servers_manager_site_create_sync_pending", exc)
+                log_sync_pending("servers_manager_site_create_sync_pending", exc)
                 return redirect(url_for("servers_manager.site_index"), code=303)
 
         @bp.get("/servers-manager/sites/<site_id>")
         def site_detail(site_id):
-            _identity(context)
+            _identity(context, context.services.audit)
             item = self._store._logical_get("site", site_id)
             if item is None:
                 abort(404)
@@ -856,7 +881,7 @@ class ServersManagerPlugin:
 
         @bp.get("/servers-manager/sites/<site_id>/edit")
         def site_edit(site_id):
-            _identity(context)
+            _identity(context, context.services.audit)
             item = self._store._logical_get("site", site_id)
             if item is None:
                 abort(404)
@@ -866,7 +891,7 @@ class ServersManagerPlugin:
 
         @bp.post("/servers-manager/sites/<site_id>")
         def site_update(site_id):
-            _identity(context)
+            _identity(context, context.services.audit)
             try:
                 selected = request.form.getlist("account_ids")
                 validate_accounts("\n".join(selected))
@@ -879,12 +904,12 @@ class ServersManagerPlugin:
             except KeyError:
                 abort(404)
             except Exception as exc:
-                _log_sync_pending("servers_manager_site_update_sync_pending", exc)
+                log_sync_pending("servers_manager_site_update_sync_pending", exc)
                 return redirect(url_for("servers_manager.site_detail", site_id=site_id), code=303)
 
         @bp.post("/servers-manager/sites/<site_id>/archive")
         def site_archive(site_id):
-            _identity(context)
+            _identity(context, context.services.audit)
             try:
                 self._store.archive_site(site_id)
                 flush_audit()
@@ -895,7 +920,7 @@ class ServersManagerPlugin:
             except KeyError:
                 abort(404)
             except Exception as exc:
-                _log_sync_pending("servers_manager_site_archive_sync_pending", exc)
+                log_sync_pending("servers_manager_site_archive_sync_pending", exc)
                 return redirect(url_for("servers_manager.site_detail", site_id=site_id), code=303)
 
         def directory_page(mode, **values):
@@ -911,7 +936,7 @@ class ServersManagerPlugin:
 
         @bp.get("/servers-manager/directories")
         def directory_index():
-            _identity(context)
+            _identity(context, context.services.audit)
             retry_registry()
             rows, selected, selected_type, type_values = filter_rows(self._store.list_directories(), host=True)
             return directory_page("list", rows=rows, filters={"q":request.args.get("q", ""),
@@ -920,12 +945,12 @@ class ServersManagerPlugin:
 
         @bp.get("/servers-manager/directories/new")
         def directory_new():
-            _identity(context)
+            _identity(context, context.services.audit)
             return directory_page("form", item=None, action=url_for("servers_manager.directory_create"))
 
         @bp.post("/servers-manager/directories")
         def directory_create():
-            _identity(context)
+            _identity(context, context.services.audit)
             try:
                 selected = request.form.getlist("account_ids")
                 validate_accounts("\n".join(selected))
@@ -940,12 +965,12 @@ class ServersManagerPlugin:
             except InventoryValidationError:
                 abort(400)
             except Exception as exc:
-                _log_sync_pending("servers_manager_directory_create_sync_pending", exc)
+                log_sync_pending("servers_manager_directory_create_sync_pending", exc)
                 return redirect(url_for("servers_manager.directory_index"), code=303)
 
         @bp.get("/servers-manager/directories/<directory_key>")
         def directory_detail(directory_key):
-            _identity(context)
+            _identity(context, context.services.audit)
             item = self._store.directory_detail(directory_key)
             if item is None:
                 abort(404)
@@ -978,7 +1003,7 @@ class ServersManagerPlugin:
 
         @bp.get("/servers-manager/directories/<directory_key>/edit")
         def directory_edit(directory_key):
-            _identity(context)
+            _identity(context, context.services.audit)
             item = self._store.get_directory(directory_key)
             if item is None:
                 abort(404)
@@ -987,7 +1012,7 @@ class ServersManagerPlugin:
 
         @bp.post("/servers-manager/directories/<directory_key>")
         def directory_update(directory_key):
-            _identity(context)
+            _identity(context, context.services.audit)
             try:
                 selected = request.form.getlist("account_ids")
                 validate_accounts("\n".join(selected))
@@ -1004,12 +1029,12 @@ class ServersManagerPlugin:
             except KeyError:
                 abort(404)
             except Exception as exc:
-                _log_sync_pending("servers_manager_directory_update_sync_pending", exc)
+                log_sync_pending("servers_manager_directory_update_sync_pending", exc)
                 return redirect(url_for("servers_manager.directory_detail", directory_key=directory_key), code=303)
 
         @bp.post("/servers-manager/directories/<directory_key>/archive")
         def directory_archive(directory_key):
-            _identity(context)
+            _identity(context, context.services.audit)
             try:
                 self._store.archive_directory(directory_key)
                 flush_audit()
@@ -1018,7 +1043,7 @@ class ServersManagerPlugin:
             except KeyError:
                 abort(404)
             except Exception as exc:
-                _log_sync_pending("servers_manager_directory_archive_sync_pending", exc)
+                log_sync_pending("servers_manager_directory_archive_sync_pending", exc)
                 return redirect(url_for("servers_manager.directory_detail", directory_key=directory_key), code=303)
 
         def database_page(kind, mode, **values):
@@ -1069,19 +1094,19 @@ class ServersManagerPlugin:
 
         @bp.get("/servers-manager/database-services")
         def database_service_index():
-            _identity(context)
+            _identity(context, context.services.audit)
             retry_registry()
             return database_page("service", "list")
 
         @bp.get("/servers-manager/database-services/new")
         def database_service_new():
-            _identity(context)
+            _identity(context, context.services.audit)
             return database_page("service", "form", item=None,
                                  action=url_for("servers_manager.database_service_create"))
 
         @bp.post("/servers-manager/database-services")
         def database_service_create():
-            _identity(context)
+            _identity(context, context.services.audit)
             try:
                 selected = request.form.getlist("account_ids")
                 validate_accounts("\n".join(selected))
@@ -1095,12 +1120,12 @@ class ServersManagerPlugin:
             except InventoryValidationError:
                 abort(400)
             except Exception as exc:
-                _log_sync_pending("servers_manager_database_service_create_sync_pending", exc)
+                log_sync_pending("servers_manager_database_service_create_sync_pending", exc)
                 return redirect(url_for("servers_manager.database_service_index"), code=303)
 
         @bp.get("/servers-manager/database-services/<service_key>")
         def database_service_detail(service_key):
-            _identity(context)
+            _identity(context, context.services.audit)
             item = self._store.get_database_service(service_key)
             if item is None:
                 abort(404)
@@ -1125,7 +1150,7 @@ class ServersManagerPlugin:
 
         @bp.get("/servers-manager/database-services/<service_key>/edit")
         def database_service_edit(service_key):
-            _identity(context)
+            _identity(context, context.services.audit)
             item = self._store.get_database_service(service_key)
             if item is None:
                 abort(404)
@@ -1134,7 +1159,7 @@ class ServersManagerPlugin:
 
         @bp.post("/servers-manager/database-services/<service_key>")
         def database_service_update(service_key):
-            _identity(context)
+            _identity(context, context.services.audit)
             try:
                 selected = request.form.getlist("account_ids")
                 validate_accounts("\n".join(selected))
@@ -1150,12 +1175,12 @@ class ServersManagerPlugin:
             except KeyError:
                 abort(404)
             except Exception as exc:
-                _log_sync_pending("servers_manager_database_service_update_sync_pending", exc)
+                log_sync_pending("servers_manager_database_service_update_sync_pending", exc)
                 return redirect(url_for("servers_manager.database_service_detail", service_key=service_key), code=303)
 
         @bp.post("/servers-manager/database-services/<service_key>/archive")
         def database_service_archive(service_key):
-            _identity(context)
+            _identity(context, context.services.audit)
             try:
                 self._store.archive_database_service(service_key)
                 flush_audit()
@@ -1166,23 +1191,23 @@ class ServersManagerPlugin:
             except KeyError:
                 abort(404)
             except Exception as exc:
-                _log_sync_pending("servers_manager_database_service_archive_sync_pending", exc)
+                log_sync_pending("servers_manager_database_service_archive_sync_pending", exc)
                 return redirect(url_for("servers_manager.database_service_detail", service_key=service_key), code=303)
 
         @bp.get("/servers-manager/databases")
         def database_index():
-            _identity(context)
+            _identity(context, context.services.audit)
             retry_registry()
             return database_page("database", "list")
 
         @bp.get("/servers-manager/databases/new")
         def database_new():
-            _identity(context)
+            _identity(context, context.services.audit)
             return database_page("database", "form", item=None, action=url_for("servers_manager.database_create"))
 
         @bp.post("/servers-manager/databases")
         def database_create():
-            _identity(context)
+            _identity(context, context.services.audit)
             try:
                 selected = request.form.getlist("account_ids")
                 validate_accounts("\n".join(selected))
@@ -1195,12 +1220,12 @@ class ServersManagerPlugin:
             except InventoryValidationError:
                 abort(400)
             except Exception as exc:
-                _log_sync_pending("servers_manager_database_create_sync_pending", exc)
+                log_sync_pending("servers_manager_database_create_sync_pending", exc)
                 return redirect(url_for("servers_manager.database_index"), code=303)
 
         @bp.get("/servers-manager/databases/<db_key>")
         def database_detail(db_key):
-            _identity(context)
+            _identity(context, context.services.audit)
             item = self._store.get_database(db_key)
             if item is None:
                 abort(404)
@@ -1225,7 +1250,7 @@ class ServersManagerPlugin:
 
         @bp.get("/servers-manager/databases/<db_key>/edit")
         def database_edit(db_key):
-            _identity(context)
+            _identity(context, context.services.audit)
             item = self._store.get_database(db_key)
             if item is None:
                 abort(404)
@@ -1234,7 +1259,7 @@ class ServersManagerPlugin:
 
         @bp.post("/servers-manager/databases/<db_key>")
         def database_update(db_key):
-            _identity(context)
+            _identity(context, context.services.audit)
             try:
                 selected = request.form.getlist("account_ids")
                 validate_accounts("\n".join(selected))
@@ -1249,12 +1274,12 @@ class ServersManagerPlugin:
             except KeyError:
                 abort(404)
             except Exception as exc:
-                _log_sync_pending("servers_manager_database_update_sync_pending", exc)
+                log_sync_pending("servers_manager_database_update_sync_pending", exc)
                 return redirect(url_for("servers_manager.database_detail", db_key=db_key), code=303)
 
         @bp.post("/servers-manager/databases/<db_key>/archive")
         def database_archive(db_key):
-            _identity(context)
+            _identity(context, context.services.audit)
             try:
                 self._store.archive_database(db_key)
                 flush_audit()
@@ -1263,7 +1288,7 @@ class ServersManagerPlugin:
             except KeyError:
                 abort(404)
             except Exception as exc:
-                _log_sync_pending("servers_manager_database_archive_sync_pending", exc)
+                log_sync_pending("servers_manager_database_archive_sync_pending", exc)
                 return redirect(url_for("servers_manager.database_detail", db_key=db_key), code=303)
 
         context.add_blueprint(bp, policies={
@@ -1324,7 +1349,7 @@ class ServersManagerPlugin:
         if self._store is None or self._resources is None:
             raise RuntimeError("servers_manager_not_registered")
         try:
-            self._store.flush_audit(_context.services.audit)
+            self._store.flush_audit(_context.services.audit, self._account_resolver)
         except Exception:
             pass
 

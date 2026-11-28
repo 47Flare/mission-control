@@ -458,7 +458,8 @@ class InventoryStore:
         now, db = _now(), self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
-            if db.execute("SELECT 1 FROM servers WHERE id=?", (server_id,)).fetchone() is None:
+            current = db.execute("SELECT status FROM servers WHERE id=?", (server_id,)).fetchone()
+            if current is None:
                 raise KeyError(server_id)
             before = {row[0] for row in db.execute("SELECT account_id FROM server_accounts WHERE server_id=?", (server_id,))}
             removed = before - set(accounts)
@@ -503,6 +504,7 @@ class InventoryStore:
                 }, now)
             self._enqueue_audit(db, "servers_manager_server_updated", {
                 "server_id": server_id, "status": values["status"],
+                "previous_status": current["status"], "account_ids": accounts,
             }, now)
             db.commit()
         except Exception:
@@ -666,8 +668,12 @@ class InventoryStore:
     def _enqueue_audit(db, event, fields, created_at):
         db.execute("INSERT INTO audit_outbox(event,fields_json,created_at) VALUES(?,?,?)",
                    (event, json.dumps(fields, sort_keys=True, separators=(",", ":")), created_at))
+        if event.endswith("_updated") and fields.get("previous_status") != fields.get("status"):
+            db.execute("INSERT INTO audit_outbox(event,fields_json,created_at) VALUES(?,?,?)",
+                       (event[:-len("_updated")] + "_status_changed",
+                        json.dumps(fields, sort_keys=True, separators=(",", ":")), created_at))
 
-    def flush_audit(self, audit_sink):
+    def flush_audit(self, audit_sink, account_context=None):
         db = self._connect()
         try:
             rows = [dict(row) for row in db.execute(
@@ -675,7 +681,37 @@ class InventoryStore:
         finally:
             db.close()
         for row in rows:
-            audit_sink.emit(row["event"], json.loads(row["fields_json"]))
+            from .audit import project_inventory_event
+
+            fields = json.loads(row["fields_json"])
+            event, payload = project_inventory_event(row["event"], fields)
+            accounts = sorted(set(fields.get("account_ids", ())) |
+                              set(fields.get("previous_account_ids", ())))
+            delivered = set(fields.get("_delivered_accounts", ()))
+            recipients = accounts or [None]
+            for account_id in recipients:
+                marker = account_id if account_id is not None else "__no_account__"
+                if marker in delivered:
+                    continue
+                scoped_context = None
+                if account_id is not None:
+                    if not callable(account_context):
+                        raise RuntimeError("audit_account_context_unavailable")
+                    scoped_context = account_context(account_id)
+                    if scoped_context is None:
+                        raise RuntimeError("audit_account_context_unavailable")
+                    audit_sink.emit(event, payload, context=scoped_context)
+                else:
+                    audit_sink.emit(event, payload)
+                delivered.add(marker)
+                fields["_delivered_accounts"] = sorted(delivered)
+                db = self._connect()
+                try:
+                    db.execute("UPDATE audit_outbox SET fields_json=? WHERE id=?",
+                               (json.dumps(fields, sort_keys=True, separators=(",", ":")), row["id"]))
+                    db.commit()
+                finally:
+                    db.close()
             db = self._connect()
             try:
                 db.execute("DELETE FROM audit_outbox WHERE id=?", (row["id"],))
@@ -892,7 +928,7 @@ class InventoryStore:
         now, db = _now(), self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
-            current = db.execute("SELECT kind,host_kind,host_id FROM instances WHERE id=?", (ident,)).fetchone()
+            current = db.execute("SELECT kind,status,host_kind,host_id FROM instances WHERE id=?", (ident,)).fetchone()
             if current is None:
                 raise KeyError(ident)
             self._check_instance_host(db, ident, current["kind"], host_kind, host_id, accounts)
@@ -928,11 +964,13 @@ class InventoryStore:
                            (ident, account, status, now))
             if previous_accounts != set(accounts):
                 self._enqueue_audit(db, "servers_manager_instance_accounts_changed", {
-                    "instance_id": ident, "previous_account_ids": sorted(previous_accounts),
+                    "instance_id": ident, "kind": current["kind"],
+                    "previous_account_ids": sorted(previous_accounts),
                     "account_ids": accounts,
                 }, now)
             self._enqueue_audit(db, "servers_manager_instance_updated", {
-                "instance_id": ident, "status": values["status"],
+                "instance_id": ident, "kind": current["kind"], "status": values["status"],
+                "previous_status": current["status"], "account_ids": accounts,
                 "host_kind": host_kind, "host_id": host_id,
             }, now)
             # A host change replaces the per-account Registry relation.
@@ -961,7 +999,7 @@ class InventoryStore:
             accounts = {r[0] for r in db.execute("SELECT account_id FROM instance_accounts WHERE instance_id=? UNION SELECT account_id FROM instance_registry_refs WHERE instance_id=?", (ident, ident))}
             db.executemany("INSERT INTO instance_registry_outbox VALUES(?,?, 'revoked', ?,1) ON CONFLICT(instance_id,account_id) DO UPDATE SET desired_status='revoked',updated_at=excluded.updated_at,generation=instance_registry_outbox.generation+1", [(ident, a, now) for a in accounts])
             self._enqueue_audit(db, "servers_manager_instance_archived", {
-                "instance_id": ident, "account_ids": sorted(accounts),
+                "instance_id": ident, "kind": row["kind"], "account_ids": sorted(accounts),
             }, now)
             db.commit()
         except Exception:
@@ -1471,6 +1509,7 @@ class InventoryStore:
                 }, now)
             self._enqueue_audit(db, f"servers_manager_{kind}_updated", {
                 "resource_id": ident, "status": values["status"],
+                "previous_status": current["status"], "account_ids": accounts,
                 **({"host_kind": host_kind, "host_id": host_id} if kind == "hosting" else {"hosting_id": parent_id}),
             }, now)
             db.commit()
@@ -1678,7 +1717,7 @@ class InventoryStore:
         now, db = _now(), self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
-            current = db.execute("SELECT id FROM directories WHERE id=?", (ident,)).fetchone()
+            current = db.execute("SELECT id,status FROM directories WHERE id=?", (ident,)).fetchone()
             if current is None:
                 raise KeyError(ident)
             self._check_directory_links(db, values["status"], host_kind, host_id, hosting_id,
@@ -1709,6 +1748,7 @@ class InventoryStore:
                 }, now)
             self._enqueue_audit(db, "servers_manager_directory_updated", {
                 "directory_id": ident, "status": values["status"], "path_style": values["path_style"],
+                "previous_status": current["status"], "account_ids": accounts,
                 "host_kind": host_kind, "hosting_id": hosting_id, "site_ids": site_ids,
             }, now)
             db.commit()
@@ -2220,6 +2260,7 @@ class InventoryStore:
             self._enqueue_audit(db, "servers_manager_database_service_updated", {
                 "database_service_id": ident, "host_kind": host_kind, "host_id": host_id,
                 "account_ids": accounts, "engine": values["engine"],
+                "status": values["status"], "previous_status": current["status"],
             }, now)
             db.commit()
         except Exception:
@@ -2344,7 +2385,7 @@ class InventoryStore:
         now, db = _now(), self._connect()
         try:
             db.execute("BEGIN IMMEDIATE")
-            current = db.execute("SELECT id FROM databases WHERE id=?", (ident,)).fetchone()
+            current = db.execute("SELECT id,status FROM databases WHERE id=?", (ident,)).fetchone()
             if current is None:
                 raise KeyError(ident)
             service = db.execute("SELECT status FROM database_services WHERE id=?", (database_service_id,)).fetchone()
@@ -2374,6 +2415,7 @@ class InventoryStore:
             self._enqueue_audit(db, "servers_manager_database_updated", {
                 "database_id": ident, "database_service_id": database_service_id,
                 "account_ids": accounts, "site_ids": site_ids,
+                "status": values["status"], "previous_status": current["status"],
             }, now)
             db.commit()
         except Exception:
