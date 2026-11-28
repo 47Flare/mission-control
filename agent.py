@@ -2,7 +2,8 @@
 import base64, contextlib, ctypes, datetime, errno, fcntl, hashlib, json, os, re, stat, tempfile, time, uuid
 
 from file_audit import FileAuditLog
-from file_service import FileAccessContext
+from file_service import FileAccessContext, StorageMeasureContext
+from storage_measure import measure_directory_fd
 
 MAX_BYTES = 5 * 1024 * 1024
 MAX_NODES = 1000
@@ -96,6 +97,25 @@ class Engine:
                 finally: os.close(child)
             elif not stat.S_ISREG(st.st_mode) or st.st_nlink!=1 or st.st_size>MAX_BYTES: raise Denied('restricted tree')
         return budget
+    def measure_storage(self, actor, *, audit_context=None):
+        """Measure this agent's configured root; no caller path is accepted."""
+        def open_measure_directory(name, parent):
+            child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                            dir_fd=parent)
+            if os.fstat(child).st_dev != self.dev:
+                os.close(child)
+                raise OSError("mount boundary")
+            return child
+        return self.audited(
+            actor, 'measure', '',
+            lambda: measure_directory_fd(
+                self.rootfd, self.dev,
+                iterdir=os.scandir,
+                stat_at=lambda name, parent: os.stat(
+                    name, dir_fd=parent, follow_symlinks=False),
+                open_directory=open_measure_directory,
+                close_fd=os.close),
+            audit_context)
     def copy_tree(self, source, target):
         for name in os.listdir(source):
             parts(name); st=os.stat(name,dir_fd=source,follow_symlinks=False)
@@ -136,20 +156,33 @@ class Engine:
             else: os.unlink(name,dir_fd=fd)
     def audit_event(self, actor, op, path, result, correlation_id=None, authorization_context=None):
         core_context = None
+        storage_context = None
         if authorization_context is not None:
-            core_context = FileAccessContext.from_claim(self.hosting_id, actor, authorization_context)
+            if op == 'measure':
+                storage_context = StorageMeasureContext.from_claim(
+                    self.hosting_id, actor, authorization_context)
+            else:
+                core_context = FileAccessContext.from_claim(
+                    self.hosting_id, actor, authorization_context)
         service_uid = os.geteuid() if hasattr(os,'geteuid') else None
         service_gid = os.getegid() if hasattr(os,'getegid') else None
         record={
             'timestamp':datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='milliseconds'),
             'hosting_id':self.hosting_id,
-            'account_id':core_context.owner_account_id if core_context else None,
-            'access_account_id':core_context.access_account_id if core_context else None,
+            'account_id':(core_context.owner_account_id if core_context else
+                          storage_context.account_id if storage_context else None),
+            'access_account_id':(core_context.access_account_id if core_context else
+                                 storage_context.account_id if storage_context else None),
             'delegated':core_context.delegated if core_context else False,
-            'permission':core_context.permission if core_context else None,
-            'authorization_source':'mission-control-core-hmac-assertion' if core_context else None,
-            'actor':actor if core_context else f'service:{service_uid}',
-            'actor_source':'hmac_authenticated_dashboard_assertion' if core_context else 'agent_service_identity',
+            'permission':(core_context.permission if core_context else
+                          storage_context.permission if storage_context else None),
+            'authorization_source':('mission-control-core-hmac-assertion'
+                                    if core_context or storage_context else None),
+            'actor':actor if core_context else ('plugin:servers-manager'
+                    if storage_context else f'service:{service_uid}'),
+            'actor_source':('hmac_authenticated_dashboard_assertion' if core_context else
+                            'core_service_hmac_assertion' if storage_context else
+                            'agent_service_identity'),
             'service_uid':service_uid,
             'service_gid':service_gid,
             'operation':op,
