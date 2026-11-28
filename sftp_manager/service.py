@@ -15,7 +15,9 @@ _REGISTRY_LOOKUP_UNAVAILABLE = object()
 
 
 class SftpManagerUnavailable(RuntimeError):
-    pass
+    def __init__(self, message, *, code="none"):
+        super().__init__(message)
+        self.code = code
 
 
 class SftpHostingUnavailable(RuntimeError):
@@ -52,15 +54,34 @@ class SftpManager:
 
     def create_access(self, hosting: SftpHosting, label: str, public_key: str,
                       idempotency_key: str, *, principal_id="",
-                      max_active_accesses=None) -> SftpAccess:
-        self._require_hosting(hosting)
-        self._verify_agent(hosting, "create_access")
-        service_id = self._service_id(hosting, "sftp-manager:create")
-        label = self._validate_label(label)
-        if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
-                            idempotency_key or ""):
-            raise ValueError("A valid unique operation ID is required.")
-        normalized, fingerprint = validate_ed25519_public_key(public_key)
+                      max_active_accesses=None, diagnostic=None) -> SftpAccess:
+        def report(stage, error):
+            if callable(diagnostic) and not isinstance(error, ValueError):
+                try:
+                    diagnostic(stage, error)
+                except Exception:
+                    pass
+
+        try:
+            self._require_hosting(hosting)
+            self._verify_agent(hosting, "create_access")
+        except Exception as exc:
+            report("agent_preflight", exc)
+            raise
+        try:
+            service_id = self._service_id(hosting, "sftp-manager:create")
+        except Exception as exc:
+            report("service_binding", exc)
+            raise
+        try:
+            label = self._validate_label(label)
+            if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
+                                idempotency_key or ""):
+                raise ValueError("A valid unique operation ID is required.")
+            normalized, fingerprint = validate_ed25519_public_key(public_key)
+        except Exception as exc:
+            report("input_validation", exc)
+            raise
         record = SftpAccess(
             access_id=uuid.uuid4().hex,
             client_id=hosting.client_id,
@@ -74,31 +95,53 @@ class SftpManager:
             principal_id=principal_id,
             operation_id=idempotency_key,
         )
-        record = self.repository.begin_create(record, idempotency_key,
-            max_active_accesses=max_active_accesses)
+        try:
+            record = self.repository.begin_create(record, idempotency_key,
+                max_active_accesses=max_active_accesses)
+        except Exception as exc:
+            report("repository_reserve", exc)
+            raise
         if record.status == "active":
             if self.resources is not None and not record.registry_resource_id:
                 return self._publish_access(hosting, record, service_id)
             return record
-        self._audit("sftp_access_create_requested", hosting, record,
-                    {"fingerprint": fingerprint, "operation_id": idempotency_key})
+        try:
+            self._audit("sftp_access_create_requested", hosting, record,
+                        {"fingerprint": fingerprint, "operation_id": idempotency_key})
+        except Exception as exc:
+            report("audit_create_requested", exc)
+            raise
         try:
             result = self.agent.create_access(
                 hosting.server_id, hosting.administrative_ref,
                 record.access_id, idempotency_key, normalized,
             )
         except Exception as exc:
+            report("agent_create", exc)
             self._audit("sftp_create_outcome_unknown", hosting, record,
                         {"operation_id": idempotency_key})
             raise SftpOperationUncertain("Creation outcome is unknown; reconcile before retrying.") from exc
         if not self._applied(result, idempotency_key) or not result.username:
+            report("agent_result", SftpOperationUncertain("agent_result_not_applied"))
             self._audit("sftp_create_outcome_unknown", hosting, record,
                         {"operation_id": idempotency_key})
             raise SftpOperationUncertain("The agent did not confirm creation; reconcile before retrying.")
-        active = self.repository.finish_create(record.access_id, result)
-        active = self._publish_access(hosting, active, service_id)
-        self._audit("sftp_access_created", hosting, active,
-                    {"fingerprint": fingerprint, "operation_id": idempotency_key})
+        try:
+            active = self.repository.finish_create(record.access_id, result)
+        except Exception as exc:
+            report("repository_complete", exc)
+            raise
+        try:
+            active = self._publish_access(hosting, active, service_id)
+        except Exception as exc:
+            report("registry_publish", exc)
+            raise
+        try:
+            self._audit("sftp_access_created", hosting, active,
+                        {"fingerprint": fingerprint, "operation_id": idempotency_key})
+        except Exception as exc:
+            report("audit_create_completed", exc)
+            raise
         return active
 
     def revoke_access(self, hosting: SftpHosting, access: SftpAccess,

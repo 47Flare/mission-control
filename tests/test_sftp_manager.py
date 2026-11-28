@@ -771,6 +771,52 @@ class PluginHTTPTests(unittest.TestCase):
         self.assertEqual(self.entitlements.calls[-1][0:2],
                          ("sftp-manager.access", "sftp-manager:create"))
 
+    def test_unexpected_create_failure_logs_only_sanitized_stage_and_type(self):
+        sensitive_marker = "ssh-ed25519-private-payload-must-not-be-logged"
+
+        def fail_reservation(*_args, **_kwargs):
+            raise RuntimeError(sensitive_marker)
+
+        self.repo.begin_create = fail_reservation
+        with self.assertLogs("sftp_manager.plugin", level="WARNING") as captured:
+            response = self.client.post("/sftp-manager/hostings/hosting-1/accesses", json={
+                "label": "diagnostic", "public_key": public_key(),
+                "operation_id": str(uuid.uuid4())})
+        self.assertEqual(response.status_code, 503)
+        output = "\n".join(captured.output)
+        self.assertIn("stage=repository_reserve", output)
+        self.assertIn("error_type=RuntimeError", output)
+        self.assertNotIn(sensitive_marker, output)
+        self.assertEqual(self.agent.calls, [])
+
+    def test_invalid_service_limit_has_a_stable_sanitized_diagnostic_code(self):
+        self.entitlements.limits_for_service = lambda *_args, **_kwargs: {
+            "max_accesses": {"value": "invalid", "unit": "count"}}
+        with self.assertLogs("sftp_manager.plugin", level="WARNING") as captured:
+            response = self.client.post("/sftp-manager/hostings/hosting-1/accesses", json={
+                "label": "diagnostic", "public_key": public_key(),
+                "operation_id": str(uuid.uuid4())})
+        self.assertEqual(response.status_code, 503)
+        output = "\n".join(captured.output)
+        self.assertIn("stage=entitlement_lookup", output)
+        self.assertIn("error_code=max_accesses_invalid", output)
+        self.assertEqual(self.agent.calls, [])
+
+    def test_core_entitlement_denial_code_is_allowlisted_in_diagnostics(self):
+        denied = type("ServiceEntitlementsDenied", (PermissionError,), {})
+        self.entitlements.limits_for_service = lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            denied("service_not_active"))
+        with self.assertLogs("sftp_manager.plugin", level="WARNING") as captured:
+            response = self.client.post("/sftp-manager/hostings/hosting-1/accesses", json={
+                "label": "diagnostic", "public_key": public_key(),
+                "operation_id": str(uuid.uuid4())})
+        self.assertEqual(response.status_code, 503)
+        output = "\n".join(captured.output)
+        self.assertIn("stage=entitlement_lookup", output)
+        self.assertIn("error_code=service_not_active", output)
+        self.assertNotIn("PermissionError", output)
+        self.assertEqual(self.agent.calls, [])
+
     def test_html_errors_are_localized_and_do_not_render_raw_json(self):
         response = self.client.get("/sftp-manager/hostings/foreign")
         self.assertEqual(response.status_code, 404)

@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import datetime, timezone
+import logging
 from pathlib import Path
+import re
 import uuid
 from dataclasses import fields
 
@@ -12,6 +14,30 @@ from flask import Blueprint, jsonify, redirect, render_template, request, url_fo
 from .contracts import SftpAccess, SftpHosting
 from .registry_hosting import RegistryHostingResolver
 from .service import SftpHostingUnavailable, SftpManager, SftpManagerUnavailable, SftpOperationUncertain
+
+
+_LOGGER = logging.getLogger(__name__)
+_SAFE_DIAGNOSTIC_VALUE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}\Z")
+_SAFE_ENTITLEMENT_CODES = frozenset({
+    "service_entitlement_not_declared", "authentication_required",
+    "account_context_required", "account_context_invalid", "service_not_active",
+    "permission_denied",
+})
+
+
+def _log_create_failure(stage, exc):
+    """Log only bounded diagnostic labels; never exception text or request data."""
+    error_type = type(exc).__name__
+    if not _SAFE_DIAGNOSTIC_VALUE.fullmatch(error_type):
+        error_type = "UnknownError"
+    code = getattr(exc, "code", None)
+    if (code is None and error_type == "ServiceEntitlementsDenied"
+            and str(exc) in _SAFE_ENTITLEMENT_CODES):
+        code = str(exc)
+    if not isinstance(code, str) or not re.fullmatch(r"[a-z0-9_]{1,64}\Z", code):
+        code = "none"
+    _LOGGER.warning("sftp_create_failed stage=%s error_type=%s error_code=%s",
+                    stage, error_type, code)
 
 
 class SftpManagerPlugin:
@@ -132,14 +158,18 @@ class SftpManagerPlugin:
                 return failure
             data = request.get_json(silent=True) if request.is_json else request.form
             data = data or {}
+            stage = "authorization_revalidation"
             try:
                 self._revalidate_before_effect(item, hosting, "sftp-manager:create")
+                stage = "entitlement_lookup"
                 access_limit = self._access_limit(hosting, item,
                                                   "sftp-manager:create")
+                stage = "manager_create"
                 record = self._manager.create_access(hosting, data.get("label"),
                     data.get("public_key"), data.get("operation_id"),
                     principal_id=item.subject_id,
-                    max_active_accesses=access_limit)
+                    max_active_accesses=access_limit,
+                    diagnostic=_log_create_failure)
             except ValueError as exc:
                 code = "access_limit_reached" if "limit" in str(exc).lower() else "invalid_request"
                 return self._friendly_error(400, code)
@@ -155,7 +185,8 @@ class SftpManagerPlugin:
                         hosting_ref=hosting.hosting_id, lang=self._language(),
                         account_id=hosting.client_id if item.role == "superadmin" else None) + "&pending=1", code=303)
                 return self._friendly_error(202, "operation_pending_reconciliation")
-            except Exception:
+            except Exception as exc:
+                _log_create_failure(stage, exc)
                 return self._friendly_error(503, "sftp_manager_unavailable")
             result = {"access": self._public_access(record),
                 "connection": {"host": hosting.endpoint, "port": hosting.port,
@@ -380,7 +411,8 @@ class SftpManagerPlugin:
         entitlements = (ports.get("core.service_entitlements")
             if isinstance(ports, Mapping) else None)
         if entitlements is None or not callable(getattr(entitlements, "limits_for_service", None)):
-            raise SftpManagerUnavailable("SFTP service entitlements are unavailable.")
+            raise SftpManagerUnavailable("SFTP service entitlements are unavailable.",
+                                         code="entitlements_port_unavailable")
         context = self._account_context(hosting.client_id)
         if context is None:
             limits = entitlements.limits_for_service("sftp-manager.access",
@@ -389,7 +421,8 @@ class SftpManagerPlugin:
             limits = entitlements.limits_for_service("sftp-manager.access",
                 permission=permission, context=context)
         if not isinstance(limits, Mapping):
-            raise SftpManagerUnavailable("SFTP service entitlement is invalid.")
+            raise SftpManagerUnavailable("SFTP service entitlement is invalid.",
+                                         code="service_entitlement_invalid")
         limit = limits.get("max_accesses")
         if limit is None:
             return None
@@ -397,7 +430,8 @@ class SftpManagerPlugin:
                 or type(limit["value"]) is not int or limit["value"] < 0
                 or limit["value"] > 2**63 - 1
                 or limit["unit"] != "count"):
-            raise SftpManagerUnavailable("SFTP access limit is invalid.")
+            raise SftpManagerUnavailable("SFTP access limit is invalid.",
+                                         code="max_accesses_invalid")
         return limit["value"]
 
     def _registry_get(self, hosting_id, permission, context=None):
