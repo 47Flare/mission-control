@@ -65,10 +65,12 @@ they are never converted to zero. Providers must not mark an estimate as
 `measured`.
 
 The host source catalog's `port_keys` remains the approval boundary. The
-plugin manifest cannot approve itself. Maily alone is approved for this port
-in the current Core source catalog; the other plugins do not receive it.
-Approval is rechecked on every write, and plugin lifecycle, Registry ownership,
-provider epoch, account, and service are also checked before storage changes.
+plugin manifest cannot approve itself. Maily is approved in the Core source
+catalog; Backup Manager is approved separately in the private standalone
+plugin catalog only for its exact `backup_archive` contract. No other plugin
+receives this port. Approval is rechecked on every write, and plugin lifecycle,
+Registry ownership, provider epoch, account, and service are also checked
+before storage changes.
 
 ## Contracted and assigned quota
 
@@ -119,11 +121,12 @@ cross-service limit.
 - **Backup Manager:** report backup bytes as `backup*` resources; v1 displays
   these separately and excludes them from the contracted quota.
 
-The host allowlist approves `core.customer_storage` only for Maily among the
-currently trusted sources. Maily mailbox measurements use the canonical
-Resource Registry type `maily.mailbox`; this does not change Registry metadata
-or automatically make a measurement fresh. Until a provider submits a valid
-fresh measurement, the resource remains unknown and the account's aggregate is
+The host allowlist approves `core.customer_storage` only for Maily and Backup
+Manager. Maily mailbox measurements use the canonical Resource Registry type
+`maily.mailbox`; this does not change Registry metadata or automatically make
+a measurement fresh. Backup Manager's `backup_archive` resources remain
+separate from the contracted quota. Until a provider submits a valid fresh
+measurement, the resource remains unknown and the account's aggregate is
 incomplete.
 
 ## Security and audit
