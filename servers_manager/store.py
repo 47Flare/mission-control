@@ -1420,6 +1420,54 @@ class InventoryStore:
                 "host_resource_id": host_ref["resource_id"],
                 "relation_type": relation["relation_type"]}
 
+    def queue_registry_reconciliation(self, kind, ident, account_id):
+        """Queue a normal, account-scoped re-registration of a synthetic server/hosting."""
+        if kind not in {"server", "hosting"}:
+            raise InventoryValidationError("registry_reconciliation_kind_invalid")
+        if not isinstance(account_id, str) or not _ID.fullmatch(account_id):
+            raise InventoryValidationError("registry_reconciliation_account_invalid")
+        now = _now()
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            if kind == "server":
+                item = db.execute(
+                    "SELECT s.status,s.environment FROM servers s JOIN server_accounts a ON a.server_id=s.id "
+                    "WHERE s.id=? AND a.account_id=?", (ident, account_id)).fetchone()
+                ref = db.execute("SELECT 1 FROM registry_refs WHERE server_id=? AND account_id=?",
+                                 (ident, account_id)).fetchone()
+                pending = db.execute("SELECT 1 FROM registry_outbox WHERE server_id=? LIMIT 1",
+                                     (ident,)).fetchone()
+                table, key = "registry_outbox", "server_id"
+            else:
+                item = db.execute(
+                    "SELECT h.status,h.environment FROM hostings h JOIN hosting_accounts a ON a.hosting_id=h.id "
+                    "WHERE h.id=? AND a.account_id=?", (ident, account_id)).fetchone()
+                ref = db.execute("SELECT 1 FROM hosting_registry_refs WHERE hosting_id=? AND account_id=?",
+                                 (ident, account_id)).fetchone()
+                pending = db.execute("SELECT 1 FROM hosting_registry_outbox WHERE hosting_id=? LIMIT 1",
+                                     (ident,)).fetchone()
+                table, key = "hosting_registry_outbox", "hosting_id"
+            if item is None:
+                raise InventoryValidationError("registry_reconciliation_account_mismatch")
+            if item["status"] != "active" or item["environment"] != "development":
+                raise InventoryValidationError("registry_reconciliation_resource_inactive")
+            if ref is None:
+                raise InventoryValidationError("registry_reconciliation_reference_missing")
+            if pending is not None:
+                raise InventoryValidationError("registry_reconciliation_pending")
+            db.execute(
+                f"INSERT INTO {table}({key},account_id,desired_status,updated_at,generation) "
+                "VALUES(?,?,'active',?,1) ON CONFLICT(" + key + ",account_id) DO UPDATE SET "
+                "desired_status='active',updated_at=excluded.updated_at,generation=" + table + ".generation+1",
+                (ident, account_id, now))
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
     def _create_logical(self, kind, form, parent_id, host_kind, host_id, account_ids):
         values = self._normalize_logical(kind, _mapping(form))
         accounts = self._accounts(account_ids)

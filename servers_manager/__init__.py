@@ -7,8 +7,10 @@ from urllib.parse import quote
 
 from flask import (Blueprint, abort, current_app, redirect, render_template_string,
                    jsonify, request, url_for)
+from markupsafe import Markup
 
-from .audit import emit_operation_refused, emit_registry_sync_failure
+from .audit import (emit_operation_refused, emit_registry_sync_failure,
+                    local_resource_hash)
 from .store import (InventoryStore, InventoryValidationError, RegistryRelationFailure,
                     RegistrySyncError)
 
@@ -58,6 +60,31 @@ def _identity(context, audit_sink=None):
                                    reason_code="admin_authorization_denied")
         abort(403)
     return identity
+
+
+_REGISTRY_REASON_LABELS = {
+    "resource_revoked": ("Referência revogada no Registry", "Registry reference revoked"),
+    "provider_missing": ("Provider ausente no Registry", "Provider missing from Registry"),
+    "provider_inactive": ("Provider inativo no Registry", "Provider inactive in Registry"),
+    "provider_epoch_mismatch": (
+        "A referência pertence a uma época anterior do provider; o registo normal do recurso pode reconciliá-la.",
+        "The reference belongs to an older provider epoch; normal resource registration can reconcile it."),
+    "resource_unavailable": ("Recurso indisponível no Registry", "Resource unavailable in Registry"),
+    "resource_stale": ("Recurso marcado como desatualizado no Registry", "Resource marked stale in Registry"),
+    "resource_not_active": ("Recurso não está ativo no Registry", "Resource is not active in Registry"),
+    "plugin_inactive": ("Plugin inativo no Core", "Plugin inactive in Core"),
+    "service_inactive": ("Associação de serviço inativa nesta conta", "Service association inactive for this account"),
+}
+
+_REGISTRY_STATUS_PANEL = r"""<section class="card" aria-label="{{ title }}"><h2>{{ title }}</h2>
+<p>{{ distinction }}</p>{% if rows %}<ul>{% for row in rows %}<li><strong>{{ row.resource_label }} — {{ row.account_id }}</strong>
+<ul><li>{{ row.effective_label }}: {{ row.effective }}</li>
+{% if row.reason %}<li>{{ row.reason }}{% if row.reason_code %} (<code>{{ row.reason_code }}</code>){% endif %}</li>{% endif %}
+{% if row.persisted %}<li>{{ row.persisted_label }}: {{ row.persisted }}</li>{% endif %}
+{% if row.epochs %}<li>{{ row.epoch_label }}: {{ row.epochs }}</li>{% endif %}
+{% if row.activity %}<li>{{ row.activity }}</li>{% endif %}
+{% if row.reconcile_action %}<li><form method="post" action="{{ row.reconcile_action }}"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}"><button type="submit">{{ row.reconcile_label }}</button></form></li>{% endif %}</ul></li>{% endfor %}</ul>
+{% else %}<p>{{ empty }}</p>{% endif %}</section>"""
 
 
 def _filter_rows(rows, *, query="", status="", environment="", account_id="", host="", host_ref="", resource_type=""):
@@ -165,19 +192,19 @@ table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:.65rem;b
 <label for="account_ids">{{ labels.accounts }}</label><select id="account_ids" name="account_ids" multiple size="8">{% for account in available_accounts %}<option value="{{ account.id }}" {% if account.id in selected_accounts %}selected{% endif %}>{{ account.name }} ({{ account.id }})</option>{% endfor %}</select><small class="muted">{{ labels.account_hint }}</small>
 <button type="submit">{{ labels.save }}</button></form>
 {% elif mode == 'detail' %}<p><a href="{{ url_for('servers_manager.index') }}">{{ back }}</a></p><section class="card"><p>{{ server.description or '—' }}</p><dl>{% for key,value in detail.items() %}<dt>{{ key }}</dt><dd>{{ value if value else '—' }}</dd>{% endfor %}</dl>{% if account_links %}<h2>{{ 'Clientes / contas Atlas' if lang=='pt' else 'Customers / Atlas accounts' }}</h2><ul>{% for account in account_links %}<li><a href="{{ account.url }}">{{ account.name }}</a> — {{ 'ID da conta Atlas' if lang=='pt' else 'Atlas account ID' }}: <code>{{ account.id }}</code></li>{% endfor %}</ul><small>{{ 'O ID local do plugin e o ID Registry são distintos; a ficha do Core apresenta o estado efetivo do recurso.' if lang=='pt' else 'The plugin local ID and Registry ID are distinct; the Core account page shows the resource effective status.' }}</small>{% endif %}{% if children %}<h2>{{ 'Recursos dependentes' if lang=='pt' else 'Dependent resources' }}</h2><ul>{% for child in children %}<li><a href="{{ child.url }}">{{ child.name }}</a></li>{% endfor %}</ul>{% endif %}<p>{{ labels.accounts }}: {{ accounts|join(', ') if accounts else '—' }}</p><p>{{ labels.registry }}: {{ server.registry_sync }}</p><a class="button" href="{{ url_for('servers_manager.edit', server_id=server.id) }}">{{ labels.edit }}</a>
-{% if server.status != 'archived' %}<form method="post" action="{{ url_for('servers_manager.archive', server_id=server.id) }}"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}"><button type="submit">{{ labels.archive }}</button></form>{% endif %}</section>{% endif %}</main></html>"""
+{% if server.status != 'archived' %}<form method="post" action="{{ url_for('servers_manager.archive', server_id=server.id) }}"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}"><button type="submit">{{ labels.archive }}</button></form>{% endif %}</section>{{ registry_status_panel or '' }}{% endif %}</main></html>"""
 
 _INSTANCE_PAGE = r"""<!doctype html><html lang="{{ lang }}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{ title }}</title><script src="/dashboard/preferences.js" defer></script><style>:root{font:16px system-ui;color-scheme:dark;--bg:#071210;--text:#eff6f4;--line:#29453e;--panel:#13221e;--accent:#8bded2}html[data-theme=light]{color-scheme:light;--bg:#f2f7f5;--text:#132c27;--line:#b4cbc4;--panel:#fff;--accent:#087e76}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text)}main{max-width:1050px;margin:2rem auto;padding:0 1rem}a{color:var(--accent)}.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:1rem;margin:1rem 0}label{display:block;margin:.7rem 0 .25rem}input,textarea,select{width:100%;padding:.65rem;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--text)}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.7rem}button,.button{display:inline-block;padding:.65rem 1rem;border:0;border-radius:6px;background:var(--accent);color:#06251f;font-weight:650;text-decoration:none;cursor:pointer;margin-top:.8rem}table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:.65rem;border-bottom:1px solid var(--line)}@media(max-width:650px){table,tbody,tr,td{display:block}thead{display:none}td{border:0;padding:.3rem}.row{border-bottom:1px solid var(--line);padding:.6rem 0}}</style><main><p><a href="{{ url_for('servers_manager.index') }}">{{ back_servers }}</a> · <a href="{{ url_for('servers_manager.hosting_index') }}">{{ 'Alojamentos' if lang=='pt' else 'Hosting' }}</a> · <a href="{{ url_for('servers_manager.site_index') }}">Sites</a> · <a href="{{ url_for('servers_manager.directory_index') }}">{{ 'Diretórios' if lang=='pt' else 'Directories' }}</a></p><h1>{{ title }}</h1>{% if message %}<p role="status">{{ message }}</p>{% endif %}
 {% if mode=='list' %}<a class="button" href="{{ url_for('servers_manager.instance_new', kind='virtual_machine') }}">{{ add_vm }}</a> <a class="button" href="{{ url_for('servers_manager.instance_new', kind='container') }}">{{ add_container }}</a> <a class="button" href="{{ url_for('servers_manager.directory_index') }}">{{ 'Diretórios' if lang=='pt' else 'Directories' }}</a><form class="card grid" method="get"><input name="q" aria-label="Search" placeholder="{{ 'Pesquisar' if lang=='pt' else 'Search' }}" value="{{ filters.q }}"><select name="status"><option value="">{{ 'Todos os estados' if lang=='pt' else 'All statuses' }}</option>{% for v in ('active','inactive','archived') %}<option value="{{ v }}" {% if filters.status==v %}selected{% endif %}>{{ v }}</option>{% endfor %}</select><select name="environment"><option value="">{{ 'Todos os ambientes' if lang=='pt' else 'All environments' }}</option>{% for v in ('production','staging','development') %}<option value="{{ v }}" {% if filters.environment==v %}selected{% endif %}>{{ v }}</option>{% endfor %}</select><select name="account_id"><option value="">{{ 'Todas as contas' if lang=='pt' else 'All accounts' }}</option>{% for a in accounts %}<option value="{{ a.id }}" {% if filters.account_id==a.id %}selected{% endif %}>{{ a.name }}</option>{% endfor %}</select><select name="type" aria-label="{{ 'Tipo' if lang=='pt' else 'Type' }}"><option value="">{{ 'Todos os tipos' if lang=='pt' else 'All types' }}</option>{% for type_value in filter_types %}<option value="{{ type_value }}" {% if filters.type==type_value %}selected{% endif %}>{{ type_value }}</option>{% endfor %}</select><input name="host" aria-label="Host" placeholder="{{ 'Anfitriao' if lang=='pt' else 'Host' }}" value="{{ filters.host }}"><button>{{ 'Filtrar' if lang=='pt' else 'Filter' }}</button></form><h2>{{ hierarchy_label }}</h2>{% if rows %}<div class="card"><table><thead><tr><th>{{ name_label }}</th><th>{{ kind_label }}</th><th>{{ path_label }}</th><th>{{ accounts_label }}</th><th>{{ status_label }}</th><th>{{ registry_label }}</th></tr></thead><tbody>{% for row in rows %}<tr><td><a href="{{ url_for('servers_manager.instance_detail', instance_id=row.id) }}">{{ row.name }}</a></td><td>{{ row.kind_label }}</td><td>{{ row.hierarchy_path }}</td><td>{{ row.accounts|join(', ') }}</td><td>{{ row.status }}</td><td>{{ row.registry_sync }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<p class="card">{{ empty }}</p>{% endif %}
 {% elif mode=='form' %}<form class="card" method="post" action="{{ action }}"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}"><div class="grid"><div><label>{{ name_label }}</label><input name="name" required maxlength="120" value="{{ instance.name if instance else '' }}"></div><div><label>{{ status_label }}</label><select name="status">{% for value in ('active','inactive','archived') %}<option value="{{ value }}" {% if instance and instance.status==value or not instance and value=='active' %}selected{% endif %}>{{ value }}</option>{% endfor %}</select></div><div><label>{{ environment_label }}</label><select name="environment">{% for value in ('production','staging','development') %}<option value="{{ value }}" {% if instance and instance.environment==value or not instance and value=='development' %}selected{% endif %}>{{ value }}</option>{% endfor %}</select></div><div><label>{{ host_label }}</label><select name="host_ref" required>{% for host in hosts %}<option value="{{ host.kind }}:{{ host.id }}" {% if instance and instance.host_kind==host.kind and instance.host_id==host.id or not instance and loop.first %}selected{% endif %}>{{ host.name }} ({{ host.kind }})</option>{% endfor %}</select></div><div><label>{{ os_label }}</label><input name="operating_system" maxlength="100" value="{{ instance.operating_system if instance else '' }}"></div><div><label>{{ technology_label }}</label><input name="virtualization_technology" maxlength="100" value="{{ instance.virtualization_technology if instance else '' }}"></div><div><label>{{ external_label }}</label><input name="external_id" maxlength="255" value="{{ instance.external_id if instance else '' }}"></div></div><label>{{ description_label }}</label><textarea name="description" maxlength="1000">{{ instance.description if instance else '' }}</textarea><label>{{ accounts_label }}</label><select name="account_ids" multiple size="8">{% for account in available_accounts %}<option value="{{ account.id }}" {% if instance and account.id in instance.accounts %}selected{% endif %}>{{ account.name }} ({{ account.id }})</option>{% endfor %}</select><button>{{ save_label }}</button></form>
-{% elif mode=='detail' %}<section class="card"><h2>{{ instance.name }}</h2><dl>{% for label,value in details %}<dt>{{ label }}</dt><dd>{% if label in ('Host','Anfitrião') and host_url %}<a href="{{ host_url }}">{{ value }}</a>{% else %}{{ value or '—' }}{% endif %}</dd>{% endfor %}</dl>{% if children %}<h3>{{ 'Recursos dependentes' if lang=='pt' else 'Dependent resources' }}</h3><ul>{% for child in children %}<li><a href="{{ child.url }}">{{ child.name }}</a></li>{% endfor %}</ul>{% endif %}<a class="button" href="{{ url_for('servers_manager.instance_edit', instance_id=instance.id) }}">{{ edit_label }}</a>{% if instance.status!='archived' %}<form method="post" action="{{ url_for('servers_manager.instance_archive', instance_id=instance.id) }}"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}"><button>{{ archive_label }}</button></form>{% endif %}</section>{% endif %}</main></html>"""
+{% elif mode=='detail' %}<section class="card"><h2>{{ instance.name }}</h2><dl>{% for label,value in details %}<dt>{{ label }}</dt><dd>{% if label in ('Host','Anfitrião') and host_url %}<a href="{{ host_url }}">{{ value }}</a>{% else %}{{ value or '—' }}{% endif %}</dd>{% endfor %}</dl>{% if children %}<h3>{{ 'Recursos dependentes' if lang=='pt' else 'Dependent resources' }}</h3><ul>{% for child in children %}<li><a href="{{ child.url }}">{{ child.name }}</a></li>{% endfor %}</ul>{% endif %}<a class="button" href="{{ url_for('servers_manager.instance_edit', instance_id=instance.id) }}">{{ edit_label }}</a>{% if instance.status!='archived' %}<form method="post" action="{{ url_for('servers_manager.instance_archive', instance_id=instance.id) }}"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}"><button>{{ archive_label }}</button></form>{% endif %}</section>{{ registry_status_panel or '' }}{% endif %}</main></html>"""
 
 _LOGICAL_PAGE = r"""<!doctype html><html lang="{{ lang }}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{ title }}</title><script src="/dashboard/preferences.js" defer></script><style>:root{font:16px system-ui;color-scheme:dark;--bg:#071210;--text:#eff6f4;--line:#29453e;--panel:#13221e;--accent:#8bded2}html[data-theme=light]{color-scheme:light;--bg:#f2f7f5;--text:#132c27;--line:#b4cbc4;--panel:#fff;--accent:#087e76}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text)}main{max-width:1050px;margin:2rem auto;padding:0 1rem}a{color:var(--accent)}.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:1rem;margin:1rem 0}label{display:block;margin:.7rem 0 .25rem}input,textarea,select{width:100%;padding:.65rem;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--text)}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.7rem}button,.button{display:inline-block;padding:.65rem 1rem;border:0;border-radius:6px;background:var(--accent);color:#06251f;font-weight:650;text-decoration:none;cursor:pointer;margin-top:.8rem}table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:.65rem;border-bottom:1px solid var(--line)}@media(max-width:650px){table,tbody,tr,td{display:block}thead{display:none}td{border:0;padding:.3rem}.row{border-bottom:1px solid var(--line);padding:.6rem 0}}</style><main><p><a href="{{ url_for('servers_manager.index') }}">{{ back_servers }}</a> · <a href="{{ url_for('servers_manager.instance_index') }}">{{ 'Instâncias' if lang=='pt' else 'Instances' }}</a> · <a href="{{ url_for('servers_manager.hosting_index') }}">{{ 'Alojamentos' if lang=='pt' else 'Hosting' }}</a> · <a href="{{ url_for('servers_manager.site_index') }}">Sites</a> · <a href="{{ url_for('servers_manager.directory_index') }}">{{ 'Diretórios' if lang=='pt' else 'Directories' }}</a></p><h1>{{ title }}</h1>{% if message %}<p role="status">{{ message }}</p>{% endif %}
 {% if mode=='list' %}<a class="button" href="{{ new_url }}">{{ add_label }}</a><form class="card grid" method="get"><input name="q" aria-label="Search" placeholder="{{ 'Pesquisar' if lang=='pt' else 'Search' }}" value="{{ filters.q }}"><select name="status"><option value="">{{ 'Todos os estados' if lang=='pt' else 'All statuses' }}</option>{% for v in ('active','inactive','archived') %}<option value="{{ v }}" {% if filters.status==v %}selected{% endif %}>{{ v }}</option>{% endfor %}</select><select name="environment"><option value="">{{ 'Todos os ambientes' if lang=='pt' else 'All environments' }}</option>{% for v in ('production','staging','development') %}<option value="{{ v }}" {% if filters.environment==v %}selected{% endif %}>{{ v }}</option>{% endfor %}</select><select name="account_id"><option value="">{{ 'Todas as contas' if lang=='pt' else 'All accounts' }}</option>{% for a in accounts %}<option value="{{ a.id }}" {% if filters.account_id==a.id %}selected{% endif %}>{{ a.name }}</option>{% endfor %}</select><select name="type" aria-label="{{ 'Tipo' if lang=='pt' else 'Type' }}"><option value="">{{ 'Todos os tipos' if lang=='pt' else 'All types' }}</option>{% for type_value in filter_types %}<option value="{{ type_value }}" {% if filters.type==type_value %}selected{% endif %}>{{ type_value }}</option>{% endfor %}</select>{% if kind=='hosting' %}<select name="host_ref" aria-label="{{ 'Servidor anfitrião' if lang=='pt' else 'Host server' }}"><option value="">{{ 'Todos os anfitriões' if lang=='pt' else 'All hosts' }}</option>{% for host in host_options %}<option value="{{ host.kind }}:{{ host.id }}" {% if filters.host_ref==host.kind ~ ':' ~ host.id %}selected{% endif %}>{{ host.name }} ({{ host.kind }})</option>{% endfor %}</select>{% else %}<input name="host" aria-label="Host" placeholder="{{ 'Anfitrião' if lang=='pt' else 'Host' }}" value="{{ filters.host }}">{% endif %}<button>{{ 'Filtrar' if lang=='pt' else 'Filter' }}</button></form>{% if rows %}<div class="card"><table><thead><tr>{% for header in headers %}<th>{{ header }}</th>{% endfor %}</tr></thead><tbody>{% for row in rows %}<tr><td><a href="{{ row.url }}">{{ row.name }}</a></td><td><code>{{ row.id }}</code></td><td>{{ row.category }}</td><td>{{ row.parent_name }}</td><td>{{ row.accounts_display|default(row.accounts|join(', ')) }}</td><td>{{ row.status }}</td><td>{{ row.registry_sync }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<p class="card">{{ empty }}</p>{% endif %}
 {% elif mode=='form' %}<form class="card" method="post" action="{{ action }}"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}"><div class="grid"><div><label>{{ name_label }}</label><input name="name" maxlength="120" required value="{{ item.name if item else '' }}"></div><div><label>{{ status_label }}</label><select name="status">{% for v in ('active','inactive','archived') %}<option value="{{ v }}" {% if item and item.status==v or not item and v=='active' %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></div><div><label>{{ environment_label }}</label><select name="environment">{% for v in ('production','staging','development') %}<option value="{{ v }}" {% if item and item.environment==v or not item and v=='development' %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></div>{% if kind=='hosting' %}<div><label>{{ type_label }}</label><input name="hosting_type" maxlength="80" required value="{{ item.hosting_type if item else '' }}"></div><div><label>{{ host_label }}</label><select name="host_ref" required>{% for host in hosts %}<option value="{{ host.kind }}:{{ host.id }}" {% if item and item.host_kind==host.kind and item.host_id==host.id or not item and loop.first %}selected{% endif %}>{{ host.name }} ({{ host.kind }})</option>{% endfor %}</select></div>{% else %}<div><label>{{ type_label }}</label><input name="application_type" maxlength="80" value="{{ item.application_type if item else '' }}"></div><div><label>{{ parent_label }}</label><select name="hosting_id" required>{% for hosting in hostings %}<option value="{{ hosting.id }}" {% if item and item.hosting_id==hosting.id or not item and loop.first %}selected{% endif %}>{{ hosting.name }} ({{ hosting.host_name }})</option>{% endfor %}</select></div>{% endif %}</div><label>{{ description_label }}</label><textarea name="description" maxlength="1000">{{ item.description if item else '' }}</textarea><label>{{ accounts_label }}</label><select name="account_ids" multiple size="8">{% for account in available_accounts %}<option value="{{ account.id }}" {% if item and account.id in item.accounts %}selected{% endif %}>{{ account.name }} ({{ account.id }})</option>{% endfor %}</select><small>{{ account_hint }}</small><button>{{ save_label }}</button></form>
-{% elif mode=='detail' %}<section class="card"><h2>{{ item.name }}</h2><dl>{% for label,value in details %}<dt>{{ label }}</dt><dd>{% if label in ('Anfitrião','Host') and host_url %}<a href="{{ host_url }}">{{ value }}</a>{% else %}{{ value or '—' }}{% endif %}</dd>{% endfor %}</dl>{% if account_links %}<h3>{{ 'Clientes / contas Atlas' if lang=='pt' else 'Customers / Atlas accounts' }}</h3><ul>{% for account in account_links %}<li><a href="{{ account.url }}">{{ account.name }}</a> — {{ 'ID da conta Atlas' if lang=='pt' else 'Atlas account ID' }}: <code>{{ account.id }}</code></li>{% endfor %}</ul><small>{{ 'Os IDs Registry abaixo são os últimos conhecidos pelo plugin; a ficha do Core apresenta o estado efetivo dos recursos.' if lang=='pt' else 'The Registry IDs below are the latest known to the plugin; the Core account page shows the resources effective status.' }}</small>{% endif %}<a class="button" href="{{ edit_url }}">{{ edit_label }}</a>{% if item.status!='archived' %}<form method="post" action="{{ archive_url }}"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}"><button>{{ archive_label }}</button></form>{% endif %}{% if children %}<h3>{{ children_label }}</h3><ul>{% for child in children %}<li><a href="{{ child.url if child.url is defined else url_for('servers_manager.site_detail', site_id=child.id) }}">{{ child.name }}</a> — {{ child.accounts|join(', ') if child.accounts is defined else child.extra }}</li>{% endfor %}</ul>{% endif %}</section>{% endif %}</main></html>"""
+{% elif mode=='detail' %}<section class="card"><h2>{{ item.name }}</h2><dl>{% for label,value in details %}<dt>{{ label }}</dt><dd>{% if label in ('Anfitrião','Host') and host_url %}<a href="{{ host_url }}">{{ value }}</a>{% else %}{{ value or '—' }}{% endif %}</dd>{% endfor %}</dl>{% if account_links %}<h3>{{ 'Clientes / contas Atlas' if lang=='pt' else 'Customers / Atlas accounts' }}</h3><ul>{% for account in account_links %}<li><a href="{{ account.url }}">{{ account.name }}</a> — {{ 'ID da conta Atlas' if lang=='pt' else 'Atlas account ID' }}: <code>{{ account.id }}</code></li>{% endfor %}</ul><small>{{ 'Os IDs Registry abaixo são os últimos conhecidos pelo plugin; a ficha do Core apresenta o estado efetivo dos recursos.' if lang=='pt' else 'The Registry IDs below are the latest known to the plugin; the Core account page shows the resources effective status.' }}</small>{% endif %}<a class="button" href="{{ edit_url }}">{{ edit_label }}</a>{% if item.status!='archived' %}<form method="post" action="{{ archive_url }}"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}"><button>{{ archive_label }}</button></form>{% endif %}{% if children %}<h3>{{ children_label }}</h3><ul>{% for child in children %}<li><a href="{{ child.url if child.url is defined else url_for('servers_manager.site_detail', site_id=child.id) }}">{{ child.name }}</a> — {{ child.accounts|join(', ') if child.accounts is defined else child.extra }}</li>{% endfor %}</ul>{% endif %}</section>{{ registry_status_panel or '' }}{% endif %}</main></html>"""
 
-_DIRECTORY_PAGE = r"""<!doctype html><html lang="{{ lang }}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{ title }}</title><script src="/dashboard/preferences.js" defer></script><style>:root{font:16px system-ui;color-scheme:dark;--bg:#071210;--text:#eff6f4;--line:#29453e;--panel:#13221e;--accent:#8bded2}html[data-theme=light]{color-scheme:light;--bg:#f2f7f5;--text:#132c27;--line:#b4cbc4;--panel:#fff;--accent:#087e76}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text)}main{max-width:1050px;margin:2rem auto;padding:0 1rem}a{color:var(--accent)}.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:1rem;margin:1rem 0}label{display:block;margin:.7rem 0 .25rem}input,textarea,select{width:100%;padding:.65rem;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--text)}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.7rem}button,.button{display:inline-block;padding:.65rem 1rem;border:0;border-radius:6px;background:var(--accent);color:#06251f;font-weight:650;text-decoration:none;cursor:pointer;margin-top:.8rem}table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:.65rem;border-bottom:1px solid var(--line)}@media(max-width:650px){table,tbody,tr,td{display:block}thead{display:none}td{border:0;padding:.3rem}.row{border-bottom:1px solid var(--line);padding:.6rem 0}}</style><main><p><a href="{{ url_for('servers_manager.index') }}">{{ 'Servidores' if lang=='pt' else 'Servers' }}</a> · <a href="{{ url_for('servers_manager.instance_index') }}">{{ 'Instâncias' if lang=='pt' else 'Instances' }}</a> · <a href="{{ url_for('servers_manager.hosting_index') }}">{{ 'Alojamentos' if lang=='pt' else 'Hosting' }}</a> · <a href="{{ url_for('servers_manager.site_index') }}">Sites</a> · <a href="{{ url_for('servers_manager.directory_index') }}">{{ 'Diretórios' if lang=='pt' else 'Directories' }}</a></p><h1>{{ title }}</h1>{% if mode=='list' %}<p>{{ 'Os caminhos são metadados privados do inventário e não são publicados no Registry.' if lang=='pt' else 'Paths are private inventory metadata and are not published to the Registry.' }}</p><a class="button" href="{{ url_for('servers_manager.directory_new') }}">{{ 'Registar diretório' if lang=='pt' else 'Register directory' }}</a><form class="card grid" method="get"><input name="q" aria-label="Search" placeholder="{{ 'Pesquisar' if lang=='pt' else 'Search' }}" value="{{ filters.q }}"><select name="status"><option value="">{{ 'Todos os estados' if lang=='pt' else 'All statuses' }}</option>{% for v in ('active','inactive','archived') %}<option value="{{ v }}" {% if filters.status==v %}selected{% endif %}>{{ v }}</option>{% endfor %}</select><select name="environment"><option value="">{{ 'Todos os ambientes' if lang=='pt' else 'All environments' }}</option>{% for v in ('production','staging','development') %}<option value="{{ v }}" {% if filters.environment==v %}selected{% endif %}>{{ v }}</option>{% endfor %}</select><select name="account_id"><option value="">{{ 'Todas as contas' if lang=='pt' else 'All accounts' }}</option>{% for a in accounts %}<option value="{{ a.id }}" {% if filters.account_id==a.id %}selected{% endif %}>{{ a.name }}</option>{% endfor %}</select><select name="type" aria-label="{{ 'Tipo' if lang=='pt' else 'Type' }}"><option value="">{{ 'Todos os tipos' if lang=='pt' else 'All types' }}</option>{% for type_value in filter_types %}<option value="{{ type_value }}" {% if filters.type==type_value %}selected{% endif %}>{{ type_value }}</option>{% endfor %}</select><input name="host" aria-label="Host" placeholder="{{ 'Anfitriao' if lang=='pt' else 'Host' }}" value="{{ filters.host }}"><button>{{ 'Filtrar' if lang=='pt' else 'Filter' }}</button></form>{% if rows %}<div class="card"><table><thead><tr><th>{{ 'Nome' if lang=='pt' else 'Name' }}</th><th>{{ 'Tipo' if lang=='pt' else 'Type' }}</th><th>{{ 'Caminho (privado)' if lang=='pt' else 'Path (private)' }}</th><th>{{ 'Anfitrião' if lang=='pt' else 'Host' }}</th><th>{{ 'Sites / raiz documental' if lang=='pt' else 'Sites / document root' }}</th><th>{{ 'Estado Registry' if lang=='pt' else 'Registry status' }}</th></tr></thead><tbody>{% for row in rows %}<tr><td><a href="{{ url_for('servers_manager.directory_detail', directory_key=row.id) }}">{{ row.name }}</a></td><td>{{ row.directory_type }}</td><td>{{ row.path }}</td><td>{{ row.host_name }} ({{ row.host_kind }})</td><td>{% for site in row.sites %}{{ site.name }}{% if site.is_document_root %} — {{ 'raiz documental' if lang=='pt' else 'document root' }}{% endif %}<br>{% endfor %}</td><td>{{ row.registry_sync }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<p class="card">{{ 'Ainda não existem diretórios.' if lang=='pt' else 'No directories yet.' }}</p>{% endif %}{% elif mode=='form' %}<form class="card" method="post" action="{{ action }}"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}"><div class="grid"><div><label>{{ 'Nome' if lang=='pt' else 'Name' }}</label><input name="name" required maxlength="120" value="{{ item.name if item else '' }}"></div><div><label>{{ 'Tipo extensível (slug)' if lang=='pt' else 'Extensible type (slug)' }}</label><input name="directory_type" required maxlength="40" pattern="[a-z][a-z0-9_.-]{0,39}" placeholder="document_root" value="{{ item.directory_type if item else 'document_root' }}"></div><div><label>{{ 'Estado' if lang=='pt' else 'Status' }}</label><select name="status">{% for s in ('active','inactive','archived') %}<option value="{{ s }}" {% if item and item.status==s or not item and s=='active' %}selected{% endif %}>{{ s }}</option>{% endfor %}</select></div><div><label>{{ 'Ambiente' if lang=='pt' else 'Environment' }}</label><select name="environment">{% for s in ('production','staging','development') %}<option value="{{ s }}" {% if item and item.environment==s or not item and s=='development' %}selected{% endif %}>{{ s }}</option>{% endfor %}</select></div><div><label>{{ 'Caminho absoluto (privado)' if lang=='pt' else 'Absolute path (private)' }}</label><input name="path" required maxlength="2048" value="{{ item.path if item else '' }}"><small>{{ 'Não é consultado no sistema de ficheiros nem publicado no Registry.' if lang=='pt' else 'Not read from the filesystem or published to Registry.' }}</small></div><div><label>{{ 'Estilo do caminho' if lang=='pt' else 'Path style' }}</label><select name="path_style"><option value="" {% if not item %}selected{% endif %}>{{ 'Inferir automaticamente' if lang=='pt' else 'Auto-detect' }}</option><option value="posix" {% if item and item.path_style=='posix' %}selected{% endif %}>POSIX</option><option value="windows" {% if item and item.path_style=='windows' %}selected{% endif %}>Windows</option></select></div><div><label>{{ 'Anfitrião operacional direto' if lang=='pt' else 'Direct operational host' }}</label><select name="host_ref" required>{% for host in hosts %}<option value="{{ host.kind }}:{{ host.id }}" {% if item and item.host_kind==host.kind and item.host_id==host.id or not item and loop.first %}selected{% endif %}>{{ host.name }} ({{ host.kind }})</option>{% endfor %}</select></div><div><label>{{ 'Alojamento opcional' if lang=='pt' else 'Optional hosting' }}</label><select name="hosting_id"><option value="">—</option>{% for h in hostings %}<option value="{{ h.id }}" {% if item and item.hosting_id==h.id %}selected{% endif %}>{{ h.name }}</option>{% endfor %}</select></div></div><label>{{ 'Notas / descrição' if lang=='pt' else 'Notes / description' }}</label><textarea name="description" maxlength="1000">{{ item.description if item else '' }}</textarea><label>{{ 'Contas explicitamente associadas' if lang=='pt' else 'Explicitly associated accounts' }}</label><select name="account_ids" multiple size="7">{% for a in accounts %}<option value="{{ a.id }}" {% if item and a.id in item.accounts %}selected{% endif %}>{{ a.name }} ({{ a.id }})</option>{% endfor %}</select><label>{{ 'Sites associados (vários permitidos)' if lang=='pt' else 'Associated sites (multiple allowed)' }}</label><select name="site_ids" multiple size="7">{% for s in sites %}<option value="{{ s.id }}" {% if item and s.id in item.site_ids %}selected{% endif %}>{{ s.name }} ({{ s.id }})</option>{% endfor %}</select><label>{{ 'Sites cuja raiz documental é este diretório' if lang=='pt' else 'Sites using this directory as document root' }}</label><select name="document_root_site_ids" multiple size="5">{% for s in sites %}<option value="{{ s.id }}" {% if item and s.id in item.root_site_ids %}selected{% endif %}>{{ s.name }} ({{ s.id }})</option>{% endfor %}</select><button>{{ 'Guardar' if lang=='pt' else 'Save' }}</button></form>{% elif mode=='detail' %}<section class="card"><dl>{% for label,value in details %}<dt>{{ label }}</dt><dd>{% if label in ('Direct host','Anfitrião direto') and direct_host %}<a href="{{ direct_host.url }}">{{ value }}</a>{% elif label in ('Hosting','Alojamento') and hosting %}<a href="{{ hosting.url }}">{{ value }}</a>{% else %}{{ value or '—' }}{% endif %}</dd>{% endfor %}</dl><h2>{{ 'Sites / hierarquia' if lang=='pt' else 'Sites / hierarchy' }}</h2><ul>{% for s in related %}<li><a href="{{ s.url }}">{{ s.name }}</a>{% if s.extra %} — {{ 'raiz documental' if lang=='pt' else 'document root' }}{% endif %}</li>{% endfor %}</ul><a class="button" href="{{ url_for('servers_manager.directory_edit', directory_key=item.id) }}">{{ 'Editar' if lang=='pt' else 'Edit' }}</a>{% if item.status!='archived' %}<form method="post" action="{{ url_for('servers_manager.directory_archive', directory_key=item.id) }}"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}"><button>{{ 'Arquivar' if lang=='pt' else 'Archive' }}</button></form>{% endif %}</section>{% endif %}</main></html>"""
+_DIRECTORY_PAGE = r"""<!doctype html><html lang="{{ lang }}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{ title }}</title><script src="/dashboard/preferences.js" defer></script><style>:root{font:16px system-ui;color-scheme:dark;--bg:#071210;--text:#eff6f4;--line:#29453e;--panel:#13221e;--accent:#8bded2}html[data-theme=light]{color-scheme:light;--bg:#f2f7f5;--text:#132c27;--line:#b4cbc4;--panel:#fff;--accent:#087e76}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text)}main{max-width:1050px;margin:2rem auto;padding:0 1rem}a{color:var(--accent)}.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:1rem;margin:1rem 0}label{display:block;margin:.7rem 0 .25rem}input,textarea,select{width:100%;padding:.65rem;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--text)}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.7rem}button,.button{display:inline-block;padding:.65rem 1rem;border:0;border-radius:6px;background:var(--accent);color:#06251f;font-weight:650;text-decoration:none;cursor:pointer;margin-top:.8rem}table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:.65rem;border-bottom:1px solid var(--line)}@media(max-width:650px){table,tbody,tr,td{display:block}thead{display:none}td{border:0;padding:.3rem}.row{border-bottom:1px solid var(--line);padding:.6rem 0}}</style><main><p><a href="{{ url_for('servers_manager.index') }}">{{ 'Servidores' if lang=='pt' else 'Servers' }}</a> · <a href="{{ url_for('servers_manager.instance_index') }}">{{ 'Instâncias' if lang=='pt' else 'Instances' }}</a> · <a href="{{ url_for('servers_manager.hosting_index') }}">{{ 'Alojamentos' if lang=='pt' else 'Hosting' }}</a> · <a href="{{ url_for('servers_manager.site_index') }}">Sites</a> · <a href="{{ url_for('servers_manager.directory_index') }}">{{ 'Diretórios' if lang=='pt' else 'Directories' }}</a></p><h1>{{ title }}</h1>{% if mode=='list' %}<p>{{ 'Os caminhos são metadados privados do inventário e não são publicados no Registry.' if lang=='pt' else 'Paths are private inventory metadata and are not published to the Registry.' }}</p><a class="button" href="{{ url_for('servers_manager.directory_new') }}">{{ 'Registar diretório' if lang=='pt' else 'Register directory' }}</a><form class="card grid" method="get"><input name="q" aria-label="Search" placeholder="{{ 'Pesquisar' if lang=='pt' else 'Search' }}" value="{{ filters.q }}"><select name="status"><option value="">{{ 'Todos os estados' if lang=='pt' else 'All statuses' }}</option>{% for v in ('active','inactive','archived') %}<option value="{{ v }}" {% if filters.status==v %}selected{% endif %}>{{ v }}</option>{% endfor %}</select><select name="environment"><option value="">{{ 'Todos os ambientes' if lang=='pt' else 'All environments' }}</option>{% for v in ('production','staging','development') %}<option value="{{ v }}" {% if filters.environment==v %}selected{% endif %}>{{ v }}</option>{% endfor %}</select><select name="account_id"><option value="">{{ 'Todas as contas' if lang=='pt' else 'All accounts' }}</option>{% for a in accounts %}<option value="{{ a.id }}" {% if filters.account_id==a.id %}selected{% endif %}>{{ a.name }}</option>{% endfor %}</select><select name="type" aria-label="{{ 'Tipo' if lang=='pt' else 'Type' }}"><option value="">{{ 'Todos os tipos' if lang=='pt' else 'All types' }}</option>{% for type_value in filter_types %}<option value="{{ type_value }}" {% if filters.type==type_value %}selected{% endif %}>{{ type_value }}</option>{% endfor %}</select><input name="host" aria-label="Host" placeholder="{{ 'Anfitriao' if lang=='pt' else 'Host' }}" value="{{ filters.host }}"><button>{{ 'Filtrar' if lang=='pt' else 'Filter' }}</button></form>{% if rows %}<div class="card"><table><thead><tr><th>{{ 'Nome' if lang=='pt' else 'Name' }}</th><th>{{ 'Tipo' if lang=='pt' else 'Type' }}</th><th>{{ 'Caminho (privado)' if lang=='pt' else 'Path (private)' }}</th><th>{{ 'Anfitrião' if lang=='pt' else 'Host' }}</th><th>{{ 'Sites / raiz documental' if lang=='pt' else 'Sites / document root' }}</th><th>{{ 'Estado Registry' if lang=='pt' else 'Registry status' }}</th></tr></thead><tbody>{% for row in rows %}<tr><td><a href="{{ url_for('servers_manager.directory_detail', directory_key=row.id) }}">{{ row.name }}</a></td><td>{{ row.directory_type }}</td><td>{{ row.path }}</td><td>{{ row.host_name }} ({{ row.host_kind }})</td><td>{% for site in row.sites %}{{ site.name }}{% if site.is_document_root %} — {{ 'raiz documental' if lang=='pt' else 'document root' }}{% endif %}<br>{% endfor %}</td><td>{{ row.registry_sync }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<p class="card">{{ 'Ainda não existem diretórios.' if lang=='pt' else 'No directories yet.' }}</p>{% endif %}{% elif mode=='form' %}<form class="card" method="post" action="{{ action }}"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}"><div class="grid"><div><label>{{ 'Nome' if lang=='pt' else 'Name' }}</label><input name="name" required maxlength="120" value="{{ item.name if item else '' }}"></div><div><label>{{ 'Tipo extensível (slug)' if lang=='pt' else 'Extensible type (slug)' }}</label><input name="directory_type" required maxlength="40" pattern="[a-z][a-z0-9_.-]{0,39}" placeholder="document_root" value="{{ item.directory_type if item else 'document_root' }}"></div><div><label>{{ 'Estado' if lang=='pt' else 'Status' }}</label><select name="status">{% for s in ('active','inactive','archived') %}<option value="{{ s }}" {% if item and item.status==s or not item and s=='active' %}selected{% endif %}>{{ s }}</option>{% endfor %}</select></div><div><label>{{ 'Ambiente' if lang=='pt' else 'Environment' }}</label><select name="environment">{% for s in ('production','staging','development') %}<option value="{{ s }}" {% if item and item.environment==s or not item and s=='development' %}selected{% endif %}>{{ s }}</option>{% endfor %}</select></div><div><label>{{ 'Caminho absoluto (privado)' if lang=='pt' else 'Absolute path (private)' }}</label><input name="path" required maxlength="2048" value="{{ item.path if item else '' }}"><small>{{ 'Não é consultado no sistema de ficheiros nem publicado no Registry.' if lang=='pt' else 'Not read from the filesystem or published to Registry.' }}</small></div><div><label>{{ 'Estilo do caminho' if lang=='pt' else 'Path style' }}</label><select name="path_style"><option value="" {% if not item %}selected{% endif %}>{{ 'Inferir automaticamente' if lang=='pt' else 'Auto-detect' }}</option><option value="posix" {% if item and item.path_style=='posix' %}selected{% endif %}>POSIX</option><option value="windows" {% if item and item.path_style=='windows' %}selected{% endif %}>Windows</option></select></div><div><label>{{ 'Anfitrião operacional direto' if lang=='pt' else 'Direct operational host' }}</label><select name="host_ref" required>{% for host in hosts %}<option value="{{ host.kind }}:{{ host.id }}" {% if item and item.host_kind==host.kind and item.host_id==host.id or not item and loop.first %}selected{% endif %}>{{ host.name }} ({{ host.kind }})</option>{% endfor %}</select></div><div><label>{{ 'Alojamento opcional' if lang=='pt' else 'Optional hosting' }}</label><select name="hosting_id"><option value="">—</option>{% for h in hostings %}<option value="{{ h.id }}" {% if item and item.hosting_id==h.id %}selected{% endif %}>{{ h.name }}</option>{% endfor %}</select></div></div><label>{{ 'Notas / descrição' if lang=='pt' else 'Notes / description' }}</label><textarea name="description" maxlength="1000">{{ item.description if item else '' }}</textarea><label>{{ 'Contas explicitamente associadas' if lang=='pt' else 'Explicitly associated accounts' }}</label><select name="account_ids" multiple size="7">{% for a in accounts %}<option value="{{ a.id }}" {% if item and a.id in item.accounts %}selected{% endif %}>{{ a.name }} ({{ a.id }})</option>{% endfor %}</select><label>{{ 'Sites associados (vários permitidos)' if lang=='pt' else 'Associated sites (multiple allowed)' }}</label><select name="site_ids" multiple size="7">{% for s in sites %}<option value="{{ s.id }}" {% if item and s.id in item.site_ids %}selected{% endif %}>{{ s.name }} ({{ s.id }})</option>{% endfor %}</select><label>{{ 'Sites cuja raiz documental é este diretório' if lang=='pt' else 'Sites using this directory as document root' }}</label><select name="document_root_site_ids" multiple size="5">{% for s in sites %}<option value="{{ s.id }}" {% if item and s.id in item.root_site_ids %}selected{% endif %}>{{ s.name }} ({{ s.id }})</option>{% endfor %}</select><button>{{ 'Guardar' if lang=='pt' else 'Save' }}</button></form>{% elif mode=='detail' %}<section class="card"><dl>{% for label,value in details %}<dt>{{ label }}</dt><dd>{% if label in ('Direct host','Anfitrião direto') and direct_host %}<a href="{{ direct_host.url }}">{{ value }}</a>{% elif label in ('Hosting','Alojamento') and hosting %}<a href="{{ hosting.url }}">{{ value }}</a>{% else %}{{ value or '—' }}{% endif %}</dd>{% endfor %}</dl><h2>{{ 'Sites / hierarquia' if lang=='pt' else 'Sites / hierarchy' }}</h2><ul>{% for s in related %}<li><a href="{{ s.url }}">{{ s.name }}</a>{% if s.extra %} — {{ 'raiz documental' if lang=='pt' else 'document root' }}{% endif %}</li>{% endfor %}</ul><a class="button" href="{{ url_for('servers_manager.directory_edit', directory_key=item.id) }}">{{ 'Editar' if lang=='pt' else 'Edit' }}</a>{% if item.status!='archived' %}<form method="post" action="{{ url_for('servers_manager.directory_archive', directory_key=item.id) }}"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}"><button>{{ 'Arquivar' if lang=='pt' else 'Archive' }}</button></form>{% endif %}</section>{{ registry_status_panel or '' }}{% endif %}</main></html>"""
 
 
 _DATABASE_PAGE = r"""<!doctype html>
@@ -229,7 +256,7 @@ table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:.65rem;b
 {% elif mode=='detail' %}<section class="card"><dl>{% for label,value in details %}<dt>{{ label }}</dt><dd>{{ value or '—' }}</dd>{% endfor %}</dl>
 {% if children %}<h2>{{ children_label }}</h2><ul>{% for child in children %}<li><a href="{{ child.url }}">{{ child.name }}</a>{% if child.extra %} — {{ child.extra }}{% endif %}</li>{% endfor %}</ul>{% endif %}
 <a class="button" href="{{ edit_url }}">{{ 'Editar' if lang=='pt' else 'Edit' }}</a>
-{% if item.status!='archived' %}<form method="post" action="{{ archive_url }}"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}"><button>{{ 'Arquivar' if lang=='pt' else 'Archive' }}</button></form>{% endif %}</section>{% endif %}</main></html>"""
+{% if item.status!='archived' %}<form method="post" action="{{ archive_url }}"><input type="hidden" name="csrf_token" value="{{ core_csrf_token() }}"><button>{{ 'Arquivar' if lang=='pt' else 'Archive' }}</button></form>{% endif %}</section>{{ registry_status_panel or '' }}{% endif %}</main></html>"""
 
 
 class ServersManagerPlugin:
@@ -328,6 +355,132 @@ class ServersManagerPlugin:
             return [{"id": str(account_id), "name": labels[str(account_id)],
                      "url": "/dashboard/admin/core/accounts/%s/infrastructure" % quote(str(account_id), safe="")}
                     for account_id in account_ids if str(account_id) in labels]
+
+        def synthetic_reconcile_candidate(name, environment):
+            return (environment == "development" and isinstance(name, str)
+                    and re.search(r"(?:^|[\s_-])(?:synthetic|test)(?:$|[\s_-])", name, re.IGNORECASE) is not None)
+
+        def registry_status_panel(kind, ident, account_ids, lang, *, label=None,
+                                  reconcile_candidate=False):
+            """Inspect only plugin-owned Registry references in their associated account contexts."""
+            pt = lang == "pt"
+            panel_rows = []
+            inspector = getattr(self._resources, "inspect_status", None)
+            for account_id in account_ids:
+                if kind == "server":
+                    ref = self._store._ref(ident, account_id)
+                    resource_type = "server"
+                elif kind in {"virtual_machine", "container"}:
+                    ref = self._store._instance_ref(ident, account_id)
+                    resource_type = kind
+                elif kind in {"hosting", "site"}:
+                    ref = self._store._logical_ref(kind, ident, account_id)
+                    resource_type = kind
+                elif kind == "directory":
+                    ref = self._store._directory_ref(ident, account_id)
+                    resource_type = kind
+                elif kind in {"database_service", "database"}:
+                    ref = self._store._database_ref(kind, ident, account_id)
+                    resource_type = kind
+                else:
+                    ref, resource_type = None, None
+
+                resource_id = (ref or {}).get("resource_id") or (ref or {}).get("registry_resource_id")
+                if not isinstance(resource_id, str) or not resource_id:
+                    panel_rows.append({
+                        "resource_label": label or ("Recurso local " if pt else "Local resource ") + ident,
+                        "account_id": account_id,
+                        "effective_label": "Estado efetivo" if pt else "Effective status",
+                        "effective": "Sem referência Registry local" if pt else "No local Registry reference",
+                        "reason": ("A outbox local pode estar pendente ou ainda não existir publicação." if pt else
+                                   "The local outbox may be pending or no publication may exist yet."),
+                    })
+                    continue
+
+                base = {
+                    "resource_label": label or ("ID Registry " if pt else "Registry ID ") + resource_id,
+                    "account_id": account_id,
+                    "effective_label": "Disponibilidade efetiva" if pt else "Effective availability",
+                    "persisted_label": "Estado persistido no Registry" if pt else "Registry persisted status",
+                    "epoch_label": "Época do provider (referência → atual)" if pt else "Provider epoch (reference → current)",
+                    "reason": None,
+                }
+                if not callable(inspector):
+                    base.update(effective="Inspeção não suportada pelo host" if pt else
+                                "Inspection is not supported by this host")
+                    panel_rows.append(base)
+                    continue
+                try:
+                    scoped_context = self._account_resolver(account_id) if callable(self._account_resolver) else None
+                    if scoped_context is None:
+                        base.update(effective="Contexto administrativo da conta indisponível" if pt else
+                                    "Administrative account context unavailable")
+                        panel_rows.append(base)
+                        continue
+                    status = inspector(resource_id, context=scoped_context)
+                except Exception as exc:
+                    error_class = type(exc).__name__
+                    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", error_class):
+                        error_class = "UnknownError"
+                    current_app.logger.warning(
+                        "servers_manager_registry_status_inspection_failed error_class=%s", error_class)
+                    base.update(effective="Falha segura na consulta de estado" if pt else
+                                "Registry status inspection failed safely")
+                    panel_rows.append(base)
+                    continue
+
+                if status is None:
+                    base.update(effective="Não encontrado nesta conta ou fora do âmbito autorizado" if pt else
+                                "Not found in this account or outside the authorized scope")
+                    panel_rows.append(base)
+                    continue
+                field = (lambda name: status.get(name)) if isinstance(status, dict) else (lambda name: getattr(status, name, None))
+                if field("id") != resource_id or field("type") != resource_type or field("provider_id") != "servers-manager":
+                    base.update(effective="Resposta fora do contrato esperado" if pt else
+                                "Response did not match the expected contract")
+                    panel_rows.append(base)
+                    continue
+                effective_status = field("effective_status")
+                base["effective"] = (("Disponível" if pt else "Available") if effective_status == "available" else
+                                     ("Indisponível" if pt else "Unavailable") if effective_status == "unavailable" else
+                                     ("Desconhecido" if pt else "Unknown"))
+                persisted = field("status")
+                if persisted in {"active", "stale", "revoked", "unavailable"}:
+                    base["persisted"] = persisted
+                reason_code = field("reason_code")
+                if reason_code is None:
+                    base["reason"] = "Sem motivo de indisponibilidade." if pt else "No unavailability reason."
+                elif reason_code in _REGISTRY_REASON_LABELS:
+                    base["reason_code"] = reason_code
+                    base["reason"] = _REGISTRY_REASON_LABELS[reason_code][0 if pt else 1]
+                    if (reason_code == "provider_epoch_mismatch" and reconcile_candidate
+                            and kind in {"server", "hosting"}):
+                        base["reconcile_action"] = url_for(
+                            "servers_manager.registry_reconcile", kind=kind, ident=ident,
+                            account_id=account_id)
+                        base["reconcile_label"] = ("Reconciliar apenas esta conta sintética" if pt else
+                                                   "Reconcile this synthetic account only")
+                else:
+                    base["reason"] = "Motivo não reconhecido pelo contrato." if pt else "Reason not recognized by the contract."
+                provider_epoch, current_epoch = field("provider_epoch"), field("current_provider_epoch")
+                if type(provider_epoch) is int and (type(current_epoch) is int or current_epoch is None):
+                    base["epochs"] = f"{provider_epoch} → {current_epoch if current_epoch is not None else '—'}"
+                components = (field("provider_active"), field("plugin_active"), field("service_active"))
+                if all(type(value) is bool for value in components):
+                    base["activity"] = ("Provider / plugin / serviço ativos: " if pt else
+                                         "Provider / plugin / service active: ") + " / ".join(
+                                             ("sim" if value else "não") if pt else ("yes" if value else "no")
+                                             for value in components)
+                panel_rows.append(base)
+
+            if not panel_rows:
+                return None
+            title = "Estado efetivo no Resource Registry" if pt else "Effective Resource Registry status"
+            distinction = ("Este diagnóstico é uma leitura administrativa do Core. O estado da outbox é local e não prova disponibilidade."
+                           if pt else "This is a Core administrative read. Outbox status is local and does not prove availability.")
+            empty = "Não existem referências Registry locais para as contas associadas." if pt else "No local Registry references exist for the associated accounts."
+            return Markup(render_template_string(_REGISTRY_STATUS_PANEL, title=title,
+                distinction=distinction, rows=panel_rows, empty=empty))
 
         def validate_accounts(account_ids):
             accounts = self._store._accounts(account_ids)
@@ -562,12 +715,15 @@ class ServersManagerPlugin:
                 if registry_id:
                     detail[("ID Registry conhecido · " if lang == "pt" else "Known Registry ID · ") + account_id] = registry_id
             message = request.args.get("message")
-            localized_message = {"created": "Servidor registado." if lang == "pt" else "Server registered.", "updated": "Servidor atualizado." if lang == "pt" else "Server updated.", "archived": "Servidor arquivado." if lang == "pt" else "Server archived."}.get(message)
-            error = request.args.get("error") == "sync"
+            localized_message = {"created": "Servidor registado." if lang == "pt" else "Server registered.", "updated": "Servidor atualizado." if lang == "pt" else "Server updated.", "archived": "Servidor arquivado." if lang == "pt" else "Server archived.", "registry_reconciled": "Referência do Registry reconciliada nesta conta." if lang == "pt" else "Registry reference reconciled for this account.", "registry_reconcile_pending": "A publicação ficou pendente; a referência não foi declarada disponível." if lang == "pt" else "Publication is pending; the reference was not marked available."}.get(message)
+            error = request.args.get("error") == "sync" or message == "registry_reconcile_pending"
             if error:
                 localized_message = "A sincronização ficou pendente e será repetida." if lang == "pt" else "Synchronization is pending and will be retried."
             return page("detail", server=server, accounts=accounts, account_links=account_links(accounts),
-                        detail=detail, children=children, message=localized_message, error=error)
+                        detail=detail, children=children, message=localized_message, error=error,
+                        registry_status_panel=registry_status_panel("server", server_id, accounts, lang,
+                            label=server["name"], reconcile_candidate=synthetic_reconcile_candidate(
+                                server["name"], server["environment"])))
 
         @bp.get("/servers-manager/<server_id>/edit")
         def edit(server_id):
@@ -673,7 +829,9 @@ class ServersManagerPlugin:
                        ("Contas" if pt else "Accounts", ", ".join(item["accounts"])),
                        ("Outbox Registry (estado local)" if pt else "Registry outbox (local state)", item["registry_sync"]),
                        ("Criado" if pt else "Created", item["created_at"]), ("Atualizado" if pt else "Updated", item["updated_at"])]
-            return instance_page("detail", instance=item, details=details, host_url=host_url, children=children)
+            return instance_page("detail", instance=item, details=details, host_url=host_url, children=children,
+                registry_status_panel=registry_status_panel(item["kind"], instance_id, item["accounts"],
+                    "pt" if pt else "en", label=item["name"]))
 
         @bp.get("/servers-manager/instances/<instance_id>/edit")
         def instance_edit(instance_id):
@@ -788,10 +946,26 @@ class ServersManagerPlugin:
             host_url = (url_for("servers_manager.detail", server_id=item["host_id"])
                 if item["host_kind"] == "server" else
                 url_for("servers_manager.instance_detail", instance_id=item["host_id"]))
+            host_inventory = (self._store.get(item["host_id"]) if item["host_kind"] == "server"
+                              else self._store.get_instance(item["host_id"]))
+            host_candidate = bool(host_inventory and synthetic_reconcile_candidate(
+                host_inventory["name"], host_inventory["environment"]))
+            hosting_candidate = synthetic_reconcile_candidate(item["name"], item["environment"])
+            hosting_status = registry_status_panel("hosting", hosting_key, item["accounts"],
+                "pt" if pt else "en", label=item["name"], reconcile_candidate=hosting_candidate)
+            host_status = registry_status_panel(item["host_kind"], item["host_id"], item["accounts"],
+                "pt" if pt else "en", label=("Anfitrião: " if pt else "Host: ") + item["host_name"],
+                reconcile_candidate=host_candidate)
+            diagnostics = Markup(str(hosting_status or "") + str(host_status or ""))
+            message_code = request.args.get("message")
+            message = {"registry_reconciled": "Referência do Registry reconciliada nesta conta." if pt else "Registry reference reconciled for this account.",
+                       "registry_reconcile_pending": "A publicação ficou pendente; a referência não foi declarada disponível." if pt else "Publication is pending; the reference was not marked available."}.get(message_code)
             return logical_page("hosting", "detail", item=item, details=details,
                 edit_url=url_for("servers_manager.hosting_edit", hosting_key=hosting_key),
                 archive_url=url_for("servers_manager.hosting_archive", hosting_key=hosting_key),
-                children=item["sites"], host_url=host_url, account_links=account_links(item["accounts"]))
+                children=item["sites"], host_url=host_url, account_links=account_links(item["accounts"]),
+                registry_status_panel=diagnostics, message=message,
+                error=message_code == "registry_reconcile_pending")
 
         @bp.get("/servers-manager/hostings/<hosting_key>/registry-server-id")
         def hosting_registry_server_id(hosting_key):
@@ -813,6 +987,87 @@ class ServersManagerPlugin:
                 "server_registry_id": server_registry_id,
                 "relation_type": relation["relation_type"],
             })
+
+        @bp.post("/servers-manager/registry/reconcile/<kind>/<ident>/<account_id>")
+        def registry_reconcile(kind, ident, account_id):
+            identity = _identity(context, context.services.audit)
+            if kind == "server":
+                item = self._store.get(ident)
+                accounts = self._store.accounts(ident) if item else []
+                ref = self._store._ref(ident, account_id) if item else None
+                resource_type = "server"
+                detail_url = url_for("servers_manager.detail", server_id=ident)
+            elif kind == "hosting":
+                item = self._store._logical_get("hosting", ident)
+                accounts = item["accounts"] if item else []
+                ref = self._store._logical_ref("hosting", ident, account_id) if item else None
+                resource_type = "hosting"
+                detail_url = url_for("servers_manager.hosting_detail", hosting_key=ident)
+            else:
+                abort(404)
+            if item is None or account_id not in accounts or ref is None:
+                abort(404)
+            if not synthetic_reconcile_candidate(item["name"], item["environment"]):
+                emit_operation_refused(context.services.audit, operation="registry_reconcile",
+                    reason_code="resource_unavailable", resource_type=resource_type)
+                abort(404)
+            if not callable(getattr(self._resources, "inspect_status", None)) or not callable(self._account_resolver):
+                abort(409)
+            scoped_context = self._account_resolver(account_id)
+            if scoped_context is None:
+                abort(404)
+            try:
+                before = self._resources.inspect_status(ref["resource_id"], context=scoped_context)
+            except Exception:
+                abort(409)
+            before_field = ((lambda name: before.get(name)) if isinstance(before, dict)
+                            else (lambda name: getattr(before, name, None))) if before is not None else (lambda _name: None)
+            if (before is None or before_field("id") != ref["resource_id"]
+                    or before_field("type") != resource_type
+                    or before_field("provider_id") != "servers-manager"
+                    or before_field("reason_code") != "provider_epoch_mismatch"):
+                emit_operation_refused(context.services.audit, operation="registry_reconcile",
+                    reason_code="resource_unavailable", resource_type=resource_type)
+                abort(409)
+
+            try:
+                self._store.queue_registry_reconciliation(kind, ident, account_id)
+                if kind == "server":
+                    self._store.sync_server(ident, self._resources, self._account_resolver)
+                    current_ref = self._store._ref(ident, account_id)
+                else:
+                    self._store.sync_logical("hosting", ident, self._resources, self._account_resolver)
+                    current_ref = self._store._logical_ref("hosting", ident, account_id)
+                if not current_ref:
+                    raise RegistrySyncError("registry_reconciliation_reference_missing")
+                after = self._resources.inspect_status(current_ref["resource_id"], context=scoped_context)
+                after_field = ((lambda name: after.get(name)) if isinstance(after, dict)
+                               else (lambda name: getattr(after, name, None))) if after is not None else (lambda _name: None)
+                if (after is None or after_field("id") != current_ref["resource_id"]
+                        or after_field("type") != resource_type
+                        or after_field("provider_id") != "servers-manager"
+                        or after_field("effective_status") != "available"):
+                    raise RegistrySyncError("registry_reconciliation_not_available")
+                try:
+                    context.services.audit.emit("registry.reconciliation_completed", {
+                        "category": "registry", "result": "updated", "severity": "info",
+                        "reason_code": "allowed",
+                        "metadata": {"resource_type": resource_type,
+                                     "resource_hash": local_resource_hash(resource_type, ident),
+                                     "operation": "reconcile", "state": "available"},
+                    }, context=scoped_context)
+                except Exception as exc:
+                    error_class = type(exc).__name__
+                    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", error_class):
+                        error_class = "UnknownError"
+                    current_app.logger.warning(
+                        "servers_manager_registry_reconciliation_audit_pending error_class=%s", error_class)
+                return redirect(detail_url + "?message=registry_reconciled", code=303)
+            except InventoryValidationError:
+                abort(409)
+            except Exception as exc:
+                log_sync_pending("servers_manager_registry_reconcile_pending", exc)
+                return redirect(detail_url + "?message=registry_reconcile_pending", code=303)
 
         @bp.get("/servers-manager/hostings/<hosting_key>/edit")
         def hosting_edit(hosting_key):
@@ -917,7 +1172,9 @@ class ServersManagerPlugin:
             return logical_page("site", "detail", item=item, details=details, children=children,
                 children_label="Diretórios e bases de dados" if pt else "Directories and databases",
                 edit_url=url_for("servers_manager.site_edit", site_id=site_id),
-                archive_url=url_for("servers_manager.site_archive", site_id=site_id))
+                archive_url=url_for("servers_manager.site_archive", site_id=site_id),
+                registry_status_panel=registry_status_panel("site", site_id, item["accounts"],
+                    "pt" if pt else "en", label=item["name"]))
 
         @bp.get("/servers-manager/sites/<site_id>/edit")
         def site_edit(site_id):
@@ -1039,7 +1296,9 @@ class ServersManagerPlugin:
             related.extend({"name":site["name"], "url":url_for("servers_manager.site_detail", site_id=site["id"]),
                             "extra":"document root" if site["is_document_root"] else ""} for site in item["sites"])
             return directory_page("detail", item=item, details=details, direct_host=direct_host,
-                hosting=hosting, related=related)
+                hosting=hosting, related=related,
+                registry_status_panel=registry_status_panel("directory", directory_key,
+                    item["accounts"], "pt" if pt else "en", label=item["name"]))
 
         @bp.get("/servers-manager/directories/<directory_key>/edit")
         def directory_edit(directory_key):
@@ -1186,7 +1445,9 @@ class ServersManagerPlugin:
             return database_page("service", "detail", item=item, details=details, children=children,
                 children_label="Bases registadas" if pt else "Registered databases",
                 edit_url=url_for("servers_manager.database_service_edit", service_key=service_key),
-                archive_url=url_for("servers_manager.database_service_archive", service_key=service_key))
+                archive_url=url_for("servers_manager.database_service_archive", service_key=service_key),
+                registry_status_panel=registry_status_panel("database_service", service_key,
+                    item["accounts"], "pt" if pt else "en", label=item["name"]))
 
         @bp.get("/servers-manager/database-services/<service_key>/edit")
         def database_service_edit(service_key):
@@ -1286,7 +1547,9 @@ class ServersManagerPlugin:
             return database_page("database", "detail", item=item, details=details, children=children,
                 children_label="Sites associados" if pt else "Associated sites",
                 edit_url=url_for("servers_manager.database_edit", db_key=db_key),
-                archive_url=url_for("servers_manager.database_archive", db_key=db_key))
+                archive_url=url_for("servers_manager.database_archive", db_key=db_key),
+                registry_status_panel=registry_status_panel("database", db_key,
+                    item["accounts"], "pt" if pt else "en", label=item["name"]))
 
         @bp.get("/servers-manager/databases/<db_key>/edit")
         def database_edit(db_key):
@@ -1351,6 +1614,7 @@ class ServersManagerPlugin:
             "hosting_create": {"POST": "core:authenticated"},
             "hosting_detail": {"GET": "core:authenticated"},
             "hosting_registry_server_id": {"GET": "core:authenticated"},
+            "registry_reconcile": {"POST": "core:authenticated"},
             "hosting_edit": {"GET": "core:authenticated"},
             "hosting_update": {"POST": "core:authenticated"},
             "hosting_archive": {"POST": "core:authenticated"},

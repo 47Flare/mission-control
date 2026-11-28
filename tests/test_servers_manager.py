@@ -35,6 +35,8 @@ class FakeRegistry:
         self.items = {}
         self.fail = False
         self.calls = []
+        self.status_overrides = {}
+        self.next_id = 1
 
     def register(self, account_id, service_id, resource_type, external_ref, metadata):
         if self.fail:
@@ -42,14 +44,39 @@ class FakeRegistry:
         self.calls.append(("register", account_id, service_id, resource_type, external_ref, dict(metadata)))
         key = (account_id, external_ref)
         item = self.items.get(key)
-        if item is None or item["status"] == "revoked":
-            item = {"id": "res_" + str(len(self.items) + 1), "revision": 1,
-                    "status": "active", "metadata": dict(metadata)}
+        stale_epoch = bool(item and self.status_overrides.get((account_id, item["id"]), {}).get("reason_code")
+                           == "provider_epoch_mismatch")
+        if item is None or item["status"] == "revoked" or stale_epoch:
+            item = {"id": "res_" + str(self.next_id), "revision": 1,
+                    "status": "active", "metadata": dict(metadata), "type": resource_type,
+                    "service_id": service_id}
+            self.next_id += 1
+            self.status_overrides[(account_id, item["id"])] = {
+                "provider_epoch": 2, "current_provider_epoch": 2,
+                "effective_status": "available", "reason_code": None,
+            }
         else:
             item["revision"] += int(item["metadata"] != dict(metadata) or item["status"] != "active")
-            item.update(status="active", metadata=dict(metadata))
+            item.update(status="active", metadata=dict(metadata), type=resource_type,
+                        service_id=service_id)
         self.items[key] = item
         return item
+
+    def inspect_status(self, resource_id, *, context):
+        account_id = context.access_account_id
+        self.calls.append(("inspect_status", account_id, resource_id))
+        item = next((value for (account, _external), value in self.items.items()
+                     if account == account_id and value["id"] == resource_id), None)
+        if item is None:
+            return None
+        values = {"id": item["id"], "type": item["type"],
+                  "provider_id": "servers-manager", "service_id": item["service_id"],
+                  "status": item["status"], "provider_epoch": 2,
+                  "current_provider_epoch": 2, "provider_active": True,
+                  "plugin_active": True, "service_active": True,
+                  "effective_status": "available", "reason_code": None}
+        values.update(self.status_overrides.get((account_id, resource_id), {}))
+        return SimpleNamespace(**values)
 
     def update(self, resource_id, *, expected_revision, metadata=None, status=None, service_id=None):
         for item in self.items.values():
@@ -93,6 +120,46 @@ class InventoryStoreTests(unittest.TestCase):
         unsafe = RegistryRelationFailure(RuntimeError("token=secret_value"))
         self.assertEqual(_sync_error_fields(unsafe), ("RuntimeError", "unclassified"))
         self.assertNotIn("secret_value", repr(_sync_error_fields(unsafe)))
+
+    def test_targeted_registry_reconciliation_requeues_one_account_and_preserves_peer(self):
+        server = self.store.create(form("Atlas Synthetic Test Shared Host", environment="development"),
+                                   "acct_a\nacct_b")
+        hosting = self.store.create_hosting({"name": "Atlas Synthetic Test Shared Hosting",
+            "hosting_type": "shared", "status": "active", "environment": "development"},
+            "server", server["id"], "acct_a\nacct_b")
+        resolver = lambda account: SimpleNamespace(access_account_id=account)
+        self.store.retry_pending(self.registry, resolver)
+        self.store.sync_logical("hosting", hosting["id"], self.registry, resolver)
+        original_server_a = self.store._ref(server["id"], "acct_a")["resource_id"]
+        original_hosting_a = self.store._logical_ref("hosting", hosting["id"], "acct_a")["resource_id"]
+        old_server_b = self.store._ref(server["id"], "acct_b")["resource_id"]
+        old_hosting_b = self.store._logical_ref("hosting", hosting["id"], "acct_b")["resource_id"]
+        self.store.queue_registry_reconciliation("hosting", hosting["id"], "acct_a")
+        with self.assertRaisesRegex(InventoryValidationError, "pending"):
+            self.store.queue_registry_reconciliation("hosting", hosting["id"], "acct_b")
+        self.store.sync_logical("hosting", hosting["id"], self.registry, resolver)
+        self.assertEqual(self.store._logical_ref("hosting", hosting["id"], "acct_a")["resource_id"],
+                         original_hosting_a)
+        self.registry.status_overrides[("acct_b", old_server_b)] = {
+            "provider_epoch": 1, "current_provider_epoch": 2,
+            "effective_status": "unavailable", "reason_code": "provider_epoch_mismatch"}
+        self.registry.status_overrides[("acct_b", old_hosting_b)] = {
+            "provider_epoch": 1, "current_provider_epoch": 2,
+            "effective_status": "unavailable", "reason_code": "provider_epoch_mismatch"}
+
+        with self.assertRaisesRegex(InventoryValidationError, "account_mismatch"):
+            self.store.queue_registry_reconciliation("hosting", hosting["id"], "acct_c")
+        self.store.queue_registry_reconciliation("hosting", hosting["id"], "acct_b")
+        with self.assertRaisesRegex(InventoryValidationError, "pending"):
+            self.store.queue_registry_reconciliation("hosting", hosting["id"], "acct_b")
+        self.store.sync_logical("hosting", hosting["id"], self.registry, resolver)
+
+        self.assertEqual(self.store._ref(server["id"], "acct_a")["resource_id"], original_server_a)
+        self.assertEqual(self.store._logical_ref("hosting", hosting["id"], "acct_a")["resource_id"], original_hosting_a)
+        self.assertNotEqual(self.store._ref(server["id"], "acct_b")["resource_id"], old_server_b)
+        self.assertNotEqual(self.store._logical_ref("hosting", hosting["id"], "acct_b")["resource_id"], old_hosting_b)
+        self.assertEqual(self.store._logical_get("hosting", hosting["id"])["registry_sync"], "synced")
+        self.assertEqual(len(self.registry.items), 4)
 
     def test_create_has_stable_id_and_own_timestamps(self):
         item = self.store.create(form(), "acct_a")
@@ -1189,19 +1256,28 @@ class PluginIntegrationTests(unittest.TestCase):
             server = store.create(form(), account)
             store.retry_pending(view, resolver)
             first = store._ref(server["id"], account)["resource_id"]
+            before = view.inspect_status(first, context=resolver(account))
+            self.assertEqual(before.effective_status, "available")
             registry.synchronize_lifecycle({"servers-manager": False})
             registry.synchronize_lifecycle({"servers-manager": True})
             active["servers-manager"] = True
+            old_epoch = view.inspect_status(first, context=resolver(account))
+            self.assertEqual(old_epoch.effective_status, "unavailable")
+            self.assertEqual(old_epoch.reason_code, "provider_epoch_mismatch")
             store.reconcile_all()
             store.retry_pending(view, resolver)
             second = store._ref(server["id"], account)["resource_id"]
             self.assertNotEqual(first, second)
+            reconciled = view.inspect_status(second, context=resolver(account))
+            self.assertEqual(reconciled.effective_status, "available")
+            self.assertIsNone(reconciled.reason_code)
             self.assertEqual(store.list_servers()[0]["registry_sync"], "synced")
             del view, resolver, identity_service, store, account, association_id, auth, active, manifest, registry, admin
 
     def _app(self, tmpdir):
         state = {"identity": Identity("synthetic-admin", None, "superadmin", True)}
         registry = FakeRegistry()
+        audit_events = []
         class AccountDirectory:
             def list_active(self):
                 return ({"id": "acct_a", "name": "Synthetic A"}, {"id": "acct_b", "name": "Synthetic B"})
@@ -1220,7 +1296,7 @@ class PluginIntegrationTests(unittest.TestCase):
             def authorize(self, request):
                 return AuthorizationDecision(True)
             def emit(self, *_args, **_kwargs):
-                pass
+                audit_events.append(_args)
         host = Host()
         host.identity = host.authorization = host.audit = host
         class RegistryHub:
@@ -1246,6 +1322,7 @@ class PluginIntegrationTests(unittest.TestCase):
                               template_folder=str(Path(__import__("core").__file__).resolve().parents[1] / "templates"))
         app.testing = True
         app.extensions["test_registry"] = registry
+        app.extensions["test_audit_events"] = audit_events
         return app, state, registry
 
     def test_pages_render_inside_official_dashboard_shell_once(self):
@@ -1489,9 +1566,10 @@ class PluginIntegrationTests(unittest.TestCase):
             self.assertEqual(client.get(f"/servers-manager/{server_ids['physical']}").status_code, 200)
             self.assertEqual(client.get(f"/servers-manager/{server_ids['virtual']}").status_code, 200)
 
+            calls_before_invalid_filter = list(registry.calls)
             invalid_type = client.get("/servers-manager?type=not-a-server-type")
             self.assertEqual(invalid_type.status_code, 400)
-            self.assertEqual(registry.calls, calls_before_read)
+            self.assertEqual(registry.calls, calls_before_invalid_filter)
 
             for kind, name in (("virtual_machine", "QA VM"), ("container", "QA container")):
                 page = client.get(f"/servers-manager/instances/new/{kind}")
@@ -1584,6 +1662,95 @@ class PluginIntegrationTests(unittest.TestCase):
             self.assertIn("Local ID (Servers Manager)", english.get_data(as_text=True))
             self.assertIn("Customers / Atlas accounts", english.get_data(as_text=True))
             self.assertTrue(any(call[0] == "relate" for call in registry.calls))
+
+    def test_registry_status_detail_and_targeted_synthetic_reconciliation_are_account_scoped(self):
+        import re
+        with tempfile.TemporaryDirectory() as tmp:
+            app, state, registry = self._app(tmp)
+            client = app.test_client()
+
+            def create_server(name, accounts):
+                page = client.get("/servers-manager/new")
+                token = re.search(r'name="csrf_token" value="([^\"]+)"',
+                                  page.get_data(as_text=True)).group(1)
+                response = client.post("/servers-manager", data={**form(name=name),
+                    "environment": "development", "csrf_token": token, "account_ids": accounts})
+                self.assertEqual(response.status_code, 303)
+                return response.headers["Location"].split("?", 1)[0].rstrip("/").split("/")[-1]
+
+            def create_hosting(name, server_id, accounts):
+                page = client.get("/servers-manager/hostings/new")
+                token = re.search(r'name="csrf_token" value="([^\"]+)"',
+                                  page.get_data(as_text=True)).group(1)
+                response = client.post("/servers-manager/hostings", data={
+                    "csrf_token": token, "name": name, "hosting_type": "shared", "status": "active",
+                    "environment": "development", "host_ref": f"server:{server_id}",
+                    "account_ids": accounts, "description": "synthetic Registry recovery"})
+                self.assertEqual(response.status_code, 303)
+                return response.headers["Location"].rstrip("/").split("/")[-1]
+
+            server_id = create_server("Atlas Synthetic Test Shared Host", ["acct_a", "acct_b"])
+            hosting_id = create_hosting("Atlas Synthetic Test Shared Hosting", server_id,
+                                        ["acct_a", "acct_b"])
+            old_server_a = registry.items[("acct_a", server_id)]["id"]
+            old_server_b = registry.items[("acct_b", server_id)]["id"]
+            old_hosting_a = registry.items[("acct_a", hosting_id)]["id"]
+            old_hosting_b = registry.items[("acct_b", hosting_id)]["id"]
+            mismatch = {"provider_epoch": 1, "current_provider_epoch": 2,
+                        "effective_status": "unavailable", "reason_code": "provider_epoch_mismatch"}
+            registry.status_overrides[("acct_b", old_server_b)] = dict(mismatch)
+            registry.status_overrides[("acct_b", old_hosting_b)] = dict(mismatch)
+
+            server_page = client.get(f"/servers-manager/{server_id}").get_data(as_text=True)
+            self.assertIn("Estado efetivo no Resource Registry", server_page)
+            self.assertIn("Disponível", server_page)
+            self.assertIn("Indisponível", server_page)
+            self.assertIn("provider_epoch_mismatch", server_page)
+            self.assertIn("1 → 2", server_page)
+            self.assertIn(f"registry/reconcile/server/{server_id}/acct_b", server_page)
+            self.assertNotIn(f"registry/reconcile/server/{server_id}/acct_a", server_page)
+
+            hosting_page = client.get(f"/servers-manager/hostings/{hosting_id}")
+            hosting_body = hosting_page.get_data(as_text=True)
+            self.assertEqual(hosting_page.status_code, 200)
+            self.assertIn("Outbox Registry (estado local)", hosting_body)
+            self.assertIn("provider_epoch_mismatch", hosting_body)
+            self.assertIn(f"registry/reconcile/hosting/{hosting_id}/acct_b", hosting_body)
+            self.assertNotIn(f"registry/reconcile/hosting/{hosting_id}/acct_a", hosting_body)
+            observed_accounts = {call[1] for call in registry.calls if call[0] == "inspect_status"}
+            self.assertEqual(observed_accounts, {"acct_a", "acct_b"})
+
+            token = re.search(r'name="csrf_token" value="([^\"]+)"', hosting_body).group(1)
+            reconcile_url = f"/servers-manager/registry/reconcile/hosting/{hosting_id}/acct_b"
+            registrations_before = len([call for call in registry.calls if call[0] == "register"])
+            calls_before_csrf_rejection = list(registry.calls)
+            self.assertEqual(client.post(reconcile_url, data={}).status_code, 400)
+            self.assertEqual(registry.calls, calls_before_csrf_rejection)
+            response = client.post(reconcile_url, data={"csrf_token": token})
+            self.assertEqual(response.status_code, 303)
+            self.assertIn("registry_reconciled", response.headers["Location"])
+
+            self.assertEqual(registry.items[("acct_a", server_id)]["id"], old_server_a)
+            self.assertEqual(registry.items[("acct_a", hosting_id)]["id"], old_hosting_a)
+            new_server_b = registry.items[("acct_b", server_id)]["id"]
+            new_hosting_b = registry.items[("acct_b", hosting_id)]["id"]
+            self.assertNotEqual(new_server_b, old_server_b)
+            self.assertNotEqual(new_hosting_b, old_hosting_b)
+            self.assertEqual(len(registry.items), 4)
+            reconciled_calls = [call for call in registry.calls[registrations_before:]
+                                if call[0] == "register"]
+            self.assertTrue(reconciled_calls)
+            self.assertTrue(all(call[1] == "acct_b" for call in reconciled_calls))
+            self.assertNotIn("provider_epoch_mismatch",
+                             client.get(f"/servers-manager/hostings/{hosting_id}").get_data(as_text=True))
+            self.assertTrue(any(event and str(event[0]).endswith("registry.reconciliation_completed")
+                                for event in app.extensions["test_audit_events"]))
+
+            state["identity"] = Identity("synthetic-client", "acct_b", "client", True)
+            calls_before_denied_read = list(registry.calls)
+            self.assertEqual(client.get(f"/servers-manager/hostings/{hosting_id}").status_code, 403)
+            self.assertEqual(client.post(reconcile_url, data={"csrf_token": token}).status_code, 403)
+            self.assertEqual(registry.calls, calls_before_denied_read)
 
     def test_instance_pages_are_integrated_and_mutations_require_csrf(self):
         with tempfile.TemporaryDirectory() as tmp:
