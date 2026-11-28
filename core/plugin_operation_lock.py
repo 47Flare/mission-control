@@ -363,7 +363,7 @@ class PluginOperationLock:
 
     @contextmanager
     def shared(self):
-    """Coordinate compatible composition/callback work with exclusive writers."""
+        """Coordinate compatible composition/callback work with exclusive writers."""
         with self._acquire(shared=True):
             yield
 
