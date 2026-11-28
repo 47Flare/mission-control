@@ -62,7 +62,10 @@ O helper host-owned `/usr/local/sbin/47flare-core-release-promote.py`:
 4. Volta a verificar a release e composição, troca `current` atomicamente sob
    o lock existente e reinicia apenas Core e worker. Espera por Core/Gateway
    HTTPS 200 e por heartbeat novo do worker. Compara novamente as oito entradas
-   do Plugin Manager.
+   do Plugin Manager (plugin, versão, Desired e Applied) e exige que cada
+   leitura corresponda a um único `composition_id`. O Core gera um UUID novo
+   ao construir cada processo; esse runtime ID pode mudar legitimamente após
+   o restart e não é usado como prova de mudança de plugins.
 5. Regista `core_release_promoted` (ou resultado de rollback) no sink oficial
    Core que a Central de Logs e Auditoria já consulta, com categoria e metadados
    tipados, sem IDs, segredos ou texto livre.

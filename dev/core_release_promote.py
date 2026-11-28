@@ -305,7 +305,7 @@ def _audit(event: str, result: str, release: str) -> bool:
         return False
 
 
-def _plugin_snapshot() -> list[tuple[str, str, bool, bool, str]]:
+def _plugin_snapshot() -> dict[str, object]:
     output = _run(str(VENV / "bin/python"), "/usr/local/sbin/47flare-plugin-status.py")
     try:
         raw = json.loads(output)
@@ -314,6 +314,7 @@ def _plugin_snapshot() -> list[tuple[str, str, bool, bool, str]]:
     if not isinstance(raw, list) or len(raw) != 8:
         _fail("plugin_composition_not_ready")
     rows = []
+    composition_ids = set()
     for row in raw:
         if not isinstance(row, dict):
             _fail("plugin_composition_not_ready")
@@ -324,8 +325,22 @@ def _plugin_snapshot() -> list[tuple[str, str, bool, bool, str]]:
                 or type(desired) is not bool or type(applied) is not bool
                 or not desired or not applied or not isinstance(composition, str)):
             _fail("plugin_composition_not_ready")
-        rows.append((plugin, version, desired, applied, composition))
-    return sorted(rows)
+        if not composition:
+            _fail("plugin_composition_not_ready")
+        rows.append((plugin, version, desired, applied))
+        composition_ids.add(composition)
+    # A fresh Core process creates a fresh composition UUID. Require one
+    # coherent applied composition per observation, but compare plugin
+    # identities/versions/states across a restart rather than requiring the
+    # runtime UUID to survive it.
+    if len(composition_ids) != 1:
+        _fail("plugin_composition_not_ready")
+    return {"plugins": tuple(sorted(rows)), "composition": next(iter(composition_ids))}
+
+
+def _same_plugin_set(left: dict[str, object], right: dict[str, object]) -> bool:
+    """Compare stable plugin state while allowing a new runtime composition ID."""
+    return left.get("plugins") == right.get("plugins")
 
 
 def _set_current(target: Path) -> None:
@@ -442,7 +457,7 @@ def promote(archive: Path, archive_sha: str, expected_current: str) -> dict:
             with _file_lock(OPERATIONS_LOCK, create=False):
                 if current_link.resolve(strict=True) != previous:
                     _fail("active_release_changed")
-                if _plugin_snapshot() != composition_before:
+                if not _same_plugin_set(_plugin_snapshot(), composition_before):
                     _fail("plugin_composition_changed")
                 if _protected_config_hashes() != protected_config_hashes:
                     _fail("host_configuration_changed")
@@ -458,7 +473,7 @@ def promote(archive: Path, archive_sha: str, expected_current: str) -> dict:
                 _run("systemctl", "start", service)
             if not _promotion_healthy(started_after):
                 _fail("postdeploy_health_failed")
-            if _plugin_snapshot() != composition_before:
+            if not _same_plugin_set(_plugin_snapshot(), composition_before):
                 _fail("plugin_composition_changed")
             if _protected_config_hashes() != protected_config_hashes:
                 _fail("host_configuration_changed")
@@ -513,7 +528,7 @@ def rollback(expected_current: str, target_release: str) -> dict:
                 _run("systemctl", "start", service)
             if not _promotion_healthy(started_after):
                 _fail("rollback_health_failed")
-            if _plugin_snapshot() != composition_before:
+            if not _same_plugin_set(_plugin_snapshot(), composition_before):
                 _fail("plugin_composition_changed")
             if not _audit("core_release_rollback", "applied", target_release):
                 _fail("rollback_audit_failed")

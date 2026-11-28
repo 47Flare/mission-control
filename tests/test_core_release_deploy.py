@@ -9,6 +9,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 MODULE_PATH = Path(__file__).parents[1] / "dev" / "core_release_promote.py"
@@ -85,6 +86,35 @@ class CoreReleasePackageTests(unittest.TestCase):
                                  ["templates/screen.html"], self.archive)
         with self.assertRaises(PROMOTER.DeployError):
             PROMOTER._read_archive(self.archive, "0" * 64, self.release)
+
+
+class CoreReleaseCompositionTests(unittest.TestCase):
+    def _snapshot(self, composition="runtime-a"):
+        return {"plugins": tuple((f"plugin-{n}", "1.0.0", True, True)
+                                  for n in range(8)),
+                "composition": composition}
+
+    def test_fresh_runtime_composition_id_does_not_look_like_plugin_change(self):
+        before = self._snapshot("before-restart")
+        after = self._snapshot("after-restart")
+        self.assertNotEqual(before["composition"], after["composition"])
+        self.assertTrue(PROMOTER._same_plugin_set(before, after))
+
+    def test_plugin_version_or_applied_state_change_is_detected(self):
+        before = self._snapshot()
+        changed = self._snapshot()
+        changed["plugins"] = changed["plugins"][:-1] + (("plugin-7", "2.0.0", True, True),)
+        self.assertFalse(PROMOTER._same_plugin_set(before, changed))
+
+    def test_snapshot_rejects_mixed_runtime_compositions(self):
+        rows = [{"plugin": f"plugin-{n}", "version": "1.0.0",
+                 "desired": True, "applied": True,
+                 "composition_prefix": "composition-a" if n < 7 else "composition-b"}
+                for n in range(8)]
+        with patch.object(PROMOTER, "_run", return_value=json.dumps(rows)):
+            with self.assertRaises(PROMOTER.DeployError) as raised:
+                PROMOTER._plugin_snapshot()
+        self.assertEqual(str(raised.exception), "plugin_composition_not_ready")
 
 
 if __name__ == "__main__":
