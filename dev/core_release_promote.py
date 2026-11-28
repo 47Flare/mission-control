@@ -36,6 +36,7 @@ STAGING = ROOT / "private-staging"
 VENV = ROOT / "venv"
 DEPLOY_LOCK = Path("/run/lock/47flare-plugin-deploy.lock")
 OPERATIONS_LOCK = INSTANCE / "plugin-operations.lock"
+HELPER_DESTINATION = Path("/usr/local/sbin/47flare-core-release-promote.py")
 SERVICES = (
     "47flare-core-standalone.service",
     "47flare-core-plugin-worker.service",
@@ -586,15 +587,29 @@ def install_self(source: Path, expected_sha: str) -> dict:
     body = source.read_bytes()
     if _sha256(body) != expected_sha or not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
         _fail("helper_hash_mismatch")
-    destination = Path("/usr/local/sbin/47flare-core-release-promote.py")
+    destination = HELPER_DESTINATION
     if destination.exists() or destination.is_symlink():
         if destination.is_symlink() or not destination.is_file():
             _fail("helper_install_target_invalid")
-        backup = PRIVATE_BACKUPS / "core-release-helper-previous.py"
-        if not backup.exists():
-            shutil.copy2(destination, backup)
-            os.chown(backup, 0, 0)
-            os.chmod(backup, 0o600)
+        previous = destination.read_bytes()
+        previous_sha = _sha256(previous)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        backup = PRIVATE_BACKUPS / (
+            f"core-release-helper-previous-{stamp}-{previous_sha[:12]}.py")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+        try:
+            fd = os.open(backup, flags, 0o600)
+        except OSError:
+            _fail("helper_backup_create_failed")
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(previous)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chown(backup, 0, 0)
+        os.chmod(backup, 0o600)
+        if _file_sha256(backup) != previous_sha:
+            _fail("helper_backup_hash_mismatch")
     temporary = destination.with_name(destination.name + f".new-{os.getpid()}")
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o700)
     with os.fdopen(fd, "wb") as stream:
