@@ -67,6 +67,17 @@ def _regular_file(value: object, *, private: bool = False) -> str:
     return str(path.resolve(strict=True))
 
 
+def _private_agent_hostname(value: str) -> bool:
+    """Only connect to private literals or the host-owned internal DNS zone."""
+    hostname = value.lower().rstrip(".")
+    try:
+        address = ipaddress.ip_address(hostname)
+    except ValueError:
+        return hostname.endswith(".internal")
+    return ((address.is_private and not address.is_reserved)
+            or address.is_loopback or address.is_link_local)
+
+
 def load_log_viewer_host_config(instance_root: str | Path) -> dict | None:
     """Load the host-owned file; absent config leaves the optional port offline."""
     root = Path(instance_root).resolve(strict=True)
@@ -100,18 +111,10 @@ def validate_log_viewer_host_config(value: object) -> dict:
             raise LogViewerHostConfigurationError("log_viewer_host_agent_invalid")
         agent_id = raw["id"]
         parts = urlsplit(raw["endpoint"]) if isinstance(raw["endpoint"], str) else None
-        hostname = parts.hostname.lower().rstrip(".") if parts and parts.hostname else ""
-        host_is_private = False
-        if hostname:
-            try:
-                host_ip = ipaddress.ip_address(hostname)
-                host_is_private = ((host_ip.is_private and not host_ip.is_reserved)
-                                   or host_ip.is_loopback or host_ip.is_link_local)
-            except ValueError:
-                host_is_private = hostname.endswith(".internal")
+        hostname = parts.hostname if parts and parts.hostname else ""
         if (not isinstance(agent_id, str) or not _AGENT_ID.fullmatch(agent_id)
                 or agent_id in normalized_agents or parts is None or parts.scheme != "https"
-                or not host_is_private or parts.username or parts.password or parts.query
+                or not _private_agent_hostname(hostname) or parts.username or parts.password or parts.query
                 or parts.fragment or parts.path not in {"", "/"}):
             raise LogViewerHostConfigurationError("log_viewer_host_agent_invalid")
         try:
