@@ -12,10 +12,10 @@
     .muted{color:var(--muted)}.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;margin:16px 0}
     .row{display:flex;flex-wrap:wrap;gap:10px;align-items:end}.row label{display:grid;gap:4px;flex:1 1 150px;min-width:130px}
     input,select,button{max-width:100%;min-width:0;font:inherit;border:1px solid var(--line);border-radius:8px;padding:9px;background:var(--bg);color:var(--text)}button{cursor:pointer;background:#163630}html[data-theme=light] button{background:#e7f4f1;color:var(--text)}
-    .scroll{overflow:auto}table{border-collapse:collapse;width:100%;min-width:900px;font-size:.9rem}th,td{text-align:left;padding:9px;border-bottom:1px solid var(--line);vertical-align:top}th{white-space:nowrap}
+    .scroll{overflow:auto}table{border-collapse:collapse;width:100%;min-width:900px;font-size:.9rem}caption{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}th,td{text-align:left;padding:9px;border-bottom:1px solid var(--line);vertical-align:top}th{white-space:nowrap}
     .status{display:inline-block;border:1px solid var(--line);border-radius:20px;padding:2px 8px}.error{padding:10px;background:#702f31;border-radius:8px}.details{margin-top:5px}.details dl{display:grid;grid-template-columns:minmax(110px,auto) 1fr;gap:3px 12px;margin:8px 0}.details dt{color:var(--muted)}.details dd{margin:0;overflow-wrap:anywhere}
     .pagination{display:flex;justify-content:space-between;gap:12px;margin-top:14px}.sources{display:flex;flex-wrap:wrap;gap:8px}.sources span{font-size:.82rem}
-    @media(max-width:640px){main{padding:14px 10px 90px}.panel{padding:12px}.row label{flex-basis:100%}.pagination{font-size:.9rem}}
+    @media(max-width:640px){main{padding:14px 10px 90px}.panel{padding:12px}.row label{flex-basis:100%}.pagination{font-size:.9rem}.scroll{overflow:visible}table{display:block;min-width:0}thead{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}tbody{display:grid;gap:10px}tbody tr{display:grid;grid-template-columns:minmax(0,1fr);padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--bg);min-width:0}tbody td{display:grid;grid-template-columns:minmax(96px,34%) minmax(0,1fr);gap:8px;padding:5px 0;border:0;overflow-wrap:anywhere;min-width:0}tbody td::before{content:attr(data-label);color:var(--muted);font-weight:650}tbody td.empty-row{display:block}tbody td.empty-row::before{content:none}.details dl{grid-template-columns:minmax(85px,auto) minmax(0,1fr)}}
   </style>
 </head>
 <body>
@@ -45,18 +45,19 @@
       {% for source,status in data.source_status.items() %}<span class="status">{{ source }}: {{ 'available' if status == 'available' else ('disponível' if language != 'en' else 'unavailable') }}</span>{% endfor %}
     </div>
     <p class="muted">{% if language == 'en' %}Correlation IDs are shown only when the existing source recorded one. No identifier is generated retroactively.{% else %}O ID de correlação só aparece quando a fonte existente o registou. Não são gerados IDs retroactivos.{% endif %}</p>
-    <div class="scroll"><table>
+    <div class="scroll"><table aria-label="{{ 'Audit events' if language == 'en' else 'Eventos de auditoria' }}">
+      <caption>{{ 'Audit events' if language == 'en' else 'Eventos de auditoria' }}</caption>
       <thead><tr><th>{{ 'Date and time (UTC)' if language == 'en' else 'Data e hora (UTC)' }}</th><th>{{ 'Source' if language == 'en' else 'Origem' }}</th><th>{{ 'Plugin' if language == 'en' else 'Plugin' }}</th><th>{{ 'Stream' if language == 'en' else 'Fluxo' }}</th><th>{{ 'Severity' if language == 'en' else 'Gravidade' }}</th><th>{{ 'Category' if language == 'en' else 'Categoria' }}</th><th>{{ 'Event' if language == 'en' else 'Evento' }}</th><th>{{ 'Result' if language == 'en' else 'Resultado' }}</th><th>{{ 'Correlation ID' if language == 'en' else 'ID de correlação' }}</th><th>{{ 'Account' if language == 'en' else 'Conta' }}</th><th>{{ 'Details' if language == 'en' else 'Detalhes' }}</th></tr></thead>
       <tbody>
       {% for event in data.events %}<tr>
-        <td>{{ event.occurred_at }}</td><td>{{ event.source }}</td><td>{{ event.plugin_id or '—' }}</td>
-        <td>{{ ('Technical log' if language == 'en' else 'Log técnico') if event.stream == 'log' else ('Audit' if language == 'en' else 'Auditoria') }}</td><td>{{ event.severity }}</td>
-        <td>{{ event.category_label[1] if language == 'en' else event.category_label[0] }}</td>
-        <td><code>{{ event.event }}</code></td><td><span class="status">{{ event.result }}</span></td>
-        <td>{{ event.correlation_id or '—' }}</td>
-        <td>{% if event.account_label %}{{ event.account_label }}{% elif event.account_ref %}<code>sha256:{{ event.account_ref }}</code>{% else %}—{% endif %}</td>
-        <td><details class="details"><summary>{{ 'View' if language == 'en' else 'Ver' }}</summary><dl>{% for label,value in event.details %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}</dl></details></td>
-      </tr>{% else %}<tr><td colspan="11">{{ 'No events match these filters.' if language == 'en' else 'Não há eventos para estes filtros.' }}</td></tr>{% endfor %}
+        <td data-label="{{ 'Date and time (UTC)' if language == 'en' else 'Data e hora (UTC)' }}">{{ event.occurred_at }}</td><td data-label="{{ 'Source' if language == 'en' else 'Origem' }}">{{ event.source }}</td><td data-label="{{ 'Plugin' if language == 'en' else 'Plugin' }}">{{ event.plugin_id or '—' }}</td>
+        <td data-label="{{ 'Stream' if language == 'en' else 'Fluxo' }}">{{ ('Technical log' if language == 'en' else 'Log técnico') if event.stream == 'log' else ('Audit' if language == 'en' else 'Auditoria') }}</td><td data-label="{{ 'Severity' if language == 'en' else 'Gravidade' }}">{{ event.severity }}</td>
+        <td data-label="{{ 'Category' if language == 'en' else 'Categoria' }}">{{ event.category_label[1] if language == 'en' else event.category_label[0] }}</td>
+        <td data-label="{{ 'Event' if language == 'en' else 'Evento' }}"><code>{{ event.event }}</code></td><td data-label="{{ 'Result' if language == 'en' else 'Resultado' }}"><span class="status">{{ event.result }}</span></td>
+        <td data-label="{{ 'Correlation ID' if language == 'en' else 'ID de correlação' }}">{{ event.correlation_id or '—' }}</td>
+        <td data-label="{{ 'Account' if language == 'en' else 'Conta' }}">{% if event.account_label %}{{ event.account_label }}{% elif event.account_ref %}<code>sha256:{{ event.account_ref }}</code>{% else %}—{% endif %}</td>
+        <td data-label="{{ 'Details' if language == 'en' else 'Detalhes' }}"><details class="details"><summary>{{ 'View' if language == 'en' else 'Ver' }}</summary><dl>{% for label,value in event.details %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}</dl></details></td>
+      </tr>{% else %}<tr><td class="empty-row" colspan="11">{{ 'No events match these filters.' if language == 'en' else 'Não há eventos para estes filtros.' }}</td></tr>{% endfor %}
       </tbody>
     </table></div>
     <nav class="pagination" aria-label="{{ 'Pagination' if language == 'en' else 'Paginação' }}">

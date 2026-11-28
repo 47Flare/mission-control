@@ -42,7 +42,9 @@ class AuditCenterTests(unittest.TestCase):
                 CREATE TABLE core_admin_audit(id INTEGER PRIMARY KEY,occurred_at TEXT,
                     actor_id TEXT,event TEXT,entity_type TEXT,entity_id TEXT);
                 CREATE TABLE standalone_auth_audit(audit_id INTEGER PRIMARY KEY,
-                    occurred_at TEXT,event TEXT,actor_ref TEXT,result TEXT);
+                    occurred_at TEXT,event TEXT,actor_ref TEXT,result TEXT,
+                    stream TEXT,source_plugin TEXT,category TEXT,severity TEXT,
+                    account_ref TEXT,correlation_id TEXT,reason_code TEXT,metadata_json TEXT);
                 INSERT INTO core_accounts VALUES('acct-a','Synthetic Account A');
             """)
         with closing(sqlite3.connect(self.root / "resource-authorizations.sqlite3")) as db:
@@ -120,6 +122,24 @@ class AuditCenterTests(unittest.TestCase):
         with closing(sqlite3.connect(self.root / "resource-authorizations.sqlite3")) as db:
             after = db.execute("SELECT COUNT(*) FROM resource_authorization_audit").fetchone()[0]
         self.assertEqual(before, after)
+
+    def test_core_release_promotion_is_visible_in_central_audit(self):
+        with closing(sqlite3.connect(self.core)) as db:
+            db.execute("""INSERT INTO standalone_auth_audit(
+                occurred_at,event,actor_ref,result,stream,source_plugin,category,severity,
+                account_ref,correlation_id,reason_code,metadata_json)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""", (
+                    "2026-11-28T11:00:00+00:00", "core_release_promoted", "a" * 64,
+                    "applied", "audit", None, "administration", "info", None, None, None,
+                    '{"target":"atlas-core-test-1234567","feature":"core-release"}'))
+            db.commit()
+        result = self.center.query({"category": "administration"})
+        event = next(item for item in result["events"]
+                     if item["event"] == "core_release_promoted")
+        self.assertEqual(event["source"], "Core")
+        self.assertEqual(event["result"], "applied")
+        self.assertEqual(dict(event["details"])["Target"], "atlas-core-test-1234567")
+        self.assertEqual(dict(event["details"])["Função"], "core-release")
 
     def test_non_serving_composition_does_not_create_indexes(self):
         with closing(sqlite3.connect(self.core)) as db:
@@ -205,6 +225,9 @@ class AuditCenterTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["Cache-Control"], "no-store")
         self.assertIn(b"authorization_state_unavailable", response.data)
+        self.assertIn(b"Eventos de auditoria", response.data)
+        self.assertIn(b'data-label="Data e hora (UTC)"', response.data)
+        self.assertIn(b"@media(max-width:640px)", response.data)
         identity["value"] = Identity("client-id", "acct-a", "client", True)
         denied = client.get("/dashboard/admin/logs-audit")
         self.assertEqual(denied.status_code, 403)
