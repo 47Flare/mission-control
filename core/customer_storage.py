@@ -157,6 +157,11 @@ class SQLiteCustomerStorage:
 
     def record_measurement(self, provider_id, *, resource_id, usage_bytes,
                            assigned_bytes=None, state="measured", measured_at=None):
+        # A previously handed-out in-process port is not authority forever:
+        # re-check the host allowlist on every write as well as plugin/resource
+        # lifecycle below, so configuration revocation takes effect promptly.
+        if self._plugin_port_is_approved(provider_id, "core.customer_storage") is not True:
+            raise CustomerStorageError("storage_port_not_approved")
         if state not in _MEASUREMENT_STATES:
             raise CustomerStorageError("measurement_state_invalid")
         for value in (usage_bytes, assigned_bytes):

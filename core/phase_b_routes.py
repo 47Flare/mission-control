@@ -210,6 +210,20 @@ _RESOURCE_AREAS_BY_TYPE = {
     "domain": "domains", "maily.domain": "email",
     "database_service": "databases", "database": "databases",
 }
+_RESOURCE_AREA_PLUGIN_IDS = {
+    "sites": ("servers-manager", "sftp-manager"),
+    "domains": ("domain-watcher",),
+    "email": ("maily",),
+    "databases": ("sql-manager",),
+    "backups": ("backup-manager",),
+    "other": (),
+}
+_SERVICE_LIMIT_LABELS = {
+    ("maily.email", "mailboxes"): ("Máximo de caixas de email", "Email mailbox limit"),
+    ("maily.email", "storage"): ("Armazenamento contratado para email", "Email storage limit"),
+    ("sql-manager.sql", "databases"): ("Número máximo de bases de dados", "Database limit"),
+    ("sql-manager.sql", "sql_users"): ("Número máximo de utilizadores SQL", "SQL user limit"),
+}
 _RESOURCE_STATUS_LABELS = {
     "active": ("Ativo", "Active"),
     "stale": ("Desatualizado", "Stale"),
@@ -509,16 +523,61 @@ def register_phase_b_routes(app, store, *, customer_storage=None):
                     "label": _RESOURCE_AREA_LABELS[area][1 if language == "en" else 0],
                     "resources": grouped_by_area.get(area, [])}
                    for area in area_order]
+        # Links into existing plugin navigation; no Registry associations are created here.
+        area_links = {
+            area: [link for plugin_id in plugin_ids
+                   for link in plugin_links.get(plugin_id, ())]
+            for area, plugin_ids in _RESOURCE_AREA_PLUGIN_IDS.items()
+        }
         memberships = [row for row in snapshot["memberships"]
                        if row["account_id"] == account_id]
         account_services = [row for row in snapshot["account_services"]
                             if row["account_id"] == account_id]
         account_packages = [row for row in snapshot["account_packages"]
                             if row["account_id"] == account_id]
+        contract_limits = {"email": [], "databases": []}
+        limits_read_error = False
+        seen_limit_services = set()
+        for service in service_rows:
+            service_key = service.get("service_key")
+            if not service_key or service_key in seen_limit_services:
+                continue
+            seen_limit_services.add(service_key)
+            try:
+                limits = store.service_limits_for_account(account_id, service_key)
+            except Exception:
+                current_app.logger.error("Core account service limits read failed")
+                limits_read_error = True
+                continue
+            for limit_key, item in limits.items():
+                label = _SERVICE_LIMIT_LABELS.get((service_key, limit_key))
+                if not label or not isinstance(item, dict):
+                    continue
+                value, unit = item.get("value"), item.get("unit")
+                if type(value) is not int or value < 0:
+                    continue
+                if unit == "bytes" and (service_key, limit_key) == ("maily.email", "storage"):
+                    amount_pt = amount_en = f"{value / (1024 ** 3):.2f} GiB"
+                    area = "email"
+                elif unit == "count" and service_key == "maily.email" and limit_key == "mailboxes":
+                    amount_pt, amount_en = f"{value} caixas", f"{value} mailboxes"
+                    area = "email"
+                elif unit == "count" and service_key == "sql-manager.sql" and limit_key in {"databases", "sql_users"}:
+                    amount_pt = amount_en = f"{value}"
+                    area = "databases"
+                else:
+                    continue
+                contract_limits[area].append({
+                    "label_pt": label[0], "label_en": label[1],
+                    "amount_pt": amount_pt, "amount_en": amount_en,
+                    "service": _safe_service_label(service),
+                })
         response = current_app.make_response(render_template(
             "core_account_infrastructure.html", account=account, language=language,
             resource_groups=grouped, relations=relations, registry_available=registry_available,
-            plugin_links=plugin_links, csrf=current_app.extensions["47flare.csrf"].token(),
+            plugin_links=plugin_links, area_links=area_links,
+            contract_limits=contract_limits, limits_read_error=limits_read_error,
+            csrf=current_app.extensions["47flare.csrf"].token(),
             memberships=memberships,
             access_contacts=store.account_access_contacts(account_id),
             activation_delivery_by_user=snapshot.get("activation_delivery_by_user", {}),
