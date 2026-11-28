@@ -10,6 +10,7 @@ import json
 import secrets
 import re
 from collections.abc import Mapping
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from flask import abort, current_app, jsonify, redirect, render_template, request
 from werkzeug.exceptions import HTTPException
@@ -191,6 +192,20 @@ _RESOURCE_TYPE_LABELS = {
     "directory": ("Diretório", "Directory"),
     "database_service": ("Serviço de bases de dados", "Database service"),
     "database": ("Base de dados", "Database"),
+    "maily.domain": ("Domínio de email", "Email domain"),
+}
+_RESOURCE_AREA_LABELS = {
+    "sites": ("Sites e alojamento", "Sites and hosting"),
+    "domains": ("Domínios", "Domains"),
+    "email": ("Email", "Email"),
+    "databases": ("Bases de dados", "Databases"),
+    "other": ("Outros recursos", "Other resources"),
+}
+_RESOURCE_AREAS_BY_TYPE = {
+    "server": "sites", "virtual_machine": "sites", "vm": "sites",
+    "container": "sites", "hosting": "sites", "site": "sites",
+    "domain": "domains", "maily.domain": "email",
+    "database_service": "databases", "database": "databases",
 }
 _RESOURCE_STATUS_LABELS = {
     "active": ("Ativo", "Active"),
@@ -355,8 +370,8 @@ def register_phase_b_routes(app, store):
                                and plugin_active)
             item = {
                 "id": row["id"], "type": row["type"],
-                "type_pt": _RESOURCE_TYPE_LABELS.get(row["type"], (row["type"], row["type"]))[0],
-                "type_en": _RESOURCE_TYPE_LABELS.get(row["type"], (row["type"], row["type"]))[1],
+                "type_pt": _RESOURCE_TYPE_LABELS.get(row["type"], ("Outro recurso", "Other resource"))[0],
+                "type_en": _RESOURCE_TYPE_LABELS.get(row["type"], ("Outro recurso", "Other resource"))[1],
                 "label": row["label"], "provider": plugin_id,
                 "provider_available": provider_active,
                 "plugin_state": "enabled" if plugin_active else manager.states.get(plugin_id, "missing"),
@@ -414,30 +429,53 @@ def register_phase_b_routes(app, store):
                 except Exception:
                     continue
                 if isinstance(decision, AuthorizationDecision) and decision.allowed is True:
-                    links.append({"path": path, "label": entry["label"].get(language, entry["label"]["pt"])})
+                    parts = urlsplit(path)
+                    query = parse_qsl(parts.query, keep_blank_values=True)
+                    query = [(key, value) for key, value in query if key != "account_id"]
+                    query.append(("account_id", account_id))
+                    contextual_path = urlunsplit(("", "", parts.path,
+                                                  urlencode(query), parts.fragment))
+                    links.append({"path": contextual_path,
+                                  "label": entry["label"].get(language, entry["label"]["pt"])})
             if links:
                 plugin_links[plugin_id] = links
 
-        grouped = []
-        for type_id in sorted({row["type"] for row in resources}):
-            rows = [row for row in resources if row["type"] == type_id]
-            grouped.append({"type": type_id,
-                            "label": rows[0]["type_en"] if language == "en" else rows[0]["type_pt"],
-                            "label_pt": rows[0]["type_pt"], "label_en": rows[0]["type_en"],
-                            "resources": rows})
+        grouped_by_area = {}
+        for row in resources:
+            area = _RESOURCE_AREAS_BY_TYPE.get(row["type"], "other")
+            grouped_by_area.setdefault(area, []).append(row)
+        area_order = ("sites", "domains", "email", "databases", "other")
+        grouped = [{"key": area,
+                    "label_pt": _RESOURCE_AREA_LABELS[area][0],
+                    "label_en": _RESOURCE_AREA_LABELS[area][1],
+                    "label": _RESOURCE_AREA_LABELS[area][1 if language == "en" else 0],
+                    "resources": grouped_by_area[area]}
+                   for area in area_order if grouped_by_area.get(area)]
+        memberships = [row for row in snapshot["memberships"]
+                       if row["account_id"] == account_id]
+        account_services = [row for row in snapshot["account_services"]
+                            if row["account_id"] == account_id]
+        account_packages = [row for row in snapshot["account_packages"]
+                            if row["account_id"] == account_id]
         response = current_app.make_response(render_template(
             "core_account_infrastructure.html", account=account, language=language,
             resource_groups=grouped, relations=relations, registry_available=registry_available,
             plugin_links=plugin_links, csrf=current_app.extensions["47flare.csrf"].token(),
-            memberships=[row for row in snapshot["memberships"] if row["account_id"] == account_id],
+            memberships=memberships,
             access_contacts=store.account_access_contacts(account_id),
             activation_delivery_by_user=snapshot.get("activation_delivery_by_user", {}),
             recovery_available=bool(current_app.extensions.get(
                 "47flare.password_recovery.enabled")),
             mail_available=bool(current_app.extensions.get("47flare.core_transactional_mailer")
                                 and current_app.extensions["47flare.core_transactional_mailer"].configured),
-            account_services=[row for row in snapshot["account_services"] if row["account_id"] == account_id],
-            account_packages=[row for row in snapshot["account_packages"] if row["account_id"] == account_id],
+            account_services=account_services,
+            account_packages=account_packages,
+            summary={"resource_count": len(resources),
+                     "active_services": sum(row.get("status") == "active"
+                                            for row in account_services),
+                     "active_packages": sum(row.get("status") == "active"
+                                            for row in account_packages),
+                     "contact_count": len(memberships)},
             packages=[row for row in snapshot["packages"] if row["status"] == "active"],
             service_catalog=[row for row in snapshot["service_catalog"] if row["status"] == "active"
                              and (not row.get("plugin_id") or manager.states.get(row["plugin_id"]) == "enabled")],
