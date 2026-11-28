@@ -1,4 +1,4 @@
-# 47Flare Backup Manager 1.3.1
+# 47Flare Backup Manager 1.3.2
 
 Plugin modular para Core Plugin Contract v1.0 / Core API 1.1.0. Usa o loader verificado, lifecycle `register` / `initialize` / `shutdown`, rotas Core, políticas de permissões, CSRF do host, navegação PT/EN, configuração secreta e tarefa de limpeza.
 
@@ -33,3 +33,7 @@ Os artefactos guardam o conjunto de sites, serviços, servidores e bases que os 
 Todas as emissões usam `context.services.audit.emit(event, fields)` com o envelope Core V1 (`category`, `result`, `severity`, `reason_code` opcional e `metadata`). Atribuição de ator, conta e correlação fica a cargo do Core. IDs de recursos usados para correlacionar operações são enviados apenas como `resource_hash`; paths, IDs brutos, credenciais, URLs de download e texto de exceções não são enviados.
 
 São auditados pedidos/conclusões/falhas de backup individual e bundle, download, revogação, expiração agregada, recusas internas de identidade/permissão/recurso e tentativas de download indisponível. Artefactos ausentes, expirados, revogados e pertencentes a outra conta continuam a produzir a mesma resposta HTTP e reason-code genérico quando não há registo do artefacto associado à conta atual. Negativas feitas antes da execução da rota permanecem responsabilidade da autorização Core, evitando duplicação.
+
+## Melhorias da experiência do cliente (1.3.2)
+
+O histórico identifica backups individuais e completos, apresenta os sites incluídos, estado disponível, data, tamanho, número de bases e expiração. Links expirados respondem `410 Gone`; links de artefactos revogados, não autorizados ou ausentes mantêm `404` e uma mensagem comum para não revelar recursos de outras contas. Mensagens PT/EN explicam autorização, quota, limites e indisponibilidade, mantendo os códigos HTTP existentes nas restantes recusas.
