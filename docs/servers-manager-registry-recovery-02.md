@@ -29,6 +29,12 @@ Uma reconciliação concluída emite `servers-manager.registry.reconciliation_co
 - Repetição é protegida pela outbox por recurso/conta e pelo upsert idempotente do Registry. A recuperação é recusada se qualquer conta tiver uma operação pendente no mesmo objeto de inventário, impedindo que a tentativa por conta selecione a tarefa de outra conta.
 - Recursos que não estejam em `development` com nome marcado como synthetic/test, recursos revogados/inativos, contas sem associação e estados diferentes de `provider_epoch_mismatch` falham fechadamente. O acesso administrativo permanece Superadmin-only e com CSRF.
 
-## Estado DEV antes da recuperação
+## Estado DEV após a recuperação
 
-Foi verificado por MC-DEVOPS-01 que o Core ativo é `atlas-mc-registry-state-01c-abc1789`, health 200 e Servers Manager 1.5.10 ativo. A validação efetiva dos recursos sintéticos B e a confirmação de que as referências A permanecem inalteradas devem ser registadas após instalar esta versão. A inspeção em si não altera recursos.
+Em 2026-11-28, MC-DEVOPS-01 instalou Servers Manager 1.5.11 (wheel SHA-256 `0afe24536171fc93cc54b3ba8a33e3c553bef4f121b7995485a0c13e8c3aa0ff`) sobre a versão 1.5.10. O deploy criou backup em `/opt/47flare-core-standalone/backups/plugin-servers-manager-20261128T081117Z`, preservou rollback da venv anterior e passou health check. A release Core ativa observada no momento do deploy era `atlas-customer-storage-01-scope-a3178ad`, com core e worker ativos e health 200.
+
+No Dashboard, o alojamento sintético partilhado `b16e086fd7744516b95bf98ea6b69964` e o servidor `c09d251307da418c95ea1a1f544cd9fe` apresentavam `provider_epoch_mismatch` para A e B (época 2, atual 52), embora a outbox local estivesse `synced`. Foi acionada exclusivamente a operação dirigida da conta sintética B `acc_b60a10c3f59940158a57472c5c59660d`. Após o registo normal, a inspeção mostrou alojamento e servidor disponíveis, estado persistido `active` e época 52 → 52; a outbox continuou `synced`. Os IDs Registry locais do plugin foram atualizados para as referências B novas.
+
+A permaneceu intocada: os IDs Registry A `res_6885fd3dc88140b88c4a240302c5bb8f` (alojamento) e `res_1a05aec78ae143169f82b8e3f2d1e306` (servidor) e o diagnóstico de época antiga mantiveram-se. A ficha da conta B apresenta, por recurso, a referência nova ativa e a antiga indisponível; não há duas referências ativas para o mesmo recurso. As entradas antigas permanecem como histórico do Registry, sem reativação por escrita direta.
+
+A Central de Logs apresentou `servers-manager.registry.reconciliation_completed` com resultado `updated` para a conta B e eventos Core correspondentes `resource.registered`, `resource.relation_created` e `resource.admin_status_inspected`. A confirmação foi feita visualmente no Dashboard e na ficha administrativa da conta. Nenhum recurso comercial foi alterado.
