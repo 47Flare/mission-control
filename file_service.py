@@ -10,6 +10,7 @@ AUTHORIZATION_KEYS = {
     'issuer', 'actor_type', 'owner_account_id', 'access_account_id',
     'permission', 'delegated',
 }
+_RESOURCE_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$")
 
 
 class FileServiceUnavailable(RuntimeError):
@@ -79,6 +80,42 @@ class FileAccessContext:
         )
 
 
+@dataclass(frozen=True)
+class StorageMeasureContext:
+    """Core-signed service assertion used only for a hosting root measurement."""
+    hosting_id: str
+    resource_id: str
+    account_id: str
+    provider_id: str = "servers-manager"
+    permission: str = "hosting:storage:measure"
+
+    def __post_init__(self):
+        if not isinstance(self.hosting_id, str) or not HOSTING_ID.fullmatch(self.hosting_id):
+            raise FileServiceContractError("invalid hosting identity")
+        for name, value in (("resource", self.resource_id), ("account", self.account_id)):
+            if not isinstance(value, str) or not _RESOURCE_REF.fullmatch(value):
+                raise FileServiceContractError("invalid " + name + " reference")
+        if self.provider_id != "servers-manager" or self.permission != "hosting:storage:measure":
+            raise FileServiceContractError("invalid storage measurement authority")
+
+    def to_claim(self):
+        return {"issuer": "mission-control-core", "actor_type": "service",
+                "provider_id": self.provider_id, "permission": self.permission,
+                "resource_id": self.resource_id, "account_id": self.account_id}
+
+    @classmethod
+    def from_claim(cls, hosting_id, actor, claim):
+        if (actor != "plugin:servers-manager" or not isinstance(claim, dict)
+                or set(claim) != {"issuer", "actor_type", "provider_id", "permission",
+                                  "resource_id", "account_id"}
+                or claim.get("issuer") != "mission-control-core"
+                or claim.get("actor_type") != "service"):
+            raise FileServiceContractError("invalid storage measurement assertion")
+        return cls(hosting_id=hosting_id, resource_id=claim["resource_id"],
+                   account_id=claim["account_id"], provider_id=claim["provider_id"],
+                   permission=claim["permission"])
+
+
 class FileReadService:
     """Narrow `list`/`read` service facade over a configured adapter callable."""
     def __init__(self, adapter):
@@ -96,3 +133,49 @@ class FileReadService:
             raise FileServiceContractError('unsupported file service arguments')
         return self.adapter(context.hosting_id, context.actor, operation, path,
                             authorization_context=context.to_claim(), **args)
+
+
+class FileStorageMeasureService:
+    """Narrow Core service for a configured Filer root; accepts no path."""
+    _RESULT_KEYS = {"usage_bytes", "measured_at", "completeness", "error_code"}
+    _ERROR_CODES = frozenset({
+        "directory_unavailable", "entry_unavailable", "mount_boundary_skipped",
+        "measurement_timeout", "measurement_node_limit", "measurement_byte_limit",
+        "allocated_size_unavailable", "unsupported_entry_skipped",
+        "measurement_incomplete", "measurement_failed",
+    })
+
+    def __init__(self, adapter):
+        if not callable(adapter):
+            raise FileServiceUnavailable("file storage measurement unavailable")
+        self.adapter = adapter
+
+    def measure(self, context):
+        if not isinstance(context, StorageMeasureContext):
+            raise FileServiceContractError("Core hosting measurement context required")
+        try:
+            value = self.adapter(
+                context.hosting_id, "plugin:servers-manager", "measure", "",
+                authorization_context=context.to_claim())
+        except Exception as exc:
+            raise FileServiceUnavailable("file storage measurement unavailable") from exc
+        if not isinstance(value, dict) or set(value) != self._RESULT_KEYS:
+            raise FileServiceContractError("invalid Filer measurement result")
+        usage = value["usage_bytes"]
+        if usage is not None and (type(usage) is not int or not 0 <= usage <= 2**63 - 1):
+            raise FileServiceContractError("invalid Filer measurement bytes")
+        completeness = value["completeness"]
+        if completeness not in {"complete", "partial", "unavailable"}:
+            raise FileServiceContractError("invalid Filer measurement state")
+        if ((completeness == "complete" and usage is None)
+                or (completeness == "unavailable" and usage is not None)):
+            raise FileServiceContractError("inconsistent Filer measurement")
+        measured_at = value["measured_at"]
+        if not isinstance(measured_at, str) or not measured_at or len(measured_at) > 40:
+            raise FileServiceContractError("invalid Filer measurement timestamp")
+        error_code = value["error_code"]
+        if error_code is not None and error_code not in self._ERROR_CODES:
+            raise FileServiceContractError("invalid Filer measurement error")
+        if (completeness == "complete") != (error_code is None):
+            raise FileServiceContractError("inconsistent Filer measurement error")
+        return dict(value)

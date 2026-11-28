@@ -1,0 +1,35 @@
+[Unit]
+Description=47Flare synthetic hosting storage Filer agent A
+After=network.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=flare-filer-meter-a
+Group=flare-filer-meter-a
+WorkingDirectory=/opt/47flare/filer-storage-agent
+ExecStart=/usr/bin/python3 -I -B /opt/47flare/filer-storage-agent/serve_measure_agent.py --profile a
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=10
+KillSignal=SIGTERM
+UMask=0077
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictAddressFamilies=AF_INET AF_UNIX
+SystemCallArchitectures=native
+TasksMax=16
+MemoryMax=128M
+CPUQuota=25%
+LimitNOFILE=128
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=47flare-filer-storage-a
+
+[Install]
+WantedBy=multi-user.target

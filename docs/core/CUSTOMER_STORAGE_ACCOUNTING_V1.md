@@ -73,6 +73,13 @@ and provider implementation. Approval is rechecked on every write, and plugin
 lifecycle, Registry ownership, provider epoch, account, and service are also
 checked before storage changes.
 
+The candidate host measurement extension is documented in
+[`HOSTING_STORAGE_MEASUREMENT_V1.md`](HOSTING_STORAGE_MEASUREMENT_V1.md). It
+adds `measure(resource_id=...)` to the same scoped provider port, restricted in
+Core to Servers Manager and current owned `hosting` resources. It remains
+unavailable until a Filer agent and private Registry-to-agent bindings are
+deployed and approved in DEV.
+
 ## Contracted and assigned quota
 
 The Superadmin account infrastructure view stores one contracted limit per

@@ -2219,6 +2219,8 @@ class AdministrationStore:
         allowed = {
             "customer_storage.quota_updated",
             "customer_storage.measurement_recorded",
+            "customer_storage.measurement_requested",
+            "customer_storage.measurement_failed",
         }
         if (not isinstance(actor_id, str) or not actor_id or len(actor_id) > 200
                 or not isinstance(account_id, str) or not account_id or len(account_id) > 160

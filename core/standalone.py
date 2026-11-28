@@ -535,13 +535,22 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
     def customer_storage_audit(event, actor_id, account_id, _resource_ref, _result):
         administration.audit_customer_storage(actor_id, account_id, event)
 
+    from .hosting_storage import HostingStorageMeasurementResolver
+    hosting_storage_measure = HostingStorageMeasurementResolver(
+        registry_path=resource_registry.path,
+        instance_root=root,
+        plugin_is_active=customer_storage_plugin_active,
+        service_is_active=administration.resource_service_is_active,
+        account_is_active=administration.account_is_active)
+
     customer_storage = SQLiteCustomerStorage(
         resource_registry.path,
         service_is_active=administration.resource_service_is_active,
         plugin_is_active=customer_storage_plugin_active,
         plugin_port_is_approved=customer_storage_port_approved,
         account_is_active=administration.account_is_active,
-        audit=customer_storage_audit)
+        audit=customer_storage_audit,
+        hosting_measure=hosting_storage_measure.measure)
     customer_storage.initialize_schema()
     plugin_storage = SQLitePluginStorageProvider(root / "plugin-data")
     account_context = SuperadminAccountContextResolver(
