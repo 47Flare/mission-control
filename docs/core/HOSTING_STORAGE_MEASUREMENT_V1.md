@@ -1,10 +1,10 @@
 # Hosting Storage Measurement v1
 
-Status: Core integration and a synthetic measure-only Filer runner are
-candidate work on `feature/mc-hosting-storage-unblock-01`. Nothing is live in
-the standalone DEV until the Core overlay, Servers Manager host approval,
-private A/B bindings, and two supervised endpoints are validated. This
-document does not claim that DEV currently measures customer files.
+Status: Core support and the fixed synthetic measure-only Filer runner are in
+the active standalone DEV release `atlas-hosting-storage-unblock-1e0607f`.
+The Servers Manager host catalog also approves `core.customer_storage` for
+that plugin. No Filer endpoint or private A/B resource binding is installed in
+CT 47001 yet, so DEV does not currently produce a live hosting measurement.
 
 ## Public provider contract
 
@@ -131,6 +131,6 @@ device skips, inaccessible subdirectories, timeout/node bounds, hard-link
 deduplication, response validation, host allowlisting, and cross-account/server
 binding rejection. Linux descriptor-walk tests must run on Linux before
 claiming actual Filer filesystem validation. The active Mission Control DEV
-must also have a supervised Filer endpoint and the private bindings above;
-without those, this candidate correctly returns
-`storage_measurement_unavailable` and must not be advertised as live.
+must also have supervised Filer endpoints and the private bindings above;
+without those, the Core correctly returns `storage_measurement_unavailable`
+and no usage value may be advertised as measured.
