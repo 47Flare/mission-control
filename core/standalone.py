@@ -20,7 +20,7 @@ import secrets
 import stat
 import sys
 
-from .contracts import (AuthorizationRequest, ClientContext,
+from .contracts import (AuthorizationRequest, ClientContext, Identity,
                         DashboardPreferencesSnapshot, DashboardReadData)
 from .account_context import SuperadminAccountContextResolver
 from .account_directory import SuperadminAccountDirectory
@@ -45,6 +45,28 @@ _OPTIONAL_PLUGIN_ROOTS = frozenset({
 _PLUGIN_CATALOG_FILE = "plugins.json"
 _PLUGIN_CONFIG_DATABASE = "plugin-config.sqlite3"
 _PLUGIN_CONFIG_KEY = "plugin-config.key"
+
+
+def _standalone_resource_admin_authorization_live(*, auth, account_context,
+        actor_id, session_version, account_id, plugin_policy, operation_policy,
+        resource_id):
+    """Revalidate the same account/resource scope used when issuing the grant."""
+    row = auth.store.get_active_admin(actor_id)
+    if (not row or row["role"] != "superadmin"
+            or row["session_version"] != session_version):
+        return False
+    context = account_context(account_id)
+    if context is None:
+        return False
+    identity = Identity(actor_id, None, "superadmin", True)
+    authorize_subject = getattr(auth.services.authorization,
+                                "authorize_admin_subject", None)
+    if not callable(authorize_subject):
+        return False
+    decision = authorize_subject(actor_id, session_version, AuthorizationRequest(
+        identity=identity, permission="admin:resources:authorize", client=context,
+        resource_id=resource_id, resource_type=plugin_policy.resource_type))
+    return getattr(decision, "allowed", False) is True
 
 
 def _validate_standalone_imports(imported_modules, approved_sources):
@@ -496,22 +518,11 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         # Gateway mTLS requests have no browser cookie. Rebuild only the active
         # Superadmin identity from the canonical auth store, then re-run Core
         # authorization for the exact account/resource on every protected call.
-        row = auth.store.get_active_admin(actor_id)
-        if (not row or row["role"] != "superadmin"
-                or row["session_version"] != session_version):
-            return False
-        context = account_context(account_id)
-        if context is None:
-            return False
-        identity = Identity(actor_id, None, "superadmin", True)
-        authorize_subject = getattr(auth.services.authorization,
-                                    "authorize_admin_subject", None)
-        if not callable(authorize_subject):
-            return False
-        decision = authorize_subject(actor_id, session_version, AuthorizationRequest(
-            identity=identity, permission="admin:resources:authorize", client=context,
-            resource_id=resource_id, resource_type=plugin_policy.resource_type))
-        return getattr(decision, "allowed", False) is True
+        return _standalone_resource_admin_authorization_live(
+            auth=auth, account_context=account_context, actor_id=actor_id,
+            session_version=session_version, account_id=account_id,
+            plugin_policy=plugin_policy, operation_policy=operation_policy,
+            resource_id=resource_id)
 
     def resource_plugin_active(plugin_id):
         manager = plugin_manager_ref.get("manager")
