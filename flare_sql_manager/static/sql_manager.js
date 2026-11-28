@@ -1,5 +1,5 @@
 (() => {
-  const root = document.querySelector("main[data-csrf]");
+  const root = document.querySelector(".sql-manager[data-csrf]");
   if (!root) return;
   const csrf = root.dataset.csrf || "";
   const serverId = root.dataset.serverId || "";

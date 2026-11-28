@@ -50,7 +50,9 @@ class Element {
   reset() { this.resetCount = (this.resetCount || 0) + 1; }
 }
 
-function makePage({deleteDb = false, deleteUser = false} = {}) {
+function makePage({deleteDb = false, deleteUser = false, createDb = false} = {}) {
+  const databaseForm = new Element();
+  databaseForm.values = {name: "sql_validation_a_20261128_db1"};
   const userForm = new Element();
   userForm.values = {username: "acct_a_user", password: ""};
   userForm.reset = () => {
@@ -66,6 +68,7 @@ function makePage({deleteDb = false, deleteUser = false} = {}) {
   const dbButton = new Element({id: "resource-a", name: "acct_a_db"});
   const userButton = new Element({deleteUser: "acct_a_user"});
   const elements = new Map([
+    ["database-create", createDb ? databaseForm : null],
     ["user-create", userForm], ["notice", notice],
     ["delete-confirmation", dialog], ["delete-confirm-message", message],
     ["delete-confirm-label", label], ["delete-confirm-input", input],
@@ -73,7 +76,7 @@ function makePage({deleteDb = false, deleteUser = false} = {}) {
   ]);
   const document = {
     querySelector(selector) {
-      return selector === "main[data-csrf]"
+      return selector === ".sql-manager[data-csrf]"
         ? {dataset: {csrf: "csrf-test", serverId: "server-a", accountId: "account-a"}}
         : null;
     },
@@ -106,7 +109,7 @@ function makePage({deleteDb = false, deleteUser = false} = {}) {
   };
   const source = fs.readFileSync(path.join(__dirname, "..", "flare_sql_manager", "static", "sql_manager.js"), "utf8");
   vm.runInNewContext(source, context);
-  return {userForm, notice, dialog, message, label, input, accept, dbButton, userButton,
+  return {databaseForm, userForm, notice, dialog, message, label, input, accept, dbButton, userButton,
     requests, reloads, timers};
 }
 
@@ -119,6 +122,30 @@ test("successful SQL user creation resets the captured form after async completi
   assert.equal(page.userForm.resetCount, 1);
   assert.match(page.notice.textContent, /Utilizador criado/);
   assert.equal(page.notice.className, "notice visible");
+});
+
+test("database creation is initialized and sends one CSRF-protected POST", async () => {
+  const page = makePage({createDb: true});
+  let defaultPrevented = false;
+  const submit = page.databaseForm.listeners.get("submit")[0].callback;
+  const event = {
+    currentTarget: page.databaseForm,
+    preventDefault() { defaultPrevented = true; },
+  };
+  const pending = submit(event);
+  event.currentTarget = null;
+  await pending;
+
+  assert.equal(defaultPrevented, true);
+  assert.equal(page.requests.length, 1);
+  assert.equal(page.requests[0].url, "/sql-manager/databases");
+  assert.equal(page.requests[0].options.method, "POST");
+  assert.equal(page.requests[0].options.headers["X-CSRF-Token"], "csrf-test");
+  assert.equal(page.requests[0].options.headers["Content-Type"], "application/json");
+  assert.equal(page.requests[0].payload.name, "sql_validation_a_20261128_db1");
+  assert.equal(page.requests[0].payload.server_id, "server-a");
+  assert.equal(page.requests[0].payload.account_id, "account-a");
+  assert.deepEqual(page.reloads, [true]);
 });
 
 test("SQL user deletion requires exact typed confirmation and sends the backend confirmation", async () => {

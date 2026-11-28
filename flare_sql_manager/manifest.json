@@ -1,6 +1,6 @@
 {
   "name": "sql-manager",
-  "version": "0.7.21",
+  "version": "0.7.22",
   "entrypoint": "flare_sql_manager:create_plugin",
   "api_min": "1.1.0",
   "api_max": "1.1.0",
