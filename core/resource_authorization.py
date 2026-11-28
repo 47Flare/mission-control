@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -29,6 +30,20 @@ _ID = re.compile(r"^[a-z][a-z0-9_.:-]{0,127}$")
 _OPAQUE = re.compile(r"^[A-Za-z0-9_-]{40,128}$")
 _PERMISSION = re.compile(r"^[a-z][a-z0-9_-]*:[a-z][a-z0-9_.-]*$")
 _UTC = timezone.utc
+_STATE_DIAGNOSTICS = logging.getLogger("47flare.resource_authorization")
+
+
+def _safe_state_exception_category(exc):
+    """Map provider failures to fixed operational categories, never exception text."""
+    if isinstance(exc, sqlite3.Error):
+        return "sqlite_error"
+    if isinstance(exc, TimeoutError):
+        return "timeout_error"
+    if isinstance(exc, OSError):
+        return "storage_error"
+    if isinstance(exc, (KeyError, IndexError, TypeError, ValueError, AttributeError)):
+        return "state_shape_error"
+    return "internal_error"
 
 
 def _now():
@@ -391,7 +406,10 @@ class SQLiteResourceAuthorizationProvider:
             if not expected or not self._row_live(row, operation_policy):
                 return False
             return True
-        except Exception:
+        except Exception as exc:
+            _STATE_DIAGNOSTICS.warning(
+                "resource_authorization_gateway_revalidation_failed category=%s",
+                _safe_state_exception_category(exc))
             return False
 
     def revoke_binding(self, session_binding, reason="session_revoked"):
@@ -498,8 +516,12 @@ class SQLiteResourceAuthorizationProvider:
                     resource_id=row["resource_id"]) is not True:
                 return "resource_inactive_or_unowned"
             return None
-        except Exception:
-            # Never place exception text, IDs, or provider data in diagnostics.
+        except Exception as exc:
+            # Log only a fixed category. Exception messages, arguments, IDs,
+            # and provider values can contain sensitive operational data.
+            _STATE_DIAGNOSTICS.warning(
+                "resource_authorization_state_check_failed category=%s",
+                _safe_state_exception_category(exc))
             return "authorization_state_unavailable"
 
     def _audit_revalidation(self, *, actor, row, resource_id, operation,
@@ -672,9 +694,12 @@ class _PluginResourceAuthorization:
                 operation=operation, plugin_policy=self._policy,
                 operation_policy=op, reason=reason)
             return reason == "revalidated"
-        except Exception:
+        except Exception as exc:
             # Keep the plugin-facing contract boolean and fail closed. Audit
             # never records the opaque reference or exception text.
+            _STATE_DIAGNOSTICS.warning(
+                "resource_authorization_revalidate_failed category=%s",
+                _safe_state_exception_category(exc))
             try:
                 self._host._audit_revalidation(
                     actor=identity, row=row, resource_id=resource_id,

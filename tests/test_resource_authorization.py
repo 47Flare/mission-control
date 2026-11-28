@@ -231,6 +231,42 @@ class ResourceAuthorizationTests(unittest.TestCase):
             finally:
                 self.provider._account_context = account_context
 
+    def test_live_state_exception_logs_safe_category_without_details(self):
+        with self.app.test_request_context("/sql-manager/admin/databases", method="POST"):
+            self._admin_session()
+            grant = self.port.authorize(
+                account_id="acct-a", resource_type="database", resource_id="db-a",
+                service_key="sql-manager.sql", operation="manage")
+
+            def unavailable(_account):
+                raise sqlite3.OperationalError("synthetic-secret-provider-detail")
+
+            self.provider._account_context = unavailable
+            with self.assertLogs("47flare.resource_authorization", level="WARNING") as logs:
+                self.assertFalse(self.port.revalidate(
+                    grant.authorization_ref, operation="manage", resource_id="db-a"))
+
+            self.assertEqual(len(logs.output), 1)
+            self.assertIn("category=sqlite_error", logs.output[0])
+            self.assertNotIn("synthetic-secret-provider-detail", logs.output[0])
+            self.assertEqual(self.audit_events[-1][1]["reason"],
+                             "authorization_state_unavailable")
+
+    def test_revalidate_internal_exception_logs_safe_category_and_stays_denied(self):
+        with self.app.test_request_context("/sql-manager/admin/databases", method="POST"):
+            self._admin_session()
+            self.provider._grant_row = lambda _reference: (_ for _ in ()).throw(
+                ValueError("synthetic-secret-grant-detail"))
+            with self.assertLogs("47flare.resource_authorization", level="WARNING") as logs:
+                self.assertFalse(self.port.revalidate(
+                    "R" * 48, operation="manage", resource_id="db-a"))
+            self.assertEqual(len(logs.output), 1)
+            self.assertIn("resource_authorization_revalidate_failed", logs.output[0])
+            self.assertIn("category=state_shape_error", logs.output[0])
+            self.assertNotIn("synthetic-secret-grant-detail", logs.output[0])
+            self.assertEqual(self.audit_events[-1][1]["reason"],
+                             "authorization_state_unavailable")
+
     def test_client_wrong_method_or_undeclared_operation_denied(self):
         with self.app.test_request_context("/sql-manager/admin/databases", method="POST"):
             session.update({"role": "client",
