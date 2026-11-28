@@ -159,19 +159,30 @@ declara; sem esse serviço a leitura falha fechada por entitlement. O seletor
 Superadmin também ainda tem de ser concluído no plugin: listar contas ativas,
 resolver cada seleção pelo Core e passar o contexto validado à leitura.
 
-A leitura remota não está disponível sem o ficheiro host-owned e agente mTLS
-operacional. Este contrato não declara um agente real instalado, nem ativa o
-plugin ou altera o catálogo privado.
+A leitura no Dashboard continua indisponível sem o ficheiro host-owned e sem o
+plugin aprovado/instalado. Em 2026-11-28 foi instalado no CT 47001 um Log Agent
+de laboratório em `10.50.0.101:9445`, exclusivamente mTLS, com duas fontes
+dedicadas sintéticas. Não existe configuração Core para fontes de alojamentos
+reais, o plugin Log Viewer não está instalado/aplicado e nenhuma fonte de
+cliente foi adicionada. O serviço não usa Caddy/Nginx nem abre uma rota pública.
 
 ## Log Agent v1 — implementação de referência
 
 O executável de referência está em `log_agent.py`; a unidade endurecida para
 Linux está em `deploy/log-agent/47flare-log-agent.service`. Usa apenas a
 biblioteca padrão, escuta num endereço privado/loopback configurado e aceita
-unicamente `POST /v1/logs/read`. A configuração é JSON privado, regular, sem
-symlink, do UID do serviço e sem permissões para grupo/outros. O processo corre
-como `47flare-log-agent`, sem capabilities, com o sistema de ficheiros
-read-only, limites systemd de CPU, memória, tarefas e descritores.
+unicamente `POST /v1/logs/read`. A configuração e a chave podem ser propriedade
+de root e legíveis apenas pelo grupo dedicado do serviço (`0440`), sem escrita
+por esse grupo; o loader também aceita o modo legado de ficheiro privado
+pertencente ao UID do serviço. O processo corre como `47flare-log-agent`, sem
+capabilities. Código, configuração, certificados e fontes devem ser
+root-owned e não graváveis pelo serviço; as fontes são abertas apenas para
+leitura. O systemd impõe limites de CPU, memória, tarefas e descritores.
+
+No CT de laboratório partilhado, namespaces/mount sandbox do systemd falham no
+LXC antes de iniciar o processo. Por isso a unidade não ativa `PrivateTmp` ou
+`ProtectSystem`; o isolamento de escrita baseia-se nas permissões DAC acima e
+na identidade não privilegiada, sem alterar o perfil do container.
 
 A camada TLS exige TLS 1.2 ou superior, certificado de cliente válido pela CA
 privada e fingerprint SHA-256 do certificado presente numa allowlist local. O

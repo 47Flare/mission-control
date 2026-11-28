@@ -3,12 +3,14 @@ import io
 import json
 import os
 from pathlib import Path
+import stat
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from log_agent import (LogAgent, LogAgentError, _OpenLog,
-                       _open_log, validate_log_agent_config)
+                       _open_log, _regular, validate_log_agent_config)
 
 
 FINGERPRINT = "a" * 64
@@ -208,6 +210,27 @@ class LogAgentTests(unittest.TestCase):
         with self.assertRaises(LogAgentError):
             validate_log_agent_config(raw)
 
+    def test_root_owned_group_readonly_private_config_is_accepted(self):
+        fake_stat = SimpleNamespace(st_mode=stat.S_IFREG | 0o440,
+                                    st_uid=0, st_gid=1234)
+        target = Path("/etc/47flare/log-agent/agent.json")
+        with patch("log_agent.os.name", "posix"), \
+             patch("log_agent.Path.lstat", return_value=fake_stat), \
+             patch("log_agent.Path.resolve", return_value=target), \
+             patch("log_agent.os.geteuid", return_value=1000, create=True), \
+             patch("log_agent.os.getegid", return_value=1234, create=True), \
+             patch("log_agent.os.getgroups", return_value=[1234], create=True):
+            self.assertEqual(_regular(str(target), private=True), str(target))
 
+        fake_stat.st_mode = stat.S_IFREG | 0o460
+        with patch("log_agent.os.name", "posix"), \
+             patch("log_agent.Path.lstat", return_value=fake_stat), \
+             patch("log_agent.Path.resolve", return_value=target), \
+             patch("log_agent.os.geteuid", return_value=1000, create=True), \
+             patch("log_agent.os.getegid", return_value=1234, create=True), \
+             patch("log_agent.os.getgroups", return_value=[1234], create=True):
+            with self.assertRaises(LogAgentError) as raised:
+                _regular(str(target), private=True)
+            self.assertEqual(raised.exception.code, "agent_configuration_permissions_invalid")
 if __name__ == "__main__":
     unittest.main()

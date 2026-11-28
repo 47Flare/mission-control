@@ -80,8 +80,15 @@ def _regular(path_value: object, *, private: bool = False, directory: bool = Fal
         raise LogAgentError("agent_configuration_invalid", 503)
     if os.name != "nt":
         mode = stat.S_IMODE(meta.st_mode)
-        if private and (meta.st_uid != os.geteuid() or mode & 0o077):
-            raise LogAgentError("agent_configuration_permissions_invalid", 503)
+        if private:
+            service_owned = meta.st_uid == os.geteuid() and not mode & 0o077
+            service_group_readonly = (
+                meta.st_uid == 0
+                and meta.st_gid in {os.getegid(), *os.getgroups()}
+                and mode == 0o440
+            )
+            if not (service_owned or service_group_readonly):
+                raise LogAgentError("agent_configuration_permissions_invalid", 503)
         if directory and mode & 0o002:
             raise LogAgentError("agent_configuration_permissions_invalid", 503)
     return str(path.resolve(strict=True))
