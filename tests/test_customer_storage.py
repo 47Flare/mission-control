@@ -161,10 +161,16 @@ class CustomerStorageTests(unittest.TestCase):
 
     def test_provider_port_is_host_allowlisted_and_does_not_accept_account_claim(self):
         with self.assertRaises(CustomerStorageError):
-            self._not_approved_ledger().port_for("maily")
-        port = self.ledger.port_for("maily")
+            self._not_approved_ledger().for_plugin("maily")
+        port = self.ledger.for_plugin("maily")
         with self.assertRaises(TypeError):
             port.record(account_id="acct_b", resource_id="mail-a1", usage_bytes=1)
+        with self.assertRaises(CustomerStorageError) as foreign:
+            port.record(resource_id="db-a1", usage_bytes=1)
+        self.assertEqual(foreign.exception.code, "storage_resource_unavailable")
+        self.assertFalse(hasattr(port, "port_for"))
+        with self.assertRaises(AttributeError):
+            _ = port._ledger
 
     def test_existing_provider_port_loses_authority_when_host_allowlist_is_revoked(self):
         approved = {"maily": True}
@@ -175,7 +181,7 @@ class CustomerStorageTests(unittest.TestCase):
             plugin_port_is_approved=lambda plugin, key: approved.get(plugin) is True,
             account_is_active=lambda account: account in {"acct_a", "acct_b"},
             audit=lambda *args: None)
-        port = ledger.port_for("maily")
+        port = ledger.for_plugin("maily")
         approved["maily"] = False
         with self.assertRaises(CustomerStorageError) as denied:
             port.record(resource_id="mail-a1", usage_bytes=5)

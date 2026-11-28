@@ -145,15 +145,17 @@ class SQLiteCustomerStorage:
             raise CustomerStorageError("storage_resource_unavailable")
         return row
 
-    def port_for(self, plugin_id):
-        """Return a provider-bound API; callers cannot claim another provider."""
+    def _port_for(self, plugin_id):
+        """Build a provider-bound API after the host checks its allowlist."""
         if (not isinstance(plugin_id, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,62}", plugin_id)
                 or self._plugin_is_active(plugin_id) is not True
                 or self._plugin_port_is_approved(plugin_id, "core.customer_storage") is not True):
             raise CustomerStorageError("storage_port_not_approved")
         return CustomerStorageProviderPort(self, plugin_id)
 
-    __call__ = port_for
+    def for_plugin(self, plugin_id):
+        """Plugin Manager hook: only give a provider its own scoped port."""
+        return self._port_for(plugin_id)
 
     def record_measurement(self, provider_id, *, resource_id, usage_bytes,
                            assigned_bytes=None, state="measured", measured_at=None):
@@ -428,13 +430,22 @@ class SQLiteCustomerStorage:
 class CustomerStorageProviderPort:
     """Narrow provider interface; no quota writes or account enumeration."""
 
+    __slots__ = ("_ledger", "_plugin_id")
+
     def __init__(self, ledger, plugin_id):
         self._ledger = ledger
         self._plugin_id = plugin_id
 
+    def __getattribute__(self, name):
+        if name in {"_ledger", "_plugin_id"}:
+            raise AttributeError("provider port internals are host-only")
+        return object.__getattribute__(self, name)
+
     def record(self, *, resource_id, usage_bytes, assigned_bytes=None,
                state="measured", measured_at=None):
-        return self._ledger.record_measurement(
-            self._plugin_id, resource_id=resource_id,
+        ledger = object.__getattribute__(self, "_ledger")
+        plugin_id = object.__getattribute__(self, "_plugin_id")
+        return ledger.record_measurement(
+            plugin_id, resource_id=resource_id,
             usage_bytes=usage_bytes, assigned_bytes=assigned_bytes,
             state=state, measured_at=measured_at)
