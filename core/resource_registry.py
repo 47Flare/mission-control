@@ -98,6 +98,25 @@ class ResourceRelation:
     revision: int
 
 
+@dataclass(frozen=True)
+class ResourceStatus:
+    """Account-scoped, sanitized effective lifecycle state for a resource."""
+    id: str
+    type: str
+    provider_id: str
+    service_id: str
+    status: str
+    provider_epoch: int
+    current_provider_epoch: int | None
+    provider_active: bool
+    plugin_active: bool
+    service_active: bool
+    effective_status: str
+    reason_code: str | None
+    last_validated_at: str
+    updated_at: str
+
+
 class ResourceRegistryError(RuntimeError):
     """Base class for fail-closed registry errors."""
 
@@ -825,6 +844,88 @@ class PluginResourceRegistryView:
         self._read_audit(account_id, row["resource_type"], authorized_permission, 1,
                          administrative=administrative)
         return self._store._resource(row)
+
+    def inspect_status(self, resource_id, *, context):
+        """Inspect lifecycle state of this provider's resource in one account.
+
+        This diagnostic read is Superadmin-only and does not revive, mutate,
+        or make an unavailable resource operational. Unknown, foreign-account,
+        foreign-provider, and unapproved resource IDs are indistinguishable.
+        """
+        resource_id = _text(resource_id, "resource_id", 64)
+        identity = self._identity.current_identity()
+        resolver = self._account_context_resolver
+        if (identity is None or identity.authenticated is not True
+                or identity.role != "superadmin"
+                or not isinstance(context, ClientContext)
+                or not isinstance(context.access_account_id, str)
+                or not context.access_account_id or not callable(resolver)):
+            self._read_audit(None, "resource", "admin:accounts:view", 0,
+                             event="resource.admin_denied")
+            raise ResourceRegistryDenied("administrative_context_required")
+        try:
+            client = resolver(context.access_account_id)
+        except Exception:
+            client = None
+        if client != context:
+            self._read_audit(None, "resource", "admin:accounts:view", 0,
+                             event="resource.admin_denied")
+            raise ResourceRegistryDenied("administrative_context_invalid")
+        account_id = client.access_account_id
+        db = self._store._connect()
+        try:
+            row = db.execute(
+                "SELECT r.id,r.resource_type,r.account_id,r.provider_id,r.service_id,"
+                "r.provider_epoch,r.status,r.last_validated_at,r.updated_at,"
+                "p.active AS provider_active,p.epoch AS current_provider_epoch "
+                "FROM core_resources r LEFT JOIN resource_registry_providers p "
+                "ON p.plugin_id=r.provider_id WHERE r.id=? AND r.account_id=? "
+                "AND r.provider_id=?",
+                (resource_id, account_id, self.plugin_id)).fetchone()
+        finally:
+            db.close()
+        if row is None or row["resource_type"] not in self._readable_types:
+            self._read_audit(account_id, "resource", "admin:accounts:view", 0,
+                             administrative=True, event="resource.admin_status_inspected")
+            return None
+
+        provider_active = row["provider_active"] == 1
+        plugin_active = self._active_plugin(row["provider_id"]) is True
+        service_active = self._store._service_is_active(
+            account_id, row["service_id"], row["provider_id"]) is True
+        record_status = row["status"]
+        provider_epoch = row["provider_epoch"]
+        current_epoch = row["current_provider_epoch"]
+        if record_status == "revoked":
+            reason_code = "resource_revoked"
+        elif current_epoch is None:
+            reason_code = "provider_missing"
+        elif not provider_active:
+            reason_code = "provider_inactive"
+        elif current_epoch != provider_epoch:
+            reason_code = "provider_epoch_mismatch"
+        elif record_status != "active":
+            reason_code = {
+                "unavailable": "resource_unavailable",
+                "stale": "resource_stale",
+            }.get(record_status, "resource_not_active")
+        elif not plugin_active:
+            reason_code = "plugin_inactive"
+        elif not service_active:
+            reason_code = "service_inactive"
+        else:
+            reason_code = None
+        self._read_audit(account_id, row["resource_type"], "admin:accounts:view", 1,
+                         administrative=True, event="resource.admin_status_inspected")
+        return ResourceStatus(
+            id=row["id"], type=row["resource_type"], provider_id=row["provider_id"],
+            service_id=row["service_id"], status=record_status,
+            provider_epoch=provider_epoch, current_provider_epoch=current_epoch,
+            provider_active=provider_active, plugin_active=plugin_active,
+            service_active=service_active,
+            effective_status="available" if reason_code is None else "unavailable",
+            reason_code=reason_code,
+            last_validated_at=row["last_validated_at"], updated_at=row["updated_at"])
 
     def related(self, resource_id, relation_type, *, permission, context=None):
         resource_id = _text(resource_id, "resource_id", 64)

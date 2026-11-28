@@ -5,6 +5,8 @@
 
 Esta extensão acrescenta o parâmetro opcional `context` aos métodos de leitura do SDK. As chamadas atuais de clientes, sem esse parâmetro, mantêm o comportamento. A extensão não cria acesso global, não altera escritas do Registry e não dá aos plugins uma sessão de cliente.
 
+Para consultar o estado efetivo de uma referência do próprio provider em contexto Superadmin, ver [`PLUGIN_RESOURCE_ADMIN_STATUS_V1.md`](PLUGIN_RESOURCE_ADMIN_STATUS_V1.md). Essa leitura diagnóstica é read-only e não altera a semântica de `discover`, `get` ou `related`.
+
 ## Pré-requisitos do host
 
 O host tem de aprovar `core.account_context` na allowlist da distribuição e aprovar os tipos/relações de leitura em `PluginSource.resource_read_types` e `resource_read_relations`. A permissão não pode ser autoaprovada pelo manifesto. A conta selecionada tem de estar ativa e o Superadmin tem de passar a autorização Core `admin:accounts:view`.

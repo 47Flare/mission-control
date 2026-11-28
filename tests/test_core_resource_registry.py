@@ -233,6 +233,77 @@ class ResourceRegistryTests(unittest.TestCase):
                             for request in self.auth.requests))
         self.assertEqual(relation_a.account_id, "acct_a")
 
+    def test_admin_status_reports_provider_epoch_without_reviving_resource_or_leaking_accounts(self):
+        resource = self.register("filer", "acct_a", "hosting", "hosting-a",
+                                 {"label": "hosting-a"})
+        self.identity.role = "superadmin"
+        self.allow("acct_a", "admin:accounts:view")
+        context_a = self.account_context_resolver("acct_a")
+
+        current = self.views["filer"].inspect_status(
+            resource.id, context=context_a)
+        self.assertEqual(current.effective_status, "available")
+        self.assertIsNone(current.reason_code)
+        self.assertEqual(current.provider_epoch, current.current_provider_epoch)
+
+        # Deactivation makes the old record unavailable. Reactivation advances
+        # the provider epoch; administrative inspection explains, but does not
+        # revive, that reference.
+        self.active["filer"] = False
+        self.registry.synchronize_lifecycle(self.active)
+        self.active["filer"] = True
+        self.registry.synchronize_lifecycle(self.active)
+        stale = self.views["filer"].inspect_status(
+            resource.id, context=context_a)
+        self.assertEqual(stale.status, "unavailable")
+        self.assertEqual(stale.effective_status, "unavailable")
+        self.assertEqual(stale.reason_code, "provider_epoch_mismatch")
+        self.assertGreater(stale.current_provider_epoch, stale.provider_epoch)
+        self.assertTrue(stale.provider_active)
+        self.assertIsNone(self.views["filer"].get(
+            resource.id, permission="filer:read", context=context_a))
+
+        self.allow("acct_b", "admin:accounts:view")
+        context_b = self.account_context_resolver("acct_b")
+        self.assertIsNone(self.views["filer"].inspect_status(
+            resource.id, context=context_b))
+        admin_audit = [row for row in self.registry.audit_rows()
+                       if row["event"] == "resource.admin_status_inspected"]
+        self.assertGreaterEqual(len(admin_audit), 2)
+        self.assertTrue(all(row["entity_id"] in {"hosting", "resource"}
+                            for row in admin_audit))
+        self.assertFalse(any(resource.id in row["entity_id"]
+                             for row in admin_audit))
+
+        self.identity.role = "client"
+        self.identity.account = "acct_a"
+        with self.assertRaises(ResourceRegistryDenied):
+            self.views["filer"].inspect_status(
+                resource.id, context=None)
+
+    def test_admin_status_uses_account_view_without_plugin_permission(self):
+        self.active["servers-manager"] = True
+        self.registry.synchronize_lifecycle(self.active)
+        service_id = "servers-manager-acct_a"
+        self.service_map[("acct_a", service_id)] = "servers-manager"
+        servers_manifest = manifest(
+            "servers-manager", permissions=(), services=("servers-manager.inventory",),
+            resource_types=({"id": "hosting", "version": "1.0.0",
+                             "metadata": {"label": "string"}},))
+        servers_view = self.view("servers-manager", servers_manifest,
+                                 readable=("hosting",))
+        hosting = servers_view.register(
+            "acct_a", service_id, "hosting", "synthetic-hosting",
+            {"label": "Synthetic hosting"})
+        self.identity.role = "superadmin"
+        self.allow("acct_a", "admin:accounts:view")
+        account_context = self.account_context_resolver("acct_a")
+
+        state = servers_view.inspect_status(hosting.id, context=account_context)
+
+        self.assertEqual(state.effective_status, "available")
+        self.assertIsNone(state.reason_code)
+
     def test_admin_context_is_revalidated_and_rejects_forged_client_or_inactive_account(self):
         resource = self.register("domainer", "acct_a", "domain", "domain-a",
                                  {"fqdn": "a.example"})

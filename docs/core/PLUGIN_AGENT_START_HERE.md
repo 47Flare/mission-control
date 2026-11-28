@@ -70,6 +70,7 @@ Cada distribuição tem `pyproject.toml`, package Python e `manifest.json`; decl
 - `email_integrations`, `email_templates`, `events` e `ai_actions`: metadata declarativa, sujeita aos limites abaixo.
 - `assistant_actions`: contrato experimental tipado; ver [PLUGIN_ASSISTANT_ACTIONS_EXPERIMENTAL.md](PLUGIN_ASSISTANT_ACTIONS_EXPERIMENTAL.md).
 - `resource_registry` versão 1: extensão implementada e publicada no Core DEV; declara tipos e relações fornecidos pelo plugin. Não concede acesso de leitura; os scopes consumidores são aprovados pelo host. Guia e API: [PLUGIN_RESOURCE_DISCOVERY.md](PLUGIN_RESOURCE_DISCOVERY.md).
+- Leituras administrativas de estado de recursos: contrato aditivo read-only para Superadmin, limitado à conta selecionada e aos recursos do próprio provider; ver [PLUGIN_RESOURCE_ADMIN_STATUS_V1.md](PLUGIN_RESOURCE_ADMIN_STATUS_V1.md).
 
 Implemente `create_plugin()` e `register(context)`, `initialize(context)`, `shutdown(context)`. Registe blueprints com `context.add_blueprint(...)`; cada endpoint/método tem de ter política explícita. Exemplo:
 
