@@ -183,18 +183,28 @@ def _send_invite(store, identity, user_id):
     return result.state
 
 
+_RESOURCE_TYPE_PRESENTATION = {
+    "server": ("sites", "Servidor", "Server"),
+    "virtual_machine": ("sites", "Máquina virtual", "Virtual machine"),
+    "vm": ("sites", "Máquina virtual", "Virtual machine"),
+    "container": ("sites", "Container", "Container"),
+    "hosting": ("sites", "Alojamento", "Hosting"),
+    "site": ("sites", "Site", "Site"),
+    "domain": ("domains", "Domínio", "Domain"),
+    "directory": ("other", "Diretório", "Directory"),
+    "database_service": ("databases", "Serviço de bases de dados", "Database service"),
+    "database": ("databases", "Base de dados", "Database"),
+    "maily.domain": ("email", "Domínio de email", "Email domain"),
+    "maily.mailbox": ("email", "Caixa de email", "Email mailbox"),
+    "mailbox": ("email", "Caixa de email", "Mailbox"),
+    "email_box": ("email", "Caixa de email", "Mailbox"),
+    "backup": ("backups", "Cópia de segurança", "Backup"),
+    "backup_set": ("backups", "Conjunto de cópias", "Backup set"),
+    "backup_archive": ("backups", "Arquivo de cópias", "Backup archive"),
+}
 _RESOURCE_TYPE_LABELS = {
-    "server": ("Servidor", "Server"),
-    "virtual_machine": ("Máquina virtual", "Virtual machine"),
-    "vm": ("Máquina virtual", "Virtual machine"),
-    "container": ("Container", "Container"),
-    "hosting": ("Alojamento", "Hosting"),
-    "site": ("Site", "Site"),
-    "domain": ("Domínio", "Domain"),
-    "directory": ("Diretório", "Directory"),
-    "database_service": ("Serviço de bases de dados", "Database service"),
-    "database": ("Base de dados", "Database"),
-    "maily.domain": ("Domínio de email", "Email domain"),
+    kind: (presentation[1], presentation[2])
+    for kind, presentation in _RESOURCE_TYPE_PRESENTATION.items()
 }
 _RESOURCE_AREA_LABELS = {
     "sites": ("Sites e alojamento", "Sites and hosting"),
@@ -205,11 +215,19 @@ _RESOURCE_AREA_LABELS = {
     "other": ("Outros recursos", "Other resources"),
 }
 _RESOURCE_AREAS_BY_TYPE = {
-    "server": "sites", "virtual_machine": "sites", "vm": "sites",
-    "container": "sites", "hosting": "sites", "site": "sites",
-    "domain": "domains", "maily.domain": "email",
-    "database_service": "databases", "database": "databases",
+    kind: presentation[0] for kind, presentation in _RESOURCE_TYPE_PRESENTATION.items()
 }
+_STORAGE_RESOURCE_PRESENTATION = {
+    kind: presentation for kind, presentation in _RESOURCE_TYPE_PRESENTATION.items()
+    if kind in {"site", "hosting", "database", "mailbox", "email_box", "maily.mailbox",
+                "backup", "backup_set", "backup_archive"}
+}
+
+
+def _storage_resource_presentation(resource_type):
+    """Single visual classification source for storage Registry resource types."""
+    return _STORAGE_RESOURCE_PRESENTATION.get(resource_type,
+                                              ("other", "Outro recurso", "Other resource"))
 _RESOURCE_AREA_PLUGIN_IDS = {
     "sites": ("servers-manager", "sftp-manager"),
     "domains": ("domain-watcher",),
@@ -396,6 +414,25 @@ def register_phase_b_routes(app, store, *, customer_storage=None):
                 "assigned": size_label(storage_summary["assigned_quota_bytes"]),
                 "available": size_label(storage_summary["available_bytes"]),
                 "backup": size_label(storage_summary["backup_usage"]["total_bytes"]),
+                "backup_known_display": scaled_bytes(storage_summary["backup_usage"]["known_bytes"]),
+                "estimated": size_label(storage_summary["estimated_usage"]["known_bytes"]),
+                "estimated_display": (
+                    scaled_bytes(storage_summary["estimated_usage"]["known_bytes"])
+                    if storage_summary["estimated_usage"]["resource_count"]
+                    else "Sem estimativa / No estimate"),
+                "estimated_resources": storage_summary["estimated_usage"]["resource_count"],
+                "estimated_unknown": storage_summary["estimated_usage"]["unknown_resources"],
+                "email_count": storage_summary["email"]["mailbox_count"],
+                "email_assigned": size_label(storage_summary["email"]["assigned_bytes"]),
+                "email_assigned_display": scaled_bytes(storage_summary["email"]["assigned_bytes"]),
+                "email_measured": size_label(storage_summary["email"]["measured_usage"]["total_bytes"]),
+                "email_measured_display": (
+                    scaled_bytes(storage_summary["email"]["measured_usage"]["total_bytes"])
+                    if storage_summary["email"]["measured_usage"]["total_bytes"] is not None
+                    else "Incompleto / Incomplete"),
+                "email_unknown": storage_summary["email"]["measured_usage"]["unknown_resources"],
+                "email_available": size_label(storage_summary["email"]["available_bytes"]),
+                "email_available_display": scaled_bytes(storage_summary["email"]["available_bytes"]),
                 "unknown": storage_summary["usage"]["unknown_resources"],
                 "resources": storage_summary["usage"]["resource_count"],
                 "complete": storage_summary["usage"]["complete"],
@@ -415,13 +452,20 @@ def register_phase_b_routes(app, store, *, customer_storage=None):
             }
             storage_rows = tuple({
                 "type": row["type"],
-                "type_label": {"site": "Site", "hosting": "Alojamento / Hosting",
-                               "database": "Base de dados / Database",
-                               "mailbox": "Caixa de email / Mailbox",
-                               "email_box": "Caixa de email / Mailbox"}.get(row["type"], "Cópia de segurança / Backup"),
+                "area": _storage_resource_presentation(row["type"])[0],
+                "type_label_pt": _storage_resource_presentation(row["type"])[1],
+                "type_label_en": _storage_resource_presentation(row["type"])[2],
                 "usage": size_label(row["usage_bytes"]),
+                "usage_display": scaled_bytes(row["usage_bytes"]),
                 "assigned": size_label(row["assigned_bytes"]),
+                "assigned_display": scaled_bytes(row["assigned_bytes"]),
                 "state": row["state"],
+                "state_pt": {"measured": "Medido", "estimated": "Estimado",
+                             "unavailable": "Indisponível", "stale": "Desatualizado"}.get(
+                                 row["state"], "Desconhecido"),
+                "state_en": {"measured": "Measured", "estimated": "Estimated",
+                             "unavailable": "Unavailable", "stale": "Stale"}.get(
+                                 row["state"], "Unknown"),
                 "measured_at": row["measured_at"] or "Nunca / Never",
             } for row in storage_rows)
 

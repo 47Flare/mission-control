@@ -178,6 +178,102 @@ class CustomerStorageTests(unittest.TestCase):
         self.assertEqual(self.ledger.account_summary("acct_a")["usage"]["known_bytes"], 0)
         self.assertEqual(self.ledger.account_summary("acct_b")["usage"]["known_bytes"], 456)
 
+    def test_unavailable_then_valid_measurement_replaces_projection_and_keeps_history(self):
+        self._seed("acct_a", "mail-transition", "maily.mailbox", "maily")
+        port = self.ledger.for_plugin("maily")
+        port.record(resource_id="mail-transition", usage_bytes=None, state="unavailable")
+        after_unavailable = self.ledger.account_summary("acct_a")
+        self.assertEqual(after_unavailable["email"]["measured_usage"]["unknown_resources"], 7)
+        port.record(resource_id="mail-transition", usage_bytes=0, assigned_bytes=99,
+                    state="measured")
+        after_valid = self.ledger.account_summary("acct_a")
+        self.assertEqual(after_valid["email"]["measured_usage"]["known_bytes"], 0)
+        self.assertEqual(after_valid["email"]["measured_usage"]["unknown_resources"], 6)
+        db = self.registry._connect()
+        try:
+            events = db.execute("""SELECT state,usage_bytes
+                FROM core_customer_storage_measurement_history
+                WHERE resource_id=? ORDER BY measurement_id""", ("mail-transition",)).fetchall()
+        finally:
+            db.close()
+        self.assertEqual([(row["state"], row["usage_bytes"]) for row in events],
+                         [("unavailable", None), ("measured", 0)])
+
+    def test_later_unavailable_measurement_blocks_reuse_of_prior_value(self):
+        self._seed("acct_a", "mail-latest-unavailable", "maily.mailbox", "maily")
+        port = self.ledger.for_plugin("maily")
+        port.record(resource_id="mail-latest-unavailable", usage_bytes=81,
+                    state="measured")
+        port.record(resource_id="mail-latest-unavailable", usage_bytes=None,
+                    state="unavailable")
+        result = self.ledger.account_summary("acct_a")
+        self.assertEqual(result["email"]["measured_usage"]["known_bytes"], 0)
+        self.assertEqual(result["email"]["measured_usage"]["unknown_resources"], 7)
+        summary, rows = self.ledger.account_resource_rows("acct_a")
+        row = next(item for item in rows if item["type"] == "maily.mailbox"
+                   and item["state"] == "unavailable")
+        self.assertIsNone(row["usage_bytes"])
+
+    def test_estimates_are_separate_from_measured_global_usage(self):
+        self._record("sql-manager", "db-a1", 1234, state="estimated")
+        result = self.ledger.account_summary("acct_a")
+        self.assertEqual(result["estimated_usage"]["known_bytes"], 1234)
+        self.assertEqual(result["estimated_usage"]["resource_count"], 1)
+        self.assertEqual(result["estimated_usage"]["unknown_resources"], 1)
+        self.assertEqual(result["usage"]["known_bytes"], 0)
+        self.assertIsNone(result["usage"]["total_bytes"])
+        self.assertEqual(result["usage"]["unknown_resources"], 10)
+
+    def test_revoked_and_inactive_resources_are_excluded_from_current_aggregate(self):
+        self._record("servers-manager", "site-a3", 77)
+        db = self.registry._connect()
+        try:
+            db.execute("UPDATE core_resources SET status='revoked' WHERE id='site-a3'")
+        finally:
+            db.close()
+        result = self.ledger.account_summary("acct_a")
+        self.assertEqual(result["usage"]["known_bytes"], 0)
+        self.assertEqual(result["usage"]["resource_count"], 9)
+
+    def test_backup_archive_is_separately_counted_and_history_is_append_only(self):
+        self._seed("acct_a", "backup-archive-a1", "backup_archive", "backup-manager")
+        port = self.ledger.for_plugin("backup-manager")
+        port.record(resource_id="backup-archive-a1", usage_bytes=100)
+        port.record(resource_id="backup-archive-a1", usage_bytes=200)
+        summary = self.ledger.account_summary("acct_a")
+        self.assertEqual(summary["backup_usage"]["known_bytes"], 200)
+        self.assertIsNone(summary["backup_usage"]["total_bytes"])
+        self.assertEqual(summary["backup_usage"]["unknown_resources"], 1)
+        self.assertEqual(summary["usage"]["known_bytes"], 0)
+        db = self.registry._connect()
+        try:
+            count = db.execute("""SELECT COUNT(*) FROM
+                core_customer_storage_measurement_history WHERE resource_id=?""",
+                               ("backup-archive-a1",)).fetchone()[0]
+        finally:
+            db.close()
+        self.assertEqual(count, 2)
+
+    def test_initialize_migrates_existing_current_projection_once(self):
+        self._record("maily", "mail-a1", 73)
+        db = self.registry._connect()
+        try:
+            db.execute("DROP TABLE core_customer_storage_measurement_history")
+            db.execute("DROP TABLE core_customer_storage_migrations")
+        finally:
+            db.close()
+        self.ledger.initialize_schema()
+        self.ledger.initialize_schema()
+        db = self.registry._connect()
+        try:
+            history = db.execute("""SELECT state,usage_bytes FROM
+                core_customer_storage_measurement_history WHERE resource_id=?""",
+                                 ("mail-a1",)).fetchall()
+        finally:
+            db.close()
+        self.assertEqual([(row["state"], row["usage_bytes"]) for row in history],
+                         [("measured", 73)])
+
     def test_unapproved_plugin_cannot_obtain_customer_storage_port(self):
         approved = {"maily": True}
         ledger = SQLiteCustomerStorage(
@@ -216,13 +312,13 @@ class CustomerStorageTests(unittest.TestCase):
             db.close()
         self.assertEqual((row["usage_bytes"], row["state"]), (19, "measured"))
 
-    def test_disabled_provider_keeps_registered_usage_unknown_not_zero(self):
+    def test_disabled_provider_is_excluded_from_current_usage(self):
         self._record("maily", "mail-a1", 1234, assigned=2048)
         self.plugins.remove("maily")
         result = self.ledger.account_summary("acct_a")
-        self.assertIsNone(result["usage"]["total_bytes"])
+        self.assertEqual(result["usage"]["resource_count"], 4)
         self.assertEqual(result["usage"]["known_bytes"], 0)
-        self.assertEqual(result["usage"]["unknown_resources"], 10)
+        self.assertEqual(result["usage"]["unknown_resources"], 4)
         self.assertIsNone(result["assigned_quota_bytes"])
 
     def test_port_binds_during_composition_but_writes_require_active_plugin(self):

@@ -12,7 +12,8 @@ from core.administration import AdministrationStore
 from core.local_auth import LocalAuthStore
 from core.contracts import PluginManifest
 from core.plugins import PluginSource
-from core.phase_b_routes import _safe_service_label
+from core.phase_b_routes import (_RESOURCE_AREAS_BY_TYPE, _safe_service_label,
+                                 _storage_resource_presentation)
 from core.standalone import create_standalone_app, initialize_standalone_instance
 
 
@@ -178,6 +179,21 @@ class Core2PhaseBTests(unittest.TestCase):
             {"category": "administration"})
         self.assertTrue(any(row["event"] == "customer_storage.quota_updated"
                             for row in logged["events"]))
+
+    def test_storage_resource_types_render_under_the_centralized_category(self):
+        self.assertEqual(_storage_resource_presentation("maily.mailbox"),
+                         ("email", "Caixa de email", "Email mailbox"))
+        self.assertEqual(_storage_resource_presentation("backup_archive"),
+                         ("backups", "Arquivo de cópias", "Backup archive"))
+        self.assertEqual(_RESOURCE_AREAS_BY_TYPE["maily.mailbox"], "email")
+        self.assertEqual(_RESOURCE_AREAS_BY_TYPE["backup_archive"], "backups")
+        account_id = self.store.mutate(self.actor, "account_create",
+                                       {"name": "Synthetic Storage Presentation"})
+        response = self.admin.get(
+            f"/dashboard/admin/core/accounts/{account_id}/infrastructure")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Estimativas lógicas (separadas)".encode(), response.data)
+        self.assertIn("Email — caixas".encode(), response.data)
 
     def test_account_access_management_invite_recovery_and_session_revocation_are_scoped(self):
         from core.password_recovery import PasswordRecoveryStore

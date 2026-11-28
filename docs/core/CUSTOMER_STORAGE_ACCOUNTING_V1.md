@@ -25,6 +25,24 @@ customer total in v1. Multiple providers reporting one canonical Registry
 resource update the same row; only the provider that owns that Registry
 resource may report it.
 
+The mutable table is the current projection, keyed by canonical `resource_id`.
+Every accepted report is also appended transactionally to
+`core_customer_storage_measurement_history`, using a monotonic event ID. The
+history table has no Registry foreign key, so removing a resource cannot erase
+its prior measurements. On first startup after this extension, an idempotent
+additive migration copies each pre-existing current row into history once.
+The latest accepted event replaces the current projection, including a later
+`unavailable` event; readers never fall back to an older value. An unavailable
+event for one resource cannot invalidate a newer valid event for another.
+
+Only resources whose Registry status is active, provider is active at the
+current epoch, plugin is applied, and service association is active enter the
+current consumption aggregates. Revoked, stale, unavailable, or otherwise
+inactive Registry resources remain outside current totals. Fresh `measured`
+values alone enter measured subtotals; a measured zero remains a known value.
+Fresh `estimated` database values are shown separately and do not reduce the
+global contracted quota or make measured consumption appear complete.
+
 ## Provider port
 
 Host code exposes `plugin_ports["core.customer_storage"]` as a scoped port.
@@ -45,7 +63,8 @@ port.record(resource_id=registry_resource.id,
 derives account, resource type, service and owner from the Registry. The
 provider may report only a Registry resource it owns and an active service in
 an active account. Each write updates the canonical resource row, so duplicate
-reporting cannot double-count it.
+reporting cannot double-count it. Repeated reports append history while the
+single canonical projection keeps the most recently accepted report.
 
 For an active Registry relation between `site` and `hosting`, the contracted
 roll-up treats the hosting as one storage unit and the linked sites as its
@@ -100,6 +119,13 @@ reported separately. It is unknown if any counted resource lacks a current
 assigned reading. Remaining bytes are shown only when a contracted quota exists
 and every counted resource has a fresh `measured` consumption value. The
 summary also shows the known subtotal and count of unknown resources.
+The customer infrastructure sheet shows mailbox count, assigned mailbox
+quota, measured mailbox use and available mailbox space separately. Database
+logical estimates have a separate subtotal. The global summary labels measured
+and estimated values separately; a resource without a fresh measured value
+keeps the global measured total incomplete. Type-to-category labels have one
+central Core mapping, including `maily.mailbox` under Email and
+`backup_archive` under Backups.
 
 Providers should obtain an assigned service limit through the existing
 `core.service_entitlements` capability and their own declared service key. The

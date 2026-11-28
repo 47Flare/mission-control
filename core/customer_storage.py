@@ -123,7 +123,44 @@ class SQLiteCustomerStorage:
                 );
                 CREATE INDEX IF NOT EXISTS core_customer_storage_account
                     ON core_customer_storage_measurements(account_id,resource_type);
+                CREATE TABLE IF NOT EXISTS core_customer_storage_measurement_history (
+                    measurement_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    resource_id TEXT NOT NULL,
+                    account_id TEXT NOT NULL,
+                    resource_type TEXT NOT NULL,
+                    provider_id TEXT NOT NULL,
+                    usage_bytes INTEGER CHECK(usage_bytes IS NULL OR usage_bytes >= 0),
+                    assigned_bytes INTEGER CHECK(assigned_bytes IS NULL OR assigned_bytes >= 0),
+                    state TEXT NOT NULL CHECK(state IN ('measured','estimated','stale','unavailable')),
+                    measured_at TEXT,
+                    source TEXT NOT NULL,
+                    recorded_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS core_customer_storage_history_resource
+                    ON core_customer_storage_measurement_history(resource_id,measurement_id);
+                CREATE TABLE IF NOT EXISTS core_customer_storage_migrations (
+                    name TEXT PRIMARY KEY,
+                    applied_at TEXT NOT NULL
+                );
             """)
+            # Preserve the pre-history current projection once. No FK is used
+            # in the history table so deleting a Registry resource cannot erase
+            # its past measurement events.
+            db.execute("BEGIN IMMEDIATE")
+            migrated = db.execute(
+                "SELECT 1 FROM core_customer_storage_migrations WHERE name=?",
+                ("measurement-history-v1",)).fetchone()
+            if migrated is None:
+                now = _utc_now().isoformat(timespec="seconds")
+                db.execute("""INSERT INTO core_customer_storage_measurement_history
+                    (resource_id,account_id,resource_type,provider_id,usage_bytes,
+                     assigned_bytes,state,measured_at,source,recorded_at)
+                    SELECT resource_id,account_id,resource_type,provider_id,usage_bytes,
+                           assigned_bytes,state,measured_at,source,updated_at
+                    FROM core_customer_storage_measurements""")
+                db.execute("INSERT INTO core_customer_storage_migrations(name,applied_at) VALUES(?,?)",
+                           ("measurement-history-v1", now))
+            db.commit()
             version = db.execute(
                 "SELECT version FROM core_customer_storage_schema LIMIT 1").fetchone()
             if version is None or version[0] != 1:
@@ -189,6 +226,13 @@ class SQLiteCustomerStorage:
             resource = self._resource(db, provider_id, resource_id)
             if resource["resource_type"] not in _COUNTED_TYPES | _BACKUP_TYPES:
                 raise CustomerStorageError("storage_resource_type_not_supported")
+            recorded_at = _utc_now().isoformat(timespec="seconds")
+            values = (resource_id, resource["account_id"], resource["resource_type"], provider_id,
+                      usage_bytes, assigned_bytes, state, measured, provider_id, recorded_at)
+            db.execute("""INSERT INTO core_customer_storage_measurement_history
+                       (resource_id,account_id,resource_type,provider_id,usage_bytes,
+                        assigned_bytes,state,measured_at,source,recorded_at)
+                       VALUES(?,?,?,?,?,?,?,?,?,?)""", values)
             db.execute("""INSERT INTO core_customer_storage_measurements
                        (resource_id,account_id,resource_type,provider_id,usage_bytes,
                         assigned_bytes,state,measured_at,source,updated_at)
@@ -199,9 +243,7 @@ class SQLiteCustomerStorage:
                          assigned_bytes=excluded.assigned_bytes,state=excluded.state,
                          measured_at=excluded.measured_at,source=excluded.source,
                          updated_at=excluded.updated_at""",
-                       (resource_id, resource["account_id"], resource["resource_type"], provider_id,
-                        usage_bytes, assigned_bytes, state, measured, provider_id,
-                        _utc_now().isoformat(timespec="seconds")))
+                       values)
             db.commit()
         except Exception:
             db.rollback()
@@ -310,7 +352,7 @@ class SQLiteCustomerStorage:
                     r.status,r.provider_epoch,p.active AS provider_active,p.epoch AS current_epoch
                 FROM core_resources r JOIN resource_registry_providers p
                   ON p.plugin_id=r.provider_id
-                WHERE r.account_id=? AND r.status IN ('active','stale','unavailable')
+                WHERE r.account_id=? AND r.status='active'
                 ORDER BY r.id""", (account_id,)).fetchall()
             quota = db.execute("SELECT quota_bytes,display_unit,updated_at FROM core_customer_storage_quotas WHERE account_id=?",
                                (account_id,)).fetchone()
@@ -337,6 +379,12 @@ class SQLiteCustomerStorage:
         resource_by_id = {}
         now = _utc_now()
         for resource in resources:
+            if (not resource["provider_active"]
+                    or resource["provider_epoch"] != resource["current_epoch"]
+                    or not self._plugin_is_active(resource["provider_id"])
+                    or self._service_is_active(account_id, resource["service_id"],
+                                               resource["provider_id"]) is not True):
+                continue
             resource_by_id[resource["id"]] = resource
             kind = resource["resource_type"]
             if kind in _COUNTED_TYPES:
@@ -373,17 +421,12 @@ class SQLiteCustomerStorage:
             units.append((resource_id, None))
         backups = [(resource, measurement) for resource, measurement in backups]
 
-        def fresh_measured(resource_id, field):
+        def fresh_value(resource_id, field, allowed_states):
             resource = resource_by_id.get(resource_id)
-            if (resource is None or resource["status"] != "active"
-                    or not resource["provider_active"]
-                    or resource["provider_epoch"] != resource["current_epoch"]
-                    or not self._plugin_is_active(resource["provider_id"])
-                    or self._service_is_active(account_id, resource["service_id"],
-                                               resource["provider_id"]) is not True):
+            if resource is None:
                 return None
             measurement = measurements.get(resource_id)
-            if measurement is None or measurement["state"] != "measured":
+            if measurement is None or measurement["state"] not in allowed_states:
                 return None
             value = measurement[field]
             timestamp = measurement["measured_at"]
@@ -397,6 +440,12 @@ class SQLiteCustomerStorage:
                     or now - observed > timedelta(days=self.freshness_days)):
                 return None
             return value
+
+        def fresh_measured(resource_id, field):
+            return fresh_value(resource_id, field, {"measured"})
+
+        def fresh_estimated(resource_id, field):
+            return fresh_value(resource_id, field, {"estimated"})
 
         def aggregate(items, *, canonical_units=False):
             total_known = 0
@@ -430,6 +479,40 @@ class SQLiteCustomerStorage:
 
         usage = aggregate(units, canonical_units=True)
         backup_usage = aggregate(backups)
+        email_resources = [resource_id for resource_id, resource in active.items()
+                           if resource["resource_type"] in {"mailbox", "email_box", "maily.mailbox"}]
+        database_resources = [resource_id for resource_id, resource in active.items()
+                              if resource["resource_type"] == "database"]
+
+        def resource_aggregate(resource_ids, reader):
+            values = [reader(resource_id, "usage_bytes") for resource_id in resource_ids]
+            known = sum(value for value in values if value is not None)
+            unknown = sum(value is None for value in values)
+            return {"known_bytes": known, "complete": bool(values) and unknown == 0,
+                    "unknown_resources": unknown, "resource_count": len(values),
+                    "total_bytes": known if values and unknown == 0 else None}
+
+        email_usage = resource_aggregate(email_resources, fresh_measured)
+        estimate_values = [fresh_estimated(resource_id, "usage_bytes")
+                           for resource_id in database_resources]
+        estimated_known = sum(value for value in estimate_values if value is not None)
+        estimated_missing = sum(value is None for value in estimate_values)
+        database_estimated = {
+            "known_bytes": estimated_known,
+            "complete": bool(database_resources) and estimated_missing == 0,
+            "unknown_resources": estimated_missing,
+            "resource_count": sum(value is not None for value in estimate_values),
+            "expected_resources": len(database_resources),
+            "total_bytes": estimated_known if database_resources and estimated_missing == 0 else None,
+        }
+        email_assigned = [fresh_value(resource_id, "assigned_bytes", {"measured", "estimated"})
+                          for resource_id in email_resources]
+        email_assigned_unknown = sum(value is None for value in email_assigned)
+        email_assigned_total = (sum(value for value in email_assigned if value is not None)
+                                if email_assigned and not email_assigned_unknown else None)
+        email_available = (email_assigned_total - email_usage["total_bytes"]
+                           if email_assigned_total is not None
+                           and email_usage["total_bytes"] is not None else None)
         assigned_known = bool(units)
         assigned = 0
         for primary, fallback in units:
@@ -449,6 +532,12 @@ class SQLiteCustomerStorage:
             "quota_unit": quota["display_unit"] if quota else None,
             "quota_updated_at": quota["updated_at"] if quota else None,
             "usage": usage,
+            "estimated_usage": database_estimated,
+            "email": {"mailbox_count": len(email_resources),
+                      "assigned_bytes": email_assigned_total,
+                      "assigned_unknown_resources": email_assigned_unknown,
+                      "measured_usage": email_usage,
+                      "available_bytes": email_available},
             "assigned_quota_bytes": assigned if assigned_known else None,
             "assigned_quota_complete": assigned_known,
             "available_bytes": remaining,
@@ -471,7 +560,7 @@ class SQLiteCustomerStorage:
                   ON p.plugin_id=r.provider_id
                 LEFT JOIN core_customer_storage_measurements m
                   ON m.resource_id=r.id AND m.account_id=r.account_id
-                WHERE r.account_id=? AND r.status IN ('active','stale','unavailable')
+                WHERE r.account_id=? AND r.status IN ('active','stale','unavailable','revoked')
                 ORDER BY r.id""", (account_id,)).fetchall()
         finally:
             db.close()
@@ -485,12 +574,26 @@ class SQLiteCustomerStorage:
                            and self._plugin_is_active(row["provider_id"])
                            and self._service_is_active(account_id, row["service_id"],
                                                        row["provider_id"]) is True)
+            state = row["state"] if row["state"] else "unavailable"
+            usage = row["usage_bytes"]
+            assigned = row["assigned_bytes"]
+            measured_at = row["measured_at"]
+            if operational and state in {"measured", "estimated"}:
+                try:
+                    observed = datetime.fromisoformat(measured_at.replace("Z", "+00:00"))
+                    fresh = (observed <= _utc_now() + timedelta(minutes=5)
+                             and _utc_now() - observed <= timedelta(days=self.freshness_days))
+                except (ValueError, TypeError, AttributeError):
+                    fresh = False
+                if not fresh:
+                    state, usage, assigned = "stale", None, None
+            elif not operational:
+                state, usage, assigned = "unavailable", None, None
             result.append({"type": row["resource_type"],
-                           "usage_bytes": row["usage_bytes"] if operational else None,
-                           "assigned_bytes": row["assigned_bytes"] if operational else None,
-                           "state": (row["state"] if operational and row["state"]
-                                     else "unavailable"),
-                           "measured_at": row["measured_at"] if operational else None})
+                           "usage_bytes": usage if operational else None,
+                           "assigned_bytes": assigned if operational else None,
+                           "state": state,
+                           "measured_at": measured_at if operational else None})
         return summary, tuple(result)
 
 
