@@ -139,6 +139,8 @@ class TickerPlugin:
             'ticket_reply': {'POST': 'ticker:reply'},
             'ticket_note': {'POST': 'ticker:manage'},
             'ticket_update': {'POST': 'ticker:manage'},
+            'ticket_assign': {'POST': 'ticker:manage'},
+            'ticket_unassign': {'POST': 'ticker:manage'},
             'triage_list': {'GET': 'ticker:manage'},
             'triage_resolve': {'POST': 'ticker:manage'},
             'outbox_list': {'GET': 'ticker:manage'},

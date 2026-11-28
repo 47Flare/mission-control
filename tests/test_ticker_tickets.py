@@ -139,7 +139,7 @@ class TicketDomainTests(unittest.TestCase):
             versions = db.execute('SELECT version FROM ticker_schema_migrations').fetchall()
         finally:
             db.close()
-        self.assertEqual([row['version'] for row in versions], [1])
+        self.assertEqual([row['version'] for row in versions], [1, 2])
 
     def test_plugin_storage_migration_failure_rolls_back_partial_schema(self):
         class PluginStorage:
@@ -165,7 +165,27 @@ class TicketDomainTests(unittest.TestCase):
         recovered.initialize()
         db=recovered._connect()
         try:
-            self.assertEqual(db.execute('SELECT version FROM ticker_schema_migrations').fetchone()[0],1)
+            self.assertEqual(db.execute('SELECT version FROM ticker_schema_migrations ORDER BY version DESC').fetchone()[0],2)
+        finally:
+            db.close()
+
+    def test_existing_schema_v1_migrates_to_v2_without_losing_tickets(self):
+        ticket=self.service.create(self.client,'acct-a','Pre-upgrade ticket','Preserved')
+        db=self.repository._connect()
+        try:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute('DROP INDEX ticker_tickets_assignee_updated')
+            db.execute('ALTER TABLE ticker_tickets DROP COLUMN assignee_ref')
+            db.execute('DELETE FROM ticker_schema_migrations WHERE version=2')
+            db.commit()
+        finally:
+            db.close()
+        self.repository.initialize()
+        restored=self.repository.get_ticket(ticket.id)
+        self.assertEqual((restored.subject,restored.assignee_ref),('Pre-upgrade ticket',None))
+        db=self.repository._connect()
+        try:
+            self.assertEqual(db.execute('SELECT MAX(version) FROM ticker_schema_migrations').fetchone()[0],2)
         finally:
             db.close()
 
@@ -175,6 +195,45 @@ class TicketDomainTests(unittest.TestCase):
         with self.assertRaises(PermissionError): self.service.get(other, ticket.id)
         self.auth.denied.add(('client-user', 'ticker:reply', 'acct-a'))
         with self.assertRaises(PermissionError): self.service.reply(self.client, ticket.id, 'reply')
+
+    def test_admin_assignment_takeover_unassign_and_self_filter_are_audited(self):
+        class Audit:
+            def __init__(self): self.events=[]
+            def emit(self,event,fields,*,context=None): self.events.append((event,fields))
+        audit=Audit()
+        service=TicketService(self.repository,self.auth,audit_sink=audit)
+        ticket=service.create(self.client,'acct-a','Assignment','Private body')
+        assigned=service.assign_to_self(self.admin,ticket.id)
+        self.assertEqual(assigned.assignee_ref,service._identity_ref(self.admin.user_id))
+        self.assertEqual([item.id for item in service.list(self.admin,assignee='mine')],[ticket.id])
+        self.assertEqual(service.list(self.admin,assignee='unassigned'),())
+        second_admin=TicketActor('second-admin','admin-account',True)
+        reassigned=service.assign_to_self(second_admin,ticket.id)
+        self.assertEqual(reassigned.assignee_ref,service._identity_ref(second_admin.user_id))
+        self.assertEqual([item.id for item in service.list(self.admin,assignee='mine')],[])
+        self.assertEqual([item['action'] for item in service.events(self.admin,ticket.id)][-2:],['assigned','reassigned'])
+        service.unassign(self.admin,ticket.id)
+        self.assertIsNone(self.repository.get_ticket(ticket.id).assignee_ref)
+        self.assertEqual([item.id for item in service.list(self.admin,assignee='unassigned')],[ticket.id])
+        self.assertEqual([event for event,_fields in audit.events],
+                         ['ticket.created','ticket.assigned','ticket.reassigned','ticket.unassigned'])
+        self.assertNotIn(self.admin.user_id,repr(audit.events))
+        self.assertNotIn('Private body',repr(audit.events))
+
+    def test_clients_cannot_assign_or_filter_administrative_assignees(self):
+        ticket=self.service.create(self.client,'acct-a','Client ticket','Details')
+        with self.assertRaises(PermissionError): self.service.assign_to_self(self.client,ticket.id)
+        with self.assertRaises(PermissionError): self.service.unassign(self.client,ticket.id)
+        with self.assertRaises(PermissionError): self.service.list(self.client,assignee='mine')
+        self.assertIsNone(self.repository.get_ticket(ticket.id).assignee_ref)
+
+    def test_assignee_filter_and_assignment_never_cross_account_scope(self):
+        ticket_a=self.service.create(self.client,'acct-a','A ticket','Details')
+        client_b=TicketActor('client-b','acct-b')
+        ticket_b=self.service.create(client_b,'acct-b','B ticket','Details')
+        self.service.assign_to_self(self.admin,ticket_a.id)
+        self.assertEqual([ticket.id for ticket in self.service.list(client_b)],[ticket_b.id])
+        self.assertNotIn(ticket_a.id,[ticket.id for ticket in self.service.list(client_b)])
 
     def test_superadmin_requires_registered_admin_and_manage_grants_for_queries_and_actions(self):
         ticket = self.service.create(self.client, 'acct-a', 'Admin access', 'Details')

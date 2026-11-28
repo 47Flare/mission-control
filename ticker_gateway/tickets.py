@@ -34,6 +34,7 @@ class Ticket:
     status: str
     created_at: str
     updated_at: str
+    assignee_ref: str | None = None
 
 
 @dataclass(frozen=True)
@@ -74,6 +75,8 @@ class TicketRepository(Protocol):
                     references: tuple[str, ...] = ()) -> TicketMessage: ...
     def update_ticket(self, ticket_id: str, actor: TicketActor, status: str | None = None,
                       priority: str | None = None) -> Ticket: ...
+    def set_assignee(self, ticket_id: str, actor: TicketActor,
+                     assignee_ref: str | None) -> tuple[Ticket | None, str | None]: ...
     def ingest_new_ticket(self, source_key: str, owner_account_id: str, subject: str,
                           body: str, actor: TicketActor, message_id: str | None,
                           in_reply_to: str | None, references: tuple[str, ...]) -> Ticket | None: ...
@@ -197,7 +200,11 @@ class TicketService:
         self._register_resource(actor, ticket, client_permission='ticker:view')
         return ticket
 
-    def list(self, actor: TicketActor, *, status=None, priority=None, query=None, limit=100, account_id=None):
+    @staticmethod
+    def _identity_ref(user_id):
+        return hashlib.sha256(str(user_id).encode('utf-8')).hexdigest()
+
+    def list(self, actor: TicketActor, *, status=None, priority=None, query=None, limit=100, account_id=None, assignee=None):
         permission = 'ticker:admin' if actor.is_superadmin else 'ticker:view'
         if status is not None and status not in STATUSES:
             raise ValueError('invalid_status')
@@ -209,13 +216,63 @@ class TicketService:
             raise PermissionError('account_filter_admin_only')
         if account_id is not None and not self.authorization.authorize_ticket(actor,'ticker:manage',account_id):
             raise PermissionError('authorization_denied')
+        assignee_ref = None
+        unassigned = False
+        if assignee is not None:
+            if not actor.is_superadmin or not self.authorization.authorize_ticket(actor, 'ticker:manage'):
+                self._denied(actor, 'filter_assignee', 'ticker:manage')
+                raise PermissionError('admin_only')
+            if assignee == 'mine':
+                assignee_ref = self._identity_ref(actor.user_id)
+            elif assignee == 'unassigned':
+                unassigned = True
+            else:
+                raise ValueError('invalid_assignee_filter')
         rows=self.repository.list_tickets(account_id if actor.is_superadmin and account_id else None if actor.is_superadmin else actor.account_id,
-                                            status, priority, query, max(1, min(int(limit), 200)),actor.is_superadmin)
+                                            status, priority, query, max(1, min(int(limit), 200)),actor.is_superadmin,
+                                            assignee_ref=assignee_ref, unassigned=unassigned)
         if actor.is_superadmin:
             rows=tuple(ticket for ticket in rows if self.authorization.authorize_ticket(actor,'ticker:manage',ticket.owner_account_id))
         for ticket in rows:
             self._register_resource(actor, ticket, client_permission='ticker:view')
         return rows
+
+    def assign_to_self(self, actor, ticket_id):
+        if not actor.is_superadmin or not self.authorization.authorize_ticket(actor, 'ticker:manage'):
+            self._denied(actor, 'assign', 'ticker:manage')
+            raise PermissionError('admin_only')
+        ticket = self.get(actor, ticket_id)
+        if ticket is None:
+            return None
+        if not self.authorization.authorize_ticket(actor, 'ticker:manage', ticket.owner_account_id):
+            self._denied(actor, 'assign', 'ticker:manage', ticket)
+            raise PermissionError('authorization_denied')
+        updated, previous = self.repository.set_assignee(ticket_id, actor, self._identity_ref(actor.user_id))
+        if updated is None:
+            return None
+        if previous != updated.assignee_ref:
+            self._audit(actor, 'ticket.assigned' if previous is None else 'ticket.reassigned',
+                        'updated', 'assign_to_self', updated, permission='ticker:manage',
+                        state=updated.status, category='administration')
+        return updated
+
+    def unassign(self, actor, ticket_id):
+        if not actor.is_superadmin or not self.authorization.authorize_ticket(actor, 'ticker:manage'):
+            self._denied(actor, 'unassign', 'ticker:manage')
+            raise PermissionError('admin_only')
+        ticket = self.get(actor, ticket_id)
+        if ticket is None:
+            return None
+        if not self.authorization.authorize_ticket(actor, 'ticker:manage', ticket.owner_account_id):
+            self._denied(actor, 'unassign', 'ticker:manage', ticket)
+            raise PermissionError('authorization_denied')
+        updated, previous = self.repository.set_assignee(ticket_id, actor, None)
+        if updated is None:
+            return None
+        if previous is not None:
+            self._audit(actor, 'ticket.unassigned', 'updated', 'unassign', updated,
+                        permission='ticker:manage', state=updated.status, category='administration')
+        return updated
 
     def inbound(self, identity: TicketActor, parsed, envelope):
         """Process a verified inbound envelope once; unknown identity remains triage."""
@@ -444,7 +501,7 @@ class SQLiteTicketRepository:
             db.execute('CREATE TABLE IF NOT EXISTS ticker_schema_migrations '
                        '(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)')
             current = db.execute('SELECT COALESCE(MAX(version),0) FROM ticker_schema_migrations').fetchone()[0]
-            if current > 1:
+            if current > 2:
                 raise RuntimeError('ticker_schema_version_newer_than_plugin')
             if current < 1:
                 schema = '''
@@ -517,6 +574,11 @@ class SQLiteTicketRepository:
                 if statement.strip():
                     raise RuntimeError('ticker_migration_incomplete_statement')
                 db.execute('INSERT INTO ticker_schema_migrations(version,applied_at) VALUES(1,?)', (_now(),))
+                current = 1
+            if current < 2:
+                db.execute('ALTER TABLE ticker_tickets ADD COLUMN assignee_ref TEXT')
+                db.execute('CREATE INDEX ticker_tickets_assignee_updated ON ticker_tickets(assignee_ref,updated_at DESC)')
+                db.execute('INSERT INTO ticker_schema_migrations(version,applied_at) VALUES(2,?)', (_now(),))
             db.commit()
         except Exception:
             db.rollback()
@@ -527,7 +589,8 @@ class SQLiteTicketRepository:
     @staticmethod
     def _ticket(row):
         return Ticket(row['id'], row['number'], row['owner_account_id'], row['subject'], row['service'],
-                      row['priority'], row['status'], row['created_at'], row['updated_at']) if row else None
+                      row['priority'], row['status'], row['created_at'], row['updated_at'],
+                      row['assignee_ref'] if 'assignee_ref' in row.keys() else None) if row else None
 
     def create_ticket(self, owner_account_id, subject, service, priority, actor, body,
                       message_id=None, in_reply_to=None, references=()):
@@ -537,7 +600,7 @@ class SQLiteTicketRepository:
             db.execute('BEGIN IMMEDIATE')
             number = db.execute('SELECT COALESCE(MAX(number),0)+1 FROM ticker_tickets').fetchone()[0]
             ticket_id, now = uuid.uuid4().hex, _now()
-            db.execute('INSERT INTO ticker_tickets VALUES(?,?,?,?,?,?,?,?,?,?)',
+            db.execute('INSERT INTO ticker_tickets(id,number,owner_account_id,subject,service,priority,status,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
                        (ticket_id, number, owner_account_id, subject, service, priority, 'open', actor.user_id, now, now))
             db.execute('''INSERT INTO ticker_messages(ticket_id,author_id,body,internal,created_at,message_id,in_reply_to,references_json)
                           VALUES(?,?,?,0,?,?,?,?)''',
@@ -565,7 +628,7 @@ class SQLiteTicketRepository:
                 raise
             number = db.execute('SELECT COALESCE(MAX(number),0)+1 FROM ticker_tickets').fetchone()[0]
             ticket_id, now = uuid.uuid4().hex, _now()
-            db.execute('INSERT INTO ticker_tickets VALUES(?,?,?,?,?,?,?,?,?,?)',
+            db.execute('INSERT INTO ticker_tickets(id,number,owner_account_id,subject,service,priority,status,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
                        (ticket_id, number, owner_account_id, subject, 'other', 'normal', 'open', actor.user_id, now, now))
             db.execute('''INSERT INTO ticker_messages(ticket_id,author_id,body,internal,created_at,message_id,in_reply_to,references_json)
                           VALUES(?,?,?,0,?,?,?,?)''',
@@ -586,11 +649,13 @@ class SQLiteTicketRepository:
         finally: db.close()
 
     def list_tickets(self, owner_account_id=None, status=None, priority=None, query=None, limit=100,
-                     include_internal_search=False):
+                     include_internal_search=False, assignee_ref=None, unassigned=False):
         clauses, args = [], []
         if owner_account_id is not None: clauses.append('owner_account_id=?'); args.append(owner_account_id)
         if status is not None: clauses.append('status=?'); args.append(status)
         if priority is not None: clauses.append('priority=?'); args.append(priority)
+        if assignee_ref is not None: clauses.append('assignee_ref=?'); args.append(assignee_ref)
+        if unassigned: clauses.append('assignee_ref IS NULL')
         if query:
             clauses.append('(subject LIKE ? OR id LIKE ? OR CAST(number AS TEXT) LIKE ? OR EXISTS(SELECT 1 FROM ticker_messages sm WHERE sm.ticket_id=ticker_tickets.id AND sm.body LIKE ?'+('' if include_internal_search else ' AND sm.internal=0')+'))')
             args.extend([f'%{query}%'] * 4)
@@ -965,5 +1030,33 @@ class SQLiteTicketRepository:
             db.commit(); return self._ticket(row)
         except Exception:
             db.rollback(); raise
+        finally:
+            db.close()
+
+    def set_assignee(self, ticket_id, actor, assignee_ref):
+        db = self._connect()
+        try:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT * FROM ticker_tickets WHERE id=?', (ticket_id,)).fetchone()
+            if not row:
+                db.rollback()
+                return None, None
+            previous = row['assignee_ref']
+            if previous != assignee_ref:
+                now = _now()
+                db.execute('UPDATE ticker_tickets SET assignee_ref=?,updated_at=? WHERE id=?',
+                           (assignee_ref, now, ticket_id))
+                action = 'assigned' if previous is None and assignee_ref is not None else (
+                    'unassigned' if assignee_ref is None else 'reassigned')
+                db.execute('INSERT INTO ticker_events(ticket_id,actor_id,action,old_value,new_value,created_at) VALUES(?,?,?,?,?,?)',
+                           (ticket_id, actor.user_id, action,
+                            'unassigned' if previous is None else 'assigned',
+                            'unassigned' if assignee_ref is None else 'assigned', now))
+            row = db.execute('SELECT * FROM ticker_tickets WHERE id=?', (ticket_id,)).fetchone()
+            db.commit()
+            return self._ticket(row), previous
+        except Exception:
+            db.rollback()
+            raise
         finally:
             db.close()

@@ -1,6 +1,6 @@
 {
   "name": "ticker",
-  "version": "1.4.4",
+  "version": "1.4.5",
   "entrypoint": "ticker_gateway:create_plugin",
   "api_min": "1.1.0",
   "api_max": "1.1.0",

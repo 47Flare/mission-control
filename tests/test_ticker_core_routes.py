@@ -92,6 +92,23 @@ class TicketCoreRouteTests(unittest.TestCase):
         self.assertEqual(note.status_code, 403)
         self.assertEqual(update.status_code, 403)
 
+    def test_assignment_routes_are_admin_only_and_render_safe_assignee_label(self):
+        ticket=self.service.create(TicketActor('u1','acct1'),'acct1','Assign me','Details')
+        denied=self.client.post(f'/ticker/{ticket.id}/assign',data={'assignee':'forged-admin'})
+        self.assertEqual(denied.status_code,403)
+        self.assertIsNone(self.repo.get_ticket(ticket.id).assignee_ref)
+        self.identity=SimpleNamespace(subject_id='admin',account_id=None,role='superadmin',authenticated=True)
+        assigned=self.client.post(f'/ticker/{ticket.id}/assign',data={'assignee':'forged-admin'})
+        self.assertEqual(assigned.status_code,303)
+        page=self.client.get('/ticker/'+ticket.id)
+        self.assertEqual(page.status_code,200)
+        self.assertIn(b'Assignee: Me',page.data)
+        self.assertNotIn(b'forged-admin',page.data)
+        self.assertIn(ticket.id,[row.id for row in self.service.list(
+            TicketActor('admin','',True),assignee='mine')])
+        self.assertEqual(self.client.post(f'/ticker/{ticket.id}/unassign').status_code,303)
+        self.assertIsNone(self.repo.get_ticket(ticket.id).assignee_ref)
+
     def test_superadmin_triage_and_outbox_pages_are_available_only_to_admin(self):
         raw=b'From: unknown@example.test\r\nSubject: unknown\r\n\r\nprivate'
         from ticker_gateway.models import EmailOrigin,InboundEnvelope

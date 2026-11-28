@@ -61,7 +61,7 @@ class CoreV1PluginContractTests(unittest.TestCase):
     def test_manifest_matches_core_v1_shape_and_peers_are_optional(self):
         manifest = self.manifest()
         self.assertEqual(manifest['name'], 'ticker')
-        self.assertEqual(manifest['version'], '1.4.4')
+        self.assertEqual(manifest['version'], '1.4.5')
         self.assertEqual(manifest['entrypoint'], 'ticker_gateway:create_plugin')
         self.assertEqual(manifest['api_min'], '1.1.0')
         self.assertEqual(manifest['api_max'], '1.1.0')
@@ -97,6 +97,8 @@ class CoreV1PluginContractTests(unittest.TestCase):
         self.assertEqual(ticket_policies['ticket_list'], {'GET': 'ticker:view'})
         self.assertEqual(ticket_policies['ticket_create'], {'POST': 'ticker:create'})
         self.assertEqual(ticket_policies['ticket_reply'], {'POST': 'ticker:reply'})
+        self.assertEqual(ticket_policies['ticket_assign'], {'POST': 'ticker:manage'})
+        self.assertEqual(ticket_policies['ticket_unassign'], {'POST': 'ticker:manage'})
         self.assertEqual(ticket_policies['triage_resolve'], {'POST': 'ticker:manage'})
         self.assertEqual({item['key'] for item in context.menus}, {'ticker.tickets'})
         # The Core PluginContext owns the before-request authorization guard.
@@ -171,7 +173,7 @@ class CoreV1PluginContractTests(unittest.TestCase):
             adapter.initialize(context)
             db = plugin.ticket_repository._connect()
             try:
-                self.assertEqual(db.execute('SELECT version FROM ticker_schema_migrations').fetchone()[0], 1)
+                self.assertEqual(db.execute('SELECT version FROM ticker_schema_migrations ORDER BY version DESC').fetchone()[0], 2)
                 self.assertIsNone(plugin.ticket_repository.path)
             finally:
                 db.close()

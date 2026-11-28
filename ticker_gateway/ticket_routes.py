@@ -29,13 +29,15 @@ def create_ticket_blueprint(service, identity_provider, smtp_transport=None):
         try:
             rows = service.list(current, status=request.args.get('status'),
                                 priority=request.args.get('priority'), query=request.args.get('q'),
-                                account_id=request.args.get('account_id') or None)
+                                account_id=request.args.get('account_id') or None,
+                                assignee=request.args.get('assignee') or None)
         except PermissionError:
             abort(403)
         except ValueError:
             abort(400)
         return render_template('ticker/tickets.html', tickets=rows, admin=current.is_superadmin,
                                can_manage=(current.is_superadmin and service.authorization.authorize_ticket(current,'ticker:manage')),
+                               current_assignee_ref=service._identity_ref(current.user_id),
                                csrf_token=current_app.jinja_env.globals['core_csrf_token']())
 
     @bp.get('/new')
@@ -73,8 +75,27 @@ def create_ticket_blueprint(service, identity_provider, smtp_transport=None):
         return render_template('ticker/ticket_detail.html', ticket=ticket,
                                messages=service.messages(current, ticket_id), admin=current.is_superadmin,
                                can_manage=(current.is_superadmin and service.authorization.authorize_ticket(current,'ticker:manage')),
+                               current_assignee_ref=service._identity_ref(current.user_id),
                                csrf_token=current_app.jinja_env.globals['core_csrf_token'](),
                                events=service.events(current,ticket_id))
+
+    @bp.post('/<ticket_id>/assign')
+    def ticket_assign(ticket_id):
+        current = actor()
+        if service is None: abort(503)
+        try:
+            service.assign_to_self(current, ticket_id)
+        except PermissionError: abort(403)
+        return redirect(f'/ticker/{ticket_id}', code=303)
+
+    @bp.post('/<ticket_id>/unassign')
+    def ticket_unassign(ticket_id):
+        current = actor()
+        if service is None: abort(503)
+        try:
+            service.unassign(current, ticket_id)
+        except PermissionError: abort(403)
+        return redirect(f'/ticker/{ticket_id}', code=303)
 
     @bp.post('/<ticket_id>/reply')
     def ticket_reply(ticket_id):
