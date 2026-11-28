@@ -23,6 +23,11 @@ _SAFE_ENTITLEMENT_CODES = frozenset({
     "account_context_required", "account_context_invalid", "service_not_active",
     "permission_denied",
 })
+_SAFE_CREATE_REASON_CODES = frozenset({
+    "agent_capabilities_unavailable", "agent_capabilities_invalid",
+    "agent_policy_not_ready", "agent_operation_unsupported",
+    "sftp_hosting_unavailable",
+})
 
 
 def _log_create_failure(stage, exc):
@@ -179,7 +184,7 @@ class SftpManagerPlugin:
                     return redirect(url_for("sftp_manager.hosting_detail",
                         hosting_ref=hosting.hosting_id, lang=self._language(),
                         account_id=hosting.client_id if item.role == "superadmin" else None) + "&unavailable=1", code=303)
-                    return self._friendly_error(409, "hosting_unavailable")
+                return self._friendly_error(409, "hosting_unavailable")
             except SftpOperationUncertain:
                 if not request.is_json:
                     return redirect(url_for("sftp_manager.hosting_detail",
@@ -317,6 +322,7 @@ class SftpManagerPlugin:
                 # Return only the stable, non-secret operational summary.
                 return jsonify({"server_id": hosting.server_id,
                     "reachable": state.get("reachable") is True,
+                    "security_policy_ready": state.get("security_policy_ready") is True,
                     "version": state.get("version") if isinstance(state.get("version"), str) else None,
                     "capabilities": sorted(hosting.capabilities)})
             except Exception:
@@ -721,7 +727,7 @@ class SftpManagerPlugin:
         emit_log = getattr(audit, "emit_log", None)
         if callable(emit_log):
             try:
-                emit_log("create_failed", {
+                event = {
                     "category": "operations",
                     "result": "failed",
                     "severity": "error",
@@ -731,7 +737,11 @@ class SftpManagerPlugin:
                         "state": stage,
                         "status_code": 503,
                     },
-                })
+                }
+                reason_code = getattr(error, "code", None)
+                if reason_code in _SAFE_CREATE_REASON_CODES:
+                    event["reason_code"] = reason_code
+                emit_log("create_failed", event)
             except Exception:
                 pass
 

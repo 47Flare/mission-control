@@ -154,7 +154,8 @@ class Agent:
             "operations": ["create_access", "revoke_access", "replace_key"]}
 
     def status(self, _server_id):
-        return {"reachable": True, "version": "lab"}
+        return {"reachable": True, "version": "lab",
+                "security_policy_ready": True}
 
     def list_accesses(self, _server_id, _administrative_ref):
         return []
@@ -365,8 +366,9 @@ class SftpManagerServiceTests(unittest.TestCase):
             "restricted_sftp": True, "internal_sftp": True, "chroot": True,
             "force_command": True, "shell": True, "password_auth": False,
             "port_forwarding": False, "operations": ["create_access"]}
-        with self.assertRaises(SftpHostingUnavailable):
+        with self.assertRaises(SftpHostingUnavailable) as caught:
             self.manager.create_access(HOSTING, "test", public_key(), str(uuid.uuid4()))
+        self.assertEqual(caught.exception.code, "agent_policy_not_ready")
         self.assertEqual(self.agent.calls, [])
 
     def test_unpinned_server_host_key_blocks_access_creation(self):
@@ -922,6 +924,25 @@ class PluginHTTPTests(unittest.TestCase):
         self.assertEqual(log_fields["metadata"]["status_code"], 503)
         self.assertNotIn(sensitive_marker, repr(log_fields))
 
+    def test_agent_preflight_diagnostic_logs_only_allowlisted_reason_code(self):
+        self.agent.capabilities = lambda _server: {
+            "public_key_auth_only": True, "restricted_sftp": False,
+            "internal_sftp": False, "chroot": False, "force_command": False,
+            "shell": False, "password_auth": False, "port_forwarding": False,
+            "operations": []}
+        response = self.client.post("/sftp-manager/hostings/hosting-1/accesses", json={
+            "label": "diagnostic", "public_key": public_key(),
+            "operation_id": str(uuid.uuid4())})
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.get_json()["error"], "hosting_unavailable")
+        event, fields = self.audit.logs[-1]
+        self.assertEqual(event, "create_failed")
+        self.assertEqual(fields["metadata"]["state"], "agent_capabilities")
+        self.assertEqual(fields["reason_code"], "agent_policy_not_ready")
+        self.assertNotIn("hosting-1", repr(fields))
+        self.assertNotIn("client-1", repr(fields))
+        self.assertNotIn(public_key(), repr(fields))
+
     def test_invalid_service_limit_has_a_stable_sanitized_diagnostic_code(self):
         self.entitlements.limits_for_service = lambda *_args, **_kwargs: {
             "max_accesses": {"value": "invalid", "unit": "count"}}
@@ -1220,6 +1241,7 @@ class CoreCompositionTests(unittest.TestCase):
         self.assertIn(b"Managed access", view.data)
         self.assertEqual(state.status_code, 200)
         self.assertEqual(state.get_json()["server_id"], "server-1")
+        self.assertTrue(state.get_json()["security_policy_ready"])
 
     def test_denied_core_permission_blocks_before_agent_call(self):
         self.authorization.allow = False

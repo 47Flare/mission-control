@@ -22,7 +22,9 @@ class SftpManagerUnavailable(RuntimeError):
 
 
 class SftpHostingUnavailable(RuntimeError):
-    pass
+    def __init__(self, message, *, code="sftp_hosting_unavailable"):
+        super().__init__(message)
+        self.code = code
 
 
 class SftpOperationUncertain(RuntimeError):
@@ -65,9 +67,13 @@ class SftpManager:
 
         try:
             self._require_hosting(hosting)
+        except Exception as exc:
+            report("hosting_validation", exc)
+            raise
+        try:
             self._verify_agent(hosting, "create_access")
         except Exception as exc:
-            report("agent_preflight", exc)
+            report("agent_capabilities", exc)
             raise
         try:
             service_id = self._service_id(hosting, "sftp-manager:create")
@@ -449,16 +455,24 @@ class SftpManager:
         try:
             capabilities = self.agent.capabilities(hosting.server_id)
         except Exception as exc:
-            raise SftpHostingUnavailable("SFTP agent capabilities could not be confirmed.") from exc
+            raise SftpHostingUnavailable(
+                "SFTP agent capabilities could not be confirmed.",
+                code="agent_capabilities_unavailable") from exc
         required = {"public_key_auth_only": True, "restricted_sftp": True,
                     "internal_sftp": True, "chroot": True, "force_command": True,
                     "shell": False, "password_auth": False,
                     "port_forwarding": False}
-        if (not isinstance(capabilities, Mapping)
-                or any(capabilities.get(key) is not value for key, value in required.items())
-                or not isinstance(capabilities.get("operations"), (tuple, list, set, frozenset))
-                or operation not in capabilities["operations"]):
-            raise SftpHostingUnavailable("Server does not confirm the required SFTP-only policy.")
+        if not isinstance(capabilities, Mapping):
+            raise SftpHostingUnavailable("SFTP agent capabilities response is invalid.",
+                                         code="agent_capabilities_invalid")
+        if any(capabilities.get(key) is not value for key, value in required.items()):
+            raise SftpHostingUnavailable("Server does not confirm the required SFTP-only policy.",
+                                         code="agent_policy_not_ready")
+        operations = capabilities.get("operations")
+        if (not isinstance(operations, (tuple, list, set, frozenset))
+                or operation not in operations):
+            raise SftpHostingUnavailable("Server does not expose the required SFTP operation.",
+                                         code="agent_operation_unsupported")
 
     @staticmethod
     def _valid_endpoint(value):
