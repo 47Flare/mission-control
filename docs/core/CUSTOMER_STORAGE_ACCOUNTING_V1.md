@@ -18,11 +18,12 @@ service association and account status are revalidated before every write and
 when account totals are read.
 
 The current host recognizes these resource types for contracted storage:
-`site`, `hosting`, `database`, `mailbox`, and `email_box`. Domains are not
-storage resources. `backup`, `backup_set`, and `backup_archive` are displayed
-separately and excluded from the contracted customer total in v1. Multiple
-providers reporting one canonical Registry resource update the same row; only
-the provider that owns that Registry resource may report it.
+`site`, `hosting`, `database`, `mailbox`, `email_box`, and `maily.mailbox`.
+Domains are not storage resources. `backup`, `backup_set`, and
+`backup_archive` are displayed separately and excluded from the contracted
+customer total in v1. Multiple providers reporting one canonical Registry
+resource update the same row; only the provider that owns that Registry
+resource may report it.
 
 ## Provider port
 
@@ -63,11 +64,11 @@ older-than-seven-day readings are unknown for total-consumption purposes;
 they are never converted to zero. Providers must not mark an estimate as
 `measured`.
 
-The host catalog's `port_keys` remains the approval boundary. The plugin
-manifest cannot approve itself. No existing plugin is changed or approved by
-this Core-only mission; plugin owners must adopt the port, and an operator must
-add the exact key to that plugin's host-owned catalog entry before it can be
-called.
+The host source catalog's `port_keys` remains the approval boundary. The
+plugin manifest cannot approve itself. Maily alone is approved for this port
+in the current Core source catalog; the other plugins do not receive it.
+Approval is rechecked on every write, and plugin lifecycle, Registry ownership,
+provider epoch, account, and service are also checked before storage changes.
 
 ## Contracted and assigned quota
 
@@ -118,9 +119,11 @@ cross-service limit.
 - **Backup Manager:** report backup bytes as `backup*` resources; v1 displays
   these separately and excludes them from the contracted quota.
 
-These providers and their operational integrations are not modified or
-claimed as active by this release. Until a provider submits a valid fresh
-measurement, the resource remains unknown and the account's aggregate is
+The host allowlist approves `core.customer_storage` only for Maily among the
+currently trusted sources. Maily mailbox measurements use the canonical
+Resource Registry type `maily.mailbox`; this does not change Registry metadata
+or automatically make a measurement fresh. Until a provider submits a valid
+fresh measurement, the resource remains unknown and the account's aggregate is
 incomplete.
 
 ## Security and audit

@@ -150,6 +150,72 @@ class CustomerStorageTests(unittest.TestCase):
             self._record("servers-manager", "domain-a1", 1)
         self.assertEqual(domain.exception.code, "storage_resource_type_not_supported")
 
+    def test_maily_mailbox_measurements_are_supported_scoped_and_zero_is_known(self):
+        self._seed("acct_a", "mail-registry-a", "maily.mailbox", "maily")
+        self._seed("acct_b", "mail-registry-b", "maily.mailbox", "maily")
+        port = self.ledger.for_plugin("maily")
+
+        # The plugin cannot claim an account; the Registry determines ownership.
+        port.record(resource_id="mail-registry-a", usage_bytes=0, assigned_bytes=0)
+        port.record(resource_id="mail-registry-b", usage_bytes=456, assigned_bytes=1000)
+        with self.assertRaises(CustomerStorageError) as forged:
+            self.ledger.for_plugin("sql-manager").record(
+                resource_id="mail-registry-a", usage_bytes=999)
+        self.assertEqual(forged.exception.code, "storage_resource_unavailable")
+
+        db = self.registry._connect()
+        try:
+            readings = {
+                row["account_id"]: (row["usage_bytes"], row["assigned_bytes"], row["state"])
+                for row in db.execute("""SELECT account_id,usage_bytes,assigned_bytes,state
+                    FROM core_customer_storage_measurements
+                    WHERE resource_id IN ('mail-registry-a','mail-registry-b')""")
+            }
+        finally:
+            db.close()
+        self.assertEqual(readings["acct_a"], (0, 0, "measured"))
+        self.assertEqual(readings["acct_b"], (456, 1000, "measured"))
+        self.assertEqual(self.ledger.account_summary("acct_a")["usage"]["known_bytes"], 0)
+        self.assertEqual(self.ledger.account_summary("acct_b")["usage"]["known_bytes"], 456)
+
+    def test_unapproved_plugin_cannot_obtain_customer_storage_port(self):
+        approved = {"maily": True}
+        ledger = SQLiteCustomerStorage(
+            self.path,
+            service_is_active=lambda account, service, provider: True,
+            plugin_is_active=lambda plugin: plugin in self.plugins,
+            plugin_port_is_approved=lambda plugin, key: approved.get(plugin) is True,
+            account_is_active=lambda account: account in {"acct_a", "acct_b"},
+            audit=lambda *args: None)
+        self.assertIsNotNone(ledger.for_plugin("maily"))
+        with self.assertRaises(CustomerStorageError) as denied:
+            ledger.for_plugin("sql-manager")
+        self.assertEqual(denied.exception.code, "storage_port_not_approved")
+
+    def test_unrecognized_existing_measurement_is_preserved(self):
+        self._record("maily", "mail-a1", 19)
+        # Simulate an older persisted measurement whose resource type is not
+        # countable. The allowlist change must not delete or reinterpret it.
+        db = self.registry._connect()
+        try:
+            db.execute("UPDATE core_resources SET resource_type=? WHERE id=?",
+                       ("vendor.unknown", "mail-a1"))
+            row = db.execute("""SELECT usage_bytes,state FROM
+                core_customer_storage_measurements WHERE resource_id=?""",
+                             ("mail-a1",)).fetchone()
+            self.assertEqual((row["usage_bytes"], row["state"]), (19, "measured"))
+        finally:
+            db.close()
+        self.ledger.account_summary("acct_a")
+        db = self.registry._connect()
+        try:
+            row = db.execute("""SELECT usage_bytes,state FROM
+                core_customer_storage_measurements WHERE resource_id=?""",
+                             ("mail-a1",)).fetchone()
+        finally:
+            db.close()
+        self.assertEqual((row["usage_bytes"], row["state"]), (19, "measured"))
+
     def test_disabled_provider_keeps_registered_usage_unknown_not_zero(self):
         self._record("maily", "mail-a1", 1234, assigned=2048)
         self.plugins.remove("maily")

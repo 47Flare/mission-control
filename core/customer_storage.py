@@ -18,7 +18,9 @@ from pathlib import Path
 
 _QUOTA_UNITS = {"GB": 1_000_000_000, "GiB": 1_073_741_824}
 _MEASUREMENT_STATES = frozenset({"measured", "estimated", "stale", "unavailable"})
-_COUNTED_TYPES = frozenset({"site", "hosting", "database", "mailbox", "email_box"})
+_COUNTED_TYPES = frozenset({
+    "site", "hosting", "database", "mailbox", "email_box", "maily.mailbox",
+})
 _BACKUP_TYPES = frozenset({"backup", "backup_set", "backup_archive"})
 _MAX_BYTES = 2**63 - 1
 
