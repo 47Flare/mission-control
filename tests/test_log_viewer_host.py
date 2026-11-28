@@ -95,6 +95,12 @@ class Response:
 
 
 class LogViewerHostTests(unittest.TestCase):
+    def test_host_error_reason_is_sanitized(self):
+        self.assertEqual(LogViewerHostError("log_viewer_agent_unavailable").code,
+                         "log_viewer_agent_unavailable")
+        self.assertEqual(LogViewerHostError("token=do-not-log").code,
+                         "log_viewer_host_error")
+
     def setUp(self):
         self.tempdir = tempfile.TemporaryDirectory()
         base = Path(self.tempdir.name)

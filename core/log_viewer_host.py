@@ -31,10 +31,15 @@ _RELATION = "servers-manager.server.hosts_hosting"
 _READ_PATH = "/v1/logs/read"
 _CURSOR = re.compile(r"[A-Za-z0-9_-]{32,128}\Z")
 _SEVERITIES = frozenset({"debug", "info", "warning", "error", "critical"})
+_SAFE_REASON = re.compile(r"log_viewer_[a-z0-9_]{1,80}\Z")
 
 
 class LogViewerHostError(RuntimeError):
     """Stable, sanitized host failure code."""
+
+    def __init__(self, reason):
+        self.code = reason if isinstance(reason, str) and _SAFE_REASON.fullmatch(reason) else "log_viewer_host_error"
+        super().__init__(self.code)
 
 
 class LogViewerHostConfigurationError(LogViewerHostError):

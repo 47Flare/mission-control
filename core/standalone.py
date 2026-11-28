@@ -678,10 +678,15 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
                 authorization=auth.services.authorization,
                 service_entitlements=service_entitlements,
                 active_plugin=resource_plugin_active)
-        except Exception:
+        except Exception as exc:
             # Log Viewer is optional; a missing/invalid host binding must not
             # prevent unrelated Core routes or plugins from starting.
-            logging.getLogger(__name__).warning("log_viewer_host_port_unavailable")
+            reason = getattr(exc, "code", None)
+            if isinstance(reason, str) and re.fullmatch(r"log_viewer_[a-z0-9_]{1,80}", reason):
+                logging.getLogger(__name__).warning(
+                    "log_viewer_host_port_unavailable reason=%s", reason)
+            else:
+                logging.getLogger(__name__).warning("log_viewer_host_port_unavailable")
     services = replace(
         auth.services,
         client_context=client_context,
