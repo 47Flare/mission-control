@@ -198,6 +198,29 @@ class PrivateArtifactStore:
                              (artifact_id, account_id)).fetchone()
         return None if row is None else dict(row)
 
+    def lookup_state(self, artifact_id, *, account_id, now=None):
+        """Return only owner-scoped state; foreign and absent IDs are indistinguishable."""
+        if not isinstance(artifact_id, str) or not artifact_id or not isinstance(account_id, str):
+            return "missing"
+        stamp = int(time.time() if now is None else now)
+        with closing(self._connect()) as db:
+            row = db.execute("SELECT state,expires_at FROM artifacts WHERE id=? AND account_id=?",
+                             (artifact_id, account_id)).fetchone()
+        if row is None:
+            return "missing"
+        if row["expires_at"] <= stamp:
+            return "expired"
+        if row["state"] != "ready":
+            return "missing"
+        return "ready"
+
+    def count_expired(self, *, now=None):
+        """Count expired artifacts before bounded audit aggregation and cleanup."""
+        stamp = int(time.time() if now is None else now)
+        with closing(self._connect()) as db:
+            return db.execute("SELECT COUNT(*) FROM artifacts WHERE expires_at<=? AND state='ready'",
+                              (stamp,)).fetchone()[0]
+
     def metadata_for_admin(self, artifact_id):
         self.cleanup_expired()
         with closing(self._connect()) as db:

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from importlib.resources import files
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -89,6 +90,7 @@ class BackupManagerPlugin:
         def client_home():
             scope = _identity_scope(context)
             if scope is None:
+                self._audit_refusal("backup.list_denied", "authentication_required", "backup:list")
                 abort(403)
             try:
                 sites = self._eligible_sites(context)
@@ -120,26 +122,43 @@ class BackupManagerPlugin:
                                         "created_at": datetime.fromtimestamp(record["created_at"], timezone.utc),
                                         "expires_at": datetime.fromtimestamp(record["expires_at"], timezone.utc),
                                         "download_url": f"/dashboard/client/backups/download/{record['id']}"})
-                    except Exception:
+                    except Exception as exc:
                         # A removed grant/resource hides the artifact; download rechecks again.
+                        self._audit_refusal("backup.history_entry_denied",
+                                            self._reason_for_exception(exc), "backup:list",
+                                            resource_type="archive", resource_id=record.get("id"))
                         continue
                 return render_template("backup_manager/client.html", sites=sites,
                                        unavailable=False, expires_minutes=self._config["artifact_ttl_seconds"] // 60,
                                        all_executor_ready=bool(sites) and all(item["executor_ready"] for item in sites),
                                        history=history)
             except Exception as exc:
-                current_app.logger.warning("backup_site_listing_failed reason=%s",
-                                           type(exc).__name__)
+                reason_code = self._reason_for_exception(exc)
+                from werkzeug.exceptions import HTTPException
+                if isinstance(exc, (PermissionError, LookupError)) or (
+                        isinstance(exc, HTTPException) and exc.code in (403, 404)):
+                    self._audit_refusal("backup.list_denied", reason_code, "backup:list")
+                else:
+                    self._audit_event("backup.list_failed", result="failed", severity="error",
+                                      reason_code=reason_code, operation="backup:list")
+                current_app.logger.warning("backup_site_listing_failed reason=%s", reason_code)
                 abort(503)
 
         @bp.post("/dashboard/client/backups/<site_id>")
         def request_backup(site_id):
             scope = _identity_scope(context)
             if scope is None:
+                self._audit_refusal("backup.request_denied", "authentication_required", "backup:create",
+                                    resource_type="site", resource_id=site_id)
                 abort(403)
             if not _ID.fullmatch(site_id):
+                self._audit_refusal("backup.request_denied", "resource_not_found", "backup:create",
+                                    resource_type="site", resource_id=site_id)
                 abort(404)
             if not self._slots.acquire(blocking=False):
+                self._audit_event("backup.request_throttled", result="blocked", severity="warning",
+                                  operation="backup:create", resource_type="site",
+                                  resource_id=site_id)
                 abort(429)
             chunks = None
             try:
@@ -154,9 +173,8 @@ class BackupManagerPlugin:
                 chunks = transport.stream_backup(site.id, database_ids)
                 service_id = site.service_id
                 expires = self._now() + self._config["artifact_ttl_seconds"]
-                self._audit_event("backup.requested", {
-                    "account_id": scope[1].access_account_id,
-                    "site_id": site.id, "service_id": service_id})
+                self._audit_event("backup.requested", result="accepted", operation="backup:create",
+                                  resource_type="site", resource_id=site.id)
 
                 def before_publish():
                     self._resolve_site(context, site_id, expected_database_ids=set(database_ids),
@@ -172,20 +190,25 @@ class BackupManagerPlugin:
                     max_service_bytes=self._config["max_service_bytes"],
                     max_global_bytes=self._config["max_global_bytes"],
                     max_artifacts=self._config["max_artifacts"], before_publish=before_publish)
-                self._audit_event("backup.created", {
-                    "account_id": scope[1].access_account_id, "site_id": site.id,
-                    "service_id": service_id, "artifact_id": artifact_id,
-                    "database_count": len(database_ids),
-                    "expires_at": datetime.fromtimestamp(expires, timezone.utc).isoformat()})
+                self._audit_event("backup.created", result="created", operation="backup:create",
+                                  resource_type="archive", resource_id=artifact_id,
+                                  count=len(database_ids))
                 if request.accept_mimetypes.accept_html and not request.is_json:
                     return redirect(f"/dashboard/client/backups/download/{artifact_id}", code=303)
                 return jsonify({"id": artifact_id,
                     "download": f"/dashboard/client/backups/download/{artifact_id}",
                     "expires_at": datetime.fromtimestamp(expires, timezone.utc).isoformat()}), 201
             except Exception as exc:
-                self._audit_event("backup.failed", {"account_id": scope[1].access_account_id,
-                                  "site_id": site_id, "reason": type(exc).__name__})
                 from werkzeug.exceptions import HTTPException
+                if isinstance(exc, (PermissionError, LookupError)) or (
+                        isinstance(exc, HTTPException) and exc.code in (403, 404)):
+                    self._audit_refusal("backup.request_denied", self._reason_for_exception(exc),
+                                        "backup:create", resource_type="site", resource_id=site_id)
+                else:
+                    self._audit_event("backup.failed", result="failed", severity="error",
+                                      reason_code=self._reason_for_exception(exc),
+                                      operation="backup:create", resource_type="site",
+                                      resource_id=site_id)
                 if isinstance(exc, HTTPException):
                     raise
                 if isinstance(exc, (PermissionError, LookupError)):
@@ -209,8 +232,12 @@ class BackupManagerPlugin:
         def request_all_backups():
             scope = _identity_scope(context)
             if scope is None:
+                self._audit_refusal("backup.bundle_request_denied", "authentication_required",
+                                    "backup:create")
                 abort(403)
             if not self._slots.acquire(blocking=False):
+                self._audit_event("backup.request_throttled", result="blocked", severity="warning",
+                                  operation="backup:create", resource_type="site")
                 abort(429)
             chunks = None
             site_ids = []
@@ -241,9 +268,9 @@ class BackupManagerPlugin:
                 layout = self._bundle_layout(bundle)
                 chunks = self._bundle_chunks(bundle)
                 expires = self._now() + self._config["artifact_ttl_seconds"]
-                self._audit_event("backup.bundle_requested", {
-                    "account_id": scope[1].access_account_id, "site_count": len(bundle),
-                    "service_id": service_id})
+                self._audit_event("backup.bundle_requested", result="accepted",
+                                  operation="backup:create", resource_type="site",
+                                  count=len(bundle))
 
                 def before_publish():
                     if _identity_scope(context) != scope:
@@ -266,16 +293,21 @@ class BackupManagerPlugin:
                     max_global_bytes=self._config["max_global_bytes"],
                     max_artifacts=self._config["max_artifacts"], before_publish=before_publish,
                     bundle=bundle, expected_layout=layout)
-                self._audit_event("backup.bundle_created", {
-                    "account_id": scope[1].access_account_id, "site_count": len(bundle),
-                    "service_id": service_id, "artifact_id": artifact_id,
-                    "expires_at": datetime.fromtimestamp(expires, timezone.utc).isoformat()})
+                self._audit_event("backup.bundle_created", result="created",
+                                  operation="backup:create", resource_type="archive",
+                                  resource_id=artifact_id, count=len(bundle))
                 return redirect(f"/dashboard/client/backups/download/{artifact_id}", code=303)
             except Exception as exc:
-                self._audit_event("backup.bundle_failed", {
-                    "account_id": scope[1].access_account_id,
-                    "site_count": len(site_ids), "reason": type(exc).__name__})
                 from werkzeug.exceptions import HTTPException
+                if isinstance(exc, (PermissionError, LookupError)) or (
+                        isinstance(exc, HTTPException) and exc.code in (403, 404)):
+                    self._audit_refusal("backup.bundle_request_denied", self._reason_for_exception(exc),
+                                        "backup:create")
+                else:
+                    self._audit_event("backup.bundle_failed", result="failed", severity="error",
+                                      reason_code=self._reason_for_exception(exc),
+                                      operation="backup:create", resource_type="site",
+                                      count=len(site_ids))
                 if isinstance(exc, HTTPException):
                     raise
                 if isinstance(exc, (PermissionError, LookupError)):
@@ -297,11 +329,20 @@ class BackupManagerPlugin:
         def download(artifact_id):
             scope = _identity_scope(context)
             if scope is None:
+                self._audit_refusal("backup.download_denied", "authentication_required",
+                                    "backup:download", resource_type="archive",
+                                    resource_id=artifact_id)
                 abort(403)
             if not _ARTIFACT_ID.fullmatch(artifact_id):
+                self._audit_refusal("backup.download_denied", "resource_not_found",
+                                    "backup:download", resource_type="archive",
+                                    resource_id=artifact_id)
                 abort(404)
             stream = None
+            prior_state = None
             try:
+                lookup = getattr(self._store, "lookup_state", None)
+                prior_state = lookup(artifact_id, account_id=scope[1].access_account_id) if callable(lookup) else None
                 metadata = self._store.metadata(artifact_id, account_id=scope[1].access_account_id)
                 if metadata is None:
                     abort(404)
@@ -334,12 +375,23 @@ class BackupManagerPlugin:
                 stream = self._store.open_read(artifact_id, account_id=scope[1].access_account_id)
                 if stream is None:
                     abort(404)
-                self._audit_event("backup.downloaded", {
-                    "account_id": scope[1].access_account_id,
-                    "site_count": len(sites_for_audit), "artifact_id": artifact_id})
-            except Exception:
+                self._audit_event("backup.downloaded", result="success", operation="backup:download",
+                                  resource_type="archive", resource_id=artifact_id,
+                                  count=len(sites_for_audit))
+            except Exception as exc:
                 if stream is not None:
                     stream.close()
+                from werkzeug.exceptions import HTTPException
+                if isinstance(exc, (PermissionError, LookupError)) or (
+                        isinstance(exc, HTTPException) and exc.code in (403, 404)):
+                    event = "backup.download_expired" if prior_state == "expired" else "backup.download_denied"
+                    self._audit_refusal(event, self._reason_for_exception(exc), "backup:download",
+                                        resource_type="archive", resource_id=artifact_id)
+                else:
+                    self._audit_event("backup.download_failed", result="failed", severity="error",
+                                      reason_code=self._reason_for_exception(exc),
+                                      operation="backup:download", resource_type="archive",
+                                      resource_id=artifact_id)
                 abort(404)
             response = send_file(stream, mimetype="application/zip", as_attachment=True,
                                  download_name=(f"backup-completo-{datetime.fromtimestamp(metadata['created_at'], timezone.utc):%Y-%m-%d}.zip"
@@ -358,13 +410,19 @@ class BackupManagerPlugin:
                 abort(404)
             metadata = self._store.metadata_for_admin(artifact_id)
             if metadata is None:
+                self._audit_refusal("backup.revoke_denied", "resource_not_found", "backup:revoke",
+                                    permission="backup:manage", resource_type="archive",
+                                    resource_id=artifact_id)
                 abort(404)
             if not self._store.revoke(artifact_id, actor_id=identity.subject_id,
                                       reason="admin_revocation"):
+                self._audit_refusal("backup.revoke_denied", "resource_not_found", "backup:revoke",
+                                    permission="backup:manage", resource_type="archive",
+                                    resource_id=artifact_id)
                 abort(404)
-            self._audit_event("backup.revoked", {
-                "actor_role": identity.role, "account_id": metadata["account_id"],
-                "site_id": metadata["site_id"], "artifact_id": artifact_id})
+            self._audit_event("backup.revoked", category="administration", result="revoked",
+                              operation="backup:revoke", resource_type="archive",
+                              resource_id=artifact_id)
             return ("", 204)
 
         context.add_blueprint(bp, policies={
@@ -707,16 +765,67 @@ class BackupManagerPlugin:
     def _require_admin(self, context, permission):
         identity = context.services.identity.current_identity()
         if identity is None or identity.authenticated is not True or identity.role != "superadmin":
+            self._audit_refusal("backup.admin_denied", "authentication_required", "backup:revoke",
+                                permission=permission, resource_type="archive")
             abort(403)
         self._authorize(context, identity, None, permission)
         return identity
 
-    def _audit_event(self, event, fields):
+    def _audit_event(self, event, fields=None, **kwargs):
         sink = self._audit
         emit = getattr(sink, "emit", None) if sink is not None else None
         if not callable(emit):
             raise RuntimeError("backup_audit_unavailable")
-        emit(event, dict(fields))
+        fields = {**(fields or {}), **kwargs}
+        category = fields.pop("category", "operations")
+        result = fields.pop("result", "recorded")
+        severity = fields.pop("severity", "info")
+        reason_code = fields.pop("reason_code", None)
+        metadata = {}
+        for key in ("operation", "resource_type", "permission", "service", "state", "feature"):
+            value = fields.pop(key, None)
+            if value is not None:
+                metadata[key] = value
+        resource_id = fields.pop("resource_id", None)
+        if isinstance(resource_id, str) and resource_id:
+            metadata["resource_hash"] = "sha256/" + hashlib.sha256(
+                resource_id.encode("utf-8", "replace")).hexdigest()[:24]
+        for key in ("count", "bytes", "duration_ms", "status_code"):
+            value = fields.pop(key, None)
+            if value is not None:
+                metadata[key] = value
+        if fields:
+            raise ValueError("backup_audit_fields_invalid")
+        payload = {"category": category, "result": result, "severity": severity,
+                   "metadata": metadata}
+        if reason_code is not None:
+            payload["reason_code"] = reason_code
+        emit(event, payload)
+
+    def _audit_refusal(self, event, reason_code, operation, *, permission="backup:view",
+                       resource_type=None, resource_id=None):
+        self._audit_event(event, category="authorization", result="denied",
+                          severity="warning", reason_code=reason_code,
+                          operation=operation, permission=permission,
+                          resource_type=resource_type, resource_id=resource_id)
+
+    @staticmethod
+    def _reason_for_exception(exc):
+        from werkzeug.exceptions import HTTPException
+        if isinstance(exc, PermissionError):
+            return "authorization_revalidation_denied"
+        if isinstance(exc, LookupError):
+            return "resource_not_found"
+        if isinstance(exc, HTTPException):
+            if exc.code in (401, 403):
+                return "authentication_required" if exc.code == 401 else "authorization_revalidation_denied"
+            if exc.code == 404:
+                return "resource_not_found"
+        if isinstance(exc, ExecutorTransportError):
+            return "upstream_unavailable"
+        if isinstance(exc, ArtifactStoreError):
+            return "provider_unavailable"
+        return "provider_unavailable"
 
     @staticmethod
     def _user_error(status, portuguese, english):
@@ -727,10 +836,16 @@ class BackupManagerPlugin:
         return response
 
     def _cleanup_task(self):
-        self._store.cleanup_expired(now=self._now())
+        now = self._now()
+        expired_count = self._store.count_expired(now=now)
+        self._store.cleanup_expired(now=now)
+        if expired_count:
+            self._audit_event("backup.artifact_expired", result="expired",
+                              operation="backup:expire", resource_type="archive",
+                              count=expired_count)
 
     def initialize(self, _context):
-        self._store.cleanup_expired(now=self._now())
+        self._cleanup_task()
 
     def shutdown(self, _context):
         # The archive store intentionally survives process restarts until TTL.

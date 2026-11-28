@@ -1,4 +1,4 @@
-# 47Flare Backup Manager 1.3.0
+# 47Flare Backup Manager 1.3.1
 
 Plugin modular para Core Plugin Contract v1.0 / Core API 1.1.0. Usa o loader verificado, lifecycle `register` / `initialize` / `shutdown`, rotas Core, políticas de permissões, CSRF do host, navegação PT/EN, configuração secreta e tarefa de limpeza.
 
@@ -27,3 +27,9 @@ O harness de loader testa a distribuição no `create_core_app` real. Os testes 
 O cliente pode pedir backup individual ou um único bundle de todos os sites distintos descobertos e autorizados na conta. Aliases/domínios não geram cópias quando apontam para o mesmo ID de site. Cada site é exportado pelo executor HTTPS/HMAC e os arquivos são combinados por streaming em disco temporário privado. O bundle coloca os ficheiros e os dumps SQL sob uma pasta de domínio saneada; com várias bases, cada dump usa um nome distinto. Se qualquer site falhar, o artefacto é descartado integralmente.
 
 Os artefactos guardam o conjunto de sites, serviços, servidores e bases que os originaram. A listagem e o download voltam a validar todos os recursos, associação e permissão do utilizador. A página apresenta os artefactos ainda autorizados com tamanho, data, prazo e link autenticado; expirados e revogados deixam de poder ser descarregados. A geração é síncrona e a interface mostra o estado de preparação no formulário enquanto o pedido está em curso.
+
+## Auditoria Core V1 (1.3.1)
+
+Todas as emissões usam `context.services.audit.emit(event, fields)` com o envelope Core V1 (`category`, `result`, `severity`, `reason_code` opcional e `metadata`). Atribuição de ator, conta e correlação fica a cargo do Core. IDs de recursos usados para correlacionar operações são enviados apenas como `resource_hash`; paths, IDs brutos, credenciais, URLs de download e texto de exceções não são enviados.
+
+São auditados pedidos/conclusões/falhas de backup individual e bundle, download, revogação, expiração agregada, recusas internas de identidade/permissão/recurso e tentativas de download indisponível. Artefactos ausentes, expirados, revogados e pertencentes a outra conta continuam a produzir a mesma resposta HTTP e reason-code genérico quando não há registo do artefacto associado à conta atual. Negativas feitas antes da execução da rota permanecem responsabilidade da autorização Core, evitando duplicação.
