@@ -93,7 +93,27 @@ if ($Action -in @('update-helper', 'rollback-helper')) {
         if ($LASTEXITCODE -ne 0 -or $ctHash -ne $helperHash) { throw 'core_release_helper_ct_hash_mismatch' }
     }
     if ($Action -eq 'update-helper') {
-        $ctAction = "set -eu; echo CORE_HELPER_STAGE_precheck; read -r current_sha _ < <(sha256sum $remoteCurrent); test \`$current_sha = $currentHash; test ! -L /opt/47flare-core-standalone/private-backups/core-release-helper-updates; install -d -o root -g root -m 700 -- /opt/47flare-core-standalone/private-backups/core-release-helper-updates; echo CORE_HELPER_STAGE_backup_parent_ok; mkdir -m 700 $backupDir; echo CORE_HELPER_STAGE_backup_directory_ok; install -o root -g root -m 600 -- $remoteCurrent $backupDir/previous.py; read -r backup_sha _ < <(sha256sum $backupDir/previous.py); test \`$backup_sha = $currentHash; printf %s $manifestB64 | base64 -d > $backupDir/manifest.json; chmod 600 $backupDir/manifest.json; test -s $backupDir/manifest.json; echo CORE_HELPER_STAGE_manifest_ok; if /opt/47flare-core-standalone/venv/bin/python $remoteCurrent install-helper --source $ctScript --sha256 $helperHash; then :; else rc=\`$?; /opt/47flare-core-standalone/venv/bin/python $remoteCurrent install-helper --source $backupDir/previous.py --sha256 $currentHash || exit 98; exit \`$rc; fi; read -r installed_sha _ < <(sha256sum $remoteCurrent); if test \`$installed_sha != $helperHash; then /opt/47flare-core-standalone/venv/bin/python $remoteCurrent install-helper --source $backupDir/previous.py --sha256 $currentHash; exit 99; fi; echo CORE_HELPER_STAGE_installed"
+        $ctLines = @(
+            'set -eu',
+            'echo CORE_HELPER_STAGE_precheck',
+            "read -r current_sha _ < <(sha256sum $remoteCurrent)",
+            "if test `$current_sha = $currentHash; then echo CORE_HELPER_STAGE_precheck_ok; else echo CORE_HELPER_STAGE_precheck_mismatch; exit 97; fi",
+            'if test -L /opt/47flare-core-standalone/private-backups/core-release-helper-updates; then echo CORE_HELPER_STAGE_backup_parent_symlink; exit 96; fi',
+            'if install -d -o root -g root -m 700 -- /opt/47flare-core-standalone/private-backups/core-release-helper-updates; then echo CORE_HELPER_STAGE_backup_parent_ok; else echo CORE_HELPER_STAGE_backup_parent_failed; exit 95; fi',
+            "if mkdir -m 700 $backupDir; then echo CORE_HELPER_STAGE_backup_directory_ok; else echo CORE_HELPER_STAGE_backup_directory_failed; exit 94; fi",
+            "install -o root -g root -m 600 -- $remoteCurrent $backupDir/previous.py",
+            "read -r backup_sha _ < <(sha256sum $backupDir/previous.py)",
+            "if test `$backup_sha = $currentHash; then echo CORE_HELPER_STAGE_backup_ok; else echo CORE_HELPER_STAGE_backup_mismatch; exit 93; fi",
+            "printf %s $manifestB64 | base64 -d > $backupDir/manifest.json",
+            "chmod 600 $backupDir/manifest.json",
+            "test -s $backupDir/manifest.json",
+            'echo CORE_HELPER_STAGE_manifest_ok',
+            "if /opt/47flare-core-standalone/venv/bin/python $remoteCurrent install-helper --source $ctScript --sha256 $helperHash; then :; else rc=`$?; /opt/47flare-core-standalone/venv/bin/python $remoteCurrent install-helper --source $backupDir/previous.py --sha256 $currentHash || exit 98; exit `$rc; fi",
+            "read -r installed_sha _ < <(sha256sum $remoteCurrent)",
+            "if test `$installed_sha != $helperHash; then /opt/47flare-core-standalone/venv/bin/python $remoteCurrent install-helper --source $backupDir/previous.py --sha256 $currentHash; exit 99; fi",
+            'echo CORE_HELPER_STAGE_installed'
+        )
+        $ctAction = $ctLines -join '; '
     } else {
         $ctAction = "set -eu; read -r installed_sha _ < <(sha256sum $remoteCurrent); test \`$installed_sha = $helperHash; test -f $backupDir/previous.py; test ! -L $backupDir/previous.py; read -r backup_sha _ < <(sha256sum $backupDir/previous.py); test \`$backup_sha = $HelperSha256; /opt/47flare-core-standalone/venv/bin/python $remoteCurrent install-helper --source $ctScript --sha256 $HelperSha256; read -r restored_sha _ < <(sha256sum $remoteCurrent); test \`$restored_sha = $HelperSha256"
         $helperHash = $HelperSha256
