@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 import secrets
 import sqlite3
 import stat
@@ -38,10 +39,18 @@ class PrivateArtifactStore:
                 site_id TEXT NOT NULL, database_ids TEXT NOT NULL, filename TEXT NOT NULL,
                 state TEXT NOT NULL CHECK(state IN ('writing','ready')),
                 size_bytes INTEGER NOT NULL, reserved_bytes INTEGER NOT NULL,
-                created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)""")
+                created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+                storage_resource_id TEXT, storage_revision INTEGER,
+                storage_service_id TEXT)""")
             columns = {row[1] for row in db.execute("PRAGMA table_info(artifacts)")}
             if "bundle_json" not in columns:
                 db.execute("ALTER TABLE artifacts ADD COLUMN bundle_json TEXT")
+            if "storage_resource_id" not in columns:
+                db.execute("ALTER TABLE artifacts ADD COLUMN storage_resource_id TEXT")
+            if "storage_revision" not in columns:
+                db.execute("ALTER TABLE artifacts ADD COLUMN storage_revision INTEGER")
+            if "storage_service_id" not in columns:
+                db.execute("ALTER TABLE artifacts ADD COLUMN storage_service_id TEXT")
             db.execute("CREATE INDEX IF NOT EXISTS artifacts_account ON artifacts(account_id,state,expires_at)")
             db.commit()
         self._check_private(self.index, directory=False, allow_missing=False)
@@ -228,6 +237,70 @@ class PrivateArtifactStore:
                              (artifact_id,)).fetchone()
         return None if row is None else dict(row)
 
+    def expired_metadata(self, *, now=None, limit=128):
+        """Return bounded expired rows before their protected ZIPs are removed."""
+        stamp = int(time.time() if now is None else now)
+        if type(limit) is not int or not 1 <= limit <= 256:
+            return []
+        with closing(self._connect()) as db:
+            rows = db.execute("SELECT * FROM artifacts WHERE expires_at<=? AND state='ready' "
+                              "ORDER BY expires_at LIMIT ?", (stamp, limit)).fetchall()
+        return [dict(row) for row in rows]
+
+    def pending_storage_metadata(self, *, now=None, limit=128):
+        """Return bounded, unmeasured active archives for retry by the worker."""
+        stamp = int(time.time() if now is None else now)
+        if type(limit) is not int or not 1 <= limit <= 256:
+            return []
+        with closing(self._connect()) as db:
+            rows = db.execute("SELECT * FROM artifacts WHERE state='ready' "
+                              "AND expires_at>? AND storage_resource_id IS NULL "
+                              "AND storage_service_id IS NOT NULL "
+                              "ORDER BY created_at LIMIT ?", (stamp, limit)).fetchall()
+        return [dict(row) for row in rows]
+
+    def set_storage_service_id(self, artifact_id, service_id):
+        if (not isinstance(artifact_id, str) or not artifact_id
+                or not isinstance(service_id, str) or not service_id):
+            raise ArtifactStoreError("artifact_registry_binding_invalid")
+        with closing(self._connect()) as db:
+            db.execute("UPDATE artifacts SET storage_service_id=? "
+                       "WHERE id=? AND state='ready' AND storage_resource_id IS NULL",
+                       (service_id, artifact_id))
+            db.commit()
+
+    def bind_storage_resource(self, artifact_id, resource_id, revision, service_id):
+        if (not isinstance(artifact_id, str) or not artifact_id
+                or not isinstance(resource_id, str) or not resource_id
+                or type(revision) is not int or revision < 1
+                or not isinstance(service_id, str) or not service_id):
+            raise ArtifactStoreError("artifact_registry_binding_invalid")
+        with closing(self._connect()) as db:
+            db.execute("UPDATE artifacts SET storage_resource_id=?,storage_revision=?,storage_service_id=? "
+                       "WHERE id=? AND state='ready'",
+                       (resource_id, revision, service_id, artifact_id))
+            db.commit()
+
+    def file_usage_bytes(self, record):
+        """Return current ZIP length, or None when the protected file is missing."""
+        if not isinstance(record, dict):
+            return None
+        artifact_id, filename = record.get("id"), record.get("filename")
+        if (not isinstance(artifact_id, str)
+                or not re.fullmatch(r"[A-Za-z0-9_-]{32,64}", artifact_id)
+                or filename != artifact_id + ".zip"):
+            raise ArtifactStoreError("artifact_path_invalid")
+        path = self.root / filename
+        if path.parent.resolve() != self.root or path.is_symlink():
+            raise ArtifactStoreError("artifact_path_invalid")
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(info.st_mode):
+            raise ArtifactStoreError("artifact_path_invalid")
+        return info.st_size
+
     def list_metadata(self, *, account_id, limit=32):
         if not isinstance(account_id, str) or not account_id or type(limit) is not int or not 1 <= limit <= 32:
             return []
@@ -264,14 +337,17 @@ class PrivateArtifactStore:
         (self.root / row["filename"]).unlink(missing_ok=True)
         return True
 
-    def cleanup_expired(self, *, now=None):
+    def cleanup_expired(self, *, now=None, limit=256):
         stamp = int(time.time() if now is None else now)
+        if type(limit) is not int or not 1 <= limit <= 10000:
+            raise ArtifactStoreError("artifact_cleanup_limit_invalid")
         with self._lock:
             with closing(self._connect()) as db:
                 db.execute("BEGIN IMMEDIATE")
                 rows = db.execute("SELECT id,filename FROM artifacts WHERE expires_at<=? "
-                                  "OR (state='writing' AND created_at<=?)",
-                                  (stamp, stamp - 4 * 60 * 60)).fetchall()
+                                  "OR (state='writing' AND created_at<=?) "
+                                  "ORDER BY CASE WHEN expires_at<=? THEN 0 ELSE 1 END,expires_at LIMIT ?",
+                                  (stamp, stamp - 4 * 60 * 60, stamp, limit)).fetchall()
                 db.executemany("DELETE FROM artifacts WHERE id=?", ((row["id"],) for row in rows))
                 db.commit()
             for row in rows:

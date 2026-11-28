@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from importlib.resources import files
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -96,6 +97,9 @@ class BackupManagerPlugin:
                     "Sign in with an authorized client account to view backups.")
             try:
                 sites = self._eligible_sites(context)
+                # Expire and revoke Core Registry resources before the store
+                # removes the corresponding protected files.
+                self._cleanup_task(measure_pending=False)
                 history = []
                 for record in self._store.list_metadata(account_id=scope[1].access_account_id):
                     try:
@@ -126,6 +130,8 @@ class BackupManagerPlugin:
                             site_labels = [label]
                             backup_type = "individual"
                             database_count = len(json.loads(record["database_ids"]))
+                        self._record_storage_measurement(
+                            context, record, scope[1].access_account_id)
                         history.append({"label": label, "site_labels": site_labels,
                                         "backup_type": backup_type, "state": "available",
                                         "site_count": len(site_labels), "database_count": database_count,
@@ -179,6 +185,7 @@ class BackupManagerPlugin:
                     "Other backups are being prepared. Wait for them to finish and try again.")
             chunks = None
             try:
+                self._cleanup_task(measure_pending=False)
                 site, databases, server = self._resolve_site(context, site_id)
                 if not databases or len(databases) > 32:
                     abort(403)
@@ -207,6 +214,11 @@ class BackupManagerPlugin:
                     max_service_bytes=self._config["max_service_bytes"],
                     max_global_bytes=self._config["max_global_bytes"],
                     max_artifacts=self._config["max_artifacts"], before_publish=before_publish)
+                self._record_storage_measurement(
+                    context,
+                    self._store.metadata(artifact_id,
+                                         account_id=scope[1].access_account_id),
+                    scope[1].access_account_id)
                 self._audit_event("backup.created", result="created", operation="backup:create",
                                   resource_type="archive", resource_id=artifact_id,
                                   count=len(database_ids))
@@ -273,6 +285,7 @@ class BackupManagerPlugin:
             chunks = None
             site_ids = []
             try:
+                self._cleanup_task(measure_pending=False)
                 # Re-discover on submission; browser-provided resource lists are never trusted.
                 listed = self._eligible_sites(context)
                 site_ids = sorted({item["id"] for item in listed})
@@ -324,6 +337,11 @@ class BackupManagerPlugin:
                     max_global_bytes=self._config["max_global_bytes"],
                     max_artifacts=self._config["max_artifacts"], before_publish=before_publish,
                     bundle=bundle, expected_layout=layout)
+                self._record_storage_measurement(
+                    context,
+                    self._store.metadata(artifact_id,
+                                         account_id=scope[1].access_account_id),
+                    scope[1].access_account_id)
                 self._audit_event("backup.bundle_created", result="created",
                                   operation="backup:create", resource_type="archive",
                                   resource_id=artifact_id, count=len(bundle))
@@ -390,6 +408,7 @@ class BackupManagerPlugin:
             stream = None
             prior_state = None
             try:
+                self._cleanup_task(measure_pending=False)
                 lookup = getattr(self._store, "lookup_state", None)
                 prior_state = lookup(artifact_id, account_id=scope[1].access_account_id) if callable(lookup) else None
                 metadata = self._store.metadata(artifact_id, account_id=scope[1].access_account_id)
@@ -466,12 +485,14 @@ class BackupManagerPlugin:
             identity = self._require_admin(context, "backup:manage")
             if not _ARTIFACT_ID.fullmatch(artifact_id):
                 abort(404)
+            self._cleanup_task(measure_pending=False)
             metadata = self._store.metadata_for_admin(artifact_id)
             if metadata is None:
                 self._audit_refusal("backup.revoke_denied", "resource_not_found", "backup:revoke",
                                     permission="backup:manage", resource_type="archive",
                                     resource_id=artifact_id)
                 abort(404)
+            self._revoke_storage_resource(metadata)
             if not self._store.revoke(artifact_id, actor_id=identity.subject_id,
                                       reason="admin_revocation"):
                 self._audit_refusal("backup.revoke_denied", "resource_not_found", "backup:revoke",
@@ -893,14 +914,119 @@ class BackupManagerPlugin:
         response.status_code = status
         return response
 
-    def _cleanup_task(self):
+    def _cleanup_task(self, *, measure_pending=True):
         now = self._now()
-        expired_count = self._store.count_expired(now=now)
-        self._store.cleanup_expired(now=now)
+        count_expired = getattr(self._store, "count_expired", None)
+        expired_count = count_expired(now=now) if callable(count_expired) else 0
+        resources = getattr(self._context, "resources", None) if self._context else None
+        pending_reader = getattr(self._store, "pending_storage_metadata", None)
+        if resources is not None and measure_pending and callable(pending_reader):
+            for record in pending_reader(now=now):
+                self._record_storage_measurement(
+                    self._context, record, record.get("account_id"))
+        expired_reader = getattr(self._store, "expired_metadata", None)
+        cleanup = getattr(self._store, "cleanup_expired", None)
+        revocation_failures = 0
+        while True:
+            expired = (expired_reader(now=now, limit=256)
+                       if callable(expired_reader) else [])
+            if resources is not None:
+                for record in expired:
+                    resource_id = record.get("storage_resource_id")
+                    revision = record.get("storage_revision")
+                    if isinstance(resource_id, str) and type(revision) is int:
+                        try:
+                            resources.update(resource_id, expected_revision=revision,
+                                             status="revoked")
+                        except Exception:
+                            port_map = getattr(getattr(self._context, "services", None),
+                                               "plugin_ports", None)
+                            port = port_map.get("core.customer_storage") if hasattr(port_map, "get") else None
+                            if port is not None:
+                                try:
+                                    port.record(resource_id=resource_id, usage_bytes=None,
+                                                assigned_bytes=None, state="unavailable",
+                                                measured_at=datetime.now(timezone.utc).isoformat(
+                                                    timespec="seconds"))
+                                except Exception:
+                                    pass
+                            revocation_failures += 1
+            if not callable(cleanup):
+                break
+            try:
+                removed = cleanup(now=now, limit=256)
+            except TypeError:
+                # Compatibility for existing test stores and older adapters.
+                cleanup(now=now)
+                break
+            if removed < 256:
+                break
         if expired_count:
             self._audit_event("backup.artifact_expired", result="expired",
                               operation="backup:expire", resource_type="archive",
                               count=expired_count)
+        if revocation_failures:
+            try:
+                self._audit_event("backup.storage_revocation_failed", result="failed",
+                                  severity="warning", reason_code="provider_unavailable",
+                                  operation="backup:expire", resource_type="backup_archive",
+                                  count=revocation_failures)
+            except Exception:
+                logging.getLogger("backup_manager").warning(
+                    "backup_storage_revocation_failed reason=provider_unavailable count=%d",
+                    revocation_failures)
+
+    def _record_storage_measurement(self, context, record, account_id):
+        """Publish one measured ZIP against its canonical Core Registry resource."""
+        if (not isinstance(record, dict) or record.get("storage_resource_id")
+                or not isinstance(account_id, str) or record.get("account_id") != account_id):
+            return
+        services = getattr(getattr(context, "services", None), "plugin_ports", None)
+        port = services.get("core.customer_storage") if hasattr(services, "get") else None
+        resources = getattr(context, "resources", None)
+        if port is None or resources is None:
+            return
+        try:
+            service_id = record.get("storage_service_id")
+            if not service_id:
+                service_id = resources.resolve_service_id(
+                    "backup-manager.archives", permission="backup:view")
+            if not isinstance(service_id, str) or not service_id:
+                return
+            self._store.set_storage_service_id(record["id"], service_id)
+            resource = resources.register(
+                account_id, service_id, "backup_archive",
+                "sha256/" + hashlib.sha256(record["id"].encode("utf-8")).hexdigest(), {})
+            if not isinstance(getattr(resource, "id", None), str):
+                return
+            usage_bytes = self._store.file_usage_bytes(record)
+            measured_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            port.record(resource_id=resource.id, usage_bytes=usage_bytes,
+                        assigned_bytes=None,
+                        state="unavailable" if usage_bytes is None else "measured",
+                        measured_at=measured_at)
+            self._store.bind_storage_resource(record["id"], resource.id,
+                                              resource.revision, service_id)
+        except Exception:
+            try:
+                self._audit_event("backup.storage_measurement_failed", result="failed",
+                                  severity="warning", reason_code="provider_unavailable",
+                                  operation="backup:measure", resource_type="backup_archive")
+            except Exception:
+                logging.getLogger("backup_manager").warning(
+                    "backup_storage_measurement_failed reason=provider_unavailable")
+
+    def _revoke_storage_resource(self, record):
+        """Revoke the Registry resource before deleting the corresponding ZIP."""
+        if not isinstance(record, dict):
+            return
+        resource_id, revision = (record.get("storage_resource_id"),
+                                 record.get("storage_revision"))
+        resources = getattr(self._context, "resources", None) if self._context else None
+        if (resources is not None and isinstance(resource_id, str)
+                and type(revision) is int):
+            resources.update(resource_id, expected_revision=revision,
+                             status="revoked")
 
     def initialize(self, _context):
         self._cleanup_task()

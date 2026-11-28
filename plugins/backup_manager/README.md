@@ -37,3 +37,11 @@ São auditados pedidos/conclusões/falhas de backup individual e bundle, downloa
 ## Melhorias da experiência do cliente (1.3.2)
 
 O histórico identifica backups individuais e completos, apresenta os sites incluídos, estado disponível, data, tamanho, número de bases e expiração. Links expirados respondem `410 Gone`; links de artefactos revogados, não autorizados ou ausentes mantêm `404` e uma mensagem comum para não revelar recursos de outras contas. Mensagens PT/EN explicam autorização, quota, limites e indisponibilidade, mantendo os códigos HTTP existentes nas restantes recusas.
+
+## Medição de armazenamento (1.3.3)
+
+O plugin declara o tipo canónico `backup_archive` no Resource Registry e mede o tamanho atual de cada ZIP protegido em bytes, sem atribuir quota de serviço. O ID do recurso é criado pelo `context.resources.register` na associação ativa `backup-manager.archives`; a referência externa é um hash do identificador do artefacto. A integração usa exclusivamente `context.services.plugin_ports["core.customer_storage"]`, quando o host a aprova. O Core mantém estas medições separadas e excluídas da quota contratada v1.
+
+O histórico existente do cliente é medido na primeira listagem autorizada. Novos artefactos são medidos após criação; o worker tenta novamente medições que ficaram pendentes. Ficheiros ausentes são comunicados como `unavailable` com `usage_bytes=None`, nunca como zero. Expiração e revogação invalidam o recurso Registry antes da remoção do ZIP; a associação canónica e revisão ficam como referências no registo já existente dos artefactos, sem criar uma segunda tabela de inventário.
+
+O catálogo host-owned tem de aprovar `core.customer_storage` em `port_keys` e a alteração do manifesto Resource Registry. Sem essa aprovação, o plugin não regista nem envia medições. `assigned_bytes` permanece nulo; não é inferida uma quota atribuída nem imposto qualquer limite de armazenamento global.

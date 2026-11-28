@@ -200,11 +200,13 @@ class AutonomousBackupTests(unittest.TestCase):
         identity = Identity("customer-a", "acct-a", "client")
         client_context = lambda: ClientContext(account["id"], account["id"])
         services_map = {}
+        service_rows = {"acct-a": [], "acct-b": []}
         active = {"core": True, "servers-manager": True, "backup-manager": True}
         registry = SQLiteResourceRegistry(self.tmp / "registry.sqlite3",
             service_is_active=lambda acct, service, plugin:
                 services_map.get((acct, service)) == plugin,
-            services_for_account=lambda _acct: (), core_servers_for_account=lambda _acct: ())
+            services_for_account=lambda acct: tuple(service_rows.get(acct, ())),
+            core_servers_for_account=lambda _acct: ())
         registry.initialize_schema()
         registry.synchronize_lifecycle(active)
         def reg_manifest(name, types=(), relations=()):
@@ -227,6 +229,14 @@ class AutonomousBackupTests(unittest.TestCase):
         identity_service = SimpleNamespace(current_identity=lambda: identity)
         for account_id in ("acct-a", "acct-b"):
             services_map[(account_id, "servers-manager.inventory")] = "servers-manager"
+        for account_id, service_id in (("acct-a", "backup-archives-a"),
+                                       ("acct-b", "backup-archives-b")):
+            services_map[(account_id, service_id)] = "backup-manager"
+            service_rows[account_id].append({
+                "id": service_id, "name": "Synthetic Backup Archives",
+                "service_type": "backup_storage", "status": "active",
+                "catalog_status": "active", "plugin_id": "backup-manager",
+                "service_key": "backup-manager.archives"})
         common = dict(identity=identity_service, client_context=client_context,
             authorization=authorize, account_context_resolver=None,
             active_plugin=lambda plugin: active.get(plugin) is True)
@@ -269,14 +279,26 @@ class AutonomousBackupTests(unittest.TestCase):
             "foreign-database", {"name": "Foreign database"})
         servers_manager.relate(foreign_hosting.id, "servers-manager.hosting.contains_site", foreign_site.id)
         servers_manager.relate(foreign_site.id, "servers-manager.site.uses_database", foreign_database.id)
-        backup_manifest = manifest_from_mapping({"name": "backup-manager", "version": "1.3.0",
-            "entrypoint": "backup_manager:create_plugin", "api_min": "1.1.0",
-            "api_max": "1.1.0", "dependencies": [],
-            "permissions": ["backup:view", "backup:manage"], "services": [],})
+        backup_manifest = manifest_from_mapping(json.loads(
+            (ROOT / "plugins" / "backup_manager" / "manifest.json").read_text(encoding="utf-8")))
         resources = registry.for_plugin("backup-manager", backup_manifest,
             readable_types=("server", "hosting", "site", "database"),
             readable_relations=("servers-manager.server.hosts_hosting",
                 "servers-manager.hosting.contains_site", "servers-manager.site.uses_database"), **common)
+
+        class CustomerStoragePort:
+            def __init__(inner):
+                inner.measurements = []
+            def record(inner, **measurement):
+                resource_id = measurement["resource_id"]
+                assert registry.is_active_resource(
+                    account_id="acct-a", plugin_id="backup-manager",
+                    service_id="backup-archives-a", resource_type="backup_archive",
+                    resource_id=resource_id,
+                    active_plugin=lambda name: active.get(name) is True)
+                inner.measurements.append(dict(measurement))
+
+        customer_storage = CustomerStoragePort()
 
         def dump(db, output, remaining):
             data = b"CREATE TABLE synthetic_site(id INT);\n"
@@ -314,7 +336,8 @@ class AutonomousBackupTests(unittest.TestCase):
         app.jinja_env.globals["core_csrf_token"] = lambda: "synthetic-csrf"
         permissions = {}
         context = SimpleNamespace(services=SimpleNamespace(identity=identity_service, client_context=client_context,
-            authorization=authorize, audit=audit), resources=resources,
+            authorization=authorize, audit=audit,
+            plugin_ports={"core.customer_storage": customer_storage}), resources=resources,
             settings=Settings(), add_blueprint=lambda bp, policies:
                 (permissions.update(policies), app.register_blueprint(bp)),
             add_menu_item=lambda _item: None, register_periodic_task=lambda *_: None)
@@ -342,6 +365,16 @@ class AutonomousBackupTests(unittest.TestCase):
             self.assertEqual(requested.status_code, 201, requested.data)
             downloaded = http.get(requested.json["download"])
             self.assertEqual(downloaded.status_code, 200)
+            self.assertEqual(len(customer_storage.measurements), 1)
+            self.assertEqual(customer_storage.measurements[0]["usage_bytes"], len(downloaded.data))
+            self.assertEqual(customer_storage.measurements[0]["state"], "measured")
+            self.assertIsNone(customer_storage.measurements[0]["assigned_bytes"])
+            self.assertTrue(any(row["id"] == customer_storage.measurements[0]["resource_id"]
+                                and row["type"] == "backup_archive"
+                                and row["provider_id"] == "backup-manager"
+                                for row in registry.admin_account_snapshot("acct-a")["resources"]))
+            self.assertFalse(any(row["type"] == "backup_archive"
+                                 for row in registry.admin_account_snapshot("acct-b")["resources"]))
             with zipfile.ZipFile(io.BytesIO(downloaded.data)) as archive:
                 self.assertEqual(archive.read("site/index.html"), b"synthetic site")
                 self.assertIn(b"CREATE TABLE synthetic_site", archive.read(
