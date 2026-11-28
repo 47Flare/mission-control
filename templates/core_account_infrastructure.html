@@ -34,7 +34,7 @@
         <p class="muted"><span data-pt="Serviço" data-en="Service">Serviço</span>: {{ resource.service }}</p>
         <p class="status-{{ resource.effective_status }}"><span data-pt="Estado conhecido" data-en="Known state">Estado conhecido</span>: <span data-pt="{{ resource.status_pt }}" data-en="{{ resource.status_en }}">{{ resource.status_label }}</span></p>
         {% if plugin_links.get(resource.provider) %}<p>{% for link in plugin_links[resource.provider] %}<a href="{{ link.path }}">Abrir gestão de {{ link.label }}</a>{% if not loop.last %} · {% endif %}{% endfor %}</p>{% endif %}
-      </article>{% endfor %}
+      </article>{% else %}<p class="muted"><span class="command-pt">Não há recursos desta área registados para esta conta.</span><span class="command-en">No resources in this area are registered for this account.</span></p>{% endfor %}
     </div></section>{% endfor %}
   {% endif %}
   <section class="panel"><h2><span data-pt="Relações entre recursos" data-en="Resource relations">Relações entre recursos</span></h2>

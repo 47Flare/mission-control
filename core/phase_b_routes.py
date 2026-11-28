@@ -199,6 +199,7 @@ _RESOURCE_AREA_LABELS = {
     "domains": ("Domínios", "Domains"),
     "email": ("Email", "Email"),
     "databases": ("Bases de dados", "Databases"),
+    "backups": ("Cópias de segurança", "Backups"),
     "other": ("Outros recursos", "Other resources"),
 }
 _RESOURCE_AREAS_BY_TYPE = {
@@ -444,13 +445,13 @@ def register_phase_b_routes(app, store):
         for row in resources:
             area = _RESOURCE_AREAS_BY_TYPE.get(row["type"], "other")
             grouped_by_area.setdefault(area, []).append(row)
-        area_order = ("sites", "domains", "email", "databases", "other")
+        area_order = ("sites", "domains", "email", "databases", "backups", "other")
         grouped = [{"key": area,
                     "label_pt": _RESOURCE_AREA_LABELS[area][0],
                     "label_en": _RESOURCE_AREA_LABELS[area][1],
                     "label": _RESOURCE_AREA_LABELS[area][1 if language == "en" else 0],
-                    "resources": grouped_by_area[area]}
-                   for area in area_order if grouped_by_area.get(area)]
+                    "resources": grouped_by_area.get(area, [])}
+                   for area in area_order]
         memberships = [row for row in snapshot["memberships"]
                        if row["account_id"] == account_id]
         account_services = [row for row in snapshot["account_services"]
