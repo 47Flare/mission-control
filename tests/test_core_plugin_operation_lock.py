@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import multiprocessing
 import os
+import stat
 import tempfile
 import threading
 import unittest
@@ -104,6 +105,32 @@ class PluginOperationLockTests(unittest.TestCase):
                 raise RuntimeError("synthetic")
         with lock.exclusive():
             pass
+
+    @unittest.skipIf(os.name == "nt", "POSIX ownership semantics")
+    def test_privileged_process_never_creates_root_owned_lock_in_service_root(self):
+        if os.geteuid() != 0:
+            self.skipTest("requires a privileged test process")
+        import pwd
+        service = pwd.getpwnam("flarecore")
+        os.chown(self.root, service.pw_uid, service.pw_gid)
+        os.chmod(self.root, 0o700)
+        lock_path = self.root / "plugin-operations.lock"
+
+        with self.assertRaises(FileNotFoundError):
+            with PluginOperationLock(self.root, owner="synthetic_root").exclusive():
+                self.fail("privileged lock owner unexpectedly created a lock inode")
+        self.assertFalse(lock_path.exists())
+
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            os.fchown(fd, service.pw_uid, service.pw_gid)
+            os.fchmod(fd, 0o600)
+        finally:
+            os.close(fd)
+        with PluginOperationLock(self.root, owner="synthetic_root").exclusive():
+            pass
+        self.assertEqual(lock_path.stat().st_uid, service.pw_uid)
+        self.assertEqual(stat.S_IMODE(lock_path.stat().st_mode), 0o600)
 
     def test_inspect_reports_active_owner_and_does_not_confuse_lock_file(self):
         lock = PluginOperationLock(self.root, timeout=1, owner="synthetic_reader")
