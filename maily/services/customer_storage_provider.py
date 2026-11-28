@@ -29,6 +29,82 @@ def _live_service(resources, context, service_id):
                    permission=MAILBOX_PERMISSION, context=context))
 
 
+def _safe_code(exc, fallback):
+    code = getattr(exc, "code", None)
+    return code if isinstance(code, str) and _SAFE_CODE.fullmatch(code) else fallback
+
+
+def _resource_matches(resource, *, resource_id, resource_type, account_id,
+                      service_id, domain):
+    if resource is None:
+        return False
+    metadata = getattr(resource, "metadata", None)
+    return (getattr(resource, "id", None) == resource_id
+            and getattr(resource, "type", None) == resource_type
+            and getattr(resource, "provider_id", None) == "maily"
+            and getattr(resource, "account_id", None) == account_id
+            and getattr(resource, "service_id", None) == service_id
+            and getattr(resource, "status", None) == "active"
+            and isinstance(metadata, Mapping)
+            and str(metadata.get("domain", "")).casefold() == domain.casefold())
+
+
+def _refresh_explicit_registry_link(*, resources, store, context, account_id,
+                                    service_id, link, table, resource_type):
+    """Resolve one existing Maily association to its current canonical ID.
+
+    `get` is the read-only freshness check. If Core no longer recognizes the
+    stored ID (for example after provider lifecycle reactivation), re-register
+    only the already explicit, active association with the stable association
+    ID as external reference. Core returns the canonical current resource ID;
+    the customer association itself is never created or changed here.
+    """
+    getter = getattr(resources, "get", None)
+    register = getattr(resources, "register", None)
+    if not callable(getter) or not callable(register):
+        return None, "resource_registry_unavailable", False
+    resource_id = link.get("resource_id")
+    try:
+        current = (getter(resource_id, permission=MAILBOX_PERMISSION, context=context)
+                   if isinstance(resource_id, str) and resource_id else None)
+    except Exception as exc:
+        return None, _safe_code(exc, "resource_registry_lookup_failed"), False
+
+    if current is not None and not _resource_matches(
+            current, resource_id=resource_id, resource_type=resource_type,
+            account_id=account_id, service_id=service_id, domain=link["domain"]):
+        return None, "resource_registry_scope_mismatch", False
+    if current is None:
+        if not _live_service(resources, context, service_id):
+            return None, "email_service_association_changed", False
+        try:
+            current = register(account_id, service_id, resource_type,
+                               link["association_id"], {"domain": link["domain"]})
+        except Exception as exc:
+            return None, _safe_code(exc, "resource_registry_revalidation_failed"), False
+        resource_id = getattr(current, "id", None)
+        if not isinstance(resource_id, str) or not _resource_matches(
+                current, resource_id=resource_id, resource_type=resource_type,
+                account_id=account_id, service_id=service_id, domain=link["domain"]):
+            return None, "resource_registry_scope_mismatch", False
+
+    revision = getattr(current, "revision", None)
+    if type(revision) is not int or revision < 1:
+        return None, "resource_registry_revision_invalid", False
+    refreshed = (resource_id != link.get("resource_id")
+                 or revision != link.get("resource_revision"))
+    if refreshed:
+        with store.transaction() as db:
+            result = db.execute(
+                f"UPDATE {table} SET resource_id=?,resource_revision=? "
+                "WHERE association_id=? AND account_id=? AND service_id=? "
+                "AND state='active' AND registry_state='active'",
+                (resource_id, revision, link["association_id"], account_id, service_id))
+            if result.rowcount != 1:
+                return None, "maily_association_changed", False
+    return {"id": resource_id, "revision": revision}, None, refreshed
+
+
 def record_mailbox_measurements(*, services, context, service_id, inventory,
                                 measured_at=None):
     """Record one explicit read-only measurement per active linked mailbox.
@@ -39,7 +115,8 @@ def record_mailbox_measurements(*, services, context, service_id, inventory,
     allowlist for every record call.
     """
     report = {"status": "unavailable", "attempted": 0, "recorded": 0,
-              "unknown": 0, "rejected": 0, "reason_code": None}
+              "unknown": 0, "rejected": 0, "registry_refreshed": 0,
+              "reason_code": None}
     port = getattr(services, "customer_storage", None)
     resources = getattr(services, "resource_context", None)
     store = getattr(services, "plugin_storage", None)
@@ -56,25 +133,59 @@ def record_mailbox_measurements(*, services, context, service_id, inventory,
 
     # Read only Maily-owned explicit links for the account resolved by Core.
     with store.transaction() as db:
-        domains = {str(row["domain"]).casefold() for row in db.execute(
-            "SELECT domain FROM maily_domain_service_links "
+        domain_links = [dict(row) for row in db.execute(
+            "SELECT domain,association_id,resource_id,resource_revision "
+            "FROM maily_domain_service_links "
             "WHERE account_id=? AND service_id=? AND state='active' "
-            "AND registry_state='active'", (account_id, service_id)).fetchall()}
+            "AND registry_state='active'", (account_id, service_id)).fetchall()]
         links = [dict(row) for row in db.execute(
-            "SELECT association_id,domain,remote_id,address,resource_id "
+            "SELECT association_id,domain,remote_id,address,resource_id,resource_revision "
             "FROM maily_mailbox_service_links WHERE account_id=? AND service_id=? "
             "AND state='active' AND registry_state='active'",
             (account_id, service_id)).fetchall()]
+    domains = set()
+    for link in domain_links:
+        resolved, reason, refreshed = _refresh_explicit_registry_link(
+            resources=resources, store=store, context=context,
+            account_id=account_id, service_id=service_id, link=link,
+            table="maily_domain_service_links", resource_type="maily.domain")
+        if resolved is None:
+            report["rejected"] += 1
+            report["reason_code"] = reason
+            continue
+        if refreshed:
+            report["registry_refreshed"] = report.get("registry_refreshed", 0) + 1
+        domains.add(str(link["domain"]).casefold())
     links = [link for link in links
-             if str(link["domain"]).casefold() in domains
-             and isinstance(link.get("resource_id"), str)
-             and link["resource_id"]]
+             if str(link["domain"]).casefold() in domains]
     if not links:
-        report["status"] = "no_resources"
+        report["status"] = "unavailable" if report["rejected"] else "no_resources"
+        report["reason_code"] = report["reason_code"] or "no_active_mailbox_resources"
         return report
 
     if not _live_service(resources, context, service_id):
         report["reason_code"] = "email_service_association_changed"
+        return report
+
+    refreshed_links = []
+    for link in links:
+        resolved, reason, refreshed = _refresh_explicit_registry_link(
+            resources=resources, store=store, context=context,
+            account_id=account_id, service_id=service_id, link=link,
+            table="maily_mailbox_service_links", resource_type="maily.mailbox")
+        if resolved is None:
+            report["rejected"] += 1
+            report["reason_code"] = reason
+            continue
+        if refreshed:
+            report["registry_refreshed"] = report.get("registry_refreshed", 0) + 1
+        link["resource_id"] = resolved["id"]
+        link["resource_revision"] = resolved["revision"]
+        refreshed_links.append(link)
+    links = refreshed_links
+    if not links:
+        report["status"] = "unavailable" if report["rejected"] else "no_resources"
+        report["reason_code"] = report["reason_code"] or "no_active_mailbox_resources"
         return report
 
     remote = defaultdict(list)
@@ -144,11 +255,7 @@ def record_mailbox_measurements(*, services, context, service_id, inventory,
                    measured_at=stamp)
         except Exception as exc:
             report["rejected"] += 1
-            code = getattr(exc, "code", None)
-            if isinstance(code, str) and _SAFE_CODE.fullmatch(code):
-                report["reason_code"] = code
-            else:
-                report["reason_code"] = "customer_storage_record_failed"
+            report["reason_code"] = _safe_code(exc, "customer_storage_record_failed")
             continue
         report["recorded"] += 1
         if not measured:

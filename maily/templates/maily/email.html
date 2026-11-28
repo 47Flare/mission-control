@@ -55,7 +55,7 @@
           <input type="hidden" name="csrf" value="{{ csrf }}">
           <input type="hidden" name="account_id" value="{{ selected_account_id }}">
           <input type="hidden" name="service_id" value="{{ selected_service_id }}">
-          <p>{{ maily_text('A medição consulta a utilização atual no Stalwart e envia ao Core apenas valores por caixa, quota remota atribuída e IDs canónicos. Não altera caixas nem quotas.', 'This measurement reads current Stalwart usage and sends only per-mailbox usage, assigned remote quota and canonical IDs to Core. It does not change mailboxes or quotas.') }}</p>
+          <p>{{ maily_text('A medição consulta a utilização atual no Stalwart e envia ao Core apenas valores por caixa, quota remota atribuída e IDs canónicos. Se um ID Registry antigo já não for válido, revalida apenas a associação explícita existente. Não altera caixas nem quotas.', 'This reads current Stalwart usage and sends only per-mailbox usage, assigned remote quota and canonical IDs to Core. If a stored Registry ID is stale, it revalidates only that existing explicit association. It does not change mailboxes or quotas.') }}</p>
           <button type="submit">{{ maily_text('Medir armazenamento agora', 'Measure storage now') }}</button>
         </form>
       {% else %}
@@ -63,7 +63,7 @@
       {% endif %}
       {% if storage_measurement_notice %}
         {% if storage_measurement_notice.status == 'measured' %}
-          <p role="status">{{ maily_text('O Core aceitou a medição real de', 'Core accepted a real measurement for') }} {{ storage_measurement_notice.recorded }} {{ maily_text('caixas. Um valor de 0 B é uma medição válida.', 'mailboxes. A value of 0 B is a valid measurement.') }}</p>
+          <p role="status">{{ maily_text('O Core aceitou a medição real de', 'Core accepted a real measurement for') }} {{ storage_measurement_notice.recorded }} {{ maily_text('caixas. Um valor de 0 B é uma medição válida.', 'mailboxes. A value of 0 B is a valid measurement.') }}{% if storage_measurement_notice.registry_refreshed %} {{ storage_measurement_notice.registry_refreshed }} {{ maily_text('associações existentes foram revalidadas no Registry.', 'existing associations were revalidated in the Registry.') }}{% endif %}</p>
         {% elif storage_measurement_notice.status == 'unknown' %}
           <p role="status">{{ maily_text('O Core aceitou a atualização, mas uma ou mais utilizações permanecem desconhecidas.', 'Core accepted the update, but one or more usage values remain unknown.') }}</p>
         {% elif storage_measurement_notice.status == 'partial' %}

@@ -987,7 +987,8 @@ def measure_customer_storage():
         provider = adapter()
         if getattr(provider, "source", "stalwart") != "stalwart":
             flash({"status": "provider_not_remote", "recorded": 0,
-                   "unknown": 0, "rejected": 0}, "maily_customer_storage")
+                 "unknown": 0, "rejected": 0, "registry_refreshed": 0},
+                "maily_customer_storage")
             return redirect(url_for("maily_email_read.admin_list",
                                     account_id=account_id, service_id=service_id))
         snapshot = inventory(provider)
@@ -1010,7 +1011,9 @@ def measure_customer_storage():
     flash({"status": status,
            "recorded": result.get("recorded", 0) if type(result.get("recorded", 0)) is int else 0,
            "unknown": result.get("unknown", 0) if type(result.get("unknown", 0)) is int else 0,
-           "rejected": result.get("rejected", 0) if type(result.get("rejected", 0)) is int else 0},
+           "rejected": result.get("rejected", 0) if type(result.get("rejected", 0)) is int else 0,
+           "registry_refreshed": (result.get("registry_refreshed", 0)
+                                  if type(result.get("registry_refreshed", 0)) is int else 0)},
           "maily_customer_storage")
     if status in {"partial", "unavailable"}:
         reason = result.get("reason_code", "customer_storage_unavailable")

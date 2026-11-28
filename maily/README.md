@@ -1,6 +1,6 @@
 # 47Flare Maily
 
-## Core customer storage (1.7.6)
+## Core customer storage (1.7.7)
 
 An authenticated Superadmin can explicitly publish read-only Stalwart mailbox
 measurements from the existing email service view. The provider resolves only
@@ -11,8 +11,12 @@ and each mailbox's Stalwart-assigned quota through the scoped
 usage is reported unavailable, never zero. The package storage entitlement is
 not copied to every mailbox, which would duplicate it in Core's assigned-storage
 aggregate. This action does not modify mailboxes, quotas or Stalwart
-configuration. Core rechecks provider approval, resource ownership, service
-and account lifecycle for every measurement.
+configuration. Before publishing it resolves each existing active association
+with the Registry's read port; when the Core no longer recognizes the stored
+Registry ID after provider lifecycle changes, it re-registers only that same
+association and stores the canonical current ID. It creates no customer
+association. Core rechecks provider approval, resource ownership, service and
+account lifecycle for every measurement.
 
 Installable plugin distribution for Mission Control Core API 1.1.0.
 

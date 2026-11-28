@@ -1,6 +1,6 @@
 {
   "distribution": "47flare-maily-plugin",
-  "version": "1.7.6",
+  "version": "1.7.7",
   "core_api": {
     "minimum": "1.1.0",
     "maximum": "1.1.0"
@@ -12,6 +12,7 @@
     "Customer inventory limited to explicitly active domain and mailbox associations",
     "Explicit read-only Stalwart mailbox usage measurement published to Core customer storage by canonical Resource Registry ID",
     "Mailbox usage accepts a real zero-byte reading; assigned bytes are the per-mailbox quota reported by Stalwart, never the whole service entitlement duplicated across mailboxes",
+    "Measurement action revalidates only existing active Maily Registry associations when the stored canonical ID has gone stale",
     "Service-wide package mailbox/storage limits with aggregate allocation, usage and availability",
     "Informative empty-service, missing-package and partial-remote-inventory states",
     "Responsive customer summary cards and readable binary storage units",
