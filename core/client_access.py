@@ -149,9 +149,12 @@ class StandaloneClientAccess:
             token = request.args.get("token", "")
             if len(token) > 256:
                 abort(400)
+            requested_language = request.args.get("lang")
+            language = requested_language if requested_language in {"pt", "en"} else (
+                request.accept_languages.best_match(["pt", "en"]) or "pt")
             response = current_app.make_response(render_template(
                 "standalone_client_activate.html", token=token,
-                csrf=csrf.token(), error=None,
+                csrf=csrf.token(), error=None, language=language,
                 google_enabled=current_app.extensions.get("47flare.google_oidc.enabled", False)))
             response.headers["Cache-Control"] = "no-store"
             response.headers["Referrer-Policy"] = "no-referrer"
@@ -170,13 +173,22 @@ class StandaloneClientAccess:
             password = request.form.get("password", "")
             confirmation = request.form.get("password_confirm", "")
             token = request.form.get("token", "")
+            language = request.form.get("language")
+            if language not in {"pt", "en"}:
+                language = request.accept_languages.best_match(["pt", "en"]) or "pt"
             if password != confirmation or len(password) < 14:
                 return render_template("standalone_client_activate.html", token=token,
-                                       csrf=csrf.token(), error="password_invalid"), 400
+                                       csrf=csrf.token(), error="password_invalid",
+                                       language=language,
+                                       google_enabled=current_app.extensions.get(
+                                           "47flare.google_oidc.enabled", False)), 400
             if not self.store.activate_client(token, password):
                 return render_template("standalone_client_activate.html", token="",
-                                       csrf=csrf.token(), error="activation_invalid"), 400
-            return redirect("/dashboard/login?activated=1", code=303)
+                                       csrf=csrf.token(), error="activation_invalid",
+                                       language=language,
+                                       google_enabled=current_app.extensions.get(
+                                           "47flare.google_oidc.enabled", False)), 400
+            return redirect(f"/dashboard/login?activated=1&lang={language}", code=303)
 
         @bp.get("/dashboard/client/login")
         def client_login_page():
@@ -187,7 +199,10 @@ class StandaloneClientAccess:
                 return redirect("/dashboard/select-account", code=303)
             query = ""
             if request.args.get("activated") == "1":
-                query = "?activated=1"
+                requested_language = request.args.get("lang")
+                language_query = ("&lang=" + requested_language
+                                  if requested_language in {"pt", "en"} else "")
+                query = "?activated=1" + language_query
             return redirect("/dashboard/login" + query, code=303)
 
         @bp.get("/dashboard/select-account")

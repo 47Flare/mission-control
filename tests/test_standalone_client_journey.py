@@ -198,7 +198,7 @@ class StandaloneClientJourneyTests(unittest.TestCase):
             "token": raw_token, "password": password, "password_confirm": password}).status_code, 400)
 
         login = self.client.post("/dashboard/client/login", data={
-            "csrf": self.csrf(self.client, "/dashboard/client/login"),
+            "csrf": self.csrf(self.client, "/dashboard/login"),
             "email": "client@example.test", "password": password})
         self.assertEqual(login.status_code, 303)
         self.assertIn("Secure", login.headers.get("Set-Cookie", ""))
@@ -258,7 +258,7 @@ class StandaloneClientJourneyTests(unittest.TestCase):
         password = "Synthetic-Client-Passphrase-2030!"
         self.assertTrue(self.store.activate_client(token, password))
         login = self.client.post("/dashboard/client/login", data={
-            "csrf": self.csrf(self.client, "/dashboard/client/login"),
+            "csrf": self.csrf(self.client, "/dashboard/login"),
             "email": "client@example.test", "password": password})
         self.assertEqual(login.location, "/dashboard/select-account")
         selector = self.client.get(login.location)

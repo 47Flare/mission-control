@@ -157,7 +157,7 @@ def _feedback(exc):
     return known.get(code, "Não foi possível concluir a operação. Confirma os dados e tenta novamente.")
 
 
-def _send_invite(store, identity, user_id):
+def _send_invite(store, identity, user_id, *, language="pt"):
     mailer = current_app.extensions.get("47flare.core_transactional_mailer")
     if mailer is None or not mailer.configured:
         return "mail_not_configured"
@@ -170,7 +170,7 @@ def _send_invite(store, identity, user_id):
         result = mailer.send_activation_invite(
             recipient=reservation["recipient"],
             display_name=reservation["display_name"], token=reservation["token"],
-            expires_at=reservation["expires_at"])
+            expires_at=reservation["expires_at"], language=language)
     except Exception:
         result = MailSubmission("uncertain", "smtp_result_uncertain")
     if result.state not in {"sent", "failed", "uncertain"}:
@@ -567,7 +567,9 @@ def register_phase_b_routes(app, store):
         invite_state = "not_requested"
         if request.form.get("send_invite") == "1" and result["user_status"] == "pending":
             try:
-                invite_state = _send_invite(store, identity, result["user_id"])
+                invite_state = _send_invite(
+                    store, identity, result["user_id"],
+                    language=store.account_email_language(result["account_id"]))
             except ValueError as exc:
                 invite_state = str(exc)
             except Exception:

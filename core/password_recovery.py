@@ -316,8 +316,10 @@ def register_password_recovery(app, *, store, csrf, mailer, public_origin):
             issued = store.begin(email, request.remote_addr)
             if issued is not None:
                 reset_url = public_origin + "/dashboard/reset-password#token=" + quote(issued.token, safe="")
+                language = request.accept_languages.best_match(["pt", "en"]) or "pt"
                 submission = mailer.send_password_reset(recipient=issued.recipient,
-                                                        reset_url=reset_url)
+                                                        reset_url=reset_url,
+                                                        language=language)
                 if getattr(submission, "state", None) != "sent":
                     store.cancel(issued.token)
                     current_app.logger.warning("password recovery email submission unavailable")

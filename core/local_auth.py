@@ -820,7 +820,9 @@ def _create_local_login_blueprint(store, identity, sessions, csrf, client_access
                 return redirect("/dashboard/client/" if len(contexts) == 1
                                 else "/dashboard/select-account", code=303)
             return redirect("/dashboard/", code=303)
-        language = request.accept_languages.best_match(["pt", "en"]) or "pt"
+        requested_language = request.args.get("lang")
+        language = requested_language if requested_language in {"pt", "en"} else (
+            request.accept_languages.best_match(["pt", "en"]) or "pt")
         response = current_app.make_response(render_template(
             "standalone_login.html", csrf=csrf.token(), language=language,
             password_changed=request.args.get("password_changed") == "1",
@@ -975,7 +977,9 @@ def _create_local_login_blueprint(store, identity, sessions, csrf, client_access
 
 
 def _invalid_credentials(csrf):
-    language = request.accept_languages.best_match(["pt", "en"]) or "pt"
+    requested_language = request.form.get("language") or request.args.get("lang")
+    language = requested_language if requested_language in {"pt", "en"} else (
+        request.accept_languages.best_match(["pt", "en"]) or "pt")
     response = current_app.make_response((render_template(
         "standalone_login.html", csrf=csrf.token(), language=language,
         password_changed=False, activated=False,

@@ -1,0 +1,11 @@
+47Flare Mission Control — convite de ativação
+
+Olá {{ display_name }},
+
+{% if resend %}Segue uma nova ligação para ativares o acesso à tua conta.{% else %}Foi criado um acesso para ti no 47Flare Mission Control. Podes ativá-lo com a tua conta Google ou definir uma password.{% endif %}
+
+Ativa o teu acesso: {{ action_url }}
+
+Esta ligação é pessoal, de utilização única e expira em {{ expires_at }}. Podes escolher continuar com Google sem criar uma password local.
+
+Se não estavas à espera deste convite, ignora esta mensagem. Não partilhes a ligação com ninguém.

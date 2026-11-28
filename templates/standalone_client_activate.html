@@ -1,3 +1,62 @@
-<!doctype html><html lang="pt-PT"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Activar conta · 47Flare</title>
-<style>body{font:16px/1.5 system-ui;background:#07100f;color:#eff6f4;max-width:520px;margin:8vh auto;padding:24px}main{background:#101d1b;border:1px solid #29413d;border-radius:16px;padding:24px}label{display:block;margin:14px 0}input{box-sizing:border-box;width:100%;padding:12px;background:#091311;color:#eff6f4;border:1px solid #29413d;border-radius:8px}button{padding:12px 18px;background:#86d5fa;border:0;border-radius:8px}p{color:#a8bbb7}.error{color:#ffaaa8}</style></head><body><main><h1>Activar conta</h1><p>Usa a conta Google correspondente ao convite ou define uma password. A ligação só pode ser usada uma vez.</p>{% if error %}<p class="error">A ligação expirou ou já foi usada, ou a password não cumpre os requisitos. Pede ao administrador uma nova ligação.</p>{% endif %}{% if google_enabled %}<form method="post" action="/dashboard/activate/google"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="token" class="activation-token" value="{{ token }}"><button>Continuar com Google</button></form>{% endif %}<form method="post" action="/dashboard/activate"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="token" id="activation-token" class="activation-token" value="{{ token }}"><label>Password nova<input name="password" type="password" minlength="14" maxlength="1024" autocomplete="new-password" required></label><label>Confirmar password<input name="password_confirm" type="password" minlength="14" maxlength="1024" autocomplete="new-password" required></label><button>Activar</button></form></main><script src="/dashboard/client-activation.js" defer></script></body></html>
+<!doctype html>
+<html lang="{{ 'en' if language == 'en' else 'pt-PT' }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#071210">
+  <title>47Flare Mission Control — {{ 'Activate account' if language == 'en' else 'Ativar conta' }}</title>
+  {% include "standalone_login_styles.html" %}
+  <style>
+    .activation-choice{margin:22px 0 4px}
+    .activation-choice .google-button{width:100%;font-family:inherit;cursor:pointer}
+    .activation-copy{margin:12px 0 0;color:var(--muted);font-size:13px;line-height:1.65}
+    .activation-form{margin-top:20px;padding-top:18px;border-top:1px solid var(--line)}
+    .activation-form h2{margin:0 0 14px;font-size:15px;color:var(--muted)}
+    .activation-form label{display:block;margin-top:13px;color:var(--muted);font-size:12px;font-weight:600}
+    .activation-form input{display:block;width:100%;height:50px;margin-top:8px;padding:0 14px;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--text);font:inherit;font-size:15px}
+  </style>
+</head>
+<body>
+  <main class="auth-shell" aria-labelledby="activation-title">
+    <section class="brand-panel" aria-label="47Flare Mission Control">
+      <a class="brand" href="/" aria-label="47Flare Mission Control"><img src="/static/47flare-mark.svg" alt="" width="40" height="40"><span><strong>47Flare</strong><small>MISSION CONTROL</small></span></a>
+      <div class="brand-message"><span class="eyebrow">{{ 'SECURE ACCOUNT ACTIVATION' if language == 'en' else 'ATIVAÇÃO SEGURA DA CONTA' }}</span><h2>{{ ('Your workspace,<br>ready to go.' if language == 'en' else 'O teu espaço,<br>pronto a usar.') | safe }}</h2><p>{{ 'Choose the sign-in method that works for you.' if language == 'en' else 'Escolhe a forma de iniciar sessão que preferes.' }}</p></div>
+      <div class="orbit" aria-hidden="true"><span class="orbit-core"></span><span class="orbit-ring orbit-ring-a"></span><span class="orbit-ring orbit-ring-b"></span><i class="orbit-dot"></i></div>
+      <span class="panel-foot">47FLARE <span>·</span> {{ 'SINGLE-USE INVITATION' if language == 'en' else 'CONVITE DE UTILIZAÇÃO ÚNICA' }}</span>
+    </section>
+    <section class="form-panel">
+      <div class="mobile-brand" aria-hidden="true"><img src="/static/47flare-mark.svg" alt="" width="32" height="32"><span>47Flare <b>Mission Control</b></span></div>
+      <div class="form-content">
+        <span class="eyebrow form-eyebrow">{{ 'WELCOME' if language == 'en' else 'BEM-VINDO' }}</span>
+        <h1 id="activation-title">{{ 'Activate your access' if language == 'en' else 'Ativa o teu acesso' }}</h1>
+        <p class="intro">{{ 'Your invitation is personal, single-use and valid for 48 hours.' if language == 'en' else 'O convite é pessoal, de utilização única e válido durante 48 horas.' }}</p>
+        {% if error == 'activation_invalid' %}<p class="notice error" role="alert">{{ 'This invitation has expired, was already used, or is not available for this account. Ask the administrator for a new invitation.' if language == 'en' else 'Este convite expirou, já foi utilizado ou não está disponível para esta conta. Pede um novo convite ao administrador.' }}</p>{% elif error == 'password_invalid' %}<p class="notice error" role="alert">{{ 'Check that both passwords match and that the new password has at least 14 characters.' if language == 'en' else 'Confirma que as passwords coincidem e que a nova tem pelo menos 14 caracteres.' }}</p>{% endif %}
 
+        {% if error == 'activation_invalid' %}
+        <p class="secondary"><a href="/dashboard/login">{{ 'Return to sign in' if language == 'en' else 'Voltar ao início de sessão' }}</a></p>
+        {% else %}
+        {% if google_enabled %}
+        <form class="activation-choice" method="post" action="/dashboard/activate/google">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="token" class="activation-token" value="{{ token }}"><input type="hidden" name="language" value="{{ language }}">
+          <button class="google-button" type="submit" aria-label="{{ 'Continue with Google' if language == 'en' else 'Continuar com Google' }}"><img src="/static/google-g.png" alt="" width="20" height="20"><span>{{ 'Continue with Google' if language == 'en' else 'Continuar com Google' }}</span></button>
+        </form>
+        <p class="activation-copy">{{ 'Google confirms your email and activates your access. You do not need to create a local password.' if language == 'en' else 'A Google confirma o teu email e ativa o acesso. Não precisas de criar uma password local.' }}</p>
+        {% endif %}
+
+        <div class="divider"><span></span><span>{{ 'or set a local password' if language == 'en' else 'ou define uma password local' }}</span><span></span></div>
+        <form class="activation-form" method="post" action="/dashboard/activate">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="token" class="activation-token" value="{{ token }}"><input type="hidden" name="language" value="{{ language }}">
+          <label for="activation-password">{{ 'New password' if language == 'en' else 'Nova password' }}<input id="activation-password" name="password" type="password" minlength="14" maxlength="1024" autocomplete="new-password" required></label>
+          <label for="activation-confirm">{{ 'Confirm password' if language == 'en' else 'Confirmar password' }}<input id="activation-confirm" name="password_confirm" type="password" minlength="14" maxlength="1024" autocomplete="new-password" required></label>
+          <button class="primary-button" type="submit"><span>{{ 'Activate with password' if language == 'en' else 'Ativar com password' }}</span><span class="button-arrow" aria-hidden="true">→</span></button>
+        </form>
+        <p class="secondary"><a href="/dashboard/login">{{ 'Back to sign in' if language == 'en' else 'Voltar ao início de sessão' }}</a></p>
+        {% endif %}
+      </div>
+      <footer class="form-foot"><span>47Flare Mission Control</span><span>{{ 'SECURE CORE AUTHENTICATION' if language == 'en' else 'AUTENTICAÇÃO SEGURA CORE' }}</span></footer>
+    </section>
+  </main>
+  <script src="/dashboard/client-activation.js" defer></script>
+</body>
+</html>

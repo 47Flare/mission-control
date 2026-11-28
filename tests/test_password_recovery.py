@@ -30,8 +30,9 @@ class FakeMailer:
         self.state = state
         self.submissions = []
 
-    def send_password_reset(self, *, recipient, reset_url):
+    def send_password_reset(self, *, recipient, reset_url, language="pt"):
         self.submissions.append((recipient, reset_url))
+        self.language = language
         return type("Submission", (), {"state": self.state})()
 
 
@@ -207,13 +208,14 @@ class PasswordRecoveryTests(unittest.TestCase):
             session["csrf"] = token
         headers = {"X-CSRF-Token": token}
         known = client.post("/auth/password-recovery", json={"email": "client@example.invalid"},
-                            headers=headers)
+                            headers={**headers, "Accept-Language": "en-US,en;q=0.9"})
         unknown = client.post("/auth/password-recovery", json={"email": "unknown@example.invalid"},
-                              headers=headers)
+                              headers={**headers, "Accept-Language": "en-US,en;q=0.9"})
         self.assertEqual((known.status_code, unknown.status_code), (202, 202))
         self.assertEqual(known.json, unknown.json)
         self.assertEqual(known.headers["Cache-Control"], "no-store")
         self.assertEqual(len(mailer.submissions), 1)
+        self.assertEqual(mailer.language, "en")
         self.assertIn("#token=", mailer.submissions[0][1])
         reset_token = mailer.submissions[0][1].split("#token=", 1)[1]
         reset = client.post("/auth/password-reset", json={

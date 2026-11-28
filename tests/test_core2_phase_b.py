@@ -165,6 +165,9 @@ class Core2PhaseBTests(unittest.TestCase):
 
         account = self.store.mutate(self.actor, "account_create", {"name": "Synthetic Access A"})
         other = self.store.mutate(self.actor, "account_create", {"name": "Synthetic Access B"})
+        self.store.mutate(self.actor, "account_update", {
+            "id": account, "name": "Synthetic Access A", "email_language": "en"})
+        self.assertEqual(self.store.snapshot()["accounts"][0]["email_language"], "en")
         user = self.store.mutate(self.actor, "user_create", {
             "display_name": "Synthetic Access User", "email": "access@example.test"})
         self.store.mutate(self.actor, "membership_add_by_email", {
@@ -177,6 +180,7 @@ class Core2PhaseBTests(unittest.TestCase):
         page_path = f"/dashboard/admin/core/accounts/{account}/infrastructure"
         page = self.admin.get(page_path)
         self.assertIn(b"Utilizadores e acessos", page.data)
+        self.assertIn(b"Idioma dos emails de acesso", page.data)
         self.assertIn(b"Enviar convite", page.data)
         self.assertNotIn(b"password provis\xc3\xb3ria", page.data.lower())
         csrf = self.csrf(self.admin, page_path)
@@ -186,11 +190,23 @@ class Core2PhaseBTests(unittest.TestCase):
         self.assertEqual(sent.status_code, 303)
         self.assertEqual(sent.location, page_path + "?success=activation_sent")
         self.assertEqual(len(mailer.calls), 1)
+        self.assertEqual(mailer.calls[0]["language"], "en")
+        self.assertFalse(mailer.calls[0]["resend"])
         raw_token = mailer.calls[0]["token"]
+        resend = self.admin.post("/dashboard/admin/core", data={
+            "csrf": csrf, "action": "user_activation_retry", "user_id": user,
+            "account_id": account, "return_to": page_path})
+        self.assertEqual(resend.location, page_path + "?success=activation_sent")
+        self.assertTrue(mailer.calls[-1]["resend"])
+        self.assertEqual(mailer.calls[-1]["language"], "en")
+        self.assertNotEqual(mailer.calls[-1]["token"], raw_token)
+        raw_token = mailer.calls[-1]["token"]
         db = sqlite3.connect(self.db)
         try:
             stored_hash = db.execute(
-                "SELECT token_hash FROM core_activation_tokens WHERE user_id=?", (user,)
+                "SELECT t.token_hash FROM core_activation_tokens t "
+                "JOIN core_activation_deliveries d ON d.token_hash=t.token_hash "
+                "WHERE d.user_id=? ORDER BY d.id DESC LIMIT 1", (user,)
             ).fetchone()[0]
         finally:
             db.close()
@@ -210,6 +226,7 @@ class Core2PhaseBTests(unittest.TestCase):
             "account_id": account, "return_to": page_path})
         self.assertEqual(reset_sent.location, page_path + "?success=password_recovery_sent")
         self.assertEqual(mailer.calls[-1]["recipient"], "access@example.test")
+        self.assertEqual(mailer.calls[-1]["language"], "en")
         reset_token = mailer.calls[-1]["reset_url"].split("#token=", 1)[1]
         recovery = self.app.extensions["47flare.password_recovery.store"]
         self.assertTrue(recovery.consume(reset_token, "Synthetic-Recovered-Passphrase-2032!"))
@@ -721,6 +738,7 @@ class Core2PhaseBTests(unittest.TestCase):
         self.assertEqual(first.status_code,303)
         self.assertIn("customer_created_invite_sent",first.location)
         self.assertEqual(len(mailer.calls),1)
+        self.assertEqual(mailer.calls[0]["language"], "pt")
         user=self.store.snapshot()["users"][0]
         self.assertEqual(user["status"],"pending")
         self.assertFalse(user["has_client_credentials"])
@@ -744,7 +762,7 @@ class Core2PhaseBTests(unittest.TestCase):
         token=self.store.issue_activation(result["user_id"],self.actor)
         self.assertTrue(self.store.activate_client(token,"Synthetic-Client-Passphrase-2032-Unique!"))
         client=self.app.test_client()
-        client.get("/dashboard/client/login")
+        client.get("/dashboard/login")
         with client.session_transaction() as session:
             csrf=session["csrf"]
         logged=client.post("/dashboard/client/login",data={

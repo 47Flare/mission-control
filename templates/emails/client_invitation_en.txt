@@ -1,0 +1,11 @@
+47Flare Mission Control — activation invitation
+
+Hello {{ display_name }},
+
+{% if resend %}Here is a new link to activate your account access.{% else %}An account has been created for you in 47Flare Mission Control. Activate it with your Google account or set a password.{% endif %}
+
+Activate your access: {{ action_url }}
+
+This personal, single-use link expires at {{ expires_at }}. You can continue with Google without creating a local password.
+
+If you were not expecting this invitation, ignore this message. Do not share the link with anyone.

@@ -12,7 +12,7 @@ from hmac import compare_digest
 from urllib.parse import parse_qs, urlsplit
 from pathlib import Path
 
-from flask import Blueprint, abort, current_app, redirect, request, session
+from flask import Blueprint, abort, current_app, redirect, render_template, request, session
 
 from .contracts import Identity
 from .oauth import CoreOAuthFlow, OAuthConfiguration, OAuthFlowError
@@ -84,12 +84,23 @@ def register_standalone_google(app, *, root, database_path, store, services,
         identity_service=services.identity, audit=services.audit)
     bp = Blueprint("standalone_google_auth", __name__)
 
+    def activation_feedback(language):
+        language = language if language in {"pt", "en"} else (
+            request.accept_languages.best_match(["pt", "en"]) or "pt")
+        response = current_app.make_response(render_template(
+            "standalone_client_activate.html", token="", csrf=csrf.token(),
+            error="activation_invalid", language=language, google_enabled=True))
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response, 400
+
     @bp.get("/dashboard/login/google")
     def login_start():
         # The account linked to the verified provider subject determines the
         # role. Never store or trust a browser-selected role for login.
         _clear_pending_google_authorizations()
         session.pop("standalone_google_invite_hash", None)
+        session.pop("standalone_google_invite_language", None)
         session.pop("standalone_google_login_role", None)
         try:
             return redirect(flow.start())
@@ -107,6 +118,9 @@ def register_standalone_google(app, *, root, database_path, store, services,
         token = request.form.get("token", "")
         if not isinstance(token, str) or not 1 <= len(token) <= 256:
             abort(400)
+        language = request.form.get("language", "pt")
+        if language not in {"pt", "en"}:
+            abort(400)
         try:
             digest = hashlib.sha256(token.encode("ascii")).hexdigest()
         except UnicodeError:
@@ -114,6 +128,8 @@ def register_standalone_google(app, *, root, database_path, store, services,
         _clear_pending_google_authorizations()
         session.pop("standalone_google_link_user_id", None)
         session.pop("standalone_google_link_role", None)
+        session.pop("standalone_google_invite_hash", None)
+        session.pop("standalone_google_invite_language", None)
         try:
             url = flow.start()
             state = parse_qs(urlsplit(url).query)["state"][0]
@@ -121,9 +137,11 @@ def register_standalone_google(app, *, root, database_path, store, services,
                 "state_hash": hashlib.sha256(state.encode("utf-8")).hexdigest(),
                 "invite_hash": digest,
             }
+            session["standalone_google_invite_language"] = language
             return redirect(url)
         except OAuthFlowError:
             session.pop("standalone_google_invite_hash", None)
+            session.pop("standalone_google_invite_language", None)
             return "Não foi possível iniciar a autenticação Google.", 503
 
     @bp.post("/dashboard/account/google/link")
@@ -142,6 +160,7 @@ def register_standalone_google(app, *, root, database_path, store, services,
         session["standalone_google_link_user_id"] = identity.subject_id
         session["standalone_google_link_role"] = identity.role
         session.pop("standalone_google_invite_hash", None)
+        session.pop("standalone_google_invite_language", None)
         _clear_pending_google_authorizations()
         try:
             response = redirect(flow.start())
@@ -173,6 +192,8 @@ def register_standalone_google(app, *, root, database_path, store, services,
         legacy_binding_count = (sum(
             1 for key in session if isinstance(key, str)
             and key.startswith(getattr(state_store, "LEGACY_KEY_PREFIX", "\0"))))
+        invite_context_at_callback = session.get("standalone_google_invite_hash")
+        invite_language = session.get("standalone_google_invite_language", "pt")
         link_user_id = session.pop("standalone_google_link_user_id", None)
         link_role = session.pop("standalone_google_link_role", None)
         session.pop("standalone_google_login_role", None)
@@ -188,6 +209,7 @@ def register_standalone_google(app, *, root, database_path, store, services,
                 if isinstance(expected, str) and compare_digest(expected, state_hash):
                     invite_hash = pending_invite.get("invite_hash")
                     session.pop("standalone_google_invite_hash", None)
+                    session.pop("standalone_google_invite_language", None)
             if isinstance(link_user_id, str):
                 current = services.identity.current_identity()
                 if (not isinstance(current, Identity) or current.authenticated is not True
@@ -207,7 +229,7 @@ def register_standalone_google(app, *, root, database_path, store, services,
                 user_id = store.activate_client_google(invite_hash, verified.subject_id,
                                                        verified.email or "")
                 if user_id is None:
-                    return "O convite não está disponível para esta conta Google.", 403
+                    return activation_feedback(invite_language)
             resolved = store.resolve_or_link_verified_google(verified.subject_id,
                                                               verified.email or "")
             if not resolved or resolved["role"] not in {"superadmin", "client"}:
@@ -237,6 +259,10 @@ def register_standalone_google(app, *, root, database_path, store, services,
                 return redirect("/dashboard/client/", code=303)
             return redirect("/dashboard/select-account", code=303)
         except OAuthFlowError as exc:
+            if isinstance(invite_context_at_callback, dict):
+                session.pop("standalone_google_invite_hash", None)
+                session.pop("standalone_google_invite_language", None)
+                return activation_feedback(invite_language)
             if exc.code == "invalid_state":
                 cookie_name = current_app.config.get("SESSION_COOKIE_NAME", "session")
                 current_app.logger.warning(
