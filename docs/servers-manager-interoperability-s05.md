@@ -33,3 +33,9 @@ Não foi demonstrada integração operacional com estes plugins. Testes locais d
 ## UI e manutenção
 
 O resumo apresenta totais por categoria, estados ativos/arquivados e pendências efetivas das outboxes de sincronização. Pesquisa textual e filtros locais são aplicados apenas à listagem administrativa autorizada; contam com Core `account_directory`, sem cache/lista paralela de contas. Detalhes apresentam relações navegáveis existentes. A apresentação continua no Dashboard Atlas, PT/EN, responsiva e sem endpoints públicos novos. O comportamento de sincronização/reconciliação existente e as migrações S01–S04B foram preservados.
+
+## S05 — navegação por cliente e IDs
+
+O diretório oficial `core.account_directory` continua a ser a fonte dinâmica dos nomes e IDs das contas. Servidores e alojamentos agora ligam cada associação à página administrativa read-only do Core em `/dashboard/admin/core/accounts/<account_id>/infrastructure`; o destino é a projeção da conta no Resource Registry, não uma integração com Seth nem uma dependência de código do Core. Essa página permite regressar ao plugin através da navegação declarada pelo manifesto. A rota foi confirmada no Dashboard DEV em 28-11-2026.
+
+As páginas de detalhe distinguem explicitamente `ID local (Servers Manager)`, `ID Registry` por conta e `ID da conta Atlas`. O Registry mantém identidades separadas por conta mesmo para um servidor partilhado. Os IDs Registry só aparecem enquanto o recurso e a relação anfitrião–alojamento estão ativos, as associações de conta coincidem e as outboxes correspondentes estão limpas; estados pendentes, revogados ou incoerentes são omitidos. O filtro de alojamentos usa o anfitrião direto exato (`host_ref`) e compõe com conta, estado, tipo e pesquisa. IDs de cliente/comerciais distintos não existem nos contratos e modelos consultados; não são inventados nem copiados localmente. O ID de conta Atlas é a única identidade de conta apresentada.

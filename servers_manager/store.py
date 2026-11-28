@@ -593,6 +593,16 @@ class InventoryStore:
         finally:
             db.close()
 
+    def server_registry_identity(self, server_id, account_id):
+        """Return an account-scoped server Registry ID only while its active ref is current."""
+        server = self.get(server_id)
+        if (server is None or server["status"] != "active"
+                or account_id not in self.accounts(server_id)
+                or any(row["account_id"] == account_id for row in self._pending(server_id))):
+            return None
+        reference = self._ref(server_id, account_id)
+        return reference["resource_id"] if reference else None
+
     def _checkpoint_server_ref(self, server_id, account_id, resource_id, revision):
         db = self._connect()
         try:
@@ -1376,6 +1386,39 @@ class InventoryStore:
                 or relation["target_resource_id"] != hosting_ref["resource_id"]):
             return None
         return server_ref["resource_id"]
+
+    def hosting_registry_identity(self, ident, account_id):
+        """Return account-scoped Registry IDs only for an active, fully synced host edge."""
+        hosting = self._logical_get("hosting", ident)
+        if hosting is None or hosting["status"] != "active" or account_id not in hosting["accounts"]:
+            return None
+        if any(row["account_id"] == account_id for row in self._logical_pending("hosting", ident)):
+            return None
+        if hosting["host_kind"] == "server":
+            host = self.get(hosting["host_id"])
+            pending = self._pending(hosting["host_id"])
+            host_accounts = self.accounts(hosting["host_id"]) if host else ()
+        else:
+            host = self.get_instance(hosting["host_id"])
+            pending = self._instance_pending(hosting["host_id"])
+            host_accounts = host["accounts"] if host else ()
+        if (host is None or host["status"] != "active" or account_id not in host_accounts
+                or any(row["account_id"] == account_id for row in pending)):
+            return None
+        host_ref = self._host_ref(hosting["host_kind"], hosting["host_id"], account_id)
+        hosting_ref = self._logical_ref("hosting", ident, account_id)
+        relation = self._logical_relation("hosting", ident, account_id)
+        expected_relation = f"servers-manager.{hosting['host_kind']}.hosts_hosting"
+        if (not host_ref or not hosting_ref or not relation
+                or relation["relation_type"] != expected_relation
+                or relation["host_kind"] != hosting["host_kind"]
+                or relation["host_id"] != hosting["host_id"]
+                or relation["source_resource_id"] != host_ref["resource_id"]
+                or relation["target_resource_id"] != hosting_ref["resource_id"]):
+            return None
+        return {"hosting_resource_id": hosting_ref["resource_id"],
+                "host_resource_id": host_ref["resource_id"],
+                "relation_type": relation["relation_type"]}
 
     def _create_logical(self, kind, form, parent_id, host_kind, host_id, account_ids):
         values = self._normalize_logical(kind, _mapping(form))

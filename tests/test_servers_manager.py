@@ -1110,6 +1110,18 @@ class PluginIntegrationTests(unittest.TestCase):
             store.retry_pending(provider, resolver)
             store.sync_logical("hosting", private_a["id"], provider, resolver)
             store.sync_logical("hosting", private_b["id"], provider, resolver)
+            identity_a = store.hosting_registry_identity(private_a["id"], account_a)
+            identity_b = store.hosting_registry_identity(private_b["id"], account_b)
+            self.assertIsNotNone(identity_a)
+            self.assertIsNotNone(identity_b)
+            self.assertEqual(identity_a["relation_type"], "servers-manager.server.hosts_hosting")
+            self.assertNotEqual(identity_a["host_resource_id"], identity_b["host_resource_id"])
+            self.assertNotEqual(identity_a["hosting_resource_id"], identity_b["hosting_resource_id"])
+            self.assertIsNone(store.hosting_registry_identity(private_a["id"], account_b))
+            self.assertIsNone(store.hosting_registry_identity(private_b["id"], account_a))
+            self.assertEqual(store.server_registry_identity(shared["id"], account_a),
+                             store._ref(shared["id"], account_a)["resource_id"])
+            self.assertIsNone(store.server_registry_identity(shared["id"], "unassociated-account"))
 
             consumer = registry.for_plugin("synthetic-consumer", consumer_manifest,
                 readable_types=("server", "hosting"),
@@ -1496,6 +1508,81 @@ class PluginIntegrationTests(unittest.TestCase):
             self.assertNotIn("QA container", instance_body)
             self.assertIn('value="virtual_machine" selected', instance_body)
             self.assertEqual(registry.calls, calls_before_instance_read)
+
+    def test_hosting_customer_navigation_registry_ids_and_combined_filters(self):
+        import re
+        with tempfile.TemporaryDirectory() as tmp:
+            app, _, registry = self._app(tmp)
+            client = app.test_client()
+
+            def create_server(name, account):
+                page = client.get("/servers-manager/new")
+                token = re.search(r'name="csrf_token" value="([^\"]+)"', page.get_data(as_text=True)).group(1)
+                response = client.post("/servers-manager", data={**form(name=name), "csrf_token": token,
+                                                                    "account_ids": [account]})
+                self.assertEqual(response.status_code, 303)
+                return response.headers["Location"].split("?", 1)[0].rstrip("/").split("/")[-1]
+
+            def create_hosting(name, account, server_id):
+                page = client.get("/servers-manager/hostings/new")
+                token = re.search(r'name="csrf_token" value="([^\"]+)"', page.get_data(as_text=True)).group(1)
+                response = client.post("/servers-manager/hostings", data={
+                    "csrf_token": token, "name": name, "hosting_type": "shared", "status": "active",
+                    "environment": "development", "host_ref": f"server:{server_id}",
+                    "account_ids": [account], "description": "synthetic customer mapping"})
+                self.assertEqual(response.status_code, 303)
+                return response.headers["Location"].rstrip("/").split("/")[-1]
+
+            server_a = create_server("Customer A host", "acct_a")
+            server_b = create_server("Customer B host", "acct_b")
+            hosting_a = create_hosting("Customer A hosting", "acct_a", server_a)
+            hosting_b = create_hosting("Customer B hosting", "acct_b", server_b)
+            page = client.get(f"/servers-manager/hostings/{hosting_b}")
+            token = re.search(r'name="csrf_token" value="([^\"]+)"', page.get_data(as_text=True)).group(1)
+            response = client.post(f"/servers-manager/hostings/{hosting_b}/archive", data={"csrf_token": token})
+            self.assertEqual(response.status_code, 303)
+
+            filtered = client.get(f"/servers-manager/hostings?host_ref=server:{server_a}"
+                                  "&account_id=acct_a&status=active&q=Customer")
+            body = filtered.get_data(as_text=True)
+            self.assertEqual(filtered.status_code, 200)
+            self.assertIn("Customer A hosting", body)
+            self.assertNotIn("Customer B hosting", body)
+            self.assertIn('name="host_ref"', body)
+            self.assertIn(f'value="server:{server_a}" selected', body)
+            self.assertEqual(client.get(f"/servers-manager/hostings?host_ref=server:{server_b}"
+                                        "&account_id=acct_a&status=active").status_code, 200)
+            self.assertNotIn("Customer B hosting", client.get(
+                f"/servers-manager/hostings?host_ref=server:{server_b}&account_id=acct_a&status=active"
+            ).get_data(as_text=True))
+            archived = client.get(f"/servers-manager/hostings?host_ref=server:{server_b}"
+                                  "&account_id=acct_b&status=archived&q=Customer")
+            self.assertIn("Customer B hosting", archived.get_data(as_text=True))
+            self.assertNotIn("Customer A hosting", archived.get_data(as_text=True))
+            self.assertEqual(client.get("/servers-manager/hostings?host_ref=unknown:forged").status_code, 400)
+            self.assertEqual(client.get("/servers-manager/hostings?account_id=unlisted-account").status_code, 400)
+            self.assertEqual(client.get("/servers-manager/hostings?status=deleted").status_code, 400)
+
+            detail = client.get(f"/servers-manager/hostings/{hosting_a}")
+            detail_body = detail.get_data(as_text=True)
+            self.assertEqual(detail.status_code, 200)
+            self.assertIn("ID local (Servers Manager)", detail_body)
+            self.assertIn(hosting_a, detail_body)
+            self.assertIn("ID Registry do alojamento · acct_a", detail_body)
+            self.assertIn("ID Registry do anfitrião · acct_a", detail_body)
+            self.assertIn(f'href="/servers-manager/{server_a}"', detail_body)
+            self.assertIn("/dashboard/admin/core/accounts/acct_a/infrastructure", detail_body)
+            self.assertNotIn("/dashboard/admin/core/accounts/acct_b/infrastructure", detail_body)
+            server_detail = client.get(f"/servers-manager/{server_a}")
+            self.assertIn("/dashboard/admin/core/accounts/acct_a/infrastructure",
+                          server_detail.get_data(as_text=True))
+            self.assertIn("ID Registry · acct_a", server_detail.get_data(as_text=True))
+            self.assertNotIn("/dashboard/admin/core/accounts/acct_b/infrastructure",
+                             server_detail.get_data(as_text=True))
+            english = client.get(f"/servers-manager/hostings/{hosting_a}", headers={"Accept-Language": "en"})
+            self.assertIn("Local ID (Servers Manager)", english.get_data(as_text=True))
+            self.assertIn("Customers / Atlas accounts", english.get_data(as_text=True))
+            self.assertTrue(any(call[0] == "relate" for call in registry.calls))
 
     def test_instance_pages_are_integrated_and_mutations_require_csrf(self):
         with tempfile.TemporaryDirectory() as tmp:
