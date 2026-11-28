@@ -34,18 +34,21 @@ class FileAuditLog:
                 raise FileAuditError('invalid audit identity')
         if not isinstance(record['delegated'], bool):
             raise FileAuditError('invalid audit delegation state')
-        if record['permission'] is not None and record['permission'] not in ('files:view', 'superadmin'):
+        if record['permission'] is not None and record['permission'] not in (
+                'files:view', 'superadmin', 'hosting:storage:measure'):
             raise FileAuditError('invalid audit permission')
         if record['authorization_source'] not in (None, 'mission-control-core-hmac-assertion'):
             raise FileAuditError('invalid audit authorization source')
         if not isinstance(record['actor'], str) or len(record['actor']) > 140:
             raise FileAuditError('invalid audit actor')
-        if record['actor_source'] not in ('hmac_authenticated_dashboard_assertion', 'agent_service_identity'):
+        if record['actor_source'] not in (
+                'hmac_authenticated_dashboard_assertion',
+                'core_service_hmac_assertion', 'agent_service_identity'):
             raise FileAuditError('invalid audit actor source')
         for field in ('service_uid', 'service_gid'):
             if record[field] is not None and (not isinstance(record[field], int) or isinstance(record[field], bool)):
                 raise FileAuditError('invalid service identity')
-        if record['operation'] not in ('list', 'read') or record['result'] not in ('started', 'ok', 'error'):
+        if record['operation'] not in ('list', 'read', 'measure') or record['result'] not in ('started', 'ok', 'error'):
             raise FileAuditError('invalid audit operation result')
         if not isinstance(record['path_sha256'], str) or not _SHA256.fullmatch(record['path_sha256']):
             raise FileAuditError('invalid audit path digest')

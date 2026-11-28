@@ -6,7 +6,8 @@ import unittest
 
 from file_audit import FileAuditError, FileAuditLog
 from file_service import (FileAccessContext, FileReadService,
-                          FileServiceContractError, FileServiceUnavailable)
+                          FileServiceContractError, FileServiceUnavailable,
+                          StorageMeasureContext)
 
 
 HOST = '1' * 32
@@ -51,6 +52,17 @@ class FileServiceTests(unittest.TestCase):
             with self.subTest(operation=operation, kwargs=kwargs):
                 with self.assertRaises(FileServiceContractError):
                     service.execute(auth, operation, **kwargs)
+
+    def test_storage_measure_context_is_specific_to_core_servers_manager(self):
+        context = StorageMeasureContext(HOST, "registry-hosting-a", OWNER)
+        claim = context.to_claim()
+        self.assertEqual(StorageMeasureContext.from_claim(
+            HOST, "plugin:servers-manager", claim), context)
+        with self.assertRaises(FileServiceContractError):
+            StorageMeasureContext.from_claim(HOST, "user:fixture-user", claim)
+        claim["provider_id"] = "sql-manager"
+        with self.assertRaises(FileServiceContractError):
+            StorageMeasureContext.from_claim(HOST, "plugin:servers-manager", claim)
 
 
 class FileAuditTests(unittest.TestCase):

@@ -44,6 +44,23 @@ class ReviewedReader:
         raise Denied('read only')
 
 
+class StorageMeasurementReader:
+    """Add root-only usage measurement without widening list/read scope."""
+    def __init__(self, reader, engine):
+        if not callable(getattr(reader, 'execute', None)):
+            raise ValueError('invalid file reader')
+        self.reader = reader
+        self.engine = engine
+
+    def execute(self, actor, operation, path='', *, audit_context=None, **kwargs):
+        if operation == 'measure':
+            if path != '' or kwargs:
+                raise Denied('measurement arguments unavailable')
+            return self.engine.measure_storage(actor, audit_context=audit_context)
+        return self.reader.execute(actor, operation, path,
+                                   audit_context=audit_context, **kwargs)
+
+
 class DynamicReader:
     """Internal laboratory reader; intentionally not wired to the agent protocol."""
     SENSITIVE = re.compile(

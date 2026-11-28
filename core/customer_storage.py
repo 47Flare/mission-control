@@ -64,13 +64,14 @@ class SQLiteCustomerStorage:
 
     def __init__(self, path, *, service_is_active, plugin_is_active,
                  plugin_port_is_approved, account_is_active, audit,
-                 freshness_days=7):
+                 hosting_measure=None, freshness_days=7):
         self.path = Path(path)
         self._service_is_active = service_is_active
         self._plugin_is_active = plugin_is_active
         self._plugin_port_is_approved = plugin_port_is_approved
         self._account_is_active = account_is_active
         self._audit = audit
+        self._hosting_measure = hosting_measure
         if type(freshness_days) is not int or not 1 <= freshness_days <= 90:
             raise ValueError("customer_storage_freshness_invalid")
         self.freshness_days = freshness_days
@@ -204,6 +205,66 @@ class SQLiteCustomerStorage:
         self._audit("customer_storage.measurement_recorded", provider_id, resource["account_id"],
                     resource_id, state)
         return {"status": "recorded", "state": state}
+
+    def measure_hosting(self, provider_id, *, resource_id):
+        """Measure one Registry-owned hosting via a host-configured Filer port.
+
+        The callback receives only canonical Registry account/resource IDs;
+        the host resolves server, agent and root bindings from private config.
+        """
+        if (provider_id != "servers-manager"
+                or self._plugin_is_active(provider_id) is not True
+                or self._plugin_port_is_approved(provider_id,
+                                                  "core.customer_storage") is not True):
+            raise CustomerStorageError("storage_port_not_approved")
+        if not callable(self._hosting_measure):
+            raise CustomerStorageError("storage_measurement_unavailable")
+        db = self._connect()
+        try:
+            resource = self._resource(db, provider_id, resource_id)
+            if resource["resource_type"] != "hosting":
+                raise CustomerStorageError("storage_resource_type_not_supported")
+            account_id = resource["account_id"]
+        finally:
+            db.close()
+        try:
+            result = self._hosting_measure(account_id, resource_id)
+        except Exception as exc:
+            reason = getattr(exc, "code", "storage_measurement_unavailable")
+            if not isinstance(reason, str) or not re.fullmatch(
+                    r"[a-z][a-z0-9_]{0,79}", reason):
+                reason = "storage_measurement_unavailable"
+            self._audit("customer_storage.measurement_failed", provider_id,
+                        account_id, resource_id, reason)
+            raise CustomerStorageError("storage_measurement_unavailable") from exc
+        keys = {"usage_bytes", "measured_at", "completeness", "error_code"}
+        if not isinstance(result, dict) or set(result) != keys:
+            raise CustomerStorageError("storage_measurement_response_invalid")
+        usage = result["usage_bytes"]
+        if usage is not None and (type(usage) is not int or not 0 <= usage <= _MAX_BYTES):
+            raise CustomerStorageError("storage_measurement_response_invalid")
+        completeness = result["completeness"]
+        if completeness not in {"complete", "partial", "unavailable"}:
+            raise CustomerStorageError("storage_measurement_response_invalid")
+        if ((completeness == "complete" and usage is None)
+                or (completeness == "unavailable" and usage is not None)):
+            raise CustomerStorageError("storage_measurement_response_invalid")
+        measured_at = _timestamp(result["measured_at"])
+        error_code = result["error_code"]
+        allowed_errors = {
+            "directory_unavailable", "entry_unavailable", "mount_boundary_skipped",
+            "measurement_timeout", "measurement_node_limit", "measurement_byte_limit",
+            "allocated_size_unavailable", "unsupported_entry_skipped",
+            "measurement_incomplete", "measurement_failed",
+        }
+        if (error_code is not None and error_code not in allowed_errors
+                or (completeness == "complete") != (error_code is None)):
+            raise CustomerStorageError("storage_measurement_response_invalid")
+        self._audit("customer_storage.measurement_requested", provider_id, account_id,
+                    resource_id, completeness)
+        return {"resource_id": resource_id, "usage_bytes": usage,
+                "measured_at": measured_at, "completeness": completeness,
+                "error_code": error_code}
 
     def set_quota(self, account_id, *, bytes_limit, unit, actor_id):
         if (not isinstance(account_id, str) or not account_id or len(account_id) > 160
@@ -449,3 +510,8 @@ class CustomerStorageProviderPort:
             plugin_id, resource_id=resource_id,
             usage_bytes=usage_bytes, assigned_bytes=assigned_bytes,
             state=state, measured_at=measured_at)
+
+    def measure(self, *, resource_id):
+        ledger = object.__getattribute__(self, "_ledger")
+        plugin_id = object.__getattribute__(self, "_plugin_id")
+        return ledger.measure_hosting(plugin_id, resource_id=resource_id)

@@ -69,6 +69,13 @@ this Core-only mission; plugin owners must adopt the port, and an operator must
 add the exact key to that plugin's host-owned catalog entry before it can be
 called.
 
+The candidate host measurement extension is documented in
+[`HOSTING_STORAGE_MEASUREMENT_V1.md`](HOSTING_STORAGE_MEASUREMENT_V1.md). It
+adds `measure(resource_id=...)` to the same scoped provider port, restricted in
+Core to Servers Manager and current owned `hosting` resources. It remains
+unavailable until a Filer agent and private Registry-to-agent bindings are
+deployed and approved in DEV.
+
 ## Contracted and assigned quota
 
 The Superadmin account infrastructure view stores one contracted limit per

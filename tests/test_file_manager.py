@@ -14,9 +14,9 @@ import test_panel as f
 from file_paths import Denied
 from file_transport import (ReadOnlyAgentProtocol, ReadOnlyAgentWSGI, SignedHTTPTransport,
                             TransportError, sign_message, verify_message)
-from file_service import FileAccessContext
+from file_service import FileAccessContext, StorageMeasureContext
 from nonce_guard import NonceGuardError, SQLiteNonceGuard
-from reviewed_read import DynamicReader, ReviewedReader
+from reviewed_read import DynamicReader, ReviewedReader, StorageMeasurementReader
 
 
 KEY = b'synthetic-file-agent-key-material-32-bytes'
@@ -468,6 +468,31 @@ class TransportTests(unittest.TestCase):
         result = transport(f.ONE, 'user:fixture-user', 'read', 'public.txt',
                            authorization_context=auth_claim())
         self.assertEqual(base64.b64decode(result['data']), b'approved text')
+
+    def test_core_service_measurement_round_trip_has_no_path_surface(self):
+        class MeasureEngine:
+            def measure_storage(self, actor, *, audit_context=None):
+                self.actor = actor
+                self.audit_context = audit_context
+                return {"usage_bytes": 2048,
+                        "measured_at": "2026-11-28T12:00:00+00:00",
+                        "completeness": "complete", "error_code": None}
+        engine = MeasureEngine()
+        protocol = ReadOnlyAgentProtocol(
+            KEY, f.ONE, StorageMeasurementReader(self.reader, engine), self.guard)
+        transport = SignedHTTPTransport(
+            'https://agent.example.test/v1/files', KEY,
+            session=InProcessWSGISession(ReadOnlyAgentWSGI(protocol)))
+        context = StorageMeasureContext(f.ONE, "registry-host-a", f.CB)
+        result = transport(f.ONE, "plugin:servers-manager", "measure", "",
+                           authorization_context=context.to_claim())
+        self.assertEqual(result["usage_bytes"], 2048)
+        self.assertEqual(engine.actor, "plugin:servers-manager")
+        self.assertEqual(engine.audit_context["authorization_context"],
+                         context.to_claim())
+        with self.assertRaises(TransportError):
+            transport(f.ONE, "plugin:servers-manager", "measure", "private/path",
+                      authorization_context=context.to_claim())
 
     def test_signature_timestamp_replay_and_host_binding(self):
         request = sign_message(KEY, 'request', 'nonce-1', payload(args={'query': ''}))

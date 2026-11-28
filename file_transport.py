@@ -14,11 +14,12 @@ import time
 
 import requests
 from nonce_guard import NonceGuardError
-from file_service import FileAccessContext, FileServiceContractError
+from file_service import (FileAccessContext, FileServiceContractError,
+                          StorageMeasureContext)
 
 
 MAX_MESSAGE_BYTES = 8 * 1024 * 1024
-ALLOWED_OPERATIONS = {'list', 'read'}
+ALLOWED_OPERATIONS = {'list', 'read', 'measure'}
 PROTOCOL_VERSION = 2
 
 
@@ -103,7 +104,12 @@ class SignedHTTPTransport:
         if operation not in ALLOWED_OPERATIONS:
             raise TransportError('operation unavailable')
         try:
-            context = FileAccessContext.from_claim(hosting_id, actor, authorization_context)
+            if operation == 'measure':
+                context = StorageMeasureContext.from_claim(
+                    hosting_id, actor, authorization_context)
+            else:
+                context = FileAccessContext.from_claim(
+                    hosting_id, actor, authorization_context)
         except FileServiceContractError as exc:
             raise TransportError('Core authorization context required') from exc
         payload = {'hosting_id': hosting_id, 'actor': actor, 'operation': operation,
@@ -163,6 +169,8 @@ class ReadOnlyAgentProtocol:
                 not isinstance(payload['path'], str) or not isinstance(payload['args'], dict)):
             raise TransportError('invalid agent request')
         allowed_args = {'query'} if payload['operation'] == 'list' else set()
+        if payload['operation'] == 'measure' and payload['path'] != '':
+            raise TransportError('invalid agent measurement request')
         if set(payload['args']) - allowed_args:
             raise TransportError('invalid agent arguments')
         if 'query' in payload['args']:
@@ -171,8 +179,12 @@ class ReadOnlyAgentProtocol:
                     any(ord(char) < 32 for char in query)):
                 raise TransportError('invalid agent query')
         try:
-            core_context = FileAccessContext.from_claim(
-                self.hosting_id, payload['actor'], payload['authorization_context'])
+            if payload['operation'] == 'measure':
+                core_context = StorageMeasureContext.from_claim(
+                    self.hosting_id, payload['actor'], payload['authorization_context'])
+            else:
+                core_context = FileAccessContext.from_claim(
+                    self.hosting_id, payload['actor'], payload['authorization_context'])
         except FileServiceContractError as exc:
             raise TransportError('invalid Core authorization context') from exc
         try:

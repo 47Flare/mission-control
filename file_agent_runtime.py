@@ -3,7 +3,7 @@ import re
 
 from file_transport import ReadOnlyAgentProtocol, ReadOnlyAgentWSGI
 from nonce_guard import SQLiteNonceGuard
-from reviewed_read import DynamicReader, ReviewedReader
+from reviewed_read import DynamicReader, ReviewedReader, StorageMeasurementReader
 
 
 HOSTING_ID = re.compile(r'^[0-9a-f]{32}$')
@@ -36,6 +36,7 @@ def build_file_agent(hosting_id, root, audit_path, key, reviewed, nonce_database
         else:
             reader = ReviewedReader(engine, reviewed)
         nonce_guard = SQLiteNonceGuard(nonce_database)
+        reader = StorageMeasurementReader(reader, engine)
         protocol = ReadOnlyAgentProtocol(key, hosting_id, reader, nonce_guard)
         return FileAgentRuntime(engine, ReadOnlyAgentWSGI(protocol))
     except Exception:

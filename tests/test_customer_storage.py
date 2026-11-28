@@ -172,6 +172,51 @@ class CustomerStorageTests(unittest.TestCase):
         with self.assertRaises(AttributeError):
             _ = port._ledger
 
+    def test_hosting_measurement_is_bound_to_servers_manager_and_canonical_resource(self):
+        calls = []
+        ledger = SQLiteCustomerStorage(
+            self.path,
+            service_is_active=lambda account, service, provider: True,
+            plugin_is_active=lambda plugin: plugin in self.plugins,
+            plugin_port_is_approved=lambda plugin, key: key == "core.customer_storage",
+            account_is_active=lambda account: account in {"acct_a", "acct_b"},
+            hosting_measure=lambda account, resource: calls.append((account, resource)) or {
+                "usage_bytes": 4096, "measured_at": "2026-11-28T12:00:00+00:00",
+                "completeness": "complete", "error_code": None},
+            audit=lambda *row: self.audit.append(row))
+        port = ledger.for_plugin("servers-manager")
+        result = port.measure(resource_id="hosting-a1")
+        self.assertEqual(calls, [("acct_a", "hosting-a1")])
+        self.assertEqual(result["resource_id"], "hosting-a1")
+        self.assertEqual(result["usage_bytes"], 4096)
+        self.assertEqual(result["completeness"], "complete")
+        with self.assertRaises(CustomerStorageError):
+            port.measure(resource_id="hosting-b1")
+        with self.assertRaises(CustomerStorageError):
+            ledger.for_plugin("sql-manager").measure(resource_id="hosting-a1")
+
+    def test_partial_hosting_measurement_is_not_represented_as_zero(self):
+        ledger = SQLiteCustomerStorage(
+            self.path,
+            service_is_active=lambda account, service, provider: True,
+            plugin_is_active=lambda plugin: plugin in self.plugins,
+            plugin_port_is_approved=lambda plugin, key: key == "core.customer_storage",
+            account_is_active=lambda account: account in {"acct_a", "acct_b"},
+            hosting_measure=lambda account, resource: {
+                "usage_bytes": 1234, "measured_at": "2026-11-28T12:00:00+00:00",
+                "completeness": "partial", "error_code": "entry_unavailable"},
+            audit=lambda *row: self.audit.append(row))
+        result = ledger.for_plugin("servers-manager").measure(resource_id="hosting-a1")
+        self.assertEqual(result["usage_bytes"], 1234)
+        self.assertEqual(result["completeness"], "partial")
+        self.assertNotEqual(result["usage_bytes"], 0)
+
+    def test_missing_filer_binding_fails_closed(self):
+        port = self.ledger.for_plugin("servers-manager")
+        with self.assertRaises(CustomerStorageError) as unavailable:
+            port.measure(resource_id="hosting-a1")
+        self.assertEqual(unavailable.exception.code, "storage_measurement_unavailable")
+
     def test_existing_provider_port_loses_authority_when_host_allowlist_is_revoked(self):
         approved = {"maily": True}
         ledger = SQLiteCustomerStorage(
