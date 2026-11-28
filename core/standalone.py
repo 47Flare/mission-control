@@ -47,6 +47,17 @@ _PLUGIN_CONFIG_DATABASE = "plugin-config.sqlite3"
 _PLUGIN_CONFIG_KEY = "plugin-config.key"
 
 
+def _customer_storage_port_is_approved(manager, plugin_id, port_key):
+    """Check host capability declaration without requiring Applied state.
+
+    Scoped ports are bound while PluginManager composes a candidate runtime;
+    active state is not authoritative until that composition is applied. The
+    storage provider separately rechecks active state on every measurement.
+    """
+    source = manager.sources.get(plugin_id) if manager is not None else None
+    return bool(source and port_key in source.port_keys)
+
+
 def _standalone_resource_admin_authorization_live(*, auth, account_context,
         actor_id, session_version, account_id, plugin_policy, operation_policy,
         resource_id):
@@ -507,9 +518,7 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
 
     def customer_storage_port_approved(plugin_id, port_key):
         manager = plugin_manager_ref.get("manager")
-        source = manager.sources.get(plugin_id) if manager is not None else None
-        return bool(source and manager.states.get(plugin_id) == "enabled"
-                    and port_key in source.port_keys)
+        return _customer_storage_port_is_approved(manager, plugin_id, port_key)
 
     def customer_storage_audit(event, actor_id, account_id, _resource_ref, _result):
         administration.audit_customer_storage(actor_id, account_id, event)
