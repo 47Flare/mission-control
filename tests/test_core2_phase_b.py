@@ -259,6 +259,11 @@ class Core2PhaseBTests(unittest.TestCase):
         self.assertIn(b"Dados do cliente", page.data)
         self.assertIn(b"Plano e servi\xc3\xa7os", page.data)
         self.assertIn(b"Ativo", page.data)
+        html = page.get_data(as_text=True)
+        self.assertLess(html.index("</style>"), html.index('<div class="account-page">'))
+        for area in ("resources-sites", "resources-domains", "resources-email",
+                     "resources-databases", "resources-backups"):
+            self.assertIn(f'id="{area}"', html)
         csrf = self.csrf(self.admin, path)
         response = self.admin.post("/dashboard/admin/core", data={
             "csrf": csrf, "action": "account_update", "id": account_id,
