@@ -22,7 +22,7 @@
 <main>
   <p><a href="/dashboard/">← {{ 'Dashboard' if language == 'en' else 'Dashboard' }}</a> · <a href="/dashboard/admin/core">{{ 'Administration' if language == 'en' else 'Administração do Core' }}</a></p>
   <h1>{{ 'Logs and Audit' if language == 'en' else 'Logs e Auditoria' }}</h1>
-  <p class="muted">{% if language == 'en' %}Read-only view of existing sanitised Core and plugin audit records. Queries cover at most {{ data.max_query_days }} days.{% else %}Consulta somente de leitura dos registos sanitizados existentes no Core e nos plugins. Cada pesquisa cobre até {{ data.max_query_days }} dias.{% endif %}</p>
+  <p class="muted">{% if language == 'en' %}Read-only view of sanitised Core and plugin audit records and technical events. Queries cover at most {{ data.max_query_days }} days; audit retention is {{ data.retention_days }} days and technical-event retention is {{ data.log_retention_days }} days.{% else %}Consulta somente de leitura dos registos sanitizados do Core e dos plugins. Cada pesquisa cobre até {{ data.max_query_days }} dias; a auditoria é retida {{ data.retention_days }} dias e os eventos técnicos {{ data.log_retention_days }} dias.{% endif %}</p>
   {% if error %}<p class="error" role="alert">{% if language == 'en' %}The filter is invalid. Check the period and selected values.{% else %}O filtro é inválido. Confirma o período e os valores seleccionados.{% endif %}</p>{% endif %}
   <section class="panel" aria-labelledby="filters-title">
     <h2 id="filters-title">{{ 'Search and filters' if language == 'en' else 'Pesquisa e filtros' }}</h2>
@@ -32,6 +32,8 @@
       <label>{{ 'Plugin' if language == 'en' else 'Plugin' }}<select name="plugin"><option value="">{{ 'All' if language == 'en' else 'Todos' }}</option><option value="core" {{ 'selected' if data.filters.plugin == 'core' else '' }}>Core</option>{% for plugin in plugins %}<option value="{{ plugin }}" {{ 'selected' if data.filters.plugin == plugin else '' }}>{{ plugin }}</option>{% endfor %}</select></label>
       <label>{{ 'Category' if language == 'en' else 'Categoria' }}<select name="category"><option value="">{{ 'All' if language == 'en' else 'Todas' }}</option>{% for key,label in category_labels.items() %}<option value="{{ key }}" {{ 'selected' if data.filters.category == key else '' }}>{{ label[1] if language == 'en' else label[0] }}</option>{% endfor %}</select></label>
       <label>{{ 'Result' if language == 'en' else 'Resultado' }}<select name="result"><option value="">{{ 'All' if language == 'en' else 'Todos' }}</option>{% for value in results %}<option value="{{ value }}" {{ 'selected' if data.filters.result == value else '' }}>{{ value }}</option>{% endfor %}</select></label>
+      <label>{{ 'Stream' if language == 'en' else 'Fluxo' }}<select name="stream"><option value="">{{ 'All' if language == 'en' else 'Todos' }}</option>{% for value in streams %}<option value="{{ value }}" {{ 'selected' if data.filters.stream == value else '' }}>{{ ('Technical log' if language == 'en' else 'Log técnico') if value == 'log' else ('Audit' if language == 'en' else 'Auditoria') }}</option>{% endfor %}</select></label>
+      <label>{{ 'Severity' if language == 'en' else 'Gravidade' }}<select name="severity"><option value="">{{ 'All' if language == 'en' else 'Todas' }}</option>{% for value in severities %}<option value="{{ value }}" {{ 'selected' if data.filters.severity == value else '' }}>{{ value }}</option>{% endfor %}</select></label>
       <label>{{ 'Account' if language == 'en' else 'Conta' }}<select name="account"><option value="">{{ 'All' if language == 'en' else 'Todas' }}</option>{% for account in accounts %}<option value="{{ account.id }}" {{ 'selected' if data.filters.account == account.id else '' }}>{{ account.name }}</option>{% endfor %}</select></label>
       <label>{{ 'Correlation ID' if language == 'en' else 'ID de correlação' }}<input type="search" name="correlation" maxlength="96" pattern="[A-Za-z0-9._:-]{1,96}" value="{{ data.filters.correlation }}"></label>
       <button type="submit">{{ 'Search' if language == 'en' else 'Pesquisar' }}</button>
@@ -44,16 +46,17 @@
     </div>
     <p class="muted">{% if language == 'en' %}Correlation IDs are shown only when the existing source recorded one. No identifier is generated retroactively.{% else %}O ID de correlação só aparece quando a fonte existente o registou. Não são gerados IDs retroactivos.{% endif %}</p>
     <div class="scroll"><table>
-      <thead><tr><th>{{ 'Date and time (UTC)' if language == 'en' else 'Data e hora (UTC)' }}</th><th>{{ 'Source' if language == 'en' else 'Origem' }}</th><th>{{ 'Category' if language == 'en' else 'Categoria' }}</th><th>{{ 'Event' if language == 'en' else 'Evento' }}</th><th>{{ 'Result' if language == 'en' else 'Resultado' }}</th><th>{{ 'Correlation ID' if language == 'en' else 'ID de correlação' }}</th><th>{{ 'Account' if language == 'en' else 'Conta' }}</th><th>{{ 'Details' if language == 'en' else 'Detalhes' }}</th></tr></thead>
+      <thead><tr><th>{{ 'Date and time (UTC)' if language == 'en' else 'Data e hora (UTC)' }}</th><th>{{ 'Source' if language == 'en' else 'Origem' }}</th><th>{{ 'Plugin' if language == 'en' else 'Plugin' }}</th><th>{{ 'Stream' if language == 'en' else 'Fluxo' }}</th><th>{{ 'Severity' if language == 'en' else 'Gravidade' }}</th><th>{{ 'Category' if language == 'en' else 'Categoria' }}</th><th>{{ 'Event' if language == 'en' else 'Evento' }}</th><th>{{ 'Result' if language == 'en' else 'Resultado' }}</th><th>{{ 'Correlation ID' if language == 'en' else 'ID de correlação' }}</th><th>{{ 'Account' if language == 'en' else 'Conta' }}</th><th>{{ 'Details' if language == 'en' else 'Detalhes' }}</th></tr></thead>
       <tbody>
       {% for event in data.events %}<tr>
-        <td>{{ event.occurred_at }}</td><td>{{ event.plugin_id or event.source }}</td>
+        <td>{{ event.occurred_at }}</td><td>{{ event.source }}</td><td>{{ event.plugin_id or '—' }}</td>
+        <td>{{ ('Technical log' if language == 'en' else 'Log técnico') if event.stream == 'log' else ('Audit' if language == 'en' else 'Auditoria') }}</td><td>{{ event.severity }}</td>
         <td>{{ event.category_label[1] if language == 'en' else event.category_label[0] }}</td>
         <td><code>{{ event.event }}</code></td><td><span class="status">{{ event.result }}</span></td>
         <td>{{ event.correlation_id or '—' }}</td>
         <td>{% if event.account_label %}{{ event.account_label }}{% elif event.account_ref %}<code>sha256:{{ event.account_ref }}</code>{% else %}—{% endif %}</td>
         <td><details class="details"><summary>{{ 'View' if language == 'en' else 'Ver' }}</summary><dl>{% for label,value in event.details %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}</dl></details></td>
-      </tr>{% else %}<tr><td colspan="8">{{ 'No events match these filters.' if language == 'en' else 'Não há eventos para estes filtros.' }}</td></tr>{% endfor %}
+      </tr>{% else %}<tr><td colspan="11">{{ 'No events match these filters.' if language == 'en' else 'Não há eventos para estes filtros.' }}</td></tr>{% endfor %}
       </tbody>
     </table></div>
     <nav class="pagination" aria-label="{{ 'Pagination' if language == 'en' else 'Paginação' }}">
@@ -63,4 +66,5 @@
     </nav>
   </section>
 </main>
+{% if has_mission_control_navigation %}{% include '_nav.html' %}{% endif %}
 </body></html>

@@ -29,8 +29,10 @@ class LocalAuthTests(unittest.TestCase):
         self.db = self.root / "standalone.sqlite3"
         self.store = LocalAuthStore(self.db, rate_limit_key=RATE_KEY)
         self.store.initialize_schema()
+        administration = AdministrationStore(self.db)
+        administration.initialize_schema()
         self.components = create_local_auth_components(
-            self.db, rate_limit_key=RATE_KEY)
+            self.db, rate_limit_key=RATE_KEY, administration_store=administration)
         self.app = Flask(__name__, template_folder=str(Path(__file__).resolve().parents[1] / "templates"))
         self.app.secret_key = "synthetic-g63-session-secret-at-least-32-bytes"
         self.app.config.update(TESTING=True, PERMANENT_SESSION_LIFETIME=timedelta(hours=4),
@@ -71,7 +73,7 @@ class LocalAuthTests(unittest.TestCase):
     def test_schema_is_explicit_versioned_and_bootstrap_is_one_time(self):
         connection = sqlite3.connect(self.db)
         try:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 1)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 2)
         finally:
             connection.close()
         self.assertFalse(self.store.admin_exists())

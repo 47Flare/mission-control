@@ -35,6 +35,7 @@ class ResourceAuthorizationTests(unittest.TestCase):
                       "resource": True, "permissions": True,
                       "admin": True}
         self.audit_events = []
+        resource_owners = {"db-a": "acct-a", "db-b": "acct-b"}
         operations = {
             "view": ResourceOperationPolicy(
                 "sql-manager:view", ("sql-manager:view",), ("POST",),
@@ -68,11 +69,12 @@ class ResourceAuthorizationTests(unittest.TestCase):
                 and service == f"service-{account}" and plugin == "sql-manager",
             plugin_is_active=lambda plugin: self.state["plugin"] and plugin == "sql-manager",
             resource_is_active=lambda **kwargs: (
-                self.state["resource"] and kwargs["account_id"] == "acct-a"
+                self.state["resource"]
+                and resource_owners.get(kwargs["resource_id"]) == kwargs["account_id"]
                 and kwargs["plugin_id"] == "sql-manager"
-                and kwargs["service_id"] == "service-acct-a"
+                and kwargs["service_id"] == f"service-{kwargs['account_id']}"
                 and kwargs["resource_type"] == "database"
-                and kwargs["resource_id"] == "db-a"),
+            ),
             admin_authorize=lambda identity, context, policy, operation, resource: (
                 identity.role == "superadmin" and context.access_account_id in
                 {"acct-a", "acct-b"}),
@@ -81,7 +83,7 @@ class ResourceAuthorizationTests(unittest.TestCase):
                 and values["actor_id"] == "admin-1"
                 and values["session_version"] == 7
                 and values["account_id"] in {"acct-a", "acct-b"}
-                and values["resource_id"] == "db-a"),
+                and resource_owners.get(values["resource_id"]) == values["account_id"]),
             plugin_permission_is_declared=lambda plugin, permission: (
                 self.state["permissions"] and plugin == "sql-manager"
                 and permission in self.policy.operations[
@@ -121,13 +123,113 @@ class ResourceAuthorizationTests(unittest.TestCase):
             self.assertFalse(self.port.revalidate(
                 grant.authorization_ref, operation="manage", resource_id="db-a"))
 
-    def test_account_selection_alone_or_foreign_resource_never_grants(self):
+    def test_foreign_or_unregistered_resource_never_grants(self):
         with self.app.test_request_context("/sql-manager/admin/databases", method="POST"):
             self._admin_session()
-            with self.assertRaises(ResourceAuthorizationDenied):
-                self.port.authorize(
-                    account_id="acct-b", resource_type="database", resource_id="db-b",
-                    service_key="sql-manager.sql", operation="manage")
+            for account_id, resource_id in (("acct-a", "db-b"),
+                                            ("acct-b", "db-missing")):
+                with self.assertRaises(ResourceAuthorizationDenied):
+                    self.port.authorize(
+                        account_id=account_id, resource_type="database",
+                        resource_id=resource_id,
+                        service_key="sql-manager.sql", operation="manage")
+
+    def test_valid_revalidation_is_account_scoped_for_synthetic_a_and_b(self):
+        with self.app.test_request_context("/sql-manager/admin/databases", method="POST"):
+            self._admin_session()
+            for account_id, resource_id in (("acct-a", "db-a"),
+                                            ("acct-b", "db-b")):
+                grant = self.port.authorize(
+                    account_id=account_id, resource_type="database",
+                    resource_id=resource_id, service_key="sql-manager.sql",
+                    operation="manage")
+                self.assertTrue(self.port.revalidate(
+                    grant.authorization_ref, operation="manage",
+                    resource_id=resource_id))
+                self.assertFalse(self.port.revalidate(
+                    grant.authorization_ref, operation="manage",
+                    resource_id="db-b" if account_id == "acct-a" else "db-a"))
+
+    def test_revalidation_audit_distinguishes_scope_state_and_expiry(self):
+        with self.app.test_request_context("/sql-manager/admin/databases", method="POST"):
+            self._admin_session()
+            grant = self.port.authorize(
+                account_id="acct-a", resource_type="database", resource_id="db-a",
+                service_key="sql-manager.sql", operation="manage", ttl_seconds=30)
+            self.assertTrue(self.port.revalidate(
+                grant.authorization_ref, operation="manage", resource_id="db-a"))
+            self.assertFalse(self.port.revalidate(
+                grant.authorization_ref, operation="manage", resource_id="db-b"))
+            self.assertEqual(self.audit_events[-1][1]["reason"], "resource_mismatch")
+            self.assertNotIn("acct-a", repr(self.audit_events[-1][1]))
+            self.assertNotIn("db-a", repr(self.audit_events[-1][1]))
+            self.assertFalse(self.port.revalidate(
+                grant.authorization_ref, operation="delete", resource_id="db-a"))
+            self.assertEqual(self.audit_events[-1][1]["reason"], "operation_mismatch")
+
+            original_identity = self.provider._identity.current_identity
+            self.provider._identity.current_identity = lambda: Identity(
+                "another-admin", None, "superadmin", True)
+            try:
+                self.assertFalse(self.port.revalidate(
+                    grant.authorization_ref, operation="manage", resource_id="db-a"))
+                self.assertEqual(self.audit_events[-1][1]["reason"], "identity_mismatch")
+            finally:
+                self.provider._identity.current_identity = original_identity
+
+            session["standalone_gateway_binding"] = "other-session-binding"
+            self.assertFalse(self.port.revalidate(
+                grant.authorization_ref, operation="manage", resource_id="db-a"))
+            self.assertEqual(self.audit_events[-1][1]["reason"],
+                             "session_binding_mismatch")
+            session["standalone_gateway_binding"] = "synthetic-binding"
+
+            self.assertTrue(self.port.revoke(grant.authorization_ref))
+            self.assertFalse(self.port.revalidate(
+                grant.authorization_ref, operation="manage", resource_id="db-a"))
+            self.assertEqual(self.audit_events[-1][1]["reason"],
+                             "authorization_revoked")
+
+            expiring = self.port.authorize(
+                account_id="acct-b", resource_type="database", resource_id="db-b",
+                service_key="sql-manager.sql", operation="manage", ttl_seconds=30)
+            self.now += timedelta(seconds=31)
+            self.assertFalse(self.port.revalidate(
+                expiring.authorization_ref, operation="manage", resource_id="db-b"))
+            self.assertEqual(self.audit_events[-1][1]["reason"],
+                             "authorization_expired")
+
+    def test_revalidation_audit_distinguishes_live_account_permission_service_and_resource(self):
+        with self.app.test_request_context("/sql-manager/admin/databases", method="POST"):
+            self._admin_session()
+            grant = self.port.authorize(
+                account_id="acct-a", resource_type="database", resource_id="db-a",
+                service_key="sql-manager.sql", operation="manage")
+            cases = (
+                ("account", "account_inactive"),
+                ("account_context", "account_context_invalid"),
+                ("plugin", "plugin_inactive"),
+                ("permissions", "permission_not_declared"),
+                ("admin", "admin_authorization_revoked"),
+                ("service", "service_association_changed"),
+                ("resource", "resource_inactive_or_unowned"),
+            )
+            account_context = self.provider._account_context
+            try:
+                for state_key, expected_reason in cases:
+                    if state_key == "account_context":
+                        self.provider._account_context = lambda _account: None
+                    else:
+                        self.state[state_key] = False
+                    self.assertFalse(self.port.revalidate(
+                        grant.authorization_ref, operation="manage", resource_id="db-a"))
+                    self.assertEqual(self.audit_events[-1][1]["reason"], expected_reason)
+                    if state_key == "account_context":
+                        self.provider._account_context = account_context
+                    else:
+                        self.state[state_key] = True
+            finally:
+                self.provider._account_context = account_context
 
     def test_client_wrong_method_or_undeclared_operation_denied(self):
         with self.app.test_request_context("/sql-manager/admin/databases", method="POST"):
@@ -178,14 +280,20 @@ class ResourceAuthorizationTests(unittest.TestCase):
             self.state["service"] = False
             self.assertFalse(self.port.revalidate(
                 grant.authorization_ref, operation="manage", resource_id="db-a"))
+            self.assertEqual(self.audit_events[-1][1]["reason"],
+                             "service_association_changed")
             self.state["service"] = True
             self.state["admin"] = False
             self.assertFalse(self.port.revalidate(
                 grant.authorization_ref, operation="manage", resource_id="db-a"))
+            self.assertEqual(self.audit_events[-1][1]["reason"],
+                             "admin_authorization_revoked")
             self.state["admin"] = True
             self.now += timedelta(seconds=31)
             self.assertFalse(self.port.revalidate(
                 grant.authorization_ref, operation="manage", resource_id="db-a"))
+            self.assertEqual(self.audit_events[-1][1]["reason"],
+                             "authorization_expired")
 
             self.now -= timedelta(seconds=31)
             grant = self.port.authorize(

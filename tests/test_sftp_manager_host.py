@@ -97,6 +97,27 @@ def multi_payload():
     }
 
 
+def legacy_multi_profile_payload():
+    value = payload()
+    value["agent_config"]["hostings"][PROFILE_B] = {
+        "hosting_id": "isolated-b",
+    }
+    value["bindings"].append({
+        "account_id": ACCOUNT_B,
+        "hosting_id": HOSTING_B,
+        "server_resource_id": CONTAINER_B,
+        "agent_id": "sharedhost-demo6-dev",
+        "agent_hosting_id": "isolated-b",
+        "administrative_ref": PROFILE_B,
+        "endpoint": "192.168.1.101",
+        "port": 2222,
+        "host_key_fingerprint": FINGERPRINT,
+        "capabilities": ["sftp", "public_key_auth", "restricted_account"],
+        "status": "active",
+    })
+    return value
+
+
 class FakeAgent:
     def __init__(self):
         self.endpoints = {"legacy": "https://unused.invalid"}
@@ -156,10 +177,96 @@ class SftpManagerHostTests(unittest.TestCase):
                          {"sharedhost-demo6-dev", AGENT_B})
         self.assertEqual(len(result["bindings"]), 2)
 
+    def test_legacy_hostings_accept_two_explicit_profiles_and_preserve_demo6(self):
+        self.write_config(legacy_multi_profile_payload())
+        result = load_sftp_host_configuration(self.root)
+        profiles = result["agent_config"]["agents"]["sharedhost-demo6-dev"]["profiles"]
+        self.assertEqual(set(profiles), {"demo6-dev", PROFILE_B})
+        self.assertEqual(profiles["demo6-dev"]["hosting_id"], "demo6")
+        self.assertEqual(profiles["demo6-dev"]["registry_account_ids"], [ACCOUNT])
+        self.assertEqual(profiles[PROFILE_B]["hosting_id"], "isolated-b")
+        self.assertEqual(profiles[PROFILE_B]["registry_account_ids"], [ACCOUNT_B])
+        self.assertEqual(profiles[PROFILE_B]["registry_hosting_ids"], [HOSTING_B])
+        self.assertEqual(profiles[PROFILE_B]["registry_server_ids"], [CONTAINER_B])
+        self.assertEqual(len(result["bindings"]), 2)
+
+    def test_legacy_hostings_reject_unknown_or_ambiguous_profile_bindings(self):
+        mutations = (
+            lambda value: value["bindings"][1].update(
+                administrative_ref="not-authorized"),
+            lambda value: value["bindings"][1].update(
+                agent_hosting_id="not-authorized"),
+            lambda value: value["agent_config"]["hostings"].update(
+                {"bad ref": {"hosting_id": "other"}}),
+            lambda value: value["agent_config"]["hostings"].update(
+                {"another-ref": {"hosting_id": "isolated-b"}}),
+            lambda value: value["agent_config"]["hostings"][PROFILE_B].update(
+                {"endpoint": "192.168.1.102"}),
+        )
+        for mutate in mutations:
+            value = legacy_multi_profile_payload()
+            mutate(value)
+            self.write_config(value)
+            with self.assertRaises(SftpHostConfigurationError):
+                load_sftp_host_configuration(self.root)
+
+    def test_legacy_multi_profile_resolver_scopes_account_and_registry_tuple(self):
+        self.write_config(legacy_multi_profile_payload())
+
+        class RegistryRelationResolver(FakeResolver):
+            def resolve(self, hosting_id, server_resource_id, account_id):
+                binding, = self.kwargs["bindings"]
+                requested = (account_id, hosting_id, server_resource_id)
+                configured = (binding["account_id"], binding["hosting_id"],
+                              binding["server_resource_id"])
+                registry_relations = {
+                    (ACCOUNT, HOSTING, CONTAINER),
+                    (ACCOUNT_B, HOSTING_B, CONTAINER_B),
+                }
+                if configured != requested or requested not in registry_relations:
+                    return None
+                return {"account_id": account_id, "hosting_id": hosting_id,
+                        "server_resource_id": server_resource_id}
+
+        bundle = build_sftp_manager_bundle(
+            self.root, resources=object(), identity=FakeIdentity(),
+            client_context=lambda: None, account_context=lambda _account: None,
+            audit=Audit(),
+            demo_bundle_builder=lambda _account, _fingerprint: {
+                "repository": object(), "agent": FakeAgent(),
+                "hosting_resolver": object(),
+            },
+            target_resolver_class=RegistryRelationResolver)
+        resolver = bundle["hosting_target_resolver"]._resolver
+        self.assertEqual(resolver.resolve(HOSTING, CONTAINER, ACCOUNT)["account_id"],
+                         ACCOUNT)
+        self.assertEqual(resolver.resolve(HOSTING_B, CONTAINER_B, ACCOUNT_B)["account_id"],
+                         ACCOUNT_B)
+        self.assertIsNone(resolver.resolve(HOSTING_B, CONTAINER_B, ACCOUNT))
+        self.assertIsNone(resolver.resolve(HOSTING, CONTAINER_B, ACCOUNT_B))
+
+        invalid = legacy_multi_profile_payload()
+        invalid["bindings"][1]["account_id"] = ACCOUNT
+        self.write_config(invalid)
+        invalid_bundle = build_sftp_manager_bundle(
+            self.root, resources=object(), identity=FakeIdentity(),
+            client_context=lambda: None, account_context=lambda _account: None,
+            audit=Audit(),
+            demo_bundle_builder=lambda _account, _fingerprint: {
+                "repository": object(), "agent": FakeAgent(),
+                "hosting_resolver": object(),
+            },
+            target_resolver_class=RegistryRelationResolver)
+        invalid_resolver = invalid_bundle["hosting_target_resolver"]._resolver
+        self.assertIsNone(invalid_resolver.resolve(HOSTING_B, CONTAINER_B, ACCOUNT))
+
     def test_unknown_agent_profile_and_registry_identity_are_rejected(self):
         for mutate in (
             lambda value: value["bindings"][1].update(agent_id="unknown-agent"),
             lambda value: value["bindings"][1].update(administrative_ref="unknown-profile"),
+            lambda value: value["bindings"][1].update(agent_id=["not-a-string"]),
+            lambda value: value["bindings"][1].update(
+                administrative_ref=["not-a-string"]),
             lambda value: value["bindings"][1].update(server_resource_id="other-server"),
             lambda value: value["bindings"][1].update(hosting_id="other-hosting"),
             lambda value: value["bindings"][1].update(agent_hosting_id="other-profile"),

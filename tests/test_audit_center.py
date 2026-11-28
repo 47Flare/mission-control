@@ -74,7 +74,7 @@ class AuditCenterTests(unittest.TestCase):
         self.center = CoreAuditCenter(
             instance_root=self.root, administration_store=_Store(self.core),
             plugin_ids_provider=lambda: ("sql-manager", "servers-manager"),
-            clock=lambda: self.now)
+            clock=lambda: self.now, retention_days=365)
 
     def test_resource_authorization_reason_is_visible_without_raw_ids(self):
         result = self.center.query({"plugin": "sql-manager", "category": "authorization"})
@@ -116,15 +116,22 @@ class AuditCenterTests(unittest.TestCase):
     def test_read_query_does_not_modify_audit_records(self):
         with closing(sqlite3.connect(self.root / "resource-authorizations.sqlite3")) as db:
             before = db.execute("SELECT COUNT(*) FROM resource_authorization_audit").fetchone()[0]
-            indexes_before = db.execute(
-                "SELECT name FROM sqlite_master WHERE type='index' ORDER BY name").fetchall()
         self.center.query({})
         with closing(sqlite3.connect(self.root / "resource-authorizations.sqlite3")) as db:
             after = db.execute("SELECT COUNT(*) FROM resource_authorization_audit").fetchone()[0]
-            indexes_after = db.execute(
-                "SELECT name FROM sqlite_master WHERE type='index' ORDER BY name").fetchall()
         self.assertEqual(before, after)
-        self.assertEqual(indexes_before, indexes_after)
+
+    def test_non_serving_composition_does_not_create_indexes(self):
+        with closing(sqlite3.connect(self.core)) as db:
+            db.execute("DROP INDEX IF EXISTS audit_center_core_admin_audit_time")
+            db.commit()
+        CoreAuditCenter(instance_root=self.root, administration_store=_Store(self.core),
+                        plugin_ids_provider=lambda: (), clock=lambda: self.now,
+                        ensure_indexes=False)
+        with closing(sqlite3.connect(self.core)) as db:
+            exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name=?",
+                                ("audit_center_core_admin_audit_time",)).fetchone()
+        self.assertIsNone(exists)
 
     def test_historical_plugin_event_is_visible_when_plugin_is_disabled(self):
         self.center.plugin_ids_provider = lambda: ()
@@ -132,7 +139,12 @@ class AuditCenterTests(unittest.TestCase):
         event = next(item for item in result["events"]
                      if item["event"] == "plugin.state.enable")
         self.assertEqual(event["plugin_id"], "sql-manager")
+        self.assertEqual(event["source"], "Core")
         self.assertEqual(result["source_status"]["plugin_state_events"], "available")
+        self.assertIn("sql-manager", result["available_plugins"])
+        filtered = self.center.query({"plugin": "sql-manager"})
+        self.assertTrue(any(item["event"] == "plugin.state.enable"
+                            for item in filtered["events"]))
 
     def test_pagination_is_bounded_and_ordered(self):
         with closing(sqlite3.connect(self.core)) as db:
@@ -148,6 +160,36 @@ class AuditCenterTests(unittest.TestCase):
         self.assertFalse(second["has_next"])
         last = self.center.query({"page": "20"})
         self.assertFalse(last["has_next"])
+
+    def test_worker_retention_is_bounded_to_expired_core_audit(self):
+        with closing(sqlite3.connect(self.core)) as db:
+            db.executemany("INSERT INTO core_admin_audit VALUES(?,?,?,?,?,?)", [
+                (100, "2024-01-01T00:00:00+00:00", "actor", "account.created", "account", "acct-a"),
+                (101, "2026-11-27T00:00:00+00:00", "actor", "account.updated", "account", "acct-a"),
+            ])
+            db.commit()
+        removed = self.center.prune_expired(batch_size=1)
+        self.assertLessEqual(removed, 3)
+        with closing(sqlite3.connect(self.core)) as db:
+            rows = db.execute("SELECT id FROM core_admin_audit WHERE id IN (100,101)").fetchall()
+        self.assertEqual(rows, [(101,)])
+
+    def test_retention_prunes_old_plugin_state_events_but_keeps_state(self):
+        with closing(sqlite3.connect(self.root / "plugin-state.sqlite")) as db:
+            db.execute("""CREATE TABLE plugin_desired_state(
+                plugin_id TEXT PRIMARY KEY,enabled INTEGER,revision INTEGER,updated_at TEXT)""")
+            db.execute("INSERT INTO plugin_desired_state VALUES('sql-manager',1,3,'2026-11-28')")
+            db.executemany("INSERT INTO plugin_state_events VALUES(?,?,?,?,?,?,?,?,?)", [
+                (2,"sql-manager","enable","actor","old-request","2024-01-01T00:00:00+00:00","applied",1,None),
+                (3,"sql-manager","disable","actor","recent-request","2026-11-27T00:00:00+00:00","applied",0,None),
+            ])
+            db.commit()
+        self.center.prune_expired(batch_size=10)
+        with closing(sqlite3.connect(self.root / "plugin-state.sqlite")) as db:
+            events = db.execute("SELECT event_id FROM plugin_state_events ORDER BY event_id").fetchall()
+            desired = db.execute("SELECT enabled,revision FROM plugin_desired_state").fetchone()
+        self.assertEqual(events, [(1,), (3,)])
+        self.assertEqual(desired, (1, 3))
 
     def test_dashboard_query_is_superadmin_only_and_no_store(self):
         app = Flask(__name__, template_folder=str(Path(__file__).parents[1] / "templates"))
@@ -170,4 +212,3 @@ class AuditCenterTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

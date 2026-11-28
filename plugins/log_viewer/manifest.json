@@ -1,0 +1,21 @@
+{
+  "name": "log-viewer",
+  "version": "0.1.0",
+  "api_min": "1.1.0",
+  "api_max": "1.1.0",
+  "dependencies": [],
+  "entrypoint": "log_viewer:create_plugin",
+  "display_name": "Log Viewer — Logs dos meus sites",
+  "permissions": ["log-viewer:view", "log-viewer:download"],
+  "services": ["log-viewer.logs"],
+  "resource_registry": {
+    "version": 1,
+    "types": [{"id": "hosting", "version": "1.0.0", "metadata": {}}],
+    "relations": []
+  },
+  "menus": [{"key": "log-viewer.sites", "label": {"pt": "Log Viewer — Logs dos meus sites", "en": "Log Viewer — My site logs"}, "endpoint": "log_viewer.index", "permission": "log-viewer:view"}],
+  "routes": {"registration": "Core PluginContext.add_blueprint", "automatic_registration": false, "default_enabled": false, "operations": ["GET site resources", "GET sanitized log page"]},
+  "configuration": {"sources": {"source": "host-approved administration configuration", "browser_access": false}},
+  "lifecycle": ["register", "initialize", "shutdown"],
+  "runtime_disable": "restart Core without plugin"
+}

@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "47flare-log-viewer"
+version = "0.1.0"
+description = "Read-only, resource-scoped site log viewer plugin for 47Flare Mission Control"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.entry-points."47flare.core.plugins"]
+log-viewer = "log_viewer:create_plugin"
+
+[project.optional-dependencies]
+web = ["Flask>=2.2,<4"]
+
+[tool.setuptools]
+packages = ["log_viewer"]
+include-package-data = true
+
+[tool.setuptools.package-data]
+log_viewer = ["manifest.json", "templates/*.html", "static/*.js", "static/*.css"]

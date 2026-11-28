@@ -33,6 +33,7 @@ Antes de começar, regista as versões do Plugin Contract, Core API e extensões
 - Fluxo Core → plugin → conta → recurso → ação: [`PLUGIN_INTEGRATION_FLOW.md`](PLUGIN_INTEGRATION_FLOW.md).
 - Contrato: [`PLUGIN_CONTRACT_V1.md`](PLUGIN_CONTRACT_V1.md)
 - APIs e build: [`PLUGIN_SDK_V1.md`](PLUGIN_SDK_V1.md), [`sdk/README.md`](../../sdk/README.md)
+- Auditoria e eventos técnicos: [`PLUGIN_AUDIT_LOG_CONTRACT_V1.md`](PLUGIN_AUDIT_LOG_CONTRACT_V1.md) — `context.services.audit`, allowlists, correlação e consulta Superadmin.
 - Permissões e isolamento: [`PLUGIN_PERMISSIONS_ISOLATION_V1.md`](PLUGIN_PERMISSIONS_ISOLATION_V1.md)
 - Pacotes e serviços: [`PLUGIN_PACKAGES_SERVICES_V1.md`](PLUGIN_PACKAGES_SERVICES_V1.md)
 - Migração de módulos BO: [`PLUGIN_MIGRATION_GUIDE_V1.md`](PLUGIN_MIGRATION_GUIDE_V1.md)

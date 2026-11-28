@@ -20,6 +20,7 @@ Este índice é o ponto de entrada autónomo para desenvolver um plugin ou migra
 | Fontes aprovadas, allowlist e import lazy | Implementado | `core/plugin_sources.py`; host fornece explicitamente fontes confiáveis |
 | Distribuição instalada verificada | Implementado | loader verifica metadados, entry point e RECORD; não autentica o publicador |
 | Lifecycle `register` / `initialize` / `shutdown` | Implementado | `core/plugins.py`; sem hot-unload e sem efeitos irreversíveis em `register` |
+| Eventos de auditoria/log de plugins | Implementado e publicado no DEV (`atlas-mc-logs-02-a4c7ea7`) | `context.services.audit` é fonte-bound pelo Core; eventos e metadados allowlisted no sink existente, consulta Superadmin e retenção separada. Ver `PLUGIN_AUDIT_LOG_CONTRACT_V1.md`. A integração é opcional e não exige alteração aos oito plugins instalados. |
 | Autorização de rota e CSRF | Implementado | guard Core em cada pedido plugin; coberto em aplicações sintéticas |
 | Navegação, menu, pesquisa e cartão | Implementado no shell modular | `add_menu_item`; só entradas ativas e autorizadas aparecem |
 | Configurações tipadas por plugin | Implementado no standalone | `configuration_schema`, formulário Core com CSRF/autorização, SQLite privada, segredos cifrados e vista namespaced só para o plugin ativo |

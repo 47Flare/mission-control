@@ -131,6 +131,8 @@ def run(instance_root: str | Path, *, stop_event=None, poll_seconds=2):
     state.acquire_leader(owner, lease_seconds=3605, force=True)
     state.recover_interrupted()
     runner = PeriodicTaskRunner(state, handlers)
+    audit_center = app.extensions.get("47flare.audit_center")
+    next_audit_retention = 0.0
     stop_event = stop_event or _StopFlag()
     try:
         while not stop_event.is_set():
@@ -141,6 +143,16 @@ def run(instance_root: str | Path, *, stop_event=None, poll_seconds=2):
                 # Hold the host operation lock for the entire callback batch so
                 # an installer/composer cannot race code that is executing.
                 with PluginOperationLock(root, timeout=0).exclusive():
+                    if audit_center is not None and time.monotonic() >= next_audit_retention:
+                        try:
+                            removed = audit_center.prune_expired(batch_size=1000)
+                            if removed:
+                                log.info("audit_retention_pruned", extra={"removed": removed})
+                            next_audit_retention = time.monotonic() + 86400
+                        except Exception as exc:
+                            log.warning("audit_retention_pass_failed", extra={
+                                "error_type": type(exc).__name__})
+                            next_audit_retention = time.monotonic() + 3600
                     for key, result in runner.run_once():
                         log.info("plugin_task_finished", extra={"task": key, "result": result})
                     if dispatcher is not None:

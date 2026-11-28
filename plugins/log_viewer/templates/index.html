@@ -1,0 +1,36 @@
+{% extends 'client_base.html' %}
+{% block title %}Log Viewer{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="{{ url_for('log_viewer.static', filename='log_viewer.css') }}">
+<main class="log-shell">
+  <header class="log-heading">
+    <div><p class="eyebrow">47FLARE · OBSERVABILIDADE</p><h1>Log Viewer</h1><p class="subtitle"><span class="lv-pt">Logs dos meus sites</span><span class="lv-en">Logs for my sites</span></p></div>
+    <span class="readonly"><span class="lv-pt">▣ Só leitura</span><span class="lv-en">▣ Read only</span></span>
+  </header>
+  <section class="summary-grid" aria-label="Resumo / Summary">
+    <article class="summary-card"><span><span class="lv-pt">Site</span><span class="lv-en">Site</span></span><strong>{{ selected.name if selected else ('Seleciona um site' if language != 'en' else 'Select a site') }}</strong></article>
+    <article class="summary-card"><span><span class="lv-pt">Servidor web</span><span class="lv-en">Web server</span></span><strong>{{ selected.server_label if selected and selected.server_label is defined else '—' }}</strong></article>
+    <article class="summary-card"><span><span class="lv-pt">Estado da recolha</span><span class="lv-en">Collection status</span></span><strong class="state">{{ ('Disponível' if language != 'en' else 'Available') if page else ('A aguardar seleção' if language != 'en' else 'Waiting for selection') }}</strong></article>
+  </section>
+  <section class="viewer-card">
+    <form method="get" class="filters">
+      <input type="hidden" name="lang" value="{{ language }}">
+      {% if accounts %}<label><span class="lv-pt">Conta</span><span class="lv-en">Account</span><select name="account" required><option value="">—</option>{% for item in accounts %}<option value="{{ item['id'] }}" {% if request.args.get('account') == item['id'] %}selected{% endif %}>{{ item['name'] }}</option>{% endfor %}</select></label>{% endif %}
+      <label><span class="lv-pt">Site</span><span class="lv-en">Site</span><select name="site" required><option value=""><span class="lv-pt">Selecionar site</span></option>{% for site in sites %}<option value="{{ site.id }}" {% if selected and selected.id == site.id %}selected{% endif %}>{{ site.name }}</option>{% endfor %}</select></label>
+      <label><span class="lv-pt">Fonte</span><span class="lv-en">Source</span><select name="source"><option value="">—</option>{% for source in (selected.sources if selected else []) %}<option value="{{ source.id }}" {% if request.args.get('source') == source.id %}selected{% endif %}>{{ source.label }}</option>{% endfor %}</select></label>
+      <label><span class="lv-pt">Severidade</span><span class="lv-en">Severity</span><select name="severity"><option value="">Todas / All</option>{% for value in ['debug','info','notice','warning','error','critical'] %}<option value="{{ value }}" {% if request.args.get('severity') == value %}selected{% endif %}>{{ value|title }}</option>{% endfor %}</select></label>
+      <label><span class="lv-pt">Código HTTP</span><span class="lv-en">HTTP status</span><input name="status" inputmode="numeric" pattern="[1-5][0-9][0-9]" value="{{ request.args.get('status','') }}" placeholder="500"></label>
+      <label><span class="lv-pt">Desde</span><span class="lv-en">From</span><input name="since" type="datetime-local" value="{{ request.args.get('since','') }}"></label>
+      <label><span class="lv-pt">Até</span><span class="lv-en">To</span><input name="until" type="datetime-local" value="{{ request.args.get('until','') }}"></label>
+      <label class="search-field"><span class="lv-pt">Pesquisa</span><span class="lv-en">Search</span><input name="q" value="{{ request.args.get('q','') }}" maxlength="160" placeholder="Pesquisar mensagem… / Search messages…"></label>
+      <button type="submit"><span class="lv-pt">Aplicar filtros</span><span class="lv-en">Apply filters</span></button>
+    </form>
+    {% if message %}<p class="notice" role="status">{{ message }}</p>{% endif %}
+    <div class="timeline-heading"><div><h2><span class="lv-pt">Eventos recentes</span><span class="lv-en">Recent events</span></h2><p><span class="lv-pt">Ordem cronológica · até 500 registos por pedido</span><span class="lv-en">Chronological · up to 500 records per request</span></p></div><span class="live-state"><span class="lv-pt">● Recolha sob pedido</span><span class="lv-en">● On-demand collection</span></span></div>
+    <div class="table-wrap"><table><thead><tr><th><span class="lv-pt">Data e hora</span><span class="lv-en">Date and time</span></th><th><span class="lv-pt">Fonte</span><span class="lv-en">Source</span></th><th><span class="lv-pt">Nível</span><span class="lv-en">Level</span></th><th>HTTP</th><th><span class="lv-pt">Mensagem</span><span class="lv-en">Message</span></th></tr></thead><tbody>
+      {% for entry in (page.entries if page else []) %}<tr><td class="timestamp">{{ entry.timestamp or '—' }}</td><td>{{ entry.source }}</td><td><span class="severity severity-{{ entry.severity }}">{{ entry.severity }}</span></td><td>{{ entry.status_code or '—' }}</td><td class="message">{{ entry.message }}</td></tr>{% else %}<tr><td colspan="5" class="empty"><span class="lv-pt">Seleciona um site e uma fonte para consultar eventos autorizados.</span><span class="lv-en">Select a site and source to view authorized events.</span></td></tr>{% endfor %}
+    </tbody></table></div>
+  </section>
+  <footer><span class="lv-pt">Os valores sensíveis são ocultados antes da apresentação. A recolha automática está desligada.</span><span class="lv-en">Sensitive values are redacted before display. Automatic refresh is off.</span></footer>
+</main>
+{% endblock %}
