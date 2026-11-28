@@ -337,7 +337,7 @@ class _ProfileRepositoryRouter:
     """Route plugin repository calls to one configured account/hosting store."""
 
     _ACCESS_ID_METHODS = frozenset({
-        "begin_revoke", "finish_revoke", "begin_replace", "finish_replace",
+        "finish_create", "begin_revoke", "finish_revoke", "begin_replace", "finish_replace",
         "set_registry_reference", "set_registry_relation",
     })
 

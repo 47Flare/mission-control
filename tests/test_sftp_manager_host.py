@@ -537,6 +537,10 @@ class SftpManagerHostTests(unittest.TestCase):
                 self.calls.append(("revoke", access_id, operation_id))
                 return self.accesses[access_id]
 
+            def finish_create(self, access_id, result):
+                self.calls.append(("finish_create", access_id, result))
+                return self.accesses[access_id]
+
         repo_a, repo_b = Repo("A"), Repo("B")
         router = _ProfileRepositoryRouter({
             (ACCOUNT, HOSTING): repo_a,
@@ -553,10 +557,49 @@ class SftpManagerHostTests(unittest.TestCase):
         router.begin_create(access, "operation")
         self.assertEqual(repo_b.calls[-1], ("create", ACCOUNT_B, HOSTING_B))
         self.assertEqual(router.get_access("opaque-access-id"), access)
+        result = SimpleNamespace(username="synthetic-user")
+        router.finish_create("opaque-access-id", result)
+        self.assertEqual(repo_b.calls[-1],
+                         ("finish_create", "opaque-access-id", result))
         router.begin_revoke("opaque-access-id", "revoke-operation")
         self.assertEqual(repo_b.calls[-1],
                          ("revoke", "opaque-access-id", "revoke-operation"))
         self.assertEqual(repo_a.calls, [("list", ACCOUNT, HOSTING)])
+
+    def test_repository_router_finish_create_requires_one_matching_access(self):
+        class Repo:
+            def __init__(self, access_id=None):
+                self.access = (SimpleNamespace(access_id=access_id)
+                               if access_id else None)
+                self.calls = []
+
+            def get_access(self, access_id):
+                return self.access if self.access and self.access.access_id == access_id else None
+
+            def finish_create(self, access_id, result):
+                self.calls.append((access_id, result))
+                return "finished"
+
+        result = SimpleNamespace(username="synthetic-user")
+        repo_a = Repo("opaque-access-id")
+        repo_b = Repo()
+        router = _ProfileRepositoryRouter({
+            (ACCOUNT, HOSTING): repo_a,
+            (ACCOUNT_B, HOSTING_B): repo_b,
+        })
+        self.assertEqual(router.finish_create("opaque-access-id", result), "finished")
+        self.assertEqual(repo_a.calls, [("opaque-access-id", result)])
+        self.assertEqual(repo_b.calls, [])
+        with self.assertRaisesRegex(RuntimeError, "ambiguous or unavailable"):
+            router.finish_create("missing-access-id", result)
+        self.assertEqual(repo_a.calls, [("opaque-access-id", result)])
+        self.assertEqual(repo_b.calls, [])
+
+        repo_b.access = SimpleNamespace(access_id="opaque-access-id")
+        with self.assertRaisesRegex(RuntimeError, "ambiguous or unavailable"):
+            router.finish_create("opaque-access-id", result)
+        self.assertEqual(repo_a.calls, [("opaque-access-id", result)])
+        self.assertEqual(repo_b.calls, [])
 
 
 if __name__ == "__main__":
