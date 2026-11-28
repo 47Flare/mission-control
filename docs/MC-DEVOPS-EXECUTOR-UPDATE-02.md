@@ -21,3 +21,9 @@ O promotor gere explicitamente Core, worker e Gateway Host. Pára em ordem inver
 ## Testes
 
 Os testes focados cobrem atomicidade/backup/auditoria/rollback do updater, hashes e proveniência incorretos, transição de manifesto/hash do Backup Manager, ordem e recuperação dos serviços e health do Core/Gateway com os quatro serviços, heartbeat recente e endpoints HTTP.
+
+### Projeto Python em subdiretório
+
+`plugin-dev.ps1 preflight` e `plugin-dev.ps1 deploy` aceitam `-ProjectSubdirectory` como caminho relativo ao checkout, por exemplo `-ProjectSubdirectory plugins/backup_manager`. O valor é validado sem caminhos absolutos, `..`, segmentos vazios, reparse points ou symlinks Git no caminho/projeto; o projeto resolvido e o seu `pyproject.toml` têm de permanecer dentro do checkout. O build reproduzido e a comparação de payload acontecem antes de qualquer transferência. O valor predefinido `.` mantém os projetos na raiz. Outros comandos recusam um subdiretório.
+
+Teste de segurança: `pwsh -File tests/test_plugin_project_path.ps1`.

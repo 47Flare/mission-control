@@ -10,12 +10,17 @@ param(
     [string]$SourceRepository,
     [string]$SourceBranch,
     [string]$SourceCommit,
+    [string]$ProjectSubdirectory = '.',
     [string]$BackupId,
     [string]$Python = 'C:\Users\Montas\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe',
     [string]$Repository = (Get-Location).Path
 )
 
 $ErrorActionPreference = 'Stop'
+
+if ($Action -notin @('preflight', 'deploy') -and $ProjectSubdirectory -ne '.') {
+    throw 'plugin_dev_project_subdirectory_not_supported_for_action'
+}
 
 if ($Action -eq 'status') {
     $remote = 'sudo -n /usr/local/sbin/codex-ct exec 47000 -- bash -lc "readlink -f /opt/47flare-core-standalone/current; systemctl is-active 47flare-core-standalone.service; systemctl is-active 47flare-core-plugin-worker.service; systemctl is-active 47flare-application-gateway-host.service; systemctl is-active 47flare-application-gateway-proxy.service"'
@@ -177,6 +182,9 @@ if ($Action -in @('preflight', 'deploy')) {
     if ($LASTEXITCODE -ne 0 -or $fetched -ne $remoteCommit) {
         throw 'plugin_dev_source_commit_not_published'
     }
+    . (Join-Path $PSScriptRoot 'plugin_project_path.ps1')
+    Assert-PluginProjectTreeNoSymlinks -SourceRepository $SourceRepository `
+        -SourceCommit $SourceCommit -ProjectSubdirectory $ProjectSubdirectory
     $proofRoot = Join-Path $env:TEMP ('plugin-proof-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $proofRoot | Out-Null
     $archive = Join-Path $proofRoot 'source.zip'
@@ -184,9 +192,11 @@ if ($Action -in @('preflight', 'deploy')) {
     if ($LASTEXITCODE -ne 0) { throw 'plugin_dev_source_archive_failed' }
     $sourceDir = Join-Path $proofRoot 'source'
     Expand-Archive -LiteralPath $archive -DestinationPath $sourceDir
+    $projectRoot = Resolve-PluginProjectRoot -CheckoutRoot $sourceDir `
+        -ProjectSubdirectory $ProjectSubdirectory
     $builtDir = Join-Path $proofRoot 'wheel'
     New-Item -ItemType Directory -Path $builtDir | Out-Null
-    & $Python -m pip wheel --no-deps --no-build-isolation --wheel-dir $builtDir $sourceDir | Out-Null
+    & $Python -m pip wheel --no-deps --no-build-isolation --wheel-dir $builtDir $projectRoot | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'plugin_dev_source_build_failed' }
     $built = @(Get-ChildItem -LiteralPath $builtDir -Filter '*.whl')
     if ($built.Count -ne 1) { throw 'plugin_dev_source_build_ambiguous' }
