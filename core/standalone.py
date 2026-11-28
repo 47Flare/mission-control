@@ -373,10 +373,10 @@ class _StandaloneDashboardReadModel:
                 "path": "/dashboard/admin/core/permissions", "state": "operational", "icon": "◇",
             }, {
                 "category": ("Core", "Core"),
-                "name": ("Auditoria", "Audit"),
-                "description": ("Histórico das alterações administrativas.",
-                                "History of administrative changes."),
-                "path": "/dashboard/admin/core/audit", "state": "operational", "icon": "≋",
+                "name": ("Logs e Auditoria", "Logs and Audit"),
+                "description": ("Consultar eventos sanitizados do Core e dos plugins.",
+                                "Review sanitised Core and plugin events."),
+                "path": "/dashboard/admin/logs-audit", "state": "operational", "icon": "≋",
             }),
             client_links=(), client_context=None,
             ticket_access=False, ticket_manage=False, unread=0,
@@ -796,6 +796,17 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
                                  auth.csrf, manager)
     from .administration_routes import register_administration_routes
     register_administration_routes(app, administration, getattr(auth, "client_access", None))
+    from .audit_center import CoreAuditCenter, register_audit_center_routes
+    try:
+        retention_days = int(os.environ.get("CORE_AUDIT_RETENTION_DAYS", "365"))
+    except (TypeError, ValueError) as exc:
+        raise StandaloneConfigurationError("Core audit retention configuration is invalid") from exc
+    audit_center = CoreAuditCenter(
+        instance_root=root, administration_store=administration,
+        plugin_ids_provider=lambda: tuple(manager.sources),
+        retention_days=retention_days)
+    app.extensions["47flare.audit_center"] = audit_center
+    register_audit_center_routes(app, audit_center, administration)
     if dev_test_automation_enabled:
         from .dev_test_automation import create_blueprint
         app.register_blueprint(create_blueprint(

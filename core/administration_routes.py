@@ -213,6 +213,8 @@ def register_administration_routes(app, store, client_access):
         identity = require_admin()
         if section not in {"overview", "accounts", "users", "servers", "permissions", "audit"}:
             abort(404)
+        if section == "audit":
+            return no_store(redirect("/dashboard/admin/logs-audit", code=303))
         try:
             snapshot = store.snapshot()
         except Exception:
@@ -407,7 +409,11 @@ def register_administration_routes(app, store, client_access):
             try:
                 result = mailer.send_activation_invite(
                     recipient=reservation["recipient"], display_name=reservation["display_name"],
-                    token=reservation["token"], expires_at=reservation["expires_at"])
+                    token=reservation["token"], expires_at=reservation["expires_at"],
+                    language=(store.account_email_language(account_id) if account_id else
+                              store.account_email_language_for_user(user_id) or
+                              (request.accept_languages.best_match(["pt", "en"]) or "pt")),
+                    resend=(action == "user_activation_retry"))
             except Exception:
                 result = MailSubmission("uncertain", "smtp_result_uncertain")
             if result.state not in {"sent", "failed", "uncertain"}:
@@ -441,7 +447,8 @@ def register_administration_routes(app, store, client_access):
                         from urllib.parse import quote
                         reset_url = public_origin + "/dashboard/reset-password#token=" + quote(issued.token, safe="")
                         submission = mailer.send_password_reset(recipient=issued.recipient,
-                                                                reset_url=reset_url)
+                                                                reset_url=reset_url,
+                                                                language=store.account_email_language(account_id))
                         if getattr(submission, "state", None) == "sent":
                             result_code = "password_recovery_sent"
                         else:
