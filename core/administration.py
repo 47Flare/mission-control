@@ -2173,6 +2173,24 @@ class AdministrationStore:
         finally:
             db.close()
 
+    def audit_customer_storage(self, actor_id, account_id, event):
+        """Record quota and measurement changes in the existing MC-LOGS sink."""
+        allowed = {
+            "customer_storage.quota_updated",
+            "customer_storage.measurement_recorded",
+        }
+        if (not isinstance(actor_id, str) or not actor_id or len(actor_id) > 200
+                or not isinstance(account_id, str) or not account_id or len(account_id) > 160
+                or event not in allowed):
+            raise ValueError("customer_storage_audit_invalid")
+        db = self._connect()
+        try:
+            db.execute("INSERT INTO core_admin_audit(occurred_at,actor_id,event,entity_type,entity_id) "
+                       "VALUES(?,?,?,?,?)",
+                       (_now(), actor_id, event, "account", account_id))
+        finally:
+            db.close()
+
     def resource_registry_servers_for_account(self, account_id):
         """Read-only source-of-truth projection; deliberately omits endpoints and notes."""
         db = self._connect()

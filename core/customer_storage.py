@@ -1,0 +1,436 @@
+"""Core-owned account storage accounting bound to Resource Registry IDs.
+
+This is a measurement ledger, not a second resource inventory. Resources are
+always resolved from the existing Core Resource Registry and measurements are
+unique per canonical resource ID. No provider can choose a storage path or a
+quota policy.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+import os
+import re
+import sqlite3
+import stat
+from pathlib import Path
+
+
+_QUOTA_UNITS = {"GB": 1_000_000_000, "GiB": 1_073_741_824}
+_MEASUREMENT_STATES = frozenset({"measured", "estimated", "stale", "unavailable"})
+_COUNTED_TYPES = frozenset({"site", "hosting", "database", "mailbox", "email_box"})
+_BACKUP_TYPES = frozenset({"backup", "backup_set", "backup_archive"})
+_MAX_BYTES = 2**63 - 1
+
+
+class CustomerStorageError(RuntimeError):
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+def _utc_now():
+    return datetime.now(timezone.utc)
+
+
+def _timestamp(value):
+    if not isinstance(value, str) or len(value) > 40:
+        raise CustomerStorageError("measurement_timestamp_invalid")
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise CustomerStorageError("measurement_timestamp_invalid") from exc
+    if parsed.tzinfo is None:
+        raise CustomerStorageError("measurement_timestamp_invalid")
+    return parsed.astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+def quota_bytes(value, unit):
+    if unit not in _QUOTA_UNITS:
+        raise CustomerStorageError("quota_unit_invalid")
+    if isinstance(value, bool) or not isinstance(value, (str, int, float, Decimal)):
+        raise CustomerStorageError("quota_value_invalid")
+    try:
+        amount = Decimal(str(value))
+    except (InvalidOperation, ValueError) as exc:
+        raise CustomerStorageError("quota_value_invalid") from exc
+    if not amount.is_finite() or amount < 0 or amount > Decimal(_MAX_BYTES) / _QUOTA_UNITS[unit]:
+        raise CustomerStorageError("quota_value_invalid")
+    return int((amount * _QUOTA_UNITS[unit]).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
+class SQLiteCustomerStorage:
+    """Quota and usage ledger stored beside the canonical Resource Registry."""
+
+    def __init__(self, path, *, service_is_active, plugin_is_active,
+                 plugin_port_is_approved, account_is_active, audit,
+                 freshness_days=7):
+        self.path = Path(path)
+        self._service_is_active = service_is_active
+        self._plugin_is_active = plugin_is_active
+        self._plugin_port_is_approved = plugin_port_is_approved
+        self._account_is_active = account_is_active
+        self._audit = audit
+        if type(freshness_days) is not int or not 1 <= freshness_days <= 90:
+            raise ValueError("customer_storage_freshness_invalid")
+        self.freshness_days = freshness_days
+
+    def _connect(self):
+        if self.path.is_symlink() or not self.path.is_file():
+            raise CustomerStorageError("customer_storage_unavailable")
+        if os.name != "nt":
+            metadata = self.path.stat()
+            if (stat.S_IMODE(metadata.st_mode) & 0o077
+                    or hasattr(os, "geteuid") and metadata.st_uid != os.geteuid()):
+                raise CustomerStorageError("customer_storage_permissions_invalid")
+        db = sqlite3.connect(str(self.path), timeout=10, isolation_level=None)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("PRAGMA busy_timeout=10000")
+        return db
+
+    def initialize_schema(self):
+        db = self._connect()
+        try:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS core_customer_storage_schema (
+                    version INTEGER NOT NULL CHECK(version=1)
+                );
+                INSERT INTO core_customer_storage_schema(version)
+                    SELECT 1 WHERE NOT EXISTS
+                      (SELECT 1 FROM core_customer_storage_schema);
+                CREATE TABLE IF NOT EXISTS core_customer_storage_quotas (
+                    account_id TEXT PRIMARY KEY,
+                    quota_bytes INTEGER NOT NULL CHECK(quota_bytes >= 0),
+                    display_unit TEXT NOT NULL CHECK(display_unit IN ('GB','GiB')),
+                    updated_at TEXT NOT NULL,
+                    updated_by TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS core_customer_storage_measurements (
+                    resource_id TEXT PRIMARY KEY REFERENCES core_resources(id) ON DELETE CASCADE,
+                    account_id TEXT NOT NULL,
+                    resource_type TEXT NOT NULL,
+                    provider_id TEXT NOT NULL,
+                    usage_bytes INTEGER CHECK(usage_bytes IS NULL OR usage_bytes >= 0),
+                    assigned_bytes INTEGER CHECK(assigned_bytes IS NULL OR assigned_bytes >= 0),
+                    state TEXT NOT NULL CHECK(state IN ('measured','estimated','stale','unavailable')),
+                    measured_at TEXT,
+                    source TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS core_customer_storage_account
+                    ON core_customer_storage_measurements(account_id,resource_type);
+            """)
+            version = db.execute(
+                "SELECT version FROM core_customer_storage_schema LIMIT 1").fetchone()
+            if version is None or version[0] != 1:
+                raise CustomerStorageError("customer_storage_schema_unsupported")
+            if os.name != "nt":
+                self.path.chmod(0o600)
+        finally:
+            db.close()
+
+    def _resource(self, db, provider_id, resource_id):
+        row = db.execute("""SELECT r.id,r.account_id,r.resource_type,r.provider_id,
+                                  r.service_id,r.provider_epoch,p.epoch,p.active,r.status
+                           FROM core_resources r JOIN resource_registry_providers p
+                             ON p.plugin_id=r.provider_id
+                           WHERE r.id=?""", (resource_id,)).fetchone()
+        if (row is None or row["status"] != "active" or not row["active"]
+                or row["epoch"] != row["provider_epoch"]
+                or row["provider_id"] != provider_id
+                or not self._plugin_is_active(provider_id)
+                or self._service_is_active(row["account_id"], row["service_id"], provider_id) is not True
+                or self._account_is_active(row["account_id"]) is not True):
+            raise CustomerStorageError("storage_resource_unavailable")
+        return row
+
+    def port_for(self, plugin_id):
+        """Return a provider-bound API; callers cannot claim another provider."""
+        if (not isinstance(plugin_id, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,62}", plugin_id)
+                or self._plugin_is_active(plugin_id) is not True
+                or self._plugin_port_is_approved(plugin_id, "core.customer_storage") is not True):
+            raise CustomerStorageError("storage_port_not_approved")
+        return CustomerStorageProviderPort(self, plugin_id)
+
+    __call__ = port_for
+
+    def record_measurement(self, provider_id, *, resource_id, usage_bytes,
+                           assigned_bytes=None, state="measured", measured_at=None):
+        if state not in _MEASUREMENT_STATES:
+            raise CustomerStorageError("measurement_state_invalid")
+        for value in (usage_bytes, assigned_bytes):
+            if value is not None and (type(value) is not int or not 0 <= value <= _MAX_BYTES):
+                raise CustomerStorageError("measurement_bytes_invalid")
+        if state in {"unavailable", "stale"} and usage_bytes is not None:
+            raise CustomerStorageError("measurement_state_value_mismatch")
+        if state in {"measured", "estimated"} and usage_bytes is None:
+            raise CustomerStorageError("measurement_value_required")
+        measured = _timestamp(measured_at) if measured_at is not None else None
+        if state in {"measured", "estimated"} and measured is None:
+            measured = _utc_now().isoformat(timespec="seconds")
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            resource = self._resource(db, provider_id, resource_id)
+            if resource["resource_type"] not in _COUNTED_TYPES | _BACKUP_TYPES:
+                raise CustomerStorageError("storage_resource_type_not_supported")
+            db.execute("""INSERT INTO core_customer_storage_measurements
+                       (resource_id,account_id,resource_type,provider_id,usage_bytes,
+                        assigned_bytes,state,measured_at,source,updated_at)
+                       VALUES(?,?,?,?,?,?,?,?,?,?)
+                       ON CONFLICT(resource_id) DO UPDATE SET
+                         account_id=excluded.account_id,resource_type=excluded.resource_type,
+                         provider_id=excluded.provider_id,usage_bytes=excluded.usage_bytes,
+                         assigned_bytes=excluded.assigned_bytes,state=excluded.state,
+                         measured_at=excluded.measured_at,source=excluded.source,
+                         updated_at=excluded.updated_at""",
+                       (resource_id, resource["account_id"], resource["resource_type"], provider_id,
+                        usage_bytes, assigned_bytes, state, measured, provider_id,
+                        _utc_now().isoformat(timespec="seconds")))
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+        self._audit("customer_storage.measurement_recorded", provider_id, resource["account_id"],
+                    resource_id, state)
+        return {"status": "recorded", "state": state}
+
+    def set_quota(self, account_id, *, bytes_limit, unit, actor_id):
+        if (not isinstance(account_id, str) or not account_id or len(account_id) > 160
+                or type(bytes_limit) is not int or not 0 <= bytes_limit <= _MAX_BYTES
+                or unit not in _QUOTA_UNITS or not isinstance(actor_id, str) or not actor_id):
+            raise CustomerStorageError("quota_input_invalid")
+        if self._account_is_active(account_id) is not True:
+            raise CustomerStorageError("storage_account_unavailable")
+        now = _utc_now().isoformat(timespec="seconds")
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""INSERT INTO core_customer_storage_quotas
+                        (account_id,quota_bytes,display_unit,updated_at,updated_by)
+                        VALUES(?,?,?,?,?) ON CONFLICT(account_id) DO UPDATE SET
+                        quota_bytes=excluded.quota_bytes,display_unit=excluded.display_unit,
+                        updated_at=excluded.updated_at,updated_by=excluded.updated_by""",
+                       (account_id, bytes_limit, unit, now, actor_id))
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+        self._audit("customer_storage.quota_updated", actor_id, account_id,
+                    "account", unit)
+
+    def account_summary(self, account_id):
+        if self._account_is_active(account_id) is not True:
+            raise CustomerStorageError("storage_account_unavailable")
+        # The Registry remains the sole inventory. Only active, current-epoch
+        # provider resources are considered. Domains and generic resources do
+        # not consume quota; backups are reported in a separate bucket.
+        db = self._connect()
+        try:
+            resources = db.execute("""SELECT r.id,r.resource_type,r.provider_id,r.service_id,
+                    r.status,r.provider_epoch,p.active AS provider_active,p.epoch AS current_epoch
+                FROM core_resources r JOIN resource_registry_providers p
+                  ON p.plugin_id=r.provider_id
+                WHERE r.account_id=? AND r.status IN ('active','stale','unavailable')
+                ORDER BY r.id""", (account_id,)).fetchall()
+            quota = db.execute("SELECT quota_bytes,display_unit,updated_at FROM core_customer_storage_quotas WHERE account_id=?",
+                               (account_id,)).fetchone()
+            measurements = {row["resource_id"]: row for row in db.execute(
+                "SELECT * FROM core_customer_storage_measurements WHERE account_id=?",
+                (account_id,)).fetchall()}
+            relation_rows = db.execute("""SELECT source.id AS source_id,
+                    source.resource_type AS source_type,target.id AS target_id,
+                    target.resource_type AS target_type
+                FROM core_resource_relations rel
+                JOIN core_resources source ON source.id=rel.source_id
+                JOIN core_resources target ON target.id=rel.target_id
+                JOIN resource_registry_providers rp ON rp.plugin_id=rel.provider_id
+                WHERE rel.account_id=? AND rel.status='active'
+                  AND rp.active=1 AND rp.epoch=rel.provider_epoch
+                  AND source.status='active' AND target.status='active'
+                  AND ((source.resource_type='site' AND target.resource_type='hosting')
+                    OR (source.resource_type='hosting' AND target.resource_type='site'))""",
+                (account_id,)).fetchall()
+        finally:
+            db.close()
+        active = {}
+        backups = []
+        resource_by_id = {}
+        now = _utc_now()
+        for resource in resources:
+            resource_by_id[resource["id"]] = resource
+            kind = resource["resource_type"]
+            if kind in _COUNTED_TYPES:
+                active[resource["id"]] = resource
+            elif kind in _BACKUP_TYPES:
+                backups.append((resource, measurements.get(resource["id"])))
+
+        # Sites related to a hosting are an alternate view of that hosting's
+        # storage. Prefer a whole-host measurement; use all child sites only as
+        # a complete fallback. A multiply-bound site makes the unit unknown.
+        sites_by_host = {}
+        hosts_by_site = {}
+        for edge in relation_rows:
+            if edge["source_type"] == "site":
+                site_id, host_id = edge["source_id"], edge["target_id"]
+            else:
+                host_id, site_id = edge["source_id"], edge["target_id"]
+            if site_id in active and host_id in active:
+                sites_by_host.setdefault(host_id, set()).add(site_id)
+                hosts_by_site.setdefault(site_id, set()).add(host_id)
+        units = []
+        consumed_sites = set()
+        for host_id, site_ids in sorted(sites_by_host.items()):
+            children = sorted(site_ids)
+            ambiguous = any(len(hosts_by_site.get(site_id, ())) != 1
+                            for site_id in children)
+            units.append((None, None) if ambiguous else (host_id, children))
+            consumed_sites.update(children)
+        for resource_id, resource in active.items():
+            if resource["resource_type"] == "site" and resource_id in consumed_sites:
+                continue
+            if resource["resource_type"] == "hosting" and resource_id in sites_by_host:
+                continue
+            units.append((resource_id, None))
+        backups = [(resource, measurement) for resource, measurement in backups]
+
+        def fresh_measured(resource_id, field):
+            resource = resource_by_id.get(resource_id)
+            if (resource is None or resource["status"] != "active"
+                    or not resource["provider_active"]
+                    or resource["provider_epoch"] != resource["current_epoch"]
+                    or not self._plugin_is_active(resource["provider_id"])
+                    or self._service_is_active(account_id, resource["service_id"],
+                                               resource["provider_id"]) is not True):
+                return None
+            measurement = measurements.get(resource_id)
+            if measurement is None or measurement["state"] != "measured":
+                return None
+            value = measurement[field]
+            timestamp = measurement["measured_at"]
+            if value is None or not timestamp:
+                return None
+            try:
+                observed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+            except (ValueError, TypeError):
+                return None
+            if (observed > now + timedelta(minutes=5)
+                    or now - observed > timedelta(days=self.freshness_days)):
+                return None
+            return value
+
+        def aggregate(items, *, canonical_units=False):
+            total_known = 0
+            unknown = 0
+            for item in items:
+                if canonical_units:
+                    primary, fallback = item
+                    value = fresh_measured(primary, "usage_bytes")
+                    if value is None and fallback:
+                        child_values = [fresh_measured(child, "usage_bytes")
+                                        for child in fallback]
+                        if all(x is not None for x in child_values):
+                            value = sum(child_values)
+                        else:
+                            # Preserve a known subtotal without claiming the
+                            # grouped hosting unit is complete.
+                            total_known += sum(x for x in child_values if x is not None)
+                            value = None
+                else:
+                    _resource_row, measurement = item
+                    value = (fresh_measured(measurement["resource_id"], "usage_bytes")
+                             if measurement is not None else None)
+                if value is None:
+                    unknown += 1
+                else:
+                    total_known += value
+            return {"known_bytes": total_known,
+                    "complete": bool(items) and unknown == 0,
+                    "unknown_resources": unknown, "resource_count": len(items),
+                    "total_bytes": total_known if unknown == 0 else None}
+
+        usage = aggregate(units, canonical_units=True)
+        backup_usage = aggregate(backups)
+        assigned_known = bool(units)
+        assigned = 0
+        for primary, fallback in units:
+            value = fresh_measured(primary, "assigned_bytes")
+            if value is None and fallback:
+                child_values = [fresh_measured(child, "assigned_bytes") for child in fallback]
+                value = sum(child_values) if all(x is not None for x in child_values) else None
+            if value is None:
+                assigned_known = False
+            else:
+                assigned += value
+        quota_bytes_value = quota["quota_bytes"] if quota else None
+        remaining = (quota_bytes_value - usage["total_bytes"]
+                     if quota_bytes_value is not None and usage["complete"] else None)
+        return {
+            "quota_bytes": quota_bytes_value,
+            "quota_unit": quota["display_unit"] if quota else None,
+            "quota_updated_at": quota["updated_at"] if quota else None,
+            "usage": usage,
+            "assigned_quota_bytes": assigned if assigned_known else None,
+            "assigned_quota_complete": assigned_known,
+            "available_bytes": remaining,
+            "backup_usage": backup_usage,
+            "backup_policy": "excluded_from_customer_quota",
+            "quota_enforcement": "monitoring_only",
+            "freshness_days": self.freshness_days,
+        }
+
+    def account_resource_rows(self, account_id):
+        """Safe measurement projection for the existing admin infrastructure view."""
+        summary = self.account_summary(account_id)
+        db = self._connect()
+        try:
+            rows = db.execute("""SELECT r.id,r.resource_type,r.provider_id,r.service_id,
+                                      r.status,r.provider_epoch,p.active AS provider_active,
+                                      p.epoch AS current_epoch,m.usage_bytes,m.assigned_bytes,
+                                      m.state,m.measured_at
+                FROM core_resources r JOIN resource_registry_providers p
+                  ON p.plugin_id=r.provider_id
+                LEFT JOIN core_customer_storage_measurements m
+                  ON m.resource_id=r.id AND m.account_id=r.account_id
+                WHERE r.account_id=? AND r.status IN ('active','stale','unavailable')
+                ORDER BY r.id""", (account_id,)).fetchall()
+        finally:
+            db.close()
+        # Never expose registry IDs or provider references in this projection.
+        result = []
+        for row in rows:
+            if row["resource_type"] not in _COUNTED_TYPES | _BACKUP_TYPES:
+                continue
+            operational = (row["status"] == "active" and row["provider_active"]
+                           and row["provider_epoch"] == row["current_epoch"]
+                           and self._plugin_is_active(row["provider_id"])
+                           and self._service_is_active(account_id, row["service_id"],
+                                                       row["provider_id"]) is True)
+            result.append({"type": row["resource_type"],
+                           "usage_bytes": row["usage_bytes"] if operational else None,
+                           "assigned_bytes": row["assigned_bytes"] if operational else None,
+                           "state": (row["state"] if operational and row["state"]
+                                     else "unavailable"),
+                           "measured_at": row["measured_at"] if operational else None})
+        return summary, tuple(result)
+
+
+class CustomerStorageProviderPort:
+    """Narrow provider interface; no quota writes or account enumeration."""
+
+    def __init__(self, ledger, plugin_id):
+        self._ledger = ledger
+        self._plugin_id = plugin_id
+
+    def record(self, *, resource_id, usage_bytes, assigned_bytes=None,
+               state="measured", measured_at=None):
+        return self._ledger.record_measurement(
+            self._plugin_id, resource_id=resource_id,
+            usage_bytes=usage_bytes, assigned_bytes=assigned_bytes,
+            state=state, measured_at=measured_at)
+

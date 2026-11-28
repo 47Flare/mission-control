@@ -497,11 +497,34 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         services_for_account=administration.resource_services_for_account,
         core_servers_for_account=administration.resource_registry_servers_for_account)
     resource_registry.initialize_schema()
+    from .customer_storage import SQLiteCustomerStorage
+    plugin_manager_ref = {}
+
+    def customer_storage_plugin_active(plugin_id):
+        manager = plugin_manager_ref.get("manager")
+        return bool(manager is not None and manager.states.get(plugin_id) == "enabled")
+
+    def customer_storage_port_approved(plugin_id, port_key):
+        manager = plugin_manager_ref.get("manager")
+        source = manager.sources.get(plugin_id) if manager is not None else None
+        return bool(source and manager.states.get(plugin_id) == "enabled"
+                    and port_key in source.port_keys)
+
+    def customer_storage_audit(event, actor_id, account_id, _resource_ref, _result):
+        administration.audit_customer_storage(actor_id, account_id, event)
+
+    customer_storage = SQLiteCustomerStorage(
+        resource_registry.path,
+        service_is_active=administration.resource_service_is_active,
+        plugin_is_active=customer_storage_plugin_active,
+        plugin_port_is_approved=customer_storage_port_approved,
+        account_is_active=administration.account_is_active,
+        audit=customer_storage_audit)
+    customer_storage.initialize_schema()
     plugin_storage = SQLitePluginStorageProvider(root / "plugin-data")
     account_context = SuperadminAccountContextResolver(
         auth.services.identity, auth.services.authorization,
         administration.account_is_active)
-    plugin_manager_ref = {}
     from .resource_authorization import (
         SQLiteResourceAuthorizationProvider,
         standalone_sql_manager_authorization_policy)
@@ -641,6 +664,7 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
             "core.events": event_outbox,
             "core.service_entitlements": service_entitlements,
             "core.resource_authorization": resource_authorization,
+            "core.customer_storage": customer_storage,
             "core.dns_resolver": DNSResolver(),
             "sql-manager.sql": sql_manager_port,
             **({"sftp-manager": sftp_manager_host_port}
@@ -705,6 +729,7 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
     app.extensions["47flare.dev_test_automation.enabled"] = dev_test_automation_enabled
     app.extensions["47flare.plugin_configuration.store"] = plugin_config
     app.extensions["47flare.resource_registry"] = resource_registry
+    app.extensions["47flare.customer_storage"] = customer_storage
     app.extensions["47flare.plugin_event_outbox"] = event_outbox
     app.extensions["47flare.notification_store"] = notification_store
     app.extensions["47flare.standalone.plugin_catalog"] = tuple(
@@ -827,7 +852,7 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         app.register_blueprint(create_blueprint(
             store=administration, credentials_path=dev_test_automation_credentials))
     from .phase_b_routes import register_phase_b_routes
-    register_phase_b_routes(app, administration)
+    register_phase_b_routes(app, administration, customer_storage=customer_storage)
     if getattr(auth, "client_access", None) is not None:
         app.extensions["47flare.client_access"] = auth.client_access
     from .standalone_google import register_standalone_google
