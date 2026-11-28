@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import replace
+import hashlib
 import ipaddress
 import re
 import uuid
@@ -349,11 +350,40 @@ class SftpManager:
 
     def _audit(self, event, hosting, access, fields):
         if self.audit is not None:
-            safe = {"client_id": hosting.client_id, "hosting_id": hosting.hosting_id,
-                    "server_id": hosting.server_id, "access_id": access.access_id,
-                    "principal_id": access.principal_id,
-                    **fields}
-            self.audit.emit(event, safe)
+            if event.endswith("_requested"):
+                result, severity = "pending", "info"
+            elif "outcome_unknown" in event:
+                result, severity = "uncertain", "warning"
+            elif event.endswith("_created"):
+                result, severity = "created", "info"
+            elif event.endswith("_revoked"):
+                result, severity = "revoked", "info"
+            elif event.endswith("_replaced"):
+                result, severity = "updated", "info"
+            elif event.endswith("_failed"):
+                result, severity = "failed", "error"
+            else:
+                result, severity = "recorded", "info"
+            operation = ("sftp.create" if "create" in event else
+                         "sftp.revoke" if "revoke" in event else
+                         "sftp.replace_key" if "replace" in event else
+                         "sftp.registry" if "registry" in event else "sftp.manage")
+            metadata = {
+                "resource_type": "sftp_access",
+                "resource_hash": hashlib.sha256(
+                    access.access_id.encode("utf-8", "replace")).hexdigest()[:24],
+                "operation": operation,
+                "service": "sftp-manager.access",
+                "state": access.status,
+            }
+            category = "registry" if "registry" in event else "operations"
+            event_code = event[5:] if event.startswith("sftp_") else event
+            self.audit.emit(event_code, {
+                "category": category,
+                "result": result,
+                "severity": severity,
+                "metadata": metadata,
+            })
 
     def _require_hosting(self, hosting):
         if not isinstance(hosting, SftpHosting) or hosting.state != "ACTIVE":

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import struct
 import tempfile
 import unittest
@@ -532,9 +533,14 @@ class Delegation:
 class Audit:
     def __init__(self):
         self.events = []
+        self.logs = []
 
     def emit(self, event, fields):
         self.events.append((event, fields))
+
+    def emit_log(self, event, fields):
+        self.logs.append((event, fields))
+        return True
 
 
 class Resolver:
@@ -650,6 +656,14 @@ class PluginHTTPTests(unittest.TestCase):
         self.assertNotIn("public_key", body["access"])
         self.assertNotIn("private_key", repr(body).lower())
 
+    def test_create_form_has_server_generated_idempotency_key(self):
+        response = self.client.get("/sftp-manager/hostings/hosting-1")
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        match = re.search(r'name="operation_id" value="([0-9a-f-]{36})"', html)
+        self.assertIsNotNone(match, html)
+        self.assertEqual(str(uuid.UUID(match.group(1))), match.group(1))
+
     def test_plugin_uses_context_resources_to_register_access_reference(self):
         registry = self.registry
         app = Flask("resource-registry")
@@ -758,8 +772,15 @@ class PluginHTTPTests(unittest.TestCase):
         access_id = created.get_json()["access"]["id"]
         record = self.repo.get_access(access_id)
         self.assertEqual(record.principal_id, "user-1")
-        self.assertTrue(any(fields.get("principal_id") == "user-1"
-                            for _, fields in self.audit.events))
+        event, fields = next((event, fields) for event, fields in self.audit.events
+                             if event == "access_created")
+        self.assertEqual(set(fields), {"category", "result", "severity", "metadata"})
+        self.assertEqual(fields["category"], "operations")
+        self.assertEqual(fields["result"], "created")
+        self.assertEqual(fields["metadata"]["resource_type"], "sftp_access")
+        self.assertRegex(fields["metadata"]["resource_hash"], r"^[0-9a-f]{24}$")
+        self.assertNotIn("user-1", repr(fields))
+        self.assertNotIn("client-1", repr(fields))
 
     def test_service_entitlement_limit_is_checked_before_remote_effect(self):
         self.entitlements.max_accesses = 0
@@ -788,6 +809,11 @@ class PluginHTTPTests(unittest.TestCase):
         self.assertIn("error_type=RuntimeError", output)
         self.assertNotIn(sensitive_marker, output)
         self.assertEqual(self.agent.calls, [])
+        self.assertEqual(self.audit.logs[0][0], "create_failed")
+        log_fields = self.audit.logs[0][1]
+        self.assertEqual(log_fields["metadata"]["state"], "repository_reserve")
+        self.assertEqual(log_fields["metadata"]["status_code"], 503)
+        self.assertNotIn(sensitive_marker, repr(log_fields))
 
     def test_invalid_service_limit_has_a_stable_sanitized_diagnostic_code(self):
         self.entitlements.limits_for_service = lambda *_args, **_kwargs: {

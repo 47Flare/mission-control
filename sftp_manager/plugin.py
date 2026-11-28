@@ -148,6 +148,7 @@ class SftpManagerPlugin:
             return render_template("detail.html", row=self._hosting_row(hosting, accesses,
                 can_admin), accesses=accesses, lang=self._language(),
                 admin=can_admin,
+                create_operation_id=str(uuid.uuid4()),
                 account_id=(hosting.client_id if item.role == "superadmin"
                     and not self._dev_demo6_enabled else None))
 
@@ -169,7 +170,7 @@ class SftpManagerPlugin:
                     data.get("public_key"), data.get("operation_id"),
                     principal_id=item.subject_id,
                     max_active_accesses=access_limit,
-                    diagnostic=_log_create_failure)
+                    diagnostic=self._create_diagnostic)
             except ValueError as exc:
                 code = "access_limit_reached" if "limit" in str(exc).lower() else "invalid_request"
                 return self._friendly_error(400, code)
@@ -713,6 +714,26 @@ class SftpManagerPlugin:
 
     def _unavailable(self):
         return self._friendly_error(503, "integration_not_configured")
+
+    def _create_diagnostic(self, stage, error):
+        _log_create_failure(stage, error)
+        audit = getattr(self._manager, "audit", None)
+        emit_log = getattr(audit, "emit_log", None)
+        if callable(emit_log):
+            try:
+                emit_log("create_failed", {
+                    "category": "operations",
+                    "result": "failed",
+                    "severity": "error",
+                    "metadata": {
+                        "operation": "sftp.create",
+                        "service": "sftp-manager.access",
+                        "state": stage,
+                        "status_code": 503,
+                    },
+                })
+            except Exception:
+                pass
 
 
 class _Clock:

@@ -48,3 +48,29 @@ O 503 ocorreu antes da reserva concluir; a tabela não recebeu um acesso e o age
 - Backup e rollback do executor: `/opt/47flare-core-standalone/backups/plugin-sftp-manager-20261128T024234Z` e `venv-previous` correspondente.
 - Agente sintético A no CT 47001 permaneceu ativo; não houve chamada de criação. `demo6-dev`, perfis, alojamentos comerciais e permissões SQL não foram alterados.
 - O bloqueio remanescente é exclusivamente armazenamento host-owned por perfil, com schema v3. Após essa capacidade, a validação SFTP real ainda precisa de uma criação pelo Dashboard e das transferências/revogação.
+
+## Reavaliação após atlas-sftp-storage-01-c0d8f73
+
+Em 2026-11-28, a instrução `codex-ct exec 47000 -- ...` funcionou através do wrapper autorizado; não foi usado `pct exec`. A release ativa lida no CT era `atlas-mc-logs-02-a4c7ea7`. O endpoint de estado do Plugin Manager reportou SFTP Manager 0.3.1 como `desired=true` e `applied=true` (prefixo de composição `bf21d161082e`). Não foram repetidas migrações, alterações de permissões ou configuração de perfis.
+
+### Central Logs e gateway
+
+A página autenticada `https://mc.47flare.com/dashboard/admin/logs-audit?from=2026-11-27&to=2026-11-28&plugin=sftp-manager...` foi recarregada e devolveu `HTTP ERROR 502`. O separador de detalhe/criação SFTP para o alojamento Registry sintético A também devolveu HTTP 502 pelo browser. O defeito é reproduzível nesta data. Como o acesso disponível só permite executar comandos dentro do CT 47000 e não alcança o proxy/Caddy do CT 47001, não atribuo a origem do 502 ao Core, proxy ou rede sem evidência. O pedido de diagnóstico ao Atlas deve incluir ambos os caminhos, hora UTC da reprodução e o estado do serviço web, sem pedir alteração de políticas.
+
+### Estado do worker
+
+O serviço `47flare-bo-auth.service` estava ativo no CT 47000. O `47flare-core-plugin-worker.service` falhou repetidamente ao construir a aplicação, com exceção sanitizada `core.plugin_operation_lock.PluginOperationBusy: plugin_operation_busy` na aquisição de `PluginOperationLock` durante `create_standalone_app`. Houve arranques breves entre as tentativas; não foi executado restart manual nem alterado o Core. Isto é uma falha host-owned no worker/composição e pode ser relevante para tarefas do plugin, mas os logs consultados não ligam esse erro a um pedido atual de criação SFTP.
+
+### Limite de correlação e E2E
+
+O separador SFTP existente mostrava a resposta genérica de indisponibilidade de um pedido anterior, mas ao recarregar/navegar o gateway passou a devolver 502. Não foi submetido um novo formulário, portanto não há nova linha `sftp_create_failed` que permita distinguir autorização, binding, reserva, chamada do agente ou instalação da chave após o armazenamento v3. Não se repetiu uma operação potencialmente criadora sem poder observar a resposta nem reconciliar o resultado. Nenhuma chamada nova ao agente foi demonstrada; nenhum acesso SFTP, chave ou transferência real foi criado nesta reavaliação. Não alterar o estado anterior de demo6, synthetic-a, contas comerciais ou permissões.
+
+Conclusão: ainda não existe defeito SFTP Manager comprovado nesta ocorrência e não foi produzida nova wheel. Para retomar o E2E é necessário o Atlas corrigir/diagnosticar os HTTP 502 no gateway e resolver a colisão/ocupação do `PluginOperationLock` do worker; depois deve ser submetida uma única criação pelo fluxo oficial e correlacionada pelos diagnósticos sanitizados já implementados.
+
+## MC-SFTP-E2E-07 — diagnóstico e correção 0.3.2
+
+Com o Core recuperado, o formulário oficial voltou a responder. A primeira submissão desta sessão recebeu HTTP 400 `invalid_request`; não criou linha nem chamou o agente. A causa observada no código/browser foi `operation_id` vazio: `manager.js` dependia de `crypto.randomUUID()`, mas o hidden input enviado pelo formulário estava vazio. O detalhe agora renderiza um UUID gerado no servidor como valor inicial (o JavaScript pode continuar a substituí-lo quando disponível), preservando a idempotência mesmo quando essa API do browser não executa.
+
+A inspeção do contrato publicado MC-LOGS-02 (`PLUGIN_AUDIT_LOG_CONTRACT_V1`) identificou ainda incompatibilidade no sink de auditoria SFTP: o plugin enviava IDs brutos, fingerprint e ID da operação como campos livres, enquanto o Core só aceita `category`, `result`, `severity`, `reason_code` e `metadata` allowlisted. Após a reserva, isso podia falhar no evento `create_requested` e transformar a operação numa indisponibilidade. A versão 0.3.2 passa a emitir códigos de evento estáveis, resultado/categoria/gravidade permitidos e metadata limitada a tipo, hash de recurso, operação, serviço e estado. Não emite IDs, fingerprint, chave ou token idempotente. Falhas de criação enviam também um evento técnico best-effort `create_failed`, com fase allowlisted e HTTP 503, sem texto ou classe da exceção, conteúdo ou dados da chave.
+
+Testes locais em 2026-11-28: `tests/test_sftp_manager.py` — 49 aprovados; `tests/test_plugin_distributions.py` — 21 aprovados; `git diff --check` aprovado. A cobertura confirma UUID de formulário gerado no servidor, formato dos eventos duráveis e ausência de IDs em claro, bem como falhas técnicas sem valores sensíveis. A wheel `47flare_sftp_manager-0.3.2-py3-none-any.whl` foi construída com SHA-256 `2bffa08fe7851d5ba3f6bdb0b0b47a7207b4efe293b1bc4906cdc445f8bfaf6c`. Ainda não foi repetida a criação desde as correções; a chave privada de teste permaneceu exclusivamente no diretório temporário local. O E2E OpenSSH real continua por executar e não se declara concluído.
