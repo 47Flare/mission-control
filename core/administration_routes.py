@@ -213,6 +213,8 @@ def register_administration_routes(app, store, client_access):
         identity = require_admin()
         if section not in {"overview", "accounts", "users", "servers", "permissions", "audit"}:
             abort(404)
+        if section == "audit":
+            return no_store(redirect("/dashboard/admin/logs-audit", code=303))
         try:
             snapshot = store.snapshot()
         except Exception:
