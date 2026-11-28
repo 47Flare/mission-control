@@ -2,6 +2,8 @@
 
 ## MC-DOMAIN-LOGS-01 — integração candidata MC-LOGS-02 (28-11-2026)
 
+Relatório detalhado: [`domain-watcher-mc-logs-01.md`](domain-watcher-mc-logs-01.md). A branch 0.2.6 está publicada em `a172dbefd978e456ab880c7e85b95194802333f9`; o deploy DEV pelo helper oficial foi bloqueado antes de alterar o host porque não suporta o subdiretório `domain_watcher/`. O Manager continua em 0.2.5 Active; os testes sintéticos passaram, mas o percurso live na Central Logs ainda não foi validado.
+
 - Core DEV confirmado pela ferramenta oficial MC-DEVOPS-01: release `atlas-mc-logs-02-a4c7ea7`, Core e worker ativos, health HTTP 200; Plugin Manager reporta Domain Watcher **0.2.5 Active**. Esta branch prepara a candidata **0.2.6**; ainda não instalada.
 - Contrato normativo: Core `feature/mc-logs-02`, commit `e343230441e9cad51b2150ab906e6545212dd2de`, `docs/core/PLUGIN_AUDIT_LOG_CONTRACT_V1.md`. `context.services.audit.emit(event, fields)` é a escrita durável; `emit_log` é best-effort técnico. O Core vincula `source_plugin`, ator, conta autenticada e correlation ID; o plugin não os envia.
 - Eventos auditáveis duráveis: `configuration.changed`, `operation.denied`, `incident.opened`, `incident.resolved`. Eventos técnicos: `domain.state_changed`, `probe.failed`, `operation.failed` e `event.delivery_failed`. O Core prefixa os códigos com `domain-watcher.` e apresenta os streams `audit`/`log` na Central.

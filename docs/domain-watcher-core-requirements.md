@@ -25,7 +25,7 @@ Notificações N01 continuam a usar `context.events` e a outbox de notificaçõe
 
 ### Validação e bloqueios desta release candidata
 
-59 testes focados passaram no ambiente sintético: sequência de incidente/recuperação, separação entre auditoria e notificações, retry após falha de entrega, esquemas MC-LOGS-02, sucessos normais sem logs, `UNKNOWN` sem incidente, configuração, recusa e falha de escrita auditável. A suite completa passou com 1.166 testes e 17 ignorados antes do teste adicional de retry, validado depois no conjunto focado. O candidato não está ainda instalado; aceitação pelo Core live e consulta Superadmin da Central Logs permanecem por validar pós-publicação. A publicação da candidata e confirmação do caminho live permanecem o passo de entrega, não dependências de contrato.
+59 testes focados passaram no ambiente sintético: sequência de incidente/recuperação, separação entre auditoria e notificações, retry após falha de entrega, esquemas MC-LOGS-02, sucessos normais sem logs, `UNKNOWN` sem incidente, configuração, recusa e falha de escrita auditável. A suite completa passou com 1.166 testes e 17 ignorados antes do teste adicional de retry, validado depois no conjunto focado. O candidato 0.2.6 está publicado na branch, mas não instalado: o helper oficial falhou a reconstrução porque procura `pyproject.toml` na raiz do repositório em vez de aceitar `domain_watcher/`. Aceitação live e consulta Superadmin da Central Logs continuam pendentes até o helper apoiar subdiretórios e o deploy for repetido pelo fluxo oficial. Não falta contrato MC-LOGS-02 no Core.
 
 ## MC-PLUGIN-AUTONOMY-01 — atualização DEV (26-11-2026)
 
