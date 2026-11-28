@@ -9,12 +9,15 @@ from __future__ import annotations
 import json
 import secrets
 import re
+from decimal import Decimal
 from collections.abc import Mapping
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 from flask import abort, current_app, jsonify, redirect, render_template, request
 from werkzeug.exceptions import HTTPException
 
 from .contracts import AuthorizationDecision, AuthorizationRequest
+from .customer_storage import CustomerStorageError, quota_bytes
 
 
 CORE_FEATURES = {
@@ -191,6 +194,35 @@ _RESOURCE_TYPE_LABELS = {
     "directory": ("Diretório", "Directory"),
     "database_service": ("Serviço de bases de dados", "Database service"),
     "database": ("Base de dados", "Database"),
+    "maily.domain": ("Domínio de email", "Email domain"),
+}
+_RESOURCE_AREA_LABELS = {
+    "sites": ("Sites e alojamento", "Sites and hosting"),
+    "domains": ("Domínios", "Domains"),
+    "email": ("Email", "Email"),
+    "databases": ("Bases de dados", "Databases"),
+    "backups": ("Cópias de segurança", "Backups"),
+    "other": ("Outros recursos", "Other resources"),
+}
+_RESOURCE_AREAS_BY_TYPE = {
+    "server": "sites", "virtual_machine": "sites", "vm": "sites",
+    "container": "sites", "hosting": "sites", "site": "sites",
+    "domain": "domains", "maily.domain": "email",
+    "database_service": "databases", "database": "databases",
+}
+_RESOURCE_AREA_PLUGIN_IDS = {
+    "sites": ("servers-manager", "sftp-manager"),
+    "domains": ("domain-watcher",),
+    "email": ("maily",),
+    "databases": ("sql-manager",),
+    "backups": ("backup-manager",),
+    "other": (),
+}
+_SERVICE_LIMIT_LABELS = {
+    ("maily.email", "mailboxes"): ("Máximo de caixas de email", "Email mailbox limit"),
+    ("maily.email", "storage"): ("Armazenamento contratado para email", "Email storage limit"),
+    ("sql-manager.sql", "databases"): ("Número máximo de bases de dados", "Database limit"),
+    ("sql-manager.sql", "sql_users"): ("Número máximo de utilizadores SQL", "SQL user limit"),
 }
 _RESOURCE_STATUS_LABELS = {
     "active": ("Ativo", "Active"),
@@ -254,7 +286,7 @@ def _safe_service_label(service):
     return value.strip()
 
 
-def register_phase_b_routes(app, store):
+def register_phase_b_routes(app, store, *, customer_storage=None):
     def csrf_required():
         csrf = current_app.extensions.get("47flare.csrf")
         if csrf is None or csrf.validate_current_request() is not True:
@@ -334,9 +366,64 @@ def register_phase_b_routes(app, store):
             projection = (registry.admin_account_snapshot(account_id) if registry
                          else {"resources": (), "relations": ()})
             service_rows = store.resource_services_for_account(account_id)
+            storage_summary, storage_rows = (
+                customer_storage.account_resource_rows(account_id)
+                if customer_storage is not None else (None, ()))
         except Exception:
             current_app.logger.error("Core account infrastructure read failed")
             return "A infraestrutura da conta não está disponível.", 503
+
+        def size_label(value):
+            if value is None:
+                return "Desconhecido / Unknown"
+            return f"{value:,} bytes".replace(",", " ")
+
+        storage_view = None
+        if storage_summary is not None:
+            unit = storage_summary["quota_unit"] or "GB"
+            factor = 1_000_000_000 if unit == "GB" else 1_073_741_824
+
+            def scaled_bytes(value):
+                if value is None:
+                    return "Desconhecido / Unknown"
+                return f"{(Decimal(value) / factor):.3f} {unit}"
+
+            storage_view = {
+                "quota": size_label(storage_summary["quota_bytes"]),
+                "unit": unit,
+                "usage": size_label(storage_summary["usage"]["total_bytes"]),
+                "known_usage": size_label(storage_summary["usage"]["known_bytes"]),
+                "assigned": size_label(storage_summary["assigned_quota_bytes"]),
+                "available": size_label(storage_summary["available_bytes"]),
+                "backup": size_label(storage_summary["backup_usage"]["total_bytes"]),
+                "unknown": storage_summary["usage"]["unknown_resources"],
+                "resources": storage_summary["usage"]["resource_count"],
+                "complete": storage_summary["usage"]["complete"],
+                "backup_unknown": storage_summary["backup_usage"]["unknown_resources"],
+                "backup_resources": storage_summary["backup_usage"]["resource_count"],
+                "enforcement": storage_summary["quota_enforcement"],
+                "updated_at": storage_summary["quota_updated_at"],
+                "quota_display": scaled_bytes(storage_summary["quota_bytes"])
+                                 if storage_summary["quota_bytes"] is not None else "Não definida / Not set",
+                "usage_display": (scaled_bytes(storage_summary["usage"]["total_bytes"])
+                                  if storage_summary["usage"]["total_bytes"] is not None else "Incompleto / Incomplete"),
+                "known_usage_display": scaled_bytes(storage_summary["usage"]["known_bytes"]),
+                "assigned_display": scaled_bytes(storage_summary["assigned_quota_bytes"]),
+                "available_display": scaled_bytes(storage_summary["available_bytes"]),
+                "backup_display": (scaled_bytes(storage_summary["backup_usage"]["total_bytes"])
+                                   if storage_summary["backup_usage"]["total_bytes"] is not None else "Incompleto / Incomplete"),
+            }
+            storage_rows = tuple({
+                "type": row["type"],
+                "type_label": {"site": "Site", "hosting": "Alojamento / Hosting",
+                               "database": "Base de dados / Database",
+                               "mailbox": "Caixa de email / Mailbox",
+                               "email_box": "Caixa de email / Mailbox"}.get(row["type"], "Cópia de segurança / Backup"),
+                "usage": size_label(row["usage_bytes"]),
+                "assigned": size_label(row["assigned_bytes"]),
+                "state": row["state"],
+                "measured_at": row["measured_at"] or "Nunca / Never",
+            } for row in storage_rows)
 
         services = {row["id"]: row for row in service_rows}
         requested_language = request.args.get("lang")
@@ -355,8 +442,8 @@ def register_phase_b_routes(app, store):
                                and plugin_active)
             item = {
                 "id": row["id"], "type": row["type"],
-                "type_pt": _RESOURCE_TYPE_LABELS.get(row["type"], (row["type"], row["type"]))[0],
-                "type_en": _RESOURCE_TYPE_LABELS.get(row["type"], (row["type"], row["type"]))[1],
+                "type_pt": _RESOURCE_TYPE_LABELS.get(row["type"], ("Outro recurso", "Other resource"))[0],
+                "type_en": _RESOURCE_TYPE_LABELS.get(row["type"], ("Outro recurso", "Other resource"))[1],
                 "label": row["label"], "provider": plugin_id,
                 "provider_available": provider_active,
                 "plugin_state": "enabled" if plugin_active else manager.states.get(plugin_id, "missing"),
@@ -414,30 +501,101 @@ def register_phase_b_routes(app, store):
                 except Exception:
                     continue
                 if isinstance(decision, AuthorizationDecision) and decision.allowed is True:
-                    links.append({"path": path, "label": entry["label"].get(language, entry["label"]["pt"])})
+                    parts = urlsplit(path)
+                    query = parse_qsl(parts.query, keep_blank_values=True)
+                    query = [(key, value) for key, value in query if key != "account_id"]
+                    query.append(("account_id", account_id))
+                    contextual_path = urlunsplit(("", "", parts.path,
+                                                  urlencode(query), parts.fragment))
+                    links.append({"path": contextual_path,
+                                  "label": entry["label"].get(language, entry["label"]["pt"])})
             if links:
                 plugin_links[plugin_id] = links
 
-        grouped = []
-        for type_id in sorted({row["type"] for row in resources}):
-            rows = [row for row in resources if row["type"] == type_id]
-            grouped.append({"type": type_id,
-                            "label": rows[0]["type_en"] if language == "en" else rows[0]["type_pt"],
-                            "label_pt": rows[0]["type_pt"], "label_en": rows[0]["type_en"],
-                            "resources": rows})
+        grouped_by_area = {}
+        for row in resources:
+            area = _RESOURCE_AREAS_BY_TYPE.get(row["type"], "other")
+            grouped_by_area.setdefault(area, []).append(row)
+        area_order = ("sites", "domains", "email", "databases", "backups", "other")
+        grouped = [{"key": area,
+                    "label_pt": _RESOURCE_AREA_LABELS[area][0],
+                    "label_en": _RESOURCE_AREA_LABELS[area][1],
+                    "label": _RESOURCE_AREA_LABELS[area][1 if language == "en" else 0],
+                    "resources": grouped_by_area.get(area, [])}
+                   for area in area_order]
+        # Links into existing plugin navigation; no Registry associations are created here.
+        area_links = {
+            area: [link for plugin_id in plugin_ids
+                   for link in plugin_links.get(plugin_id, ())]
+            for area, plugin_ids in _RESOURCE_AREA_PLUGIN_IDS.items()
+        }
+        memberships = [row for row in snapshot["memberships"]
+                       if row["account_id"] == account_id]
+        account_services = [row for row in snapshot["account_services"]
+                            if row["account_id"] == account_id]
+        account_packages = [row for row in snapshot["account_packages"]
+                            if row["account_id"] == account_id]
+        contract_limits = {"email": [], "databases": []}
+        limits_read_error = False
+        seen_limit_services = set()
+        for service in service_rows:
+            service_key = service.get("service_key")
+            if not service_key or service_key in seen_limit_services:
+                continue
+            seen_limit_services.add(service_key)
+            try:
+                limits = store.service_limits_for_account(account_id, service_key)
+            except Exception:
+                current_app.logger.error("Core account service limits read failed")
+                limits_read_error = True
+                continue
+            for limit_key, item in limits.items():
+                label = _SERVICE_LIMIT_LABELS.get((service_key, limit_key))
+                if not label or not isinstance(item, dict):
+                    continue
+                value, unit = item.get("value"), item.get("unit")
+                if type(value) is not int or value < 0:
+                    continue
+                if unit == "bytes" and (service_key, limit_key) == ("maily.email", "storage"):
+                    amount_pt = amount_en = f"{value / (1024 ** 3):.2f} GiB"
+                    area = "email"
+                elif unit == "count" and service_key == "maily.email" and limit_key == "mailboxes":
+                    amount_pt, amount_en = f"{value} caixas", f"{value} mailboxes"
+                    area = "email"
+                elif unit == "count" and service_key == "sql-manager.sql" and limit_key in {"databases", "sql_users"}:
+                    amount_pt = amount_en = f"{value}"
+                    area = "databases"
+                else:
+                    continue
+                contract_limits[area].append({
+                    "label_pt": label[0], "label_en": label[1],
+                    "amount_pt": amount_pt, "amount_en": amount_en,
+                    "service": _safe_service_label(service),
+                })
         response = current_app.make_response(render_template(
             "core_account_infrastructure.html", account=account, language=language,
             resource_groups=grouped, relations=relations, registry_available=registry_available,
-            plugin_links=plugin_links, csrf=current_app.extensions["47flare.csrf"].token(),
-            memberships=[row for row in snapshot["memberships"] if row["account_id"] == account_id],
+            plugin_links=plugin_links, area_links=area_links,
+            contract_limits=contract_limits, limits_read_error=limits_read_error,
+            csrf=current_app.extensions["47flare.csrf"].token(),
+            memberships=memberships,
             access_contacts=store.account_access_contacts(account_id),
             activation_delivery_by_user=snapshot.get("activation_delivery_by_user", {}),
             recovery_available=bool(current_app.extensions.get(
                 "47flare.password_recovery.enabled")),
             mail_available=bool(current_app.extensions.get("47flare.core_transactional_mailer")
                                 and current_app.extensions["47flare.core_transactional_mailer"].configured),
-            account_services=[row for row in snapshot["account_services"] if row["account_id"] == account_id],
-            account_packages=[row for row in snapshot["account_packages"] if row["account_id"] == account_id],
+            account_services=account_services,
+            account_packages=account_packages,
+            storage_summary=storage_summary,
+            storage_view=storage_view,
+            storage_rows=storage_rows,
+            summary={"resource_count": len(resources),
+                     "active_services": sum(row.get("status") == "active"
+                                            for row in account_services),
+                     "active_packages": sum(row.get("status") == "active"
+                                            for row in account_packages),
+                     "contact_count": len(memberships)},
             packages=[row for row in snapshot["packages"] if row["status"] == "active"],
             service_catalog=[row for row in snapshot["service_catalog"] if row["status"] == "active"
                              and (not row.get("plugin_id") or manager.states.get(row["plugin_id"]) == "enabled")],
@@ -449,6 +607,34 @@ def register_phase_b_routes(app, store):
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
+
+    @app.post("/dashboard/admin/core/accounts/<account_id>/storage/quota")
+    def core_customer_storage_quota_update(account_id):
+        identity, _manager = _context()
+        csrf_required()
+        if customer_storage is None:
+            abort(503)
+        try:
+            unit = request.form.get("unit", "")
+            value = request.form.get("quota", "")
+            limit_bytes = quota_bytes(value, unit)
+            customer_storage.set_quota(account_id, bytes_limit=limit_bytes,
+                                       unit=unit, actor_id=identity.subject_id)
+        except CustomerStorageError as exc:
+            known_errors = {"quota_unit_invalid", "quota_value_invalid",
+                            "storage_account_unavailable", "quota_input_invalid"}
+            account_path = quote(account_id, safe="")
+            return redirect(
+                f"/dashboard/admin/core/accounts/{account_path}/infrastructure?storage_error="
+                f"{exc.code if exc.code in known_errors else 'unavailable'}#customer-storage",
+                code=303)
+        except (TypeError, ValueError):
+            return redirect(
+                f"/dashboard/admin/core/accounts/{quote(account_id, safe='')}/infrastructure?storage_error=quota_value_invalid#customer-storage",
+                code=303)
+        return redirect(
+            f"/dashboard/admin/core/accounts/{quote(account_id, safe='')}/infrastructure?storage_success=quota_updated#customer-storage",
+            code=303)
 
     @app.get("/dashboard/admin/core/accounts/<account_id>/infrastructure/sftp-parent/<hosting_resource_id>")
     def core_sftp_parent_registry_id(account_id, hosting_resource_id):

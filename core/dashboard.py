@@ -50,6 +50,7 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
                                  dashboard_preferences_store=None,
                                  plugin_state_store=None,
                                  acknowledge_plugin_state=True,
+                                 synchronize_resource_registry_lifecycle=None,
                                   standalone_root=None,
                                   local_auth_components=None,
                                  plugin_lifecycle_store=None,
@@ -67,6 +68,8 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
     No operational configuration is inferred here.
     """
     enabled = set(enabled_plugins)
+    if synchronize_resource_registry_lifecycle is None:
+        synchronize_resource_registry_lifecycle = acknowledge_plugin_state
     additional_plugin_specs = tuple(additional_plugin_specs)
     host_values = dict(host_config or {})
     standalone = standalone_root is not None or local_auth_components is not None
@@ -280,6 +283,7 @@ def create_modular_dashboard_app(*, secret_key, services, enabled_plugins=(),
         plugin_lifecycle_store=plugin_lifecycle_store,
         approved_plugin_artifacts=approved_plugin_artifacts,
         lifecycle_installed_provider=lifecycle_installed_provider,
+        synchronize_resource_registry_lifecycle=synchronize_resource_registry_lifecycle,
         _defer_plugin_state_apply=True,
         _standalone_root=standalone_root,
     )

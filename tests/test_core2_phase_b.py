@@ -154,6 +154,31 @@ class Core2PhaseBTests(unittest.TestCase):
         self.assertEqual(self.admin.get(
             "/dashboard/admin/core/accounts/unknown-account/infrastructure").status_code, 404)
 
+    def test_customer_storage_quota_is_csrf_protected_audited_and_uses_bytes(self):
+        account_id = self.store.mutate(self.actor, "account_create",
+                                       {"name": "Synthetic Storage Account"})
+        path = f"/dashboard/admin/core/accounts/{account_id}/infrastructure"
+        response = self.admin.get(path)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Armazenamento e quota global", response.data)
+        self.assertIn(b"monitorizado, n\xc3\xa3o imposto globalmente", response.data)
+        post_path = f"/dashboard/admin/core/accounts/{account_id}/storage/quota"
+        self.assertEqual(self.admin.post(post_path, data={
+            "quota": "50", "unit": "GB"}).status_code, 400)
+        csrf = self.csrf(self.admin, path)
+        saved = self.admin.post(post_path, data={
+            "csrf": csrf, "quota": "50", "unit": "GB"})
+        self.assertEqual(saved.status_code, 303)
+        summary = self.app.extensions["47flare.customer_storage"].account_summary(account_id)
+        self.assertEqual(summary["quota_bytes"], 50_000_000_000)
+        self.assertIsNone(summary["available_bytes"])
+        self.assertTrue(any(row["event"] == "customer_storage.quota_updated"
+                            for row in self.store.snapshot()["audit"]))
+        logged = self.app.extensions["47flare.audit_center"].query(
+            {"category": "administration"})
+        self.assertTrue(any(row["event"] == "customer_storage.quota_updated"
+                            for row in logged["events"]))
+
     def test_account_access_management_invite_recovery_and_session_revocation_are_scoped(self):
         from core.password_recovery import PasswordRecoveryStore
         from core.transactional_mail import MailSubmission

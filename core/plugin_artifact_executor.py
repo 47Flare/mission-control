@@ -88,7 +88,9 @@ def _operation_locked(method):
     @wraps(method)
     def wrapped(self, *args, **kwargs):
         from .plugin_operation_lock import PluginOperationLock
-        with PluginOperationLock(self.operation_lock_root, timeout=0).exclusive():
+        with PluginOperationLock(
+                self.operation_lock_root, timeout=0,
+                owner="plugin_artifact_lifecycle").exclusive():
             return method(self, *args, **kwargs)
     return wrapped
 

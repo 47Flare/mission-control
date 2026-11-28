@@ -100,6 +100,12 @@ class CorePluginCatalogTests(unittest.TestCase):
         self.assertEqual(ticker.port_keys,
                          ("core.plugin_storage", "core.account_context"))
         self.assertIn("core.dns_resolver", maily.port_keys)
+        self.assertIn("core.customer_storage", maily.port_keys)
+        storage_approvals = {
+            source.manifest.name for source in sources
+            if "core.customer_storage" in source.port_keys
+        }
+        self.assertEqual(storage_approvals, {"maily"})
         self.assertEqual(TRUSTED_CORE_PLUGINS,
                          frozenset({"filer", "maily", "sql-eler", "ticker", "hosting"}))
         # Discovery with no activation must never invoke a package importer.
@@ -201,17 +207,25 @@ class CorePluginCatalogTests(unittest.TestCase):
                 omitted = self.make_app(set(TRUSTED_CORE_PLUGINS) - {plugin_name})
                 self.assertNotIn(plugin_name, omitted.extensions["47flare.plugin_manager"]._instances)
 
-    def test_dns_resolver_is_visible_only_to_host_allowlisted_plugin(self):
+    def test_host_ports_are_visible_only_to_allowlisted_plugins(self):
         services = _services(maily=True)
         resolver = object()
+        customer_storage = object()
         services.plugin_ports["core.dns_resolver"] = resolver
+        services.plugin_ports["core.customer_storage"] = customer_storage
         app = self.make_app({"maily", "ticker"}, services=services)
         manager = app.extensions["47flare.plugin_manager"]
         self.assertIs(
             manager._scoped_services(manager.sources["maily"])
             .plugin_ports["core.dns_resolver"], resolver)
+        self.assertIs(
+            manager._scoped_services(manager.sources["maily"])
+            .plugin_ports["core.customer_storage"], customer_storage)
         self.assertNotIn(
             "core.dns_resolver",
+            manager._scoped_services(manager.sources["ticker"]).plugin_ports)
+        self.assertNotIn(
+            "core.customer_storage",
             manager._scoped_services(manager.sources["ticker"]).plugin_ports)
 
     def test_one_plugin_manifest_can_be_updated_without_replacing_peer_sources(self):

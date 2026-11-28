@@ -20,7 +20,7 @@ import secrets
 import stat
 import sys
 
-from .contracts import (AuthorizationRequest, ClientContext,
+from .contracts import (AuthorizationRequest, ClientContext, Identity,
                         DashboardPreferencesSnapshot, DashboardReadData)
 from .account_context import SuperadminAccountContextResolver
 from .account_directory import SuperadminAccountDirectory
@@ -45,6 +45,39 @@ _OPTIONAL_PLUGIN_ROOTS = frozenset({
 _PLUGIN_CATALOG_FILE = "plugins.json"
 _PLUGIN_CONFIG_DATABASE = "plugin-config.sqlite3"
 _PLUGIN_CONFIG_KEY = "plugin-config.key"
+
+
+def _customer_storage_port_is_approved(approved_port_keys, plugin_id, port_key):
+    """Check host capability declaration without requiring Applied state.
+
+    Scoped ports are bound while PluginManager composes a candidate runtime;
+    its manager reference is not installed until composition completes. The
+    host-owned source catalog is available before binding, and the storage
+    provider separately rechecks active state on every measurement.
+    """
+    return port_key in approved_port_keys.get(plugin_id, ())
+
+
+def _standalone_resource_admin_authorization_live(*, auth, account_context,
+        actor_id, session_version, account_id, plugin_policy, operation_policy,
+        resource_id):
+    """Revalidate the same account/resource scope used when issuing the grant."""
+    row = auth.store.get_active_admin(actor_id)
+    if (not row or row["role"] != "superadmin"
+            or row["session_version"] != session_version):
+        return False
+    context = account_context(account_id)
+    if context is None:
+        return False
+    identity = Identity(actor_id, None, "superadmin", True)
+    authorize_subject = getattr(auth.services.authorization,
+                                "authorize_admin_subject", None)
+    if not callable(authorize_subject):
+        return False
+    decision = authorize_subject(actor_id, session_version, AuthorizationRequest(
+        identity=identity, permission="admin:resources:authorize", client=context,
+        resource_id=resource_id, resource_type=plugin_policy.resource_type))
+    return getattr(decision, "allowed", False) is True
 
 
 def _validate_standalone_imports(imported_modules, approved_sources):
@@ -425,6 +458,7 @@ class _StandalonePreferences:
 
 
 def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_plugin_state=True,
+                                    synchronize_resource_registry_lifecycle=None,
                                     worker_mode=False,
                                     application_gateway_broker_lease_revoker=None):
     """Compose the real Core Dashboard with host-approved installed plugins."""
@@ -475,11 +509,44 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         services_for_account=administration.resource_services_for_account,
         core_servers_for_account=administration.resource_registry_servers_for_account)
     resource_registry.initialize_schema()
+    plugin_specs = _load_plugin_catalog(root)
+    from .plugin_sources import core_plugin_sources
+    from .plugin_permissions import SQLitePluginPermissionLifecycle
+    approved_sources = core_plugin_sources(additional_plugin_specs=plugin_specs)
+    approved_source_ids = {source.manifest.name for source in approved_sources}
+    catalog_ids = {spec.name for spec in plugin_specs}
+    if not catalog_ids.issubset(approved_source_ids):
+        raise StandaloneConfigurationError("an approved plugin distribution is unavailable or invalid")
+    approved_customer_storage_ports = {
+        source.manifest.name: frozenset(source.port_keys)
+        for source in approved_sources
+    }
+    from .customer_storage import SQLiteCustomerStorage
+    plugin_manager_ref = {}
+
+    def customer_storage_plugin_active(plugin_id):
+        manager = plugin_manager_ref.get("manager")
+        return bool(manager is not None and manager.states.get(plugin_id) == "enabled")
+
+    def customer_storage_port_approved(plugin_id, port_key):
+        return _customer_storage_port_is_approved(
+            approved_customer_storage_ports, plugin_id, port_key)
+
+    def customer_storage_audit(event, actor_id, account_id, _resource_ref, _result):
+        administration.audit_customer_storage(actor_id, account_id, event)
+
+    customer_storage = SQLiteCustomerStorage(
+        resource_registry.path,
+        service_is_active=administration.resource_service_is_active,
+        plugin_is_active=customer_storage_plugin_active,
+        plugin_port_is_approved=customer_storage_port_approved,
+        account_is_active=administration.account_is_active,
+        audit=customer_storage_audit)
+    customer_storage.initialize_schema()
     plugin_storage = SQLitePluginStorageProvider(root / "plugin-data")
     account_context = SuperadminAccountContextResolver(
         auth.services.identity, auth.services.authorization,
         administration.account_is_active)
-    plugin_manager_ref = {}
     from .resource_authorization import (
         SQLiteResourceAuthorizationProvider,
         standalone_sql_manager_authorization_policy)
@@ -496,22 +563,11 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         # Gateway mTLS requests have no browser cookie. Rebuild only the active
         # Superadmin identity from the canonical auth store, then re-run Core
         # authorization for the exact account/resource on every protected call.
-        row = auth.store.get_active_admin(actor_id)
-        if (not row or row["role"] != "superadmin"
-                or row["session_version"] != session_version):
-            return False
-        context = account_context(account_id)
-        if context is None:
-            return False
-        identity = Identity(actor_id, None, "superadmin", True)
-        authorize_subject = getattr(auth.services.authorization,
-                                    "authorize_admin_subject", None)
-        if not callable(authorize_subject):
-            return False
-        decision = authorize_subject(actor_id, session_version, AuthorizationRequest(
-            identity=identity, permission="admin:resources:authorize", client=context,
-            resource_id=resource_id, resource_type=plugin_policy.resource_type))
-        return getattr(decision, "allowed", False) is True
+        return _standalone_resource_admin_authorization_live(
+            auth=auth, account_context=account_context, actor_id=actor_id,
+            session_version=session_version, account_id=account_id,
+            plugin_policy=plugin_policy, operation_policy=operation_policy,
+            resource_id=resource_id)
 
     def resource_plugin_active(plugin_id):
         manager = plugin_manager_ref.get("manager")
@@ -591,14 +647,6 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         client_context=client_context,
         account_is_active=administration.account_is_active,
         audit=auth.services.audit)
-    plugin_specs = _load_plugin_catalog(root)
-    from .plugin_sources import core_plugin_sources
-    from .plugin_permissions import SQLitePluginPermissionLifecycle
-    approved_sources = core_plugin_sources(additional_plugin_specs=plugin_specs)
-    approved_source_ids = {source.manifest.name for source in approved_sources}
-    catalog_ids = {spec.name for spec in plugin_specs}
-    if not catalog_ids.issubset(approved_source_ids):
-        raise StandaloneConfigurationError("an approved plugin distribution is unavailable or invalid")
     sftp_manager_host_port = None
     try:
         from .sftp_manager_host import compose_verified_sftp_manager_port
@@ -647,6 +695,7 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
             "core.events": event_outbox,
             "core.service_entitlements": service_entitlements,
             "core.resource_authorization": resource_authorization,
+            "core.customer_storage": customer_storage,
             "core.dns_resolver": DNSResolver(),
             "sql-manager.sql": sql_manager_port,
             **({"sftp-manager": sftp_manager_host_port}
@@ -675,6 +724,9 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         dashboard_preferences_port=_StandalonePreferences(administration),
         plugin_state_store=plugin_state,
         acknowledge_plugin_state=acknowledge_plugin_state,
+        synchronize_resource_registry_lifecycle=(
+            acknowledge_plugin_state if synchronize_resource_registry_lifecycle is None
+            else synchronize_resource_registry_lifecycle),
         standalone_root=root,
         local_auth_components=auth,
         csrf_protector=auth.csrf,
@@ -713,6 +765,7 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
     app.extensions["47flare.dev_test_automation.enabled"] = dev_test_automation_enabled
     app.extensions["47flare.plugin_configuration.store"] = plugin_config
     app.extensions["47flare.resource_registry"] = resource_registry
+    app.extensions["47flare.customer_storage"] = customer_storage
     app.extensions["47flare.plugin_event_outbox"] = event_outbox
     app.extensions["47flare.notification_store"] = notification_store
     app.extensions["47flare.standalone.plugin_catalog"] = tuple(
@@ -835,7 +888,7 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         app.register_blueprint(create_blueprint(
             store=administration, credentials_path=dev_test_automation_credentials))
     from .phase_b_routes import register_phase_b_routes
-    register_phase_b_routes(app, administration)
+    register_phase_b_routes(app, administration, customer_storage=customer_storage)
     if getattr(auth, "client_access", None) is not None:
         app.extensions["47flare.client_access"] = auth.client_access
     from .standalone_google import register_standalone_google
@@ -853,16 +906,32 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
 
 
 def create_standalone_app(instance_root: str | Path, *, acknowledge_plugin_state=True,
+                          synchronize_resource_registry_lifecycle=None,
                           worker_mode=False, application_gateway_broker_lease_revoker=None):
-    """Compose under the same host lock used by plugin operations and workers."""
+    """Compose against stable plugin state without blocking worker callbacks.
+
+    Compositions are serialized separately because plugin initialization may
+    include transactional schema setup. The shared operations lock lets the
+    Core and worker start without waiting for periodic callbacks; host-owned
+    state changes and artifact promotion still take the exclusive operations
+    lock.
+    """
     root = _absolute_instance_root(instance_root)
     from .plugin_operation_lock import PluginOperationLock
-    with PluginOperationLock(root, timeout=30).exclusive():
-        return _create_standalone_app_unlocked(
-            root, acknowledge_plugin_state=acknowledge_plugin_state,
-            worker_mode=worker_mode,
-            application_gateway_broker_lease_revoker=
-                application_gateway_broker_lease_revoker)
+    owner = ("plugin_worker_composition" if worker_mode
+             else "core_standalone_composition")
+    with PluginOperationLock(root, timeout=300, owner=owner,
+                             namespace="composition").exclusive():
+        with PluginOperationLock(root, timeout=300, owner=owner).shared():
+            return _create_standalone_app_unlocked(
+                root, acknowledge_plugin_state=acknowledge_plugin_state,
+                synchronize_resource_registry_lifecycle=(
+                    acknowledge_plugin_state
+                    if synchronize_resource_registry_lifecycle is None
+                    else synchronize_resource_registry_lifecycle),
+                worker_mode=worker_mode,
+                application_gateway_broker_lease_revoker=
+                    application_gateway_broker_lease_revoker)
 
 
 def _serve(instance_root: str | Path, port: int) -> int:
@@ -881,7 +950,9 @@ def _serve_application_gateway_host(instance_root: str | Path, bind: str, port: 
                                       create_mtls_server)
     # This isolated mTLS authorization service must never acknowledge plugin
     # composition on behalf of the separately running Dashboard process.
-    core_app = create_standalone_app(instance_root, acknowledge_plugin_state=False)
+    core_app = create_standalone_app(
+        instance_root, acknowledge_plugin_state=False,
+        synchronize_resource_registry_lifecycle=False)
     host = core_app.extensions.get("47flare.application_gateway.host")
     if host is None:
         raise SystemExit("application gateway host allowlist is not configured")
@@ -907,6 +978,7 @@ class _StandaloneBrokerCleanupPort:
 def _serve_sql_manager_signon_broker(instance_root: str | Path) -> int:
     from .application_gateway_signon_host import build_signon_broker
     core_app = create_standalone_app(instance_root, acknowledge_plugin_state=False,
+                                     synchronize_resource_registry_lifecycle=False,
                                      worker_mode=True)
     manager = None
     try:
