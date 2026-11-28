@@ -364,6 +364,13 @@ class StandaloneCompositionTests(unittest.TestCase):
         self.assertFalse(any("plugin-lifecycle" in path for path, _method in rules))
         self.assertNotIn(("/dashboard/admin/plugin-lifecycle/status", "GET"), rules)
 
+    def test_unapproved_log_viewer_does_not_compose_remote_host_port(self):
+        with patch("core.log_viewer_host.compose_log_viewer_host_port") as compose:
+            app = self._initialized_app()
+        compose.assert_not_called()
+        manager = app.extensions["47flare.plugin_manager"]
+        self.assertNotIn("log-viewer", manager.services.plugin_ports)
+
     def test_standalone_composes_only_a_host_approved_distribution(self):
         initialize_standalone_instance(self.root)
         _LocalAuthStore(self.root / "standalone.sqlite3").bootstrap_admin(

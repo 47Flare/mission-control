@@ -665,22 +665,23 @@ def _create_standalone_app_unlocked(instance_root: str | Path, *, acknowledge_pl
         # until its private host binding and verified adapters are valid.
         logging.getLogger(__name__).warning("sftp_manager_host_port_unavailable")
     log_viewer_host_port = None
-    try:
-        from .log_viewer_host import compose_log_viewer_host_port
-        log_viewer_host_port = compose_log_viewer_host_port(
-            root,
-            approved_sources=approved_sources,
-            resource_registry=resource_registry,
-            identity=auth.services.identity,
-            client_context=client_context,
-            account_context=account_context,
-            authorization=auth.services.authorization,
-            service_entitlements=service_entitlements,
-            active_plugin=resource_plugin_active)
-    except Exception:
-        # Log Viewer is optional; a missing/invalid host binding must not
-        # prevent unrelated Core routes or plugins from starting.
-        logging.getLogger(__name__).warning("log_viewer_host_port_unavailable")
+    if any(source.manifest.name == "log-viewer" for source in approved_sources):
+        try:
+            from .log_viewer_host import compose_log_viewer_host_port
+            log_viewer_host_port = compose_log_viewer_host_port(
+                root,
+                approved_sources=approved_sources,
+                resource_registry=resource_registry,
+                identity=auth.services.identity,
+                client_context=client_context,
+                account_context=account_context,
+                authorization=auth.services.authorization,
+                service_entitlements=service_entitlements,
+                active_plugin=resource_plugin_active)
+        except Exception:
+            # Log Viewer is optional; a missing/invalid host binding must not
+            # prevent unrelated Core routes or plugins from starting.
+            logging.getLogger(__name__).warning("log_viewer_host_port_unavailable")
     services = replace(
         auth.services,
         client_context=client_context,
