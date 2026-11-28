@@ -349,7 +349,7 @@ def _reconcile(provider, row):
         _revoke_deleted_mailbox(row)
     _transition(row["id"], state)
     if state != "confirmed":
-        raise OperationUncertain("operation_uncertain")
+        raise OperationUncertain("operation_uncertain", operation_id=row["id"])
     return {"id": row["id"], "state": state, "reconciled": True}
 
 
@@ -452,8 +452,17 @@ def execute(provider, actor, key, action, domain, address, remote_id, value, *, 
         try:
             _assert_same_scope(scope_for_write, action, domain, address, remote_id)
             pre_write(row["id"])
-        except Exception:
+        except OperationConflict as exc:
             _transition(row["id"], "failed")
+            if exc.operation_id is None:
+                exc.operation_id = row["id"]
+            raise
+        except Exception as exc:
+            _transition(row["id"], "failed")
+            try:
+                exc.operation_id = row["id"]
+            except Exception:
+                pass
             raise
 
     try:
@@ -473,10 +482,14 @@ def execute(provider, actor, key, action, domain, address, remote_id, value, *, 
         # Adapter preconditions and JMAP notUpdated are definitive rejections;
         # network ambiguity is represented separately by WriteUncertain.
         _transition(row["id"], "failed")
-        raise OperationConflict("operation_rejected") from None
-    except Exception:
+        raise OperationConflict("operation_rejected", operation_id=row["id"]) from None
+    except Exception as exc:
         _transition(row["id"], "uncertain")
-        raise OperationUncertain("operation_uncertain") from None
+        try:
+            exc.operation_id = row["id"]
+        except Exception:
+            pass
+        raise OperationUncertain("operation_uncertain", operation_id=row["id"]) from None
 
 
 def execute_password_reset(provider, actor, key, domain, address, remote_id, password, *, pre_write=None):

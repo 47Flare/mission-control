@@ -164,6 +164,31 @@ class EmailLabRoutesTests(unittest.TestCase):
         self.assertEqual(response.status_code,303)
         provider.set_quota.assert_called_once_with('info@'+self.DOMAIN,'acct-opaque',1048576)
 
+    def test_remote_operation_conflict_shows_sanitized_correlation_and_phase(self):
+        from unittest.mock import Mock
+        payload={'csrf':'admin-csrf','action':'quota','remote_id':'acct-opaque',
+                 'address':'info@'+self.DOMAIN,'quota_bytes':'1048576','idempotency_key':'6'*32}
+        conflict=remote_ops.OperationConflict('idempotency_conflict')
+        with f.app.test_request_context('/dashboard/email/'+self.DOMAIN+'/accounts/operations',method='POST',data=payload), \
+             patch.object(email.core.authorization,'require_superadmin'), \
+             patch.object(email.core.authorization,'require_csrf'), \
+             patch.object(email.core.identity,'admin_subject',return_value='test-superadmin'), \
+             patch.object(email.core.identity,'csrf_token',return_value='csrf'), \
+             patch.object(email.core.identity,'is_superadmin',return_value=True), \
+             patch.object(email,'_atlas_core_mode',return_value=False), \
+             patch.object(stalwart_write,'OPERATIONAL_WRITES_ENABLED',True), \
+             patch.object(stalwart_write,'JMAP_WRITE_ENABLED',True), \
+             patch.object(stalwart_write,'JMAP_UPDATE_ENABLED',True), \
+             patch.object(email,'_write_adapter',return_value=Mock()), \
+             patch.object(remote_ops,'execute',side_effect=conflict):
+            response=email.remote_account_operation(self.DOMAIN)
+        self.assertEqual(response[1],409)
+        page=response[0]
+        self.assertIn('Diagnóstico sanitizado',page)
+        self.assertIn('operation_journal',page)
+        self.assertIn('operation_conflict',page)
+        self.assertRegex(page,r'<code>[0-9a-f]{24}</code>')
+
     def test_remote_operation_journal_replays_and_reconciles_without_resending(self):
         from unittest.mock import Mock
         from maily.adapters.stalwart_write import WriteUncertain
@@ -187,9 +212,13 @@ class EmailLabRoutesTests(unittest.TestCase):
         provider.reset_mock()
         provider.set_quota.side_effect=WriteUncertain(remote_id='acct-opaque')
         provider.read_individual_identity.return_value={'id':'acct-opaque','quota':524288,'emails':['info@'+self.DOMAIN]}
-        with f.app.app_context(),self.assertRaises(remote_ops.OperationUncertain):
+        with f.app.app_context(),self.assertRaises(remote_ops.OperationUncertain) as caught:
             remote_ops.execute(provider,actor,pending_key,'quota',self.DOMAIN,'info@'+self.DOMAIN,
                                 'acct-opaque',2097152)
+        with f.app.app_context(),clients.connect() as db:
+            journal_id=db.execute('SELECT id FROM maily_remote_operations WHERE idempotency_key=?',
+                                  (pending_key,)).fetchone()['id']
+        self.assertEqual(caught.exception.operation_id, journal_id)
         with f.app.app_context(),self.assertRaises(remote_ops.OperationUncertain):
             remote_ops.execute(provider,actor,pending_key,'quota',self.DOMAIN,'info@'+self.DOMAIN,
                                 'acct-opaque',2097152)

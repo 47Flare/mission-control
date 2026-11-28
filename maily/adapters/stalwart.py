@@ -572,10 +572,15 @@ class StalwartAdapter:
         blocked = {name: disabled.get(name) is True for name in required}
         if mode == 'Replace':
             blocked = {name: blocked[name] or enabled.get(name) is not True for name in required}
+        # Stalwart accounts do not have an enabled flag. Its documented
+        # suspension mechanism is to disable ``authenticate``; disabling
+        # send/receive alone only restricts mail flow and must not be called
+        # suspension. Inherited permissions do not prove an active state.
         suspension_state = (
-            'suspended' if all(blocked.values()) else
-            'restricted' if any(blocked.values()) else
-            'active' if mode == 'Replace' else 'not_determined'
+            'suspended' if blocked['authenticate'] else
+            'restricted' if blocked['emailReceive'] or blocked['emailSend'] else
+            'active' if mode == 'Replace' else
+            'not_determined'
         )
         return {'id': item['id'], 'type': 'individual', 'name': item['emailAddress'],
                 'emails': sorted(set(emails)), 'quota': quota, 'usedQuota': used,

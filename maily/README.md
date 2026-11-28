@@ -78,8 +78,20 @@ initializer from `initialize` or requests.
 Server endpoint configuration remains
 restricted to the current approved 47Flare Stalwart hosts; a generic
 endpoint/egress resolver and per customer list grants are still Core
-integration gaps. Stalwart writes remain locked by default. No live 1.1.0 lab
-is available, so JMAP behavior is verified only with fixtures. Importing the
+integration gaps. Stalwart writes remain locked by default, with only the
+separately scoped M6.3 synthetic lab grant available for its exact resources.
+The authenticated DEV has confirmed JMAP reads and creation of the synthetic
+lab mailbox; those checks do not prove every mutation. Importing the
 distribution and initializing the plugin do not contact Stalwart or run
 migrations. See `docs/maily-stalwart-compatibility.md` for the capability matrix
 and test limits.
+
+Version 1.7.5 displays an account as suspended only when Stalwart reports
+`authenticate` explicitly disabled; inherited permissions remain
+undetermined, and status controls are withheld until the state is known. Mailbox
+operation failures show a sanitized correlation ID, phase and stable reason
+code to Superadmins and emit correlated metadata through the Core audit/log
+adapter. Contracted mailbox and storage ceilings, current allocation and
+available storage are presented from active service and mailbox associations.
+DKIM key management remains read-only: the UI displays the server-provided zone,
+selectors, public keys and DNS diagnostics without requesting private keys.

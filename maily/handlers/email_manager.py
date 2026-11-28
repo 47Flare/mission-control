@@ -606,6 +606,42 @@ def _write_adapter():
     return factory() if callable(factory) else (core.configuration.get('STALWART_WRITE_ADAPTER') or JmapWriteAdapter())
 
 
+def _mailbox_operation_diagnostic(correlation_id, action, phase, code, *,
+                                  exception_type=None, operation_id=None):
+    """Log and emit only validated diagnostic metadata for a mailbox action."""
+    safe_id = lambda value: value if isinstance(value, str) and re.fullmatch(r'[0-9a-f]{24}', value) else None
+    safe_operation = lambda value: value if isinstance(value, str) and re.fullmatch(r'[0-9a-f]{32}', value) else None
+    correlation_id = safe_id(request.environ.get('flarebo.correlation_id')) or safe_id(correlation_id) or secrets.token_hex(12)
+    operation_id = safe_operation(operation_id)
+    allowed_phases = {'authorization', 'core_validation', 'operation_journal',
+                      'provider_operation', 'provider_configuration',
+                      'reconciliation', 'unexpected'}
+    phase = phase if phase in allowed_phases else 'unexpected'
+    allowed_reasons = {'authorization_denied', 'association_unavailable',
+                       'contract_limit_exceeded', 'operation_conflict',
+                       'provider_rejected', 'provider_unavailable', 'communication_failed', 'remote_uncertain',
+                       'unexpected_failure'}
+    code = code if code in allowed_reasons else 'unexpected_failure'
+    safe_type = (exception_type if isinstance(exception_type, str) and
+                 re.fullmatch(r'[A-Za-z][A-Za-z0-9]{0,63}', exception_type) else 'unknown')
+    current_app.logger.warning(
+        'maily_mailbox_operation_failed correlation_id=%s operation_id=%s action=%s phase=%s reason_code=%s exception_type=%s',
+        correlation_id, operation_id or 'none', action, phase, code, safe_type)
+    detail = f'operation={action}; phase={phase}; reason_code={code}'
+    try:
+        technical = getattr(core.audit, 'technical', None)
+        if phase == 'reconciliation':
+            if callable(technical):
+                technical('stalwart.operation_uncertain', reason_code=code)
+        else:
+            core.audit.record('superadmin', 'operation_refused', 'mailbox', detail)
+            if phase in {'provider_operation', 'provider_configuration'} and callable(technical):
+                technical('stalwart.operation_failed', reason_code=code)
+    except Exception:
+        current_app.logger.warning('maily_mailbox_operation_audit_unavailable correlation_id=%s', correlation_id)
+    return correlation_id, operation_id
+
+
 def remote_account_operation(domain):
     """Apply an explicit superadmin action to the exact JMAP account identity."""
     core.authorization.require_superadmin();core.authorization.require_csrf()
@@ -629,6 +665,10 @@ def remote_account_operation(domain):
         return writes_disabled()
     key=request.form.get('idempotency_key','')
     if not re.fullmatch(r'[0-9a-f]{32}',key): abort(400)
+    correlation_id = (request.environ.get('flarebo.correlation_id')
+                      if isinstance(request.environ.get('flarebo.correlation_id'), str)
+                      and re.fullmatch(r'[0-9a-f]{24}', request.environ.get('flarebo.correlation_id'))
+                      else secrets.token_hex(12))
     value=None
     if action=='quota':
         try:
@@ -665,7 +705,14 @@ def remote_account_operation(domain):
         except WriteAuthorizationDenied as exc:
             if exc.code == 'email_write_scope_disabled':
                 return writes_disabled()
-            abort(403)
+            correlation_id, _ = _mailbox_operation_diagnostic(
+                correlation_id, action, 'authorization', 'authorization_denied',
+                exception_type=type(exc).__name__)
+            return render_template('maily/email_error.html',
+                message='A autorização ou associação do serviço não permite esta operação.',
+                csrf=core.identity.csrf_token(), correlation_id=correlation_id,
+                error_code='authorization_denied', error_phase='authorization',
+                show_diagnostics=core.identity.is_superadmin()), 403
         def pre_write(operation_id=None):
             from maily.services.core_write_authorization import (
                 authorize_mailbox_operation, enforce_live_limits)
@@ -689,30 +736,67 @@ def remote_account_operation(domain):
             result=remote_mail_operations.execute(provider,core.identity.admin_subject(),key,
                 action,domain,address,remote_id,value,
                 pre_write=pre_write if _atlas_core_mode() else None)
-        core.audit.record('superadmin','remote_email_'+action,address,'confirmed' if result.get('state')=='confirmed' else 'accepted_unverified')
+        core.audit.record('superadmin','remote_email_'+action,address,
+                          'confirmed' if result.get('state')=='confirmed' else 'accepted_unverified')
     except HTTPException:
         raise
-    except (WriteUncertain,remote_mail_operations.OperationUncertain):
+    except (WriteUncertain,remote_mail_operations.OperationUncertain) as exc:
         core.audit.record('superadmin','remote_email_'+action,address,'uncertain')
+        operation_id = getattr(exc, 'operation_id', None)
+        correlation_id, operation_id = _mailbox_operation_diagnostic(
+            correlation_id, action, 'reconciliation', 'remote_uncertain',
+            exception_type=type(exc).__name__, operation_id=operation_id)
         message=('Não foi possível confirmar o reset. A password não ficou guardada nem será reenviada; confirme com o utilizador antes de iniciar outro reset.'
                  if action=='password_reset' else
                  'O resultado ficou por reconciliar. Use o mesmo pedido para consultar o estado; não será reenviado automaticamente.')
-        return render_template('maily/email_error.html',message=message,csrf=core.identity.csrf_token(),reconcile_operation={
+        return render_template('maily/email_error.html',message=message,csrf=core.identity.csrf_token(),
+            correlation_id=correlation_id,error_code='remote_uncertain',error_phase='reconciliation',
+            operation_id=operation_id,
+            show_diagnostics=core.identity.is_superadmin(),reconcile_operation={
             'domain':domain,'remote_id':remote_id,'address':address,'action':action,
             'idempotency_key':key,'quota_bytes':value if action=='quota' else None,
             'alias':value if action in ('alias_add','alias_remove') else None,
             'confirm_address':address if action=='delete' else None} if action!='password_reset' else None),202
-    except remote_mail_operations.OperationConflict:
-        core.audit.record('superadmin', 'operation_refused', 'mailbox', 'conflict')
-        return render_template('maily/email_error.html',message='A operação foi recusada, a chave conflita ou existe outra ação por reconciliar.',csrf=core.identity.csrf_token()),409
-    except MailyServiceUnavailable:
-        core.audit.record('superadmin', 'operation_refused', 'mailbox', 'service_unavailable')
-        return render_template('maily/email_error.html',message='Não foi possível validar a associação e os limites do serviço de email.',csrf=core.identity.csrf_token()),409
-    except EmailProviderError:
-        technical = getattr(core.audit, "technical", None)
-        if callable(technical):
-            technical("stalwart.communication_failed", reason_code="upstream_unavailable")
-        return render_template('maily/email_error.html',message='A operação JMAP não foi confirmada pelo servidor.',csrf=core.identity.csrf_token()),409
+    except remote_mail_operations.OperationConflict as exc:
+        phase = 'provider_operation' if exc.code == 'operation_rejected' else 'operation_journal'
+        reason = 'provider_rejected' if phase == 'provider_operation' else 'operation_conflict'
+        correlation_id, operation_id = _mailbox_operation_diagnostic(
+            correlation_id, action, phase, reason, exception_type=type(exc).__name__,
+            operation_id=exc.operation_id)
+        message = ('O serviço de email não confirmou a operação após a validação do recurso.' if phase == 'provider_operation'
+                   else 'A operação não avançou devido a conflito de idempotência ou ação pendente.')
+        return render_template('maily/email_error.html',message=message,csrf=core.identity.csrf_token(),
+            correlation_id=correlation_id,error_code=reason,error_phase=phase,
+            operation_id=operation_id,
+            show_diagnostics=core.identity.is_superadmin()),409
+    except MailyServiceUnavailable as exc:
+        code = ('contract_limit_exceeded' if any(part in exc.code for part in ('limit', 'quota'))
+                else 'association_unavailable' if 'association' in exc.code or 'service' in exc.code
+                else 'unexpected_failure')
+        correlation_id, operation_id = _mailbox_operation_diagnostic(
+            correlation_id, action, 'core_validation', code, exception_type=type(exc).__name__,
+            operation_id=getattr(exc, 'operation_id', None))
+        return render_template('maily/email_error.html',message='A associação do serviço ou os limites contratuais não permitiram a operação.',csrf=core.identity.csrf_token(),
+            correlation_id=correlation_id,error_code=code,error_phase='core_validation',
+            operation_id=operation_id,
+            show_diagnostics=core.identity.is_superadmin()),409
+    except EmailProviderError as exc:
+        code = safe_provider_error_code(exc)
+        correlation_id, operation_id = _mailbox_operation_diagnostic(
+            correlation_id, action, 'provider_configuration', 'provider_unavailable',
+            exception_type=type(exc).__name__)
+        return render_template('maily/email_error.html',message='A configuração ou comunicação com o serviço de email não permitiu iniciar a operação.',csrf=core.identity.csrf_token(),
+            correlation_id=correlation_id,error_code=code,error_phase='provider_configuration',
+            operation_id=operation_id,
+            show_diagnostics=core.identity.is_superadmin()),503
+    except Exception as exc:
+        correlation_id, operation_id = _mailbox_operation_diagnostic(
+            correlation_id, action, 'unexpected', 'unexpected_failure',
+            exception_type=type(exc).__name__)
+        return render_template('maily/email_error.html',message='Ocorreu uma falha inesperada. Consulte o identificador de diagnóstico.',csrf=core.identity.csrf_token(),
+            correlation_id=correlation_id,error_code='unexpected_failure',error_phase='unexpected',
+            operation_id=operation_id,
+            show_diagnostics=core.identity.is_superadmin()),500
     destination='/dashboard/email/'+domain+('?operation=credential_reset_accepted' if action=='password_reset' else '')
     return redirect(destination,code=303)
 

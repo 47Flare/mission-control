@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import hashlib
 import logging
+import re
 from importlib.resources import files
 from typing import Any
 from flask import abort, current_app
@@ -119,7 +120,9 @@ class _CoreAuditAdapter:
             result, severity, reason = "denied", "warning", "operation_not_approved"
             metadata = {"resource_type": "mailbox", "operation": "create" if action == "account_create.failed" else "manage"}
         elif action == "remote_email_operation_requested":
-            operation = detail if detail in {
+            operation = (re.search(r"(?:^|; )operation=([a-z_]{1,32})", detail).group(1)
+                         if re.search(r"(?:^|; )operation=([a-z_]{1,32})", detail) else detail)
+            operation = operation if operation in {
                 "quota", "suspend", "reactivate", "alias_add", "alias_remove", "delete",
                 "password_reset",
             } else "manage"
@@ -156,6 +159,13 @@ class _CoreAuditAdapter:
                 result = "updated"
             metadata = {"resource_type": "domain" if action.startswith("domain.") else "mailbox",
                         "operation": operation, "service": "maily.email"}
+        if action in {"operation_refused", "remote_email_operation_requested"} or action.startswith("remote_email_"):
+            for field in ("phase", "reason_code", "operation"):
+                match = re.search(r"(?:^|; )" + field + r"=([a-z0-9_]{1,64})", detail)
+                if match:
+                    metadata[field] = match.group(1)
+            if action == "operation_refused":
+                reason = metadata.get("reason_code", reason)
         resource_text = str(resource or "")
         if resource_text:
             metadata["resource_hash"] = "sha256/" + hashlib.sha256(

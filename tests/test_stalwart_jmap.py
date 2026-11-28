@@ -208,6 +208,22 @@ class StalwartJmapTests(unittest.TestCase):
         self.assertNotIn('credentials', account_call[2]['json']['methodCalls'][0][1]['properties'])
         self.assertTrue(all(call[1].endswith('/jmap/') for call in session.calls))
 
+    def test_account_suspension_uses_stalwart_authenticate_permission(self):
+        base = {'id': 'a1', '@type': 'User', 'emailAddress': 'alice@example.test',
+                'quotas': {}, 'permissions': {'@type': 'Merge',
+                    'enabledPermissions': {}, 'disabledPermissions': {}}}
+        suspended = dict(base, permissions={'@type': 'Merge', 'enabledPermissions': {},
+            'disabledPermissions': {'authenticate': True}})
+        restricted = dict(base, permissions={'@type': 'Merge', 'enabledPermissions': {},
+            'disabledPermissions': {'emailReceive': True}})
+        active = dict(base, permissions={'@type': 'Replace',
+            'enabledPermissions': {'authenticate': True, 'emailReceive': True, 'emailSend': True},
+            'disabledPermissions': {}})
+        self.assertEqual(StalwartAdapter._account_projection(suspended, {})['suspension_state'], 'suspended')
+        self.assertEqual(StalwartAdapter._account_projection(restricted, {})['suspension_state'], 'restricted')
+        self.assertEqual(StalwartAdapter._account_projection(base, {})['suspension_state'], 'not_determined')
+        self.assertEqual(StalwartAdapter._account_projection(active, {})['suspension_state'], 'active')
+
     def test_mailing_list_catalogue_filters_domain_without_fetching_recipients(self):
         adapter, session = self.adapter([
             Response(method_response('x:MailingList/query', {'ids': ['l1', 'l2'], 'total': 2})),
@@ -339,14 +355,14 @@ class StalwartJmapTests(unittest.TestCase):
         self.assertTrue(projected['suspended'])
         self.assertEqual(projected['suspension_state'], 'suspended')
 
-    def test_authentication_only_restriction_is_not_reported_as_full_suspension(self):
+    def test_stalwart_authentication_permission_defines_suspension(self):
         projected = StalwartAdapter._account_projection({
             'id': 'a3', '@type': 'User', 'emailAddress': 'restricted@example.test',
             'quotas': {}, 'permissions': {'@type': 'Merge',
                 'disabledPermissions': {'authenticate': True}}
         }, {})
-        self.assertFalse(projected['suspended'])
-        self.assertEqual(projected['suspension_state'], 'restricted')
+        self.assertTrue(projected['suspended'])
+        self.assertEqual(projected['suspension_state'], 'suspended')
 
     def test_inherited_permissions_are_not_presented_as_confirmed_active(self):
         projected = StalwartAdapter._account_projection({
