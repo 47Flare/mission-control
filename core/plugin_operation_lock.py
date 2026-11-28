@@ -122,7 +122,7 @@ class PluginOperationLock:
             if ((root_info.st_uid != os.geteuid() and os.geteuid() != 0)
                     or root_info.st_mode & 0o077):
                 raise ValueError("plugin_operation_root_permissions_invalid")
-        if type(timeout) not in (int, float) or timeout < 0 or timeout > 900:
+        if type(timeout) not in (int, float) or timeout < 0 or timeout > 300:
             raise ValueError("plugin_operation_timeout_invalid")
         self.timeout = float(timeout)
         self.owner = _valid_owner(owner)
@@ -140,7 +140,12 @@ class PluginOperationLock:
 
     def _open(self, *, create):
         flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
-        if create:
+        # A privileged installer must not create a root-owned lock inside the
+        # flarecore-owned instance directory. The service creates it first;
+        # root may then open the existing inode for the same advisory flock.
+        service_owned_root = (os.name != "nt" and os.geteuid() == 0
+                              and self.root.stat().st_uid != 0)
+        if create and not service_owned_root:
             flags |= os.O_CREAT
         if hasattr(os, "O_CLOEXEC"):
             flags |= os.O_CLOEXEC
